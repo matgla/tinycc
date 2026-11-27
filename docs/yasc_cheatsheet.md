@@ -504,9 +504,16 @@ export vec2_t vec_add(vec2_t a, vec2_t b);       /* private unless exported */
 import lib.vec;                                  /* instead of #include: lib.vec.vec_add() */
 import lib.vec as v;                             /* v.vec_add(), v.vec2_t */
 import lib.vec *;                                /* vec_add(), vec2_t */
+export import lib.vec;                           /* re-export: an umbrella module */
+#include <lib/vec.h>                             /* its C header: in yasc, import lib.vec * */
+#pragma yasc c_header begin                      /* text for the C header only: macros */
+#define VEC_MAX 8
+#pragma yasc c_header end
 ```
 
 The C symbols keep the plain names (`vec_add`) whichever way a file names them.
+`-Wimplicit-module-import` warns at an `#include` that imported a module the
+file does not import itself.
 
 ## Regular C from yasc
 

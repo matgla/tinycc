@@ -171,6 +171,15 @@ C CALLERS
        with -ccompat and -IDIR; gcc takes the headers too. yasc code should
        import the module instead: the header has no qualifiers.
 
+       Under #ifdef __YASC__ the header says #pragma yasc import a.b
+       instead of the declarations: yasc code including it imports the
+       module (import a.b *), qualifiers and all; -Wimplicit-module-import
+       warns at such an #include of the main file.
+
+       export import M; re-exports M: importers of the module find M's
+       exports as its own (an umbrella module). A part of an umbrella
+       cannot import the umbrella or include its header.
+
        Lines between #pragma yasc c_header begin and #pragma yasc c_header
        end in the module's own file are compiled as usual and also copied
        into that header as written, not preprocessed: the macros a module
@@ -189,7 +198,7 @@ EXAMPLES
        caller, in examples/yasc_modules.
 
 NOTES
-       Not yet: re-export (export import), several files per module,
+       Not yet: several files per module,
        exporting macros to importers (use enum, const and export inline;
        for C callers, a #pragma yasc c_header block). Until the
        dialect is set per file, "the module" is the main file: declarations

@@ -264,6 +264,7 @@ ST_FUNC int tccgen_compile(TCCState *s1)
   s1->diag_in_parse = 0;
   s1->diag_anchor = DIAG_ANCHOR_END; /* what follows speaks after every declaration */
   /* yasc modules: check the exports again and write the interface */
+  yasc_implicit_import_warnings(s1);
   if (s1->yasc_module)
     yasc_module_finish(s1);
   else if (s1->yasc_c_header_text.size)

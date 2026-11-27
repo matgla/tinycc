@@ -355,6 +355,9 @@ in geom rebuilds geom.o only, a changed signature rebuilds its importers
   - an include guard `YASC_MODULE_A_B_H`, the module's `#include`s, and
     `#include <c/d.h>` for each module it imports (so C callers use `-I DIR`, and
     generate the imported modules' headers into the same DIR);
+  - `#ifdef __YASC__` / `#pragma yasc import a.b` / `#else` around the
+    declarations: yasc code including the header imports the module instead
+    (below, "C headers that import");
   - the exported declarations, with the yasc qualifiers (`owned ?view out
     drop`) left out -- C has no use for them, and defining them as empty macros
     would break C code that uses `out` or `view` as names;
@@ -365,8 +368,7 @@ in geom rebuilds geom.o only, a changed signature rebuilds its importers
     suffix), floating constants are written back with enough digits;
   - the module's `#pragma yasc c_header begin` .. `#pragma yasc c_header end`
     blocks, after the `#include`s and before the declarations (below).
-  Written only when its bytes change, like the interface. yasc code should import
-  the module rather than include its header: the header has no qualifiers.
+  Written only when its bytes change, like the interface.
 
 ### Text for the C header only: `#pragma yasc c_header`
 
@@ -407,10 +409,58 @@ export char *?borrows(mnt) hasmntopt(struct mntent *mnt, char *opt);
 
 Tests: `tests/ir_tests/test_yasc_c_header_block.py`.
 
+### Umbrella modules: `export import`
+
+`export import M;` (also `export import M as c;`, `export import M *;` -- the
+form only changes how the module itself names M) imports M and re-exports it:
+an importer of the module finds M's exports as the module's own --
+`import U *;` by their plain names, `import U;` as `U.x`, transitively through
+an umbrella of umbrellas. A plain `import` stays private: its module is loaded
+for the importer but not named there.
+
+The interface lists a re-exported module as `+M` among its imports (`.ymi`
+format 3). The C header includes the headers of all its imports, so C code
+including the umbrella's header gets every part's declarations. Naming parts
+`U.part` puts their headers in `U/part.h`, out of the way:
+
+```c
+module stdlib;
+export import stdlib.malloc;    // include/stdlib/malloc.h
+export import stdlib.mkstemp;
+export int atoi(char *s);       // still defined in C
+```
+
+### C headers that import: `#pragma yasc import`
+
+The C header of module `a.b` declares its exports under `#else` of
+`#ifdef __YASC__`; the yasc arm says `#pragma yasc import a.b`. So an
+`#include` of the header in yasc code is `import a.b *;`: the declarations with
+their yasc qualifiers (owned results, view and inout parameters), by their plain
+names, as the C header promises. C (`-ccompat`, gcc, clang) gets the plain
+declarations. The `#pragma yasc c_header` text sits outside the `#ifdef`: the
+macros reach both.
+
+- The pragma works in any file of a yasc unit, the header itself being regular
+  C; in a regular-C unit it is an error. The interface must be found (it is
+  installed next to the header): a missing one is an error, never a silent
+  fall-back to the unqualified declarations.
+- `-E` keeps the line; `-fmodule-deps` prints an `import` line for it, so a
+  build orders the compile after the module.
+- `-Wimplicit-module-import` (off by default, for code that wants its imports
+  written): a warning at each `#include` of the main file whose header imported
+  a module the file does not import itself (before or after the `#include`) --
+  for the header the file wrote, not for the headers inside it.
+- Cycles: a part of an umbrella cannot import the umbrella, nor #include its
+  header. tcc says which: "module 'U' re-exports 'U.p', the module being
+  compiled", "the C header 'U.h' #included here brings its own header", or --
+  when the umbrella's interface does not exist yet -- "if it re-exports 'U.p'";
+  a module #including its own header "imports itself"; a header #included
+  above `module NAME;` that imported NAME: "put 'module NAME;' first".
+
+Tests: `tests/ir_tests/test_yasc_module_umbrella.py`.
+
 ## Not in the first version
 
-- Re-export (`export import`). A module's imports are loaded for its importer but
-  not named there: the importer imports them itself.
 - Several files per module, module partitions.
 - Exporting macros to yasc importers. Use `enum`, `static const`/`constexpr`, and
   `export inline`; for C callers, a `#pragma yasc c_header` block.

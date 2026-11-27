@@ -150,7 +150,6 @@ def test_exported_union_by_value(tmp_path):
         ("export int f(void);\n", "'export' outside a module: start the file with 'module NAME;'"),
         ("int x;\nmodule a;\n", "'module' must come before the file's first declaration"),
         ("module a;\nmodule b;\n", "a second module declaration: the file is already module 'a'"),
-        ("module a;\nexport import b;\n", "'export import' is not supported yet"),
     ],
 )
 def test_module_errors(tmp_path, body, message):
@@ -276,7 +275,7 @@ def test_interface_contents(tmp_path, opt):
     proc = _module(tmp_path, IFACE_MODULE, opt)
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     d = _load_ymi(tmp_path / "net" / "socket.ymi")
-    assert d["version"] == 2 and d["module"] == "net.socket"
+    assert d["version"] == 3 and d["module"] == "net.socket"
     assert d["id"].startswith("tcc ")
     assert d["source"].endswith("m.c")
     assert d["includes"] == ["<stddef.h>", str((tmp_path / "local.h").resolve())]
@@ -645,6 +644,9 @@ HEADER_TEXT = """\
 #include <stddef.h>
 #include <geom.h>
 
+#ifdef __YASC__
+#pragma yasc import net.socket
+#else
 typedef struct sock sock_t;
 enum color {
   RED, GREEN = 5
@@ -660,6 +662,7 @@ int twice(int v);
 static inline long long mask(void) {
   return 1099511627775ull + 'a' + sizeof("q\\n");
 }
+#endif
 
 #endif
 """

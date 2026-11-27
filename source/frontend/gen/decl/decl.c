@@ -1387,7 +1387,9 @@ int decl(int l)
       if (yasc_methods_pending())
         yasc_methods_flush();
       yasc_exporting = 0;
-      if (tcc_state->yasc)
+      /* a module's C header imports it in a yasc unit, the header itself
+         being regular C (`#pragma yasc import`, decl/module.c) */
+      if (tcc_state->yasc || tok == TOK___yasc_pragma_import)
       {
         exported = yasc_file_scope_decl();
         if (exported == -2)

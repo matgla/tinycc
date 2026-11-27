@@ -71,7 +71,11 @@ HEADER = """\
 #define M_WIDE 1
 #endif
 
+#ifdef __YASC__
+#pragma yasc import m
+#else
 size_t m_len(void);
+#endif
 
 #endif
 """
@@ -101,7 +105,7 @@ export int g(void) { return SECOND; }
     text = hdr.read_text()
     assert "#define FIRST 1\n/* second */\n#define SECOND (FIRST + 1)\n" in text
     assert "c_header" not in text
-    assert text.index("SECOND (FIRST") < text.index("int f(void);")
+    assert text.index("SECOND (FIRST") < text.index("#ifdef __YASC__") < text.index("int f(void);")
 
 
 def test_block_text_is_not_preprocessed(tmp_path):

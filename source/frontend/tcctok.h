@@ -518,6 +518,7 @@ DEF(TOK_module, "module")
 DEF(TOK_import, "import")
 DEF(TOK_export, "export")
 DEF(TOK___yasc_import_end, "__yasc_import_end") /* ends an import's headers */
+DEF(TOK___yasc_pragma_import, "__yasc_pragma_import") /* `#pragma yasc import M`, for the parser */
 /* yasc methods: the replay of a struct's method (decl/method.c) */
 DEF(TOK___yasc_method, "__yasc_method")
 DEF(TOK___yasc_method_decl, "__yasc_method_decl")

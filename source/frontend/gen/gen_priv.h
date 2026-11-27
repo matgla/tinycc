@@ -967,6 +967,7 @@ void yasc_export_tag(Sym *s);
 extern int yasc_export_object;
 void yasc_ymi_compiler_id(char *buf, int size);
 void yasc_module_finish(TCCState *s1);
+void yasc_implicit_import_warnings(TCCState *s1);
 void yasc_module_reset(void);
 void yasc_check_export_members(Sym *s);
 void yasc_ns_undeclared(int v);

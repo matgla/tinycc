@@ -2060,6 +2060,7 @@ struct TCCState
   unsigned char warn_implicit_move;             /* yasc: ownership leaves a variable without move() */
   unsigned char warn_unchecked;                 /* yasc: a regular-C pointer becomes owned / view outside unsafe */
   unsigned char warn_redundant_view;            /* yasc: `view` on a parameter's own pointer, which is one anyway */
+  unsigned char warn_implicit_module_import;   /* yasc: an #include'd header imported a module (#pragma yasc import) */
   unsigned char warn_redundant_const;           /* yasc: `const` on what an in parameter points to, which is const anyway */
   unsigned char warn_param_access;              /* yasc: an inout parameter that only writes (out) or never writes (in) */
   unsigned char warn_zero_as_null_pointer_constant; /* yasc: a null pointer written NULL or 0, not nullptr */

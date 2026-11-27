@@ -61,9 +61,20 @@ static char *yasc_module_src;
 /* Modules imported by this unit: "L" + name while loading, "D" + name done */
 static char **yasc_imported;
 static int nb_yasc_imported;
-/* The module unit's own imports, for its interface */
+/* The module unit's own imports, for its interface; "+NAME" re-exports NAME
+   (`export import NAME;`) */
 static char **yasc_module_imports;
 static int nb_yasc_module_imports;
+/* the header whose `#pragma yasc import` is being done, for diagnostics */
+static const char *yasc_pragma_header;
+/* -Wimplicit-module-import: "NAME\0HEADER" + its #include line in the main
+   file, for each module a header the main file included imported; and the
+   modules the main file imported itself */
+static char **yasc_implicit_imports;
+static int *yasc_implicit_lines;
+static int nb_yasc_implicit_imports;
+static char **yasc_explicit_imports;
+static int nb_yasc_explicit_imports;
 /* > 0 while an interface is being read */
 static int yasc_import_depth;
 
@@ -78,6 +89,8 @@ typedef struct YascLoaded
   int *own; /* its exports' qualified names, from its interface */
   int nb_own;
   int first; /* the token of its name's first part */
+  struct YascLoaded **reexp; /* the modules it re-exports (`export import`) */
+  int nb_reexp;
 } YascLoaded;
 static YascLoaded **yasc_loaded;
 static int nb_yasc_loaded;
@@ -141,6 +154,8 @@ static char *yasc_module_name(void)
   return name;
 }
 
+static int yasc_import_state(const char *name);
+
 static void yasc_module_decl(void)
 {
   TCCState *s1 = tcc_state;
@@ -160,6 +175,18 @@ static void yasc_module_decl(void)
     tcc_free(name);
     tcc_error("'module' must come before the file's first declaration");
   }
+  /* an #include above it brought a module's C header, which imported this
+     very module (an umbrella re-exporting it, or its own header) */
+  if (yasc_import_state(name))
+  {
+    char msg[512];
+    snprintf(msg, sizeof msg,
+             "module '%s' was imported above its 'module' declaration (by a C header #included before it): "
+             "put 'module %s;' first",
+             name, name);
+    tcc_free(name);
+    tcc_error("%s", msg);
+  }
   s1->yasc_module = name;
   tcc_free(yasc_module_src);
   yasc_module_src = tcc_strdup(file->filename);
@@ -176,8 +203,11 @@ static int yasc_is_word(int t, const char *w)
 }
 
 /* `import NAME;` (its exports are NAME.x), `import NAME as ID;` (ID.x) or
-   `import NAME *;` (plain x) */
-static void yasc_import_decl(void)
+   `import NAME *;` (plain x).  REEXPORT: `export import ...`, whose module's
+   exports are this module's for its importers too. */
+static void yasc_module_import_add(const char *name, int reexport);
+
+static void yasc_import_decl(int reexport)
 {
   char *name, *alias = NULL;
   int star = 0;
@@ -212,6 +242,9 @@ static void yasc_import_decl(void)
     expect("';' after the module name");
   }
   m = yasc_import(tcc_state, name, NULL);
+  dynarray_add(&yasc_explicit_imports, &nb_yasc_explicit_imports, tcc_strdup(name));
+  if (reexport)
+    yasc_module_import_add(name, 1);
   if (star)
     yasc_star_add(m);
   else
@@ -225,6 +258,45 @@ static void yasc_import_decl(void)
    `module` or `import` took the whole declaration, 1 after `export` (the
    declaration follows), 0 otherwise. */
 static void yasc_export_capture(void);
+
+/* TOK___yasc_pragma_import "NAME" ';' from `#pragma yasc import NAME` in a
+   module's C header (tccpp.c): `import NAME *;`, wherever the header is
+   included.  Not one of a module unit's own imports: its interface carries
+   the #include that brings the header. */
+static void yasc_pragma_import_decl(void)
+{
+  TCCState *s1 = tcc_state;
+  const char *saved = yasc_pragma_header;
+  char *name;
+  YascLoaded *m;
+
+  next();
+  if (tok != TOK_STR)
+    expect("a module name after __yasc_pragma_import");
+  name = tcc_strdup(tokc.str.data);
+  yasc_pragma_header = file->filename;
+  next();
+  if (tok != TOK_CINT)
+    expect("the #include line after __yasc_pragma_import");
+  if (tokc.i > 0 && (s1->warn_implicit_module_import & WARN_ON))
+  {
+    const size_t n = strlen(name), h = strlen(file->filename);
+    char *e = tcc_malloc(n + h + 2);
+    memcpy(e, name, n + 1);
+    memcpy(e + n + 1, file->filename, h + 1);
+    yasc_implicit_lines = tcc_realloc(yasc_implicit_lines, (nb_yasc_implicit_imports + 1) * sizeof(int));
+    yasc_implicit_lines[nb_yasc_implicit_imports] = (int)tokc.i;
+    dynarray_add(&yasc_implicit_imports, &nb_yasc_implicit_imports, e);
+  }
+  next();
+  m = yasc_import(s1, name, "");
+  yasc_pragma_header = saved;
+  yasc_star_add(m);
+  tcc_free(name);
+  if (tok != ';')
+    expect("';'");
+  next();
+}
 
 int yasc_file_scope_decl(void)
 {
@@ -243,10 +315,15 @@ int yasc_file_scope_decl(void)
     yasc_module_decl();
     return -1;
   }
+  if (tok == TOK___yasc_pragma_import)
+  {
+    yasc_pragma_import_decl();
+    return -1;
+  }
   if (yasc_decl_keyword(TOK_import))
   {
     s1->yasc_main_decl_seen = 1;
-    yasc_import_decl();
+    yasc_import_decl(0);
     return -1;
   }
   if (yasc_decl_keyword(TOK_export))
@@ -256,7 +333,10 @@ int yasc_file_scope_decl(void)
       tcc_error("'export' outside a module: start the file with 'module NAME;'");
     next();
     if (tok == TOK_import)
-      tcc_error("'export import' is not supported yet");
+    {
+      yasc_import_decl(1);
+      return -1;
+    }
     if (tok == TOK_module || tok == TOK_export)
       tcc_error("'export %s' makes no sense", get_tok_str(tok, NULL));
     yasc_exporting = 1;
@@ -499,6 +579,23 @@ static void yasc_star_add(YascLoaded *m)
     else if (*slot != q)
       *slot = -1; /* two modules: write which */
   }
+  /* what it re-exports comes by plain names too (an import cycle is an
+     error, so this ends) */
+  for (i = 0; i < m->nb_reexp; i++)
+    yasc_star_add(m->reexp[i]);
+}
+
+/* M's export named X as the token its importers declare it by: M.X, or the
+   export of a module M re-exports; 0 when there is none */
+static int yasc_ns_lookup(YascLoaded *m, int x)
+{
+  int q = yasc_ns_tok(m->name, get_tok_str(x, NULL)), i;
+  if (sym_find(q) || sym_tag_head(q))
+    return q;
+  for (i = 0; i < m->nb_reexp; i++)
+    if ((q = yasc_ns_lookup(m->reexp[i], x)))
+      return q;
+  return 0;
 }
 
 /* sym_find / struct_find found nothing for V: an `import M *` name */
@@ -615,8 +712,7 @@ static void yasc_ns_qualify(int first)
       yasc_ns_error(a ? "'%s' names a module: write %s.NAME" : "no module '%s' is imported%s", path.data,
                     a ? path.data : "");
     a = outer;
-    q = yasc_ns_tok(a->mod->name, get_tok_str(x, NULL));
-    if (!sym_find(q) && !sym_tag_head(q))
+    if (!(q = yasc_ns_lookup(a->mod, x)))
       yasc_ns_error("module '%s' has no export '%s'", a->mod->name, get_tok_str(x, NULL));
     cstr_free(&path);
     unget_tok(q);
@@ -628,8 +724,7 @@ static void yasc_ns_qualify(int first)
       yasc_ns_error("module '%s' is not imported here (another module loaded it): import %s", path.data, path.data);
     yasc_ns_error("no module '%s' is imported%s", path.data, "");
   }
-  q = yasc_ns_tok(a->mod->name, get_tok_str(x, NULL));
-  if (!sym_find(q) && !sym_tag_head(q))
+  if (!(q = yasc_ns_lookup(a->mod, x)))
     yasc_ns_error("module '%s' has no export '%s'", a->mod->name, get_tok_str(x, NULL));
   cstr_free(&path);
   tok = q;
@@ -674,6 +769,7 @@ static void yasc_ns_reset(void)
   {
     tcc_free(yasc_loaded[i]->name);
     tcc_free(yasc_loaded[i]->own);
+    tcc_free(yasc_loaded[i]->reexp);
   }
   dynarray_reset(&yasc_loaded, &nb_yasc_loaded);
   for (i = 0; i < nb_yasc_aliases; i++)
@@ -1396,7 +1492,7 @@ static void yasc_ymi_write(TCCState *s1)
   yasc_ymi_tokens(&strings, &nb_strings, &words, &nb_words);
 
   yb_put(&out, "YMI1", 4);
-  yb_u32(&out, 2); /* format version: 2 = exports as MODULE.name */
+  yb_u32(&out, 3); /* format version: 2 = exports as MODULE.name, 3 = "+NAME" re-exports */
   yb_str(&out, id, -1);
   yb_str(&out, s1->yasc_module, -1);
   yb_str(&out, yasc_module_src ? yasc_module_src : "", -1);
@@ -1560,7 +1656,7 @@ static void yasc_header_write(TCCState *s1)
   for (i = 0; i < nb_yasc_module_imports; i++)
   {
     cstr_cat(&cs, "#include <", -1);
-    for (m = yasc_module_imports[i]; *m; m++)
+    for (m = yasc_module_imports[i] + (yasc_module_imports[i][0] == '+'); *m; m++)
       cstr_ccat(&cs, *m == '.' ? '/' : *m);
     cstr_cat(&cs, ".h>\n", -1);
   }
@@ -1570,9 +1666,11 @@ static void yasc_header_write(TCCState *s1)
     cstr_cat(&cs, "\n", -1);
     cstr_cat(&cs, s1->yasc_c_header_text.data, s1->yasc_c_header_text.size);
   }
-  cstr_cat(&cs, "\n", -1);
+  /* yasc code including the header imports the module instead: the
+     declarations with their qualifiers (tccpp.c pp_yasc_import) */
+  cstr_printf(&cs, "\n#ifdef __YASC__\n#pragma yasc import %s\n#else\n", s1->yasc_module);
   yasc_c_text(&cs, yasc_cheader);
-  cstr_cat(&cs, "\n#endif\n", -1);
+  cstr_cat(&cs, "#endif\n\n#endif\n", -1);
   yb_put(&out, cs.data, cs.size);
   cstr_free(&cs);
   yasc_write_if_changed(path, &out, "module header");
@@ -1581,6 +1679,36 @@ static void yasc_header_write(TCCState *s1)
 }
 
 /* ------------------------------------------------------------------------- */
+
+/* The unit was parsed: -Wimplicit-module-import for each module a header the
+   main file #included imported, unless the file imports it itself too (the
+   import may come after the #include).  The warning names the #include line. */
+void yasc_implicit_import_warnings(TCCState *s1)
+{
+  int i, j, saved_line;
+
+  if (!nb_yasc_implicit_imports || !file)
+    return;
+  saved_line = file->line_num;
+  for (i = 0; i < nb_yasc_implicit_imports; i++)
+  {
+    const char *name = yasc_implicit_imports[i], *header = name + strlen(name) + 1;
+    for (j = 0; j < nb_yasc_explicit_imports; j++)
+      if (!strcmp(yasc_explicit_imports[j], name))
+        break;
+    if (j < nb_yasc_explicit_imports)
+      continue;
+    for (j = 0; j < i; j++)
+      if (!strcmp(yasc_implicit_imports[j], name))
+        break;
+    if (j < i)
+      continue;
+    file->line_num = yasc_implicit_lines[i];
+    tcc_warning_c(warn_implicit_module_import)("#include of '%s' imports module %s: write 'import %s *;'", header,
+                                               name, name);
+  }
+  file->line_num = saved_line;
+}
 
 /* The unit was parsed: check every export again (a struct defined after the
    export that uses it) and write the interface. */
@@ -1634,6 +1762,10 @@ void yasc_module_reset(void)
   yasc_import_depth = 0;
   yasc_pending_method = 0;
   yasc_ns_reset();
+  dynarray_reset(&yasc_implicit_imports, &nb_yasc_implicit_imports);
+  tcc_free(yasc_implicit_lines);
+  yasc_implicit_lines = NULL;
+  dynarray_reset(&yasc_explicit_imports, &nb_yasc_explicit_imports);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1868,9 +2000,56 @@ static TokenString *yr_tokens(YRead *r, int *ids, uint32_t nb_ids)
  * file on the include stack, so nothing they declare is the importer's own.
  * Tokens replayed from a string are never macro-expanded: the importer's
  * macros cannot change the interface. */
+/* NAME among the unit's own imports; REEXPORT marks it "+NAME" */
+static void yasc_module_import_add(const char *name, int reexport)
+{
+  int i;
+  for (i = 0; i < nb_yasc_module_imports; i++)
+  {
+    char *e = yasc_module_imports[i];
+    if (!strcmp(e + (e[0] == '+'), name))
+    {
+      if (reexport && e[0] != '+')
+      {
+        yasc_module_imports[i] = tcc_malloc(strlen(name) + 2);
+        yasc_module_imports[i][0] = '+';
+        strcpy(yasc_module_imports[i] + 1, name);
+        tcc_free(e);
+      }
+      return;
+    }
+  }
+  if (reexport)
+  {
+    char *e = tcc_malloc(strlen(name) + 2);
+    e[0] = '+';
+    strcpy(e + 1, name);
+    dynarray_add(&yasc_module_imports, &nb_yasc_module_imports, e);
+  }
+  else
+    dynarray_add(&yasc_module_imports, &nb_yasc_module_imports, tcc_strdup(name));
+}
+
+/* yasc_import reads a dependency VIA re-exports */
+static int yasc_import_reexp_edge;
+
+/* " (through #include \"H\")" when a module's C header asked for the import */
+static const char *yasc_pragma_note(char *buf, int size)
+{
+  if (!yasc_pragma_header)
+    return "";
+  snprintf(buf, size, " (its C header '%s' was #included, which imports it)", yasc_pragma_header);
+  return buf;
+}
+
+/* Load module NAME's interface.  VIA: the module whose interface depends on
+   it, "" for `#pragma yasc import` (a module's C header), NULL for the unit's
+   own `import`. */
 static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
 {
-  char id[128], *path, *src, *mod, *got_id;
+  char id[128], *path, *src, *mod, *got_id, note[512];
+  YascLoaded **reexp = NULL;
+  int nb_reexp = 0, reexp_edge = yasc_import_reexp_edge;
   unsigned char *buf;
   size_t size;
   YRead r;
@@ -1882,28 +2061,56 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   CString text;
   TokenString *body;
 
+  yasc_import_reexp_edge = 0;
   switch (yasc_import_state(name))
   {
   case 'D':
     return yasc_loaded_find(name);
   case 'L':
-    tcc_error("modules import each other: '%s' imports '%s', which is still being imported", via, name);
+    if (via && via[0])
+      tcc_error("modules import each other: '%s' imports '%s', which is still being imported%s", via, name,
+                yasc_pragma_note(note, sizeof note));
+    tcc_error("modules import each other: '%s' is still being imported%s", name, yasc_pragma_note(note, sizeof note));
   }
   if (s1->yasc_module && !strcmp(name, s1->yasc_module))
   {
+    /* a part of an umbrella module importing the umbrella (or #including
+       its C header, `#pragma yasc import`) */
+    if (via && via[0] && reexp_edge)
+      tcc_error("module '%s' re-exports '%s', the module being compiled: a part of an umbrella cannot import "
+                "it%s; import the modules it needs instead",
+                via, name, yasc_pragma_note(note, sizeof note));
+    if (via && via[0])
+      tcc_error("modules import each other: '%s' imports '%s', the module being compiled%s", via, name,
+                yasc_pragma_note(note, sizeof note));
+    /* its header came inside another the file #included: an umbrella's,
+       which includes its parts' headers */
+    if (via && s1->include_stack_ptr - s1->include_stack >= 2)
+      tcc_error("module '%s' imports itself: the C header '%s' #included here brings its own header '%s'; a part "
+                "of an umbrella cannot include the umbrella's header: import the modules it needs instead",
+                name, s1->include_stack[1]->filename, yasc_pragma_header ? yasc_pragma_header : "?");
     if (via)
-      tcc_error("modules import each other: '%s' imports '%s', the module being compiled", via, name);
+      tcc_error("module '%s' imports itself: '%s' is its own C header, which a module does not #include", name,
+                yasc_pragma_header ? yasc_pragma_header : "?");
     tcc_error("module '%s' imports itself", name);
   }
   if (!via && s1->yasc_module)
-    dynarray_add(&yasc_module_imports, &nb_yasc_module_imports, tcc_strdup(name));
+    yasc_module_import_add(name, 0);
   yasc_import_mark(name, 'L');
 
   path = yasc_ymi_find(s1, name);
   if (!path)
-    tcc_error("module '%s' not found: compile it first (its interface is looked for in -fmodule-dir=, the "
+  {
+    const size_t n = strlen(name);
+    /* stdlib.mkstemp needs stdlib: if stdlib re-exports it, that is a cycle */
+    if (s1->yasc_module && !strncmp(s1->yasc_module, name, n) && s1->yasc_module[n] == '.')
+      tcc_error("module '%s' not found%s: if it re-exports '%s', the module being compiled, a part of an umbrella "
+                "cannot import it; import the modules it needs instead",
+                name, yasc_pragma_note(note, sizeof note), s1->yasc_module);
+    tcc_error("module '%s' not found%s: compile it first (its interface is looked for in -fmodule-dir=, the "
               "object's directory, -I and the system include directories)",
-              name);
+              name, yasc_pragma_note(note, sizeof note));
+  }
   buf = yasc_read_file(path, &size);
   if (!buf)
     tcc_error("cannot read the module interface '%s'", path);
@@ -1916,7 +2123,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   if (size < 8 || memcmp(buf, "YMI1", 4))
     yr_bad(&r);
   r.p += 4;
-  if (yr_u32(&r) != 2)
+  if (yr_u32(&r) != 3)
     tcc_error("'%s' has another interface format version: rebuild module '%s'", path, name);
   yasc_ymi_compiler_id(id, sizeof id);
   got_id = yr_strdup(&r);
@@ -1944,12 +2151,19 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   }
   cstr_cat(&text, "__yasc_import_end\n", -1);
 
-  /* the modules it imports come first */
+  /* the modules it imports come first; "+NAME": it re-exports NAME */
   n = yr_u32(&r);
   for (i = 0; i < n; i++)
   {
     char *dep = yr_strdup(&r);
-    yasc_import(s1, dep, name);
+    const int re = dep[0] == '+';
+    YascLoaded *d;
+    const char *saved_header = yasc_pragma_header;
+    yasc_import_reexp_edge = re;
+    d = yasc_import(s1, dep + re, name);
+    yasc_pragma_header = saved_header;
+    if (re)
+      dynarray_add(&reexp, &nb_reexp, d);
     tcc_free(dep);
   }
 
@@ -1959,6 +2173,8 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   ids = tcc_malloc((nb_ids ? nb_ids : 1) * sizeof(int));
   loaded = tcc_mallocz(sizeof *loaded);
   loaded->name = tcc_strdup(name);
+  loaded->reexp = reexp;
+  loaded->nb_reexp = nb_reexp;
   name_len = strlen(name);
   loaded->first = tok_alloc(name, strchr(name, '.') ? strchr(name, '.') - name : (int)name_len)->tok;
   for (i = 0; i < nb_ids; i++)
@@ -2045,6 +2261,15 @@ ST_FUNC void yasc_module_scan(TCCState *s1)
   while (tok != TOK_EOF)
   {
     const int t = tok;
+    /* `#pragma yasc import M` in an #include'd module header */
+    if (t == TOK___yasc_pragma_import)
+    {
+      next();
+      if (tok == TOK_STR)
+        fprintf(out, "import %s\n", (char *)tokc.str.data);
+      next();
+      continue;
+    }
     if (at_start && level == 0 && s1->yasc && yasc_in_main_file() && (t == TOK_module || t == TOK_import))
     {
       char *name;

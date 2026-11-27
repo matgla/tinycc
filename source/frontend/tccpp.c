@@ -4639,6 +4639,53 @@ static void pp_yasc_c_header(TCCState *s1)
   pp_file_lines(file->true_filename, begin + 1, file->line_num - 1, &s1->yasc_c_header_text);
 }
 
+/* #pragma yasc import NAME (tok is `import`): the module's C header says it
+   for yasc code (-fmodule-header=, docs/yasc_modules.md): an #include of the
+   header imports the module, as `import NAME *;` -- its declarations with
+   their yasc qualifiers, by their plain names.  The parser does the import at
+   file scope: the pragma hands it TOK___yasc_pragma_import "NAME" ';', read
+   after the directive as #embed's list is. */
+static void pp_yasc_import(TCCState *s1)
+{
+  CString name;
+  TokenString *ts;
+  CValue cv;
+
+  cstr_new(&name);
+  for (;;)
+  {
+    next_nomacro();
+    if (tok < TOK_IDENT)
+      tcc_error("'#pragma yasc import' takes a module name");
+    cstr_cat(&name, get_tok_str(tok, NULL), -1);
+    next_nomacro();
+    if (tok != '.')
+      break;
+    cstr_ccat(&name, '.');
+  }
+  cstr_ccat(&name, 0);
+  if (tok != TOK_LINEFEED)
+    tcc_error("'#pragma yasc import %s' takes nothing after the module name", (char *)name.data);
+  /* the header itself is regular C; the unit it is included in is yasc */
+  if (!define_find(tok_alloc("__YASC__", 8)->tok))
+    tcc_error("'#pragma yasc import %s' in regular C: only yasc code imports a module", (char *)name.data);
+  ts = tok_str_alloc();
+  tok_str_add(ts, TOK___yasc_pragma_import);
+  cv.str.data = name.data;
+  cv.str.size = name.size;
+  tok_str_add2(ts, TOK_STR, &cv);
+  /* the main file's #include line when it included this header itself, else
+     0: -Wimplicit-module-import names that line (decl/module.c); an
+     #include has read its newline */
+  cv.i = s1->include_stack_ptr == s1->include_stack + 1 ? s1->include_stack[0]->line_num - 1 : 0;
+  tok_str_add2(ts, TOK_CINT, &cv);
+  tok_str_add(ts, ';');
+  tok_str_add(ts, 0);
+  begin_macro(ts, 1);
+  pp_embed_pending = 1;
+  cstr_free(&name);
+}
+
 static int pragma_parse(TCCState *s1)
 {
   next_nomacro();
@@ -4686,6 +4733,22 @@ static int pragma_parse(TCCState *s1)
     {
       pp_yasc_c_header(s1);
       return 0; /* tcc -E too: the lines in between are there, preprocessed */
+    }
+    if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "import"))
+    {
+      if (s1->output_type == TCC_OUTPUT_PREPROCESS)
+      {
+        /* tcc -E: keep the line for the compile of the output */
+        unget_tok(' ');
+        unget_tok(TOK_yasc);
+        unget_tok(' ');
+        unget_tok(TOK_PRAGMA);
+        unget_tok('#');
+        unget_tok(TOK_LINEFEED);
+        return 1;
+      }
+      pp_yasc_import(s1);
+      return 1;
     }
     /* `#pragma yasc` alone: the file is yasc */
     pp_yasc_file(s1);

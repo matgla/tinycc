@@ -3740,6 +3740,7 @@ static const FlagDef options_W[] = {
     {offsetof(TCCState, warn_redundant_view), WD_SAFE, "redundant-view"},
     /* yasc: `const` on any level an in parameter points to (const anyway) */
     {offsetof(TCCState, warn_redundant_const), WD_SAFE, "redundant-const"},
+    {offsetof(TCCState, warn_implicit_module_import), 0, "implicit-module-import"},
     /* yasc: `inout` wider than the body needs -- written before it is read
        on every path (out), or never written (in, the default) */
     {offsetof(TCCState, warn_param_access), WD_SAFE, "param-access"},
