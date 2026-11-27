@@ -266,6 +266,8 @@ ST_FUNC int tccgen_compile(TCCState *s1)
   /* yasc modules: check the exports again and write the interface */
   if (s1->yasc_module)
     yasc_module_finish(s1);
+  else if (s1->yasc_c_header_text.size)
+    tcc_warning("'#pragma yasc c_header' outside a module: no C header is written from this file");
   /* Drop the statics nothing live refers to, and define the objects whose
    * initializers were saved (-fdrop-unused-statics). */
   prune_unused_statics(s1);

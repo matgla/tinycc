@@ -4570,6 +4570,75 @@ static void pp_yasc_pragma(TCCState *s1, int on)
     file->yasc = on; /* an #include in between returns to it */
 }
 
+/* The text of lines FIRST..LAST (1-based) of the file PATH, appended to OUT.
+   0 when the file cannot be read or is shorter. */
+static int pp_file_lines(const char *path, int first, int last, CString *out)
+{
+  FILE *f = fopen(path, "rb");
+  int line = 1, c, ok;
+  if (!f)
+    return 0;
+  while (line <= last && (c = getc(f)) != EOF)
+  {
+    if (line >= first && c != '\r')
+      cstr_ccat(out, c);
+    if (c == '\n')
+      line++;
+  }
+  ok = line > last;
+  fclose(f);
+  return ok;
+}
+
+/* the line LINE of PATH has `c_header` and WORD in it: the line numbers
+   still name the file's own lines (no #line moved them) */
+static int pp_file_line_has(const char *path, int line, const char *word)
+{
+  CString cs;
+  int ok;
+  cstr_new(&cs);
+  ok = pp_file_lines(path, line, line, &cs);
+  cstr_ccat(&cs, 0);
+  ok = ok && strstr(cs.data, "c_header") && strstr(cs.data, word);
+  cstr_free(&cs);
+  return ok;
+}
+
+/* #pragma yasc c_header begin / end (tok is `c_header`): the main file's lines
+   in between are compiled as any others and also go, as they are written, into
+   the module's C header (-fmodule-header=): its macros, which a module cannot
+   export, and text for other compilers and targets.  The lines are read from
+   the file again at `end`: the preprocessor keeps no source text. */
+static void pp_yasc_c_header(TCCState *s1)
+{
+  int begin;
+  next_nomacro();
+  if (tok < TOK_IDENT || (strcmp(get_tok_str(tok, NULL), "begin") && strcmp(get_tok_str(tok, NULL), "end")))
+    tcc_error("'#pragma yasc c_header' takes 'begin' or 'end'");
+  begin = !strcmp(get_tok_str(tok, NULL), "begin");
+  if (s1->include_stack_ptr != s1->include_stack)
+    tcc_error("'#pragma yasc c_header' belongs in the module's own file, not in an #include'd one");
+  if (begin)
+  {
+    if (s1->yasc_c_header_line)
+      tcc_error("'#pragma yasc c_header begin' inside another (begun on line %d)", s1->yasc_c_header_line);
+    s1->yasc_c_header_line = file->line_num;
+    return;
+  }
+  if (!s1->yasc_c_header_line)
+    tcc_error("'#pragma yasc c_header end' without a begin");
+  begin = s1->yasc_c_header_line;
+  s1->yasc_c_header_line = 0;
+  /* only -fmodule-header= reads the text (an editor's stdin buffer has no file) */
+  if (!s1->module_header_dir || s1->syntax_only || s1->output_type == TCC_OUTPUT_PREPROCESS)
+    return;
+  if (!pp_file_line_has(file->true_filename, begin, "begin") ||
+      !pp_file_line_has(file->true_filename, file->line_num, "end"))
+    tcc_error("the lines of this '#pragma yasc c_header' block cannot be read back from '%s' (a #line moved them?)",
+              file->true_filename);
+  pp_file_lines(file->true_filename, begin + 1, file->line_num - 1, &s1->yasc_c_header_text);
+}
+
 static int pragma_parse(TCCState *s1)
 {
   next_nomacro();
@@ -4612,17 +4681,23 @@ static int pragma_parse(TCCState *s1)
   }
   else if (tok == TOK_yasc)
   {
+    next_nomacro();
+    if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "c_header"))
+    {
+      pp_yasc_c_header(s1);
+      return 0; /* tcc -E too: the lines in between are there, preprocessed */
+    }
+    /* `#pragma yasc` alone: the file is yasc */
     pp_yasc_file(s1);
     if (s1->output_type == TCC_OUTPUT_PREPROCESS)
     {
       /* tcc -E: keep it for the compile of the output */
+      unget_tok(TOK_yasc);
       unget_tok(' ');
       unget_tok(TOK_PRAGMA);
       unget_tok('#');
       unget_tok(TOK_LINEFEED);
     }
-    else
-      next_nomacro();
     return 1;
   }
   else if (tok == TOK_once)
@@ -6039,6 +6114,12 @@ redo_no_start:
       else if (s1->include_stack_ptr == s1->include_stack)
       {
         /* no include left : end of file. */
+        if (s1->yasc_c_header_line)
+        {
+          int line = s1->yasc_c_header_line;
+          s1->yasc_c_header_line = 0;
+          tcc_error("'#pragma yasc c_header begin' (line %d) has no '#pragma yasc c_header end'", line);
+        }
         tok = TOK_EOF;
       }
       else
@@ -8474,6 +8555,8 @@ ST_FUNC void preprocess_start(TCCState *s1, int filetype)
   s1->pp_marker_depth = 0;
   s1->warned_attributes = 0;
   dynarray_reset(&s1->yasc_includes, &s1->nb_yasc_includes);
+  cstr_reset(&s1->yasc_c_header_text);
+  s1->yasc_c_header_line = 0;
   /* -Wtautological-compare's operand hash: only while it can be wanted */
   fe_tokfp_on = ((s1->warn_tautological_compare | s1->warn_sizeof_pointer_memaccess) & WARN_ON) &&
                 !(filetype & (AFF_TYPE_ASM | AFF_TYPE_ASMPP));

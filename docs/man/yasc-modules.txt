@@ -156,6 +156,12 @@ C CALLERS
        with -ccompat and -IDIR; gcc takes the headers too. yasc code should
        import the module instead: the header has no qualifiers.
 
+       Lines between #pragma yasc c_header begin and #pragma yasc c_header
+       end in the module's own file are compiled as usual and also copied
+       into that header as written, not preprocessed: the macros a module
+       cannot export (#define MNTTAB "/etc/fstab"), or an #ifdef arm for
+       another compiler. The interface does not carry them.
+
 EXAMPLES
        Two modules and a program:
 
@@ -169,7 +175,8 @@ EXAMPLES
 
 NOTES
        Not yet: re-export (export import), several files per module,
-       exporting macros (use enum, const and export inline). Until the
+       exporting macros to importers (use enum, const and export inline;
+       for C callers, a #pragma yasc c_header block). Until the
        dialect is set per file, "the module" is the main file: declarations
        from an #include keep C linkage.
 

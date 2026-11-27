@@ -1992,6 +1992,8 @@ struct TCCState
   char **module_dirs;               /* -fmodule-dir=: where interfaces are written (the first) and read */
   unsigned char module_deps;        /* -fmodule-deps: print module/import lines, compile nothing */
   char *module_header_dir;          /* -fmodule-header=DIR: also write a module's C header there */
+  CString yasc_c_header_text;       /* the main file's `#pragma yasc c_header begin`..`end` lines, verbatim */
+  int yasc_c_header_line;           /* the open block's begin line, 0 when none is open */
   int nb_module_dirs;
   uint32_t warn_user[4];           /* options_W entries the command line set (by index) */
 

@@ -2768,6 +2768,7 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   dynarray_reset(&s1->yasc_includes, &s1->nb_yasc_includes);
   dynarray_reset(&s1->module_dirs, &s1->nb_module_dirs);
   tcc_free(s1->module_header_dir);
+  cstr_free(&s1->yasc_c_header_text);
 
   tcc_free(s1->tcc_lib_path);
   tcc_free(s1->soname);

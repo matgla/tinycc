@@ -311,9 +311,50 @@ in geom rebuilds geom.o only, a changed signature rebuilds its importers
     `export static inline` with its body; a body that uses `defer` cannot be C: an
     error, only with `-fmodule-header=`;
   - numbers keep their type (`4000000000ul`, `0xff...ull` as decimal with its
-    suffix), floating constants are written back with enough digits.
+    suffix), floating constants are written back with enough digits;
+  - the module's `#pragma yasc c_header begin` .. `#pragma yasc c_header end`
+    blocks, after the `#include`s and before the declarations (below).
   Written only when its bytes change, like the interface. yasc code should import
   the module rather than include its header: the header has no qualifiers.
+
+### Text for the C header only: `#pragma yasc c_header`
+
+A module cannot export a macro, and its C header is written after
+preprocessing, for one target. What C callers need beyond the declarations --
+the header's macros, an `#ifdef __x86_64__` arm for another compiler -- goes
+between two pragmas in the module's own file:
+
+```c
+module mntent;
+#include <stdio.h>
+
+#pragma yasc c_header begin
+#define MNTTAB "/etc/fstab"
+#define MNTOPT_RO "ro"
+#pragma yasc c_header end
+
+export char *?borrows(mnt) hasmntopt(struct mntent *mnt, char *opt);
+```
+
+- The lines in between are compiled as any others: the module itself uses
+  `MNTTAB`.
+- `-fmodule-header=` copies them into the header as they are written, not
+  preprocessed: macros stay macros, `#ifdef`s stay, an `#include` stays. Several
+  blocks are copied in their order, together, before the declarations.
+- The interface (`.ymi`) does not carry them: a yasc importer that needs the
+  macros includes the C header too (`import` and `#include` together compile).
+- Only in the module's own file (an `#include`d file: an error); `begin` inside a
+  block, an `end` without one, a block left open at the end of the file: errors.
+  Outside a module the lines are compiled and a warning says no header comes of
+  them (with `-fmodule-header=`).
+- The text is read back from the file at `end` (the preprocessor keeps no source
+  text), by line number: a `#line` that moves the lines is an error; stdin has no
+  file to read, so `-fmodule-header=` of stdin with a block is one too.
+  `-fsyntax-only` and `-E` read nothing (`-E` writes the lines in between,
+  preprocessed, without the two pragmas).
+- `#pragma yasc` alone still makes a C file yasc; `#pragma yasc c_header` does not.
+
+Tests: `tests/ir_tests/test_yasc_c_header_block.py`.
 
 ## Not in the first version
 
@@ -321,7 +362,8 @@ in geom rebuilds geom.o only, a changed signature rebuilds its importers
   module's interface imports is also visible to its importer. Hiding them needs a
   scope per import.
 - Several files per module, module partitions.
-- Exporting macros. Use `enum`, `static const`/`constexpr`, and `export inline`.
+- Exporting macros to yasc importers. Use `enum`, `static const`/`constexpr`, and
+  `export inline`; for C callers, a `#pragma yasc c_header` block.
 - Qualified access (`socket.open`): rejected in favour of flat C names.
 
 ## Implementation steps

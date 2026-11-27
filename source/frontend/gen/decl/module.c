@@ -1120,6 +1120,12 @@ static void yasc_header_write(TCCState *s1)
       cstr_ccat(&cs, *m == '.' ? '/' : *m);
     cstr_cat(&cs, ".h>\n", -1);
   }
+  /* the `#pragma yasc c_header` blocks, as they are written (tccpp.c) */
+  if (s1->yasc_c_header_text.size)
+  {
+    cstr_cat(&cs, "\n", -1);
+    cstr_cat(&cs, s1->yasc_c_header_text.data, s1->yasc_c_header_text.size);
+  }
   cstr_cat(&cs, "\n", -1);
   yasc_c_text(&cs, yasc_cheader);
   cstr_cat(&cs, "\n#endif\n", -1);
