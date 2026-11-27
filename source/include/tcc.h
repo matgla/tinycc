@@ -863,6 +863,9 @@ struct Sym
 #define YASC_MODULE_OWN 0x01
 #define YASC_EXPORT 0x02
 #define YASC_HAS_METHODS 0x04 /* a struct tag with yasc methods (decl/method.c) */
+/* a struct/union/enum tag the module's main file named first, defined or not:
+   importers know it as MODULE.tag (tag Syms only: -Wunused-* never marks one) */
+#define YASC_MODULE_TAG 0x08
 #define YASC_SLICE_NODE 0x80  /* a slice type's node (expr/yasc_slices.c): its type the element */
 /* -Wunused-* (frontend/gen/core/unused.c), in Sym.ymod of a variable, a
    parameter, a function or a label: set only while unused_on */
@@ -3998,6 +4001,15 @@ ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep);
 ST_INLN Sym *struct_find(int v);
 /* yasc modules (frontend/gen/decl/module.c): -fmodule-deps */
 ST_FUNC void yasc_module_scan(TCCState *s1);
+/* yasc module namespaces (module.c): with an alias registered (`import M;`,
+   `import M as c;`) next() hands identifiers to yasc_ns_next, which reads
+   `M.name` as the one token M's export is declared under; with a `*` import,
+   sym_find and struct_find fall back to yasc_star_sym for a plain name. */
+ST_DATA int yasc_ns_active;
+ST_DATA int yasc_star_len;
+ST_FUNC void yasc_ns_next(void);
+ST_FUNC Sym *yasc_star_sym(int v, int tag);
+ST_FUNC int yasc_ns_plain_tok(int v);
 ST_FUNC Sym *sym_tag_head(int v);
 ST_FUNC void sym_set_tag_head(int v, Sym *s);
 ST_FUNC Sym *sym_label_head(int v);

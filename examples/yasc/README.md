@@ -514,8 +514,14 @@ export vec2_t vec_add(vec2_t a, vec2_t b);
 ```
 
 ```c
-import lib.vec;
+import lib.vec;        /* lib.vec.vec2_t, lib.vec.vec_add(a, b) */
+import lib.vec as v;   /* or a short name: v.vec2_t, v.vec_add(a, b) */
+import lib.vec *;      /* or the plain names: vec2_t, vec_add(a, b) */
 ```
+
+The module's names stay apart from the file's own: it may have its own
+`vec2_t`. The symbols in the object files keep the plain C names
+(`vec_add`), so C code links against a module too.
 
 Compiling a module writes its interface (`lib/vec.ymi`), and compiling the
 importer reads it. `tcc -fmodule-deps` tells a build which order to use.
@@ -828,7 +834,9 @@ obj.m(x)  p->m(x)    call it: s__m(&obj, x), s__m(p, x)
 s.f(x)               a method without self (or any method, by name)
 module a.b;          this file is module a.b
 export DECL          visible to importers
-import a.b;          use module a.b
+import a.b;          use module a.b: a.b.f(), a.b.T
+import a.b as m;     ... as m.f(), m.T
+import a.b *;        ... as plain f(), T
 #embed "f" suffix(, 0)            a file's bytes, at compile time
 int ?owned(close) fd           a handle: close it once; invalid when < 0
 T *?owned(fclose) f          owned, released by fclose (not free)

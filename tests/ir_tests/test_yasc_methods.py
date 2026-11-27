@@ -269,11 +269,11 @@ def test_module_c_header(tmp_path):
 def test_module_importer(tmp_path):
     proc = _compile(tmp_path, MODULE, "-ccompat", "-fmodule-dir=ifc", name="pts.c")
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
-    proc = _yasc(tmp_path, "import pts;\nint f(void) { struct pt p = pt.make(1, 2); return p.sum() + p.neg() + p.twice(); }\n",
+    proc = _yasc(tmp_path, "import pts;\nint f(void) { struct pts.pt p = pts.pt.make(1, 2); return p.sum() + p.neg() + p.twice(); }\n",
                  "-fmodule-dir=ifc", "-O1")
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     # a private struct's methods are not in the interface
-    proc = _yasc(tmp_path, "import pts;\nint f(void) { struct hidden h = {1}; return h.get(); }\n", "-fmodule-dir=ifc")
+    proc = _yasc(tmp_path, "import pts;\nint f(void) { struct pts.hidden h = {1}; return h.get(); }\n", "-fmodule-dir=ifc")
     assert proc.returncode != 0
 
 

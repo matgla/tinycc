@@ -426,6 +426,15 @@ void yasc_pp_store(const SValue *dst, const SValue *val)
   (void)val;
 }
 
+/* decl/module.c: no `import M *` names here */
+int yasc_star_len;
+Sym *yasc_star_sym(int v, int tag)
+{
+  (void)v;
+  (void)tag;
+  return NULL;
+}
+
 /* op/ubsan.c: -fsanitize handlers, a store's kind */
 void ubsan_access_kind(const SValue *lv, int kind)
 {

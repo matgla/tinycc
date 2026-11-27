@@ -501,8 +501,12 @@ location from C).  Details: `docs/yasc_default_args.md`.
 ```c
 module lib.vec;                                  /* this file is a module */
 export vec2_t vec_add(vec2_t a, vec2_t b);       /* private unless exported */
-import lib.vec;                                  /* instead of #include */
+import lib.vec;                                  /* instead of #include: lib.vec.vec_add() */
+import lib.vec as v;                             /* v.vec_add(), v.vec2_t */
+import lib.vec *;                                /* vec_add(), vec2_t */
 ```
+
+The C symbols keep the plain names (`vec_add`) whichever way a file names them.
 
 ## Regular C from yasc
 

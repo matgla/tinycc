@@ -1199,6 +1199,10 @@ void struct_decl(CType *type, int u)
   {
     /* struct already defined ? return it */
     s = struct_find(v);
+    /* a tag of this name defined (or declared alone) here hides one an
+       `import M *` brought */
+    if (s && (s->v & ~SYM_STRUCT) != v && (tok == '{' || tok == ';'))
+      s = NULL;
     if (!s && (v == TOK___yasc_src || v == TOK___yasc_src_fn) && u == VT_STRUCT)
       s = (yasc_src_tag(), struct_find(v)); /* @src()'s types, made when first named (builtin/misc.c) */
     if (s && (s->sym_scope == local_scope || (tok != '{' && tok != ';')))
@@ -1222,6 +1226,8 @@ void struct_decl(CType *type, int u)
   /* we put an undefined size for struct/union */
   s = sym_push(v | SYM_STRUCT, &type1, 0, bt ? 0 : -1);
   s->r = 0; /* default alignment is zero as gcc */
+  if (tcc_state->yasc_module && !local_stack && yasc_in_main_file())
+    s->ymod |= YASC_MODULE_TAG; /* a module's tag, maybe only declared */
 do_decl:
   type->t = s->type.t;
   type->ref = s;

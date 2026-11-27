@@ -1606,6 +1606,12 @@ int decl(int l)
 #endif
       }
 
+      /* a yasc module's export, declared in its importer under its
+         qualified name (`M.f`, decl/module.c): the symbol keeps the C name */
+      if (!ad.asm_label && l == VT_CONST && !(type.t & (VT_TYPEDEF | VT_STATIC)) && v >= TOK_IDENT &&
+          v < SYM_FIRST_ANOM && !(ad.asm_label = yasc_ns_plain_tok(v)))
+        yasc_ns_check_symbol(v); /* the importer's own: no export's C name */
+
       /* malloc, nonnull, returns_nonnull: into the types (attribute.c) */
       if (ad.attr_malloc || ad.attr_nonnull || ad.attr_nonnull_all)
         attr_apply_pointer_facts(&type, &ad, own_functype);

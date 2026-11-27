@@ -436,3 +436,9 @@ int tcc_attribute_supported(int t)
   (void)t;
   return 0;
 }
+
+/* yasc module namespaces (frontend/gen/decl/module.c): no import here */
+int yasc_ns_active;
+void yasc_ns_next(void)
+{
+}

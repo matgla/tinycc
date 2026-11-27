@@ -25,7 +25,7 @@ preprocessing), so macros never cross a module boundary in either direction.
 
 | Question | Decision |
 |---|---|
-| How imported names are seen | **Flat, plain C names.** `import net.socket;` puts the module's exports in the importer's file scope. Object symbols keep their C names (no mangling), so C code links against a yasc module directly. Two imports that export the same name are an error at the second import. |
+| How imported names are seen | **Through the module's name** (2026-11-27, replacing the first version's flat names): `import net.socket;` names the exports `net.socket.sock_open`, `import net.socket as s;` `s.sock_open`, `import net.socket *;` plain `sock_open`. Object symbols keep their plain C names (no mangling), so C code links against a yasc module directly -- and two modules exporting one function name still clash at link time. |
 | What a module exports | **Explicit `export`.** Private by default: a declaration without `export` gets internal linkage (as if `static`), so private helpers of two modules never clash at link time. Types, typedefs and enums need `export` too. |
 | Where the interface comes from | **A binary interface file** (`.ymi`) written when the module is compiled and read by importers. Modules must be built before their importers. |
 
@@ -46,14 +46,17 @@ int parse_port(const char *s) { ... }   /* private: internal linkage */
 ```
 
 ```c
-import net.socket;
+import net.socket;          /* net.socket.NAME */
+import net.addr as addr;    /* addr.NAME */
 
 int main(void)
 {
-    sock_t *?owned s = sock_open(addr_any());
+    net.socket.sock_t *?owned s = net.socket.sock_open(addr.any());
     ...
 }
 ```
+
+`import net.socket *;` would give the plain names instead (`sock_t`, `sock_open`).
 
 - `module`, `import` and `export` are keywords only in yasc (`-std=yasc`, `#pragma yasc`,
   or safe mode without `-ccompat`), and even there only where a file-scope declaration
@@ -63,14 +66,62 @@ int main(void)
   private-by-default rule. A yasc file without `module` (a program's `main.yc`) keeps
   C linkage rules and can `import` but not `export`.
 - `import NAME;` is allowed at file scope only. Importing a module twice in one unit
-  is a no-op (identity = module name). A module's imports are loaded before it, so
-  importing `shapes` (which imports `geom`) gives you `geom` too. Modules that import
-  each other are an error, naming the pair.
+  loads it once (identity = module name); each import adds its own way of naming it.
+  A module's imports are loaded before it, so importing `shapes` (which imports
+  `geom`) loads `geom` too -- shapes' declarations need its types -- but the importer
+  names geom's exports only after its own `import geom;` (otherwise `geom.x` says
+  "module 'geom' is not imported here"). Modules that import each other are an error,
+  naming the pair.
+- See "Namespaces" below for the three forms of `import`.
 - `export` goes in front of a file-scope declaration: functions, globals, `typedef`,
   `struct`/`union`/`enum` definitions and tags, `enum` constants (via their enum).
   `export` with `static` is an error. `export inline` (or `export static inline`) puts
   the body in the interface, so importers can inline it.
 - One file is one module. Dotted names map to paths: `net.socket` is `net/socket.ymi`.
+
+## Namespaces
+
+| Import | The importer writes | |
+|---|---|---|
+| `import lib.vec;` | `lib.vec.vec2_t`, `lib.vec.vec_add(a, b)`, `struct lib.vec.vec2`, `lib.vec.AXIS_X` | the module's name, dotted as written |
+| `import lib.vec as v;` | `v.vec2_t`, `v.vec_add(a, b)` | an alias (one identifier) |
+| `import lib.vec *;` | `vec2_t`, `vec_add(a, b)` | the plain names |
+
+A module can be imported in several of these ways at once. The importer's own
+names never collide with a module's: it may declare its own `vec2_t`, `struct
+vec2`, or a local `count` next to `lib.vec.count`.
+
+- **What a name is.** An export of module `M` is declared in its importers as the one
+  identifier `M.name` -- a '.' no source identifier contains. The interface writer
+  spells the module's own file-scope names (and tags, enumerators, a method's
+  `TAG__NAME`) that way in the `.ymi` (format version 2); members, parameters,
+  locals and regular-C names (`size_t`) stay as they are. A name the module itself
+  reached through another module (`g.pt_t`, or plain under `import geom *`) is
+  written as that module's `geom.pt_t`, so an interface never depends on how its
+  importer names the modules.
+- **The C symbol** of an exported function or object is the plain name: the importer
+  gives `M.name` the asm label `name` (decl.c). `-fmodule-header=` writes plain
+  names too.
+- **Reading `alias.name`.** With aliases registered, `next()` hands each identifier
+  that starts one to `yasc_ns_next` (module.c), which reads `alias . name` (a dotted
+  alias part by part, the longest alias winning) and makes it the token `M.name`,
+  so every part of the parser -- types, tags (`struct v.vec2`), expressions, yasc
+  static method calls (`v.vec2.make()`) -- sees one name. Not after `.` or `->` (a
+  member), not while an interface is replayed, and not when a variable or type of
+  that name is in scope (it hides the alias, as a local hides a global). An
+  unknown `alias.nosuch` is "module 'lib.vec' has no export 'nosuch'".
+- **`import M *`**: `sym_find` and `struct_find` fall back, for a name that is not
+  declared, to the `*` modules' `M.name` (`yasc_star_sym`). The file's own
+  declarations hide them; a name two `*` modules export is "exported by more than
+  one module imported with '*'" where it is used.
+- **Diagnostics.** A plain use of an export that is not imported plainly is
+  "'count' undeclared: module lib.vec exports it, write lib.vec.count" (or the
+  alias). A file-scope function or object of the importer's main file whose name is
+  an export's C symbol is an error ("rename it or make it static"); a header's
+  declaration of the same function is regular C's business and is left alone.
+- Tests: `test_yasc_modules.py` (`test_namespace_*`), `test_qemu.py`
+  (`test_yasc_modules_run`, `test_yasc_methods_module_run`,
+  `test_yasc_modules_example` use all three forms).
 
 ## File names
 
@@ -134,7 +185,7 @@ Layout (little-endian):
 
 ```
 magic "YMI1"
-u32 format version (1)
+u32 format version (2: the module's names written M.name; 1 was the flat names)
 str compiler id: "tcc VERSION ptrN longN ldN ucN fabiN" -- version and the ABI
     facts that change layout; a mismatch makes the reader say "rebuild it"
 str module name
@@ -358,13 +409,13 @@ Tests: `tests/ir_tests/test_yasc_c_header_block.py`.
 
 ## Not in the first version
 
-- Re-export (`export import`). Imports are transitively visible for now: what a
-  module's interface imports is also visible to its importer. Hiding them needs a
-  scope per import.
+- Re-export (`export import`). A module's imports are loaded for its importer but
+  not named there: the importer imports them itself.
 - Several files per module, module partitions.
 - Exporting macros to yasc importers. Use `enum`, `static const`/`constexpr`, and
   `export inline`; for C callers, a `#pragma yasc c_header` block.
-- Qualified access (`socket.open`): rejected in favour of flat C names.
+- Mangled symbols (two modules exporting one function name in one program): the
+  C symbol is the plain name, for C callers.
 
 ## Implementation steps
 

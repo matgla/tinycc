@@ -793,13 +793,16 @@ static void count(void);        /* private */
 int helper(int v) @{ return v; @} /* private too: no export */
 @end example
 
-@noindent and another file uses it with @code{import lib.vec;}. @code{module},
+@noindent and another file uses it with @code{import lib.vec;}, naming its
+exports @code{lib.vec.vec_add}, with @code{import lib.vec as v;} (@code{v.vec_add})
+or with @code{import lib.vec *;} (plain @code{vec_add}). @code{module},
 @code{import} and @code{export} are keywords only where a file-scope declaration
 starts, in the main file of a yasc unit; elsewhere they stay names.
 
 @itemize
 @item A module's file-scope declarations are private (internal linkage) unless
-they say @code{export}. Exported names keep their C symbol names.
+they say @code{export}. Exported names keep their C symbol names, however the
+importer names them, so C code links against a module.
 @item An export may not use a private type by value; behind a pointer a struct
 can stay opaque (@code{export typedef struct h h_t;}). An exported inline
 function may only use exported names.

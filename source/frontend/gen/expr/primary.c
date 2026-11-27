@@ -1904,6 +1904,7 @@ tok_next:
       }
 
       const char *name = get_tok_str(t, NULL);
+      yasc_ns_undeclared(t); /* a module's export, not named by its module */
       if (tok != '(')
         tcc_undeclared(t, name); /* once per function (core/recover.c) */
       /* for simple function calls, we tolerate undeclared

@@ -969,6 +969,8 @@ void yasc_ymi_compiler_id(char *buf, int size);
 void yasc_module_finish(TCCState *s1);
 void yasc_module_reset(void);
 void yasc_check_export_members(Sym *s);
+void yasc_ns_undeclared(int v);
+void yasc_ns_check_symbol(int v);
 
 /* --- decl/method.c --- */
 extern int yasc_method_cur_kind, yasc_method_cur_tag, yasc_method_cur_name;

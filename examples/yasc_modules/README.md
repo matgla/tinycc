@@ -8,8 +8,8 @@ Two modules and two programs that use them:
 | File | What it is |
 |---|---|
 | `vec.c` | module `lib.vec`: a vector type, an enum, an exported object, functions, a private helper, an `export inline` |
-| `shapes.c` | module `shapes`: imports `lib.vec`, adds rectangles and an `export static inline` |
-| `main.c` | a yasc program: `import shapes;` (which brings `lib.vec` too) |
+| `shapes.c` | module `shapes`: `import lib.vec as v;`, adds rectangles and an `export static inline` |
+| `main.c` | a yasc program: `import shapes;` (names `shapes.rect_make`...) and `import lib.vec *;` |
 | `c_main.c` | a plain C program using the same modules through generated C headers |
 | `Makefile` | builds it all, in the right order, from what the sources say |
 
@@ -73,6 +73,25 @@ Everything at file scope in a module is private unless it says `export`:
 - An export cannot use a private type by value, but a struct can stay opaque
   behind a pointer: `export typedef struct handle handle_t;` with the body
   private.
+
+### Names: `shapes.rect_make`
+
+An import names the module's exports through the module:
+
+- `import shapes;` -- `shapes.rect_make(...)`, `shapes.rect_t`; a dotted module
+  the same way: `import lib.vec;` gives `lib.vec.vec2_t`.
+- `import lib.vec as v;` -- a shorter name: `v.vec2_t`, `v.vec_add(...)`
+  (`shapes.c`).
+- `import lib.vec *;` -- the plain names, as C would see them: `vec2_t`,
+  `vec_get`, `AXIS_X` (`main.c`).
+
+So a module's names never collide with the importer's own: `main.c` could have
+its own `rect_t`. The symbols in the object files are still the plain C names
+(`rect_make`), which is why C callers can link against a module; two modules
+that export the same function name still clash at link time.
+
+Importing `shapes` loads `lib.vec` too (shapes' declarations need it), but
+`main.c` names `lib.vec`'s exports only because it imports `lib.vec` itself.
 
 ### Macros do not cross an import
 

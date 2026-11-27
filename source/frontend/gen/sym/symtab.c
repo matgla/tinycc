@@ -1140,7 +1140,10 @@ ST_FUNC void sym_heads_free(void)
 /* structure lookup */
 ST_INLN Sym *struct_find(int v)
 {
-  return sym_tag_head(v);
+  Sym *s = sym_tag_head(v);
+  if (!s && yasc_star_len)
+    s = yasc_star_sym(v, 1);
+  return s;
 }
 
 /* find an identifier */
@@ -1158,6 +1161,9 @@ ST_INLN Sym *sym_find(int v)
     return tcc_predef_protos_armed ? tccgen_predef_proto_find_unseen(v + TOK_IDENT) : NULL;
   if (SYM_IS_PARKED(ts->sym_identifier))
     return sym_unpark(ts);
+  /* a name a yasc `import M *;` brought in: M's export (decl/module.c) */
+  if (!ts->sym_identifier && yasc_star_len)
+    return yasc_star_sym(v + TOK_IDENT, 0);
   return ts->sym_identifier;
 }
 

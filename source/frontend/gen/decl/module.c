@@ -67,6 +67,40 @@ static int nb_yasc_module_imports;
 /* > 0 while an interface is being read */
 static int yasc_import_depth;
 
+/* Namespaces.  An export of module M is declared in its importers as the one
+ * identifier `M.name` (a '.' no source identifier has): the interface writer
+ * spells the module's own file-scope names so, and an importer's `M.name`,
+ * `c.name` (import M as c) or plain `name` (import M *) reads as it.  The C
+ * symbol keeps the plain name (decl.c sets it as the asm label). */
+typedef struct YascLoaded
+{
+  char *name;
+  int *own; /* its exports' qualified names, from its interface */
+  int nb_own;
+  int first; /* the token of its name's first part */
+} YascLoaded;
+static YascLoaded **yasc_loaded;
+static int nb_yasc_loaded;
+/* what the unit names a module by: `import a.b;` -> "a.b", `as c` -> "c" */
+typedef struct YascAlias
+{
+  char *path;
+  YascLoaded *mod;
+  int first; /* the token of its first part */
+} YascAlias;
+static YascAlias **yasc_aliases;
+static int nb_yasc_aliases;
+int yasc_ns_active; /* aliases exist: next() calls yasc_ns_next */
+/* `import M *;`: plain name - TOK_IDENT -> M.name, -1 when two such modules
+   export it; yasc_star_len is its size */
+static int *yasc_star_map;
+int yasc_star_len;
+static int yasc_ns_busy, yasc_ns_last;
+/* every loaded module's exports: plain name - TOK_IDENT -> M.name (the
+   last module loaded), for diagnostics */
+static int *yasc_export_map;
+static int yasc_export_len;
+
 static void yasc_export_finish(void);
 
 int yasc_in_main_file(void)
@@ -112,8 +146,10 @@ static void yasc_module_decl(void)
   TCCState *s1 = tcc_state;
   char *name;
 
+  yasc_ns_busy = 1;
   next();
   name = yasc_module_name();
+  yasc_ns_busy = 0;
   if (s1->yasc_module)
   {
     tcc_free(name);
@@ -130,21 +166,58 @@ static void yasc_module_decl(void)
   skip(';');
 }
 
-static void yasc_import(TCCState *s1, const char *name, const char *via);
+static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via);
+static void yasc_alias_add(const char *path, YascLoaded *m);
+static void yasc_star_add(YascLoaded *m);
 
+static int yasc_is_word(int t, const char *w)
+{
+  return t >= TOK_UIDENT && !strcmp(get_tok_str(t, NULL), w);
+}
+
+/* `import NAME;` (its exports are NAME.x), `import NAME as ID;` (ID.x) or
+   `import NAME *;` (plain x) */
 static void yasc_import_decl(void)
 {
-  char *name;
+  char *name, *alias = NULL;
+  int star = 0;
+  YascLoaded *m;
 
+  /* the module's name is no `alias.name` */
+  yasc_ns_busy = 1;
   next();
   name = yasc_module_name();
+  if (yasc_is_word(tok, "as"))
+  {
+    next();
+    if (tok < TOK_UIDENT)
+    {
+      tcc_free(name);
+      yasc_ns_busy = 0;
+      expect("a name after 'as'");
+    }
+    alias = tcc_strdup(get_tok_str(tok, NULL));
+    next();
+  }
+  else if (tok == '*')
+  {
+    star = 1;
+    next();
+  }
+  yasc_ns_busy = 0;
   if (tok != ';')
   {
     tcc_free(name);
+    tcc_free(alias);
     expect("';' after the module name");
   }
-  yasc_import(tcc_state, name, NULL);
+  m = yasc_import(tcc_state, name, NULL);
+  if (star)
+    yasc_star_add(m);
+  else
+    yasc_alias_add(alias ? alias : name, m);
   tcc_free(name);
+  tcc_free(alias);
   skip(';');
 }
 
@@ -314,6 +387,345 @@ void yasc_export_tag(Sym *s)
   if (!(s->ymod & YASC_EXPORT))
     dynarray_add(&yasc_exports, &nb_yasc_exports, s);
   s->ymod |= YASC_EXPORT;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Namespaces */
+
+/* MODULE.NAME as a token */
+static int yasc_ns_tok(const char *module, const char *name)
+{
+  CString cs;
+  int t;
+  cstr_new(&cs);
+  cstr_cat(&cs, module, -1);
+  cstr_ccat(&cs, '.');
+  cstr_cat(&cs, name, -1);
+  t = tok_alloc(cs.data, cs.size)->tok;
+  cstr_free(&cs);
+  return t;
+}
+
+/* A module's export as its importers declare it (M.name): 1.  Source
+   identifiers have no '.'. */
+static int yasc_ns_qualified(int t)
+{
+  return t >= TOK_UIDENT && nb_yasc_loaded && strchr(get_tok_str(t, NULL), '.');
+}
+
+/* M.name -> name, the C symbol's name; 0 for any other identifier */
+ST_FUNC int yasc_ns_plain_tok(int v)
+{
+  const char *n, *d;
+  if (!nb_yasc_loaded || v < TOK_UIDENT)
+    return 0;
+  n = get_tok_str(v, NULL);
+  d = strrchr(n, '.');
+  return d ? tok_alloc(d + 1, strlen(d + 1))->tok : 0;
+}
+
+static YascLoaded *yasc_loaded_find(const char *name)
+{
+  int i;
+  for (i = 0; i < nb_yasc_loaded; i++)
+    if (!strcmp(yasc_loaded[i]->name, name))
+      return yasc_loaded[i];
+  return NULL;
+}
+
+/* The alias spelled PATH, or NULL; *PREFIX: some alias starts with PATH. */
+static YascAlias *yasc_alias_find(const char *path, int *prefix)
+{
+  size_t n = strlen(path);
+  YascAlias *found = NULL;
+  int i;
+  *prefix = 0;
+  for (i = 0; i < nb_yasc_aliases; i++)
+  {
+    YascAlias *a = yasc_aliases[i];
+    if (!strcmp(a->path, path))
+      found = a;
+    else if (!strncmp(a->path, path, n) && a->path[n] == '.')
+      *prefix = 1;
+  }
+  return found;
+}
+
+static void yasc_alias_add(const char *path, YascLoaded *m)
+{
+  YascAlias *a;
+  const char *dot = strchr(path, '.');
+  int prefix;
+
+  a = yasc_alias_find(path, &prefix);
+  if (a)
+  {
+    if (a->mod != m)
+      tcc_error("'%s' already names module '%s'", path, a->mod->name);
+    return;
+  }
+  a = tcc_mallocz(sizeof *a);
+  a->path = tcc_strdup(path);
+  a->mod = m;
+  a->first = tok_alloc(path, dot ? dot - path : (int)strlen(path))->tok;
+  dynarray_add(&yasc_aliases, &nb_yasc_aliases, a);
+  yasc_ns_active = 1;
+}
+
+/* *MAP[PLAIN - TOK_IDENT] = Q, growing it; returns the slot */
+static int *yasc_plain_slot(int **map, int *len, int plain)
+{
+  const int i = plain - TOK_IDENT;
+  if (i >= *len)
+  {
+    const int n = (i + 1) * 2;
+    *map = tcc_realloc(*map, n * sizeof(int));
+    memset(*map + *len, 0, (n - *len) * sizeof(int));
+    *len = n;
+  }
+  return *map + i;
+}
+
+/* `import M *;`: M's exports by their plain names too */
+static void yasc_star_add(YascLoaded *m)
+{
+  int i;
+  for (i = 0; i < m->nb_own; i++)
+  {
+    const int q = m->own[i];
+    int *slot = yasc_plain_slot(&yasc_star_map, &yasc_star_len, yasc_ns_plain_tok(q));
+    if (!*slot)
+      *slot = q;
+    else if (*slot != q)
+      *slot = -1; /* two modules: write which */
+  }
+}
+
+/* sym_find / struct_find found nothing for V: an `import M *` name */
+__attribute__((noinline)) ST_FUNC Sym *yasc_star_sym(int v, int tag)
+{
+  const int i = v - TOK_IDENT;
+  int q;
+  if (i < 0 || i >= yasc_star_len || (q = yasc_star_map[i]) <= 0)
+    return NULL;
+  return tag ? sym_tag_head(q) : sym_find(q);
+}
+
+/* A file-scope declaration of V with a C symbol in the main file of a unit
+   that loaded modules: a module's export of that name is the same C symbol. */
+void yasc_ns_check_symbol(int v)
+{
+  int q;
+  Sym *s;
+  /* a header's declaration of the same function is regular C's business */
+  if (!yasc_export_len || v < TOK_IDENT || v - TOK_IDENT >= yasc_export_len ||
+      !(q = yasc_export_map[v - TOK_IDENT]) || !yasc_in_main_file())
+    return;
+  s = sym_find(q);
+  if (!s || (s->type.t & (VT_TYPEDEF | VT_STATIC)) || IS_ENUM_VAL(s->type.t))
+    return;
+  tcc_error("'%s' is also the C symbol of %s, an export of an imported module: rename it or make it static",
+            get_tok_str(v, NULL), get_tok_str(q, NULL));
+}
+
+/* "'x' undeclared" in an importer: a module it loaded exports x */
+void yasc_ns_undeclared(int v)
+{
+  char buf[256];
+  int i;
+  const char *name;
+
+  if (!nb_yasc_loaded || v < TOK_IDENT)
+    return;
+  name = get_tok_str(v, NULL);
+  if (v - TOK_IDENT < yasc_star_len && yasc_star_map[v - TOK_IDENT] < 0)
+    tcc_error("'%s' is exported by more than one module imported with '*': write which (MODULE.%s)", name, name);
+  snprintf(buf, sizeof buf, "%s", name);
+  for (i = 0; i < nb_yasc_loaded; i++)
+  {
+    YascLoaded *m = yasc_loaded[i];
+    int j, q = yasc_ns_tok(m->name, buf);
+    for (j = 0; j < m->nb_own; j++)
+      if (m->own[j] == q)
+        break;
+    if (j == m->nb_own)
+      continue;
+    for (j = 0; j < nb_yasc_aliases; j++)
+      if (yasc_aliases[j]->mod == m)
+        tcc_error("'%s' undeclared: module %s exports it, write %s.%s", buf, m->name, yasc_aliases[j]->path, buf);
+    tcc_error("'%s' undeclared: module %s exports it, but this file does not import it (another module "
+              "brought it in): import %s",
+              buf, m->name, m->name);
+  }
+}
+
+/* An error while next() reads a qualified name */
+static void yasc_ns_error(const char *fmt, const char *a, const char *b)
+{
+  yasc_ns_busy = 0;
+  tcc_error(fmt, a, b);
+}
+
+/* tok is FIRST, the first part of an alias: read `ALIAS.name` as the token
+   M.name, or leave FIRST alone when no '.' follows.  A longer alias wins
+   (`a.b.x` with `import a; import a.b;` is a.b's x). */
+static void yasc_ns_qualify(int first)
+{
+  CString path, ext;
+  YascAlias *a, *na, *outer = NULL;
+  int prefix, x, q;
+
+  next();
+  if (tok != '.')
+  {
+    unget_tok(first);
+    return;
+  }
+  cstr_new(&path);
+  cstr_cat(&path, get_tok_str(first, NULL), -1);
+  cstr_ccat(&path, 0);
+  a = yasc_alias_find(path.data, &prefix);
+  for (;;)
+  {
+    /* tok is the '.' after PATH */
+    next();
+    if (tok < TOK_IDENT)
+      yasc_ns_error("a name after '%s.' expected%s", path.data, "");
+    x = tok;
+    cstr_new(&ext);
+    cstr_cat(&ext, path.data, path.size - 1);
+    cstr_ccat(&ext, '.');
+    cstr_cat(&ext, get_tok_str(x, NULL), -1);
+    cstr_ccat(&ext, 0);
+    na = yasc_alias_find(ext.data, &prefix);
+    if (!na && !prefix)
+    {
+      cstr_free(&ext);
+      break; /* x is a's */
+    }
+    /* a longer module name, or x of A */
+    outer = a;
+    cstr_free(&path);
+    path = ext;
+    a = na;
+    next();
+    if (tok == '.')
+      continue;
+    if (!outer)
+      yasc_ns_error(a ? "'%s' names a module: write %s.NAME" : "no module '%s' is imported%s", path.data,
+                    a ? path.data : "");
+    a = outer;
+    q = yasc_ns_tok(a->mod->name, get_tok_str(x, NULL));
+    if (!sym_find(q) && !sym_tag_head(q))
+      yasc_ns_error("module '%s' has no export '%s'", a->mod->name, get_tok_str(x, NULL));
+    cstr_free(&path);
+    unget_tok(q);
+    return;
+  }
+  if (!a)
+  {
+    if (yasc_loaded_find(path.data))
+      yasc_ns_error("module '%s' is not imported here (another module loaded it): import %s", path.data, path.data);
+    yasc_ns_error("no module '%s' is imported%s", path.data, "");
+  }
+  q = yasc_ns_tok(a->mod->name, get_tok_str(x, NULL));
+  if (!sym_find(q) && !sym_tag_head(q))
+    yasc_ns_error("module '%s' has no export '%s'", a->mod->name, get_tok_str(x, NULL));
+  cstr_free(&path);
+  tok = q;
+}
+
+/* next() read an identifier or other token, with aliases registered.
+   noinline: next() is on the recursive parse path, its frame stays small. */
+__attribute__((noinline)) ST_FUNC void yasc_ns_next(void)
+{
+  const int t = tok, last = yasc_ns_last;
+  int i;
+
+  yasc_ns_last = t;
+  if (yasc_ns_busy || t < TOK_UIDENT || last == '.' || last == TOK_ARROW || yasc_import_depth)
+    return;
+  for (i = 0; i < nb_yasc_aliases; i++)
+    if (yasc_aliases[i]->first == t)
+      break;
+  /* a module loaded but not imported: `M.x` says so -- unless M is a tag
+     here (a yasc static method call, `vec.make()`) */
+  if (i == nb_yasc_aliases)
+  {
+    for (i = 0; i < nb_yasc_loaded; i++)
+      if (yasc_loaded[i]->first == t)
+        break;
+    if (i == nb_yasc_loaded || struct_find(t))
+      return;
+  }
+  /* a variable or type of that name hides the module */
+  if (sym_find(t))
+    return;
+  yasc_ns_busy = 1;
+  yasc_ns_qualify(t);
+  yasc_ns_busy = 0;
+  yasc_ns_last = tok;
+}
+
+static void yasc_ns_reset(void)
+{
+  int i;
+  for (i = 0; i < nb_yasc_loaded; i++)
+  {
+    tcc_free(yasc_loaded[i]->name);
+    tcc_free(yasc_loaded[i]->own);
+  }
+  dynarray_reset(&yasc_loaded, &nb_yasc_loaded);
+  for (i = 0; i < nb_yasc_aliases; i++)
+    tcc_free(yasc_aliases[i]->path);
+  dynarray_reset(&yasc_aliases, &nb_yasc_aliases);
+  tcc_free(yasc_star_map);
+  yasc_star_map = NULL;
+  yasc_star_len = 0;
+  tcc_free(yasc_export_map);
+  yasc_export_map = NULL;
+  yasc_export_len = 0;
+  yasc_ns_active = yasc_ns_busy = yasc_ns_last = 0;
+}
+
+/* The name an importer finds T by, in an export's piece: the module's own
+   file-scope names and tags as MODULE.T, a name an `import N *` brought as
+   N.T, anything else (a member, a local, regular C) as it is.  In a struct
+   or union body (IN_SBODY) a name is a member unless it is a typedef or an
+   enumerator. */
+static int yasc_iface_sym_name(Sym *s, int t)
+{
+  const int v = s->v & ~SYM_STRUCT;
+  if (v != t)
+    return v; /* `import N *` */
+  if ((s->v & SYM_STRUCT) ? (s->ymod & (YASC_MODULE_OWN | YASC_MODULE_TAG)) != 0
+                          : (s->ymod & YASC_MODULE_OWN) ||
+                                (IS_ENUM_VAL(s->type.t) && s->type.ref && (s->type.ref->ymod & YASC_MODULE_OWN)))
+    return yasc_ns_tok(tcc_state->yasc_module, get_tok_str(t, NULL));
+  return t;
+}
+
+static int yasc_iface_name(int t, int prev, int in_sbody, int is_tag)
+{
+  Sym *s;
+  if (t < TOK_IDENT || t >= SYM_FIRST_ANOM || prev == '.' || prev == TOK_ARROW || yasc_ns_qualified(t))
+    return t;
+  if (is_tag)
+  {
+    s = struct_find(t);
+    return s ? yasc_iface_sym_name(s, t) : t;
+  }
+  s = sym_find(t);
+  if (!s || (in_sbody && !(s->type.t & VT_TYPEDEF) && !IS_ENUM_VAL(s->type.t)))
+    return t;
+  return yasc_iface_sym_name(s, t);
+}
+
+/* A method marker's tag */
+static int yasc_iface_tag(int t)
+{
+  Sym *s = struct_find(t);
+  return s ? yasc_iface_sym_name(s, t) : t;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -555,7 +967,7 @@ static void yasc_export_finish(void)
   {
     /* importers register the method from its marker */
     tok_str_add(yasc_iface, TOK___yasc_method);
-    tok_str_add(yasc_iface, yasc_pending_method_tag);
+    tok_str_add(yasc_iface, yasc_iface_tag(yasc_pending_method_tag));
     tok_str_add(yasc_iface, yasc_pending_method_name);
     yasc_pending_method = 0;
   }
@@ -596,6 +1008,10 @@ static void yasc_export_finish(void)
      it says inout / out / drop / in, and whether it has had a '*' */
   uint32_t plist = 0;
   int pstart = 0, paccess = 0;
+  /* struct and union bodies open at each level, and a struct or union
+     keyword at SU_LEVEL still waiting for its body (yasc_iface_name) */
+  uint32_t sbody = 0;
+  int su_level = -1, su_body = 0, su_tag = 0;
   for (p = start; p < stop;)
   {
     const int in_body = yasc_pending_body_at >= 0 && p - start >= yasc_pending_body_at;
@@ -657,11 +1073,32 @@ static void yasc_export_finish(void)
       ; /* yasc `unused int x`: a parameter's declaration still starts */
     else
       pstart = 0;
+    const int in_sbody = level < 32 && ((sbody >> level) & 1);
+    /* after struct, union or enum: its tag (attributes may come between),
+       then maybe its body */
+    int is_tag = 0;
+    if (t == TOK_STRUCT || t == TOK_UNION || t == TOK_ENUM)
+      su_level = level, su_body = t != TOK_ENUM, su_tag = 1;
+    else if (level == su_level && t == '{')
+    {
+      if (su_body && level + 1 < 32)
+        sbody |= 1u << (level + 1);
+      su_level = -1;
+    }
+    else if (level == su_level && su_tag && t >= TOK_UIDENT)
+      is_tag = 1, su_tag = 0;
+    else if (level == su_level && t < TOK_IDENT && t != ')' && t != ':' &&
+             !(t == '(' && (prev == TOK_ATTRIBUTE1 || prev == TOK_ATTRIBUTE2 || prev == TOK_borrows)))
+      su_level = -1;
     if (t == '{' || t == '(' || t == '[')
       level++;
     else if (t == '}' || t == ')' || t == ']')
+    {
+      if (level < 32)
+        sbody &= ~(1u << level);
       level--;
-    tok_str_add2(yasc_iface, t, &cv);
+    }
+    tok_str_add2(yasc_iface, yasc_iface_name(t, prev, in_sbody, is_tag), &cv);
     const int prev_c = prev;
     prev = t;
     int c_drop = 0;
@@ -959,7 +1396,7 @@ static void yasc_ymi_write(TCCState *s1)
   yasc_ymi_tokens(&strings, &nb_strings, &words, &nb_words);
 
   yb_put(&out, "YMI1", 4);
-  yb_u32(&out, 1); /* format version */
+  yb_u32(&out, 2); /* format version: 2 = exports as MODULE.name */
   yb_str(&out, id, -1);
   yb_str(&out, s1->yasc_module, -1);
   yb_str(&out, yasc_module_src ? yasc_module_src : "", -1);
@@ -1011,6 +1448,13 @@ static void yasc_c_token(CString *cs, int t, CValue *cv)
   case TOK_CINT_I:
     tcc_error("-fmodule-header: an imaginary constant in an export");
   default:
+    if (t >= TOK_IDENT && t < SYM_FIRST_ANOM)
+    {
+      /* another module's export, M.name: C knows it as name */
+      const char *n = get_tok_str(t, NULL), *d = strrchr(n, '.');
+      cstr_cat(cs, d ? d + 1 : n, -1);
+      return;
+    }
     cstr_cat(cs, get_tok_str(t, cv), -1);
     switch (t)
     {
@@ -1189,6 +1633,7 @@ void yasc_module_reset(void)
   dynarray_reset(&yasc_module_imports, &nb_yasc_module_imports);
   yasc_import_depth = 0;
   yasc_pending_method = 0;
+  yasc_ns_reset();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1423,7 +1868,7 @@ static TokenString *yr_tokens(YRead *r, int *ids, uint32_t nb_ids)
  * file on the include stack, so nothing they declare is the importer's own.
  * Tokens replayed from a string are never macro-expanded: the importer's
  * macros cannot change the interface. */
-static void yasc_import(TCCState *s1, const char *name, const char *via)
+static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
 {
   char id[128], *path, *src, *mod, *got_id;
   unsigned char *buf;
@@ -1431,6 +1876,8 @@ static void yasc_import(TCCState *s1, const char *name, const char *via)
   YRead r;
   uint32_t i, n, nb_ids;
   int *ids, saved_tok;
+  YascLoaded *loaded;
+  size_t name_len;
   CValue saved_tokc;
   CString text;
   TokenString *body;
@@ -1438,7 +1885,7 @@ static void yasc_import(TCCState *s1, const char *name, const char *via)
   switch (yasc_import_state(name))
   {
   case 'D':
-    return;
+    return yasc_loaded_find(name);
   case 'L':
     tcc_error("modules import each other: '%s' imports '%s', which is still being imported", via, name);
   }
@@ -1469,7 +1916,7 @@ static void yasc_import(TCCState *s1, const char *name, const char *via)
   if (size < 8 || memcmp(buf, "YMI1", 4))
     yr_bad(&r);
   r.p += 4;
-  if (yr_u32(&r) != 1)
+  if (yr_u32(&r) != 2)
     tcc_error("'%s' has another interface format version: rebuild module '%s'", path, name);
   yasc_ymi_compiler_id(id, sizeof id);
   got_id = yr_strdup(&r);
@@ -1510,12 +1957,28 @@ static void yasc_import(TCCState *s1, const char *name, const char *via)
   if ((size_t)(r.end - r.p) / 4 < nb_ids)
     yr_bad(&r);
   ids = tcc_malloc((nb_ids ? nb_ids : 1) * sizeof(int));
+  loaded = tcc_mallocz(sizeof *loaded);
+  loaded->name = tcc_strdup(name);
+  name_len = strlen(name);
+  loaded->first = tok_alloc(name, strchr(name, '.') ? strchr(name, '.') - name : (int)name_len)->tok;
   for (i = 0; i < nb_ids; i++)
   {
     uint32_t len = yr_u32(&r);
     const char *s = yr_bytes(&r, len);
     ids[i] = tok_alloc(s, len)->tok;
+    /* NAME.x: an export of this module (the writer spells them so) */
+    if (len > name_len + 1 && !memcmp(s, name, name_len) && s[name_len] == '.' &&
+        !memchr(s + name_len + 1, '.', len - name_len - 1))
+    {
+      if (!(loaded->nb_own & (loaded->nb_own - 1)))
+        loaded->own = tcc_realloc(loaded->own, (loaded->nb_own ? 2 * loaded->nb_own : 1) * sizeof(int));
+      loaded->own[loaded->nb_own++] = ids[i];
+    }
   }
+  dynarray_add(&yasc_loaded, &nb_yasc_loaded, loaded);
+  yasc_ns_active = 1;
+  for (i = 0; i < (uint32_t)loaded->nb_own; i++)
+    *yasc_plain_slot(&yasc_export_map, &yasc_export_len, yasc_ns_plain_tok(loaded->own[i])) = loaded->own[i];
   body = yr_tokens(&r, ids, nb_ids);
   tcc_free(ids);
   if (r.p != r.end)
@@ -1553,6 +2016,7 @@ static void yasc_import(TCCState *s1, const char *name, const char *via)
   tokc = saved_tokc;
   yasc_import_mark(name, 'D');
   tcc_free(path);
+  return loaded;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1586,6 +2050,15 @@ ST_FUNC void yasc_module_scan(TCCState *s1)
       char *name;
       next();
       name = yasc_module_name();
+      /* import NAME as ID; / import NAME *; */
+      if (t == TOK_import && yasc_is_word(tok, "as"))
+      {
+        next();
+        if (tok >= TOK_UIDENT)
+          next();
+      }
+      else if (t == TOK_import && tok == '*')
+        next();
       if (tok == ';')
         fprintf(out, "%s %s\n", t == TOK_module ? "module" : "import", name);
       tcc_free(name);

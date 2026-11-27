@@ -6,7 +6,9 @@ NAME
 SYNOPSIS
        module NAME;                 the first declaration of a module's file
        export DECLARATION           visible to importers
-       import NAME;                 use a module
+       import NAME;                 use a module: NAME.x
+       import NAME as ID;           ... as ID.x
+       import NAME *;               ... as plain x
 
        tcc -c mod.yc                also writes the interface, NAME.ymi
        tcc -fmodule-deps FILE...    what each file is and imports
@@ -27,7 +29,18 @@ DESCRIPTION
 
        and another file says
 
-           import lib.vec;
+           import lib.vec;              /* lib.vec.vec_add(a, b) */
+           import lib.vec as v;         /* v.vec2_t, v.vec_add(a, b) */
+           import lib.vec *;            /* vec2_t, vec_add(a, b) */
+
+       An import names the module's exports through the module: its name
+       (dotted as written), an alias given with as, or with * the plain
+       names. The importer's own names never collide with a module's; a
+       variable or type of the module's name hides it. The symbols in the
+       object files keep the plain C names (vec_add), so C code links
+       against a module, and two modules that export one function name
+       still clash at link time; a function or object of the importer
+       named like an export's symbol is an error.
 
        A dotted NAME is a path: lib.vec is lib/vec.ymi. One file is one
        module.
@@ -84,8 +97,10 @@ INTERFACES
        directory, the -I directories, then the system include directories
        (where an installed library keeps its interfaces, next to its
        headers: /usr/include/stdint.ymi): first the modules it imports
-       (importing shapes brings the lib.vec it imports), then its headers,
-       then its declarations. A second import of a module does nothing.
+       (importing shapes loads the lib.vec it imports, but the importer
+       names lib.vec's exports only after its own import lib.vec), then its
+       headers, then its declarations. A module imported twice is loaded
+       once; each import adds its way of naming it.
 
        Macros never cross an import: an interface is replayed without macro
        expansion, so the importer's macros cannot change it, and the

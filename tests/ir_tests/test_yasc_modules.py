@@ -244,17 +244,19 @@ export struct __attribute__((packed)) packed_s { char c; int i; };
 export size_t len_of(const char *s);
 """
 
+# the module's own names as importers declare them: net.socket.NAME (members,
+# parameters and regular C names such as size_t stay as they are)
 IFACE_TEXT = (
-    "typedef struct sock sock_t ; "
-    "typedef struct point { int x , y ; } point_t ; "
-    "enum color { RED , GREEN = 5 } ; "
-    "sock_t * ? owned sock_open ( int port ) ; "
-    "extern int counter , other , arr [ 2 ] ; "
-    "point_t origin ( void ) ; "
-    "static inline int twice ( int v ) { return v * 2 + RED ; } "
-    "static inline int thrice ( int v ) { return v * 3 ; } "
-    "struct __attribute__ ( ( packed ) ) packed_s { char c ; int i ; } ; "
-    "size_t len_of ( const char * s ) ;"
+    "typedef struct net.socket.sock net.socket.sock_t ; "
+    "typedef struct net.socket.point { int x , y ; } net.socket.point_t ; "
+    "enum net.socket.color { net.socket.RED , net.socket.GREEN = 5 } ; "
+    "net.socket.sock_t * ? owned net.socket.sock_open ( int port ) ; "
+    "extern int net.socket.counter , net.socket.other , net.socket.arr [ 2 ] ; "
+    "net.socket.point_t net.socket.origin ( void ) ; "
+    "static inline int net.socket.twice ( int v ) { return v * 2 + net.socket.RED ; } "
+    "static inline int net.socket.thrice ( int v ) { return v * 3 ; } "
+    "struct __attribute__ ( ( packed ) ) net.socket.packed_s { char c ; int i ; } ; "
+    "size_t net.socket.len_of ( const char * s ) ;"
 )
 
 
@@ -274,7 +276,7 @@ def test_interface_contents(tmp_path, opt):
     proc = _module(tmp_path, IFACE_MODULE, opt)
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     d = _load_ymi(tmp_path / "net" / "socket.ymi")
-    assert d["version"] == 1 and d["module"] == "net.socket"
+    assert d["version"] == 2 and d["module"] == "net.socket"
     assert d["id"].startswith("tcc ")
     assert d["source"].endswith("m.c")
     assert d["includes"] == ["<stddef.h>", str((tmp_path / "local.h").resolve())]
@@ -286,7 +288,7 @@ def test_interface_contents(tmp_path, opt):
 def test_module_dir(tmp_path):
     proc = _module(tmp_path, "module a.b;\nexport int f(void);\n", "-fmodule-dir=" + str(tmp_path / "ifc"))
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
-    assert _load_ymi(tmp_path / "ifc" / "a" / "b.ymi")["text"] == "int f ( void ) ;"
+    assert _load_ymi(tmp_path / "ifc" / "a" / "b.ymi")["text"] == "int a.b.f ( void ) ;"
     assert not (tmp_path / "a").exists()
 
 
@@ -301,7 +303,7 @@ def test_interface_unchanged_keeps_its_time(tmp_path):
     assert ymi.stat().st_mtime_ns == 1_000_000_000  # a body edit leaves it alone
     assert _module(tmp_path, body.replace("int x", "long x")).returncode == 0
     assert ymi.stat().st_mtime_ns != 1_000_000_000  # a signature edit rewrites it
-    assert _load_ymi(ymi)["text"] == "int f ( long x ) ;"
+    assert _load_ymi(ymi)["text"] == "int a.f ( long x ) ;"
 
 
 def test_no_interface_under_syntax_only(tmp_path):
@@ -398,31 +400,38 @@ def _ok(proc):
 
 def test_import_records_imports(tmp_path):
     _ok(_cc(tmp_path, "a", "module a;\nexport typedef struct p { int x; } p_t;\n"))
-    _ok(_cc(tmp_path, "b", "module b;\nimport a;\nexport p_t twice(p_t v);\n"))
+    _ok(_cc(tmp_path, "b", "module b;\nimport a;\nexport a.p_t twice(a.p_t v);\n"))
     d = _load_ymi(tmp_path / "b.ymi")
     assert d["imports"] == ["a"]
-    assert d["text"] == "p_t twice ( p_t v ) ;"
-    # b's importer gets a too, and a second import is a no-op
-    _ok(_cc(tmp_path, "m", "import b;\nimport a;\nint f(void) { p_t v = {1}; return twice(v).x; }\n"))
+    assert d["text"] == "a.p_t b.twice ( a.p_t v ) ;"
+    # loading b loads a, but names a's exports only after its own import
+    _ok(_cc(tmp_path, "m", "import b;\nimport a;\nint f(void) { a.p_t v = {1}; return b.twice(v).x; }\n"))
+    assert _error(_cc(tmp_path, "m", "import b;\nint f(void) { return b.twice((struct a.p){1}).x; }\n")) == (
+        "module 'a' is not imported here (another module loaded it): import a")
+    # however b's source named a's names, its interface says a.NAME
+    _ok(_cc(tmp_path, "b", "module b;\nimport a as x;\nexport x.p_t twice(x.p_t v);\n"))
+    assert _load_ymi(tmp_path / "b.ymi")["text"] == "a.p_t b.twice ( a.p_t v ) ;"
+    _ok(_cc(tmp_path, "b", "module b;\nimport a *;\nexport p_t twice(p_t v);\n"))
+    assert _load_ymi(tmp_path / "b.ymi")["text"] == "a.p_t b.twice ( a.p_t v ) ;"
 
 
 def test_import_ignores_importer_macros(tmp_path):
     _ok(_cc(tmp_path, "a", "module a;\nexport struct p { int x; };\nexport int get(struct p *q);\n"))
     _ok(_cc(tmp_path, "m", "#define x 999\n#define get broken(\nimport a;\n#undef x\n#undef get\n"
-            "int f(struct p *q) { return q->x + get(q); }\n"))
+            "int f(struct a.p *q) { return q->x + a.get(q); }\n"))
 
 
 def test_import_includes_module_headers(tmp_path):
     (tmp_path / "h.h").write_text("typedef int handle_t;\n#define HANDLE_MAX 7\n")
     _ok(_cc(tmp_path, "a", "module a;\n#include \"h.h\"\nexport handle_t first(void);\n"))
     # the importer gets h.h's declarations, and its macros (legacy C is legacy)
-    _ok(_cc(tmp_path, "m", "import a;\nint f(void) { handle_t h = first(); return h + HANDLE_MAX; }\n"))
+    _ok(_cc(tmp_path, "m", "import a;\nint f(void) { handle_t h = a.first(); return h + HANDLE_MAX; }\n"))
 
 
 def test_import_dependency_file(tmp_path):
     ifc = tmp_path / "ifc"
     _ok(_cc(tmp_path, "a", "module a;\nexport int f(void);\n", f"-fmodule-dir={ifc}"))
-    _ok(_cc(tmp_path, "m", "import a;\nint g(void) { return f(); }\n", f"-fmodule-dir={ifc}",
+    _ok(_cc(tmp_path, "m", "import a;\nint g(void) { return a.f(); }\n", f"-fmodule-dir={ifc}",
             "-MD", "-MF", str(tmp_path / "m.d")))
     assert str(ifc / "a.ymi") in (tmp_path / "m.d").read_text()
 
@@ -444,11 +453,11 @@ def test_import_from_system_include_dir(tmp_path):
     # include directories (-isystem here; the sysroot's usr/include by default)
     sysinc = tmp_path / "sys"
     _ok(_cc(tmp_path, "a", "module a;\nexport typedef int sys_t;\n", f"-fmodule-dir={sysinc}"))
-    _ok(_cc(tmp_path, "m", "import a;\nsys_t f(void) { return 1; }\n", f"-isystem{sysinc}"))
+    _ok(_cc(tmp_path, "m", "import a;\na.sys_t f(void) { return 1; }\n", f"-isystem{sysinc}"))
     # -I comes first: its a.ymi wins over the system one
     loc = tmp_path / "loc"
     _ok(_cc(tmp_path, "a", "module a;\nexport typedef long loc_t;\n", f"-fmodule-dir={loc}"))
-    _ok(_cc(tmp_path, "m", "import a;\nloc_t f(void) { return 1; }\n", f"-I{loc}", f"-isystem{sysinc}"))
+    _ok(_cc(tmp_path, "m", "import a;\na.loc_t f(void) { return 1; }\n", f"-I{loc}", f"-isystem{sysinc}"))
 
 
 def test_import_itself(tmp_path):
@@ -497,11 +506,16 @@ def test_import_other_float_abi(tmp_path):
 
 
 def test_import_conflict_points_at_the_module(tmp_path):
+    # the importer's own `struct p` is no conflict (a's is a.p); a header the
+    # module includes is regular C, shared with the importer's
     _ok(_cc(tmp_path, "a", "module a;\nexport struct p { int x; };\n"))
-    proc = _cc(tmp_path, "m", "struct p { int y; };\nimport a;\n")
+    _ok(_cc(tmp_path, "m", "struct p { int y; };\nimport a;\nint f(struct a.p *q, struct p *r) { return q->x + r->y; }\n"))
+    (tmp_path / "h.h").write_text("typedef int handle_t;\n")
+    _ok(_cc(tmp_path, "a", 'module a;\n#include "h.h"\nexport handle_t get(void);\n'))
+    proc = _cc(tmp_path, "m", "typedef char handle_t;\nimport a;\n")
     assert proc.returncode != 0
     assert "m.c:3:\n" in proc.stderr, proc.stderr  # the import's line
-    assert "a.c:3: error: struct/union/enum already defined" in proc.stderr, proc.stderr
+    assert "h.h:1: error:" in proc.stderr, proc.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -577,10 +591,12 @@ def test_module_deps_orders_a_parallel_make(tmp_path):
         "export int moves = 0;\nexport int norm(point_t p) { return p.x + p.y; }\n"
     )
     (tmp_path / "shapes.c").write_text(
-        "#pragma yasc\nmodule shapes;\nimport lib.geom;\n"
-        "export int twice(point_t p) { moves++; return 2 * norm(p); }\n"
+        "#pragma yasc\nmodule shapes;\nimport lib.geom as g;\n"
+        "export int twice(g.point_t p) { g.moves++; return 2 * g.norm(p); }\n"
     )
-    (tmp_path / "main.c").write_text("#pragma yasc\nimport shapes;\nint f(void) { point_t p = {1, 2}; return twice(p); }\n")
+    (tmp_path / "main.c").write_text(
+        "#pragma yasc\nimport shapes;\nimport lib.geom *;\n"
+        "int f(void) { point_t p = {1, 2}; return shapes.twice(p); }\n")
     (tmp_path / "Makefile").write_text(MAKEFILE.format(tcc=TCC))
 
     def make():
@@ -661,8 +677,8 @@ def test_header_contents(tmp_path):
     assert (tmp_path / "inc" / "net" / "socket.h").read_text() == HEADER_TEXT
     # the interface still carries the yasc qualifiers and the inline body
     text = _load_ymi(tmp_path / "net" / "socket.ymi")["text"]
-    assert "sock_t * ? owned sock_open" in text
-    assert "static inline int twice ( int v ) { return v * 2 ; }" in text
+    assert "net.socket.sock_t * ? owned net.socket.sock_open" in text
+    assert "static inline int net.socket.twice ( int v ) { return v * 2 ; }" in text
 
 
 @pytest.mark.skipif(NM is None, reason="needs arm-none-eabi-nm")
@@ -819,10 +835,156 @@ def test_import_brings_unchecked_c(tmp_path):
     (tmp_path / "legacy.h").write_text("void *c_alloc(unsigned n);\nchar *c_name(void);\n")
     _ok(_cc(tmp_path, "a", 'module a;\n#include "legacy.h"\nexport inout char *borrows(static) a_view(void);\n'
             "export void a_release(void *?owned p);\n"))
-    proc = _cc(tmp_path, "m", "import a;\nvoid f(void) {\n  char *owned p = c_alloc(1);\n"
+    proc = _cc(tmp_path, "m", "import a *;\nvoid f(void) {\n  char *owned p = c_alloc(1);\n"
                "  char *owned q = a_view();\n  a_release(move(p)); a_release(move(q)); }\n")
     assert proc.returncode == 0, proc.stderr
     # c_alloc comes from the module's C header: unchecked; a_view is the
     # module's own (yasc) view: checked
     warnings = [l for l in proc.stderr.splitlines() if "warning: " in l]
     assert len(warnings) == 1 and "m.c:5:" in warnings[0] and "owns nothing" in warnings[0], proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Namespaces: `import M;` names M's exports M.name, `import M as c;` c.name,
+# `import M *;` plain name.  The C symbols keep the plain names.
+
+NS_GEOM = (
+    "module lib.geom;\n"
+    "export typedef struct pt { int x, y; } pt_t;\n"
+    "export enum axis { AX, AY };\n"
+    "export int count;\n"
+    "export pt_t pt_add(pt_t a, pt_t b) { pt_t r = {a.x + b.x, a.y + b.y}; count++; return r; }\n"
+    "export static inline int pt_get(pt_t p, enum axis a) { return a == AX ? p.x : p.y; }\n"
+)
+
+
+def _ns(tmp_path):
+    _ok(_cc(tmp_path, "geom", NS_GEOM))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # the module's name, dotted as written
+        "import lib.geom;\nint f(void) { lib.geom.pt_t p = {1, 2}; struct lib.geom.pt q = p;\n"
+        "  enum lib.geom.axis a = lib.geom.AY; return lib.geom.pt_get(lib.geom.pt_add(p, q), a) + lib.geom.count; }\n",
+        # a short name
+        "import lib.geom as g;\nint f(void) { g.pt_t p = {1, 2}; struct g.pt q = p;\n"
+        "  enum g.axis a = g.AY; return g.pt_get(g.pt_add(p, q), a) + g.count; }\n",
+        # the plain names
+        "import lib.geom *;\nint f(void) { pt_t p = {1, 2}; struct pt q = p;\n"
+        "  enum axis a = AY; return pt_get(pt_add(p, q), a) + count; }\n",
+        # file scope, and two names for one module
+        "import lib.geom;\nimport lib.geom as g;\nstatic g.pt_t origin;\n"
+        "lib.geom.pt_t f(g.pt_t p) { return lib.geom.pt_add(p, origin); }\n",
+    ],
+    ids=["qualified", "alias", "star", "file_scope"],
+)
+def test_namespace_access(tmp_path, body):
+    _ns(tmp_path)
+    proc = _cc(tmp_path, "m", body + "int f2(void);\n", "-Wno-missing-prototypes", "-Wno-sign-conversion")
+    assert proc.returncode == 0 and "error" not in proc.stderr, proc.stderr
+
+
+@pytest.mark.skipif(NM is None, reason="needs arm-none-eabi-nm")
+def test_namespace_keeps_c_symbols(tmp_path):
+    _ns(tmp_path)
+    # the importer's own static `count` and lib.geom's count are two symbols
+    _ok(_cc(tmp_path, "m", "import lib.geom as g;\nstatic int count = 1;\n"
+            "int f(void);\nint f(void) { g.pt_t p = {count, 2}; return g.pt_add(p, p).x + g.count; }\n"))
+    out = subprocess.run([NM, str(tmp_path / "m.o")], capture_output=True, text=True, check=True).stdout
+    syms = sorted(" ".join(line.split()[-2:]) for line in out.splitlines())
+    assert syms == ["T f", "U count", "U pt_add", "d count"], out
+
+
+@pytest.mark.parametrize(
+    "body, message",
+    [
+        ("import lib.geom;\nint f(void) { return count; }\n",
+         "'count' undeclared: module lib.geom exports it, write lib.geom.count"),
+        ("import lib.geom as g;\nint f(void) { pt_t p = {1, 2}; return p.x; }\n",
+         "'pt_t' undeclared: module lib.geom exports it, write g.pt_t"),
+        ("import lib.geom as g;\nint f(void) { return g.nosuch; }\n", "module 'lib.geom' has no export 'nosuch'"),
+        ("import lib.geom;\nint f(void) { return lib.geom; }\n", "'lib.geom' names a module: write lib.geom.NAME"),
+        ("import lib.geom;\nint f(void) { return lib.x; }\n", "no module 'lib' is imported"),
+        ("import lib.geom as g;\nimport other as g;\n", "'g' already names module 'lib.geom'"),
+        ("import lib.geom as;\n", "a name after 'as' expected"),
+        ("import lib.geom as g *;\n", "';' after the module name expected"),
+        # the importer's global is the same C symbol as the export
+        ("import lib.geom as g;\nint count = 5;\n",
+         "'count' is also the C symbol of lib.geom.count, an export of an imported module: rename it or make it static"),
+    ],
+)
+def test_namespace_errors(tmp_path, body, message):
+    _ns(tmp_path)
+    _ok(_cc(tmp_path, "other", "module other;\nexport int o;\n"))
+    assert _error(_cc(tmp_path, "m", body)) == message
+
+
+def test_namespace_two_star_modules(tmp_path):
+    _ok(_cc(tmp_path, "a", "module a;\nexport int same(void);\nexport int only_a(void);\n"))
+    _ok(_cc(tmp_path, "b", "module b;\nexport int same(void);\n"))
+    # each by its module's name is fine; plain, the shared one is ambiguous
+    _ok(_cc(tmp_path, "m", "import a *;\nimport b *;\nimport a;\nimport b;\n"
+            "int f(void);\nint f(void) { return a.same() + b.same() + only_a(); }\n"))
+    assert _error(_cc(tmp_path, "m", "import a *;\nimport b *;\nint f(void);\nint f(void) { return same(); }\n")) == (
+        "'same' is exported by more than one module imported with '*': write which (MODULE.same)")
+
+
+def test_namespace_importer_names_are_its_own(tmp_path):
+    # the importer may reuse every name a module exports for types, tags and
+    # locals; a variable named like a module hides it; members are members
+    _ns(tmp_path)
+    _ok(_cc(tmp_path, "m",
+            "import lib.geom as g;\nimport lib.geom;\n"
+            "typedef long pt_t;\nstruct pt { char c; };\nenum { AX = 9 };\n"
+            "struct holder { struct g.pt g; int lib; };\n"
+            "int f(struct holder *h);\n"
+            "int f(struct holder *h) { pt_t count = AX; struct holder g = *h; int pt_add = 1;\n"
+            "  return (int)count + g.g.x + h->g.y + h->lib + pt_add + lib.geom.AY; }\n"))
+    # `import M *` names hide nothing the file declares itself
+    _ok(_cc(tmp_path, "m", "import lib.geom *;\nstruct pt { char c; };\nint f(struct pt *p);\n"
+            "int f(struct pt *p) { pt_t q = {p->c, 0}; return q.x; }\n"))
+
+
+def test_namespace_loaded_but_not_imported(tmp_path):
+    _ns(tmp_path)
+    _ok(_cc(tmp_path, "shapes", "module shapes;\nimport lib.geom as g;\n"
+            "export typedef struct rect { g.pt_t lo, hi; } rect_t;\n"))
+    d = _load_ymi(tmp_path / "shapes.ymi")
+    assert d["text"] == "typedef struct shapes.rect { lib.geom.pt_t lo , hi ; } shapes.rect_t ;"
+    # rect's members are lib.geom.pt_t; using them needs no import
+    _ok(_cc(tmp_path, "m", "import shapes;\nint f(shapes.rect_t r);\nint f(shapes.rect_t r) { return r.lo.x; }\n"))
+    assert _error(_cc(tmp_path, "m", "import shapes;\nint f(void) { lib.geom.pt_t p = {1, 2}; return p.x; }\n")) == (
+        "no module 'lib' is imported")
+
+
+def test_namespace_methods(tmp_path):
+    _ok(_cc(tmp_path, "vec", "module vec;\nexport struct vec {\n  int n;\n"
+            "  int len2(const struct vec *self) { return self->n * 2; }\n"
+            "  struct vec make(int n) { return (struct vec){n}; }\n};\n"))
+    for body in (
+        "import vec;\nint f(void) { struct vec.vec v = vec.vec.make(3); return v.len2() + vec.vec__len2(&v); }\n",
+        "import vec as V;\nint f(void) { struct V.vec v = V.vec.make(3); return v.len2(); }\n",
+        "import vec *;\nint f(void) { struct vec v = vec.make(3); return v.len2() + vec__len2(&v); }\n",
+    ):
+        _ok(_cc(tmp_path, "m", "int f(void);\n" + body))
+
+
+def test_namespace_c_header_plain(tmp_path):
+    # the C header knows only C names, however the module's source spelled them
+    _ns(tmp_path)
+    inc = tmp_path / "inc"
+    _ok(_cc(tmp_path, "shapes", "module shapes;\nimport lib.geom as g;\n"
+            "export typedef struct rect { g.pt_t lo, hi; } rect_t;\n"
+            "export static inline g.pt_t corner(rect_t r) { return g.pt_add(r.lo, r.hi); }\n",
+            f"-fmodule-header={inc}"))
+    text = (inc / "shapes.h").read_text()
+    assert "#include <lib/geom.h>" in text
+    assert "typedef struct rect {\n  pt_t lo, hi;\n} rect_t;" in text
+    assert "static inline pt_t corner(rect_t r) {\n  return pt_add(r.lo, r.hi);\n}" in text
+
+
+def test_namespace_module_deps(tmp_path):
+    (tmp_path / "a.c").write_text("#pragma yasc\nmodule app;\nimport lib.geom as g;\nimport shapes *;\nimport x;\n")
+    assert _deps(tmp_path, "a") == "module app\nimport lib.geom\nimport shapes\nimport x\n"

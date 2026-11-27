@@ -70,7 +70,7 @@ def test_x_yc_on_stdin(tmp_path):
 
 def test_yc_object_name_and_modules(tmp_path):
     (tmp_path / "geom.yc").write_text("module geom;\nexport int twice(int x);\nint twice(int x) { return 2 * x; }\n")
-    (tmp_path / "main.yc").write_text("import geom;\nint four(void);\nint four(void) { return twice(2); }\n")
+    (tmp_path / "main.yc").write_text("import geom;\nint four(void);\nint four(void) { return geom.twice(2); }\n")
     proc = _tcc(tmp_path, "-ccompat", "-c", "geom.yc")
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     assert (tmp_path / "geom.o").exists() and (tmp_path / "geom.ymi").exists()

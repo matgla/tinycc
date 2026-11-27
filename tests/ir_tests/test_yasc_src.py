@@ -211,7 +211,7 @@ def test_module_defaults(tmp_path):
     assert "int log_at(int level, yasc_src at);" in header, header
     proc, _ = _compile(
         tmp_path,
-        "#pragma yasc\nimport logm;\nint h(void) { return log_at() + log_at(1) + log_at(1, @src()); }\n",
+        "#pragma yasc\nimport logm;\nint h(void) { return logm.log_at() + logm.log_at(1) + logm.log_at(1, @src()); }\n",
         f"-fmodule-dir={ifc}",
         name="user.c",
     )

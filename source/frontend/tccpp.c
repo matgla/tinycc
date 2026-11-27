@@ -7953,6 +7953,9 @@ check_pragma:
     handle_pragma_operator(s1);
     goto restart; /* fetch the token after the (now-processed) _Pragma */
   }
+  /* yasc `import M;`: `M.name` is one name (decl/module.c) */
+  if (yasc_ns_active)
+    yasc_ns_next();
   if (fe_tokfp_on)
     tokfp_add();
   return;
@@ -7973,6 +7976,8 @@ convert:
   {
     goto restart; /* the #embed list is on the macro stack */
   }
+  if (yasc_ns_active)
+    yasc_ns_next(); /* sees the '.' and '->' before a name */
   if (fe_tokfp_on)
     tokfp_add();
 }
