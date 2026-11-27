@@ -8,7 +8,7 @@
  * License as published by the Free Software Foundation.
  */
 
-/* test_yasc_libgen.py links libs/libc/libgen.c (built by tcc with libc's
+/* test_yasc_libgen.py links libs/libc/libgen.yc (built by tcc with libc's
  * headers) to this newlib program: dirname/basename against POSIX.1-2024
  * (XSH basename(), dirname(): DESCRIPTION, APPLICATION USAGE and the EXAMPLES
  * table) and glibc's answers.  argv[1] "chk" calls dirname on a buffer with no

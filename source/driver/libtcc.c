@@ -2413,6 +2413,49 @@ ST_FUNC int tcc_open(TCCState *s1, const char *filename)
 static void tcc_safe_defaults(TCCState *s);
 static void tcc_implied_warnings(TCCState *s);
 
+/* A .yc file is yasc whatever the command line says: under -ccompat (or an
+   explicit -std=c..) it is compiled as without it -- the safe defaults, the
+   yasc dialect from its first line -- and the options are put back for the
+   files after it.  A build hands every file the same flags (build_rootfs.sh
+   gives libc's -ccompat), and the extension is what says which are yasc. */
+typedef struct YascFileSave
+{
+  unsigned char *warn;
+  unsigned cversion;
+  unsigned char ccompat, yasc_std, strict_lifetime, fortify;
+} YascFileSave;
+
+static int options_W_count(void);
+static unsigned options_W_offset(int i);
+
+static void yasc_file_enter(TCCState *s, YascFileSave *v)
+{
+  int n = options_W_count();
+  v->warn = tcc_malloc(n);
+  for (int i = 0; i < n; i++)
+    v->warn[i] = *((unsigned char *)s + options_W_offset(i));
+  v->cversion = s->cversion;
+  v->ccompat = s->ccompat;
+  v->yasc_std = s->yasc_std;
+  v->strict_lifetime = s->strict_lifetime;
+  v->fortify = s->fortify;
+  s->ccompat = 0;
+}
+
+static void yasc_file_leave(TCCState *s, YascFileSave *v)
+{
+  int n = options_W_count();
+  for (int i = 0; i < n; i++)
+    *((unsigned char *)s + options_W_offset(i)) = v->warn[i];
+  tcc_free(v->warn);
+  s->cversion = v->cversion;
+  s->ccompat = v->ccompat;
+  s->yasc_std = v->yasc_std;
+  s->strict_lifetime = v->strict_lifetime;
+  s->fortify = v->fortify;
+  unused_options_changed(s);
+}
+
 static int tcc_compile(TCCState *s1, int filetype, const char *str, int fd)
 {
   unsigned compile_start = 0;
@@ -2431,6 +2474,11 @@ static int tcc_compile(TCCState *s1, int filetype, const char *str, int fd)
     phase_start = compile_start;
   }
 
+  YascFileSave yasc_save;
+  int yasc_file = (filetype & AFF_YASC) && s1->ccompat;
+
+  if (yasc_file)
+    yasc_file_enter(s1, &yasc_save);
   tcc_safe_defaults(s1);
   tcc_implied_warnings(s1);
   tcc_enter_state(s1);
@@ -2535,6 +2583,8 @@ static int tcc_compile(TCCState *s1, int filetype, const char *str, int fd)
     s1->bench_compile_count++;
     tcc_bench_log(s1, filetype & (AFF_TYPE_ASM | AFF_TYPE_ASMPP) ? "assemble" : "compile", str, elapsed);
   }
+  if (yasc_file)
+    yasc_file_leave(s1, &yasc_save);
   return s1->nb_errors != 0 ? -1 : 0;
 }
 
@@ -2997,6 +3047,8 @@ static int guess_filetype(const char *filename)
         filetype = AFF_TYPE_ASM;
       else if (!PATHCMP(ext, "c") || !PATHCMP(ext, "h") || !PATHCMP(ext, "i"))
         filetype = AFF_TYPE_C;
+      else if (!PATHCMP(ext, "yc"))
+        filetype = AFF_TYPE_C | AFF_YASC;
       else
         filetype |= AFF_TYPE_BIN;
     }
@@ -3799,6 +3851,19 @@ static const FlagDef options_W[] = {
     {offsetof(TCCState, warn_use_after_free), WD_ALL, "use-after-free"},
     {0, 0, NULL}};
 
+static int options_W_count(void)
+{
+  int n = 0;
+  while (options_W[n].name)
+    n++;
+  return n;
+}
+
+static unsigned options_W_offset(int i)
+{
+  return options_W[i].offset;
+}
+
 /* the -W name of the option at WNUM (TCCState.warn_num), for the
    machine-readable diagnostics' ruleId / option */
 static const char *warn_option_name(int wnum)
@@ -4600,7 +4665,7 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
       ++noaction;
       break;
     case TCC_OPTION_l:
-      args_parser_add_file(s, optarg, AFF_TYPE_LIB | (s->filetype & ~AFF_TYPE_MASK));
+      args_parser_add_file(s, optarg, AFF_TYPE_LIB | (s->filetype & ~(AFF_TYPE_MASK | AFF_YASC)));
       s->nb_libraries++;
       break;
     case TCC_OPTION_pthread:
@@ -5042,7 +5107,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
       exit(0);
     case TCC_OPTION_x:
       x = 0;
-      if (*optarg == 'c')
+      if (!strcmp(optarg, "yc") || !strcmp(optarg, "yasc"))
+        x = AFF_TYPE_C | AFF_YASC;
+      else if (*optarg == 'c')
         x = AFF_TYPE_C;
       else if (*optarg == 'a')
         x = AFF_TYPE_ASMPP;
@@ -5052,7 +5119,7 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         x = AFF_TYPE_NONE;
       else
         tcc_warning("unsupported language '%s'", optarg);
-      s->filetype = x | (s->filetype & ~AFF_TYPE_MASK);
+      s->filetype = x | (s->filetype & ~(AFF_TYPE_MASK | AFF_YASC));
       break;
     case TCC_OPTION_O:
       /* -Os / -Oz went through atoi() and came out 0, so they were silently

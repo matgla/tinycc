@@ -1153,9 +1153,11 @@ void yasc_module_finish(TCCState *s1)
     else
       yasc_check_type(&s->type, s->v, !(s->type.t & VT_TYPEDEF) || (s->type.t & VT_BTYPE) != VT_STRUCT);
   }
-  if (!s1->nb_errors)
+  /* -fsyntax-only writes nothing: an editor checking an unsaved buffer would
+     leave an interface in its working directory for later imports to find */
+  if (!s1->nb_errors && !s1->syntax_only)
     yasc_ymi_write(s1);
-  if (!s1->nb_errors && s1->module_header_dir)
+  if (!s1->nb_errors && !s1->syntax_only && s1->module_header_dir)
     yasc_header_write(s1);
   yasc_module_reset();
 }
@@ -1252,14 +1254,15 @@ static void yasc_import_mark(const char *name, char state)
   dynarray_add(&yasc_imported, &nb_yasc_imported, e);
 }
 
-/* Look for a/b.ymi in each -fmodule-dir=, the object's directory, then the
-   -I paths. */
+/* Look for a/b.ymi in each -fmodule-dir=, the object's directory, the -I
+   paths, then the system include directories (-isystem, the sysroot's
+   usr/include): an installed library's interfaces sit next to its headers. */
 static char *yasc_ymi_find(TCCState *s1, const char *name)
 {
   CString rel, cand;
   const char *m;
   char *found = NULL;
-  int i, n = s1->nb_module_dirs + 1 + s1->nb_include_paths;
+  int i, n = s1->nb_module_dirs + 1 + s1->nb_include_paths + s1->nb_sysinclude_paths;
 
   cstr_new(&rel);
   for (m = name; *m; m++)
@@ -1279,8 +1282,10 @@ static char *yasc_ymi_find(TCCState *s1, const char *name)
       else
         cstr_ccat(&cand, '.');
     }
-    else
+    else if (i < s1->nb_module_dirs + 1 + s1->nb_include_paths)
       cstr_cat(&cand, s1->include_paths[i - s1->nb_module_dirs - 1], -1);
+    else
+      cstr_cat(&cand, s1->sysinclude_paths[i - s1->nb_module_dirs - 1 - s1->nb_include_paths], -1);
     cstr_ccat(&cand, '/');
     cstr_cat(&cand, rel.data, -1);
     cstr_ccat(&cand, 0);
@@ -1444,7 +1449,7 @@ static void yasc_import(TCCState *s1, const char *name, const char *via)
   path = yasc_ymi_find(s1, name);
   if (!path)
     tcc_error("module '%s' not found: compile it first (its interface is looked for in -fmodule-dir=, the "
-              "object's directory and -I)",
+              "object's directory, -I and the system include directories)",
               name);
   buf = yasc_read_file(path, &size);
   if (!buf)

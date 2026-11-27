@@ -285,8 +285,9 @@ yasc module options (@pxref{yasc modules}):
 @item -fmodule-dir=@var{dir}
 Write a module's interface to @file{@var{dir}/a/b.ymi} for @code{module a.b;},
 and look for imported interfaces in @var{dir} first. Without it the interface
-goes next to the object, and imports are looked for there and in the
-@option{-I} directories. Can be given more than once (the first is written).
+goes next to the object, and imports are looked for there, in the
+@option{-I} directories, then in the system include directories (an
+installed library's interfaces sit next to its headers). Can be given more than once (the first is written).
 
 @item -fmodule-deps
 Print what each input file is and imports -- a @code{module @var{name}} line,
@@ -777,7 +778,11 @@ are supported.
 @section yasc modules
 
 In the yasc dialect (the default without @option{-ccompat}, or
-@option{-std=yasc}, or @code{#pragma yasc}) a file can be a module:
+@option{-std=yasc}, or @code{#pragma yasc}, or a @file{.yc} file) a file can be a module.
+A @file{.yc} file is yasc even under @option{-ccompat} or @option{-std=c..}: it is
+compiled as without them, and the options come back for the files after it.
+@option{-x yc} says the same of the files after it (@code{tcc -x yc -} for stdin),
+@option{-x c} goes back to C. A module:
 
 @example
 module lib.vec;                 /* first declaration of the file */

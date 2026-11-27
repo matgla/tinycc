@@ -8,7 +8,7 @@ SYNOPSIS
        export DECLARATION           visible to importers
        import NAME;                 use a module
 
-       tcc -c mod.c                 also writes the interface, NAME.ymi
+       tcc -c mod.yc                also writes the interface, NAME.ymi
        tcc -fmodule-deps FILE...    what each file is and imports
        tcc -fmodule-dir=DIR ...     where interfaces are written and read
        tcc -fmodule-header=DIR ...  also write a C header of a module
@@ -30,7 +30,13 @@ DESCRIPTION
            import lib.vec;
 
        A dotted NAME is a path: lib.vec is lib/vec.ymi. One file is one
-       module. module, import and export are keywords only where a
+       module.
+
+       yasc sources are .yc files. A .yc file is yasc even under -ccompat
+       (or -std=c..): it is compiled as without it, and the options come
+       back for the files after it, so a build that gives every file the
+       same flags still checks the yasc ones. -x yc says the same of the
+       files after it (stdin: tcc -x yc -); -x c goes back to C. module, import and export are keywords only where a
        file-scope declaration starts, in the main file of a yasc unit; a
        variable or member may still be called import, and headers are never
        affected.
@@ -75,7 +81,9 @@ INTERFACES
        alone.
 
        import NAME reads it, looking in each -fmodule-dir=, the object's
-       directory, then the -I directories: first the modules it imports
+       directory, the -I directories, then the system include directories
+       (where an installed library keeps its interfaces, next to its
+       headers: /usr/include/stdint.ymi): first the modules it imports
        (importing shapes brings the lib.vec it imports), then its headers,
        then its declarations. A second import of a module does nothing.
 

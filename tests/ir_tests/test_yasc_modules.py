@@ -304,6 +304,17 @@ def test_interface_unchanged_keeps_its_time(tmp_path):
     assert _load_ymi(ymi)["text"] == "int f ( long x ) ;"
 
 
+def test_no_interface_under_syntax_only(tmp_path):
+    # -fsyntax-only writes nothing: an editor checking a module's unsaved
+    # buffer (cwd = the workspace, so "the object's directory" is its root)
+    # must not leave an interface behind for later imports to pick up
+    ifc = tmp_path / "ifc"
+    proc = _module(tmp_path, "module a;\nexport int f(void);\n", "-fsyntax-only",
+                   f"-fmodule-dir={ifc}", f"-fmodule-header={tmp_path / 'hdr'}")
+    assert proc.returncode == 0 and not proc.stderr, proc.stderr
+    assert list(tmp_path.rglob("*.ymi")) == [] and not (tmp_path / "hdr").exists()
+
+
 def test_no_interface_without_module_or_on_error(tmp_path):
     assert _module(tmp_path, "int f(void) { return 1; }\n").returncode == 0
     assert list(tmp_path.glob("*.ymi")) == []
@@ -423,8 +434,21 @@ def _import_error(tmp_path, body, *flags):
 def test_import_not_found(tmp_path):
     assert _import_error(tmp_path, "import nosuch;\n") == (
         "module 'nosuch' not found: compile it first (its interface is looked for in -fmodule-dir=, "
-        "the object's directory and -I)"
+        "the object's directory, -I and the system include directories)"
     )
+
+
+def test_import_from_system_include_dir(tmp_path):
+    # an installed library's interfaces sit next to its headers (YasOS libc:
+    # /usr/include/stdint.ymi), found like <headers>: after -I, in the system
+    # include directories (-isystem here; the sysroot's usr/include by default)
+    sysinc = tmp_path / "sys"
+    _ok(_cc(tmp_path, "a", "module a;\nexport typedef int sys_t;\n", f"-fmodule-dir={sysinc}"))
+    _ok(_cc(tmp_path, "m", "import a;\nsys_t f(void) { return 1; }\n", f"-isystem{sysinc}"))
+    # -I comes first: its a.ymi wins over the system one
+    loc = tmp_path / "loc"
+    _ok(_cc(tmp_path, "a", "module a;\nexport typedef long loc_t;\n", f"-fmodule-dir={loc}"))
+    _ok(_cc(tmp_path, "m", "import a;\nloc_t f(void) { return 1; }\n", f"-I{loc}", f"-isystem{sysinc}"))
 
 
 def test_import_itself(tmp_path):

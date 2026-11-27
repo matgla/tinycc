@@ -1934,7 +1934,7 @@ struct TCCState
   unsigned char static_link;       /* if true, static linking is performed */
   unsigned char rdynamic;          /* if true, all symbols are exported */
   unsigned char symbolic;          /* if true, resolve symbols in the current module first */
-  unsigned char filetype;          /* file type for compilation (NONE,C,ASM) */
+  unsigned short filetype;         /* file type for compilation (NONE,C,ASM; AFF_YASC, AFF_WHOLE_ARCHIVE) */
   unsigned char optimize;          /* only to #define __OPTIMIZE__ */
   unsigned char optimize_size;     /* -Os (1) / -Oz (2): the -O2 pipeline, but
                                       where a choice trades code size for
@@ -3470,6 +3470,9 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
 /* file list markers */
 #define AFF_GROUP_START 0x100 /* begin --start-group */
 #define AFF_GROUP_END 0x200   /* end --end-group */
+/* a yasc source (.yc, -x yc): compiled as if the command line had no
+   -ccompat (with AFF_TYPE_C; outside AFF_TYPE_MASK, so a -l keeps it out) */
+#define AFF_YASC 0x400
 /* s->filetype: */
 #define AFF_TYPE_NONE 0
 #define AFF_TYPE_C 1

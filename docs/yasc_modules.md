@@ -72,6 +72,27 @@ int main(void)
   the body in the interface, so importers can inline it.
 - One file is one module. Dotted names map to paths: `net.socket` is `net/socket.ymi`.
 
+## File names
+
+yasc sources are `.yc` files: modules and plain yasc files (a program's `main.yc`)
+alike. A `.yc` file is yasc **whatever the command line says**: under `-ccompat` (or an
+explicit `-std=c..`) it is compiled as without it -- the safe defaults, the dialect from
+its first line -- and the options come back for the files after it. A build hands every
+file the same flags (YasOS's `build_rootfs.sh` gives libc's compiles `-ccompat`), so
+the extension is what tells the yasc sources apart; gcc, clang and their build files
+never pick one up by accident. `-x yc` says the same of the files after it (an editor
+checking its buffer on stdin); `-x c` goes back to regular C.
+
+There is no separate extension for modules: one file is one module, interface and
+body together, and `module NAME;` says which files are modules (`-fmodule-deps`
+finds them). C++ needs one (`.ixx`, `.cppm`) because it splits a module into an
+interface unit and implementation units. The interface tcc writes is the `.ymi`
+(C++'s `.ifc` / `.pcm` / `.gcm`).
+
+A `.c` file is still yasc where it was before (no `-ccompat`, `-std=yasc`, `#pragma
+yasc`); `.yc` adds a way that does not depend on the flags.
+`tests/ir_tests/test_yasc_extension.py`.
+
 ## Checks at module compile time
 
 - An exported declaration may only name exported types (or types from legacy
@@ -148,9 +169,14 @@ definition becomes its prototype, an inline definition keeps its body as
 ### Where it goes and how it is found
 
 - Writing: `-fmodule-dir=DIR` (default: the directory of the `-o` object). Module
-  `net.socket` writes `DIR/net/socket.ymi`.
+  `net.socket` writes `DIR/net/socket.ymi`. `-fsyntax-only` writes no interface (nor a
+  `-fmodule-header=` header): an editor checking an unsaved buffer would leave one in
+  its working directory for later imports to find.
 - Reading: each `-fmodule-dir=` in order, then the object's directory, then the `-I`
-  paths. Not found: "module 'a.b' not found: compile it first". Another compiler or
+  paths, then the system include directories (`-isystem`, the sysroot's `usr/include`):
+  an installed library puts its interfaces next to its headers (YasOS libc installs
+  `/usr/include/stdint.ymi`), so `import stdint;` finds them as `<stdint.h>` is found.
+  Not found: "module 'a.b' not found: compile it first". Another compiler or
   ABI (the id differs), another format version, another module's file under that
   name, or a damaged file: an error saying which, with "rebuild module 'a.b'".
 - Build order is the build system's job. To help, `tcc -fmodule-deps FILE...`
