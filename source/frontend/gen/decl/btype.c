@@ -471,7 +471,10 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
           tcc_error("'%s' qualifies a pointer: write it after the '*'", get_tok_str(n, NULL));
         }
         {
-          int w = tok == TOK_out ? YASC_OUT : tok == TOK_inout ? YASC_INOUT : YASC_DROP;
+          int w = tok == TOK_out         ? YASC_OUT
+                  : tok == TOK_maybe_out ? YASC_OUT | YASC_OUT_MAYBE
+                  : tok == TOK_inout     ? YASC_INOUT
+                                         : YASC_DROP;
           if ((w & (YASC_OUT | YASC_INOUT)) && (ad->yasc & (YASC_OUT | YASC_INOUT | YASC_IN)))
             tcc_error("a parameter is in, inout or out: one of them");
           ad->yasc |= w;

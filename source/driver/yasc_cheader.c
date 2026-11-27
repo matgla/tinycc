@@ -271,7 +271,7 @@ static int yh_word_alone(YhState *st, YhTok *t)
 static void yh_strip(YhState *st, YhToks *v, int a, int b, int body)
 {
   static const char *const statements[] = {"defer", "errdefer", "try",       "catch",      "unsafe",
-                                           "unreachable", "undefined", "error_from", NULL};
+                                           "unreachable", "undefined", "error_from", "unsafe_suppress", NULL};
   int i, k;
   for (i = a; i < b; i++) {
     YhTok *t = &v->data[i];
@@ -1317,6 +1317,17 @@ static char *yh_normalize(const char *s, int n, int *out_len)
       if (i + 1 < n && s[i] == '@' && s[i + 1] == '(')
         goto group;
       continue;
+    }
+    if (c == '?' && i + 3 < n && !strncmp(s + i + 1, "out", 3) && !yh_is_idchar((unsigned char)s[i + 4])) {
+      /* `?out T *p` where a parameter starts: out, as a C header says it (nothing) */
+      int k = i - 1;
+      while (k >= 0 && (s[k] == ' ' || s[k] == '\t' || s[k] == '\n'))
+        k--;
+      if (k >= 0 && (s[k] == '(' || s[k] == ',')) {
+        yh_cat(&o, " out", -1);
+        i += 4;
+        continue;
+      }
     }
     if (c == '?' && i + 1 < n &&
         ((!strncmp(s + i + 1, "owned", 5) && !yh_is_idchar((unsigned char)s[i + 6])) ||

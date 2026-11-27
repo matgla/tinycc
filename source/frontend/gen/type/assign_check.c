@@ -268,12 +268,13 @@ static void yasc_owned_to_unchecked(int sq)
 }
 
 /* yasc unsafe: the region's end (tcc_unsafe_end), the first line after it:
-   the line of the token read after it, or the line after its first one when
-   that token is on it (`unsafe(f(p));`: the whole line) */
-static int yasc_unsafe_end_line(int begin)
+   the line of the token read after it, or the line after LAST, the line its
+   ')' is on, when that token is on it too (`unsafe(f(p));`: the whole line;
+   split over lines, all of them) */
+static int yasc_unsafe_end_line(int last)
 {
   int l = file ? file->line_num : 0;
-  return l > begin ? l : begin + 1;
+  return l > last ? l : last + 1;
 }
 
 static const char *yasc_file_now(void)
@@ -323,12 +324,13 @@ __attribute__((noinline)) int yasc_unsafe_expr(void)
   tcc_unsafe_begin(tcc_state, fn, begin);
   next();
   expr_eq();
+  const int last = file && file->line_num > begin ? file->line_num : begin; /* the ')' */
   skip(')');
   yasc_unsafe_value = *vtop;
   yasc_unsafe_value_at = vtop;
-  tcc_unsafe_end(tcc_state, fn, yasc_unsafe_end_line(begin));
+  tcc_unsafe_end(tcc_state, fn, yasc_unsafe_end_line(last));
   /* ... and no statement follows it there (block.c) */
-  yasc_unsafe_expr_line = yasc_unsafe_end_line(begin) - 1;
+  yasc_unsafe_expr_line = yasc_unsafe_end_line(last) - 1;
   yasc_unsafe_expr_file = file;
   return 1;
 }

@@ -258,6 +258,25 @@ def test_move_to_c_parameter(tmp_path, opt):
     ]
 
 
+C_INLINE = "#pragma tcc c_begin\nstatic inline char *c_same(char *p) { return p; }\n#pragma tcc c_end\n"
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_move_to_inlined_c_parameter(tmp_path, opt):
+    """move(p) to a regular-C function that -O1 up inlines: its parameter is a
+    variable there, and binding the argument still hands p over -- the result
+    does not depend on -O (malloc.c's free takes its block back this way)."""
+    kept = C_INLINE + "void f(drop char *owned p);\nvoid f(drop char *owned p)\n{\n" \
+        "  char *raw = unsafe(c_same(move(p)));\n  raw[0] = 0;\n}\n"
+    assert _diags(tmp_path, kept, opt) == []
+    freed = C_INLINE + "void f2(void)\n{\n  char *owned p = malloc(1);\n  char *raw = unsafe(c_same(move(p)));\n" \
+        "  raw[0] = 0;\n  free(p);\n}\n"
+    assert _diags(tmp_path, freed, opt) == [
+        (9, "warning", "'p' is used after it was moved"),
+        (7, "note", "'p' was moved here"),
+    ]
+
+
 C_CTX = "#pragma tcc c_begin\nstruct cctx { char *p; };\n#pragma tcc c_end\nint sink(const struct cctx *c);\n"
 
 

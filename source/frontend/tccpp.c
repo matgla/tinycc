@@ -6862,6 +6862,15 @@ static int yasc_glue(int glued)
       yg_state = YG_IDLE;
       return 0;
     }
+    /* `(?out T *p`, `, ?out T *p`: an out parameter some returns leave
+       unwritten -- a '?' cannot follow '(' or ',' in an expression */
+    if ((prev == '(' || prev == ',') && yg_at_word(file->buf_ptr, "out"))
+    {
+      file->buf_ptr += 3;
+      tok = yg_prev = TOK_maybe_out;
+      yg_state = YG_IDLE;
+      return 0;
+    }
     if (yg_at_word(file->buf_ptr, "owned") || yg_at_word(file->buf_ptr, "view"))
     {
       tok = yg_prev = TOK_maybe; /* `int ?owned(close) fd`: never a ?: in yasc */

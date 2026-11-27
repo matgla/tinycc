@@ -164,6 +164,11 @@ yasc`); `.yc` adds a way that does not depend on the flags.
   interface as `static inline`.
 - `extern` in a module names something outside it: not private, so an exported
   inline function may call it.
+- A name a header (or an `extern` line) declared with external linkage is a public
+  interface: the module's own declaration of it without `export` would be private,
+  which contradicts it, so it is an error that says to write `export` (C would only
+  warn "static storage ignored" for a function, and quietly make an object static).
+  An explicit `static` keeps C's warning.
 - `export` under `#pragma pack` is an error for now (the importer would need the
   same pack state); `__attribute__((packed))`, or a `#pragma pack` inside the
   struct body, travels with the tokens.

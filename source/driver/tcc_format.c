@@ -681,7 +681,8 @@ static int ft_next_sig(FmtState *st, int i)
 
 /* yasc: a pointer's `?` (may be null; docs/yasc_cheatsheet.md) -- after a
    '*' or a '[' (neither ever starts a conditional's '?'), or against an int
-   handle's owned / view (`int ?owned(close) fd`) -- not a conditional */
+   handle's owned / view (`int ?owned(close) fd`) -- not a conditional; and
+   `?out` where a parameter starts (after '(' or ',', never a conditional) */
 static int ft_ptr_maybe(FmtState *st, int i)
 {
   int p, n;
@@ -691,6 +692,9 @@ static int ft_ptr_maybe(FmtState *st, int i)
   if (p >= 0 && (ft_is_punct(st, p, "*") || ft_is_punct(st, p, "[")))
     return 1;
   n = ft_next_sig(st, i);
+  if (p >= 0 && n >= 0 && (ft_is_punct(st, p, "(") || ft_is_punct(st, p, ",")) && ft_is_id(st, n) &&
+      st->toks[n].len == 3 && !memcmp(st->src + st->toks[n].start, "out", 3))
+    return 1;
   /* glued, or after a type or a parameter word (`drop ? owned` as clang-format writes it) */
   return n >= 0 && ((st->toks[n].gap == 0 && st->toks[n].nl == 0) || (ft_kw_raw(st, p) & (KW_TYPE | KW_YPARAM))) &&
          ft_is_id(st, n) &&
@@ -1290,7 +1294,7 @@ static int ft_space(FmtState *st, int p, int t)
   /* yasc: a pointer's words go against its '*' -- `*?owned`, `*view`,
      `*@(const, owned)`, `*const`, `a[?4]`, `int ?owned(close) fd` */
   if (ft_ptr_maybe(st, t))
-    return !(ft_is_punct(st, p, "*") || ft_is_punct(st, p, "["));
+    return !(ft_is_punct(st, p, "*") || ft_is_punct(st, p, "[") || ft_is_punct(st, p, "("));
   if (ft_ptr_maybe(st, p) || (ft_ptr_group(st, p) && ft_is_punct(st, t, "(")))
     return 0;
   if (ft_is_punct(st, p, "*") && (ft_ptr_group(st, t) || (ft_kw(st, t) & (KW_PTRQUAL | KW_YARG))))

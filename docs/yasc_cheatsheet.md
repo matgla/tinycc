@@ -176,9 +176,10 @@ nothing special where a variable `undefined` is in scope.
 | `inout T *p` | the callee reads and writes `*p` (a method that changes `self`, `FILE *`, a buffer it appends to) |
 | `out T *p` | the callee writes `*p` before returning, never reads it first |
 | `out T *borrows(s) *p` | ... and what it writes there points into `s` (strtol's end): the caller's variable borrows from what it passed for `s` |
+| `?out T *p` | as `out`, but a return may leave `*p` unwritten (`if (!ok) return false;`): the caller's variable needs no value before the call and is not counted as written after it |
 | `T *owned p` | the callee takes `p` over and keeps or hands it on |
 | `drop T *owned p` | the callee consumes `p` (frees it or hands it on) |
-| `drop struct S *self` | the callee frees `self`'s owned fields, not `self` |
+| `drop struct S *self` | the callee frees `self`'s owned fields, not `self`: `S` must own something its type shows (an owned pointer or handle member, by value in a member struct or array too); `drop FILE *f`, `drop int *p` or an incomplete `S` is an error that says `*owned` |
 | `unused T x` | the body leaves `x` alone on purpose (a callback's signature): no `-Wunused-parameter`, no `-Wparam-access` |
 
 `inout` wider than the body is `-Wparam-access`: a definition that writes
@@ -187,7 +188,11 @@ through `p` says nothing (`in`).  A write through a call's result that
 borrows `p` (`char *q = strchr(s, c); *q = 0;`) is a write to `*p`; a
 struct's target is never told `out` (one member written, another read).
 Moving the pointer along its target (`s++`, `s += n`) writes nothing, for
-`out` too; `inout const char *s` can write nothing at all and is told so.
+`out` too; `inout const char *s` can write nothing at all and is told so. A
+`?out` parameter every return writes is told `say out`.  `?out` goes against
+the `?` (`(?out int *v`, `, ?out long *a`); a declaration and its definition
+say the same `out` / `?out`; an `out` parameter handed on to a `?out` one may
+be left unwritten.
 A write to a deeper level (`**pp = c`, `pp[i][j] = c`, through a copy of
 `pp[i]`, or `pp[i]` handed where it may be written) is a write: `inout`
 stays.  A member's target reached through a struct pointer is not const
@@ -213,6 +218,24 @@ locals (`int initgroups(const char *user, gid_t group) { unused(user,
 group); ... }`): it makes no code and takes only names of the function's own
 variables.  A function named `unused` in scope is called instead; an
 exported inline function cannot use it (C has no form for it).
+
+`unsafe_suppress(leak, p);` turns one check off for the function's owned
+variables it names: their leaks are not reported.  It is for a stub
+deallocator whose allocator allocates nothing yet, where `unused(res)` still
+leaves `'res' leaks` (the leak is reported at the closing brace, outside any
+`unsafe { }`):
+
+```c
+extern void freeaddrinfo(drop struct addrinfo *?owned res) {
+  unsafe_suppress(leak, res); /* getaddrinfo allocates nothing yet */
+}
+```
+
+Every other check on them stays (freed twice, used after it was freed, the
+other variables' leaks); like `unused(...)` it says they are left alone on
+purpose.  `leak` is the only selector; another word, or a variable that owns
+nothing, is an error.  No code; `-funsafe-report` lists it.  A name
+`unsafe_suppress` in scope is used instead.
 
 ## Moving and borrowing
 
@@ -533,8 +556,9 @@ what they write -- is called inside `unsafe` only; elsewhere
 `-Wyasc-unsafe-call` says why and names the bounded call (`strlcpy(b, s,
 sizeof b)`, `snprintf(b, sizeof b, ...)`).
 
-`unsafe { ... }` or `unsafe(expr)` is the only way to lower a lifetime error;
-`-Wno-...` and `#pragma diagnostic` do not.
+`unsafe { ... }` or `unsafe(expr)` is the only way to lower a lifetime error
+(`unsafe_suppress(leak, p);` for one variable's leaks); `-Wno-...` and
+`#pragma diagnostic` do not.
 
 ## What the checks report
 
@@ -547,6 +571,7 @@ sizeof b)`, `snprintf(b, sizeof b, ...)`).
 | owned result ignored | `an owned result is discarded` |
 | a view kept | `'s' is a view: it cannot leave the function` |
 | a view parameter freed or kept | `the parameter 'p' owns nothing (a view unless it says owned): write '*owned p' ...` |
+| `drop` on a target that owns nothing | `'drop' without owned frees what the target owns, not the pointer, but 'int' owns nothing: write '*owned p' to consume the pointer` (fix-it `*owned`) |
 | a handle in a plain int | `a handle is stored in a plain int: where it goes says 'int view' or 'int owned', or cast<as(int)>(fd) takes its number` |
 | `view` on a parameter | `a parameter's pointer is a view unless it says owned: drop 'view'` (-Wredundant-view) |
 | `const` on what an `in` parameter points to | `a parameter's target is read-only, every level of it, unless it says inout or out: drop 'const'` (-Wredundant-const) |

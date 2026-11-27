@@ -198,7 +198,9 @@ static void yasc_redecl_check(Sym *sym, CType *type)
   if ((w = yasc_contract_diff(&o->type, &n->type)))
     tcc_error("'%s' is declared again with another yasc contract: the result differs in %s", name, w);
   for (po = sym_first(o), pn = sym_first(n); po && pn; po = po->next, pn = pn->next, i++)
-    if ((w = yasc_contract_diff(&po->type, &pn->type)))
+    if ((w = yasc_contract_diff(&po->type, &pn->type)) ||
+        (!((po->yasc | pn->yasc) & YASC_PARAM_C) && ((po->yasc ^ pn->yasc) & YASC_PARAM_OUTMAYBE) &&
+         (type_yasc(&po->type) & YASC_OUT) && (w = "?out / out (whether every return writes it)")))
     {
       int v = pn->v & ~SYM_FIELD;
       if (v >= TOK_UIDENT)

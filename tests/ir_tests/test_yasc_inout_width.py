@@ -80,7 +80,13 @@ DROP_INOUT = {
     "moved_add": "int f(inout int *n) { n += 2; return *n; }\n",
     "moved_assign": "int f(inout int *n) { n = n + 1; return *n; }\n",
     "moved_in_loop": "int f(inout int *n) { while (*n == 1) n++; return peek(n); }\n",
+    # a member's address kept in a local the loop moves on: only read through
+    "member_address_in_loop_read": "struct N { struct N *?next; int v; }; struct L { int a; struct N *?head; }; "
+    "int f(inout struct L *s, int v) {\n  struct N *? *p = &s->head;\n  struct N *?k = undefined;\n"
+    "  while ((k = *p) && k->v != v)\n    p = &k->next;\n  return k ? 1 : 0;\n}\n",
 }
+
+LIST = "struct N { struct N *?next; int v; };\nstruct L { int a; struct N *?head; };\n"
 
 CLEAN = {
     "read_modify_write": "void f(inout int *n) { *n += 1; }\n",
@@ -96,6 +102,15 @@ CLEAN = {
     "struct_member_written": "void f(inout struct S *s) { s->a = 1; }\n",
     "out_already": "void f(out int *n) { *n = 1; }\n",
     "in_already": "int f(int *n) { return *n; }\n",
+    # a member's address (not at offset 0) kept in a local that a loop moves
+    # on -- a variable, not a temp: written through, or handed to a callee
+    # that may write it (malloc.c's free lists)
+    "member_address_in_loop_written": LIST + "void f(inout struct L *s, int v) {\n  struct N *? *p = &s->head;\n"
+    "  struct N *?k = undefined;\n  while ((k = *p) && k->v != v)\n    p = &k->next;\n  if (k)\n    *p = k->next;\n}\n",
+    "member_address_in_loop_to_inout_callee": LIST + "void unlink_at(inout struct N *? *p, int v);\n"
+    "void f(inout struct L *s, int v) {\n  struct N *? *p = &s->head;\n  struct N *?k = undefined;\n"
+    "  while ((k = *p))\n  {\n    if (k->v == v)\n    {\n      unlink_at(p, v);\n      return;\n    }\n"
+    "    p = &k->next;\n  }\n}\n",
 }
 
 

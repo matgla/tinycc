@@ -803,6 +803,7 @@ static int sym_is_pointer_node(Sym *s)
 #define PARK_VOLATILE 0x80000000 /* in ParkedParam.v: a.param_volatile */
 #define PARK_SCOPED 0x40000000   /* in ParkedParam.v: sym_scope is 1 */
 #define PARK_C 0x20000000        /* in ParkedParam.v: yasc YASC_PARAM_C (SYM_FIELD's bit, never kept) */
+#define PARK_OUTMAYBE 0x08000000 /* in ParkedParam.v: yasc YASC_PARAM_OUTMAYBE (above any name) */
 
 typedef struct ParkedParam
 {
@@ -956,7 +957,7 @@ ST_FUNC void sym_park_proto(Sym *s, Sym *stack_before)
   for (p = f->next, i = 0; p; p = p->next, i++)
   {
     rec->params[i].v = (p->v & ~SYM_FIELD) | (p->a.param_volatile ? PARK_VOLATILE : 0) | (p->sym_scope ? PARK_SCOPED : 0) |
-                       ((p->yasc & YASC_PARAM_C) ? PARK_C : 0);
+                       ((p->yasc & YASC_PARAM_C) ? PARK_C : 0) | ((p->yasc & YASC_PARAM_OUTMAYBE) ? PARK_OUTMAYBE : 0);
     rec->params[i].type = p->type;
   }
 
@@ -1038,8 +1039,8 @@ ST_FUNC Sym *sym_unpark(TokenSym *ts)
     ParkedParam *pr = &rec->params[i];
     p = sym_malloc();
     memset(p, 0, sizeof *p);
-    p->v = (pr->v & ~(PARK_VOLATILE | PARK_SCOPED | PARK_C)) | SYM_FIELD;
-    p->yasc = (pr->v & PARK_C) ? YASC_PARAM_C : 0;
+    p->v = (pr->v & ~(PARK_VOLATILE | PARK_SCOPED | PARK_C | PARK_OUTMAYBE)) | SYM_FIELD;
+    p->yasc = ((pr->v & PARK_C) ? YASC_PARAM_C : 0) | ((pr->v & PARK_OUTMAYBE) ? YASC_PARAM_OUTMAYBE : 0);
     p->type = pr->type;
     p->r = VT_LOCAL | VT_LVAL;
     p->vreg = -1;

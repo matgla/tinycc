@@ -190,6 +190,7 @@ static void param_bounds_apply(AttributeDef *ad, Sym *first, ParamBound *pb, int
 }
 
 static void yasc_param_access(CType *pt, int adq);
+static __attribute__((noinline)) void yasc_drop_target_check(CType *pt, int adq, int name);
 static void yasc_result_access(Sym *f, AttributeDef *ad, int td);
 int yasc_btype_consts, yasc_btype_const_line, yasc_btype_const_col;
 /* -Wredundant-const: what a parameter's declaration wrote.  BASE: its base
@@ -341,6 +342,7 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
         {
           yasc_redundant_const(&pt, ad1.yasc, &pconst, param_array);
           yasc_param_access(&pt, ad1.yasc);
+          yasc_drop_target_check(&pt, ad1.yasc, n);
           /* `inout const char *s`: nothing can be written through it */
           if ((ad1.yasc & YASC_INOUT) && (pt.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && pt.ref &&
               (pt.ref->type.t & VT_CONSTANT) && n >= TOK_UIDENT)
@@ -353,6 +355,8 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
            temporarily.  Example: int func(int a, int b[++a]); */
         s = sym_push(n, &pt, VT_LOCAL | VT_LVAL, 0);
         s->yasc = pp_in_c() ? YASC_PARAM_C : 0;
+        if (ad1.yasc & YASC_OUT_MAYBE)
+          s->yasc |= YASC_PARAM_OUTMAYBE;
         s->a.param_volatile = param_volatile;
         s->a.param_array = param_array;
         if (yasc_capi_pending)
@@ -1072,6 +1076,55 @@ static void yasc_result_access(Sym *f, AttributeDef *ad, int td)
   yasc_const_deep(&target);
   if (target.t != rt->ref->type.t || target.ref != rt->ref->type.ref)
     rt->ref = sym_pointer_node_b(&target, q, rt->ref->vreg);
+}
+
+/* what an object of type T owns, as far as its type shows: an owned
+   pointer or int handle, or a struct / union (complete here) or array with
+   one inside it by value.  Written in regular C (unchecked): nothing. */
+static int yasc_type_owns(CType *t, int depth)
+{
+  if (depth > 16)
+    return 0;
+  if (t->t & VT_ARRAY)
+    return t->ref && yasc_type_owns(&t->ref->type, depth + 1);
+  if ((t->t & VT_BTYPE) == VT_PTR || type_is_handle(t))
+    return t->ref && (type_yasc(t) & (YASC_OWNED | YASC_UNCHECKED)) == YASC_OWNED;
+  if ((t->t & VT_BTYPE) != VT_STRUCT || !t->ref || t->ref->c < 0)
+    return 0;
+  for (Sym *f = sym_first(t->ref); f; f = f->next)
+    if (yasc_type_owns(&f->type, depth + 1))
+      return 1;
+  return 0;
+}
+
+/* `drop T *p` without owned: the callee releases what *p owns, not p (a
+   struct's destructor, `drop struct box *b`) -- so *p must own something
+   the type shows.  `drop FILE *f` with an opaque FILE meant `*owned`. */
+static __attribute__((noinline)) void yasc_drop_target_check(CType *pt, int adq, int name)
+{
+  char buf[256];
+  CType *target;
+  if (!(adq & YASC_DROP) || (pt->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !pt->ref ||
+      (type_yasc(pt) & (YASC_OWNED | YASC_UNCHECKED)) || type_pointee_owned(pt))
+    return;
+  target = &pt->ref->type;
+  if (yasc_type_owns(target, 0))
+    return;
+  const int named = name >= TOK_UIDENT && !(name & SYM_FIELD);
+  buf[0] = '\'';
+  type_to_str(buf + 1, sizeof buf - 2, target, NULL);
+  if (strstr(buf, "<anonymous>")) /* `typedef struct { ... } FILE`: the typedef's name is gone */
+    strcpy(buf, "its target type");
+  else
+    strcat(buf, "'");
+  if (named)
+    tcc_fixit_next(0, get_tok_str(name, NULL), FIXIT_BEFORE, "owned ",
+                   "write '*owned' when the function consumes the pointer itself (frees it or hands it on)");
+  tcc_error("'drop' without owned frees what the target owns, not the pointer, but %s owns nothing%s: write "
+            "'*owned%s%s' to consume the pointer",
+            buf,
+            (target->t & VT_BTYPE) == VT_STRUCT && target->ref && target->ref->c < 0 ? " (an incomplete type)" : "",
+            named ? " " : "", named ? get_tok_str(name, NULL) : "");
 }
 
 /* yasc: what a parameter may do with what it points to.  A view's target

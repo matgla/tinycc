@@ -155,6 +155,7 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
       v->silent = 1;
   }
   v->outarg = ((q | (sym->type.ref ? type_yasc(&sym->type.ref->type) : 0)) & YASC_OUT) != 0;
+  v->out_maybe = 0;
   /* out: *p must be written, and not read first -- `out T **p` too, whose
      out sits on the pointer p points at (the first '*' parsed) */
   v->kind = (q & YASC_OWNED ? LTV_OWNED : 0) | (q & YASC_MAYBE ? LTV_MAYBE : 0) |
@@ -176,6 +177,7 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   v->arg_index = -1;
   v->arg_callee = 0;
   v->dealloc = type_dealloc(&sym->type);
+  v->no_leak = 0;
   /* -fyasc-facts: an exclusive parameter (O4) */
   if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_PARAM && !v->silent && tcc_state->yasc_facts &&
       tcc_state->strict_lifetime && tcc_state->optimize && ir->yf_nb_excl < 8 &&
@@ -298,7 +300,9 @@ void tcc_ir_lt_inline_param(TCCIRState *ir, int32_t vreg, Sym *callee, int index
     for (int k = 0; pa && k < index; k++)
       pa = pa->next;
     int sk = pa ? lt_self_kind(pa) : 0;
-      if (sk)
+    if (pa && (pa->yasc & YASC_PARAM_OUTMAYBE) && ir->lt_vars[v].outarg)
+      ir->lt_vars[v].out_maybe = 1; /* binding the argument may leave it unwritten */
+    if (sk)
     {
       ir->lt_iself = lt_grow(ir->lt_iself, ir->lt_nb_iself, 3 * sizeof(int32_t));
       ir->lt_iself[3 * ir->lt_nb_iself] = vreg;
@@ -806,6 +810,32 @@ int tcc_ir_yf_alias_may(const struct YfAlias *a, int excl, int32_t vr)
   return i < 0 || a->m[excl - 1][i];
 }
 
+/* how many pointer levels T has; *base the type under the last one */
+static int lt_ptr_depth(const CType *t, const CType **base)
+{
+  int n = 0;
+  while ((t->t & VT_BTYPE) == VT_PTR && t->ref && n < 16)
+    t = &t->ref->type, n++;
+  *base = t;
+  return n;
+}
+
+/* the borrowed parameters of `ftype` a level deeper than its result: the
+   result points where the argument points (`char *borrows(c) f(char **c)`),
+   not into it.  A `void *` result may be the argument itself: none. */
+static uint32_t lt_borrows_deref(Sym *ftype, uint32_t borrows)
+{
+  const CType *rb, *pb;
+  uint32_t m = 0;
+  int rd = lt_ptr_depth(&ftype->type, &rb), i = 0;
+  if (!borrows || !rd || (rb->t & VT_BTYPE) == VT_VOID)
+    return 0;
+  for (Sym *pa = sym_first(ftype); pa && i < 32; pa = pa->next, i++)
+    if (((borrows >> i) & 1) && lt_ptr_depth(&pa->type, &pb) > rd)
+      m |= 1u << i;
+  return m;
+}
+
 /* the parameters of the function type `ftype` that take ownership */
 /* parameter pa as a method's self: 1 a checked `T * view` to memory that is
    not const, 2 a const one, 3 `drop struct T * view`; 0 none (owned, out,
@@ -839,7 +869,7 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
   uint32_t owned = 0, drop = 0, nonnull = 0, keep = 0, nonnull_attr = 0;
   int drop_dealloc = 0;
   uint32_t taken = 0, handles = 0, restricts = 0, outown = 0, outown_out = 0, outown_maybe = 0, dropobj = 0, objout = 0;
-  uint32_t vmem = 0, dropmem = 0, tborrow = 0, tbsrc = 0, out = 0, yread = 0;
+  uint32_t vmem = 0, dropmem = 0, tborrow = 0, tbsrc = 0, out = 0, yread = 0, outmaybe = 0;
   int dropobj_dealloc = 0;
   int i = 0;
   for (Sym *pa = sym_first(ftype); pa && i < 32; pa = pa->next, i++)
@@ -866,7 +896,13 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
     /* `out T * p`; `out T * owned * view p` says it on the pointer p points at */
     if (!(q & YASC_UNCHECKED) && (pa->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR &&
         ((q & YASC_OUT) || (pa->type.ref && (type_yasc(&pa->type.ref->type) & YASC_OUT))))
-      out |= 1u << i;
+    {
+      /* `?out`: never read first, but maybe not written -- neither */
+      if (pa->yasc & YASC_PARAM_OUTMAYBE)
+        outmaybe |= 1u << i;
+      else
+        out |= 1u << i;
+    }
     /* a pointer declared in yasc that is not `out` (in, inout): the callee
        may read what it points at -- an `= undefined` object needs a value */
     else if ((q & YASC_VIEW) && !(q & (YASC_UNCHECKED | YASC_OWNED | YASC_DROP)) &&
@@ -968,6 +1004,7 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
   c->handles = handles;
   c->restricts = restricts;
   c->out = out;
+  c->outmaybe = outmaybe;
   /* __attribute__((access(write_only, i))) from regular C: it only writes there */
   if (callee)
   {
@@ -988,6 +1025,7 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
   c->dropmem = dropmem;
   c->dropobj_dealloc = dropobj_dealloc;
   c->borrows = (rq & YASC_VIEW) && !(rq & YASC_UNCHECKED) ? (uint32_t)type_borrows(&ftype->type) & YASC_BORROWS_ARGS : 0;
+  c->bderef = lt_borrows_deref(ftype, c->borrows);
   c->tborrow = tborrow;
   c->tbsrc = tbsrc;
   c->sborrows = 0;
@@ -1022,6 +1060,20 @@ void tcc_ir_lt_copy_call(TCCIRState *ir, int from, int to)
 /* The instructions [from, to) stored a value into an owned pointer in memory
    (vstore: `n->text = text` with text a `char * owned` member): an owned
    variable stored there moves into it. */
+/* unsafe_suppress(leak, x): x's leaks are not reported (the latest variable
+   with x's vreg: a name declared again in a nested block has its own) */
+void tcc_ir_lt_suppress_leak(TCCIRState *ir, int32_t vreg)
+{
+  if (!ir->lt_on || vreg < 0)
+    return;
+  for (int i = ir->lt_nb_vars; i-- > 0;)
+    if (ir->lt_vars[i].vreg == vreg)
+    {
+      ir->lt_vars[i].no_leak = 1;
+      return;
+    }
+}
+
 void tcc_ir_lt_note_owned_store(TCCIRState *ir, int from, int to)
 {
   if (to <= from)
@@ -1712,6 +1764,7 @@ static int lt_out(LtCtx *c, int v)
 #define LT_IO_RBW 1     /* read while it may not have been written yet */
 #define LT_IO_WRITTEN 2 /* written (or handed where it may be) */
 #define LT_IO_EXIT 4    /* left the function maybe not written */
+#define LT_IO_EXITW 8   /* `?out`: left the function maybe written */
 static int lt_inout(LtCtx *c, int v)
 {
   return v >= 0 && v < c->nvars && c->ir->lt_vars[v].inout;
@@ -1825,6 +1878,15 @@ static int lt_borrowed_arg(const TCCIRState *ir, const LtCalls *calls, IROperand
     return -1;
   k -= call->implicit;
   return k >= 0 && k < YASC_BORROWS_MAX_PARAMS && ((call->borrows >> k) & 1) ? id : -1;
+}
+
+/* a borrowed argument the call's result is a level below (IRLtCall.bderef) */
+static int lt_borrowed_deref(const TCCIRState *ir, const LtCalls *calls, IROperand enc_op)
+{
+  int id = lt_call_id(ir, calls, enc_op), k = TCCIR_DECODE_PARAM_IDX(irop_get_imm64_ex(ir, enc_op));
+  const IRLtCall *call = id >= 0 ? &calls->v[id] : NULL;
+  k -= call ? call->implicit : 0;
+  return call && k >= 0 && k < 32 && ((call->bderef >> k) & 1);
 }
 
 /* ---- a variable index: `a[i]`, the address base + i * scale -------------
@@ -2764,6 +2826,8 @@ static void lt_out_read(LtCtx *c, int v, int line)
   }
   if (!lt_out(c, v) || !(st & LT_W_NO))
     return;
+  if (c->ir->lt_vars[v].out_maybe && c->report && c->io)
+    c->io[v] |= LT_IO_RBW; /* reported here: -Wparam-access says nothing more */
   if (!lt_silent(c, v))
     tcc_warning_c(warn_lifetime)("%i:'*%s' %s read before it is written", line, lt_name(c, v),
                                  st == LT_W_NO ? "is" : "may be");
@@ -2783,6 +2847,33 @@ static void lt_out_write(LtCtx *c, int v)
     c->cur[v] = (c->cur[v] & ~LT_WBITS) | LT_W_YES;
 }
 
+/* Q passes its argument to a `?out` parameter: never read there, maybe not written */
+static int lt_outmaybe_arg(LtCtx *c, IRQuadCompact *q, IROperand src2)
+{
+  int64_t enc;
+  int call_id, k;
+  IRLtCall *call;
+  if (q->op != TCCIR_OP_FUNCPARAMVAL)
+    return 0;
+  enc = irop_get_imm64_ex(c->ir, src2);
+  call_id = TCCIR_DECODE_CALL_ID(enc), k = TCCIR_DECODE_PARAM_IDX(enc);
+  call = call_id >= 0 && call_id < c->ir->lt_nb_calls ? &c->ir->lt_calls[call_id] : NULL;
+  return call && call->known && (k -= call->implicit) >= 0 && k < 32 && k < call->nparams &&
+         ((call->outmaybe >> k) & 1);
+}
+
+/* Q binds its value to an inlined callee's `?out` parameter */
+static int lt_outmaybe_bind(LtCtx *c, IRQuadCompact *q, IROperand dest)
+{
+  int32_t dv;
+  int d;
+  if ((q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_STORE) || irop_is_none(dest) || !irop_dest_defines_vreg(dest) ||
+      (dv = irop_get_vreg(dest)) < 0 ||
+      TCCIR_DECODE_VREG_TYPE(dv) != TCCIR_VREG_TYPE_VAR || (d = lt_map(c, dv)) < 0 || d >= c->nvars)
+    return 0;
+  return c->ir->lt_vars[d].out_maybe && c->ir->lt_vars[d].arg_index >= 0;
+}
+
 /* an inout parameter's pointer handed on (Q: a call's argument, a store, a
    return): an `out` parameter of the callee writes the target, an `in` one
    (const target, or no pointer) reads it, anything else may do both */
@@ -2796,7 +2887,7 @@ static void lt_inout_pass(LtCtx *c, int v, IRQuadCompact *q, IROperand src2, int
     IRLtCall *call = call_id >= 0 && call_id < c->ir->lt_nb_calls ? &c->ir->lt_calls[call_id] : NULL;
     if (call && call->known && (k -= call->implicit) >= 0 && k < 32 && k < call->nparams)
     {
-      if ((call->out >> k) & 1)
+      if (((call->out | call->outmaybe) >> k) & 1)
         rd = 0;
       else if ((call->keep >> k) & 1)
         wr = 0;
@@ -2965,7 +3056,7 @@ static void lt_leak(LtCtx *c, int v, int line, const char *where)
 {
   uint8_t st = c->cur[v] & LT_OWNBITS;
   /* a member's memory belongs to its struct: it leaks with it, if at all */
-  if (!lt_owned(c, v) || !(st & LT_OWN) || lt_silent(c, v) || v >= c->nvars)
+  if (!lt_owned(c, v) || !(st & LT_OWN) || lt_silent(c, v) || v >= c->nvars || c->ir->lt_vars[v].no_leak)
     return;
   tcc_warning_c(warn_lifetime)("%i:'%s' leaks: it %s %s %s", line, lt_name(c, v),
                                st == LT_OWN ? "still owns" : "may still own",
@@ -3798,18 +3889,35 @@ static void lt_instr(LtCtx *c, int i)
                                      line, lt_ro_name(c, r));
     }
   }
-  /* a variable given a pointer into a deeper level: so are its copies */
+  /* a variable given a pointer into a deeper level: so are its copies; and
+     one given a pointer into an inout parameter's own target (`p = &s->head`,
+     `p = s + n`: a temp would carry it in palias, a variable keeps only its
+     own name): a write through it, or a call that may write it, writes the
+     parameter */
   if (defines && c->vdeep && TCCIR_DECODE_VREG_TYPE(irop_get_vreg(dest)) == TCCIR_VREG_TYPE_VAR &&
-      (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_FUNCCALLVAL))
+      (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_FUNCCALLVAL ||
+       q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB))
   {
     int dpos = TCCIR_DECODE_VREG_POSITION(irop_get_vreg(dest)), from = -1;
-    if (q->op != TCCIR_OP_FUNCCALLVAL)
-      from = lt_deep_value(c, src1);
-    else if (c->call_io)
+    if (q->op == TCCIR_OP_FUNCCALLVAL)
     {
-      int call_id = TCCIR_DECODE_CALL_ID(irop_get_imm64_ex(ir, src2));
-      from = call_id >= 0 && call_id < c->ncall_bsrc ? c->call_io[call_id] : -1;
+      if (c->call_io)
+      {
+        int call_id = TCCIR_DECODE_CALL_ID(irop_get_imm64_ex(ir, src2));
+        from = call_id >= 0 && call_id < c->ncall_bsrc ? c->call_io[call_id] : -1;
+      }
     }
+    else
+      for (int k = 0; k < (q->op == TCCIR_OP_ADD ? 2 : 1) && from < 0; k++)
+      {
+        IROperand op = k ? src2 : src1;
+        int pv;
+        if (q->op != TCCIR_OP_ADD && q->op != TCCIR_OP_SUB)
+          from = lt_deep_value(c, op);
+        if (from < 0 && !op.is_lval && irop_get_tag(op) == IROP_TAG_VREG && lt_inout(c, pv = lt_pointer_var(c, op)) &&
+            TCCIR_DECODE_VREG_TYPE(irop_get_vreg(op)) == TCCIR_VREG_TYPE_TEMP)
+          from = pv;
+      }
     if (dpos < c->nvdeep && from >= 0)
       c->vdeep[dpos] = from;
   }
@@ -3834,6 +3942,8 @@ static void lt_instr(LtCtx *c, int i)
           ;
         else if (lt_inout(c, pv))
           lt_inout_pass(c, pv, q, src2, line);
+        else if (pv >= 0 && lt_out(c, pv) && (lt_outmaybe_arg(c, q, src2) || lt_outmaybe_bind(c, q, dest)))
+          c->cur[pv] |= LT_W_YES; /* `?out`: it may still be unwritten */
         else
           lt_out_write(c, pv);
       }
@@ -4094,9 +4204,14 @@ static void lt_instr(LtCtx *c, int i)
     }
   }
 
-  /* move(p) stored in a regular-C place: p moves there */
-  if (moved < 0 && q->op == TCCIR_OP_STORE && !defines && ir->lt_nb_mtemps && lt_moved_temp(ir, src1) &&
-      (v = lt_read_value(c, src1)) >= 0 && lt_owned(c, v))
+  /* move(p) stored in a regular-C place: p moves there -- also when the
+     place is a variable that owns nothing: a temp is noted moved only for a
+     regular-C destination, and a regular-C callee's parameter is such a
+     variable where the call is inlined (-O1 up), which must not change the
+     result */
+  if (moved < 0 && q->op == TCCIR_OP_STORE && ir->lt_nb_mtemps && lt_moved_temp(ir, src1) &&
+      (!defines || (v = lt_map(c, irop_get_vreg(dest))) < 0 || !lt_owned(c, v)) && (v = lt_read_value(c, src1)) >= 0 &&
+      lt_owned(c, v))
   {
     lt_move(c, v, 0, line);
     moved = v;
@@ -4470,6 +4585,10 @@ static void lt_instr(LtCtx *c, int i)
   if (c->out_call[v] >= 0)
     c->out_call[v] = -1;
 
+  /* given a value of its own: a takes(p) call's result says nothing of it
+     any more (`if (q) p = nullptr;` -- a later test of q must not make the
+     null moved again) */
+  c->taken_by[v] = -1;
   /* takes(p): the variable holding the call's result decides for p */
   if (q->op == TCCIR_OP_FUNCCALLVAL)
   {
@@ -4634,7 +4753,12 @@ static void lt_exit(LtCtx *c, int at_end, int line)
     lt_leak(c, v, line, at_end ? "at the end of the function" : "at return");
     if (lt_inout(c, v) && (w & LT_W_NO) && c->report && c->io)
       c->io[v] |= LT_IO_EXIT;
-    if (lt_out(c, v) && (w & LT_W_NO) && !lt_silent(c, v))
+    if (c->ir->lt_vars[v].out_maybe)
+    {
+      if (c->report && c->io)
+        c->io[v] |= ((w & LT_W_NO) ? LT_IO_EXIT : 0) | ((w & LT_W_YES) ? LT_IO_EXITW : 0);
+    }
+    else if (lt_out(c, v) && (w & LT_W_NO) && !lt_silent(c, v))
       tcc_warning_c(warn_lifetime)("%i:'*%s' %s written when '%s' returns", line, lt_name(c, v),
                                    w == LT_W_NO ? "is not" : "may not be", funcname);
   }
@@ -5297,6 +5421,18 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   {
     lt_free_records(ir);
     return;
+  }
+  /* `?out` parameters: the function's type says it, by name */
+  for (int v = 0; v < nv; v++)
+  {
+    IRLtVar *lv = &ir->lt_vars[v];
+    if (lv->outarg && TCCIR_DECODE_VREG_TYPE(lv->vreg) == TCCIR_VREG_TYPE_PARAM && !lv->silent)
+      for (Sym *pa = func && func->type.ref ? sym_first(func->type.ref) : NULL; pa; pa = pa->next)
+        if ((pa->v & ~SYM_FIELD) == lv->tok)
+        {
+          lv->out_maybe = (pa->yasc & YASC_PARAM_OUTMAYBE) != 0;
+          break;
+        }
   }
   if (!ir->next_instruction_index)
   {
@@ -6059,6 +6195,22 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
       tcc_warning_c(warn_param_access)("%i:'%s' is inout, but '*%s' is written before it is read: say out", lv->line,
                                        name, name);
   }
+  /* -Wparam-access: a `?out` parameter every return writes, or none */
+  for (int v = 0; v < c.nvars; v++)
+  {
+    IRLtVar *lv = &ir->lt_vars[v];
+    const char *name = get_tok_str(lv->tok, NULL);
+    if (!lv->out_maybe || lv->silent || lv->untracked || !c.io[v] || (c.io[v] & LT_IO_RBW) ||
+        !tcc_warn_wanted(warn_param_access) ||
+        lt_param_marked_unused(func, lv->tok))
+      continue;
+    if (!(c.io[v] & LT_IO_EXIT))
+      tcc_warning_c(warn_param_access)("%i:'%s' is ?out, but every return of '%s' writes '*%s': say out", lv->line,
+                                       name, funcname, name);
+    else if (!(c.io[v] & LT_IO_EXITW))
+      tcc_warning_c(warn_param_access)("%i:'%s' is ?out, but '%s' writes nothing through it", lv->line, name,
+                                       funcname);
+  }
   tcc_state->diag_noabort--;
 
   tcc_free(joined);
@@ -6316,7 +6468,7 @@ static int un_out_arg(UnCtx *c, IRQuadCompact *q)
 
 /* FUNCPARAMVAL q's parameter: 1 `out` (the callee writes it), 2 a pointer
    declared in yasc that is not `out` (in, inout: the callee may read what it
-   points at), 0 anything else -- regular C, varargs, through an unnoted
+   points at), 3 `?out` (never read, maybe written), 0 anything else -- regular C, varargs, through an unnoted
    call.  *callee and *argno say which, for a report. */
 static int un_param_kind(TCCIRState *ir, const LtCalls *calls, IRQuadCompact *q, int *callee, int *argno)
 {
@@ -6333,7 +6485,7 @@ static int un_param_kind(TCCIRState *ir, const LtCalls *calls, IRQuadCompact *q,
     return 0;
   *callee = call->callee;
   *argno = k + 1;
-  return (call->out >> k) & 1 ? 1 : (call->yread >> k) & 1 ? 2 : 0;
+  return (call->out >> k) & 1 ? 1 : (call->outmaybe >> k) & 1 ? 3 : (call->yread >> k) & 1 ? 2 : 0;
 }
 
 /* NAME, declared `= undefined`, goes to a parameter that may read it while
@@ -6346,16 +6498,22 @@ static void un_report_param(const char *name, int may, int line, int callee, int
                                callee ? get_tok_str(callee, NULL) : "the function");
 }
 
-/* ASSIGN / STORE q binds its src1 to an inlined callee's `out` parameter */
-static int un_out_bind(UnCtx *c, IRQuadCompact *q, IROperand dest)
+/* ASSIGN / STORE q binds its src1 to an inlined callee's `out` parameter
+   (MAYBE 0), or its `?out` one (MAYBE 1): un_outparam has two bits a VAR */
+static int un_bind_kind(UnCtx *c, IRQuadCompact *q, IROperand dest, int maybe)
 {
   int32_t dv;
   int pos;
   if ((q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_STORE) || !c->ir->un_outparam || irop_is_none(dest) ||
       !irop_dest_defines_vreg(dest) || (dv = irop_get_vreg(dest)) < 0 || TCCIR_DECODE_VREG_TYPE(dv) != TCCIR_VREG_TYPE_VAR)
     return 0;
-  pos = TCCIR_DECODE_VREG_POSITION(dv);
+  pos = 2 * TCCIR_DECODE_VREG_POSITION(dv) + maybe;
   return pos < c->ir->un_outparam_words * 32 && ((c->ir->un_outparam[pos >> 5] >> (pos & 31)) & 1);
+}
+
+static int un_out_bind(UnCtx *c, IRQuadCompact *q, IROperand dest)
+{
+  return un_bind_kind(c, q, dest, 0);
 }
 
 /* the yasc variable (any chunk) whose address OP is, directly (&v, or LEA's
@@ -6434,6 +6592,20 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
     }
     return 1;
   }
+  /* &v to a `?out` parameter: maybe set -- an `= undefined` v may still have
+     no value after it; any other v needs one before, as for any address */
+  if ((un_param_kind(c->ir, c->calls, q, &callee, &argno) == 3 || un_bind_kind(c, q, dest, 1)) &&
+      (v = un_addr_var(c, q, src1, 0)) >= 0)
+  {
+    if ((bit = un_var_bit(c, v)))
+    {
+      if (!c->ir->un_vars[v].yundef)
+        un_addr(c, bit, v, q->line_num);
+      else
+        c->s |= bit;
+    }
+    return q->op == TCCIR_OP_FUNCPARAMVAL;
+  }
   /* &v to an `out` parameter (a call's, or an inlined callee's): set */
   if ((un_out_arg(c, q) || un_out_bind(c, q, dest)) && (v = un_addr_var(c, q, src1, 0)) >= 0)
   {
@@ -6498,7 +6670,7 @@ static void un_block(UnCtx *c, int b)
 }
 
 /* before the lifetime check frees its variables: which VARs are inlined
-   callees' `out` parameters (&v bound to one sets v) */
+   callees' `out` parameters (&v bound to one sets v), and `?out` ones (may) */
 static void un_note_outparams(TCCIRState *ir)
 {
   int any = 0;
@@ -6512,7 +6684,7 @@ static void un_note_outparams(TCCIRState *ir)
     int pos;
     if (lv->arg_index < 0 || !lv->outarg || TCCIR_DECODE_VREG_TYPE(lv->vreg) != TCCIR_VREG_TYPE_VAR)
       continue;
-    pos = TCCIR_DECODE_VREG_POSITION(lv->vreg);
+    pos = 2 * TCCIR_DECODE_VREG_POSITION(lv->vreg) + (lv->out_maybe != 0);
     if (pos >= ir->un_outparam_words * 32)
     {
       int words = pos / 32 + 1;
@@ -6626,13 +6798,17 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
           continue;
         int callee, argno;
         /* 1: it only goes to `out` parameters, or is stored through; 4: to a
-           parameter that may read it (checked there for an `= undefined` one) */
+           parameter that may read it (checked there for an `= undefined` one);
+           8: to a `?out` one (maybe set there) */
         c.tuse[t] |= (k == 0 && cfg->has_src1 && !ops[k].is_lval && (un_out_arg(&c, q) || un_out_bind(&c, q, d))) ||
                              (k == nops - 1 && q->op == TCCIR_OP_STORE && !irop_is_none(d) && !irop_dest_defines_vreg(d) &&
                               ops[k].is_lval)
                          ? 1
                      : k == 0 && cfg->has_src1 && !ops[k].is_lval && un_param_kind(ir, calls, q, &callee, &argno) == 2
                          ? 4
+                     : k == 0 && cfg->has_src1 && !ops[k].is_lval &&
+                             (un_param_kind(ir, calls, q, &callee, &argno) == 3 || un_bind_kind(&c, q, d, 1))
+                         ? 8
                          : 2;
       }
     }
@@ -7103,6 +7279,7 @@ static const IRLtVar *dp_name(TCCIRState *ir, int32_t vreg)
 #define DP_VIA 2    /* a frame address read from a followed variable (index: the variable) */
 #define DP_PARAM 4  /* a parameter's pointer, or into what it points at (index: its position) */
 #define DP_KIND 7
+#define DP_OFVAR 0x10 /* with DP_FRAME: &v of a followed variable (index: the variable) */
 #define DP_INDEX(f) ((f) >> 8)
 
 /* A global written with a frame address: followed like a variable, reported
@@ -7163,7 +7340,12 @@ static uint32_t dp_value(DpCtx *c, const IRQuadCompact *q, IROperand op, int fir
   if (irop_is_none(op))
     return 0;
   if (dp_frame_source(q, op, first))
-    return DP_FRAME;
+  {
+    /* &v of a followed variable (its address taken): which one */
+    vreg = irop_get_vreg(op);
+    v = vreg >= 0 && TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR ? dp_var(c, vreg) : -1;
+    return v >= 0 ? DP_FRAME | DP_OFVAR | ((uint32_t)v << 8) : DP_FRAME;
+  }
   if ((vreg = irop_get_vreg(op)) < 0 || !irop_is_vreg_value(op))
     return 0;
   switch (TCCIR_DECODE_VREG_TYPE(vreg))
@@ -7305,10 +7487,20 @@ static void dp_block(DpCtx *c, int b)
       }
     }
 
-    /* an argument the call's view result points into: the result is what it was */
+    /* an argument the call's view result points into: the result is what it
+       was.  One the result is a level below points at it: the result is
+       what it points at -- for &v, what v may hold (a call that may write
+       through &v leaves that as it was, as a global's); otherwise a load
+       through it, which is not followed (as `*pp`) */
     if (q->op == TCCIR_OP_FUNCPARAMVAL && ((v1 & DP_KIND) == DP_FRAME || (v1 & DP_KIND) == DP_VIA) &&
         (id = lt_borrowed_arg(ir, c->calls, src2)) >= 0 && (c->callv[id] & DP_KIND) != DP_VIA)
-      c->callv[id] = v1;
+    {
+      if (!lt_borrowed_deref(ir, c->calls, src2))
+        c->callv[id] = v1;
+      else if ((v1 & DP_OFVAR) && DP_INDEX(v1) >= (uint32_t)c->base && DP_INDEX(v1) < (uint32_t)c->base + 32 &&
+               (c->f & (1u << (DP_INDEX(v1) - c->base))))
+        c->callv[id] = DP_VIA | (DP_INDEX(v1) << 8);
+    }
 
     if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
       continue;
@@ -7321,7 +7513,12 @@ static void dp_block(DpCtx *c, int b)
         val = v1;
     }
     else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
+    {
       val = (v1 & DP_KIND) ? v1 : (q->op == TCCIR_OP_ADD ? v2 : 0);
+      /* past &v: no longer v's own address */
+      if (val & DP_OFVAR)
+        val = DP_FRAME;
+    }
     else if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2 && (id = lt_call_id(ir, c->calls, src2)) >= 0)
     {
       val = c->callv[id];
@@ -7451,7 +7648,8 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
                 : 0;
       continue;
     }
-    if (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_VAR && frame && dp_var(&c, dv) < 0 && !lt_vreg_addrtaken(ir, dv))
+    /* (its address taken too: a call given &v may leave it as it was) */
+    if (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_VAR && frame && dp_var(&c, dv) < 0)
     {
       c.vars = lt_grow(c.vars, c.nv, sizeof(int32_t));
       c.vars[c.nv++] = dv;

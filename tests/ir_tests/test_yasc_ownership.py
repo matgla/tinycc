@@ -153,6 +153,52 @@ def test_type_names_show_pointer_qualifiers(tmp_path):
     assert "'char *owned'" in proc.stderr, proc.stderr
 
 
+DROP_TYPES = """\
+#include <regex.h>
+struct box { char *owned data; };
+struct inner { struct box b[2]; };
+struct plain { int x; char *peek; };
+struct opaque;
+typedef struct { int fd; } file_t;
+"""
+
+
+@pytest.mark.parametrize("decl", [
+    "void f(drop struct box *b);",               # a destructor: frees b's owned members
+    "void f(drop struct inner *b);",             # ... inside a member struct / array
+    "void f(drop char *owned *pp);",             # frees *pp
+    "void f(drop struct opaque *owned p);",      # consumes p itself
+    "void f(drop void *?owned p);",
+    "void f(drop regex_t owned(regfree) *preg);",  # an object owned as a whole
+    "void f(int drop ?owned(close) fd);",
+])
+def test_drop_target_owns_something(tmp_path, decl):
+    proc = _yasc(tmp_path, DROP_TYPES + decl + "\n", "-fsyntax-only")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("decl, shown, name", [
+    ("void f(drop struct plain *p);", "'struct plain' owns nothing", "p"),
+    ("void f(drop struct opaque *p);", "'struct opaque' owns nothing (an incomplete type)", "p"),
+    ("void f(drop int *p);", "'int' owns nothing", "p"),
+    ("int f(drop file_t *?fp);", "its target type owns nothing", "fp"),
+])
+def test_drop_target_owning_nothing_says_owned(tmp_path, decl, shown, name):
+    # `drop T *p` without owned frees what *p owns (a destructor), not p:
+    # a target that owns nothing meant `drop T *owned p`
+    proc = _yasc(tmp_path, DROP_TYPES + decl + "\n", "-fsyntax-only", "-fdiagnostics-parseable-fixits")
+    assert proc.returncode != 0
+    assert (f"error: 'drop' without owned frees what the target owns, not the pointer, but {shown}: "
+            f"write '*owned {name}' to consume the pointer") in proc.stderr, proc.stderr
+    assert '"owned "' in proc.stderr, proc.stderr  # the fix-it before the name
+
+
+def test_drop_target_unnamed_parameter(tmp_path):
+    proc = _yasc(tmp_path, DROP_TYPES + "void f(drop struct plain *);\n", "-fsyntax-only")
+    assert proc.returncode != 0
+    assert "'struct plain' owns nothing: write '*owned' to consume the pointer" in proc.stderr, proc.stderr
+
+
 YASC_FILE = PRELUDE + """\
 struct node { struct node *?owned next; char *owned name; };
 int fill(out struct node *n) { n->next = 0; n->name = make(); return 0; }

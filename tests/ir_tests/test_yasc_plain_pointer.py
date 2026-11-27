@@ -131,7 +131,7 @@ def test_owned_local_says_owned(tmp_path):
 UNSAFE_LOCAL = """\
 typedef struct ctx { void *?view *result; } ctx;
 int fill(ctx * c);
-int dlclose(drop void * h);
+int dlclose(drop void *owned h);
 void *?owned(dlclose) f(void) {
   void *?result = nullptr;
   const ctx c = {.result = &result};
@@ -313,6 +313,28 @@ int first(const char *s) { typedef int *iq; return FIRST(s); }"""
     proc = _compile_strict(tmp_path, body, FN_MACRO_HEADER, opt)
     assert proc.returncode != 0
     assert f"t.c:2: error: {ERROR}" in proc.stderr and f"t.c:3: error: {ERROR}" in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2", "-Os"])
+def test_regular_c_section_body_replayed_as_regular_c(tmp_path, opt):
+    """A function of a `#pragma tcc c_begin` section of a yasc file is regular
+    C wherever its saved body is parsed again -- inlined into a regular-C
+    header's function (-O1 up), or compiled late.  The section cleared its
+    file's dialect, so the body kept no marker, and the replay took the file
+    name's: yasc (libc's malloc_tests.c and its counting_mmap)."""
+    header = "int use(void);\nint use(void) { return c_get((void *)0, 4) != (void *)0; }\n"
+    body = """\
+#define MAPF ((void *)-1)
+#pragma tcc c_begin
+static int flag;
+static void *c_get(void *addr, int len) { if (flag) return MAPF; if (addr == 0) return (void *)(long)len; return addr; }
+#pragma tcc c_end
+#include "h.h"
+int yasc_after(void);
+int yasc_after(void) { return flag; }"""
+    proc = _compile_strict(tmp_path, body, header, opt)
+    assert proc.returncode == 0, proc.stderr
+    assert [line for line in proc.stderr.splitlines() if "error" in line or "warning" in line] == []
 
 
 def test_yasc_header_is_checked(tmp_path):

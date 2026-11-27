@@ -145,9 +145,17 @@ static void save_function_body(TokenString **str, int **pack, int compiled_now, 
   /* a body a regular-C macro defines in yasc code: its expansion's "yasc off"
      came before the '{', and a replay starts in the file's dialect */
   const int dialect = s1->yasc;
+  /* the body's file as it starts: the token read after its '}' may already
+     be another file's (an #include right after it) */
+  const char *const body_file = file ? file->filename : NULL;
+  const int file_dialect = file ? file->yasc : dialect;
   skip_or_save_block(str);
   s1->save_body_jmp = saved_jmp;
-  if (file && dialect != file->yasc)
+  /* ... and a replay starts in the dialect of that file's name
+     (tccpp_setfile_replay, an inline expansion), which a `#pragma tcc
+     c_begin` section of a yasc file is not in, though it cleared file->yasc */
+  if (body_file &&
+      (dialect != file_dialect || dialect != (s1->nb_yasc_files && tcc_yasc_file(s1, body_file))))
     tok_str_lead_yasc(*str, dialect);
   /* what the parse says after the body comes after what the body says,
      wherever it is parsed (driver/diag_out.c) */

@@ -858,6 +858,10 @@ struct Sym
 /* on a parameter's variable in its function's body (or an inline expansion
    of it): the messages name it a parameter */
 #define YASC_BODY_PARAM 0x02
+/* on a function type's parameter Sym: `?out T *p` -- out (never read before
+   it is written), but a return may leave *p unwritten: callers do not count
+   it as written, nor as read */
+#define YASC_PARAM_OUTMAYBE 0x04
 /* yasc modules (decl/module.c), in Sym.ymod of a file-scope identifier Sym or
    a struct/union/enum tag Sym: declared by the module itself, and exported */
 #define YASC_MODULE_OWN 0x01
@@ -944,6 +948,9 @@ ST_FUNC void yasc_errunion_misuse(void);
    const (in, the default) or not (inout) */
 #define YASC_INOUT 0x200
 #define YASC_IN 0x400
+/* yasc `?out` before a parameter's type: YASC_OUT with this, in
+   AttributeDef.yasc only; the parameter's Sym keeps it (YASC_PARAM_OUTMAYBE) */
+#define YASC_OUT_MAYBE 0x800
 #define YASC_PMOD_RESTRICT 0x80
 #define type_yasc(type)                                                                                                \
   ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref)                                                     \
@@ -3686,6 +3693,7 @@ enum
 ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option, const char *file, int line);
 ST_FUNC void tcc_unsafe_begin(TCCState *s1, const char *file, int line);
 ST_FUNC void tcc_unsafe_end(TCCState *s1, const char *file, int line);
+ST_FUNC void tcc_unsafe_note(TCCState *s1, const char *file, int line, const char *what);
 ST_FUNC void tcc_unsafe_reset(TCCState *s1, const char *file, int line);
 ST_FUNC void tcc_diag_reset(TCCState *s1);
 ST_FUNC int tcc_diag_first(TCCState *s1, int line, int key);

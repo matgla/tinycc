@@ -448,6 +448,23 @@ def test_unsafe_has_its_lines(tmp_path, name, opt):
     assert (line, "error", msg) in _diags(proc), proc.stderr
 
 
+@pytest.mark.parametrize("opt", LEVELS)
+def test_unsafe_over_several_lines(tmp_path, opt):
+    """unsafe(...) split over lines covers all of them, through its ')': the
+    conversion the parse checks where the expression ends (its last line) is
+    inside; a statement after the ')' on that line is not."""
+    owned = C_DECLS + "char *owned f(char *s)\n{\n  char *owned a = unsafe(c_find(\n      s));\n  return a;\n}\n"
+    proc = _compile(tmp_path, owned, opt)
+    assert proc.returncode == 0 and _diags(proc) == [], proc.stderr
+    view = C_DECLS + "int f(char *s)\n{\n  char *a = unsafe(\n      c_find(\n          s));\n  return *a;\n}\n"
+    proc = _compile(tmp_path, view, opt)
+    assert proc.returncode == 0 and _diags(proc) == [], proc.stderr
+    after = C_DECLS + "int f(char *s)\n{\n  char *a = unsafe(c_find(\n      s)); use(\"x\");\n  return *a;\n}\n"
+    proc = _compile(tmp_path, after, opt)
+    assert (8, "error", "unsafe(...) takes its whole line: put this statement on a line of its own") in _diags(proc), \
+        proc.stderr
+
+
 def test_unsafe_lines_are_per_file(tmp_path):
     """The line of an unsafe(...) is its file's: another unit compiled in the
     same command, on the same line number, is not touched."""

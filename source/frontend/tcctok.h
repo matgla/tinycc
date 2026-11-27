@@ -466,6 +466,9 @@ DEF(TOK_view, "view")
    so no identifier is it */
 DEF(TOK_maybe, "?")
 DEF(TOK_out, "out")
+/* `?out T *p`: out, but some returns may leave *p unwritten (tccpp.c yasc_glue,
+   only where a parameter starts) */
+DEF(TOK_maybe_out, "?out")
 /* yasc `inout T * view p`: the callee may read and write *p (without it,
    a view parameter's target is read-only: `in`, which may be written) */
 DEF(TOK_inout, "inout")
@@ -511,6 +514,7 @@ DEF(TOK_error_from, "error_from")
    of that spelling is in scope */
 DEF(TOK_cast, "cast")
 DEF(TOK_unsafe_cast, "unsafe_cast")
+DEF(TOK_unsafe_suppress, "unsafe_suppress") /* unsafe_suppress(leak, x); */
 DEF(TOK_error_name, "error_name")
 DEF(TOK___yasc_error_name, "__yasc_error_name")
 /* yasc modules: keywords only where a file-scope declaration starts (decl/module.c) */

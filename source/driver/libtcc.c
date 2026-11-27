@@ -4302,6 +4302,15 @@ ST_FUNC void tcc_unsafe_begin(TCCState *s1, const char *file, int line)
   }
 }
 
+/* -funsafe-report for an unsafe statement that opens no region
+   (unsafe_suppress): WHAT at LINE, once */
+ST_FUNC void tcc_unsafe_note(TCCState *s1, const char *file, int line, const char *what)
+{
+  if (s1->unsafe_report && file && line &&
+      diag_once_set(s1, diag_once_hash(0x5afe, 0, tcc_filename_intern(file), line, NULL), 1))
+    fprintf(stderr, "%s:%d: note: %s\n", file, line, what);
+}
+
 /* LINE: the first line after the region */
 ST_FUNC void tcc_unsafe_end(TCCState *s1, const char *file, int line)
 {

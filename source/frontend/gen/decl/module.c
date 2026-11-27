@@ -115,6 +115,7 @@ static int *yasc_export_map;
 static int yasc_export_len;
 
 static void yasc_export_finish(void);
+static void yasc_module_reset_keep_ns(void);
 
 int yasc_in_main_file(void)
 {
@@ -440,6 +441,15 @@ int yasc_module_linkage(CType *type, int v, int exported)
   }
   if (s && (s->ymod & YASC_EXPORT))
     return 1; /* the definition of an exported prototype */
+  /* a public interface someone else declared (a header's prototype, an
+     `extern`): implicit private linkage would contradict it.  C only warns
+     "static storage ignored" (functions) or takes it (objects); here the
+     missing word is `export`.  An explicit `static` keeps C's diagnostic. */
+  if (s && !s->sym_scope && (s->r & VT_SYM) && !(s->ymod & YASC_MODULE_OWN) &&
+      !(s->type.t & (VT_STATIC | VT_TYPEDEF)) && !(type->t & (VT_EXTERN | VT_STATIC)))
+    tcc_error("'%s' is declared outside the module with external linkage (a header or 'extern'), but this "
+              "redeclaration is private: write 'export' on it",
+              get_tok_str(v, NULL));
   if (!(type->t & VT_EXTERN))
     type->t |= VT_STATIC; /* private; `extern` still names something outside */
   return 0;
@@ -1737,11 +1747,14 @@ void yasc_module_finish(TCCState *s1)
     yasc_ymi_write(s1);
   if (!s1->nb_errors && !s1->syntax_only && s1->module_header_dir)
     yasc_header_write(s1);
-  yasc_module_reset();
+  /* the namespaces stay: bodies saved for later (deferred, inline, late
+     re-optimization) are compiled after this and still name `import M *`
+     exports plainly; the next unit's start resets them */
+  yasc_module_reset_keep_ns();
 }
 
-/* A new unit, or the end of one */
-void yasc_module_reset(void)
+/* The end of a module unit: all but the namespaces */
+static void yasc_module_reset_keep_ns(void)
 {
   if (yasc_pending)
     tok_str_free(yasc_pending);
@@ -1761,6 +1774,12 @@ void yasc_module_reset(void)
   dynarray_reset(&yasc_module_imports, &nb_yasc_module_imports);
   yasc_import_depth = 0;
   yasc_pending_method = 0;
+}
+
+/* A new unit */
+void yasc_module_reset(void)
+{
+  yasc_module_reset_keep_ns();
   yasc_ns_reset();
   dynarray_reset(&yasc_implicit_imports, &nb_yasc_implicit_imports);
   tcc_free(yasc_implicit_lines);

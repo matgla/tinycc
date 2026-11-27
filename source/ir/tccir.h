@@ -589,9 +589,11 @@ typedef struct IRLtVar
   uint8_t yundef;     /* ... declared `= undefined`: its address may be taken before it has a value */
   uint8_t inout;      /* an `inout` parameter (a view whose target is not const): -Wparam-access; 2: a struct's */
   uint8_t outarg;     /* an `out` parameter, at its own level or the pointer it points at (`out T * maybe * view p`) */
+  uint8_t out_maybe;  /* ... declared `?out`: a return may leave its target unwritten (tcc_ir_lifetime_check) */
   uint8_t implicit_view; /* a yasc local whose pointer says nothing: a view, never null (`* maybe` fix-it) */
   int arg_callee;     /* ... the callee's name (token), 0 when called through a pointer */
   int dealloc;        /* `owned(fclose)` as declared: the deallocator's name, 0 not said */
+  uint8_t no_leak;    /* unsafe_suppress(leak, x): its leaks are not reported */
 } IRLtVar;
 
 /* yasc: an array, struct or union declared `= undefined` -- followed in its
@@ -723,6 +725,8 @@ typedef struct IRLtCall
   uint8_t noted;     /* tcc_ir_lt_note_call saw the call */
   uint8_t galias;    /* an argument it may write through may point into a global: gkeep does not apply */
   uint32_t borrows;  /* a view result: the arguments it points into (borrows(...), the elision) */
+  uint32_t bderef;   /* of them, a level deeper than the result (`char *borrows(c) f(char **c)`):
+                        the result is what the argument points at, not into it */
   uint32_t sborrows; /* a borrowing struct's result (`struct T borrows(src)`): the arguments it borrows */
   uint32_t tborrow;  /* `out T * borrows(s) * view p` parameters: what the callee writes there points into s */
   uint32_t tbsrc;    /* ... the arguments their targets borrow from (all of them together) */
@@ -735,6 +739,7 @@ typedef struct IRLtCall
   uint32_t restricts; /* `T * restrict view` parameters: no other argument may point into the same object */
   uint32_t out;        /* `out T * p` parameters: the callee writes *p (yasc's enforced initialization) */
   uint32_t yread;      /* pointer parameters declared in yasc, not `out`: the callee may read *p */
+  uint32_t outmaybe;   /* `?out T * p`: the callee never reads *p first, but may leave it unwritten */
   uint32_t outown;     /* parameters pointing at an owned pointer (getline's lineptr): the callee may replace it */
   uint32_t outown_out; /* of them, `out`: the callee writes one there without reading what was */
   uint32_t outown_maybe; /* of them, the owned pointer is maybe */
@@ -1355,6 +1360,7 @@ void tcc_ir_lt_inline_param(TCCIRState *ir, int32_t vreg, struct Sym *callee, in
 void tcc_ir_lt_inline_result(TCCIRState *ir, int32_t vreg, struct Sym *ftype);
 void tcc_ir_lt_inline_sresult(TCCIRState *ir, int loc, struct Sym *ftype, struct Sym *callee);
 void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, struct Sym *ftype, struct Sym *callee);
+void tcc_ir_lt_suppress_leak(TCCIRState *ir, int32_t vreg);
 void tcc_ir_lt_note_implicit(TCCIRState *ir, int call_id);
 void tcc_ir_lt_copy_call(TCCIRState *ir, int from, int to);
 void tcc_ir_lt_note_owned_store(TCCIRState *ir, int from, int to);

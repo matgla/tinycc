@@ -217,6 +217,20 @@ int attr_fallthrough_seen;
    the function leaves alone on purpose, as the parameter word `unused T a`
    says -- no -Wunused-parameter / -Wunused-variable, and for a parameter no
    -Wparam-access.  No code.  Out of line: block() is recursive. */
+static void yasc_mark_unused_ok(Sym *f, Sym *s)
+{
+  s->ymod |= SYM_UNUSED_OK;
+  /* a parameter (scope 1, the body's blocks are deeper): its declaration
+     too, which -Wparam-access reads */
+  if (sym_scope(s) == 1 && f && f->type.ref)
+    for (Sym *p = sym_first(f->type.ref); p; p = p->next)
+      if ((p->v & ~SYM_FIELD) == s->v)
+      {
+        p->ymod |= SYM_UNUSED_OK;
+        break;
+      }
+}
+
 static __attribute__((noinline)) void yasc_unused_stmt(void)
 {
   Sym *f = tcc_state->cur_func_sym;
@@ -227,16 +241,7 @@ static __attribute__((noinline)) void yasc_unused_stmt(void)
     if (!s || !sym_scope(s) || IS_ENUM_VAL(s->type.t) || (s->type.t & VT_TYPEDEF) ||
         (s->type.t & VT_BTYPE) == VT_FUNC)
       tcc_error("unused(...) names the function's parameters or locals: '%s' is not one", get_tok_str(tok, NULL));
-    s->ymod |= SYM_UNUSED_OK;
-    /* a parameter (scope 1, the body's blocks are deeper): its declaration
-       too, which -Wparam-access reads */
-    if (sym_scope(s) == 1 && f && f->type.ref)
-      for (Sym *p = sym_first(f->type.ref); p; p = p->next)
-        if ((p->v & ~SYM_FIELD) == s->v)
-        {
-          p->ymod |= SYM_UNUSED_OK;
-          break;
-        }
+    yasc_mark_unused_ok(f, s);
     next();
     if (tok != ',')
       break;
@@ -244,6 +249,44 @@ static __attribute__((noinline)) void yasc_unused_stmt(void)
   }
   skip(')');
   skip(';');
+}
+
+/* yasc `unsafe_suppress(leak, a, b);` (after the word, at the '('): one
+   check off for the function's owned variables named.  The selector `leak`:
+   their leaks are not reported -- a stub deallocator handed what its
+   allocator never allocates yet.  Every other check on them stays (freed
+   twice, used after it was freed, null).  Like unused(...), it says the
+   variables are left alone on purpose.  No code; -funsafe-report lists it. */
+static __attribute__((noinline)) void yasc_unsafe_suppress_stmt(void)
+{
+  BufferedFile *bf;
+  const char *fn = tcc_diag_file(&bf);
+  const int line = file ? file->line_num : 0;
+  skip('(');
+  if (tok < TOK_UIDENT || strcmp(get_tok_str(tok, NULL), "leak"))
+    tcc_error("unsafe_suppress(...) takes what it turns off first: 'leak', not '%s'", get_tok_str(tok, NULL));
+  next();
+  skip(',');
+  for (;;)
+  {
+    Sym *s = tok >= TOK_UIDENT ? sym_find(tok) : NULL;
+    if (!s || !sym_scope(s) || IS_ENUM_VAL(s->type.t) || (s->type.t & VT_TYPEDEF) ||
+        (s->type.t & VT_BTYPE) == VT_FUNC)
+      tcc_error("unsafe_suppress(leak, ...) names the function's parameters or locals: '%s' is not one",
+                get_tok_str(tok, NULL));
+    if (!(type_yasc(&s->type) & YASC_OWNED))
+      tcc_error("unsafe_suppress(leak, ...): '%s' owns nothing, so it cannot leak", get_tok_str(tok, NULL));
+    if (tcc_state->ir)
+      tcc_ir_lt_suppress_leak(tcc_state->ir, s->vreg);
+    yasc_mark_unused_ok(tcc_state->cur_func_sym, s); /* left alone on purpose, as unused(...) says */
+    next();
+    if (tok != ',')
+      break;
+    next();
+  }
+  skip(')');
+  skip(';');
+  tcc_unsafe_note(tcc_state, fn, line, "unsafe_suppress(leak, ...)");
 }
 
 static int stmt_dangling;
@@ -1374,6 +1417,10 @@ again:
   else if (t == TOK_UNUSED1 && tcc_state->yasc && tok == '(' && !sym_find(TOK_UNUSED1) && !pp_in_c())
   {
     yasc_unused_stmt();
+  }
+  else if (t == TOK_unsafe_suppress && tcc_state->yasc && tok == '(' && !sym_find(TOK_unsafe_suppress) && !pp_in_c())
+  {
+    yasc_unsafe_suppress_stmt();
   }
   else if (t == TOK_defer && tcc_state->yasc)
   {

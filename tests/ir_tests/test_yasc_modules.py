@@ -147,6 +147,18 @@ def test_exported_union_by_value(tmp_path):
             "module a;\nint f(void);\nexport int f(void) { return 0; }\n",
             "'f' was declared private before: put 'export' on its first declaration",
         ),
+        (
+            # a header's prototype (or an `extern` one) is a public interface:
+            # the module's definition of it has to be exported
+            "module a;\nextern int f(int);\nint f(int x) { return x; }\n",
+            "'f' is declared outside the module with external linkage (a header or 'extern'), "
+            "but this redeclaration is private: write 'export' on it",
+        ),
+        (
+            "module a;\nextern int v;\nint v = 1;\n",
+            "'v' is declared outside the module with external linkage (a header or 'extern'), "
+            "but this redeclaration is private: write 'export' on it",
+        ),
         ("export int f(void);\n", "'export' outside a module: start the file with 'module NAME;'"),
         ("int x;\nmodule a;\n", "'module' must come before the file's first declaration"),
         ("module a;\nmodule b;\n", "a second module declaration: the file is already module 'a'"),
@@ -986,6 +998,17 @@ def test_namespace_c_header_plain(tmp_path):
     assert "#include <lib/geom.h>" in text
     assert "typedef struct rect {\n  pt_t lo, hi;\n} rect_t;" in text
     assert "static inline pt_t corner(rect_t r) {\n  return pt_add(r.lo, r.hi);\n}" in text
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2", "-Os"])
+def test_namespace_star_in_a_module_at_every_level(tmp_path, opt):
+    # -O2 compiles some bodies after the unit's end (deferred, late
+    # re-optimization): the `*` names still resolve there
+    _ok(_cc(tmp_path, "st", "module st;\nexport typedef unsigned short u16_t;\n"))
+    _ok(_cc(tmp_path, "bs", "module bs;\nimport st *;\n"
+            "export u16_t swap(u16_t x) { return cast<trunc(u16_t)>((x << 8) | (x >> 8)); }\n"
+            "export inline u16_t twice(u16_t x) { u16_t y = swap(x); return swap(y); }\n", opt))
+    _ok(_cc(tmp_path, "m", "import bs;\nimport st *;\nu16_t f(u16_t x);\nu16_t f(u16_t x) { return bs.twice(x); }\n", opt))
 
 
 def test_namespace_module_deps(tmp_path):

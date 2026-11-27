@@ -60,6 +60,14 @@ CALLER_CLEAN = {
     "  free(q);\n}\n",
     "tested_the_other_way": START + "  void *?owned q = grow(move(p), n);\n  if (q)\n    free(q);\n  else\n    free(p);\n}\n",
     "no_maybe_always_moves": START + "  void *owned q = wrap(move(p));\n  free(q);\n}\n",
+    # p given a value of its own where q is valid: a later test of q no
+    # longer says anything about p (a test's `defer free(p)` frees null)
+    "nulled_where_valid_then_tested_again": START + "  void *?owned q = grow(move(p), n);\n  if (q)\n    p = nullptr;\n"
+    "  if (!q)\n  {\n    free(p);\n    return;\n  }\n  free(q);\n  free(p);\n}\n",
+    "nulled_in_else_of_empty_null_branch": START + "  void *?owned q = grow(move(p), n);\n  if (!q)\n  {\n  }\n"
+    "  else\n  {\n    free(q);\n    p = nullptr;\n  }\n  if (p)\n    use(p);\n  free(p);\n}\n",
+    "nulled_then_tested_again_with_q_kept": START + "  void *?owned q = grow(move(p), n);\n  if (q)\n    p = nullptr;\n"
+    "  if (q)\n    use(q);\n  free(q);\n  free(p);\n}\n",
 }
 
 
