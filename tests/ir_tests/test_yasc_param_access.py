@@ -110,9 +110,12 @@ def test_c_header_spells_in_as_const(tmp_path):
     """-fmodule-header: an `in` parameter's target is const in C too, an
     inout / out one is not, and the yasc words are gone"""
     (tmp_path / "m.c").write_text(
-        "#pragma yasc\nmodule io;\n"
-        "export int get(int *p, inout int *q, out int *r, in const char *s);\n"
-        "export int arr(int a[4], inout char b[4]);\n"
+        "#pragma yasc\n"
+        "module io export public {\n"
+        "  int get(int *p, inout int *q, out int *r, in const char *s);\n"
+        "  int arr(int a[4], inout char b[4]);\n"
+        "}\n"
+        "\n"
     )
     proc = subprocess.run(
         [str(TCC), "-ccompat", "-c", str(tmp_path / "m.c"), "-o", str(tmp_path / "m.o"),
@@ -121,8 +124,8 @@ def test_c_header_spells_in_as_const(tmp_path):
     )
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     text = (tmp_path / "inc" / "io.h").read_text()
-    assert "int get(int const * p, int * q, int * r, const char * s);" in text, text
-    assert "int arr(int const a[4], char b[4]);" in text, text
+    assert "int get(int const * p, int * q, int * r, const char * s) __attribute__((__nonnull__(1, 2, 3, 4)));" in text, text
+    assert "int arr(int const a[4], char b[4]) __attribute__((__nonnull__(1, 2)));" in text, text
     for w in ("inout", " in ", "out ", "view"):
         assert w not in text, (w, text)
 
@@ -130,9 +133,12 @@ def test_c_header_spells_in_as_const(tmp_path):
 def test_c_header_keeps_words_used_as_names(tmp_path):
     """-fmodule-header: out / inout / drop that are names stay in the C header"""
     (tmp_path / "m.c").write_text(
-        "#pragma yasc\nmodule io;\n"
-        "export void name(out char *out, int drop, inout int *inout);\n"
-        "export int close(int drop ?owned(close) fd);\n"
+        "#pragma yasc\n"
+        "module io export public {\n"
+        "  void name(out char *out, int drop, inout int *inout);\n"
+        "  int close(int drop ?owned(close) fd);\n"
+        "}\n"
+        "\n"
     )
     proc = subprocess.run(
         [str(TCC), "-ccompat", "-c", str(tmp_path / "m.c"), "-o", str(tmp_path / "m.o"),
@@ -141,5 +147,5 @@ def test_c_header_keeps_words_used_as_names(tmp_path):
     )
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     text = (tmp_path / "inc" / "io.h").read_text()
-    assert "void name(char * out, int drop, int * inout);" in text, text
+    assert "void name(char * out, int drop, int * inout) __attribute__((__nonnull__(1, 3)));" in text, text
     assert "int close(int fd);" in text, text

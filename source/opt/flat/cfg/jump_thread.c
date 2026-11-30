@@ -288,6 +288,7 @@ static int unreach_passes_over(TCCIRState *ir, IRQuadCompact *q)
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
   case TCCIR_OP_REV16:
+  case TCCIR_OP_REV64:
     break;
   case TCCIR_OP_LOAD:
     if (tcc_ir_access_is_volatile(ir, tcc_ir_op_get_src1(ir, q)))

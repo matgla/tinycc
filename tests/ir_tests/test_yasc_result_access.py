@@ -11,7 +11,10 @@ char *.  A result that borrows static memory is as declared.
 A plain local takes a read-only value: what flows into it is followed, as
 for a value that may be null.  Written through, handed to a parameter that
 may write through it, stored where it may be written through, or returned as
-a writable result, it is an error; reading it is not.
+a writable result, it is an error; reading it is not.  What is stored counts
+only when the place it goes holds a pointer: copying a value out of read-only
+memory into ordinary memory is what it is -- nothing stored there can be
+written through.
 """
 
 import subprocess
@@ -75,6 +78,8 @@ CLEAN = {
     "inout_back": "char *borrows(static) f(void) { char *e = werr(1); return e; }\n",
     "nested_inline": "static inline char *view next(inout char *s) { return s + 1; }\n"
                      "void f(inout char *b) { char *p = next(next(b)); *p = 0; }\n",
+    "a_value_out_of_read_only_memory": "int f(void) { char buf[8] = {}; char *e = err(1); buf[0] = *e; return buf[0]; }\n"
+                                       "char gc;\nint g(void) { char *e = err(1); gc = *e; return gc; }\n",
 }
 
 
@@ -98,6 +103,8 @@ REPORTED = {
                                [(1, "'e' may hold a read-only value: parameter 1 of 'wr' may write through it")]),
     "to_a_writable_member": ("void f(inout struct holder *h) { char *e = err(1); h->mut = e; }\n",
                              [(1, "'e' may hold a read-only value: stored where it may be written through")]),
+    "into_a_writable_array": ("int f(void) { char *q[2] = {}; char *e = err(1); q[0] = e; return q[0] ? *q[0] : 0; }\n",
+                              [(1, "'e' may hold a read-only value: stored where it may be written through")]),
     "as_a_writable_result": ("inout char *borrows(static) f(void) { char *e = err(1); return e; }\n",
                              [(1, "'e' may hold a read-only value: the function's result may be written through")]),
     "inner_level_of_an_in_parameter": ("int f(char **pp) { char *p = pp[0]; p[0] = 'x'; return 0; }\n",
@@ -165,7 +172,7 @@ def test_c_header_drops_inout_and_says_the_yasc_result(tmp_path):
                              "inout struct tm *?borrows(static) lt(long *t);\n"
                              "char *?@(borrows(static), c_api(char *)) err(int e);\n"
                              "inout char *?@(borrows(static), c_api(char *)) werr(int e);\n")
-    assert "struct tm *lt(const long *t);" in out, out
+    assert "struct tm *lt(const long *t) __yl_nonnull(1);" in out, out
     assert "char *err(int e) __yl_c_api(0, const char *);" in out, out
     assert "char *werr(int e) __yl_c_api(0, char *);" in out, out
     assert "inout" not in out, out
@@ -173,8 +180,14 @@ def test_c_header_drops_inout_and_says_the_yasc_result(tmp_path):
 
 def test_module_header_drops_inout(tmp_path):
     src = tmp_path / "m.c"
-    src.write_text("#pragma yasc\nmodule rtest;\nstatic char buf[4];\n"
-                   "export inout char *borrows(static) f(void) { return buf; }\n")
+    src.write_text("#pragma yasc\n"
+                   "module rtest;\n"
+                   "static char buf[4];\n"
+                   "export public {\n"
+                   "  inout char *borrows(static) f(void);\n"
+                   "}\n"
+                   "\n"
+                   "inout char *borrows(static) f(void) { return buf; }\n")
     inc = tmp_path / "inc"
     proc = subprocess.run([str(TCC), "-ccompat", f"-fmodule-header={inc}", "-c", str(src), "-o", str(tmp_path / "m.o")],
                           capture_output=True, text=True)

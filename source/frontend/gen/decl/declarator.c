@@ -206,7 +206,7 @@ typedef struct YascParamConst
   int line[YASC_PC_STARS], col[YASC_PC_STARS];
 } YascParamConst;
 static YascParamConst yasc_pc;
-static void yasc_redundant_const(CType *pt, int adq, const YascParamConst *pc, int array);
+static void yasc_redundant_const(CType *pt, int adq, const YascParamConst *pc, int array, int v, int idx);
 
 int post_type(CType *type, AttributeDef *ad, int storage, int td)
 {
@@ -241,7 +241,10 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
     }
     else if ((func_param_decl_depth++, n = parse_btype(&pt, &ad1, 0), func_param_decl_depth--, n))
     {
+      /* at the list's depth, as for the parameters after it */
+      func_param_decl_depth++;
       btype_no_auto(&ad1);
+      func_param_decl_depth--;
       l = FUNC_NEW;
     }
     else if (td & (TYPE_DIRECT | TYPE_ABSTRACT))
@@ -340,7 +343,7 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
         }
         if (l != FUNC_OLD)
         {
-          yasc_redundant_const(&pt, ad1.yasc, &pconst, param_array);
+          yasc_redundant_const(&pt, ad1.yasc, &pconst, param_array, n, param_idx + 1);
           yasc_param_access(&pt, ad1.yasc);
           yasc_drop_target_check(&pt, ad1.yasc, n);
           /* `inout const char *s`: nothing can be written through it */
@@ -357,6 +360,12 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
         s->yasc = pp_in_c() ? YASC_PARAM_C : 0;
         if (ad1.yasc & YASC_OUT_MAYBE)
           s->yasc |= YASC_PARAM_OUTMAYBE;
+        if (ad1.yasc_qconst)
+        {
+          if ((pt.t & VT_BTYPE) != VT_PTR)
+            tcc_error("'const?' wants a pointer parameter: the caller's const is its target's");
+          s->yasc |= YASC_PARAM_QCONST;
+        }
         s->a.param_volatile = param_volatile;
         s->a.param_array = param_array;
         if (yasc_capi_pending)
@@ -832,7 +841,7 @@ static void yasc_plain_check(int from)
     }
 }
 
-#define YASC_BORROWS_MAX 28
+#define YASC_BORROWS_MAX 27 /* YASC_BORROWS_MAX_PARAMS */
 
 /* a struct member's borrows(...) names, for struct_decl (yasc_borrows_field_ok) */
 int yasc_borrows_field_ok, yasc_field_bnb, yasc_field_bstatic, yasc_field_bnames[YASC_BORROWS_MAX];
@@ -922,7 +931,7 @@ ST_FUNC void yasc_gborrow_bind(Sym *self)
 }
 
 /* yasc `T * borrows(a, b, static)` after a '*': the names (tokens) and
-   static.  Returns the YASC_BORROWS_STATIC bit; the names go in NAMES. */
+   static (`frame` is a name here: yasc_result_sources reads it).  Returns the YASC_BORROWS_STATIC bit; the names go in NAMES. */
 static int yasc_parse_borrows(int *names, int *nb)
 {
   int st = 0;
@@ -964,6 +973,13 @@ static void yasc_result_sources(Sym *f, const int *names, int nb, int st)
     int k = 0;
     for (pa = sym_first(f); pa && (pa->v & ~SYM_FIELD) != names[i]; pa = pa->next)
       k++;
+    /* borrows(frame): the caller's frame (alloca), unless a parameter is
+       called frame */
+    if (!pa && !strcmp(get_tok_str(names[i], NULL), "frame"))
+    {
+      code |= YASC_BORROWS_FRAME;
+      continue;
+    }
     if (!pa)
       tcc_error("borrows(%s): no parameter is called '%s'", get_tok_str(names[i], NULL), get_tok_str(names[i], NULL));
     if ((pa->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !type_is_slice(&pa->type))
@@ -1023,8 +1039,10 @@ static int yasc_param_is_in(CType *pt, int adq)
    PC: what its declaration wrote; ARRAY: written as an array (each '*' is a
    level of the target; otherwise the last one is the parameter's own).  A
    shape it cannot follow (a nested declarator, an array of arrays) says
-   nothing.  A fix-it per `const`, where its column is known. */
-static void yasc_redundant_const(CType *pt, int adq, const YascParamConst *pc, int array)
+   nothing.  A fix-it per `const`, where its column is known.  V, IDX: the
+   parameter's name (SYM_FIELD: none) and number, which the warning names --
+   "of a function pointer" for one of a parameter list inside another. */
+static void yasc_redundant_const(CType *pt, int adq, const YascParamConst *pc, int array, int v, int idx)
 {
   if (!(pc->base || pc->stars) || pc->nested || pc->nb > YASC_PC_STARS || tcc_state->in_inline_expansion ||
       !tcc_warn_wanted(warn_redundant_const) || !yasc_param_is_in(pt, adq))
@@ -1043,8 +1061,14 @@ static void yasc_redundant_const(CType *pt, int adq, const YascParamConst *pc, i
   }
   if (!nfound || i >= 0)
     return;
+  char name[96] = "";
+  v &= ~SYM_FIELD;
+  if (v >= TOK_UIDENT)
+    snprintf(name, sizeof name, " ('%s')", get_tok_str(v, NULL));
   tcc_warning_once(warn_redundant_const,
-                   "a parameter's target is read-only, every level of it, unless it says inout or out: drop 'const'");
+                   "the target of parameter %d%s%s is read-only, every level of it, unless it says inout or out: "
+                   "drop 'const'",
+                   idx, name, func_param_decl_depth > 1 ? " of a function pointer" : "");
   for (int k = 0; k < nfound; k++)
   {
     const int j = found[k];
@@ -1071,6 +1095,10 @@ static void yasc_result_access(Sym *f, AttributeDef *ad, int td)
   if ((ad->yasc & YASC_INOUT) && !view)
     tcc_error("inout before the type: only a function's view result is written through");
   if (!view || (ad->yasc & YASC_INOUT))
+    return;
+  /* borrows(frame) alone: fresh memory in the caller's frame, the caller's
+     to write as a local array is */
+  if ((rt->ref->vreg & (YASC_BORROWS_FRAME | YASC_BORROWS_STATIC | YASC_BORROWS_ARGS)) == YASC_BORROWS_FRAME)
     return;
   CType target = rt->ref->type;
   yasc_const_deep(&target);
@@ -1263,12 +1291,23 @@ static void yasc_struct_result(Sym *f, AttributeDef *ad, int name)
     yasc_struct_result_bind(name, code);
 }
 
-/* takes(NAME) on F's result: the owned parameter it takes over */
-static void yasc_result_takes(Sym *f, int name)
+/* takes(NAME) on F's result: the owned parameter it takes over; OK (1: ok:
+   0, 2: ok: >= 0) an int status saying whether it did */
+static void yasc_result_takes(Sym *f, int name, int ok)
 {
   Sym *pa;
-  if (!(type_yasc(&f->type) & YASC_OWNED))
-    tcc_error("takes(%s): the result must be owned", get_tok_str(name, NULL));
+  const char *n = get_tok_str(name, NULL);
+  if (ok && ((f->type.t & (VT_BTYPE | VT_ARRAY)) != VT_INT || (f->type.t & VT_UNSIGNED) || IS_ENUM(f->type.t) ||
+             type_is_handle(&f->type) || type_is_errunion(&f->type)))
+    tcc_error("takes(%s, ok: ...): the result must be an int status (signed)", n);
+  /* `!T`: an error leaves p to the caller, success took it */
+  if (!ok && !(type_yasc(&f->type) & YASC_OWNED) && !type_is_errunion(&f->type))
+  {
+    if ((f->type.t & (VT_BTYPE | VT_ARRAY)) == VT_INT && !type_is_handle(&f->type))
+      tcc_error("takes(%s): an int status says which value means %s was taken: takes(%s, ok: 0) or takes(%s, ok: >= 0)",
+                n, n, n, n);
+    tcc_error("takes(%s): the result must be owned, or an error union", n);
+  }
   for (pa = sym_first(f); pa && (pa->v & ~SYM_FIELD) != name; pa = pa->next)
     ;
   if (!pa)
@@ -1277,6 +1316,65 @@ static void yasc_result_takes(Sym *f, int name)
     tcc_error("takes(%s): '%s' must be an owned parameter that is not drop", get_tok_str(name, NULL),
               get_tok_str(name, NULL));
   yasc_requalify(&pa->type, pa->type.ref->yasc | YASC_TAKEN); /* a pointer or an int handle */
+  if (ok)
+    pa->yasc |= ok == 1 ? YASC_PARAM_OK0 : YASC_PARAM_OKGE;
+}
+
+/* `T *?@(p ? borrows(p) : owned(free)) f(?out T p[?n], ...)`: P chooses
+   the result -- the declared one (the words after ':') for a null argument,
+   a borrow of it for any other.  The parameter may be null, the null branch
+   is owned or borrows(static); P is marked for the calls (call.c). */
+static void yasc_result_select(Sym *f, int name)
+{
+  Sym *pa;
+  const char *n = get_tok_str(name, NULL);
+  int q = type_yasc(&f->type);
+  if ((f->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR ||
+      !((q & YASC_OWNED) || ((q & YASC_VIEW) && (type_borrows(&f->type) & YASC_BORROWS_STATIC))))
+    tcc_error("'%s ? borrows(%s) :': the result for a null '%s' is owned (owned(free)) or borrows(static)", n, n, n);
+  for (pa = sym_first(f); pa && (pa->v & ~SYM_FIELD) != name; pa = pa->next)
+    ;
+  if (!pa)
+    tcc_error("'%s ? borrows(%s) :': no parameter is called '%s'", n, n, n);
+  if ((pa->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || (type_yasc(&pa->type) & (YASC_OWNED | YASC_UNCHECKED)))
+    tcc_error("'%s ? borrows(%s) :': '%s' must be a pointer the function borrows (not owned)", n, n, n);
+  if (!(type_yasc(&pa->type) & YASC_MAYBE))
+    tcc_error("'%s ? borrows(%s) :': '%s' is never null, so the result is always a borrow: say '?' on '%s' "
+              "(`%s[?n]`, `*?%s`), or write 'borrows(%s)'", n, n, n, n, n, n, n);
+  pa->yasc |= YASC_PARAM_SEL;
+}
+
+/* tok is a name after a pointer's '*': `buf ? borrows(buf) :` starts there
+   (a group's, `*?@(buf ? borrows(buf) : owned(free))`)?  Then it is read up
+   to the words for a null buf, *takes gets the name (| YASC_SEL_TAKES) and
+   the caller reads those words as the pointer's. */
+#define YASC_SEL_TAKES 0x40000000
+__attribute__((noinline)) static int yasc_sel_cond(int *takes)
+{
+  int name = tok;
+  next();
+  if (tok != '?')
+  {
+    unget_tok(name);
+    return 0;
+  }
+  if (*takes)
+    tcc_error("one parameter chooses the result or one is taken over: not both");
+  next();
+  if (tok != TOK_borrows)
+    expect("borrows(...) for a pointer that is not null");
+  next();
+  skip('(');
+  if (tok != name)
+    tcc_error("a '%s' that is not null is what the result points into: write '%s ? borrows(%s) : ...'",
+              get_tok_str(name, NULL), get_tok_str(name, NULL), get_tok_str(name, NULL));
+  next();
+  skip(')');
+  if (tok != ':')
+    expect("':' and the result for a null one");
+  next();
+  *takes = name | YASC_SEL_TAKES;
+  return 1;
 }
 
 /* tok is a parameter's name: whether the declarator ends with it (',' or
@@ -1346,6 +1444,11 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
      the parameters' own declarators) */
   int su_tok = 0, su_line = 0, su_col = 0;
 
+  /* `!void takes(p) f(...)`: written after the type, the declarator's own */
+  int takes_ok = 0;
+  if (ad->ytakes && !(td & (TYPE_PARAM | TYPE_NESTDECL)))
+    takes = ad->ytakes, takes_ok = ad->ytakes_ok, ad->ytakes = 0, ad->ytakes_ok = 0;
+
   /* recursive type, remove storage bits first, apply them later again */
   storage = type->t & VT_STORAGE;
   type->t &= ~VT_STORAGE;
@@ -1378,12 +1481,19 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     qualifiers = 0;
   redo:
     next();
+    if (star_yasc && !star_c && tok >= TOK_UIDENT && yasc_sel_cond(&takes))
+    {
+      unget_tok(0);
+      goto redo;
+    }
     if (tcc_state->yasc && tok == TOK_takes)
     {
       next();
       skip('(');
       if (tok < TOK_UIDENT)
         expect("a parameter's name");
+      if (takes & YASC_SEL_TAKES)
+        tcc_error("one parameter chooses the result or one is taken over: not both");
       takes = tok;
       next();
       skip(')');
@@ -1451,7 +1561,7 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
           next();
           if (tok >= TOK_UIDENT)
           {
-            dealloc = tok;
+            dealloc = yasc_dealloc_tok(tok);
             next();
             if (tok != ')')
               expect("')' after the deallocator's name");
@@ -1518,9 +1628,13 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
       }
     }
     /* and an inner level of it (another '*' follows: `char **pp`'s first) is
-       a view too: `char **pp` is `char * view * view pp` */
+       a view too: `char **pp` is `char * view * view pp` -- and so is an
+       array parameter's element, the same inner level once the array becomes
+       a pointer: `char *a[]` is `char * view a[]` (`char *[]` unnamed) */
     else if (star_yasc && !star_c && (td & TYPE_PARAM) && !(td & TYPE_NESTDECL) && !ad->yslice &&
-             (type->t & VT_BTYPE) != VT_FUNC && tok == '*' && !(yq & (YASC_OWNED | YASC_VIEW)))
+             (type->t & VT_BTYPE) != VT_FUNC &&
+             (tok == '*' || tok == '[' || (tok >= TOK_UIDENT && yasc_local_array_name())) &&
+             !(yq & (YASC_OWNED | YASC_VIEW)))
       yq |= YASC_VIEW;
     /* yasc: a struct member's own pointer (the last '*' before its name) and
        its inner levels are views too, unless they say owned or borrows(...):
@@ -1615,9 +1729,9 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     }
     else
     {
-      /* a parameter's '*' that is plain is an array element's or a function
-         result's (its own and its inner levels are views): said at once, the
-         body decides nothing about it */
+      /* a parameter's '*' that is plain is a function result's (its own,
+         its inner levels and an array's elements are views): said at once,
+         the body decides nothing about it */
       if (plain && (type->t & VT_BTYPE) != VT_FUNC && yasc_cast_type_plain >= 0)
         yasc_cast_type_plain++; /* a cast<...>'s type: its outermost pointer takes the operand's (yasc_cast.c) */
       else if (plain && (type->t & VT_BTYPE) != VT_FUNC && yasc_paren_type_on && (td & TYPE_ABSTRACT))
@@ -1694,6 +1808,10 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     *v = tok;
     if (TCC_SU_WANTED(tcc_state))
       su_tok = tok, su_line = file ? file->line_num : 0, su_col = tcc_stack_usage_name_column(tok);
+    /* -fdump-decls: the declared name, not a parameter's own declarator
+     * taking over the function's (the note is written after the parameters) */
+    if (tcc_state->decls_dump && !(td & TYPE_PARAM))
+      decl_dump_capture(tok);
     /* -Wshadow: a name a system header's macro wrote is none of its business */
     if ((tcc_state->warn_shadow & WARN_ON) || tcc_diag_snaps_on(warn_shadow))
     {
@@ -1761,7 +1879,12 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     }
   }
   if (takes && !(tcc_state->yasc && (post->t & VT_BTYPE) == VT_FUNC && post->ref))
+  {
+    if (takes & YASC_SEL_TAKES)
+      tcc_error("'%s ? borrows(...) :': only a function's result is chosen by a parameter",
+                get_tok_str(takes & ~YASC_SEL_TAKES, NULL));
     tcc_error("takes(%s): only a function's result takes a parameter over", get_tok_str(takes, NULL));
+  }
   if ((ad->yasc & YASC_INOUT) && tcc_state->yasc && !(td & (TYPE_PARAM | TYPE_NESTDECL)) && !func_param_decl_depth &&
       !((post->t & VT_BTYPE) == VT_FUNC && post->ref))
     tcc_error("inout before the type: only a function's view result is written through");
@@ -1770,8 +1893,10 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     yasc_param_target_sources(post->ref);
     yasc_result_sources(post->ref, bnames, bnb, bstatic);
     yasc_result_access(post->ref, ad, td);
-    if (takes)
-      yasc_result_takes(post->ref, takes);
+    if (takes & YASC_SEL_TAKES)
+      yasc_result_select(post->ref, takes & ~YASC_SEL_TAKES);
+    else if (takes)
+      yasc_result_takes(post->ref, takes, takes_ok);
     yasc_struct_result(post->ref, ad, (td & TYPE_DIRECT) && !nested ? *v : 0);
   }
   else if (bnb > 0 && yasc_borrows_field_ok && !nested && (type->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR)

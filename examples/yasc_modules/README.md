@@ -44,8 +44,11 @@ tcc -c main.c -o main.o      # reads shapes.ymi, and lib/vec.ymi through it
 tcc main.o shapes.o vec.o -o demo
 ```
 
-So a module is compiled before the files that import it. `tcc -fmodule-deps FILE`
-prints what a file is and imports, without compiling anything:
+These sources are `.c` files (yasc by the compiler's default), so a module is
+compiled before the files that import it. With `.yc` sources the order would not
+matter: an import whose interface is missing builds it from `NAME.yc` first,
+reading the module only up to the end of its export block. `tcc -fmodule-deps
+FILE` prints what a file is and imports, without compiling anything:
 
 ```sh
 $ tcc -fmodule-deps shapes.c
@@ -61,15 +64,20 @@ leaves the `.ymi` untouched, and only that module's object is rebuilt.
 
 ### Exports
 
-Everything at file scope in a module is private unless it says `export`:
+A module declares everything it exports in one block at the top --
+`module lib.vec export { ... }`, or `export { ... }` after its imports -- and
+defines the functions below it. Everything else at file scope is private:
 
 - `vec_add`, `vec_ops`, `vec2_t`, `enum axis` are exported; `count` is not, so
   it gets internal linkage and no other module's `count` clashes with it.
 - Symbols keep their C names: `vec_add` is `vec_add` in the object file.
-- `export inline int vec_dot(...)` gives importers the body to inline, and the
-  module also defines it for C callers.
-- `export static inline int rect_width(...)` has no symbol at all: its body
-  goes to importers and into the C header.
+- `inline int vec_dot(...) { ... }` in the block gives importers the body to
+  inline, and the module also defines it for C callers.
+- `static inline int rect_width(...) { ... }` in the block has no symbol at
+  all: its body goes to importers and into the C header.
+- An import above the block (shapes' `import lib.vec as v;`) is part of the
+  interface; one below it serves the function bodies only, which is how two
+  modules may call each other.
 - An export cannot use a private type by value, but a struct can stay opaque
   behind a pointer: `export typedef struct handle handle_t;` with the body
   private.
@@ -103,6 +111,9 @@ the module `#include`d are included for the importer too, macros and all.
 ### C callers
 
 `-fmodule-header=include` (in the Makefile's module rule) also writes
-`include/lib/vec.h` and `include/shapes.h`, plain C99 headers of the interfaces.
+`include/lib/vec.h` and `include/shapes.h`, plain C99 headers of the interfaces:
+both export in `export public { ... }`. What `export private { ... }` (or plain
+`export { ... }`) holds goes to an internal header, `include/private/__NAME.h`,
+which includes the installed one when a module has both blocks.
 `c_main.c` includes them, compiled with `-ccompat` (regular C) and `-Iinclude`.
 gcc takes them too.

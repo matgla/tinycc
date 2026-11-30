@@ -185,6 +185,7 @@ void cast_error(CType *st, CType *dt)
 /* gen_assign_cast is converting a return statement's value, an argument */
 int yasc_returning, yasc_argument;
 int yasc_argument_c; /* yasc_argument: the parameter is regular C's (YASC_PARAM_C) */
+int yasc_argument_qconst; /* yasc_argument: `const?` (YASC_PARAM_QCONST) */
 int yasc_stmt_bol, yasc_unsafe_expr_line, yasc_rbrace_line;
 
 static BufferedFile *yasc_unsafe_expr_file;
@@ -477,6 +478,32 @@ static void yasc_verify_assign(CType *dt)
 ST_FUNC void yasc_keyword_as_name(int kw)
 {
   tcc_error("'%s' is a yasc keyword: rename it, or compile with -ccompat", get_tok_str(kw, NULL));
+}
+
+/* yasc: a value dropped by (void) or as a statement: an owned result leaks */
+ST_FUNC void yasc_verify_discard_owned(void)
+{
+  if ((type_yasc(&vtop->type) & YASC_FRESH) && !(vtop->r & VT_LVAL))
+    tcc_yasc_rule("%s", type_is_handle(&vtop->type) ? "an owned result is discarded: it is never released"
+                                                              : "an owned result is discarded: it is never freed");
+}
+
+/* yasc: a function whose result a parameter chooses (YASC_PARAM_SEL) taken
+   into a function pointer: a call through it decides the same only when the
+   pointer's type says the same (`T *?@(p ? borrows(p) : owned(free))
+   (*fp)(...)`, or `auto fp = f;`) -- else a buffer's borrow would be an
+   owned result, freed */
+ST_FUNC void yasc_fnptr_sel_check(CType *dst, CType *src)
+{
+  Sym *a = dst->ref ? sym_first(dst->ref) : NULL, *b = src->ref ? sym_first(src->ref) : NULL;
+  for (int k = 1; a && b; a = a->next, b = b->next, k++)
+    if ((a->yasc ^ b->yasc) & YASC_PARAM_SEL)
+    {
+      tcc_yasc_rule("parameter %d %s the function's result here but not in the pointer's type: say "
+                    "'p ? borrows(p) : ...' on both, or 'auto'",
+                    k, (b->yasc & YASC_PARAM_SEL) ? "chooses" : "does not choose");
+      return;
+    }
 }
 
 /* yasc: an expression statement that drops an owned result leaks it */
@@ -933,7 +960,7 @@ static void fe_check_conversion(CType *dt, const SValue *sv)
         FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' changes value from '%.17g' to '%lld'", ss, ds,
                          v, (long long)(v < lo || v >= hi ? 0 : (int64_t)v));
     }
-    else if (dbt == VT_FLOAT && (float)v != v)
+    else if (dbt == VT_FLOAT && v == v && (float)v != v) /* a NaN stays a NaN */
       FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' changes value from '%.17g' to '%.9g'", ss, ds, v,
                        (double)(float)v);
     return;
@@ -981,6 +1008,59 @@ static void fe_check_conversion(CType *dt, const SValue *sv)
 /* vstore: the destination is a plain yasc local (yasc_ro_local_ok), and the
    value stored was read-only (yasc_ro_dropped) */
 int yasc_ro_local_ok, yasc_ro_dropped;
+
+/* yasc: `?` on an inner level is part of the type.  A value whose pointers
+   at some level may be null does not go where they are read as never null
+   (`char *?m[]` to `char *a[]` / `char **a`), and one whose pointers are
+   never null does not go where null may be stored into them (`char *n[]` to
+   `inout char *?a[]`: the target's level is not const).  An argument, an
+   assignment, an initializer or a return alike; a level written in regular
+   C says nothing. */
+static __attribute__((noinline)) void yasc_inner_maybe_check(CType *dt, CType *st)
+{
+  CType *t1 = dt, *t2 = st;
+  char where[96], b1[128], b2[128];
+  if (yasc_argument_c || pp_in_c())
+    return;
+  while ((t1->t & VT_BTYPE) == VT_PTR && (t2->t & VT_BTYPE) == VT_PTR)
+  {
+    CType *e1 = pointed_type(t1), *e2 = pointed_type(t2);
+    int q1, q2, bad;
+    if ((e1->t & VT_BTYPE) != VT_PTR || (e2->t & VT_BTYPE) != VT_PTR)
+      return;
+    q1 = type_yasc(e1), q2 = type_yasc(e2);
+    if (((q1 | q2) & YASC_UNCHECKED) || !(q1 & (YASC_OWNED | YASC_VIEW)) || !(q2 & (YASC_OWNED | YASC_VIEW)))
+      return;
+    /* an `out` level is written before it is read: what it held is no one's
+       business (`char *?end; strtol(s, &end, 10)`) */
+    bad = (q2 & YASC_MAYBE) && !(q1 & YASC_MAYBE) && !((type_yasc(t1) | q1) & YASC_OUT) ? 1
+          : (q1 & YASC_MAYBE) && !(q2 & YASC_MAYBE) && !(e1->t & VT_CONSTANT) ? 2
+                                                                              : 0;
+    if (bad)
+    {
+      CType c1 = *e1, c2 = *e2;
+      c1.t &= ~(VT_STORAGE | VT_CONSTANT | VT_VOLATILE);
+      c2.t &= ~(VT_STORAGE | VT_CONSTANT | VT_VOLATILE);
+      type_to_str(b1, sizeof b1, &c1, NULL);
+      type_to_str(b2, sizeof b2, &c2, NULL);
+      fe_arg_where(where, sizeof where);
+      if (bad == 1)
+        tcc_warning_c(warn_lifetime)("pointers that may be null ('%s') go where they are never null ('%s')%s", b2, b1,
+                                     where);
+      else
+      {
+        char msg[640];
+        snprintf(msg, sizeof msg, "pointers that are never null ('%s') go where null may be stored in them ('%s')%s",
+                 b2, b1, where);
+        /* `&p` of a local whose pointer says nothing: the body decides it */
+        if (t2 != st || !yasc_pp_defer_addr(vtop, file ? file->line_num : 0, msg))
+          tcc_warning_c(warn_lifetime)("%s", msg);
+      }
+      return;
+    }
+    t1 = e1, t2 = e2;
+  }
+}
 
 void verify_assign_cast(CType *dt)
 {
@@ -1058,8 +1138,24 @@ void verify_assign_cast(CType *dt)
     else
       goto error;
     rodata_rel_check_targets(type1, type2, st, dt);
+    if (tcc_state->yasc && !pp_in_c() && (type1->t & VT_BTYPE) == VT_FUNC && (type2->t & VT_BTYPE) == VT_FUNC)
+      yasc_fnptr_sel_check(type1, type2);
+    if (tcc_state->yasc && sbt == VT_PTR)
+      yasc_inner_maybe_check(dt, st);
     if (is_compatible_types(type1, type2))
       break;
+    /* `const? char **endptr`: the argument's target with its const or
+       without it, all levels else the same (C23's QChar) */
+    if (yasc_argument_qconst && sbt == VT_PTR)
+    {
+      CType *a = type1, *b = type2;
+      while ((a->t & VT_BTYPE) == VT_PTR && (b->t & VT_BTYPE) == VT_PTR &&
+             !((a->t ^ b->t) & (VT_CONSTANT | VT_VOLATILE)))
+        a = pointed_type(a), b = pointed_type(b);
+      if ((a->t & VT_BTYPE) != VT_PTR && (b->t & VT_BTYPE) != VT_PTR && !((a->t ^ b->t) & VT_VOLATILE) &&
+          is_compatible_unqualified_types(a, b))
+        break;
+    }
     /* a function whose yasc declaration says c_api(...): its C type too */
     if (yasc_capi_fnptr_ok(type1, type2))
       break;

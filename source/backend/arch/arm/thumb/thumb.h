@@ -169,7 +169,7 @@ typedef struct
   uint64_t vfp_dp : 1;    /* double-precision FP                */
   uint64_t tbb_tbh : 1;   /* tbb/tbh table branches             */
   uint64_t cbz : 1;       /* cbz/cbnz                           */
-  uint64_t hwdiv_t16 : 1; /* reserved for narrow div forms      */
+  uint64_t b_wide : 1;    /* b.w (T4): v8-M Baseline + Thumb-2  */
 
   /* ───── reserved / future enablers (bits 16-31) ───── */
   uint64_t sec : 1;         /* sg, bxns, blxns                    */
@@ -214,7 +214,7 @@ typedef struct
   uint32_t vfp_dp : 1;
   uint32_t tbb_tbh : 1;
   uint32_t cbz : 1;
-  uint32_t hwdiv_t16 : 1;
+  uint32_t b_wide : 1;
   uint32_t sec : 1;
   uint32_t sec_tt : 1;
   uint32_t lob : 1;
@@ -243,6 +243,7 @@ static inline uint32_t thop_feat32_bits(thop_feat32 f)
 }
 
 thop_feat thumb_resolve_features(const char *march, const char *mfpu, uint64_t extra_feat_bits);
+const char *thumb_march_for_mcpu(const char *mcpu, char *buf, size_t size);
 
 /* Resolve only the FP-unit feature bits for a -mfpu / .fpu name (no core
    features). Used by the `.fpu` assembler directive. */
@@ -447,7 +448,7 @@ static inline const char *thop_feat_bit_name(int bit)
       [0] = "t16",        [1] = "t32",        [2] = "it",           [3] = "mod_imm",   [4] = "movw_movt",
       [5] = "dsp",        [6] = "sat",        [7] = "div",          [8] = "bfx",       [9] = "clz_rbit",
       [10] = "ldaex",     [11] = "vfp_sp",    [12] = "vfp_dp",      [13] = "tbb_tbh",  [14] = "cbz",
-      [15] = "hwdiv_t16", [16] = "sec",       [17] = "sec_tt",      [18] = "lob",      [19] = "pacbti",
+      [15] = "b_wide",    [16] = "sec",       [17] = "sec_tt",      [18] = "lob",      [19] = "pacbti",
       [20] = "cde",       [21] = "ras",       [22] = "fp16",        [23] = "fp_armv8", [24] = "fp_dp_d32",
       [25] = "mve_int",   [26] = "mve_fp",    [27] = "cache_maint", [28] = "debug",    [29] = "coproc",
       [30] = "lrcpc",     [31] = "unpriv_ls",

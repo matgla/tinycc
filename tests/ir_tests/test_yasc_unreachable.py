@@ -224,7 +224,7 @@ def _runtime(tmp_path):
     if not out.exists():
         from cross_includes import INCLUDE_FLAGS
         proc = subprocess.run([str(TCC), "-ccompat", "-Wall", "-Werror", "-nostdlib", "-fno-pic", "-mno-sb-relative-got",
-                               "-O1", "-c", *INCLUDE_FLAGS, str(CURRENT_DIR / "ubsan_runtime.c"), "-o", str(out)],
+                               "-O1", "-c", *INCLUDE_FLAGS, str(CURRENT_DIR.parent.parent / "lib" / "ubsan.c"), "-o", str(out)],
                               capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr
     return out

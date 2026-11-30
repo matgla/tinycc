@@ -5,8 +5,8 @@ A pointer points at memory, so the most restrictive reading is the default:
 `T *p` as a parameter is `T *view p` -- no free, no escape, no return
 without borrows(...).  Only what changes hands is written (`owned`,
 `drop ... owned`), with `maybe`, `inout` / `out`.  `view` written there anyway
-is -Wredundant-view (with a fix-it).  Inner levels, an array's element, a
-function's result, a slice's element, a global and a static still say it (a
+is -Wredundant-view (with a fix-it).  Its inner levels and an array
+parameter's elements are views too (`char **a`, `char *a[]`); a function's result, a slice's element, a global and a static still say it (a
 member's own pointer is a view too: test_yasc_member_view_default.py); a pointer to a function stays exempt.
 
 An int is a number: it points at nothing, so it is never a view by default.
@@ -81,6 +81,10 @@ CLEAN = {
     "inner_level_default": "int f(char **argv) { return argv[0][0]; }\n",
     "inner_level_out_borrows": "void f(char *s, out const char *borrows(s) *e) { *e = s + 1; }\n",
     "array_parameter": "int f(char *view a[]) { return a[0][0]; }\n",
+    # the elements are views too, never null unless they say '?'
+    "array_element": "int f(char *a[]) { return a[0][0]; }\n",
+    "array_element_sized": "int f(int n, char *a[n]) { return n ? a[0][0] : 0; }\n",
+    "array_element_maybe": "int f(char *?a[2]) { return a[0] ? a[0][0] : 0; }\n",
     "function_pointer_parameters": "int f(int (*cb)(char *), char *s) { return cb(s); }\n",
     "function_type": "typedef int cmp(void *, void *);\n",
     "owned_said": "void f(drop char *owned p) { free(p); }\n",
@@ -102,7 +106,6 @@ def test_clean(tmp_path, name, opt):
 
 
 PLAIN_STILL = {
-    "array_element": "int f(char *a[]) { return a[0][0]; }\n",
     "function_parameter_result": "int f(char *g(int)) { return g(1)[0]; }\n",
     "fn_pointer_parameter_result": "int f(char *(*cb)(int)) { return cb(1)[0]; }\n",
     "slice_element": "int f([]char *a) { return a.len > 0; }\n",
@@ -205,8 +208,11 @@ def test_regular_c_parameter_borrow_or_move(tmp_path):
 # ------------------------------------------------------------- C headers
 
 def test_module_header_in_parameter_is_const(tmp_path):
-    (tmp_path / "m.c").write_text("#pragma yasc\nmodule io;\nexport int get(const int *p, int *q, char *owned o, "
-                                  "inout int *r);\n")
+    (tmp_path / "m.c").write_text("#pragma yasc\n"
+                                  "module io export public {\n"
+                                  "  int get(const int *p, int *q, char *owned o, inout int *r);\n"
+                                  "}\n"
+                                  "\n")
     proc = subprocess.run(
         [str(TCC), "-ccompat", "-c", "m.c", "-o", "m.o", f"-fmodule-header={tmp_path / 'inc'}"],
         capture_output=True, text=True, cwd=tmp_path,
@@ -214,4 +220,4 @@ def test_module_header_in_parameter_is_const(tmp_path):
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     text = (tmp_path / "inc" / "io.h").read_text()
     # an `in` view's target is const (once), an owned one and an inout one not
-    assert "int get(const int * p, int const * q, char * o, int * r);" in text, text
+    assert "int get(const int * p, int const * q, char * o, int * r) __attribute__((__nonnull__(1, 2, 3, 4)));" in text, text

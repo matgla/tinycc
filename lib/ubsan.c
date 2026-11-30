@@ -1,28 +1,20 @@
 /*
- Copyright (c) 2026 Mateusz Stadnik
-
- This program is free software: you can redistribute it and/or modify
- it under the terms of the GNU General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- GNU General Public License for more details.
-
- You should have received a copy of the GNU General Public License
- along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *  ubsan.c - tcc's -fsanitize=undefined run time in handler mode.
+ *
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
  */
 
-/* test_sanitize.py's copy of yasos libc's ubsan.c (branch
- * feat/ubsan-handlers), for the newlib QEMU runs: keep the two the same.
- *
- * The runtime of tcc's -fsanitize=undefined in handler mode
+/* The runtime of tcc's -fsanitize=undefined in handler mode
  * (-fno-sanitize-trap, -fsanitize-recover, -fno-sanitize-recover): each
  * failing check calls one of these with clang's data record (the source
- * location and type descriptors) and its operands, and the report goes to
- * stderr as clang's does:
+ * location and type descriptors) and its operands (frontend/gen/op/ubsan.c
+ * makes both, so no header has to declare them for the compiler's sake), and
+ * the report goes to stderr as clang's does:
  *
  *   f.c:12: runtime error: signed integer overflow: 2147483647 + 1 cannot be
  *   represented in type 'int'
@@ -32,11 +24,46 @@
  * The _abort ones (-fno-sanitize-recover) report and abort.
  *
  * A value travels as clang's ValueHandle: an integer no wider than a pointer
- * in the handle itself, a wider one (long long) behind a pointer to it. */
+ * in the handle itself, a wider one (long long) behind a pointer to it.
+ *
+ * In libtcc1.a, beside ssp.c: the handlers are the compiler's half of the
+ * checks it emits, and libtcc1.a is linked whatever C library a program
+ * uses.  The C library's entry points are declared here rather than
+ * included, as ssp.c does: libtcc1.a is compiled before there is a C library
+ * to read the headers of. */
 
 #include <stdint.h>
-#include <stdlib.h>
-#include <unistd.h>
+
+extern long write(int fd, const void *buf, unsigned long n);
+extern void abort(void) __attribute__((noreturn));
+
+/* -Wmissing-prototypes: the entry points (clang's UBSan ABI) */
+struct ubsan_overflow;
+struct ubsan_shift;
+struct ubsan_mismatch;
+struct ubsan_vla;
+struct ubsan_oob;
+struct ubsan_unreachable;
+
+void __ubsan_handle_add_overflow(struct ubsan_overflow *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_add_overflow_abort(struct ubsan_overflow *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_sub_overflow(struct ubsan_overflow *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_sub_overflow_abort(struct ubsan_overflow *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_mul_overflow(struct ubsan_overflow *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_mul_overflow_abort(struct ubsan_overflow *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_negate_overflow(struct ubsan_overflow *d, uintptr_t a);
+void __ubsan_handle_negate_overflow_abort(struct ubsan_overflow *d, uintptr_t a);
+void __ubsan_handle_divrem_overflow(struct ubsan_overflow *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_divrem_overflow_abort(struct ubsan_overflow *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_shift_out_of_bounds(struct ubsan_shift *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_shift_out_of_bounds_abort(struct ubsan_shift *d, uintptr_t a, uintptr_t b);
+void __ubsan_handle_type_mismatch_v1(struct ubsan_mismatch *d, uintptr_t p);
+void __ubsan_handle_type_mismatch_v1_abort(struct ubsan_mismatch *d, uintptr_t p);
+void __ubsan_handle_vla_bound_not_positive(struct ubsan_vla *d, uintptr_t v);
+void __ubsan_handle_vla_bound_not_positive_abort(struct ubsan_vla *d, uintptr_t v);
+void __ubsan_handle_out_of_bounds(struct ubsan_oob *d, uintptr_t i);
+void __ubsan_handle_out_of_bounds_abort(struct ubsan_oob *d, uintptr_t i);
+void __ubsan_handle_builtin_unreachable(struct ubsan_unreachable *d);
 
 struct ubsan_loc
 {
@@ -448,13 +475,7 @@ struct ubsan_unreachable
 /* __builtin_unreachable() under -fsanitize=unreachable, and yasc's
    `unreachable` with it in handler mode: always fatal -- clang has no _abort
    variant, and the code after the call is the compiler's trap */
-#ifdef __YASC__
-#define UB_VIEW view
-#else
-#define UB_VIEW
-#endif
-void __ubsan_handle_builtin_unreachable(struct ubsan_unreachable *UB_VIEW d);
-void __ubsan_handle_builtin_unreachable(struct ubsan_unreachable *UB_VIEW d)
+void __ubsan_handle_builtin_unreachable(struct ubsan_unreachable *d)
 {
   struct ubsan_out o;
   ub_begin(&o, &d->loc, 1);

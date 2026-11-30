@@ -504,13 +504,16 @@ them, with no header. In a header that several files include, write them
 
 ## 8. Modules
 
-A yasc file can be a module. Its declarations are private unless it
-exports them, and other files `import` it instead of including a header:
+A yasc file can be a module. Its declarations are private unless its
+export block at the top declares them, and other files `import` it instead
+of including a header:
 
 ```c
-module lib.vec;
-export typedef struct vec2 { int x, y; } vec2_t;
-export vec2_t vec_add(vec2_t a, vec2_t b);
+module lib.vec export {
+  typedef struct vec2 { int x, y; } vec2_t;
+  vec2_t vec_add(vec2_t a, vec2_t b);
+}
+vec2_t vec_add(vec2_t a, vec2_t b) { ... }   /* exported by the block */
 ```
 
 ```c
@@ -524,7 +527,10 @@ The module's names stay apart from the file's own: it may have its own
 (`vec_add`), so C code links against a module too.
 
 Compiling a module writes its interface (`lib/vec.ymi`), and compiling the
-importer reads it. `tcc -fmodule-deps` tells a build which order to use.
+importer reads it -- or builds it first from `lib/vec.yc` when it is missing
+or older than the source, so files compile in any order. An import below the
+export block serves the function bodies only, so two modules' bodies may
+import each other.
 `-fmodule-header=DIR` writes a C header of the module for C callers.
 `../yasc_modules/` has the full example and its walkthrough. The
 reference is `man yasc-modules` and `docs/yasc_modules.md`.
@@ -833,7 +839,9 @@ struct s { ... int m(struct s *self); };   a method: s__m
 obj.m(x)  p->m(x)    call it: s__m(&obj, x), s__m(p, x)
 s.f(x)               a method without self (or any method, by name)
 module a.b;          this file is module a.b
-export DECL          visible to importers
+export { DECLS }     visible to importers: at the top, defined below
+export public { }    ... and in the installed C header (private: the internal one)
+module a.b export {  the two together
 import a.b;          use module a.b: a.b.f(), a.b.T
 import a.b as m;     ... as m.f(), m.T
 import a.b *;        ... as plain f(), T

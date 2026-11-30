@@ -100,24 +100,38 @@ void gen_bswap(int size)
     }
     else
     {
+      CType uint32_type;
+      uint32_type.t = VT_INT | VT_UNSIGNED;
+      uint32_type.ref = NULL;
+      if (size == 2 && tcc_machine_has_bit_ops())
+      {
+        /* bswap16: REV then >> 16.  The two low bytes come back swapped and
+           whatever sat above them is shifted out, so the operand needs no
+           zero-extension first (a 64-bit one only gives up its low word) and
+           the result is a zero-extended halfword by construction -- no uxth
+           on either side. */
+        if ((vtop->type.t & VT_BTYPE) == VT_LLONG)
+          gen_cast(&uint32_type);
+        else
+        {
+          gv(RC_INT);
+          vtop->type = uint32_type;
+        }
+        gen_bitop1(TCCIR_OP_REV);
+        vpushi(16);
+        gen_op(TOK_SHR);
+        vtop->type = result_type;
+        return;
+      }
+
       /* Cast to appropriate unsigned type */
       gen_cast(&result_type);
 
       if (size == 2)
       {
         /* bswap16: widen to 32 bits first, then swap. */
-        CType uint32_type;
-        uint32_type.t = VT_INT | VT_UNSIGNED;
-        uint32_type.ref = NULL;
         gen_cast(&uint32_type);
 
-        if (tcc_machine_has_bit_ops())
-        {
-          /* REV16 swaps the bytes inside each halfword, so the swapped value
-             of the zero-extended input already sits in the low halfword. */
-          gen_bitop1(TCCIR_OP_REV16);
-        }
-        else
         {
           /* Call __bswapsi2 library function using IR */
           gen_builtin_libcall(TOK___bswapsi2, 1, VT_INT | VT_UNSIGNED);
@@ -141,9 +155,27 @@ void gen_bswap(int size)
       }
       else
       {
-        /* bswap64: emit as library call (complex on 32-bit ARM) */
-        /* Call __bswapdi3 library function using IR */
-        gen_builtin_libcall(TOK___bswapdi3, 1, VT_LLONG | VT_UNSIGNED);
+#if PTR_SIZE == 4
+        if (tcc_machine_has_bit_ops())
+        {
+          /* bswap64 on a 32-bit core: one REV64 -- the backend's two REVs
+             straight on the register pairs (no split and PACK64 for the
+             allocator to give a pair of its own), no __bswapdi3 call. */
+          SValue dest;
+          svalue_init(&dest);
+          dest.type = result_type;
+          dest.r = 0;
+          dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+          tcc_ir_set_llong_type(tcc_state->ir, dest.vr);
+          tcc_ir_put(tcc_state->ir, TCCIR_OP_REV64, vtop, NULL, &dest);
+          vtop->type = result_type;
+          vtop->vr = dest.vr;
+          vtop->r = 0;
+          vtop->c.i = 0;
+        }
+        else
+#endif
+          gen_builtin_libcall(TOK___bswapdi3, 1, VT_LLONG | VT_UNSIGNED);
       }
     }
   }

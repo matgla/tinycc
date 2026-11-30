@@ -1,0 +1,68 @@
+module float;
+
+/* C23 5.2.4.2.2 <float.h>: IEEE binary32 float and binary64 double on every
+   target; long double is the x87 80-bit format on x86, binary128 on AArch64
+   and RISC-V (gcc's values), and the same as double elsewhere. */
+
+export public {
+  constexpr int FLT_RADIX = 2;
+  constexpr int FLT_ROUNDS = 1;
+
+  /* float */
+  constexpr int FLT_MANT_DIG = 24;
+  constexpr int FLT_DIG = 6;
+  constexpr float FLT_EPSILON = 1.19209290e-07F;
+  constexpr int FLT_MIN_EXP = (-125);
+  constexpr float FLT_MIN = 1.17549435e-38F;
+  constexpr int FLT_MIN_10_EXP = (-37);
+  constexpr int FLT_MAX_EXP = 128;
+  constexpr float FLT_MAX = 3.40282347e+38F;
+  constexpr int FLT_MAX_10_EXP = 38;
+
+  /* double */
+  constexpr int DBL_MANT_DIG = 53;
+  constexpr int DBL_DIG = 15;
+  constexpr double DBL_EPSILON = 2.2204460492503131e-16;
+  constexpr int DBL_MIN_EXP = (-1021);
+  constexpr double DBL_MIN = 2.2250738585072014e-308;
+  constexpr int DBL_MIN_10_EXP = (-307);
+  constexpr int DBL_MAX_EXP = 1024;
+  constexpr double DBL_MAX = 1.7976931348623157e+308;
+  constexpr int DBL_MAX_10_EXP = 308;
+
+  /* long double */
+  constexpr if (__i386__ || __x86_64__) {
+    constexpr int LDBL_MANT_DIG = 64;
+    constexpr int LDBL_DIG = 18;
+    constexpr long double LDBL_EPSILON = 1.08420217248550443401e-19L;
+    constexpr int LDBL_MIN_EXP = (-16381);
+    constexpr long double LDBL_MIN = 3.36210314311209350626e-4932L;
+    constexpr int LDBL_MIN_10_EXP = (-4931);
+    constexpr int LDBL_MAX_EXP = 16384;
+    constexpr long double LDBL_MAX = 1.18973149535723176502e+4932L;
+    constexpr int LDBL_MAX_10_EXP = 4932;
+    constexpr int DECIMAL_DIG = 21;
+  } else if (__aarch64__ || __riscv) {
+    constexpr int LDBL_MANT_DIG = 113;
+    constexpr int LDBL_DIG = 33;
+    constexpr long double LDBL_EPSILON = 1.92592994438723585305597794258492732e-34L;
+    constexpr int LDBL_MIN_EXP = (-16381);
+    constexpr long double LDBL_MIN = 3.36210314311209350626267781732175260e-4932L;
+    constexpr int LDBL_MIN_10_EXP = (-4931);
+    constexpr int LDBL_MAX_EXP = 16384;
+    constexpr long double LDBL_MAX = 1.18973149535723176508575932662800702e+4932L;
+    constexpr int LDBL_MAX_10_EXP = 4932;
+    constexpr int DECIMAL_DIG = 36;
+  } else {
+    constexpr int LDBL_MANT_DIG = 53;
+    constexpr int LDBL_DIG = 15;
+    constexpr long double LDBL_EPSILON = 2.2204460492503131e-16L;
+    constexpr int LDBL_MIN_EXP = (-1021);
+    constexpr long double LDBL_MIN = 2.2250738585072014e-308L;
+    constexpr int LDBL_MIN_10_EXP = (-307);
+    constexpr int LDBL_MAX_EXP = 1024;
+    constexpr long double LDBL_MAX = 1.7976931348623157e+308L;
+    constexpr int LDBL_MAX_10_EXP = 308;
+    constexpr int DECIMAL_DIG = 17;
+  }
+}

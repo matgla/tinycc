@@ -2,7 +2,7 @@
 # Unity-build groups: see the "Unity build" block in the Makefile.
 # Membership comes from source/unity/groups.txt.
 # own TU: source/backend/generators/regalloc.c (expands differently inside a group)
-# own TU: source/driver/libtcc.c (redefines header macros WARN_ON _tcc_error free gnu_ext realloc tcc_malloc tcc_mallocz tcc_realloc)
+# own TU: source/driver/libtcc.c (redefines header macros WARN_ON _tcc_error free gnu_ext realloc)
 # own TU: source/frontend/gen/decl/decl.c (redefines header macros gjmp gjmp_addr)
 # own TU: source/frontend/gen/init/initializer.c (redefines header macros DIF_CLEAR DIF_FIRST DIF_HAVE_ELEM DIF_SIZE_ONLY EXPR_ANY EXPR_CONST)
 # own TU: source/frontend/gen/type/compare.c (redefines header macros CMP_OP SHIFT_OP)
@@ -93,6 +93,7 @@ UNITY_MEMBERS_frontend_gen_decl = \
 	source/frontend/gen/decl/attribute.c \
 	source/frontend/gen/decl/btype.c \
 	source/frontend/gen/decl/c_api.c \
+	source/frontend/gen/decl/decl_dump.c \
 	source/frontend/gen/decl/declarator.c \
 	source/frontend/gen/decl/default_arg.c \
 	source/frontend/gen/decl/method.c \
@@ -384,10 +385,12 @@ UNITY_MEMBERS_opt_ra = \
 	source/opt/ra/branch_thread.c \
 	source/opt/ra/const_branch_fold.c \
 	source/opt/ra/exit_sink.c \
+	source/opt/ra/fma_fusion.c \
 	source/opt/ra/incomplete_calls.c \
 	source/opt/ra/load_sink.c \
 	source/opt/ra/phi_const_chain.c \
 	source/opt/ra/return_sink.c \
+	source/opt/ra/smulxy_fusion.c \
 	source/opt/ra/umaal_fusion.c
 UNITY_MEMBERS_opt_ssa_cfg = \
 	source/opt/ssa/cfg/branch.c \

@@ -105,7 +105,26 @@ regex_t owned(regfree) re;                           /* an object owned as a who
   is an error.
 - `?`: may be null (an int handle: may be < 0).  `out`: the callee writes
   it on every path.  `drop`: the callee destroys it.  `takes(p)`: a valid
-  result took over what `p` owned; a null result left `p` alone.
+  result took over what `p` owned; a null result left `p` alone.  A
+  `takes(p)` function may return another `takes(p)` call's result as it is
+  (`return realloc(move(p), n);`, or through the local holding it): either
+  way `p` is handed over (reallocarray).  Any other result that may be
+  null must not have lost `p` on any path ("'g' may return null but 'p'
+  was freed": a double free at the caller); `if (q) free(p); return q;` is
+  clean -- a local returned counts as tested, so its test keeps the paths
+  apart.
+- `takes(p)` without a `*` to carry it goes after the result's type:
+  `!void takes(item) push(...)` -- an error leaves `item` to the caller
+  (`catch`, a failing `try` own it again), the callee's error exits (the
+  frontend marks them) must still have it; C ABI: `int takes(item, ok: 0)
+  q_push(...)` / `ok: >= 0` -- the status says it.  The caller's test of
+  the status (`if (r)`, `r != 0`, `r < 0`, `r >= 0`, a local holding it)
+  splits `item`; a test that does not tell (`r != 0` for `ok: >= 0`) leaves
+  that edge undecided.  The callee's returns must be a constant, a local
+  whose test on that path decided it (`if (r < 0) return r;`), or the status
+  of the call that took `item` under the same convention; anything else
+  ("returns a status that may be ok or a failure here") is reported --
+  `return count;` after taking `item` included, as nothing proves it >= 0.
 
 | where an owned value goes | needs |
 |---|---|
@@ -247,7 +266,9 @@ bodies are silent; a static every call inlined gets a check-only parse.
   (`a[i * 2]`, `a[f()]`) and `&a[i]` handed on (said: "'a' is reached in a way
   the lifetime check does not follow"); maybe members at `a[i + 1].next`;
 - borrowing structs over 256 bytes, in arrays, or from `?:` of two calls;
-- status codes instead of `takes` (`int push(..., void *owned item)`);
+- `takes(p, ok: >= 0)`: a non-constant ok status (a count) is not proved
+  >= 0, so returning one after taking `p` is reported; `!T` held in a local
+  (`!void r = push(...); try r;`) does not split `p`;
 - caps: 32 predicates, 8 contexts per block, 16384 contexts and 1 MB of states
   per function, 64 array items, 16 index items, 16 loop summaries -- past
   them the result is less precise (and may differ at -O1+ in a big function);

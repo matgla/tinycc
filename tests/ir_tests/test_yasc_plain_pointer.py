@@ -33,7 +33,6 @@ pytestmark = pytest.mark.skipif(not TCC.exists(), reason="needs armv8m-tcc")
 ERROR = "plain pointer in yasc: say owned or view"
 
 PLAIN = {
-    "parameter_array_element": "int f(char *a[]);",
     "parameter_function": "int f(char *g(int));",
     "parameter_function_result": "int f(char *(*cb)(int));",
     "return": "char *f(void);",
@@ -53,6 +52,9 @@ ANNOTATED = {
     "global": "int *p;",
     "global_array": "char *names[2];",
     "global_second_level": "char ** argv;",
+    # a parameter's array elements, as its inner levels (`char **a`)
+    "parameter_array_element": "int f(char *a[]);",
+    "parameter_array_element_unnamed": "int f(char *[]);",
     # ... and a local's and a member's (test_yasc_nested_view_default.py)
     "local_array": "void f(void) { int x = 0; int *a[1] = {&x}; (void)a; }",
     "local_inner_level": "void f(void) { int y = 0; int *x = &y; int **pp = &x; (void)pp; }",

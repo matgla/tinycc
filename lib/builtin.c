@@ -290,10 +290,17 @@ unsigned long __tcc_ulabsu(long x)
 /* Soft-float FP classification and manipulation functions.
  * Override newlib/libm versions that have ABI issues with TCC soft-float.
  * Uses pure integer bit manipulation — no FP instructions needed.
+ *
+ * These are C library names (tcc lowers __builtin_isinf, __builtin_fmax and
+ * @min/@max on floats to calls of them), kept here for a link that has no C
+ * library of its own.  weak: where there is one -- the YasOS libc defines
+ * fmax/fmin (math_runtime), libm fabs/floor/copysign -- its definitions win,
+ * instead of a "defined twice" clash when this object comes in for the
+ * __tcc_* helpers beside them.
  */
 #if defined(__TINYC__) && defined(__arm__)
 
-int isnan(double x)
+__attribute__((weak)) int isnan(double x)
 {
   union
   {
@@ -306,7 +313,7 @@ int isnan(double x)
   return (exp == 0x7FF && mant != 0);
 }
 
-int isnanf(float x)
+__attribute__((weak)) int isnanf(float x)
 {
   union
   {
@@ -319,7 +326,7 @@ int isnanf(float x)
   return (exp == 0xFF && mant != 0);
 }
 
-int isinf(double x)
+__attribute__((weak)) int isinf(double x)
 {
   union
   {
@@ -332,7 +339,7 @@ int isinf(double x)
   return (exp == 0x7FF && mant == 0);
 }
 
-int isinff(float x)
+__attribute__((weak)) int isinff(float x)
 {
   union
   {
@@ -345,7 +352,7 @@ int isinff(float x)
   return (exp == 0xFF && mant == 0);
 }
 
-int finite(double x)
+__attribute__((weak)) int finite(double x)
 {
   union
   {
@@ -357,7 +364,7 @@ int finite(double x)
   return (exp != 0x7FF);
 }
 
-int finitef(float x)
+__attribute__((weak)) int finitef(float x)
 {
   union
   {
@@ -369,7 +376,7 @@ int finitef(float x)
   return (exp != 0xFF);
 }
 
-double copysign(double x, double y)
+__attribute__((weak)) double copysign(double x, double y)
 {
   union
   {
@@ -382,7 +389,7 @@ double copysign(double x, double y)
   return vx.d;
 }
 
-float copysignf(float x, float y)
+__attribute__((weak)) float copysignf(float x, float y)
 {
   union
   {
@@ -395,7 +402,7 @@ float copysignf(float x, float y)
   return vx.f;
 }
 
-double fabs(double x)
+__attribute__((weak)) double fabs(double x)
 {
   union
   {
@@ -407,7 +414,7 @@ double fabs(double x)
   return v.d;
 }
 
-float fabsf(float x)
+__attribute__((weak)) float fabsf(float x)
 {
   union
   {
@@ -419,7 +426,7 @@ float fabsf(float x)
   return v.f;
 }
 
-double fmax(double x, double y)
+__attribute__((weak)) double fmax(double x, double y)
 {
   if (isnan(x))
   {
@@ -436,7 +443,7 @@ double fmax(double x, double y)
   return y;
 }
 
-double fmin(double x, double y)
+__attribute__((weak)) double fmin(double x, double y)
 {
   if (isnan(x))
     return y;
@@ -447,7 +454,7 @@ double fmin(double x, double y)
   return y;
 }
 
-float fmaxf(float x, float y)
+__attribute__((weak)) float fmaxf(float x, float y)
 {
   if (isnanf(x))
     return y;
@@ -458,7 +465,7 @@ float fmaxf(float x, float y)
   return y;
 }
 
-float fminf(float x, float y)
+__attribute__((weak)) float fminf(float x, float y)
 {
   if (isnanf(x))
     return y;
@@ -469,7 +476,7 @@ float fminf(float x, float y)
   return y;
 }
 
-double floor(double x)
+__attribute__((weak)) double floor(double x)
 {
   union
   {
@@ -508,7 +515,7 @@ double floor(double x)
   return v.d;
 }
 
-float floorf(float x)
+__attribute__((weak)) float floorf(float x)
 {
   union
   {

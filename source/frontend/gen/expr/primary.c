@@ -950,6 +950,48 @@ tok_next:
   case TOK_builtin_convertvector:
     unary_builtin_convertvector();
     break;
+  case TOK___yasc_alias_arg:
+  {
+    /* `__yasc_alias_arg(T, e)` (decl/module.c yasc_tok_alias_use): an
+       alias's argument as its parameter type T, converted as a call's */
+    Sym *ts;
+    CType pt;
+    next();
+    skip('(');
+    ts = sym_find(tok);
+    if (!ts || !(ts->type.t & VT_TYPEDEF))
+      expect("an alias parameter's type");
+    pt = ts->type;
+    pt.t &= ~VT_STORAGE;
+    next();
+    skip(',');
+    expr_eq();
+    skip(')');
+    gen_assign_cast(&pt);
+    break;
+  }
+  case TOK_builtin_complex:
+  {
+    /* __builtin_complex(re, im) (gcc): the complex number of those parts,
+       both of one real floating type; a constant when both are, so C's
+       CMPLX works in a static initializer.  An infinite or NaN im stays in
+       the imaginary part, which re + im * I would not keep. */
+    next();
+    skip('(');
+    expr_eq();
+    skip(',');
+    expr_eq();
+    skip(')');
+    {
+      const int t1 = vtop[-1].type.t, t2 = vtop->type.t;
+      if (!is_float(t1 & VT_BTYPE) || !is_float(t2 & VT_BTYPE) || ((t1 | t2) & VT_COMPLEX))
+        tcc_error("__builtin_complex takes two real floating operands");
+      if ((t1 & (VT_BTYPE | VT_LONG)) != (t2 & (VT_BTYPE | VT_LONG)))
+        tcc_error("__builtin_complex: both operands have one type (float, double or long double)");
+    }
+    gen_complex_from_parts();
+    break;
+  }
   case TOK_builtin_conjf:
   case TOK_builtin_conj:
   case TOK_builtin_conjl:

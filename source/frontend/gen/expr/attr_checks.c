@@ -195,11 +195,28 @@ static int unsafe_wanted(const SymLocalFacts *f)
          (tcc_state->warn_yasc_unsafe_call & WARN_ON);
 }
 
+/* -Wunimplemented-call for F here: a stub that always fails, in any code */
+static int unimpl_wanted(const SymLocalFacts *f)
+{
+  return f->unimplemented && (tcc_state->warn_unimplemented_call & WARN_ON);
+}
+
 static void dep_report(Sym *s, int line, ObjCall *oc)
 {
   const SymLocalFacts *f = sym_facts_peek(s);
   const char *name = get_tok_str(s->v & ~(SYM_STRUCT | SYM_FIELD), NULL);
   int shown;
+  if (unimpl_wanted(f))
+  {
+    /* the stub itself: what it answers instead of doing the work */
+    if (f->unimplemented_msg)
+      attr_warn(ATTR_OPT(warn_unimplemented_call), line, "'%s' is not implemented: %s", name,
+                get_tok_str(f->unimplemented_msg, NULL));
+    else
+      attr_warn(ATTR_OPT(warn_unimplemented_call), line, "'%s' is not implemented", name);
+    attr_note_at(f->deprecated_file, f->deprecated_line, "declared here");
+    return;
+  }
   if (!dep_wanted(f))
   {
     /* yasc_unsafe: what it is, the bounded call it should be (dep_fixit) */
@@ -273,7 +290,7 @@ void attr_dep_call_report(Sym *fsym, int line, ObjCall *oc)
 void attr_deprecated_use(Sym *s)
 {
   const SymLocalFacts *f = sym_facts_peek(s);
-  if (!f || !(dep_wanted(f) || unsafe_wanted(f)))
+  if (!f || !(dep_wanted(f) || unsafe_wanted(f) || unimpl_wanted(f)))
     return;
   if (dep_btype_depth && dep_pending_nb < DEP_PENDING_MAX)
   {
@@ -349,7 +366,8 @@ static struct
   Sym *fsym; /* the function, or (by_type) the nodiscard tag of its result */
   SValue *at;
   SValue sv;
-  unsigned char by_type;
+  unsigned char by_type;   /* the nodiscard tag of the result's type */
+  unsigned char implicit;  /* yasc: every call result must be used or @discard'ed */
 } unused_res;
 
 /* C23: [[nodiscard]] on a struct, union or enum is on every function
@@ -384,11 +402,21 @@ void attr_call_result(Sym *fsym)
   if (!(tcc_state->warn_unused_result & WARN_ON) || (vtop->type.t & VT_BTYPE) == VT_VOID)
     return;
   unused_res.by_type = 0;
+  unused_res.implicit = 0;
   if (!fsym || !fsym->a.attr_facts || !(f = sym_facts_peek(fsym)) || !f->unused_result)
   {
-    if (!(fsym = nodiscard_tag(&vtop->type)))
+    Sym *tag = nodiscard_tag(&vtop->type);
+    if (tag)
+    {
+      fsym = tag;
+      unused_res.by_type = 1;
+    }
+    /* yasc: every function's result must be used or written @discard(...) */
+    else if (tcc_state->yasc && !pp_in_c() && fsym && (fsym->type.t & VT_BTYPE) == VT_FUNC &&
+             !(fsym->a.attr_facts && (f = sym_facts_peek(fsym)) && f->discardable))
+      unused_res.implicit = 1;
+    else
       return;
-    unused_res.by_type = 1;
   }
   unused_res.fsym = fsym;
   unused_res.at = vtop;
@@ -409,6 +437,14 @@ void attr_check_discard(void)
       vtop->c.i != unused_res.sv.c.i || vtop->sym != unused_res.sv.sym)
     return;
   f = sym_facts_peek(fs);
+  if (unused_res.implicit)
+  {
+    /* no attribute said so: yasc itself asks for every result */
+    name = get_tok_str(fs->v, NULL);
+    attr_warn(ATTR_OPT(warn_unused_result), attr_cur_line(),
+              "ignoring return value of '%s': use it or write @discard(...)", name);
+    return;
+  }
   if (unused_res.by_type)
   {
     char tname[256];
@@ -436,6 +472,13 @@ void attr_check_discard(void)
   else
     attr_warn(ATTR_OPT(warn_unused_result), attr_cur_line(),
               "ignoring return value of '%s', declared with attribute 'warn_unused_result'", name);
+}
+
+/* @discard(e): the value was written on purpose: forget what the call inside
+ *   it recorded, so dropping the statement stays silent */
+void attr_discard_result(void)
+{
+  unused_res.fsym = NULL;
 }
 
 /* ------------------------------------------------------------------------- */

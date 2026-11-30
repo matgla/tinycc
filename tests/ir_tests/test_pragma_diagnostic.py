@@ -131,6 +131,21 @@ def test_flow_check_sees_its_lines_options(tmp_path, opt):
     assert _diags(proc) == [(7, "warning", "'p' is freed twice"), (7, "note", "'p' was freed here")], proc.stderr
 
 
+@pytest.mark.parametrize("opt", LEVELS)
+def test_state_goes_into_and_out_of_includes(tmp_path, opt):
+    """-Wmissing-prototypes is reported by file and line: an included file
+    starts with the includer's options, which get back what it changed."""
+    (tmp_path / "in.h").write_text("int in_header(void) { return 0; }\n")
+    (tmp_path / "off.h").write_text('#pragma GCC diagnostic ignored "-Wmissing-prototypes"\n')
+    body = (
+        '#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored "-Wmissing-prototypes"\n'
+        '#include "in.h"\n#pragma GCC diagnostic pop\nint loud(void) { return 0; }\n'
+        '#include "off.h"\nint quiet(void) { return 0; }\n'
+    )
+    proc = _run(tmp_path, body, "-Wmissing-prototypes", opt)
+    assert [d[0] for d in _diags(proc)] == [5], proc.stderr
+
+
 def test_unknown_option_and_unbalanced_pop(tmp_path):
     body = '#pragma GCC diagnostic ignored "-Wbogus"\n#pragma GCC diagnostic pop\nint x;\n'
     proc = _run(tmp_path, body)

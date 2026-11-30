@@ -85,7 +85,7 @@ char *view hit = unsafe_cast<qual(char *)>(s);
 | `addr(T)` | pointer to integer (`uintptr_t`, `intptr_t` or wider), or **integer to pointer** | integer to pointer is unsafe |
 | `qual(T *)`, or `qual` beside `ptr` | drops `const` / `volatile` from the pointee, or adds `const` below a non-const level (`char **` to `const char **`) | unsafe; static checks below |
 | `const(T *)`, or `const` beside `ptr` | drops `const`, and only `const`, from the pointee, from a const object too | unsafe; no object check (see below) |
-| `fn(T)` | function pointer to another signature | unsafe |
+| `fn(T)` | function pointer to another signature, or an integer made a callable (`SIG_ERR`) | unsafe |
 
 **Mixing.** Value and pointer permissions never mix in one cast. A conversion
 that needs both is two casts.

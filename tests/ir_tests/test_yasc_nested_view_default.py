@@ -144,3 +144,78 @@ def test_redundant_view(tmp_path):
 def test_typedef_still_said(tmp_path):
     proc = _run(tmp_path, "int f(void)\n{\n  typedef const char *str;\n  return 0;\n}\n")
     assert [m for _, _, m in _diags(proc) if PLAIN in m], proc.stderr
+
+
+INNER = """\
+void rd(char *a[]);
+void rd2(char **a);
+void wr(inout char *?a[]);
+void ok_in(char *?a[]);
+long ok_out(char *s, out char *borrows(s) *?end);
+void h(inout char *?m[], inout char *n[]);
+void h(inout char *?m[], inout char *n[]) {
+  rd(m);
+  rd2(m);
+  rd(n);
+  wr(n);
+  wr(m);
+  ok_in(n);
+  char **q = m;
+  char *?*r = n;
+  char *?*s = m;
+  (void)q;
+  (void)r;
+  (void)s;
+  char *?e = nullptr;
+  @discard(ok_out("1", &e));
+}
+"""
+MAYBE_TO_NEVER = "pointers that may be null ('char *?view') go where they are never null ('char *view')"
+NEVER_TO_MAYBE = "pointers that are never null ('char *view') go where null may be stored in them ('char *?view')"
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_inner_level_maybe_must_match(tmp_path, level):
+    """`?` on an inner level is part of the contract: an array of pointers that
+    may be null does not go where its elements are read as never null, and
+    one of never-null pointers does not go where null may be stored into it
+    (an `in` parameter stores nothing: it takes both; an `out` level is
+    written before it is read: it takes one that may be null)."""
+    got = [d for d in _diags(_run(tmp_path, INNER, level)) if d[1] != "note"]
+    # rd's and rd2's parameters are `in`: const targets, as the message says
+    in_param = MAYBE_TO_NEVER.replace("('char *view')", "('const char *view')")
+    want = [
+        (8, in_param + " (argument 1 of 'rd')"),
+        (9, in_param + " (argument 1 of 'rd2')"),
+        (11, NEVER_TO_MAYBE + " (argument 1 of 'wr')"),
+        (14, MAYBE_TO_NEVER),
+        (15, NEVER_TO_MAYBE),
+    ]
+    assert [(line, msg) for line, _, msg in got] == want, got
+
+
+def test_inner_level_of_a_local_the_body_decides(tmp_path):
+    """`&p` of a local whose pointer says nothing: when the body owns it, its
+    own error says `*?owned` (the address went where null may be stored), and
+    nothing else is said of it; when it stays a view the mismatch is said."""
+    src = (
+        "void free(drop void *?owned p);\n"
+        "long getl(inout char *?owned(free) *lineptr);\n"
+        "void wr(inout char *?*p);\n"
+        "void a(void);\n"
+        "void a(void) {\n"
+        "  char *line = nullptr;\n"
+        "  @discard(getl(&line));\n"
+        "  free(line);\n"
+        "}\n"
+        "void b(char *s);\n"
+        "void b(char *s) {\n"
+        "  char *p = s;\n"
+        "  wr(&p);\n"
+        "}\n"
+    )
+    got = [(line, kind, msg) for line, kind, msg in _diags(_run(tmp_path, src)) if kind != "note"]
+    assert (6, "error", "plain pointer in yasc: 'line' owns what it points at, say owned") in got, got
+    assert [d for d in got if "go where" in d[2]] == [(13, "error", NEVER_TO_MAYBE + " (argument 1 of 'wr')")], got
+    notes = [msg for line, kind, msg in _diags(_run(tmp_path, src)) if kind == "note"]
+    assert any("write '*?owned'" in n for n in notes), notes

@@ -42,8 +42,16 @@ void skip_or_save_block(TokenString **str)
   if (str)
     *str = tok_str_alloc();
   pp_pragma_capture = str ? *str : saved_capture;
+  if (str && tcc_state->fp_contract_pragma_seen)
+  {
+    /* #pragma STDC FP_CONTRACT: the state this block was saved under goes
+       with it -- it is parsed later, after the file may have changed it. */
+    CValue cv;
+    cv.i = ((unsigned)TCC_PCH_REPLAY_FP_CONTRACT << 16) | tcc_state->fp_contract_on;
+    tok_str_add2(*str, TOK_PACK_REPLAY, &cv);
+  }
 
-  int recorded_len = 0, sys = 0;
+  int recorded_len = 0, sys = 0, prev = 0;
 
   while (1)
   {
@@ -107,6 +115,18 @@ void skip_or_save_block(TokenString **str)
       if (level == 0 && braces && t == '}')
         break;
     }
+    /* @assert(EXPR), or an alias of it: EXPR as it is written here and the
+       NDEBUG here go with the tokens (builtin/misc.c yasc_assert_save) */
+    if (str && yasc_assert_call(t, prev))
+    {
+      tok_str_add_tok(*str); /* '(' */
+      if (!braces)
+        level++;
+      yasc_assert_save(*str);
+      recorded_len = (*str)->len;
+      t = '(';
+    }
+    prev = t;
   }
   pp_pragma_capture = saved_capture;
   if (str)

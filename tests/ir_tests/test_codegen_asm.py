@@ -617,7 +617,8 @@ def test_has_builtin():
     answer into a name to choose a libm import.
     """
     funcs = _disassemble(_compile("has_builtin"))
-    assert _count_mnem_regex(funcs["swap16"], r"^rev16") == 1, f"swap16: {funcs['swap16']}"
+    # one byte reverse, inline (bswap16 is rev + lsr #16 since 2026-11-30)
+    assert _count_mnem_regex(funcs["swap16"], r"^rev(16)?\b") == 1, f"swap16: {funcs['swap16']}"
     assert _count_mnem_regex(funcs["swap32"], r"^rev ") == 1, f"swap32: {funcs['swap32']}"
     assert ("movs", "r0, #10") in funcs["answers"], f"answers: {funcs['answers']}"
 

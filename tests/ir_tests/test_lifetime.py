@@ -558,6 +558,18 @@ OUT_BAD = {
         # the false edge leaves the function by itself: on that path it is not
         "'*n' is not written when 'f' returns",
     ),
+    # a loop bound the first test does not decide may run no time
+    "loop_variable_bound": (
+        "void f(out char o[n], int n)\n{\n  for (int i = 0; i < n; i++)\n    o[i] = 1;\n}\n",
+        5,
+        "'*o' may not be written when 'f' returns",
+    ),
+    # ... and one it decides false never runs
+    "loop_never_runs": (
+        "void f(out char o[8])\n{\n  for (int i = 8; i < 8; i++)\n    o[i] = 1;\n}\n",
+        5,
+        "'*o' is not written when 'f' returns",
+    ),
 }
 
 
@@ -575,6 +587,13 @@ OUT_CLEAN = {
     "maybe_null": "void f(out int *?n)\n{\n  if (n)\n    *n = 0;\n}\n",
     "every_path": "int f(out int *n, int x)\n{\n  if (x)\n  {\n    *n = 1;\n    return 1;\n  }\n  *n = 0;\n"
     "  return 0;\n}\n",
+    # a loop from a constant its first test lets in runs at least once
+    "loop_constant_bound": "void f(out char o[8])\n{\n  for (int i = 0; i < 8; i++)\n    o[i] = 1;\n}\n",
+    "loop_constant_le": "void f(out char o[8])\n{\n  for (int i = 0; i <= 7; i++)\n    o[i] = 1;\n}\n",
+    "loop_reversed_index": "void f(out char o[8], unsigned v)\n{\n  for (int i = 0; i < 8; i++)\n  {\n"
+    "    o[7 - i] = v & 15;\n    v >>= 4;\n  }\n}\n",
+    "loop_counting_down": "void f(out char o[8])\n{\n  for (int i = 7; i >= 0; i--)\n    o[i] = 1;\n}\n",
+    "loop_counting_down_gt": "void f(out char o[8])\n{\n  for (int i = 8; i > 0; i--)\n    o[i - 1] = 1;\n}\n",
 }
 
 

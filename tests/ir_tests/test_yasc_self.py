@@ -72,6 +72,13 @@ CALLEE_BAD = {
                      (4, "'b->aux' is not freed when 'wipe' returns, which drops 'b'")),
     "drop_untouched": ("void wipe(drop struct box *b)\n{\n  b->n = 0;\n  free(b->aux);\n}\n",
                        (5, "'b->buf' is not freed when 'wipe' returns, which drops 'b'")),
+    # a body that never names the struct drops its members all the same
+    "drop_empty": ("void wipe(drop struct box *b)\n{\n}\n",
+                   (3, "'b->buf' is not freed when 'wipe' returns, which drops 'b'")),
+    "drop_unused": ("void wipe(drop struct box *b)\n{\n  unused(b);\n}\n",
+                    (4, "'b->aux' is not freed when 'wipe' returns, which drops 'b'")),
+    "drop_other_work": ("void wipe(drop struct box *b, char *p)\n{\n  use(p);\n}\n",
+                        (4, "'b->buf' is not freed when 'wipe' returns, which drops 'b'")),
     "handed_freed": ("void f(inout struct box *b)\n{\n  free(b->buf);\n  touch(b);\n  b->buf = nullptr;\n}\n",
                      (4, "'b->buf' is freed when 'b' is handed to 'touch': give it a new value first")),
 }
@@ -85,6 +92,10 @@ CALLEE_CLEAN = {
     "drop_all": "void wipe(drop struct box *b)\n{\n  free(b->buf);\n  free(b->aux);\n}\n",
     "drop_null_member": "void wipe(drop struct box *b)\n{\n  free(b->buf);\n  b->buf = nullptr;\n  free(b->aux);\n}\n",
     "drop_by_method": "void wipe(drop struct box *b)\n{\n  clear(b);\n}\n",
+    # a stub deallocator: what it is handed was never allocated yet
+    "drop_stub_suppressed": "void wipe(drop struct box *b)\n{\n  unsafe_suppress(leak, b);\n}\n",
+    "drop_stub_suppressed_work": "void wipe(drop struct box *b, char *p)\n{\n  unsafe_suppress(leak, b);\n"
+    "  @discard(use(p));\n}\n",
     "const_view": "int f(struct box *b)\n{\n  return peek(b) + b->n;\n}\n",
 }
 

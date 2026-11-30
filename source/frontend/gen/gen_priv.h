@@ -321,6 +321,8 @@ extern FuncallScratch *funcall_scratch_stack;
  * needed the same treatment for a handful of others. Recursion-depth guard
  * against pathological parameter-list nesting. */
 extern int func_param_decl_depth;
+extern int yasc_alias_scope;
+extern int yasc_alias_params, yasc_alias_generic;
 
 /* Queued `__attribute__((alias(...)))` targets -- see PendingAliasDef
  * above.  Producer: sym/attr_merge.c's queue_alias_symbol(); consumed by
@@ -543,6 +545,9 @@ void unary_builtin_modf(void);
 void unary_builtin_fp2(void);
 void unary_at_builtin(void);
 void gen_bswap(int size);
+
+/* --- decl/decl_dump.c --- */
+void decl_dump_note(int v, int line, char kind); /* -fdump-decls: one declared name's place */
 
 /* --- decl/default_arg.c --- */
 typedef struct YascDefaults YascDefaults;
@@ -799,6 +804,7 @@ void yasc_pp_body_end(int mark);
 void yasc_pp_recover(int body);
 void yasc_pp_finish(void);
 void yasc_pp_arg(const SValue *sv, Sym *fsym, Sym *param, int idx);
+int yasc_pp_defer_addr(const SValue *sv, int line, const char *msg);
 void yasc_pp_store(const SValue *dst, const SValue *val);
 void yasc_pp_return(const SValue *sv);
 void yasc_pp_compare(void);
@@ -863,6 +869,7 @@ int nested_chain_level(const NestedFunc *callee);
 
 /* --- op/complex.c --- */
 void gen_complex_conjugate(void);
+void gen_complex_from_parts(void);
 void gen_complex_float_arith(int op);
 void gen_complex_float_cmp(int op);
 void gen_complex_float_mul(int op);
@@ -946,6 +953,7 @@ int attr_btype_begin(void);
 void attr_btype_end(int mark, AttributeDef *ad);
 void attr_call_result(Sym *fsym);
 void attr_check_discard(void);
+void attr_discard_result(void);
 void attr_format_capture(Sym *lit, int wide);
 int attr_format_capturing(void);
 FmtCheck *attr_format_begin(Sym *fsym);
@@ -961,7 +969,10 @@ void attr_checks_reset(void);
 extern int yasc_exporting;
 int yasc_in_main_file(void);
 int yasc_file_scope_decl(void);
-int yasc_module_linkage(CType *type, int v, int exported);
+int yasc_c_region_export(void);
+void yasc_function_body(int exported);
+void yasc_note_global(int v);
+int yasc_module_linkage(CType *type, int v, int exported, int static_line);
 void yasc_module_sym(Sym *s, int exported);
 void yasc_export_tag(Sym *s);
 extern int yasc_export_object;
@@ -969,6 +980,21 @@ void yasc_ymi_compiler_id(char *buf, int size);
 void yasc_module_finish(TCCState *s1);
 void yasc_implicit_import_warnings(TCCState *s1);
 void yasc_module_reset(void);
+/* yasc `alias` (decl/module.c) */
+void yasc_alias_decl(CType *type, AttributeDef *ad, int v, int l, int exported);
+extern int yasc_nb_tok_aliases;
+int yasc_tok_alias_find(int t);
+int yasc_word_alias_target(int t);
+void yasc_const_fn_decl(CType *type, int v, int exported, int in_module);
+void yasc_member_alias_decl(Sym *st);
+void yasc_member_alias_use(CType *t);
+extern int yasc_nb_member_aliases;
+extern int yasc_nb_tok_aliases;
+void yasc_tok_alias_use(int i);
+int yasc_tok_alias_is_assert(int t);
+/* yasc @assert (builtin/misc.c) */
+int yasc_assert_call(int t, int prev);
+void yasc_assert_save(TokenString *str);
 void yasc_check_export_members(Sym *s);
 void yasc_ns_undeclared(int v);
 void yasc_ns_check_symbol(int v);
@@ -1114,10 +1140,12 @@ int ir_emit_small_padded_local_copy(const SValue *src, const SValue *dst, const 
 /* --- sym/attr_merge.c --- */
 void apply_alias_attribute(Sym *alias_sym, int target_tok);
 Sym *external_sym(int v, CType *type, int r, AttributeDef *ad);
+void decl_place_here(int v); /* where a file-scope declaration is */
 void merge_attr(AttributeDef *ad, AttributeDef *ad1);
 void merge_funcattr(struct FuncAttr *fa, struct FuncAttr *fa1);
 void merge_symattr(struct SymAttr *sa, struct SymAttr *sa1);
 void patch_storage(Sym *sym, AttributeDef *ad, CType *type);
+void decl_place_free(void); /* the last-declared places, at the unit's end */
 void resolve_pending_aliases(void);
 void mark_pending_alias_targets_used(void);
 int is_pending_alias_target(Sym *sym);
@@ -1143,6 +1171,7 @@ int mark_value_bytes(CType *type, int base, unsigned char *map, int map_size);
 void verify_assign_cast(CType *dt);
 extern int yasc_returning, yasc_argument;
 extern int yasc_argument_c;
+extern int yasc_argument_qconst;
 /* unary.c: how the lvalue the last unary() left was reached, and its first name */
 #define FE_LVAL_ELEM 2  /* a[i] */
 #define FE_LVAL_DEREF 3 /* *p */

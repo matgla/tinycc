@@ -5194,10 +5194,38 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         }
         break;
       }
+      case TCCIR_OP_FMA:
+      case TCCIR_OP_FMS:
+      case TCCIR_OP_FNMS:
+      {
+        MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1, .accum = 1);
+        tcc_gen_machine_fma_mop(a.src1, a.src2, a.accum, a.dest, cq->op);
+        break;
+      }
       case TCCIR_OP_UMAAL:
       {
         MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1, .accum = 1);
         SCRATCH_WRAP(tcc_gen_machine_umaal_mop(a.src1, a.src2, a.accum, a.dest));
+        break;
+      }
+      case TCCIR_OP_SMULBB:
+      case TCCIR_OP_SMULBT:
+      case TCCIR_OP_SMULTB:
+      case TCCIR_OP_SMULTT:
+      {
+        MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1);
+        MachineOperand none = {0};
+        none.kind = MACH_OP_NONE;
+        SCRATCH_WRAP(tcc_gen_machine_smulxy_mop(a.src1, a.src2, none, a.dest, tcc_ir_smulxy_halves(cq->op)));
+        break;
+      }
+      case TCCIR_OP_SMLABB:
+      case TCCIR_OP_SMLABT:
+      case TCCIR_OP_SMLATB:
+      case TCCIR_OP_SMLATT:
+      {
+        MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1, .accum = 1);
+        SCRATCH_WRAP(tcc_gen_machine_smulxy_mop(a.src1, a.src2, a.accum, a.dest, tcc_ir_smulxy_halves(cq->op)));
         break;
       }
       case TCCIR_OP_UMULL:
@@ -5603,6 +5631,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       case TCCIR_OP_RBIT:
       case TCCIR_OP_REV:
       case TCCIR_OP_REV16:
+      case TCCIR_OP_REV64:
       {
         MopArgs a = DECODE(.dest = 1, .src1 = 1);
         SCRATCH_WRAP(tcc_gen_machine_bitop1_mop(a.src1, a.dest, cq->op));

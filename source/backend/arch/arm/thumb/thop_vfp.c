@@ -249,6 +249,13 @@ TH_TABLE(TH_VDIV_F_DP, "vdiv.f64", {THOP_SHAPE_VFP_DP, 0xee800b00, THOP_CUSTOM_v
 TH_TABLE(TH_VMINNM_F_SP, "vminnm.f32", {THOP_SHAPE_VFP_SP, 0xfe800a40, THOP_CUSTOM_vfp_arith3_emit});
 TH_TABLE(TH_VMAXNM_F_SP, "vmaxnm.f32", {THOP_SHAPE_VFP_SP, 0xfe800a00, THOP_CUSTOM_vfp_arith3_emit});
 
+/* VFMA / VFMS / VFNMS.F32 (VFPv4 and later): fused multiply-add, one
+ * rounding, the destination is also the addend:
+ *   vfma  sd += sn*sm ; vfms sd -= sn*sm ; vfnms sd = sn*sm - sd */
+TH_TABLE(TH_VFMA_F_SP, "vfma.f32", {THOP_SHAPE_VFP_SP, 0xeea00a00, THOP_CUSTOM_vfp_arith3_emit});
+TH_TABLE(TH_VFMS_F_SP, "vfms.f32", {THOP_SHAPE_VFP_SP, 0xeea00a40, THOP_CUSTOM_vfp_arith3_emit});
+TH_TABLE(TH_VFNMS_F_SP, "vfnms.f32", {THOP_SHAPE_VFP_SP, 0xee900a00, THOP_CUSTOM_vfp_arith3_emit});
+
 /* VNEG.F32 / VNEG.F64 */
 TH_TABLE(TH_VNEG_F_SP, "vneg.f32", {THOP_SHAPE_VFP_SP, 0xeeb10a40, THOP_CUSTOM_vfp_arith2_emit});
 TH_TABLE(TH_VNEG_F_DP, "vneg.f64", {THOP_SHAPE_VFP_DP, 0xeeb10b40, THOP_CUSTOM_vfp_arith2_emit});
@@ -331,6 +338,13 @@ thumb_opcode th_vdiv_f(uint32_t vd, uint32_t vn, uint32_t vm, uint32_t sz)
 thumb_opcode th_vminmaxnm_f32(uint32_t vd, uint32_t vn, uint32_t vm, int is_max)
 {
   return thop_emit_table(is_max ? &TH_VMAXNM_F_SP : &TH_VMINNM_F_SP, (thop_args){.rd = vd, .rn = vn, .rm = vm});
+}
+
+/* kind 0: vfma, 1: vfms, 2: vfnms */
+thumb_opcode th_vfma_f32(uint32_t vd, uint32_t vn, uint32_t vm, int kind)
+{
+  const thop_table *t = kind == 2 ? &TH_VFNMS_F_SP : kind == 1 ? &TH_VFMS_F_SP : &TH_VFMA_F_SP;
+  return thop_emit_table(t, (thop_args){.rd = vd, .rn = vn, .rm = vm});
 }
 
 thumb_opcode th_vneg_f(uint32_t vd, uint32_t vm, uint32_t sz)

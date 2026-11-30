@@ -1792,10 +1792,87 @@ ST_FUNC int tcc_machine_has_unaligned_words(void)
   return arm_target_dependent.feat.t32;
 }
 
+/* TCCIR_OP_REV64: dest.lo = rev(src.hi), dest.hi = rev(src.lo), straight on
+ * the register pairs.  Each rev overwrites its own destination word, so the
+ * order is chosen so that neither clobbers the source word the other still
+ * reads; only when the pairs coincide (r0:r1 -> r0:r1, a bswap64 of the
+ * argument returned) does one word park in a scratch register. */
+static void thumb_emit_rev64(const MachineOperand *src1, const MachineOperand *dest)
+{
+  MachineCodegenContext mctx = {0};
+  uint32_t excl = 0;
+  int rd_lo, rd_hi;
+  bool store = false;
+  if (dest->kind == MACH_OP_REG && !dest->needs_deref && dest->u.reg.r0 != (int)PREG_REG_NONE && dest->u.reg.r1 >= 0)
+  {
+    rd_lo = dest->u.reg.r0;
+    rd_hi = dest->u.reg.r1;
+    excl |= (1u << (uint32_t)rd_lo) | (1u << (uint32_t)rd_hi);
+  }
+  else
+  {
+    rd_lo = mach_alloc_scratch(&mctx, excl);
+    excl |= (1u << (uint32_t)rd_lo);
+    rd_hi = mach_alloc_scratch(&mctx, excl);
+    excl |= (1u << (uint32_t)rd_hi);
+    store = dest->kind != MACH_OP_NONE;
+  }
+  if (src1->kind == MACH_OP_REG)
+  {
+    if (src1->u.reg.r0 != (int)PREG_REG_NONE)
+      excl |= (1u << (uint32_t)src1->u.reg.r0);
+    if (!src1->needs_deref && src1->is_64bit && src1->u.reg.r1 >= 0)
+      excl |= (1u << (uint32_t)src1->u.reg.r1);
+  }
+  MachineOperand r_src = mach_resolve_deref_64(&mctx, src1, &excl);
+  MachineOperand s_lo = mach_make_lo_half(&r_src);
+  int rs_lo = mach_ensure_in_reg(&mctx, &s_lo, excl);
+  excl |= (1u << (uint32_t)rs_lo);
+  MachineOperand s_hi = mach_make_hi_half(&r_src);
+  int rs_hi = mach_ensure_in_reg(&mctx, &s_hi, excl);
+  excl |= (1u << (uint32_t)rs_hi);
+
+  const bool lo_first_clobbers = rd_lo == rs_lo; /* rev rd_lo, rs_hi kills rs_lo */
+  const bool hi_first_clobbers = rd_hi == rs_hi; /* rev rd_hi, rs_lo kills rs_hi */
+  if (lo_first_clobbers && hi_first_clobbers)
+  {
+    int t = mach_alloc_scratch(&mctx, excl);
+    ot_check(th_rev((uint32_t)t, (uint32_t)rs_hi, ENFORCE_ENCODING_NONE));
+    ot_check(th_rev((uint32_t)rd_hi, (uint32_t)rs_lo, ENFORCE_ENCODING_NONE));
+    ot_check(th_mov_reg((uint32_t)rd_lo, (uint32_t)t, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE,
+                        false));
+  }
+  else if (lo_first_clobbers)
+  {
+    ot_check(th_rev((uint32_t)rd_hi, (uint32_t)rs_lo, ENFORCE_ENCODING_NONE));
+    ot_check(th_rev((uint32_t)rd_lo, (uint32_t)rs_hi, ENFORCE_ENCODING_NONE));
+  }
+  else
+  {
+    ot_check(th_rev((uint32_t)rd_lo, (uint32_t)rs_hi, ENFORCE_ENCODING_NONE));
+    ot_check(th_rev((uint32_t)rd_hi, (uint32_t)rs_lo, ENFORCE_ENCODING_NONE));
+  }
+  if (store)
+  {
+    MachineOperand dst_lo = mach_make_lo_half(dest);
+    dst_lo.btype = IROP_BTYPE_INT32;
+    mach_writeback_dest(&dst_lo, rd_lo);
+    MachineOperand dst_hi = mach_make_hi_half(dest);
+    dst_hi.btype = IROP_BTYPE_INT32;
+    mach_writeback_dest(&dst_hi, rd_hi);
+  }
+  mach_release_all(&mctx);
+}
+
 /* tcc_gen_machine_bitop1_mop: emit a single-operand bit manipulation,
- * dest = <op>(src1), for TCCIR_OP_CLZ / RBIT / REV / REV16. */
+ * dest = <op>(src1), for TCCIR_OP_CLZ / RBIT / REV / REV16 / REV64. */
 ST_FUNC void tcc_gen_machine_bitop1_mop(MachineOperand src1, MachineOperand dest, TccIrOp op)
 {
+  if (op == TCCIR_OP_REV64)
+  {
+    thumb_emit_rev64(&src1, &dest);
+    return;
+  }
   MachineCodegenContext ctx = {0};
   int rd = mach_get_dest_reg(&ctx, &dest, 0);
   int rm = mach_ensure_in_reg(&ctx, &src1, (1u << (uint32_t)rd));
@@ -3002,6 +3079,62 @@ static void mach_move_into(MachineCodegenContext *ctx, int target, const Machine
   if (r < 0)
     r = mach_ensure_in_reg(ctx, op, excl | (1u << (uint32_t)target));
   ot_check_mov_reg((uint32_t)target, (uint32_t)r, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+}
+
+/* tcc_machine_has_smulxy: the halfword multiplies are DSP-extension
+ * instructions (ARMv7E-M, ARMv8-M Mainline with DSP). */
+ST_FUNC int tcc_machine_has_smulxy(void)
+{
+  return arm_target_dependent.feat.t32 && arm_target_dependent.feat.dsp;
+}
+
+/* SMUL<x><y> / SMLA<x><y> (ra:smulxy): dest = half(src1) * half(src2)
+ * [+ accum], halves bit 1 = top of src1, bit 0 = top of src2.  Registers as
+ * tcc_gen_machine_mla_mop picks them. */
+ST_FUNC void tcc_gen_machine_smulxy_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
+                                        MachineOperand dest, int halves)
+{
+  static const uint8_t smul_ops[4] = {TH_DSP_SMULBB, TH_DSP_SMULBT, TH_DSP_SMULTB, TH_DSP_SMULTT};
+  static const uint8_t smla_ops[4] = {TH_DSP_SMLABB, TH_DSP_SMLABT, TH_DSP_SMLATB, TH_DSP_SMLATT};
+  MachineCodegenContext ctx = {0};
+  const int has_accum = accum.kind != MACH_OP_NONE;
+  uint32_t live_regs = 0;
+  if (src1.kind == MACH_OP_REG && src1.u.reg.r0 >= 0 && src1.u.reg.r0 < 16)
+    live_regs |= (1u << (uint32_t)src1.u.reg.r0);
+  if (src2.kind == MACH_OP_REG && src2.u.reg.r0 >= 0 && src2.u.reg.r0 < 16)
+    live_regs |= (1u << (uint32_t)src2.u.reg.r0);
+  if (has_accum && accum.kind == MACH_OP_REG && accum.u.reg.r0 >= 0 && accum.u.reg.r0 < 16)
+    live_regs |= (1u << (uint32_t)accum.u.reg.r0);
+  if (dest.kind == MACH_OP_REG && dest.u.reg.r0 != (int)PREG_REG_NONE && dest.u.reg.r0 >= 0 && dest.u.reg.r0 < 16)
+    live_regs |= (1u << (uint32_t)dest.u.reg.r0);
+
+  src1.is_64bit = false;
+  src2.is_64bit = false;
+  int src1_reg = mach_ensure_in_reg(&ctx, &src1, live_regs);
+  uint32_t excl = live_regs;
+  if (thumb_is_hw_reg(src1_reg))
+    excl |= (1u << (uint32_t)src1_reg);
+  int src2_reg = mach_ensure_in_reg(&ctx, &src2, excl);
+  if (thumb_is_hw_reg(src2_reg))
+    excl |= (1u << (uint32_t)src2_reg);
+  int accum_reg = -1;
+  if (has_accum)
+  {
+    accum_reg = mach_ensure_in_reg(&ctx, &accum, excl);
+    if (thumb_is_hw_reg(accum_reg))
+      excl |= (1u << (uint32_t)accum_reg);
+  }
+  int dest_reg = mach_get_dest_reg(&ctx, &dest, excl);
+
+  if (has_accum)
+    ot_check(th_dsp_reg4((th_dsp_op)smla_ops[halves & 3], (uint32_t)dest_reg, (uint32_t)src1_reg,
+                         (uint32_t)src2_reg, (uint32_t)accum_reg));
+  else
+    ot_check(th_dsp_reg3((th_dsp_op)smul_ops[halves & 3], (uint32_t)dest_reg, (uint32_t)src1_reg,
+                         (uint32_t)src2_reg));
+
+  mach_writeback_dest(&dest, dest_reg);
+  mach_release_all(&ctx);
 }
 
 /* tcc_machine_has_umaal: UMAAL is in the DSP extension (ARMv7E-M, ARMv8-M

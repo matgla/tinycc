@@ -6,9 +6,11 @@
 
 [test_58_function_redefinition]
 60_errors_and_warnings.c:9: error: redefinition of 'f'
+60_errors_and_warnings.c:8: note: previous declaration of 'f' was here
 
 [test_global_redefinition]
 60_errors_and_warnings.c:14: error: redefinition of 'xxx'
+60_errors_and_warnings.c:13: note: previous declaration of 'xxx' was here
 
 [test_59_function_array]
 60_errors_and_warnings.c:17: error: declaration of an array of functions
@@ -45,9 +47,11 @@
 
 [test_enum_compat]
 60_errors_and_warnings.c:119: error: incompatible types for redefinition of 'f3'
+60_errors_and_warnings.c:118: note: previous declaration of 'f3' was here
 
 [test_enum_compat_2]
 60_errors_and_warnings.c:126: error: incompatible types for redefinition of 'f4'
+60_errors_and_warnings.c:125: note: previous declaration of 'f4' was here
 
 [test_ptr_to_str]
 60_errors_and_warnings.c:129: error: type 'const int **' does not match any association
@@ -118,6 +122,7 @@
 
 [test_extern_array]
 60_errors_and_warnings.c:234: error: incompatible types for redefinition of 'x'
+60_errors_and_warnings.c:233: note: previous declaration of 'x' was here
 
 [test_func_1]
 hello: a = 123
@@ -188,6 +193,7 @@ bar  : 3 ; 3
 
 [test_conflicting_array_definition]
 60_errors_and_warnings.c:399: error: incompatible types for redefinition of 'array'
+60_errors_and_warnings.c:398: note: previous declaration of 'array' was here
 
 [test_incompatible_local_redef]
 60_errors_and_warnings.c:406: error: incompatible redefinition of 'localfunctype'

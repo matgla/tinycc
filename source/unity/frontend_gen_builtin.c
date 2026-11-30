@@ -20,6 +20,7 @@
 #undef GCC_TYPE_CLASS_UNION
 #undef GCC_TYPE_CLASS_VECTOR
 #undef GCC_TYPE_CLASS_VOID
+#undef SRC_REL
 #include "../frontend/gen/builtin/objsize.c"
 #undef DEALLOC_FREE
 #undef OC_MAXARGS

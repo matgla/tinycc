@@ -963,6 +963,12 @@ static void struct_member(void *arg)
   /* yasc: a function member is a method (decl/method.c) */
   if (sb->with_methods && yasc_method_member(sb->s))
     return;
+  /* yasc `alias st_atime = st_atim.tv_sec;`: a member's other name (decl/module.c) */
+  if (tcc_state->yasc && !pp_in_c() && tok == TOK_ALIAS1 && !sym_find(TOK_ALIAS1))
+  {
+    yasc_member_alias_decl(sb->s);
+    return;
+  }
   if (!parse_btype(&btype, &ad1, 0))
   {
     if (tok_is_static_assert())
@@ -1088,6 +1094,7 @@ static void struct_member(void *arg)
     {
       ss = sym_push(v | SYM_FIELD, &type1, 0, 0);
       ss->a = ad1.a;
+      decl_dump_note(v, file ? file->line_num : 0, 'm'); /* -fdump-decls: the member's name is in the type_decl's place */
       if (ad1.attr_deprecated) /* -Wdeprecated-declarations at each use */
         attr_apply_decl_facts(ss, &ad1);
       *sb->ps = ss;
@@ -1226,6 +1233,7 @@ void struct_decl(CType *type, int u)
   /* we put an undefined size for struct/union */
   s = sym_push(v | SYM_STRUCT, &type1, 0, bt ? 0 : -1);
   s->r = 0; /* default alignment is zero as gcc */
+  decl_dump_note(v, tag_line, 's'); /* -fdump-decls: where this tag is */
   if (tcc_state->yasc_module && !local_stack && yasc_in_main_file())
     s->ymod |= YASC_MODULE_TAG; /* a module's tag, maybe only declared */
 do_decl:
@@ -1274,6 +1282,7 @@ do_decl:
       for (;;)
       {
         v = tok;
+        const int enum_line = file ? file->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr) : 0;
         if (v < TOK_UIDENT)
           expect("identifier");
         ss = sym_find(v);
@@ -1294,6 +1303,7 @@ do_decl:
           ll = expr_const64();
         }
         ss = sym_push(v, &t, VT_CONST, 0);
+        decl_dump_note(v, enum_line, 'e'); /* -fdump-decls: the enumerator's name */
         if (ead_set)
           attr_apply_decl_facts(ss, &ead);
         sym_set_enum_val(ss, ll);

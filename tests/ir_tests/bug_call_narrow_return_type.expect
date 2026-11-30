@@ -1,0 +1,7 @@
+sizes 1 1 2 2 1 1 1
+kinds uchar schar ushort short bool uchar uchar
+typeof 1 255
+values 255 -1 65535 -1 1 255 255
+promoted int -1 -1 -1000 65536
+compare 1 1 1
+converted -1 255 -1

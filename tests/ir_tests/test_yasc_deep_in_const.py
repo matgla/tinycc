@@ -26,7 +26,8 @@ TCC = CURRENT_DIR.parent.parent / "armv8m-tcc"
 pytestmark = pytest.mark.skipif(not TCC.exists(), reason="needs armv8m-tcc")
 
 READ_ONLY = "assignment of read-only location (a view parameter's target is written only when it says inout or out)"
-REDUNDANT = "a parameter's target is read-only, every level of it, unless it says inout or out: drop 'const'"
+# "the target of parameter 2 ('s') is read-only, ...": the parameter named
+REDUNDANT = "is read-only, every level of it, unless it says inout or out: drop 'const'"
 
 
 def _run(tmp_path, body, *flags, yasc=True):
@@ -177,8 +178,19 @@ def test_redundant_const_warns_with_a_fixit(tmp_path, name):
     proc = _run(tmp_path, body, "-fdiagnostics-parseable-fixits")
     assert proc.returncode == 0, proc.stderr
     diags = _diags(proc)
-    assert diags and all(d[1:] == ("warning", REDUNDANT) for d in diags), proc.stderr
+    assert diags and all(d[1] == "warning" and d[2].endswith(REDUNDANT) for d in diags), proc.stderr
     assert _fixits(proc) == fixits, proc.stderr
+
+
+def test_redundant_const_names_the_parameter(tmp_path):
+    """Which parameter: its number, its name when it has one, and "of a
+    function pointer" for one of a callback's own list."""
+    proc = _run(tmp_path, "int f(const char *s, int n, const char *, int (*cmp)(const void *, const void *b));\n")
+    assert proc.returncode == 0, proc.stderr
+    assert [d[2] for d in _diags(proc)] == [
+        f"the target of parameter {w} {REDUNDANT}" for w in
+        ("1 ('s')", "3", "1 of a function pointer", "2 ('b') of a function pointer")
+    ], proc.stderr
 
 
 @pytest.mark.parametrize("name", sorted(FIXITS))
@@ -210,7 +222,7 @@ QUIET = {
 @pytest.mark.parametrize("name", sorted(QUIET))
 def test_redundant_const_is_quiet_where_const_says_something(tmp_path, name):
     proc = _run(tmp_path, QUIET[name])
-    assert not [d for d in _diags(proc) if d[2] == REDUNDANT], proc.stderr
+    assert not [d for d in _diags(proc) if d[2].endswith(REDUNDANT)], proc.stderr
 
 
 def test_redundant_const_not_in_regular_c_or_when_turned_off(tmp_path):
@@ -246,18 +258,18 @@ struct ops { int (*f)(char *s); };
 """
 
 C_DECLS = [
-    "int execv(const char *path, char * const argv[]) __yl_c_api(2, const char * const []);",
-    "int execve(const char *path, char *const argv[], char *const envp[]);",
-    "int g(char *const *pp);",
-    "int h(const char *s, const char *t, char *u, char *w, char *o, int n);",
-    "unsigned len(const char *);",
-    "int c(const ctr_t *c, const ctr_t *d);",
-    "void qs(const void *b, unsigned n, int (*cmp)(const void *, const void *));",
+    "int execv(const char *path, char * const argv[]) __yl_nonnull(1, 2) __yl_c_api(2, const char * const []);",
+    "int execve(const char *path, char *const argv[], char *const envp[]) __yl_nonnull(1, 2, 3);",
+    "int g(char *const *pp) __yl_nonnull(1);",
+    "int h(const char *s, const char *t, char *u, char *w, char *o, int n) __yl_nonnull(1, 2, 3, 4, 5);",
+    "unsigned len(const char *) __yl_nonnull(1);",
+    "int c(const ctr_t *c, const ctr_t *d) __yl_nonnull(1, 2);",
+    "void qs(const void *b, unsigned n, int (*cmp)(const void *, const void *)) __yl_nonnull(1, 3);",
     "typedef int cmp_t(const void *, const void *);",
     "typedef int (*cmpp_t)(const void *, const void *);",
-    "char *chr(const char *s, int c);",
-    "long sl(const char *s, char **endptr, int base) __yl_c_api(2, const char * *);",
-    "int m(const char *s, char *const *v);",
+    "char *chr(const char *s, int c) __yl_nonnull(1);",
+    "long sl(const char *s, char **endptr, int base) __yl_nonnull(1) __yl_c_api(2, const char * *);",
+    "int m(const char *s, char *const *v) __yl_nonnull(2);",
     "int setgroups(unsigned size, const unsigned *list) __yl_access(read_only, 2, 1);",
     "struct ops { int (*f)(const char *s); };",
 ]
@@ -267,7 +279,7 @@ def _cheader(tmp_path, text):
     inc = tmp_path / "inc"
     (inc / "yasc").mkdir(parents=True, exist_ok=True)
     (inc / "sys").mkdir(exist_ok=True)
-    (inc / "sys" / "_attrs.h").write_text("#pragma once\n#define __yl_c_api(n, ...)\n#define __yl_access(mode, ref, size)\n")
+    (inc / "sys" / "_attrs.h").write_text("#pragma once\n#define __yl_c_api(n, ...)\n#define __yl_access(mode, ref, size)\n#define __yl_nonnull(...)\n")
     (inc / "yasc" / "x.h").write_text(text)
     proc = subprocess.run([str(TCC), "-yasc-c-header", "yasc/x.h"], cwd=inc, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr

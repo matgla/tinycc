@@ -352,6 +352,10 @@ __attribute__((noinline)) int unary_paren(void)
         yasc_old_style_cast(&type);
       else if ((type.t & VT_BTYPE) == VT_PTR)
         explicit_cast_checks(&type);
+      /* yasc: (void) drops the value as a statement does: an owned result
+         is leaked either way (@discard(...) is no way out either) */
+      if (tcc_state->yasc && (type.t & VT_BTYPE) == VT_VOID)
+        yasc_verify_discard_owned();
       gen_cast(&type);
     }
     if ((type.t & VT_BTYPE) == VT_VOID)
@@ -801,6 +805,9 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* a yasc_src's file / func / module are its header's (builtin/misc.c) */
   if (yasc_src_header_member(tok))
     qualifiers = vtop->type.t & (VT_CONSTANT | VT_VOLATILE);
+  /* yasc `alias st_atime = st_atim.tv_sec;` in the struct: the path */
+  if (yasc_nb_member_aliases)
+    yasc_member_alias_use(&vtop->type);
   CType struct_type = vtop->type; /* save before find_field/type changes */
   unary_member_tok = tok;          /* `p->arr[i] = v` names arr (unary) */
   s = find_field(&vtop->type, tok, &cumofs);
@@ -1248,6 +1255,14 @@ int fe_lval_kind, fe_lval_tok;
 
 ST_FUNC HOT void unary(void)
 {
+  /* yasc `alias f = __builtin_x`: a use of F reads as the builtin, a call of
+     `alias f(a, b) = g(b, a)` as `g((b), (a))` (decl/module.c) */
+  if (yasc_nb_tok_aliases && tok >= TOK_IDENT)
+  {
+    const int i = yasc_tok_alias_find(tok);
+    if (i >= 0)
+      yasc_tok_alias_use(i);
+  }
   fe_lval_kind = 0, fe_lval_tok = tok >= TOK_UIDENT ? tok : 0;
   /* This is the operand of '&': it stays the lvalue it names -- indir()
      folds no load into a constant, a __rodata_relative pointer stays a word.

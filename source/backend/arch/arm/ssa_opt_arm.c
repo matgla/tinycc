@@ -1225,10 +1225,12 @@ int ssa_gen_arm_fuse_store_src_through_add_imm(IRSSAOptCtx *ctx, int instr_idx)
   }
 
   IROperand lea_dest = tcc_ir_op_get_dest(ir, dq);
-  /* Update btype to match the loaded value (the LEA dest was a pointer-typed
-   * INT32; after fusion it holds the loaded value). */
+  /* The LEA dest was a pointer-typed INT32; after fusion it holds the loaded
+   * value.  LDRB/LDRSB and LDRH/LDRSH are picked from the dest's signedness,
+   * so that moves from the dereference along with the width. */
   IROperand lea_dest_new = lea_dest;
   lea_dest_new.btype = store_btype;
+  lea_dest_new.is_unsigned = store_src.is_unsigned;
 
   IROperand base_clean = base_op;
   base_clean.is_lval = 0;

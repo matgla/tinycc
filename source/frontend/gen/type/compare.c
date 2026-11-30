@@ -27,6 +27,8 @@
    printed in the type */
 /* XXX: union */
 /* XXX: add array and function pointers */
+int type_to_str_c_only;
+
 void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
 {
   int bt, v, t;
@@ -188,7 +190,7 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
       if (t & VT_RODATA_REL)
         pstrcat(buf1, buf_size, "__rodata_relative ");
       /* yasc: as written, `char *?owned(fclose)`, `T *view`, `T *@(const, view)` */
-      if ((s->yasc & (YASC_OWNED | YASC_VIEW | YASC_MAYBE)) && !(s->yasc & YASC_UNCHECKED))
+      if ((s->yasc & (YASC_OWNED | YASC_VIEW | YASC_MAYBE)) && !(s->yasc & YASC_UNCHECKED) && !type_to_str_c_only)
       {
         char words[200];
         int nw = 0;
@@ -217,6 +219,8 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
         }
         else if ((s->yasc & YASC_VIEW) && s->vreg == YASC_BORROWS_STATIC)
           YW_ADD("borrows(static)");
+        else if ((s->yasc & YASC_VIEW) && s->vreg == YASC_BORROWS_FRAME)
+          YW_ADD("borrows(frame)");
         else if ((s->yasc & YASC_VIEW) && s->vreg <= -2 && yasc_field_borrows(-2 - s->vreg))
         {
           /* a member's `borrows(buf)` */
@@ -550,6 +554,8 @@ int compare_types(CType *type1, CType *type2, int unqualified)
   else if (bt1 == VT_STRUCT)
   {
     if (type1->ref == type2->ref)
+      return 1;
+    if (yasc_tags_one_type(type1->ref, type2->ref))
       return 1;
     /* Two vector types with different Sym*: compare structurally.
        (t1 already verified equal to t2, so both have VT_VECTOR.) */

@@ -355,7 +355,9 @@ const thop_variant_shape thop_shapes[THOP_SHAPE_COUNT] = {
     },
     [THOP_SHAPE_BL_T1] = {
         .size = THOP_VARIANT_T32,
-        .feat = {.t32 = 1},
+        /* in every M profile: ARMv6-M's 32-bit set is BL, MRS, MSR, DMB, DSB,
+           ISB -- not Thumb-2 */
+        .feat = {.t16 = 1},
     },
     [THOP_SHAPE_BLX_REG] = {
         .size = THOP_VARIANT_T16,
@@ -376,7 +378,8 @@ const thop_variant_shape thop_shapes[THOP_SHAPE_COUNT] = {
     },
     [THOP_SHAPE_B_T4] = {
         .size = THOP_VARIANT_T32,
-        .feat = {.t32 = 1},
+        /* v8-M Baseline has the unconditional b.w, not the conditional T3 */
+        .feat = {.b_wide = 1},
     },
     [THOP_SHAPE_B_T2] = {
         .size = THOP_VARIANT_T16,
@@ -467,6 +470,60 @@ const thop_variant_shape thop_shapes[THOP_SHAPE_COUNT] = {
         .rn_place = {16, 4},
         .rm_place = {0, 4},
         .shift_allowed = (1u << THUMB_SHIFT_LSL) | (1u << THUMB_SHIFT_ASR),
+        .feat = {.t32 = 1, .dsp = 1},
+    },
+    /* <op> Rd, Rn, Rm, Ra: the halfword / dual / most-significant-word
+     * multiply-accumulates and USADA8.  The multiply-only forms are the same
+     * shape with Ra = 0b1111 already in the base opcode. */
+    [THOP_SHAPE_DSP_MLA] = {
+        .size = THOP_VARIANT_T32,
+        .rd_place = {8, 4},
+        .rn_place = {16, 4},
+        .rm_place = {0, 4},
+        .ra_place = {12, 4},
+        .rd_con = REG_NOT_SP | REG_NOT_PC,
+        .rn_con = REG_NOT_SP | REG_NOT_PC,
+        .rm_con = REG_NOT_SP | REG_NOT_PC,
+        .feat = {.t32 = 1, .dsp = 1},
+    },
+    /* <op> RdLo, RdHi, Rn, Rm: SMLAL<x><y>, SMLALD(X), SMLSLD(X).  rd is
+     * RdHi (bits [11:8]) and ra is RdLo (bits [15:12]), as for UMAAL. */
+    [THOP_SHAPE_DSP_LONG] = {
+        .size = THOP_VARIANT_T32,
+        .rd_place = {8, 4},
+        .rn_place = {16, 4},
+        .rm_place = {0, 4},
+        .ra_place = {12, 4},
+        .rd_con = REG_NOT_SP | REG_NOT_PC,
+        .rn_con = REG_NOT_SP | REG_NOT_PC,
+        .rm_con = REG_NOT_SP | REG_NOT_PC,
+        .ra_con = REG_NOT_SP | REG_NOT_PC,
+        .feat = {.t32 = 1, .dsp = 1},
+    },
+    /* SSAT16 / USAT16 Rd, #sat, Rn: 4-bit saturate field in bits [3:0]
+     * (the wrapper turns SSAT16's 1..16 into 0..15). */
+    [THOP_SHAPE_DSP_SAT16] = {
+        .size = THOP_VARIANT_T32,
+        .rd_place = {8, 4},
+        .rn_place = {16, 4},
+        .rd_con = REG_NOT_SP | REG_NOT_PC,
+        .rn_con = REG_NOT_SP | REG_NOT_PC,
+        .imm = {.kind = IMM_RAW, .width = 4},
+        .imm_place = {0, 4},
+        .feat = {.t32 = 1, .dsp = 1},
+    },
+    /* SXTAB16 / UXTAB16 Rd, Rn, Rm {, ROR #n} and SXTB16 / UXTB16 (Rn =
+     * 0b1111 in the base): rotation 0/8/16/24 in bits [5:4]. */
+    [THOP_SHAPE_DSP_EXTEND16] = {
+        .size = THOP_VARIANT_T32,
+        .rd_place = {8, 4},
+        .rn_place = {16, 4},
+        .rm_place = {0, 4},
+        .rd_con = REG_NOT_SP | REG_NOT_PC,
+        .rm_con = REG_NOT_SP | REG_NOT_PC,
+        .imm = {.kind = IMM_RAW, .width = 2, .scale_log2 = 3},
+        .imm_place = {4, 2},
+        .shift_allowed = (1u << THUMB_SHIFT_ROR),
         .feat = {.t32 = 1, .dsp = 1},
     },
 
@@ -823,7 +880,9 @@ const thop_variant_shape thop_shapes[THOP_SHAPE_COUNT] = {
         .size = THOP_VARIANT_T32,
         .rd_place = {8, 4},
         .rm_place = {0, 8},
-        .feat = {.t32 = 1},
+        /* in every M profile: ARMv6-M's 32-bit set is BL, MRS, MSR, DMB, DSB,
+           ISB -- not Thumb-2 */
+        .feat = {.t16 = 1},
     },
     [THOP_SHAPE_MSR] = {
         .size = THOP_VARIANT_T32,
@@ -831,7 +890,9 @@ const thop_variant_shape thop_shapes[THOP_SHAPE_COUNT] = {
         .rm_place = {0, 8},
         .imm = {.kind = IMM_RAW, .width = 2},
         .imm2_place = {10, 2},
-        .feat = {.t32 = 1},
+        /* in every M profile: ARMv6-M's 32-bit set is BL, MRS, MSR, DMB, DSB,
+           ISB -- not Thumb-2 */
+        .feat = {.t16 = 1},
     },
 
     /* ---- thop_mul.c ---- */
@@ -1055,7 +1116,9 @@ const thop_variant_shape thop_shapes[THOP_SHAPE_COUNT] = {
         .size = THOP_VARIANT_T32,
         .imm = {.kind = IMM_RAW, .width = 4},
         .imm_place = {0, 4},
-        .feat = {.t32 = 1},
+        /* in every M profile: ARMv6-M's 32-bit set is BL, MRS, MSR, DMB, DSB,
+           ISB -- not Thumb-2 */
+        .feat = {.t16 = 1},
     },
     [THOP_SHAPE_NOARG_T32] = {
         .size = THOP_VARIANT_T32,

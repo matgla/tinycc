@@ -77,7 +77,7 @@ OBJ-arm-vfp = $(OBJ-arm)
 OBJ-arm-eabi = $(OBJ-arm)
 OBJ-arm-eabihf = $(OBJ-arm)
 OBJ-arm-wince = $(ARM_O) $(WIN_O)
-OBJ-armv8m = libtcc1.o alloca.o armeabi.o armeabi_divmod.o va_list.o builtin.o arm_string.o arm_mem.o arm_copystub.o armv8m_atomic.o yasc.o fortify_printf.o
+OBJ-armv8m = libtcc1.o alloca.o armeabi.o armeabi_divmod.o va_list.o builtin.o arm_string.o arm_mem.o arm_copystub.o armv8m_atomic.o yasc.o fortify_printf.o ssp.o ubsan.o
 OBJ-riscv64 = $(RISCV64_O) $(LIN_O)
 
 OBJ-extra = $(filter $(EXTRA_O),$(OBJ-$T))
@@ -121,6 +121,11 @@ $(X)builtin.o : XFLAGS += -mno-sb-relative-got
 # The user runtime: no exclusives, which never succeed in the RP2350's PSRAM (see
 # armv8m_atomic.S).  The kernel assembles its own copy with them.
 $(X)armv8m_atomic.o : XFLAGS += -DTCC_ATOMICS_PLAIN
+# ssp.c reads its guard through the GOT, so it is the same case as builtin.c's
+# chk_calls: a program's GOT is bigger than libtcc1's own slots and comes first.
+$(X)ssp.o : XFLAGS += -mno-sb-relative-got
+# ubsan.c: the static table of check kinds and the string literals, the same
+$(X)ubsan.o : XFLAGS += -mno-sb-relative-got
 endif
 # includes tccrun.c, $(TOP) for config.h  (tccrun.c prerequisite via $(TCC))
 $(TOP)/bt-exe.o : XFLAGS += -I$(TOP)

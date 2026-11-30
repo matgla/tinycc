@@ -956,6 +956,18 @@ function returns is not. In yasc the address is followed through a call
 whose result borrows from the argument it went to: `return f(buf);` with
 `char *borrows(p) f(char *p)` (or the elision) is reported.
 
+**borrows(frame):** `alloca(n)` / `__builtin_alloca(n)` is an address in the
+caller's frame, as `&local` is, in C and in yasc: returning it, returning a
+variable holding it, storing it in a global or through a parameter are the
+reports above. A yasc view result declared `borrows(frame)` is the same:
+`void *borrows(frame) alloca(size_t size)` (libc's, an alias of
+`__builtin_alloca`). It names no parameter and no static memory; alone it is
+writable, as a local array is (other view results are read-only unless
+`inout`). No function with a body has such a result -- it would point into
+its own frame, gone at the return -- so it is a builtin's, through an alias.
+A parameter called `frame` is still `borrows(frame)`'s source. Tests:
+`tests/ir_tests/test_yasc_borrows_frame.py`.
+
 **`-Wnull-dereference`:** `*p` with `p` null (line 27). This check runs after optimisation, so it
 finds more at `-O1` and up (a callee returning null, once inlined), and its
 results may differ by level. In yasc, `-Wlifetime` reports a dereference of
@@ -1238,8 +1250,8 @@ executes `udf #254`. On the board that is a fault; under a debugger
 tcc -fsanitize=undefined prog.c -o prog
 ```
 
-**Handler mode** calls libc's `__ubsan_handle_*` (clang's ABI, in YasOS
-libc's `ubsan.c`), which prints the place and the values on stderr:
+**Handler mode** calls `__ubsan_handle_*` (clang's ABI, tinycc's
+`lib/ubsan.c` in libtcc1.a), which prints the place and the values on stderr:
 
 | Option | After a report |
 |---|---|
@@ -1288,9 +1300,9 @@ traps.
 ### Stack smashing: `-fstack-protector`, `-strong`, `-all`, `-explicit`
 
 A canary below the saved registers, checked on return; a mismatch calls
-`__stack_chk_fail` (libc's, which aborts). Which functions get one follows
-gcc's rules: `-fstack-protector` covers functions with character buffers
-or `alloca`, `-strong` also any local array or local whose address is
+`__stack_chk_fail` (libtcc1's `lib/ssp.c`, which aborts). Which functions get
+one follows gcc's rules: `-fstack-protector` covers functions with character
+buffers or `alloca`, `-strong` also any local array or local whose address is
 taken, `-all` every function, and `-explicit` only the functions marked
 `__attribute__((stack_protect))`. A protected function makes no tail call.
 `__attribute__((no_stack_protector))` exempts one function from any of

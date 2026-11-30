@@ -1203,6 +1203,31 @@ uint8_t tcc_ir_barrel_shift_at(const TCCIRState *ir, const IRQuadCompact *q)
   return ir->barrel_shifts[q->orig_index];
 }
 
+int tcc_ir_fp_contract_at(const TCCIRState *ir, const IRQuadCompact *q)
+{
+  int i = q->orig_index;
+  if (!ir->fp_contract_bits || i < 0 || (i >> 3) >= ir->fp_contract_len)
+    return 0;
+  return (ir->fp_contract_bits[i >> 3] >> (i & 7)) & 1;
+}
+
+void tcc_ir_set_fp_contract(TCCIRState *ir, int orig_index)
+{
+  if (orig_index < 0)
+    return;
+  int need = (orig_index >> 3) + 1;
+  if (need > ir->fp_contract_len)
+  {
+    int len = ir->fp_contract_len ? ir->fp_contract_len : 32;
+    while (len < need)
+      len <<= 1;
+    ir->fp_contract_bits = tcc_realloc(ir->fp_contract_bits, (size_t)len);
+    memset(ir->fp_contract_bits + ir->fp_contract_len, 0, (size_t)(len - ir->fp_contract_len));
+    ir->fp_contract_len = len;
+  }
+  ir->fp_contract_bits[orig_index >> 3] |= (uint8_t)(1u << (orig_index & 7));
+}
+
 uint8_t tcc_ir_zero_half64_at(const TCCIRState *ir, const IRQuadCompact *q)
 {
   if (!ir->zero_half64 || q->orig_index < 0 || q->orig_index >= ir->zero_half64_len)

@@ -55,17 +55,26 @@ The derived attributes are `<sys/_attrs.h>` macros, so gcc, clang and older tcc
 get what each of them understands. If the source does not include that header,
 the tool adds `#include <sys/_attrs.h>`.
 
-## What is not derived: `nonnull`, `returns_nonnull`
+## `nonnull`: derived from `?`
 
-A `view` parameter without `?` tells a yasc caller "do not pass null". A C
-`nonnull` tells the compiler that a null argument is undefined, and gcc deletes
-the callee's null checks because of it. The two differ where the function handles
-null on purpose. `getline(NULL, &n, f)` and `posix_memalign(NULL, ...)` are defined
-to fail with EINVAL, so their C declarations must not say `nonnull` even though
-their yasc parameters are `view`. The same holds for `returns_nonnull`
-(`asctime` may return null on overflow). So the source writes `__yl_nonnull(...)` /
-`__yl_returns_nonnull` itself, where null really is undefined, just as the C
-header did before.
+Nullability is said once, in yasc: a pointer parameter without `?` is never
+null, and `?` (`char *?s`, `int a[?n]`, a function pointer `(*?cb)`) is where
+null is allowed. The C header says the same to C callers: every pointer
+parameter without `?` goes into `__yl_nonnull(...)` (a module's header writes
+`__attribute__((__nonnull__(...)))`), so gcc and tcc warn on a null argument.
+No `__yl_nonnull` is written in yasc - not in a yasc header, not in a module.
+
+- A function defined to take null says `?` on that parameter: `getline` and
+  `getdelim` (`lineptr`, `n`: EINVAL), `sigaction` (`act`, `oact`),
+  `sigprocmask` (`set`, `oset`), `poll` (`fds` with nfds 0), `system(NULL)`,
+  `realpath(NULL, ...)`. Its body then has to test it (the checker holds it
+  to that), and gcc keeps those tests: a C `nonnull` lets gcc delete a
+  callee's null checks, which is why a parameter that takes null must say `?`.
+- Regular C keeps writing `__yl_nonnull(...)` itself: a `#pragma tcc c_begin`
+  region and the `#else` arm of `#ifdef __YASC__` have no `?` to read, so
+  nothing is derived there.
+- `returns_nonnull` is still not derived (`asctime` may return null on
+  overflow): the source writes `__yl_returns_nonnull` where it holds.
 
 ## Errors (exit 1, nothing written)
 

@@ -113,8 +113,11 @@ def test_regular_c_has_no_unused_word(tmp_path):
 
 def test_module_header_drops_it(tmp_path):
     (tmp_path / "m.c").write_text(
-        "#pragma yasc\nmodule cbs;\n"
-        "export int on_event(unused inout int *q, unused int code);\n"
+        "#pragma yasc\n"
+        "module cbs export public {\n"
+        "  int on_event(unused inout int *q, unused int code);\n"
+        "}\n"
+        "\n"
         "int on_event(unused inout int *q, unused int code) { return 0; }\n"
     )
     proc = subprocess.run(
@@ -124,7 +127,7 @@ def test_module_header_drops_it(tmp_path):
     )
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     text = (tmp_path / "inc" / "cbs.h").read_text()
-    assert "int on_event(int * q, int code);" in text, text
+    assert "int on_event(int * q, int code) __attribute__((__nonnull__(1)));" in text, text
     assert "unused" not in text, text
 
 
@@ -138,8 +141,8 @@ def test_c_header_drops_it(tmp_path):
     )
     proc = subprocess.run([str(TCC), "-yasc-c-header", "yasc/cb.h"], cwd=inc, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
-    assert "int on_event(int *q, int code);" in proc.stdout, proc.stdout
-    assert "int on_key(int *q, int unused);" in proc.stdout, proc.stdout
+    assert "int on_event(int *q, int code) __yl_nonnull(1);" in proc.stdout, proc.stdout
+    assert "int on_key(int *q, int unused) __yl_nonnull(1);" in proc.stdout, proc.stdout
 
 
 STMT_QUIET = {
@@ -192,8 +195,11 @@ def test_statement_regular_c_is_a_call(tmp_path):
 
 def test_statement_in_exported_inline_has_no_c_form(tmp_path):
     (tmp_path / "m.c").write_text(
-        "#pragma yasc\nmodule cbs;\n"
-        "export static inline int on_event(int code) { unused(code); return 0; }\n"
+        "#pragma yasc\n"
+        "module cbs export public {\n"
+        "  static inline int on_event(int code) { unused(code); return 0; }\n"
+        "}\n"
+        "\n"
     )
     proc = subprocess.run(
         [str(TCC), "-ccompat", "-c", str(tmp_path / "m.c"), "-o", str(tmp_path / "m.o"),

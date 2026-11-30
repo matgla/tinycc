@@ -1808,6 +1808,25 @@ static NORETURN void error_longjmp(TCCState *s1, int fatal)
   longjmp(s1->error_jmp_buf, 1);
 }
 
+/* Leave the unit's compile without an error (tcc_compile's setjmp): a module
+   compiled with -fmodule-interface whose export section ended, or, with
+   s1->yasc_need_src set, one whose import needs an interface built first --
+   that one counts as failed, and the driver builds the interface and compiles
+   the unit again (decl/module.c). */
+ST_FUNC NORETURN void tcc_compile_stop(TCCState *s1, int failed)
+{
+  if (failed)
+    s1->nb_errors++;
+  s1->error_fatal = 0;
+  s1->max_errors_defer = s1->max_errors_hit = 0;
+  if (!s1->fe_speculative)
+    tcc_recover_release(s1);
+  while (nb_stk_data)
+    tcc_free(*(void **)stk_data[--nb_stk_data]);
+  s1->diag_noabort = 0;
+  longjmp(s1->error_jmp_buf, 1);
+}
+
 static int diag_is_strict(TCCState *s1, int wnum);
 
 static void error1(int mode, const char *tag, const char *fmt, va_list ap)
@@ -2380,6 +2399,11 @@ ST_FUNC void tcc_close(void)
   }
   if (bf->true_filename != bf->filename)
     tcc_free(bf->true_filename);
+  if (bf->src_copy)
+  {
+    cstr_free(bf->src_copy);
+    tcc_free(bf->src_copy);
+  }
   file = bf->prev;
   tok_flags = bf->prev_tok_flags;
   if (file)
@@ -2637,8 +2661,10 @@ LIBTCCAPI TCCState *tcc_new(void)
   s->warn_deprecated_declarations = 1;
   s->warn_yasc_c_api = 1; /* only a yasc_c_api attribute (a header written from yasc) brings it */
   s->warn_yasc_unsafe_call = 1; /* yasc code only, and only a yasc_unsafe declaration brings it */
+  s->warn_unimplemented_call = 1; /* only a yasc_unimplemented declaration brings it, in C or yasc */
   s->ms_extensions = 1;
   s->max_errors = 8; /* -fmax-errors=8: the first errors, then stop */
+  s->fp_contract = 1; /* -ffp-contract=on: within one expression, as clang */
   s->unwind_tables = 1;
   s->internal_spill = 1;
   /* vreg 0 is a real vreg, so "no vreg bound" has to be -1, not the zeroed
@@ -2767,8 +2793,15 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_free(s1->yasc_module);
   dynarray_reset(&s1->yasc_includes, &s1->nb_yasc_includes);
   dynarray_reset(&s1->module_dirs, &s1->nb_module_dirs);
+  dynarray_reset(&s1->module_src_dirs, &s1->nb_module_src_dirs);
+  tcc_free(s1->yasc_need_module);
+  tcc_free(s1->yasc_need_src);
+  tcc_free(s1->yasc_need_by);
   tcc_free(s1->module_header_dir);
   cstr_free(&s1->yasc_c_header_text);
+  tcc_free(s1->yasc_c_header_lines);
+  tcc_free(s1->yasc_c_header_sizes);
+  tcc_free(s1->yasc_c_header_place);
 
   tcc_free(s1->tcc_lib_path);
   tcc_free(s1->soname);
@@ -3287,6 +3320,30 @@ static void args_parser_add_file(TCCState *s, const char *filename, int filetype
   dynarray_add(&s->files, &s->nb_files, f);
 }
 
+/* The driver builds a module's interface that a compile stopped for
+   (decl/module.c yasc_need_build): the same options, SRC the only input,
+   -fmodule-interface, nothing linked, no object, no -MD file. */
+LIBTCCAPI void tcc_yasc_interface_job(TCCState *s, const char *src)
+{
+  int i;
+  for (i = 0; i < s->nb_files; i++)
+    tcc_free(s->files[i]);
+  tcc_free(s->files);
+  s->files = NULL;
+  s->nb_files = 0;
+  s->nb_libraries = 0;
+  args_parser_add_file(s, src, 0);
+  s->filetype = 0;
+  s->output_type = TCC_OUTPUT_OBJ;
+  s->option_r = 0;
+  s->module_interface = 1;
+  s->gen_deps = 0;
+  s->just_deps = 0;
+  s->syntax_only = 0;
+  s->run_test = 0;
+  s->dflag &= ~16;
+}
+
 static void args_parser_add_group_marker(TCCState *s, int marker_type)
 {
   struct filespec *f = tcc_malloc(sizeof *f + 1);
@@ -3509,6 +3566,7 @@ enum
   TCC_OPTION_mfp_inline,
   TCC_OPTION_mfp_lib,
   TCC_OPTION_march,
+  TCC_OPTION_mcpu,
   TCC_OPTION_m,
   TCC_OPTION_f,
   TCC_OPTION_isystem,
@@ -3623,6 +3681,7 @@ static const TCCOption tcc_options[] = {
     {"mfp-lib", TCC_OPTION_mfp_lib, TCC_OPTION_HAS_ARG},
     {"march=", TCC_OPTION_march, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
     {"march", TCC_OPTION_march, TCC_OPTION_HAS_ARG},
+    {"mcpu=", TCC_OPTION_mcpu, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
     {"mpic-data-is-text-relative", TCC_OPTION_mpic_data_is_text_relative, 0},
     {"slow-memory", TCC_OPTION_slow_memory, 0},
     {"stack-size=", TCC_OPTION_stack_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
@@ -3714,6 +3773,7 @@ static const FlagDef options_W[] = {
     {offsetof(TCCState, warn_tainted_format), WD_SAFE, "tainted-format"},
     {offsetof(TCCState, warn_yasc_c_api), WD_ALL | WD_SAFE, "yasc-c-api"},
     {offsetof(TCCState, warn_yasc_unsafe_call), WD_ALL | WD_SAFE, "yasc-unsafe-call"},
+    {offsetof(TCCState, warn_unimplemented_call), WD_ALL | WD_SAFE, "unimplemented-call"},
     {offsetof(TCCState, warn_implicit_function_declaration), WD_ALL | WD_SAFE_ERR, "implicit-function-declaration"},
     {offsetof(TCCState, warn_discarded_qualifiers), WD_ALL | WD_SAFE_ERR, "discarded-qualifiers"},
     /* Not in -Wall: a CFG walk per function, yasc only; the safe default has it. */
@@ -3740,6 +3800,8 @@ static const FlagDef options_W[] = {
     {offsetof(TCCState, warn_redundant_view), WD_SAFE, "redundant-view"},
     /* yasc: `const` on any level an in parameter points to (const anyway) */
     {offsetof(TCCState, warn_redundant_const), WD_SAFE, "redundant-const"},
+    /* yasc module: `static` at file scope, where no `export` already means private */
+    {offsetof(TCCState, warn_redundant_static), WD_SAFE, "redundant-static"},
     {offsetof(TCCState, warn_implicit_module_import), 0, "implicit-module-import"},
     /* yasc: `inout` wider than the body needs -- written before it is read
        on every path (out), or never written (in, the default) */
@@ -4091,6 +4153,7 @@ static const FlagDef options_f[] = {{offsetof(TCCState, char_is_unsigned), 0, "u
                                     {offsetof(TCCState, syntax_only), 0, "syntax-only"},
                                     {offsetof(TCCState, unsafe_report), 0, "unsafe-report"},
                                     {offsetof(TCCState, yasc_facts), 0, "yasc-facts"},
+                                    {offsetof(TCCState, decls_dump), 0, "dump-decls"},
                                     {offsetof(TCCState, fortify), 0, "fortify"},
                                     /* IR optimization flags */
                                     {offsetof(TCCState, opt_dce), 0, "dce"},
@@ -4154,6 +4217,14 @@ static const struct FlagDef *diag_option(const char *name)
 }
 
 static void unsafe_live(TCCState *s1, int what);
+
+/* An #include starts or ends at LINE of FILE: the options in force go with it,
+   so a report by line finds them there, as the parser does. */
+ST_FUNC void tcc_diag_include_edge(TCCState *s1, const char *file, int line)
+{
+  if (s1->nb_diag_pragmas)
+    diag_record(s1, file, line);
+}
 
 ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option, const char *file, int line)
 {
@@ -4803,6 +4874,19 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         }
         break;
       }
+      /* -ffp-contract=off|on|fast, as gcc and clang (ra:fma) */
+      if (strstart("fp-contract=", &optarg))
+      {
+        if (!strcmp(optarg, "off"))
+          s->fp_contract = 0;
+        else if (!strcmp(optarg, "on"))
+          s->fp_contract = 1;
+        else if (!strcmp(optarg, "fast"))
+          s->fp_contract = 2;
+        else
+          return tcc_error_noabort("-ffp-contract= takes off, on or fast, not '%s'", optarg);
+        break;
+      }
       /* -fmax-errors=N: stop after the Nth error (0: never), as gcc */
       if (strstart("max-errors=", &optarg))
       {
@@ -4828,11 +4912,45 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         s->module_header_dir = tcc_strdup(optarg);
         break;
       }
+      /* -fmodule-header-private=DIR: where a `module private NAME;` unit's C
+         header goes instead (docs/yasc_modules.md): the build names two
+         directories and never reads the sources for the word. */
+      if (strstart("module-header-private=", &optarg))
+      {
+        tcc_free(s->module_header_private_dir);
+        s->module_header_private_dir = tcc_strdup(optarg);
+        break;
+      }
       /* -fmodule-dir=DIR: yasc module interfaces are written to the first
          and looked up in each (docs/yasc_modules.md) */
       if (strstart("module-dir=", &optarg))
       {
         tcc_split_path(s, &s->module_dirs, &s->nb_module_dirs, optarg);
+        break;
+      }
+      /* -fmodule-src=DIR: where `import a.b` looks for a/b.yc when the
+         interface is missing or older than its source (docs/yasc_modules.md
+         "Building interfaces on demand") */
+      if (strstart("module-src=", &optarg))
+      {
+        tcc_split_path(s, &s->module_src_dirs, &s->nb_module_src_dirs, optarg);
+        break;
+      }
+      /* -fmodule-interface: the module's interface (and -fmodule-header=), no
+         object: the file is read to the end of its export section */
+      if (!strcmp(optarg, "module-interface"))
+      {
+        s->module_interface = 1;
+        break;
+      }
+      if (!strcmp(optarg, "no-module-build"))
+      {
+        s->no_module_build = 1;
+        break;
+      }
+      if (!strcmp(optarg, "module-build"))
+      {
+        s->no_module_build = 0;
         break;
       }
       /* -fsanitize=..., -fsanitize-trap, -ftrapv, -fstack-protector* */
@@ -5014,6 +5132,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
       break;
     case TCC_OPTION_march:
       s->march_str = optarg;
+      break;
+    case TCC_OPTION_mcpu:
+      s->mcpu_str = optarg;
       break;
     case TCC_OPTION_mpic_data_is_text_relative:
       printf("Setting text and data separation to: 1\n");

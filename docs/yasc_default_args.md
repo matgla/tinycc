@@ -64,6 +64,11 @@ printf("%s:%u\n", @src().file, @src().line);
   header and the definition without them is the usual shape; yasc methods
   (`int bump(struct counter *self, int by = 1)`) and exported module functions
   take them too -- the `.ymi` carries them to importers.
+- In an inlined body, `@src()` names the inlined function and its file, the
+  way `__func__` and `__FILE__` do, not the caller it is expanded into.  The
+  inliner keeps the name of each body it replays (`inline_src_funcs`,
+  builtin/call.c and stmt/cleanup.c).  A default `@src()` of a call written
+  in that body names it too.
 - A pointer parameter with a default is a view as any other (`T *p = d`).
 
 ## C headers and other compilers

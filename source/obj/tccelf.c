@@ -395,6 +395,11 @@ static int spill_open(TCCState *s1, SectionSpill *sp)
   sp->fd = open(sp->path, O_RDWR | O_CREAT | O_TRUNC | O_BINARY, 0600);
   if (sp->fd < 0)
     return tcc_error_noabort("cannot create '%s'", sp->path);
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__yasos__)
+  /* Only the fd is needed: a link killed midway leaves no file behind
+   * (tok_spill_open does the same).  YasOS removes it in section_spill_free. */
+  sp->unlinked = unlink(sp->path) == 0;
+#endif
   return 0;
 }
 
@@ -510,7 +515,8 @@ ST_FUNC void section_spill_free(Section *s)
   if (sp->fd >= 0)
   {
     close(sp->fd);
-    unlink(sp->path);
+    if (!sp->unlinked)
+      unlink(sp->path);
   }
   if (sp->src_fd >= 0)
     close(sp->src_fd);

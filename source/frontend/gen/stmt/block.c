@@ -274,7 +274,8 @@ static __attribute__((noinline)) void yasc_unsafe_suppress_stmt(void)
         (s->type.t & VT_BTYPE) == VT_FUNC)
       tcc_error("unsafe_suppress(leak, ...) names the function's parameters or locals: '%s' is not one",
                 get_tok_str(tok, NULL));
-    if (!(type_yasc(&s->type) & YASC_OWNED))
+    /* `drop struct T *b` (a destructor of what *b owns): its members' leaks */
+    if (!(type_yasc(&s->type) & (YASC_OWNED | YASC_DROP)))
       tcc_error("unsafe_suppress(leak, ...): '%s' owns nothing, so it cannot leak", get_tok_str(tok, NULL));
     if (tcc_state->ir)
       tcc_ir_lt_suppress_leak(tcc_state->ir, s->vreg);
@@ -567,6 +568,9 @@ void gen_return_emit(int b, int error_exit)
     else
     {
       gfunc_return(&func_vt);
+      /* -Wlifetime: takes(p) leaves p to the caller at an error exit */
+      if (error_exit && tcc_state->ir)
+        tcc_ir_lt_error_return(tcc_state->ir);
     }
   }
 }
@@ -574,6 +578,60 @@ void gen_return_emit(int b, int error_exit)
 /* The line of the `return` whose jump comes next: the jump is emitted after
    its ';', so file->line_num is already the next token's (-Wlifetime). */
 static int gen_return_line;
+
+/* yasc: a function whose result a parameter chooses (YASC_PARAM_SEL,
+   `T *?@(buf ? borrows(buf) : owned(free)) f(...)`).  Each return says
+   which answer it is -- buf itself, an owned value, nullptr, anything else
+   -- and -Wlifetime holds it to what is known of buf there
+   (tcc_ir_lt_sel_return).  buf and anything else are converted to the
+   borrowing result, so the declared (owned) one says nothing of them. */
+static int yasc_sel_ret_kind = -1;
+static int32_t yasc_sel_ret_vreg = -1;
+
+__attribute__((noinline)) static int yasc_sel_return_cast(void)
+{
+  Sym *f = tcc_state->cur_func_sym, *pa, *body, *v;
+  int k = 0, name = 0, kind;
+  yasc_sel_ret_kind = -1;
+  if (!tcc_state->yasc || pp_in_c() || tcc_state->in_inline_expansion || !f || !f->type.ref ||
+      (func_vt.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !func_vt.ref)
+    return 0;
+  for (pa = sym_first(f->type.ref); pa; pa = pa->next, k++)
+    if (pa->yasc & YASC_PARAM_SEL)
+    {
+      name = pa->v & ~SYM_FIELD;
+      break;
+    }
+  if (!pa || k >= YASC_BORROWS_MAX_PARAMS)
+    return 0;
+  for (body = local_stack; body && !(body->v == name && (body->yasc & YASC_BODY_PARAM)); body = body->prev)
+    ;
+  if (!body)
+    return 0;
+  v = (vtop->r & VT_LVAL) ? yasc_vtop_var() : NULL;
+  if (is_null_pointer(vtop))
+    kind = TCC_SEL_RET_NULL;
+  else if (v == body)
+    kind = TCC_SEL_RET_BORROW;
+  else if (type_yasc(&vtop->type) & YASC_OWNED)
+    kind = TCC_SEL_RET_OWNED;
+  else
+    kind = TCC_SEL_RET_OTHER;
+  yasc_sel_ret_kind = kind;
+  yasc_sel_ret_vreg = body->vreg;
+  if (kind != TCC_SEL_RET_BORROW && kind != TCC_SEL_RET_OTHER)
+    return 0;
+  {
+    CType vt = func_vt;
+    int q = func_vt.ref->yasc;
+    vt.ref = sym_pointer_node_b(&func_vt.ref->type, (q & ~(YASC_OWNED | YASC_FRESH | YASC_DROP | YASC_TAKEN)) | YASC_VIEW,
+                                kind == TCC_SEL_RET_BORROW ? 1 << k : YASC_BORROWS_STATIC);
+    yasc_returning = 1;
+    gen_assign_cast(&vt);
+    yasc_returning = 0;
+  }
+  return 1;
+}
 
 /* The return just compiled is the body's last statement: does code falling
    through it reach cleanups of the body still to be compiled? */
@@ -944,9 +1002,12 @@ again:
       {
         if (yasc_pp_live && (type_yasc(&func_vt) & YASC_OWNED))
           yasc_pp_return(vtop); /* plain_param.c */
-        yasc_returning = 1;
-        gen_assign_cast(&func_vt);
-        yasc_returning = 0;
+        if (!yasc_sel_return_cast())
+        {
+          yasc_returning = 1;
+          gen_assign_cast(&func_vt);
+          yasc_returning = 0;
+        }
       }
       else
       {
@@ -962,6 +1023,12 @@ again:
       b = 0;
     }
     gen_return_emit(b, 0);
+    if (yasc_sel_ret_kind >= 0)
+    {
+      if (b && tcc_state->ir)
+        tcc_ir_lt_sel_return(tcc_state->ir, yasc_sel_ret_kind, yasc_sel_ret_vreg);
+      yasc_sel_ret_kind = -1;
+    }
   return_tail:
     skip(';');
     /* jump unless last stmt in top-level block -- or the body's cleanups,

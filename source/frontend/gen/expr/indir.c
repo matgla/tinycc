@@ -257,9 +257,10 @@ void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee)
      * 16 bytes is the AArch64 rule.) */
     yasc_argument = 1;
     yasc_argument_c = arg->yasc & YASC_PARAM_C;
+    yasc_argument_qconst = arg->yasc & YASC_PARAM_QCONST;
     fe_arg_index = argn, fe_arg_callee = callee; /* named by conversion warnings */
     gen_assign_cast(&type);
-    yasc_argument = yasc_argument_c = 0;
+    yasc_argument = yasc_argument_c = yasc_argument_qconst = 0;
     fe_arg_index = 0, fe_arg_callee = NULL;
   }
 }

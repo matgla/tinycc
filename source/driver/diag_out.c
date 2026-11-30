@@ -59,9 +59,13 @@ static struct
   int line;                       /* where its fix-its look */
   /* tcc_fixit_next(): given with the error about to abort the compile */
   const char *next_word, *next_text, *next_note;
+  const char *next_file; /* the file that note names, not the one being read */
   int next_line, next_where;
   const char *alt_word[2], *alt_text[2]; /* tcc_fixit_next_alt(), tried in turn */
   int alt_where[2], alt_nb;
+  /* tcc_note_next(): a second note for the same diagnostic, its own place */
+  const char *next_note2, *next_file2;
+  int next_line2;
   /* tcc_fixit_call(): the call found, for tcc_fixit_call_emit() */
   int call_line, call_name, call_name_len, call_arg_end;
 } dout;
@@ -896,7 +900,24 @@ PUB_FUNC void tcc_fixit_next(int line, const char *word, int where, const char *
   dout.next_where = where;
   dout.next_text = text;
   dout.next_note = note;
+  dout.next_file = NULL;
+  dout.next_note2 = NULL;
   dout.alt_nb = 0;
+}
+
+/* tcc_note_next(): see tcc.h */
+PUB_FUNC void tcc_note_next(int line, const char *file, const char *note)
+{
+  dout.next_note2 = note;
+  dout.next_file2 = file;
+  dout.next_line2 = line;
+}
+
+/* tcc_fixit_next(): the file its note names, when that is not the file being
+ * read (a redefinition points at the declaration it conflicts with). */
+PUB_FUNC void tcc_fixit_next_at(const char *file)
+{
+  dout.next_file = file;
 }
 
 /* tcc_fixit_next_alt(): see tcc.h */
@@ -912,14 +933,29 @@ PUB_FUNC void tcc_fixit_next_alt(const char *word, int where, const char *text)
 /* error1, after a diagnostic: the note and fix-it tcc_fixit_next() left */
 static void diag_out_next(void)
 {
-  const char *note = dout.next_note;
+  TCCState *s1 = tcc_state;
+  const char *note = dout.next_note, *saved;
   if (!note)
     return;
   dout.next_note = NULL;
+  saved = s1->diag_replay_file;
+  if (dout.next_file)
+    s1->diag_replay_file = dout.next_file; /* the note speaks of another file */
+  dout.next_file = NULL;
   _tcc_note("%i:%s", dout.next_line ? dout.next_line : dout.line, note);
+  s1->diag_replay_file = saved;
   if (dout.next_word && !tcc_fixit(dout.next_line, dout.next_word, dout.next_where, dout.next_text))
     for (int i = 0; i < dout.alt_nb; i++)
       if (tcc_fixit(dout.next_line, dout.alt_word[i], dout.alt_where[i], dout.alt_text[i]))
         break;
   dout.alt_nb = 0;
+  if (dout.next_note2)
+  {
+    note = dout.next_note2;
+    dout.next_note2 = NULL;
+    s1->diag_replay_file = dout.next_file2; /* NULL: it speaks of the file read */
+    dout.next_file2 = NULL;
+    _tcc_note("%i:%s", dout.next_line2 ? dout.next_line2 : dout.line, note);
+    s1->diag_replay_file = saved;
+  }
 }

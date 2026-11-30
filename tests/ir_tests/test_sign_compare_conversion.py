@@ -170,3 +170,13 @@ def test_argument_named(tmp_path):
     proc = run(tmp_path, body, "-Wsign-conversion")
     matches(proc, [(14, "may change the sign of the result (argument 1)"), (15, "may change the sign of the result")])
     assert "(argument" not in [l for l in proc.stderr.splitlines() if ":15:" in l][0]
+
+
+def test_nan_constant_to_float_quiet(tmp_path):
+    """a NaN constant stays a NaN in float: NaN != NaN is no change of value
+    (`(float)v != v` held for every NaN); a double too big for float still
+    warns"""
+    body = DECLS + ("void f1(void)\n{\n  fl = __builtin_nanf(\"\");\n  fl = __builtin_nan(\"\");\n"
+                    "  fl = 1e300; /* W */\n}\n")
+    proc = run(tmp_path, body, "-Wconversion")
+    matches(proc, [(15, "changes value from '1.0000000000000001e+300' to 'inf'")])

@@ -551,6 +551,17 @@ static void src_names_here(const char *names[3])
   names[0] = bf ? bf->filename : "";
   names[1] = funcname ? funcname : "";
   names[2] = tcc_state->yasc_module ? tcc_state->yasc_module : "";
+  /* an inlined body being replayed in its caller: where it is written, as
+     __func__ and __FILE__ say (the inliner keeps a body with those out) */
+  {
+    const int d = tcc_state->inline_expansion_depth;
+    if (d > 0 && d <= INLINE_NEST_MAX && tcc_state->inline_src_funcs[d - 1])
+    {
+      names[1] = get_tok_str(tcc_state->inline_src_funcs[d - 1], NULL);
+      if (tcc_state->inline_src_files[d - 1])
+        names[0] = tcc_state->inline_src_files[d - 1];
+    }
+  }
 }
 
 /* A symbol on the current function's header, written the first time.
@@ -750,6 +761,182 @@ void self_rel_addr_error(void)
   tcc_error("cannot take the address of a yasc_src name: its word is a distance, not a pointer");
 }
 
+/* What a failed @assert calls: `__assert_fail(expr, file, line, func)`,
+ * C's <assert.h> entry point (glibc's too), noreturn.  Declared here under a
+ * name of its own, so neither an import's namespace (`import assert;` names
+ * it assert.__assert_fail) nor a declaration of the code's own changes what
+ * @assert calls. */
+static int assert_fail_tok(void)
+{
+  const int v = tok_alloc_const("__yasc_assert_fail");
+  Sym *saved_stack, *ref, *s;
+  CType ft, vt = {VT_VOID, NULL};
+
+  if (sym_find(v))
+    return v;
+  saved_stack = local_stack;
+  local_stack = NULL; /* the type outlives the block of its first use */
+  ref = sym_push(SYM_FIELD, &vt, 0, 0);
+  ref->f.func_call = FUNC_CDECL;
+  ref->f.func_type = FUNC_OLD;
+  ref->f.func_noreturn = 1;
+  local_stack = saved_stack;
+  ft.t = VT_FUNC;
+  ft.ref = ref;
+  s = external_global_sym(v, &ft);
+  s->asm_label = tok_alloc_const("__assert_fail");
+  return v;
+}
+
+/* the first token of an @assert operand that was read where it was
+   written (yasc_assert_save) */
+static int assert_saved_tok(void)
+{
+  return tok_alloc_const("__yasc_assert_operand");
+}
+
+/* tok is the '(' of @assert or of an alias of it: its operand as written
+ * into TEXT, NDEBUG where it is written into *NDEBUG, its tokens expanded
+ * returned (an operand saved by yasc_assert_save: what was saved) */
+static TokenString *assert_operand(CString *text, int *ndebug)
+{
+  *ndebug = define_find(tok_alloc_const("NDEBUG")) != NULL;
+  cstr_new(text);
+  return pp_yasc_unexpanded_arg(text, assert_saved_tok(), ndebug);
+}
+
+/* T, then tok: the name of @assert after PREV '@', or a call of an alias
+ * of it -- a function body being saved as tokens (skip_or_save_block)
+ * keeps that operand as it is written here, with the NDEBUG in force here:
+ * the body is parsed after the rest of the file. */
+int yasc_assert_call(int t, int prev)
+{
+  if (tok != '(' || t < TOK_IDENT)
+    return 0;
+  if (prev == '@')
+    return !strcmp(get_tok_str(t, NULL), "assert");
+  return yasc_nb_tok_aliases && yasc_tok_alias_is_assert(t);
+}
+
+/* tok is that '(', already in STR: the operand goes into STR as
+ * MARKER "TEXT" NDEBUG EXPANDED-TOKENS; tok becomes its ')' */
+void yasc_assert_save(TokenString *str)
+{
+  CString text;
+  CValue cv;
+  int ndebug;
+  TokenString *expr = assert_operand(&text, &ndebug);
+  const int *p = tok_str_buf(expr), *stop = p + expr->len;
+  int t;
+
+  tok_str_add(str, assert_saved_tok());
+  cv.str.data = text.data;
+  cv.str.size = text.size;
+  tok_str_add2(str, TOK_STR, &cv);
+  cv.i = ndebug;
+  tok_str_add2(str, TOK_CINT, &cv);
+  while (p < stop)
+  {
+    tok_get(&t, &p, &cv);
+    tok_str_add2(str, t, &cv);
+  }
+  tok_str_free(expr);
+  cstr_free(&text);
+}
+
+/* @assert(EXPR), tok at '(': C's assert as a builtin.  EXPR is checked as
+ * any expression; when it is 0, __assert_fail gets its text as written
+ * (no macro expanded, as C's #__VA_ARGS__), the file, the line and the
+ * function.  With NDEBUG defined where @assert is written, EXPR is checked
+ * but not evaluated (C's assert drops it unread).  The result is void.
+ * Read as tokens: ((EXPR) ? (void)0 : fail("EXPR", file, line, func)). */
+static void at_assert(int line)
+{
+  CString text;
+  TokenString *out, *full;
+  CValue cv;
+  int ndebug, t;
+  const int *p, *stop;
+
+  if (tok != '(')
+    expect("'(' after @assert");
+  out = assert_operand(&text, &ndebug);
+  if (!out->len)
+  {
+    cstr_free(&text);
+    tok_str_free(out);
+    tcc_error("@assert needs an expression: @assert(p != nullptr)");
+  }
+  full = tok_str_alloc();
+  p = tok_str_buf(out), stop = p + out->len;
+  tok_str_add(full, '(');
+  if (ndebug)
+  {
+    /* ((void)sizeof((EXPR) ? 1 : 0)): the type only */
+    tok_str_add(full, '(');
+    tok_str_add(full, TOK_VOID);
+    tok_str_add(full, ')');
+    tok_str_add(full, TOK_SIZEOF);
+    tok_str_add(full, '(');
+  }
+  tok_str_add(full, '(');
+  while (p < stop)
+  {
+    tok_get(&t, &p, &cv);
+    tok_str_add2(full, t, &cv);
+  }
+  tok_str_add(full, ')');
+  tok_str_add(full, '?');
+  if (ndebug)
+  {
+    cv.i = 1;
+    tok_str_add2(full, TOK_CINT, &cv);
+    tok_str_add(full, ':');
+    cv.i = 0;
+    tok_str_add2(full, TOK_CINT, &cv);
+    tok_str_add(full, ')');
+  }
+  else
+  {
+    tok_str_add(full, '(');
+    tok_str_add(full, TOK_VOID);
+    tok_str_add(full, ')');
+    cv.i = 0;
+    tok_str_add2(full, TOK_CINT, &cv);
+    tok_str_add(full, ':');
+    tok_str_add(full, assert_fail_tok());
+    tok_str_add(full, '(');
+    cv.str.data = text.data;
+    cv.str.size = text.size;
+    tok_str_add2(full, TOK_STR, &cv);
+    for (int i = 0; i < 3; i++)
+    {
+      tok_str_add(full, ',');
+      if (i == 1)
+      {
+        cv.i = (unsigned)line;
+        tok_str_add2(full, TOK_CUINT, &cv);
+        continue;
+      }
+      /* @src().file / .func: the names __FILE__ and __func__ give */
+      tok_str_add(full, '@');
+      tok_str_add(full, tok_alloc_const("src"));
+      tok_str_add(full, '(');
+      tok_str_add(full, ')');
+      tok_str_add(full, '.');
+      tok_str_add(full, tok_alloc_const(i ? "func" : "file"));
+    }
+    tok_str_add(full, ')');
+  }
+  tok_str_add(full, ')');
+  tok_str_add(full, 0);
+  tok_str_free(out);
+  cstr_free(&text);
+  begin_macro(full, 1);
+  next(); /* past the operand's ')': the first token of the rewrite */
+  unary();
+}
+
 /* '@' NAME ( ... ): tok is '@' */
 __attribute__((noinline)) void unary_at_builtin(void)
 {
@@ -781,5 +968,47 @@ __attribute__((noinline)) void unary_at_builtin(void)
     at_minmax(is_max);
     return;
   }
-  tcc_error("unknown builtin '@%s' (there are @min, @max and @src)", get_tok_str(tok, &tokc));
+  if (!strcmp(name, "bswap"))
+  {
+    /* @bswap(x): the bytes of x reversed, sized and typed by x itself (before
+       promotion: a uint16_t is one rev16, a uint64_t two revs) -- Zig's
+       @byteSwap.  A one-byte integer is its own swap. */
+    next();
+    skip('(');
+    expr_eq();
+    skip(')');
+    CType type = vtop->type;
+    const int bt = type.t & VT_BTYPE;
+    if ((bt != VT_BYTE && bt != VT_SHORT && bt != VT_INT && bt != VT_LLONG) || (type.t & VT_BITFIELD) ||
+        IS_ENUM(type.t))
+      tcc_error("@bswap needs an integer operand (not a bit-field, bool, enum or pointer)");
+    type.t &= ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
+    const int size = bt == VT_BYTE ? 1 : bt == VT_SHORT ? 2 : bt == VT_LLONG ? 8 : 4;
+    if (size == 1)
+      gen_cast(&type); /* an rvalue of the operand's type */
+    else
+    {
+      gen_bswap(size);
+      gen_cast(&type);
+    }
+    return;
+  }
+  if (!strcmp(name, "assert"))
+  {
+    next();
+    at_assert(line);
+    return;
+  }
+  if (!strcmp(name, "discard"))
+  {
+    /* @discard(f()): the value is taken on purpose - yasc's "use every
+       result" and the nodiscard attributes stay silent for it */
+    next();
+    skip('(');
+    expr_eq();
+    skip(')');
+    attr_discard_result();
+    return;
+  }
+  tcc_error("unknown builtin '@%s' (there are @min, @max, @bswap, @src, @assert and @discard)", get_tok_str(tok, &tokc));
 }

@@ -1,9 +1,7 @@
-/*
- * ISO C Standard:  7.22  Type-generic math <tgmath.h>
- */
-
-#ifndef _TGMATH_H
-#define _TGMATH_H
+/* C header of yasc module tgmath (tgmath.yc), written by tcc -fmodule-header.
+   Do not edit: it is written again when the module's interface changes. */
+#ifndef YASC_MODULE_TGMATH_H
+#define YASC_MODULE_TGMATH_H
 
 #include <math.h>
 
@@ -86,4 +84,10 @@
 #define creal(z)         __tgmath_cplx_only(z, creal)
 */
 #endif /* __cplusplus */
-#endif /* _TGMATH_H */
+
+#ifdef __YASC__
+#pragma yasc import tgmath
+#else
+#endif
+
+#endif

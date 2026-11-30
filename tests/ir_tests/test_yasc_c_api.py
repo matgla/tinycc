@@ -123,8 +123,8 @@ def _header(tmp_path):
 def test_c_header(tmp_path):
     out = _header(tmp_path)
     assert "char *dlerror(void) __yl_c_api(0, const char *);" in out
-    assert "int execv(const char *path, char * const argv[]) __yl_c_api(2, const char * const []);" in out
-    assert "long sl(const char *s, char **endptr, int base) __yl_c_api(2, const char * *);" in out
+    assert "int execv(const char *path, char * const argv[]) __yl_nonnull(1, 2) __yl_c_api(2, const char * const []);" in out
+    assert "long sl(const char *s, char **endptr, int base) __yl_nonnull(1) __yl_c_api(2, const char * *);" in out
     assert "extern char *gname;" in out
     assert "char *pw_name __yl_view;" in out
     assert "c_api" not in out.replace("__yl_c_api", "")
@@ -204,7 +204,7 @@ def test_written_header_and_c_caller(tmp_path):
     (tmp_path / "sys" / "_attrs.h").write_text(
         "#if defined(__TINYC__) && __has_attribute(__yasc_c_api__)\n"
         "#define __yl_c_api(n, ...) __attribute__((__yasc_c_api__(n, __VA_ARGS__)))\n"
-        "#else\n#define __yl_c_api(n, ...)\n#endif\n#define __yl_view\n")
+        "#else\n#define __yl_c_api(n, ...)\n#endif\n#define __yl_view\n#define __yl_nonnull(...)\n")
     src = '#include "x.h"\nvoid f(void) { char *e = dlerror(); if (e) e[0] = 0; }\n'
     proc = _cc(tmp_path, src, "-ccompat", "-I", str(tmp_path))
     assert proc.returncode == 0, proc.stderr

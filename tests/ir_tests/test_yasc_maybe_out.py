@@ -126,7 +126,7 @@ def test_c_header_drops_it(tmp_path):
     assert proc.returncode == 0, proc.stderr
     c_part = proc.stdout.split("#else", 1)[1]
     assert "?" not in c_part and "out" not in c_part
-    assert "bool try_get( int *v, int c);" in c_part
+    assert "bool try_get( int *v, int c) __yl_nonnull(1);" in c_part
 
 
 def test_format_keeps_it_glued(tmp_path):

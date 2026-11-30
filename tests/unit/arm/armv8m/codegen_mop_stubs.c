@@ -316,6 +316,20 @@ void tcc_gen_machine_smull_mop(MachineOperand src1, MachineOperand src2, Machine
   cgstub_record("smull_mop", (TccIrOp)-1, dest, src1, src2);
 }
 
+/* 0: the unit build never selects SMUL<x><y>, so its IR expectations stay put. */
+int tcc_machine_has_smulxy(void)
+{
+  return 0;
+}
+
+void tcc_gen_machine_smulxy_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                                int halves)
+{
+  (void)accum;
+  (void)halves;
+  cgstub_record("smulxy_mop", (TccIrOp)-1, dest, src1, src2);
+}
+
 /* 0: the unit build never fuses UMAAL, so its IR expectations stay put. */
 int tcc_machine_has_umaal(void)
 {
@@ -326,6 +340,19 @@ void tcc_gen_machine_umaal_mop(MachineOperand src1, MachineOperand src2, Machine
 {
   (void)accum;
   cgstub_record("umaal_mop", (TccIrOp)-1, dest, src1, src2);
+}
+
+/* 0: the unit build never fuses a float multiply-add (ra:fma). */
+int tcc_machine_has_ffma(void)
+{
+  return 0;
+}
+
+void tcc_gen_machine_fma_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                             TccIrOp op)
+{
+  (void)accum;
+  cgstub_record("fma_mop", op, dest, src1, src2);
 }
 
 int tcc_gen_machine_mlal_accum_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,

@@ -96,7 +96,8 @@ enum
   FB_FUNC,   /* a function body */
   FB_STRUCT, /* struct/union members: the declaration goes on after } */
   FB_EXPR,   /* ({ ... }), catch |e| { ... }: the statement goes on after } */
-  FB_EXTERN  /* extern "C" { ... }: not indented */
+  FB_EXTERN, /* extern "C" { ... }: not indented */
+  FB_EXPORT  /* yasc `export { ... }` / `module M export { ... }`: file scope, indented */
 };
 
 enum
@@ -168,6 +169,7 @@ typedef struct FmtStyle
   int wrap_func, wrap_struct, wrap_ctrl, wrap_else;
   int short_case; /* case X: stmt; stays on one line when written so */
   int disable;
+  int column; /* ColumnLimit: longer lines are broken after a comma (0: never) */
 } FmtStyle;
 
 typedef struct FmtState
@@ -191,6 +193,9 @@ typedef struct FmtState
   int at_start;    /* the next significant token begins a statement */
   int stmt_indent; /* indent of the line the statement began on */
   int stmt_tok;
+  /* `import M: x, y;`: the column of its first name, for the statement that
+     starts at token import_stmt (a continued line of names goes under it) */
+  int import_col, import_stmt;
   int prefix;       /* everything so far in the declaration looks like a type */
   int tag;          /* 1: struct/union seen, its body may follow; 2: enum/error */
   int tag_ids;      /* identifiers after the tag keyword */
@@ -212,7 +217,13 @@ typedef struct FmtState
   int col, line_indent, out_line;
   FmtAlign *aligns;
   int naligns, capaligns;
+  /* output lines copied as they were (#if 0, tcc-format off): pairs of
+     first and last line, never broken at the column limit */
+  int *vlines;
+  int nvlines, capvlines;
   int errors;
+  /* the file includes <iso646.h>: and, or, not ... are operators */
+  int iso646;
 } FmtState;
 
 /* ------------------------------------------------------------------ */
@@ -573,6 +584,7 @@ static int ft_next_sig(FmtState *st, int i);
 static int ft_prev_sig(FmtState *st, int i);
 static int ft_ptr_maybe(FmtState *st, int i);
 static int ft_in_ptr_group(FmtState *st, int i);
+static int ft_is_type_name(FmtState *st, int i);
 
 static int ft_kw_raw(FmtState *st, int i)
 {
@@ -604,6 +616,12 @@ static int ft_kw(FmtState *st, int i)
       return c;
     if ((ft_is_punct(st, p, "*") || ft_ptr_maybe(st, p)) &&
         (ft_is_punct(st, n, ")") || ft_is_punct(st, n, ",") || ft_is_punct(st, n, "[")))
+      return c;
+    /* a result's word before a nested declarator: `void *?view (*fp)(void)` */
+    if (!(c & KW_YARG) && ft_is_punct(st, n, "(") &&
+        (ft_ptr_maybe(st, p) ||
+         (ft_is_punct(st, p, "*") && ((ft_kw_raw(st, ft_prev_sig(st, p)) & KW_TYPE) ||
+                                      ft_is_type_name(st, ft_prev_sig(st, p))))))
       return c;
     if (ft_in_ptr_group(st, i))
       return c; /* *@(const, view) */
@@ -953,6 +971,9 @@ static void ft_copy_lines(FmtState *st, int from_line, int to_line)
 {
   int a = st->line_off[from_line];
   int b = to_line + 1 < st->nlines ? st->line_off[to_line + 1] : st->len;
+  ft_grow((void **)&st->vlines, &st->capvlines, st->nvlines + 2, sizeof(int));
+  st->vlines[st->nvlines++] = st->out_line;
+  st->vlines[st->nvlines++] = st->out_line + to_line - from_line;
   ft_cat(&st->out, st->src + a, b - a);
   if (b > a && st->src[b - 1] != '\n')
     ft_putc(&st->out, '\n');
@@ -1014,7 +1035,7 @@ static int ft_stmt_level(FmtState *st)
 static int ft_in_code(FmtState *st)
 {
   FmtFrame *b = ft_block(st);
-  return b && b->sub != FB_STRUCT && b->sub != FB_EXTERN;
+  return b && b->sub != FB_STRUCT && b->sub != FB_EXTERN && b->sub != FB_EXPORT;
 }
 
 /* at statement level: no bracket open since the statement began */
@@ -1027,7 +1048,7 @@ static int ft_stmt_scope(FmtState *st)
 static int ft_file_scope(FmtState *st)
 {
   FmtFrame *b = ft_block(st);
-  return !b || b->sub == FB_EXTERN;
+  return !b || b->sub == FB_EXTERN || b->sub == FB_EXPORT;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1207,9 +1228,16 @@ static int ft_classify(FmtState *st, int i)
       return R_LABEL_COLON;
     if (f && f->ternary > 0)
       return R_BINARY;
+    /* import a.b: x, y; -- laid out as _Generic's `int: 1`, at file scope
+       and in an export block */
+    if ((!f || f->kind == FF_BLOCK) && ft_file_scope(st) && st->stmt_tok >= 0 && ft_is(st, st->stmt_tok, "import"))
+      return R_GENERIC_COLON;
     if (f && f->kind == FF_BRACKET)
       return R_SLICE_COLON;
     if (f && f->kind == FF_PAREN && (f->flags & FP_GENERIC))
+      return R_GENERIC_COLON;
+    /* takes(p, ok: 0): laid out as _Generic's `int: 1` */
+    if (f && f->kind == FF_PAREN && (f->flags & FP_ARG) && ft_is(st, p, "ok"))
       return R_GENERIC_COLON;
     return R_BINARY;
   }
@@ -1245,6 +1273,21 @@ static int ft_brace_kind(FmtState *st, int i, int *sub, int *kw)
       *sub = FB_EXTERN;
       return FF_BLOCK;
     }
+  }
+  /* a yasc module's export block: declarations at file scope
+     (`export {`, `export public {`, `export private {`) */
+  if (ft_file_scope(st) && (ft_is(st, p, "public") || ft_is(st, p, "private"))) {
+    int q;
+    for (q = p - 1; q >= 0 && !ft_sig_kind(st->toks[q].kind); q--)
+      ;
+    if (ft_is(st, q, "export")) {
+      *sub = FB_EXPORT;
+      return FF_BLOCK;
+    }
+  }
+  if (ft_is(st, p, "export") && ft_file_scope(st)) {
+    *sub = FB_EXPORT;
+    return FF_BLOCK;
   }
   if (st->tag && (ft_is_id(st, p) || pr == R_ARG_CLOSE)) {
     if (st->tag == 2)
@@ -1289,8 +1332,24 @@ static int ft_brace_kind(FmtState *st, int i, int *sub, int *kw)
 /* ------------------------------------------------------------------ */
 /* spacing between two significant tokens on one line */
 
+/* token I is one of <iso646.h>'s words */
+static int ft_iso646_word(FmtState *st, int i)
+{
+  static const char *const w[] = {"and",    "and_eq", "bitand", "bitor", "compl", "not",
+                                  "not_eq", "or",     "or_eq",  "xor",   "xor_eq", NULL};
+  if (!st->iso646 || !ft_is_word(st, i))
+    return 0;
+  for (int k = 0; w[k]; k++)
+    if (ft_is(st, i, w[k]))
+      return 1;
+  return 0;
+}
+
 static int ft_space(FmtState *st, int p, int t)
 {
+  /* yasc `const?`: the caller's const, one word */
+  if (ft_is_punct(st, t, "?") && ft_is(st, p, "const"))
+    return 0;
   /* yasc: a pointer's words go against its '*' -- `*?owned`, `*view`,
      `*@(const, owned)`, `*const`, `a[?4]`, `int ?owned(close) fd` */
   if (ft_ptr_maybe(st, t))
@@ -1306,9 +1365,15 @@ static int ft_space(FmtState *st, int p, int t)
     return 0;
   if (ft_is_punct(st, t, ")") || ft_is_punct(st, t, "]") || tr == R_ANGLE_CLOSE || tr == R_INIT_CLOSE)
     return 0;
+  /* <iso646.h>'s words are operators: a space around them, as around `&&` */
+  if (ft_iso646_word(st, p) || ft_iso646_word(st, t))
+    return 1;
   if (pr == R_LIST_OPEN)
     return tr != R_LIST_CLOSE;
   if (tr == R_LIST_CLOSE)
+    return 1;
+  /* `alias __THROW = ;`: an alias of nothing */
+  if (ft_is_punct(st, t, ";") && ft_is_punct(st, p, "="))
     return 1;
   if (ft_is_punct(st, t, ",") || ft_is_punct(st, t, ";"))
     return 0;
@@ -1358,6 +1423,8 @@ static int ft_space(FmtState *st, int p, int t)
         return 1;
       if ((pk & KW_TYPE) && !(pk & KW_FUNCLIKE))
         return 1; /* void (*f)(void) */
+      if ((pk & KW_PTRQUAL) && !(pk & KW_YARG))
+        return 1; /* void *?view (*f)(void) */
       return 0;
     }
     if (ft_is_punct(st, p, ")") || ft_is_punct(st, p, "]"))
@@ -1455,6 +1522,9 @@ static int ft_line_indent(FmtState *st, int t)
   }
   if (f && f->kind == FF_BLOCK && ft_is_punct(st, t, "}"))
     return f->base;
+  /* the names of `import M: x, y;` go on under its first */
+  if (!st->at_start && st->stmt_tok >= 0 && st->import_stmt == st->stmt_tok && st->import_col >= 0)
+    return st->import_col;
   if (!st->at_start && f && ft_is_punct(st, t, ":") && st->role[t] == R_BINARY && f->ternary > 0 && f->qcol >= 0)
     return f->qcol;
   if (!st->at_start && f && ft_is_punct(st, t, "?") && f->acol >= 0)
@@ -1742,7 +1812,7 @@ static void ft_sig(FmtState *st, int i)
                                    : 0;
     if (bsub == FB_CTRL && (bkw == KWC_LABEL || bkw == KWC_MACRO))
       wrap = st->style.wrap_ctrl;
-    if (bsub == FB_EXPR || bsub == FB_EXTERN || (bsub == FB_CODE && st->at_start))
+    if (bsub == FB_EXPR || bsub == FB_EXTERN || bsub == FB_EXPORT || (bsub == FB_CODE && st->at_start))
       wrap = -1; /* as written */
     if (wrap == 1 && p >= 0)
       brk = 1;
@@ -1783,6 +1853,10 @@ static void ft_sig(FmtState *st, int i)
     st->stmt_tok = i;
     if (role == R_BLOCK_OPEN && bsub == FB_CTRL)
       st->stmt_indent = brk ? indent : st->stmt_indent;
+  }
+  if (p >= 0 && st->role[p] == R_GENERIC_COLON && st->stmt_tok >= 0 && ft_is(st, st->stmt_tok, "import")) {
+    st->import_col = st->col;
+    st->import_stmt = st->stmt_tok;
   }
   {
     FmtFrame *g = ft_top(st);
@@ -2099,6 +2173,347 @@ static void ft_align_comments(FmtState *st)
 }
 
 /* ------------------------------------------------------------------ */
+/* ColumnLimit: a line longer than it is broken after a comma, and the rest
+   lines up after the parenthesis or bracket the comma is in -- where the
+   layout above puts a continued line, so formatting again keeps it.  Of the
+   commas whose line then fits, the one least deep in brackets wins, the last
+   of those; when none fits, the first of the least deep.  A line goes on
+   being broken while it is too long.  Not broken: a directive and its
+   continued lines, a line with a comment, one that begins inside a block
+   comment, lines copied as they were, and the commas inside a pointer word's
+   or attribute's parentheses (`borrows(a, b)`, `@(view, c_api(T))`,
+   `__attribute__((x, y))`).  The names of `import M: a, b;` line up under
+   the first. */
+
+#define FW_DEPTH 64
+typedef struct FwOpen
+{
+  int col; /* the column after it */
+  char kind, atomic;
+} FwOpen;
+typedef struct FwStack
+{
+  FwOpen o[FW_DEPTH];
+  int n;
+} FwStack;
+
+/* the '(' at s[i] holds a pointer word's or an attribute's arguments */
+static int fw_atomic_paren(const char *s, int from, int i)
+{
+  static const char *const words[] = {"borrows",   "owned",    "takes",           "c_api",
+                                      "__attribute__", "__attribute", "__declspec", "alignas",
+                                      "_Alignas",  "@unimplemented", "defined", "__has_attribute",
+                                      "__has_builtin", "__has_include", NULL};
+  int e = i, b;
+  if (e > from && s[e - 1] == '@')
+    return 1; /* @(view, owned) */
+  b = e;
+  while (b > from && ft_is_idchar((unsigned char)s[b - 1]))
+    b--;
+  if (b > from && s[b - 1] == '@')
+    return 1; /* @unimplemented("...") and the other @ words */
+  for (int k = 0; words[k]; k++)
+    if ((int)strlen(words[k]) == e - b && !memcmp(words[k], s + b, e - b))
+      return 1;
+  return 0;
+}
+
+/* the '(' at s[i] is closed before b */
+static int fw_closed_by(const char *s, int i, int b)
+{
+  int d = 0;
+  while (i < b) {
+    if (s[i] == '"' || s[i] == '\'') {
+      i = ft_skip_quoted(s, i, b);
+      continue;
+    }
+    if (s[i] == '(' || s[i] == '[' || s[i] == '{')
+      d++;
+    else if ((s[i] == ')' || s[i] == ']' || s[i] == '}') && --d == 0)
+      return 1;
+    i++;
+  }
+  return 0;
+}
+
+/* something but blanks after s[i] before b */
+static int fw_more(const char *s, int i, int b)
+{
+  while (i < b && s[i] == ' ')
+    i++;
+  return i < b;
+}
+
+/* scan s[a, b) of a line from column COL: the brackets go on K; *cmt says
+   whether a comment was met (*bcom: a block comment the line leaves open).
+   With LIM, *cut is where to break (-1: nowhere) and *cut_col the next
+   line's column.  NAME_COL >= 0: the import list's column (commas outside
+   brackets break there). */
+static void fw_scan(const char *s, int from, int a, int b, int col, FwStack *k, int lim, int name_col, int *cut,
+                    int *cut_col, int *cmt, int *bcom, int brk_col, int *cut_open)
+{
+  /* the places to break: a break moves what follows, so a bracket opened
+     after it and still open at the end of the line (the author's next line
+     lines up under it), or a `?` whose `:` is on the next line, rules it out */
+  struct
+  {
+    int pos, col, endcol, depth, minafter, q, open, rest_fits;
+  } cand[64];
+  int nc = 0, i = a, best = -1, endd;
+  *cut = -1;
+  *cut_open = 0;
+  while (i < b) {
+    char c = s[i];
+    if (c == '/' && i + 1 < b && s[i + 1] == '/') {
+      *cmt = 1;
+      break;
+    }
+    if (c == '/' && i + 1 < b && s[i + 1] == '*') {
+      int j = i + 2;
+      *cmt = 1;
+      while (j + 1 < b && !(s[j] == '*' && s[j + 1] == '/'))
+        j++;
+      if (j + 1 >= b) {
+        *bcom = 1;
+        break;
+      }
+      col += j + 2 - i;
+      i = j + 2;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      int j = ft_skip_quoted(s, i, b);
+      for (; i < j; i++)
+        col += (s[i] & 0xC0) != 0x80;
+      continue;
+    }
+    if (c == '(' || c == '[' || c == '{') {
+      if (k->n < FW_DEPTH) {
+        FwOpen *o = &k->o[k->n];
+        o->col = col + 1;
+        o->kind = c;
+        o->atomic = (k->n && k->o[k->n - 1].atomic) || (c == '(' && fw_atomic_paren(s, from, i));
+        /* a break after a call's or a declaration's '(' (`f(`, `(*fp)(`)
+           closed on this line: the rest BRK_COL deep, as after an opener
+           that ends its line.  Not after `if (`, a cast's or a bracket. */
+        if (lim > 0 && c == '(' && !o->atomic && i > from &&
+            (ft_is_idchar((unsigned char)s[i - 1]) || s[i - 1] == ')') && s[i + 1] != ')' && brk_col < col + 1 &&
+            fw_closed_by(s, i, b) && nc < 64)
+          cand[nc].pos = i + 1, cand[nc].col = brk_col, cand[nc].endcol = col + 1, cand[nc].depth = k->n,
+          cand[nc].minafter = k->n + 1, cand[nc].q = 0, cand[nc].open = 1, cand[nc].rest_fits = 0, nc++;
+      }
+      k->n++;
+    } else if (c == ')' || c == ']' || c == '}') {
+      if (k->n > 0)
+        k->n--;
+      for (int j = 0; j < nc; j++)
+        if (cand[j].minafter > k->n)
+          cand[j].minafter = k->n;
+    } else if (c == '?' && i > a && s[i - 1] == ' ' && i + 1 < b && s[i + 1] == ' ') {
+      for (int j = 0; j < nc; j++)
+        cand[j].q++;
+    } else if (c == ':' && i > a && s[i - 1] == ' ' && i + 1 < b && s[i + 1] == ' ') {
+      for (int j = 0; j < nc; j++)
+        if (cand[j].q > 0)
+          cand[j].q--;
+    } else if (lim > 0 && i > a && s[i - 1] == ' ' && i + 2 < b &&
+               ((c == '=' && s[i + 1] == ' ') || ((c == '&' || c == '|') && s[i + 1] == c && s[i + 2] == ' '))) {
+      /* after ` = ` (an initializer, an alias's target) or ` && ` / ` || `:
+         at the top level BRK_COL deep, in a '(' under its first operand */
+      const int op_len = c == '=' ? 1 : 2, d = k->n;
+      int cc = -1;
+      if (d == 0 || (d <= FW_DEPTH && k->o[d - 1].kind == '{'))
+        cc = brk_col; /* a statement's or a declaration's own level */
+      else if (d <= FW_DEPTH && k->o[d - 1].kind == '(' && !k->o[d - 1].atomic)
+        cc = k->o[d - 1].col;
+      if (cc >= 0 && cc < col + op_len + 1 && fw_more(s, i + op_len + 1, b) && nc < 64)
+        cand[nc].pos = i + op_len + 1, cand[nc].col = cc, cand[nc].endcol = col + op_len + 1, cand[nc].depth = d,
+        cand[nc].minafter = d, cand[nc].q = 0, cand[nc].open = 0, cand[nc].rest_fits = c == '=', nc++;
+      col += op_len;
+      i += op_len;
+      continue;
+    } else if (c == ',' && lim > 0) {
+      int d = k->n, cc = -1;
+      if (d > 0 && d <= FW_DEPTH && k->o[d - 1].kind != '{' && !k->o[d - 1].atomic)
+        cc = k->o[d - 1].col;
+      else if (name_col >= 0 && (d == 0 || (d <= FW_DEPTH && k->o[d - 1].kind == '{')))
+        cc = name_col; /* an import's names: at file scope or in an export block */
+      if (cc >= 0 && cc < col + 1 && fw_more(s, i + 1, b) && nc < 64)
+        cand[nc].pos = i + 1, cand[nc].col = cc, cand[nc].endcol = col + 1, cand[nc].depth = d,
+        cand[nc].minafter = d, cand[nc].q = 0, cand[nc].open = 0, cand[nc].rest_fits = 0, nc++;
+    }
+    col += (c & 0xC0) != 0x80;
+    i++;
+  }
+  endd = k->n;
+  if (lim <= 0 || col <= lim)
+    return;
+  /* a block's '{' that ends the line: the next line does not line up under it */
+  {
+    int e = i;
+    while (e > a && s[e - 1] == ' ')
+      e--;
+    /* `) {`, `else {`; not an initializer's `= {` or a compound literal's `){` */
+    if (e - 2 > a && s[e - 1] == '{' && s[e - 2] == ' ' && s[e - 3] != '=' && s[e - 3] != ',' &&
+        s[e - 3] != '(' && k->n > 0)
+      endd--;
+  }
+  /* a comma whose line fits, the least deep, the last of those; else the
+     break after a '(' whose line fits, the least deep.  Never one whose line
+     is still too long: formatting it again would break it elsewhere. */
+  for (int pass = 0; pass < 2 && best < 0; pass++)
+    for (int j = 0; j < nc; j++) {
+      int ok = cand[j].minafter == endd && cand[j].q == 0 && cand[j].open == pass && cand[j].endcol <= lim &&
+               /* after ` = `: only when what follows then fits (a long string does not) */
+               (!cand[j].rest_fits || cand[j].col + (col - cand[j].endcol) <= lim);
+      if (!ok)
+        continue;
+      if (best < 0 || cand[j].depth < cand[best].depth ||
+          (pass == 0 && cand[j].depth == cand[best].depth))
+        best = j;
+    }
+  if (best >= 0) {
+    *cut = cand[best].pos;
+    *cut_col = cand[best].col;
+    *cut_open = cand[best].open;
+  }
+}
+
+static void ft_wrap_long_lines(FmtState *st)
+{
+  const char *s = st->out.data;
+  int n = st->out.size, lim = st->style.column, ls, line = 0, vk = 0;
+  int in_bcom = 0, pp_cont = 0, import_col = -1, any = 0;
+  FwStack k;
+  FmtText o;
+  if (lim <= 0 || !n)
+    return;
+  /* nothing too long: nothing to do */
+  for (ls = 0; ls < n && !any;) {
+    int le = ls, w = 0;
+    while (le < n && s[le] != '\n')
+      w += (s[le++] & 0xC0) != 0x80;
+    any = w > lim;
+    ls = le + 1;
+  }
+  if (!any)
+    return;
+  memset(&o, 0, sizeof o);
+  memset(&k, 0, sizeof k);
+  for (ls = 0; ls < n; line++) {
+    int le = ls, fs, verb = 0, cmt = 0, bcom = 0, cut, cut_col, cut_open, w = 0, a, col, indent;
+    while (le < n && s[le] != '\n')
+      w += (s[le++] & 0xC0) != 0x80;
+    while (vk < st->nvlines && st->vlines[vk + 1] < line)
+      vk += 2;
+    verb = vk < st->nvlines && st->vlines[vk] <= line && line <= st->vlines[vk + 1];
+    for (fs = ls; fs < le && (s[fs] == ' ' || s[fs] == '\t'); fs++)
+      ;
+    if (verb || pp_cont || (!in_bcom && fs < le && s[fs] == '#')) {
+      /* as written; only a block comment opened in it matters below */
+      int dir = pp_cont || (!in_bcom && fs < le && s[fs] == '#');
+      FwStack scratch = k;
+      if (!in_bcom)
+        fw_scan(s, ls, fs, le, 0, &scratch, 0, -1, &cut, &cut_col, &cmt, &bcom, -1, &cut_open);
+      else {
+        int j = fs;
+        while (j + 1 < le && !(s[j] == '*' && s[j + 1] == '/'))
+          j++;
+        if (j + 1 < le)
+          fw_scan(s, ls, j + 2, le, 0, &scratch, 0, -1, &cut, &cut_col, &cmt, &bcom, -1, &cut_open);
+        else
+          bcom = 1;
+      }
+      in_bcom = bcom;
+      pp_cont = dir && le > ls && s[le - 1] == '\\';
+      ft_cat(&o, s + ls, le - ls);
+      if (le < n)
+        ft_putc(&o, '\n');
+      ls = le + 1;
+      continue;
+    }
+    a = fs;
+    col = fs - ls;
+    if (in_bcom) {
+      /* the rest of a block comment: the line is left as it is */
+      int j = fs;
+      while (j + 1 < le && !(s[j] == '*' && s[j + 1] == '/'))
+        j++;
+      if (j + 1 >= le) {
+        ft_cat(&o, s + ls, le - ls);
+        if (le < n)
+          ft_putc(&o, '\n');
+        ls = le + 1;
+        continue;
+      }
+      fw_scan(s, ls, j + 2, le, 0, &k, 0, -1, &cut, &cut_col, &cmt, &bcom, -1, &cut_open);
+      in_bcom = bcom;
+      ft_cat(&o, s + ls, le - ls);
+      if (le < n)
+        ft_putc(&o, '\n');
+      ls = le + 1;
+      continue;
+    }
+    /* `import M: a, b;` (`export import`, `import M.p:`): its names */
+    if (k.n == 0 || (k.n <= FW_DEPTH && k.o[k.n - 1].kind == '{')) {
+      int j = fs;
+      if (le - j > 7 && !memcmp(s + j, "export ", 7))
+        j += 7;
+      if (le - j > 7 && !memcmp(s + j, "import ", 7)) {
+        while (j < le && s[j] != ':' && s[j] != ';')
+          j++;
+        import_col = j + 2 < le && s[j] == ':' && s[j + 1] == ' ' ? j + 2 - ls : -1;
+      } else if (import_col >= 0)
+        import_col = fs - ls; /* a continued line of names */
+    }
+    {
+      /* a comment in the line: as it is */
+      FwStack scratch = k;
+      int c2 = 0, b2 = 0;
+      indent = fs - ls;
+      fw_scan(s, ls, a, le, col, &scratch, w > lim ? lim : 0, import_col, &cut, &cut_col, &c2, &b2,
+              indent + st->style.cont, &cut_open);
+      if (c2 || w <= lim)
+        cut = -1;
+    }
+    ft_cat(&o, s + ls, fs - ls); /* the indent */
+    while (cut >= 0) {
+      int e = cut, c2 = 0, b2 = 0, dummy;
+      FwStack scratch;
+      fw_scan(s, ls, a, cut, col, &k, 0, -1, &dummy, &dummy, &c2, &b2, -1, &dummy);
+      if (cut_open && k.n > 0 && k.n <= FW_DEPTH)
+        k.o[k.n - 1].col = cut_col; /* what follows goes on under the first */
+      while (e > a && s[e - 1] == ' ')
+        e--;
+      ft_cat(&o, s + a, e - a);
+      ft_putc(&o, '\n');
+      ft_spaces(&o, cut_col);
+      a = cut;
+      while (a < le && s[a] == ' ')
+        a++;
+      col = indent = cut_col;
+      scratch = k;
+      fw_scan(s, ls, a, le, col, &scratch, lim, import_col, &cut, &cut_col, &c2, &b2, indent + st->style.cont,
+              &cut_open);
+    }
+    fw_scan(s, ls, a, le, col, &k, 0, -1, &cut, &cut_col, &cmt, &bcom, -1, &cut_open);
+    in_bcom = bcom;
+    /* an opener that ends its line: the next goes on ContinuationIndentWidth
+       deeper than this one */
+    if (!cmt && le > a && (s[le - 1] == '(' || s[le - 1] == '[') && k.n > 0 && k.n <= FW_DEPTH)
+      k.o[k.n - 1].col = indent + st->style.cont;
+    if (import_col >= 0 && memchr(s + ls, ';', le - ls))
+      import_col = -1;
+    ft_cat(&o, s + a, le - a);
+    if (le < n)
+      ft_putc(&o, '\n');
+    ls = le + 1;
+  }
+  tcc_free(st->out.data);
+  st->out = o;
+}
+
+/* ------------------------------------------------------------------ */
 /* the same tokens in and out */
 
 static int ft_same_text(const char *a, int al, const char *b, int bl, int mode)
@@ -2257,6 +2672,8 @@ static int ft_read_style(FmtStyle *s, const char *path)
       s->short_case = ft_bool(v);
     else if (!strcmp(k, "DisableFormat"))
       s->disable = ft_bool(v);
+    else if (!strcmp(k, "ColumnLimit"))
+      s->column = atoi(v);
     else
       fprintf(stderr, "%s:%d: warning: unknown key '%s'\n", path, ln, k);
   }
@@ -2309,6 +2726,7 @@ static int ft_load_style(FmtStyle *s, const char *for_file)
   memset(s, 0, sizeof *s);
   s->indent = 2;
   s->cont = 4;
+  s->column = 80;
   ft_style_preset(s, "attach");
   ft_abs_path(for_file ? for_file : "stdin.c", abs, sizeof abs);
   strcpy(dir, abs);
@@ -2371,6 +2789,7 @@ static int ft_format(FmtState *st)
     if (st->src[k] == '\n')
       st->line_off[i++] = k + 1;
   st->role = tcc_mallocz(st->ntoks + 1);
+  st->iso646 = st->len && strstr(st->src, "<iso646.h>") != NULL;
   ft_collect_typedefs(st);
   ft_mark_verbatim(st);
   st->sink = &st->out;
@@ -2378,6 +2797,7 @@ static int ft_format(FmtState *st)
   st->at_start = 1;
   st->prefix = 1;
   st->stmt_tok = -1;
+  st->import_col = st->import_stmt = -1;
   for (i = 0; i < st->ntoks; i++) {
     FmtTok *t = &st->toks[i];
     if (t->verbatim == 1 || (t->verbatim == 2 && (i == 0 || st->toks[i - 1].verbatim != 2))) {
@@ -2416,6 +2836,7 @@ static int ft_format(FmtState *st)
       ft_putc(&st->out, '\n');
   }
   ft_align_comments(st);
+  ft_wrap_long_lines(st);
   i = ft_verify(st);
   if (!i && crlf) {
     FmtText o;
@@ -2449,6 +2870,7 @@ static void ft_state_free(FmtState *st)
   tcc_free(st->out.data);
   tcc_free(st->junk.data);
   tcc_free(st->aligns);
+  tcc_free(st->vlines);
 }
 
 static char *ft_read(FILE *f, int *len)

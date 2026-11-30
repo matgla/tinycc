@@ -138,6 +138,9 @@ static int sc_plain_op(int op)
   case TCCIR_OP_FDIV:
   case TCCIR_OP_FMIN:
   case TCCIR_OP_FMAX:
+  case TCCIR_OP_FMA:
+  case TCCIR_OP_FMS:
+  case TCCIR_OP_FNMS:
   case TCCIR_OP_FNEG:
   case TCCIR_OP_FCMP:
   case TCCIR_OP_CVT_FTOF:

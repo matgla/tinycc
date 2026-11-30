@@ -242,6 +242,28 @@ void tcc_ir_lt_return(TCCIRState *ir, int line)
   lt_add_event(ir, LT_EV_RETURN, line);
 }
 
+/* `!T`: the RETURNVALUE just emitted is an error exit */
+/* the return just emitted, in a function whose result a parameter chooses:
+   KIND (TCC_SEL_RET_*) of value, PVREG that parameter (lt_sel_return) */
+void tcc_ir_lt_sel_return(TCCIRState *ir, int kind, int32_t pvreg)
+{
+  int i = ir->next_instruction_index - 1;
+  if (i < 0 || ir->compact_instructions[i].op != TCCIR_OP_RETURNVALUE)
+    return;
+  ir->lt_selrets = tcc_realloc(ir->lt_selrets, 3 * (ir->lt_nb_selrets + 1) * sizeof(int32_t)); /* a few per function */
+  int32_t *r = &ir->lt_selrets[3 * ir->lt_nb_selrets++];
+  r[0] = i, r[1] = kind, r[2] = pvreg;
+}
+
+void tcc_ir_lt_error_return(TCCIRState *ir)
+{
+  int i = ir->next_instruction_index - 1;
+  if (i < 0 || ir->compact_instructions[i].op != TCCIR_OP_RETURNVALUE)
+    return;
+  ir->lt_errrets = lt_grow(ir->lt_errrets, ir->lt_nb_errrets, sizeof(int32_t));
+  ir->lt_errrets[ir->lt_nb_errrets++] = i;
+}
+
 /* the frontend's mark: &x, or captured by a nested function, which may
    read or set it behind the analysis */
 static int lt_vreg_addrtaken(TCCIRState *ir, int32_t vreg)
@@ -987,8 +1009,15 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
   c->nparams = i;
   c->noted = 1;
   c->ret_maybe = ret_maybe;
+  c->ret_err = type_is_errunion(&ftype->type);
+  c->ret_status = 0;
+  for (Sym *pa = sym_first(ftype); pa; pa = pa->next)
+    if (pa->yasc & (YASC_PARAM_OK0 | YASC_PARAM_OKGE))
+      c->ret_status = pa->yasc & YASC_PARAM_OK0 ? 1 : 2;
   c->nonnull = nonnull;
   c->nonnull_attr = nonnull_attr;
+  c->selnn = 0;
+  c->selfwd = 0;
   if (nonnull)
     ir->lt_nonnull_calls = 1;
   if (ret_maybe)
@@ -1025,6 +1054,7 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
   c->dropmem = dropmem;
   c->dropobj_dealloc = dropobj_dealloc;
   c->borrows = (rq & YASC_VIEW) && !(rq & YASC_UNCHECKED) ? (uint32_t)type_borrows(&ftype->type) & YASC_BORROWS_ARGS : 0;
+  c->frame = (rq & YASC_VIEW) && !(rq & YASC_UNCHECKED) && (type_borrows(&ftype->type) & YASC_BORROWS_FRAME);
   c->bderef = lt_borrows_deref(ftype, c->borrows);
   c->tborrow = tborrow;
   c->tbsrc = tbsrc;
@@ -1041,6 +1071,28 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
       lt_sobj_pmask(&ftype->type, 0, &c->spmask, 0);
     }
   }
+}
+
+/* The call's argument K chose a borrowed result (YASC_PARAM_SEL, not
+   nullptr): the result points into it, owns nothing; PROVE: a '?' pointer,
+   which must be tested where it is passed */
+void tcc_ir_lt_call_select(TCCIRState *ir, int call_id, int k, int prove)
+{
+  IRLtCall *c;
+  if (call_id < 0 || call_id >= ir->lt_nb_calls || !(c = &ir->lt_calls[call_id])->noted || k >= 32)
+    return;
+  /* given the caller's own choosing parameter: the declared result stands,
+     and goes back as it is (lt_selfwd_check) */
+  if (prove == 2)
+  {
+    c->selfwd = 1;
+    return;
+  }
+  c->borrows = 1u << k;
+  c->bderef = 0;
+  c->ret_dealloc = 0;
+  if (prove)
+    c->selnn |= 1u << k;
 }
 
 /* A builtin redirected call FROM to the helper call TO: the helper call
@@ -1432,6 +1484,10 @@ static void lt_free_records(TCCIRState *ir)
   ir->lt_ptr_temps_words = 0;
   tcc_free(ir->lt_vars);
   tcc_free(ir->lt_events);
+  tcc_free(ir->lt_errrets);
+  tcc_free(ir->lt_selrets);
+  ir->lt_selrets = NULL;
+  ir->lt_nb_selrets = 0;
   tcc_free(ir->lt_calls);
   tcc_free(ir->lt_ostores);
   tcc_free(ir->lt_rostores);
@@ -1473,6 +1529,8 @@ static void lt_free_records(TCCIRState *ir)
   ir->lt_nb_rostores = 0;
   ir->lt_vars = NULL;
   ir->lt_events = NULL;
+  ir->lt_errrets = NULL;
+  ir->lt_nb_errrets = 0;
   ir->lt_calls = NULL;
   ir->lt_nb_vars = ir->lt_nb_events = ir->lt_nb_calls = 0;
 }
@@ -1482,6 +1540,12 @@ static void un_free_records(TCCIRState *ir)
   tcc_free(ir->dp_names);
   ir->dp_names = NULL;
   ir->dp_nb_names = 0;
+  tcc_free(ir->dp_fnames);
+  ir->dp_fnames = NULL;
+  ir->dp_nb_fnames = 0;
+  tcc_free(ir->dp_alloca_slots);
+  ir->dp_alloca_slots = NULL;
+  ir->dp_nb_alloca_slots = 0;
   tcc_free(ir->un_vars);
   tcc_free(ir->un_events);
   tcc_free(ir->un_outparam);
@@ -1566,6 +1630,8 @@ typedef struct LtCtx
   uint8_t *io;        /* [nv]: an inout parameter's target, as the reporting walk saw it (LT_IO_*) */
   int ret_owned;
   int ret_plain_ptr; /* returns a pointer that is not '?' */
+  int ret_err;       /* returns an error union (`!T`) */
+  int ret_status;    /* `int takes(p, ok: 0)` (1) or `ok: >= 0` (2) */
   int ret_mut;       /* returns a pointer whose target is not const: a read-only value may not go there */
   uint8_t *rok;      /* [n]: LT_RO_* of each instruction (tcc_ir_lt_note_ro) */
   int32_t *tro;      /* temp position -> the local whose read-only value it holds (or nvars: a
@@ -1602,6 +1668,8 @@ typedef struct LtCtx
   int32_t *taken_by;  /* [nv]: the variable holding that call's result, -1 */
   int32_t *tcall;     /* temp position -> the call whose result it holds */
   uint32_t *tcall_gen;
+  int32_t *terr;      /* temp position -> the `!T` call whose error word it holds */
+  uint32_t *terr_gen;
   /* `getline(&line, ...)`: a temp holding a variable's address, passed only to
      parameters that point at an owned pointer -- the variable stays followed */
   int32_t *tout;      /* temp position -> the variable, -1 */
@@ -1684,9 +1752,14 @@ typedef struct LtCtx
   int npred;
   int32_t pr_vreg[32];
   int64_t pr_k[32];
+  uint8_t pr_kind[32]; /* 0 `local == K`, 1 `local < K` (a status's sign: takes(p, ok: ...)),
+                          2 `local < K` (a loop's bound, the local set to a constant) */
   uint32_t pk, pv;     /* walking a block: the predicates known, their values */
   uint32_t *eknown, *eval; /* [max successors + 1]: what each edge out of the block knows */
   uint8_t *efeas;      /* [max successors + 1]: the edge can be taken */
+  /* takes(p) at a return reached by several contexts (lt_takes_return) */
+  int has_taken, take_mode;
+  uint8_t *take_exit, *take_bad; /* [nvars] */
   const uint8_t *exit_join; /* reporting a joined block: the state leaving the function, */
   int exit_mode;       /* 1 use exit_join, 2 no context leaves there, 3 leave nothing; 0 the block's own */
 } LtCtx;
@@ -1817,6 +1890,14 @@ static int lt_tcall(LtCtx *c, int pos)
   return c->tcall[pos];
 }
 
+/* the `!T` call whose error word temp POS holds (`r >> 32`, copies), -1 */
+static int lt_terr(LtCtx *c, int pos)
+{
+  if (!lt_tpos_valid(c, pos) || c->terr_gen[pos] != c->gen)
+    return -1;
+  return c->terr[pos];
+}
+
 /* a temp's value: may it be null (a global temp's on this path) */
 static int lt_tnull(LtCtx *c, int pos)
 {
@@ -1850,6 +1931,20 @@ static int lt_lea_of_local(const IRQuadCompact *q, IROperand src1)
 {
   return q->op == TCCIR_OP_LEA && !irop_is_none(src1) && irop_get_tag(src1) == IROP_TAG_STACKOFF &&
          irop_is_local(src1) && !irop_is_llocal(src1);
+}
+
+/* a load of a slot alloca keeps its pointer in (builtin/fp.c): an address in
+   this frame, as &x is, until the function returns */
+static int lt_alloca_load(const TCCIRState *ir, IROperand op)
+{
+  int32_t off;
+  if (!ir->dp_nb_alloca_slots || irop_is_none(op) || irop_get_tag(op) != IROP_TAG_STACKOFF || !op.is_lval)
+    return 0;
+  off = irop_get_stack_offset(op);
+  for (int i = 0; i < ir->dp_nb_alloca_slots; i++)
+    if (ir->dp_alloca_slots[i] == off)
+      return 1;
+  return 0;
 }
 
 /* The call records, kept for the checks after tcc_ir_lifetime_check (which
@@ -2713,6 +2808,36 @@ static int lt_value_null(LtCtx *c, IROperand op)
   if ((v = lt_deref_path(c, op)) >= 0)
     return lt_maybe(c, v) ? c->cur[v] & LT_NULLBITS : LT_N_SET;
   return LT_N_SET;
+}
+
+/* a '?' argument that chooses a borrowed result: proven not null here --
+   an address, a tracked variable or member tested, a temp known set.
+   Anything the flow does not follow is not proven (*var: the variable) */
+static int lt_sel_proven(LtCtx *c, IROperand op, int *var)
+{
+  int v;
+  int32_t vreg;
+  *var = -1;
+  if (irop_is_none(op))
+    return 0;
+  if (lt_is_addr(op))
+    return 1;
+  if (irop_is_immediate(op) && !op.is_lval)
+    return irop_get_imm64_ex(c->ir, op) != 0;
+  if ((v = lt_read_var(c, op)) >= 0)
+  {
+    *var = v;
+    return !lt_maybe(c, v) || (c->cur[v] & LT_NULLBITS) == LT_N_SET;
+  }
+  vreg = irop_get_vreg(op);
+  if (vreg >= 0 && irop_is_vreg_value(op) && lt_temp_valid(c, vreg))
+    return lt_tnull(c, TCCIR_DECODE_VREG_POSITION(vreg)) == LT_N_SET;
+  if ((v = lt_deref_path(c, op)) >= 0)
+  {
+    *var = v;
+    return !lt_maybe(c, v) || (c->cur[v] & LT_NULLBITS) == LT_N_SET;
+  }
+  return 0;
 }
 
 static const char *lt_null_what(int st)
@@ -3795,6 +3920,75 @@ static __attribute__((noinline)) void lt_assign_store(LtCtx *c, int i, IROperand
   }
 }
 
+/* the temp ROP holds the result of a call given the function's own choosing
+   parameter (IRLtCall.selfwd), straight or copied */
+static int lt_sel_forwarded(LtCtx *c, IROperand rop, int i)
+{
+  TCCIRState *ir = c->ir;
+  int32_t want = irop_get_vreg(rop);
+  if (want < 0 || TCCIR_DECODE_VREG_TYPE(want) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  for (int j = i - 1; j >= 0; j--)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[j];
+    const IRRegistersConfig *cfg = &irop_config[q->op];
+    IROperand d = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+    int id;
+    if (irop_is_none(d) || !irop_dest_defines_vreg(d) || irop_get_vreg(d) != want)
+      continue;
+    if (q->op == TCCIR_OP_ASSIGN && cfg->has_src1)
+    {
+      want = irop_get_vreg(tcc_ir_op_get_src1(ir, q));
+      if (want < 0 || TCCIR_DECODE_VREG_TYPE(want) != TCCIR_VREG_TYPE_TEMP)
+        return 0;
+      continue;
+    }
+    if (q->op != TCCIR_OP_FUNCCALLVAL || !cfg->has_src2)
+      return 0;
+    id = TCCIR_DECODE_CALL_ID(irop_get_imm64_ex(ir, tcc_ir_op_get_src2(ir, q)));
+    return id >= 0 && id < ir->lt_nb_calls && ir->lt_calls[id].selfwd;
+  }
+  return 0;
+}
+
+/* a return of a function whose result a parameter chooses
+   (tcc_ir_lt_sel_return): an owned value only where the parameter is null,
+   a borrow of it (or anything that is not owned) only where it is not --
+   the parameter itself and nullptr are right either way */
+static void lt_sel_return(LtCtx *c, int i, IROperand rop, int line)
+{
+  TCCIRState *ir = c->ir;
+  for (int e = 0; e < ir->lt_nb_selrets; e++)
+  {
+    const int32_t *r = &ir->lt_selrets[3 * e];
+    int kind = r[1], v, st;
+    const char *pn;
+    if (r[0] != i)
+      continue;
+    if (kind == TCC_SEL_RET_NULL || kind == TCC_SEL_RET_BORROW ||
+        (kind == TCC_SEL_RET_OWNED && lt_sel_forwarded(c, rop, i)))
+      return;
+    v = lt_map(c, r[2]);
+    st = v < 0 ? LT_N_NULL | LT_N_SET : lt_maybe(c, v) ? c->cur[v] & LT_NULLBITS : LT_N_SET;
+    pn = v >= 0 ? lt_name(c, v) : "its parameter";
+    if (st == LT_N_NULL)
+    {
+      if (kind == TCC_SEL_RET_OTHER && c->ret_owned)
+        tcc_warning_c(warn_lifetime)("%i:'%s' returns a pointer that owns nothing where '%s' is null: the result "
+                                     "must be owned",
+                                     line, funcname, pn);
+    }
+    else if (st == LT_N_SET)
+      tcc_warning_c(warn_lifetime)("%i:'%s' returns %s where '%s' is not null: the result must borrow '%s'", line,
+                                   funcname, kind == TCC_SEL_RET_OWNED ? "an owned value" : "another pointer", pn, pn);
+    else
+      tcc_warning_c(warn_lifetime)("%i:'%s' cannot tell whether '%s' is null at this return (a null '%s' gets %s, "
+                                   "any other a borrow of it): test '%s' first",
+                                   line, funcname, pn, pn, c->ret_owned ? "an owned result" : "static storage", pn);
+    return;
+  }
+}
+
 static void lt_instr(LtCtx *c, int i)
 {
   TCCIRState *ir = c->ir;
@@ -4053,6 +4247,30 @@ static void lt_instr(LtCtx *c, int i)
   }
   if (q->op == TCCIR_OP_FUNCPARAMVAL && c->report)
   {
+    /* a '?' argument choosing a borrowed result: proven tested, or the
+       call might allocate behind the caller's back */
+    int64_t enc = irop_get_imm64_ex(ir, src2);
+    int call_id = TCCIR_DECODE_CALL_ID(enc), k = TCCIR_DECODE_PARAM_IDX(enc), var;
+    IRLtCall *call = call_id < ir->lt_nb_calls ? &ir->lt_calls[call_id] : NULL;
+    if (call && !call->in_inline && (k -= call->implicit) >= 0 && k < 32 && ((call->selnn >> k) & 1) &&
+        !lt_sel_proven(c, src1, &var))
+    {
+      const char *fn = call->callee ? get_tok_str(call->callee, NULL) : "the function";
+      if (var >= 0)
+        tcc_warning_c(warn_lifetime)("%i:cannot prove argument %d of '%s' ('%s') is not null: '%s' allocates its "
+                                     "result for a null one and borrows any other; test it first, pass a buffer the "
+                                     "compiler proves non-null, or write nullptr for argument %d to get an owned "
+                                     "result to free",
+                                     line, k + 1, fn, lt_name(c, var), fn, k + 1);
+      else
+        tcc_warning_c(warn_lifetime)("%i:cannot prove argument %d of '%s' is not null: '%s' allocates its result for "
+                                     "a null one and borrows any other; test it first, pass a buffer the compiler "
+                                     "proves non-null, or write nullptr for argument %d to get an owned result to free",
+                                     line, k + 1, fn, fn, k + 1);
+    }
+  }
+  if (q->op == TCCIR_OP_FUNCPARAMVAL && c->report)
+  {
     /* a value that may be null for a parameter that may not be */
     int64_t enc = irop_get_imm64_ex(ir, src2);
     int call_id = TCCIR_DECODE_CALL_ID(enc), k = TCCIR_DECODE_PARAM_IDX(enc);
@@ -4182,8 +4400,9 @@ static void lt_instr(LtCtx *c, int i)
         uint8_t was = c->cur[v] & LT_OWNBITS;
         lt_move(c, v, (call->drop >> k) & 1, line);
         moved = v;
-        /* takes(p), the result maybe: p is the caller's again if it is null */
-        if ((call->taken & (1u << k)) && call->ret_maybe && (was & LT_OWN))
+        /* takes(p), the result maybe: p is the caller's again if it is null;
+           `!T`: if it is an error */
+        if ((call->taken & (1u << k)) && (call->ret_maybe || call->ret_err || call->ret_status) && (was & LT_OWN))
         {
           c->cur[v] |= LT_OWN;
           c->take_call[v] = call_id;
@@ -4194,6 +4413,8 @@ static void lt_instr(LtCtx *c, int i)
   else if (q->op == TCCIR_OP_RETURNVALUE)
   {
     int st = c->ret_plain_ptr ? lt_value_null(c, src1) : LT_N_SET;
+    if (c->report && ir->lt_nb_selrets)
+      lt_sel_return(c, i, src1, line);
     if ((st & LT_N_NULL) && c->report)
       tcc_warning_c(warn_lifetime)("%i:%s is returned from '%s', whose result is not '?'", line, lt_null_what(st),
                                    funcname);
@@ -4330,7 +4551,7 @@ static void lt_instr(LtCtx *c, int i)
       if (known)
       {
         c->pk |= 1u << k;
-        c->pv = (c->pv & ~(1u << k)) | ((uint32_t)(val == c->pr_k[k]) << k);
+        c->pv = (c->pv & ~(1u << k)) | ((uint32_t)(c->pr_kind[k] ? val < c->pr_k[k] : val == c->pr_k[k]) << k);
       }
       else
         c->pk &= ~(1u << k), c->pv &= ~(1u << k);
@@ -4364,6 +4585,18 @@ static void lt_instr(LtCtx *c, int i)
         c->tcall[pos] = c->tcall[s1p], c->tcall_gen[pos] = c->gen;
       else
         c->tcall_gen[pos] = 0;
+      /* `!T`: the error word of a call's result (try, catch test it) */
+      {
+        IROperand s2 = tcc_ir_op_get_src2(ir, q);
+        int tc = s1p >= 0 ? lt_tcall(c, s1p) : -1;
+        if (q->op == TCCIR_OP_SHR && tc >= 0 && tc < ir->lt_nb_calls && ir->lt_calls[tc].ret_err &&
+            irop_is_immediate(s2) && !s2.is_lval && irop_get_imm64_ex(ir, s2) == 32)
+          c->terr[pos] = tc, c->terr_gen[pos] = c->gen;
+        else if (is_copy && s1p >= 0 && irop_is_vreg_value(src1) && lt_terr(c, s1p) >= 0)
+          c->terr[pos] = c->terr[s1p], c->terr_gen[pos] = c->gen;
+        else
+          c->terr_gen[pos] = 0;
+      }
       int into = is_copy ? lt_pointer_var(c, src1) : -1;
       if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
         into = lt_pointer_var(c, src1) >= 0 ? lt_pointer_var(c, src1) : lt_pointer_var(c, src2);
@@ -4769,7 +5002,7 @@ static void lt_exit(LtCtx *c, int at_end, int line)
   {
     int v = c->nvars + k, b = c->pbase[k], drop = -1;
     if (b < 0 || b >= c->nvars || c->pidx[k] >= 0 || !lt_owned(c, v) || lt_silent(c, v) ||
-        lt_tagged_tok(c->ir->lt_vars[v].tok))
+        lt_tagged_tok(c->ir->lt_vars[v].tok) || c->ir->lt_vars[b].no_leak)
       continue;
     for (int s = 0; s < c->ir->lt_nb_selfp; s++)
       if (c->ir->lt_selfp[2 * s] == c->ir->lt_vars[b].vreg)
@@ -4858,6 +5091,24 @@ static int lt_test_var(LtCtx *c, int first, int t, IROperand a, int *also)
   return v;
 }
 
+/* A signed compare against *K as `local < K'`: *K becomes K', *TAKEN what
+   the jump taken says of it; 0 for any other condition (or K' past int32) */
+static int lt_cond_lt(int cond, int64_t *k, int *taken)
+{
+  if (cond == TOK_LT || cond == TOK_GE)
+  {
+    *taken = cond == TOK_LT;
+    return 1;
+  }
+  if ((cond == TOK_LE || cond == TOK_GT) && *k < INT32_MAX)
+  {
+    ++*k; /* i <= K is i < K + 1 */
+    *taken = cond == TOK_LE;
+    return 1;
+  }
+  return 0;
+}
+
 /* The predicate a block's last jump tests, its value on the taken edge in
    *taken_val; -1 none */
 static int lt_pred_test(LtCtx *c, int last, int *taken_val)
@@ -4871,25 +5122,32 @@ static int lt_pred_test(LtCtx *c, int last, int *taken_val)
     return -1;
   int cond = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_src1(ir, lq));
   IROperand a = tcc_ir_op_get_src1(ir, tq);
-  int64_t k = 0;
-  if (cond != TOK_EQ && cond != TOK_NE)
-    return -1;
+  int64_t k = 0, kl;
+  int kind = cond == TOK_LT || cond == TOK_GE, taken = 0, lt = 0;
   if (tq->op == TCCIR_OP_CMP)
   {
     IROperand b = tcc_ir_op_get_src2(ir, tq);
     if (!irop_is_immediate(b) || b.is_lval)
       return -1;
     k = irop_get_imm64_ex(ir, b);
+    kl = k;
+    lt = lt_cond_lt(cond, &kl, &taken); /* a loop bound (kind 2) */
   }
+  if (cond != TOK_EQ && cond != TOK_NE && !kind && !lt)
+    return -1;
   if (irop_is_none(a) || !irop_is_vreg_value(a) || lt_is_addr(a))
     return -1;
   int32_t vr = irop_get_vreg(a);
   for (int p = 0; p < c->npred; p++)
-    if (c->pr_vreg[p] == vr && c->pr_k[p] == k)
+  {
+    if (c->pr_vreg[p] != vr)
+      continue;
+    if (c->pr_kind[p] == 2 ? lt && c->pr_k[p] == kl : c->pr_k[p] == k && c->pr_kind[p] == kind)
     {
-      *taken_val = cond == TOK_EQ;
+      *taken_val = c->pr_kind[p] == 2 ? taken : kind ? cond == TOK_LT : cond == TOK_EQ;
       return p;
     }
+  }
   return -1;
 }
 
@@ -4916,6 +5174,211 @@ static void lt_edges(LtCtx *c, IRBasicBlock *bb, int last)
       c->efeas[s] = 0;
     c->eknown[s] |= 1u << p;
     c->eval[s] = (c->eval[s] & ~(1u << p)) | (val << p);
+  }
+}
+
+/* takes(p) in the callee, at `return r`: a null result leaves p to the caller
+   -- it must still be there, and does not leak here; a valid one took it.
+   The result of a takes(p) call returned as it is (`return realloc(move(p),
+   n);`, or through the local holding it) hands p over either way: null, p is
+   the caller's again, as ours says; valid, it took p.  A result that may be
+   null otherwise must not have lost p on any path (a double free at the
+   caller).  Collecting (take_mode 1) joins one context's verdict into
+   take_exit / take_bad; reporting a return reached by several contexts
+   (take_mode 2) uses what they found together, as their join forgets which
+   null went with which state of p. */
+/* takes(p, ok: 0) (OKST 1) / ok: >= 0 (2): is status VAL ok */
+static int lt_status_ok(int okst, int64_t val)
+{
+  return okst == 1 ? (int32_t)val == 0 : (int32_t)val >= 0;
+}
+
+/* `return r` in a takes(p, ok: ...) function (instruction IDX): 1 ok, 0 a
+   failure, -1 not known here -- a constant, or a local whose test on this
+   path decided it (`if (r < 0) return r;`).  *FWD: the takes call whose
+   status it is as it came (`return push(move(p));`, `r = push(...); return r;`) */
+static int lt_status_class(LtCtx *c, IROperand rop, int idx, int *fwd)
+{
+  TCCIRState *ir = c->ir;
+  int32_t vr = irop_is_none(rop) || !irop_is_vreg_value(rop) ? -1 : irop_get_vreg(rop);
+  *fwd = -1;
+  if (irop_is_immediate(rop) && !rop.is_lval)
+    return lt_status_ok(c->ret_status, irop_get_imm64_ex(ir, rop));
+  if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+  {
+    int tc = lt_tcall(c, TCCIR_DECODE_VREG_POSITION(vr));
+    if (tc >= 0 && tc < ir->lt_nb_calls && ir->lt_calls[tc].ret_status == c->ret_status)
+      *fwd = tc;
+    /* `return r;` reads r into a temp just before */
+    IRQuadCompact *dq = idx > 0 ? &ir->compact_instructions[idx - 1] : NULL;
+    IROperand dd = dq && (dq->op == TCCIR_OP_LOAD || dq->op == TCCIR_OP_ASSIGN) && irop_config[dq->op].has_dest
+                       ? tcc_ir_op_get_dest(ir, dq)
+                       : irop_make_none();
+    if (!irop_is_none(dd) && irop_get_vreg(dd) == vr)
+    {
+      IROperand s1 = tcc_ir_op_get_src1(ir, dq);
+      if (irop_is_immediate(s1) && !s1.is_lval)
+        return lt_status_ok(c->ret_status, irop_get_imm64_ex(ir, s1));
+      vr = irop_is_none(s1) || !irop_is_vreg_value(s1) || lt_is_addr(s1) ? -1 : irop_get_vreg(s1);
+    }
+    else
+      vr = -1;
+  }
+  if (vr < 0 || (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_VAR && TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM))
+    return -1;
+  if (*fwd < 0 && c->vcall && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR &&
+      TCCIR_DECODE_VREG_POSITION(vr) < c->nvcall)
+  {
+    int tc = c->vcall[TCCIR_DECODE_VREG_POSITION(vr)];
+    if (tc >= 0 && tc < ir->lt_nb_calls && ir->lt_calls[tc].ret_status == c->ret_status)
+      *fwd = tc;
+  }
+  /* what this path's tests said of it */
+  for (int p = 0; p < c->npred; p++)
+  {
+    if (c->pr_vreg[p] != vr || !((c->pk >> p) & 1))
+      continue;
+    int yes = (c->pv >> p) & 1;
+    if (c->pr_kind[p] == 0 && yes)
+      return lt_status_ok(c->ret_status, c->pr_k[p]);
+    if (c->pr_kind[p] == 0 && !yes && c->pr_k[p] == 0 && c->ret_status == 1)
+      return 0;
+    if (c->pr_kind[p] == 1 && yes)
+      return 0;
+    if (c->pr_kind[p] == 1 && !yes && c->ret_status == 2)
+      return 1;
+  }
+  return -1;
+}
+
+#define LT_TB_NULL 1  /* returns null with p gone */
+#define LT_TB_MAYBE 2 /* may return null with p gone */
+#define LT_TB_PART 4  /* ... gone on some paths only */
+#define LT_TB_ERR 8   /* `!T`: returns an error with p gone */
+#define LT_TB_FAIL 16 /* takes(p, ok: ...): returns a failure with p gone */
+#define LT_TB_UNKNOWN 32 /* ... returns a status not known to be ok or a failure */
+static void lt_takes_return(LtCtx *c, IROperand rop, int idx, int line, const char *funcname)
+{
+  if (!c->has_taken)
+    return;
+  if (c->take_mode != 2 && c->ret_err)
+  {
+    /* `!T`: the frontend says which returns are error exits (return
+       error.X, return e, a failing try, the error arm of return eu) */
+    int err = 0;
+    for (int k = 0; k < c->ir->lt_nb_errrets && !err; k++)
+      err = c->ir->lt_errrets[k] == idx;
+    for (int v = 0; v < c->nvars && err; v++)
+    {
+      if (!(c->ir->lt_vars[v].kind & LTV_TAKEN))
+        continue;
+      uint8_t st = c->cur[v] & LT_OWNBITS;
+      uint8_t bad = st & LT_MOVED ? LT_TB_ERR | (st != LT_MOVED ? LT_TB_PART : 0) : 0;
+      if (c->take_mode == 1)
+      {
+        c->take_exit[v] |= LT_UNINIT;
+        c->take_bad[v] |= bad;
+        continue;
+      }
+      c->take_bad[v] = bad;
+      c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | LT_UNINIT;
+    }
+    /* a normal exit: p must have gone (the usual leak at return) */
+    for (int v = 0; v < c->nvars && !err; v++)
+      if (c->ir->lt_vars[v].kind & LTV_TAKEN)
+      {
+        if (c->take_mode == 1)
+          c->take_exit[v] |= c->cur[v] & LT_OWNBITS;
+        else
+          c->take_bad[v] = 0;
+      }
+    if (c->take_mode == 1)
+      return;
+  }
+  else if (c->take_mode != 2 && c->ret_status)
+  {
+    int fwd, cls = lt_status_class(c, rop, idx, &fwd);
+    for (int v = 0; v < c->nvars; v++)
+    {
+      if (!(c->ir->lt_vars[v].kind & LTV_TAKEN))
+        continue;
+      uint8_t st = c->cur[v] & LT_OWNBITS, bad = 0;
+      if (fwd >= 0 && c->take_call[v] == fwd && (st & LT_OWN) && (st & LT_MOVED))
+        st = LT_UNINIT; /* the status of the call that took it: handed over either way */
+      else if (cls == 0)
+      {
+        bad = st & LT_MOVED ? LT_TB_FAIL | (st != LT_MOVED ? LT_TB_PART : 0) : 0;
+        st = LT_UNINIT;
+      }
+      else if (cls < 0)
+        bad = LT_TB_UNKNOWN, st = LT_UNINIT;
+      if (c->take_mode == 1)
+      {
+        c->take_exit[v] |= st;
+        c->take_bad[v] |= bad;
+        continue;
+      }
+      c->take_bad[v] = bad;
+      c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | st;
+    }
+    if (c->take_mode == 1)
+      return;
+  }
+  else if (c->take_mode != 2)
+  {
+    int rs = lt_value_null(c, rop);
+    int32_t rv = irop_is_none(rop) || !irop_is_vreg_value(rop) ? -1 : irop_get_vreg(rop);
+    int rcall =
+        rv >= 0 && TCCIR_DECODE_VREG_TYPE(rv) == TCCIR_VREG_TYPE_TEMP ? lt_tcall(c, TCCIR_DECODE_VREG_POSITION(rv)) : -1;
+    int rvar = rcall < 0 ? lt_read_var(c, rop) : -1;
+    for (int v = 0; v < c->nvars; v++)
+    {
+      if (!(c->ir->lt_vars[v].kind & LTV_TAKEN))
+        continue;
+      uint8_t st = c->cur[v] & LT_OWNBITS, bad = 0;
+      if ((st & LT_MOVED) && (st & LT_OWN) && (rcall >= 0 || rvar >= 0) &&
+          (rcall >= 0 ? c->take_call[v] == rcall : c->taken_by[v] == rvar && v != rvar))
+        st = LT_UNINIT;
+      else if ((rs & LT_N_NULL) && !(rs & LT_N_SET))
+      {
+        bad = st & LT_MOVED ? LT_TB_NULL : 0;
+        st = LT_UNINIT;
+      }
+      else if ((rs & LT_N_NULL) && (st & LT_MOVED))
+        bad = LT_TB_MAYBE;
+      if (bad && (c->cur[v] & LT_OWNBITS) != LT_MOVED)
+        bad |= LT_TB_PART;
+      if (c->take_mode == 1)
+      {
+        c->take_exit[v] |= st;
+        c->take_bad[v] |= bad;
+        continue;
+      }
+      c->take_bad[v] = bad;
+      c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | st;
+    }
+    if (c->take_mode == 1)
+      return;
+  }
+  for (int v = 0; v < c->nvars; v++)
+  {
+    uint8_t bad = c->take_bad[v];
+    if (!(c->ir->lt_vars[v].kind & LTV_TAKEN))
+      continue;
+    if (c->take_mode == 2)
+      c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | c->take_exit[v];
+    if ((bad & LT_TB_UNKNOWN) && !lt_silent(c, v))
+      tcc_warning_c(warn_lifetime)("%i:'%s' returns a status that may be ok or a failure here: takes(%s, ok: %s) "
+                                   "cannot tell whether it took '%s' (return a constant, or a status tested first)",
+                                   line, funcname, lt_name(c, v), c->ret_status == 1 ? "0" : ">= 0", lt_name(c, v));
+    else if (bad && !lt_silent(c, v))
+      tcc_warning_c(warn_lifetime)("%i:'%s' %s but '%s' %s %s: takes(%s) leaves it to the caller", line, funcname,
+                                   bad & LT_TB_ERR    ? "returns an error"
+                                   : bad & LT_TB_FAIL ? "returns a failure"
+                                   : bad & LT_TB_NULL ? "returns null"
+                                                      : "may return null",
+                                   lt_name(c, v), bad & LT_TB_PART ? "may have been" : "was",
+                                   c->move_drop[v] ? "freed" : "moved", lt_name(c, v));
   }
 }
 
@@ -5140,6 +5603,56 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
           }
       }
     }
+    /* `!T` takes(p): a call's error word tested (try, catch) -- an error,
+       p is the caller's again; none, the call took it */
+    int ec = ap >= 0 ? lt_terr(c, ap) : -1;
+    if (ec >= 0 && fail_taken >= 0)
+    {
+      int taken_block = target >= 0 && target < c->n ? c->cfg->instr_to_block[target] : -1;
+      for (int v = 0; v < c->nvars; v++)
+        if (c->take_call[v] == ec)
+          for (int s = 0; s <= bb->num_succs; s++)
+          {
+            int taken = s < bb->num_succs ? bb->succs[s] == taken_block : target >= c->n;
+            uint8_t *st = &out[s * c->nv + v];
+            if (!(*st & LT_OWN) || !(*st & LT_MOVED))
+              continue;
+            *st = (*st & ~LT_OWNBITS) | (taken == fail_taken ? LT_OWN : LT_MOVED);
+          }
+    }
+    /* takes(p, ok: 0 | >= 0): the status tested -- ok, the call took p; a
+       failure, p is the caller's again; a test that does not tell (`r != 0`
+       for ok: >= 0) leaves that edge as it was */
+    int simm = tq->op == TCCIR_OP_TEST_ZERO ||
+               (tq->op == TCCIR_OP_CMP && irop_is_immediate(tcc_ir_op_get_src2(ir, tq)) &&
+                !tcc_ir_op_get_src2(ir, tq).is_lval);
+    for (int k = 0; k < ntc && simm; k++)
+    {
+      int okst = tcs[k] >= 0 && tcs[k] < ir->lt_nb_calls ? ir->lt_calls[tcs[k]].ret_status : 0;
+      int on_taken = -1, on_fall = -1;
+      if (!okst)
+        continue;
+      if (cond == TOK_EQ)
+        on_taken = lt_status_ok(okst, k0), on_fall = k0 == 0 && okst == 1 ? 0 : -1;
+      else if (cond == TOK_NE)
+        on_fall = lt_status_ok(okst, k0), on_taken = k0 == 0 && okst == 1 ? 0 : -1;
+      else if (k0 == 0 && cond == TOK_LT)
+        on_taken = 0, on_fall = okst == 2 ? 1 : -1;
+      else if (k0 == 0 && cond == TOK_GE)
+        on_fall = 0, on_taken = okst == 2 ? 1 : -1;
+      int taken_block = target >= 0 && target < c->n ? c->cfg->instr_to_block[target] : -1;
+      for (int v = 0; v < c->nvars; v++)
+        if (c->take_call[v] == tcs[k])
+          for (int s = 0; s <= bb->num_succs; s++)
+          {
+            int taken = s < bb->num_succs ? bb->succs[s] == taken_block : target >= c->n;
+            int ok = taken ? on_taken : on_fall;
+            uint8_t *st = &out[s * c->nv + v];
+            if (ok < 0 || !(*st & LT_OWN) || !(*st & LT_MOVED))
+              continue;
+            *st = (*st & ~LT_OWNBITS) | (ok ? LT_MOVED : LT_OWN);
+          }
+    }
   }
 
   /* Leaving the function.  A return checks what still owns memory; falling
@@ -5173,23 +5686,8 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
     c->cur = out + exit_state * c->nv;
     if (exit_kind == 2)
       lt_events_at(c, c->n);
-    /* takes(p) in the callee: returning null leaves p to the caller -- it
-       must still be there, and does not leak here */
     if (lq->op == TCCIR_OP_RETURNVALUE)
-    {
-      int rs = lt_value_null(c, tcc_ir_op_get_src1(ir, lq));
-      if ((rs & LT_N_NULL) && !(rs & LT_N_SET))
-        for (int v = 0; v < c->nvars; v++)
-          if (c->ir->lt_vars[v].kind & LTV_TAKEN)
-          {
-            if ((c->cur[v] & LT_MOVED) && !lt_silent(c, v))
-              tcc_warning_c(warn_lifetime)("%i:'%s' returns null but '%s' %s %s: takes(%s) leaves it to the caller",
-                                           exit_line, funcname, lt_name(c, v),
-                                           (c->cur[v] & LT_OWNBITS) == LT_MOVED ? "was" : "may have been",
-                                           c->move_drop[v] ? "freed" : "moved", lt_name(c, v));
-            c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | LT_UNINIT;
-          }
-    }
+      lt_takes_return(c, tcc_ir_op_get_src1(ir, lq), last, exit_line, funcname);
     lt_exit(c, exit_kind == 2, exit_kind == 2 ? c->end_line : exit_line);
     c->cur = save;
   }
@@ -5309,8 +5807,12 @@ static void lt_find_preds(LtCtx *c)
   TCCIRState *ir = c->ir;
   int32_t cvr[64];
   int64_t cvk[64];
-  uint8_t ntest[64], nconst[64];
-  int nc = 0;
+  uint8_t ntest[64], nconst[64], cvkind[64];
+  int nc = 0, loop_preds = 0;
+  /* loop bounds only where they decide something: an out parameter's target
+     written in a loop that runs at least once */
+  for (int v = 0; v < c->nvars && !loop_preds; v++)
+    loop_preds = lt_out(c, v) && !ir->lt_vars[v].out_maybe;
   for (int i = 1; i < c->n; i++)
   {
     IRQuadCompact *lq = &ir->compact_instructions[i], *tq = &ir->compact_instructions[i - 1];
@@ -5320,8 +5822,19 @@ static void lt_find_preds(LtCtx *c)
     IROperand a = tcc_ir_op_get_src1(ir, tq);
     int64_t k = 0;
     int32_t vr;
+    int kind = 0, taken;
+    /* a status's sign, in a takes(p, ok: ...) function: `if (r < 0)`; a
+       loop's bound, where an out parameter's target must be written:
+       `for (i = 0; i < 8; i++)` */
     if (cond != TOK_EQ && cond != TOK_NE)
-      continue;
+    {
+      if (c->ret_status && (cond == TOK_LT || cond == TOK_GE))
+        kind = 1;
+      else if (loop_preds && tq->op == TCCIR_OP_CMP && lt_cond_lt(cond, &k, &taken))
+        kind = 2;
+      else
+        continue;
+    }
     if (tq->op == TCCIR_OP_CMP)
     {
       IROperand b = tcc_ir_op_get_src2(ir, tq);
@@ -5329,6 +5842,14 @@ static void lt_find_preds(LtCtx *c)
         continue;
       k = irop_get_imm64_ex(ir, b);
     }
+    if (kind == 1 && k)
+    {
+      if (!loop_preds || tq->op != TCCIR_OP_CMP)
+        continue;
+      kind = 2;
+    }
+    if (kind == 2 && !lt_cond_lt(cond, &k, &taken))
+      continue;
     if (irop_is_none(a) || !irop_is_vreg_value(a) || lt_is_addr(a) || (vr = irop_get_vreg(a)) < 0 ||
         (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_VAR && TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM) ||
         irop_get_btype(a) == IROP_BTYPE_FLOAT32 || irop_get_btype(a) == IROP_BTYPE_FLOAT64 ||
@@ -5336,16 +5857,54 @@ static void lt_find_preds(LtCtx *c)
       continue;
     int j;
     for (j = 0; j < nc; j++)
-      if (cvr[j] == vr && cvk[j] == k)
+      if (cvr[j] == vr && cvk[j] == k && cvkind[j] == kind)
         break;
     if (j == nc)
     {
       if (nc == 64)
         continue;
-      cvr[nc] = vr, cvk[nc] = k, ntest[nc] = nconst[nc] = 0, nc++;
+      cvr[nc] = vr, cvk[nc] = k, cvkind[nc] = kind, ntest[nc] = nconst[nc] = 0, nc++;
     }
     if (ntest[j] < 2)
       ntest[j]++;
+  }
+  /* takes(p): a local returned is tested by the caller (null: p is its own
+     again), so `if (q) free(p); return q;` keeps q's test apart */
+  for (int v = 0; v < c->nvars && !c->has_taken; v++)
+    c->has_taken = (ir->lt_vars[v].kind & LTV_TAKEN) != 0;
+  for (int i = 0; i < c->n && c->has_taken; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op != TCCIR_OP_RETURNVALUE || (c->inl && c->inl[i]))
+      continue;
+    IROperand a = tcc_ir_op_get_src1(ir, q);
+    int32_t vr = irop_is_none(a) || !irop_is_vreg_value(a) ? -1 : irop_get_vreg(a);
+    /* `return q;` reads q into a temp just before */
+    if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP && i > 0)
+    {
+      IRQuadCompact *dq = &ir->compact_instructions[i - 1];
+      IROperand dd = (dq->op == TCCIR_OP_LOAD || dq->op == TCCIR_OP_ASSIGN) && irop_config[dq->op].has_dest
+                         ? tcc_ir_op_get_dest(ir, dq)
+                         : irop_make_none();
+      if (!irop_is_none(dd) && irop_get_vreg(dd) == vr)
+        a = tcc_ir_op_get_src1(ir, dq), vr = irop_is_none(a) || !irop_is_vreg_value(a) ? -1 : irop_get_vreg(a);
+    }
+    if (vr < 0 || lt_is_addr(a) || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_VAR || lt_vreg_addrtaken(ir, vr))
+      continue;
+    int j;
+    for (j = 0; j < nc; j++)
+      if (cvr[j] == vr && cvk[j] == 0 && cvkind[j] == 0)
+        break;
+    if (j == nc)
+    {
+      if (nc == 64)
+        continue;
+      cvr[nc] = vr, cvk[nc] = 0, cvkind[nc] = 0, ntest[nc] = nconst[nc] = 0, nc++;
+    }
+    /* ... and so is every other test of it (`if (r < 0) return r;`) */
+    for (int k2 = 0; k2 < nc; k2++)
+      if (cvr[k2] == vr && ntest[k2] < 2)
+        ntest[k2]++;
   }
   if (!nc)
     return;
@@ -5363,10 +5922,11 @@ static void lt_find_preds(LtCtx *c)
         nconst[j] = 1;
   }
   for (int j = 0; j < nc && c->npred < 32; j++)
-    if (ntest[j] >= 2 || nconst[j])
+    if ((ntest[j] >= 2 || nconst[j]) && (cvkind[j] != 2 || nconst[j]))
     {
       c->pr_vreg[c->npred] = cvr[j];
       c->pr_k[c->npred] = cvk[j];
+      c->pr_kind[c->npred] = cvkind[j];
       c->npred++;
     }
 }
@@ -5393,6 +5953,14 @@ static int lt_result_writes_through(Sym *func, int tok)
 
 /* -Wparam-access: parameter TOK of FUNC is `unused` (yasc) or
    __attribute__((unused)): its signature is someone else's (a callback) */
+static int lt_param_chooses(Sym *func, int tok)
+{
+  for (Sym *pa = func && func->type.ref ? sym_first(func->type.ref) : NULL; pa; pa = pa->next)
+    if ((pa->v & ~SYM_FIELD) == tok)
+      return (pa->yasc & YASC_PARAM_SEL) != 0;
+  return 0;
+}
+
 static int lt_param_marked_unused(Sym *func, int tok)
 {
   for (Sym *pa = func && func->type.ref ? sym_first(func->type.ref) : NULL; pa; pa = pa->next)
@@ -5436,12 +6004,33 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   }
   if (!ir->next_instruction_index)
   {
-    /* an empty body leaves at once: only the parameters can be wrong */
-    uint8_t *st = tcc_malloc(nv + 1);
+    /* an empty body leaves at once: only the parameters can be wrong -- a
+       `drop struct T *` one's owned members too, never freed here */
+    uint8_t *st;
     memset(&c, 0, sizeof c);
     c.ir = ir;
     c.nv = c.nvars = nv;
     c.report = 1;
+    if (ir->lt_nb_dmembers)
+    {
+      c.pcap = ir->lt_nb_dmembers;
+      ir->lt_vars = tcc_realloc(ir->lt_vars, (nv + c.pcap) * sizeof(IRLtVar));
+      memset(ir->lt_vars + nv, 0, c.pcap * sizeof(IRLtVar));
+      c.pbase = tcc_malloc(c.pcap * sizeof(int32_t));
+      c.poff = tcc_malloc(c.pcap * sizeof(int32_t));
+      c.pidx = tcc_malloc(c.pcap * sizeof(int32_t));
+      c.pname = tcc_mallocz(c.pcap * sizeof(char *));
+      for (int k = 0; k < ir->lt_nb_dmembers; k++)
+        for (int b = 0; b < nv; b++)
+          if (ir->lt_vars[b].vreg == ir->lt_dmembers[k].vreg && !ir->lt_vars[b].untracked)
+          {
+            lt_path(&c, b, ir->lt_dmembers[k].offset, ir->lt_dmembers[k].tok, ir->lt_dmembers[k].owned, -1);
+            break;
+          }
+      c.nv = nv + c.npaths;
+    }
+    c.gslot = c.nv; /* no globals */
+    st = tcc_malloc(c.nv + 1);
     c.cur = st;
     lt_entry_state(&c, st);
     tcc_state->diag_noabort++;
@@ -5452,6 +6041,12 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
         lt_param_access_unwritten(ir, func, v);
     tcc_state->diag_noabort--;
     tcc_free(st);
+    for (int k = 0; k < c.npaths; k++)
+      tcc_free(c.pname[k]);
+    tcc_free(c.pname);
+    tcc_free(c.pbase);
+    tcc_free(c.poff);
+    tcc_free(c.pidx);
     lt_free_records(ir);
     return;
   }
@@ -5469,6 +6064,11 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
     c.ret_mut = rt && (rt->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && rt->ref && !(rt->ref->type.t & VT_CONSTANT);
   }
   c.ret_plain_ptr = ret_plain_ptr;
+  c.ret_err = func && func->type.ref && type_is_errunion(&func->type.ref->type);
+  if (func && func->type.ref)
+    for (Sym *pa = sym_first(func->type.ref); pa; pa = pa->next)
+      if (pa->yasc & (YASC_PARAM_OK0 | YASC_PARAM_OKGE))
+        c.ret_status = pa->yasc & YASC_PARAM_OK0 ? 1 : 2;
   if (ir->lt_nb_rostores)
   {
     c.rok = tcc_mallocz(c.n + 1);
@@ -5769,6 +6369,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   c.alias = tcc_malloc((c.nalias + 1) * sizeof(int32_t));
   c.tcall = tcc_malloc((c.nalias + 1) * sizeof(int32_t));
   c.tcall_gen = tcc_mallocz((c.nalias + 1) * sizeof(uint32_t));
+  c.terr = tcc_malloc((c.nalias + 1) * sizeof(int32_t));
+  c.terr_gen = tcc_mallocz((c.nalias + 1) * sizeof(uint32_t));
   c.palias = tcc_malloc((c.nalias + 1) * sizeof(int32_t));
   c.tnull = tcc_malloc(c.nalias + 1);
   c.tderiv = tcc_malloc((c.nalias + 1) * sizeof(int32_t));
@@ -5923,6 +6525,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   c.eval = tcc_malloc((maxs + 1) * sizeof(uint32_t));
   c.efeas = tcc_malloc(maxs + 1);
   lt_find_preds(&c);
+  c.take_exit = tcc_mallocz(c.nvars + 1);
+  c.take_bad = tcc_mallocz(c.nvars + 1);
   uint8_t *in = tcc_mallocz(c.nv + 1);
   uint8_t *reached = tcc_mallocz(nb);
   uint8_t *out = tcc_malloc((maxs + 1) * c.nv + 1);
@@ -6179,8 +6783,30 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
       c.exit_mode = any ? 1 : 2;
       c.exit_join = xjoin;
     }
+    /* a return of a takes(p) function: each context's verdict, together */
+    IRQuadCompact *bq = bb->end_idx > bb->start_idx ? &ir->compact_instructions[bb->end_idx - 1] : NULL;
+    if (cn[b] > 1 && c.has_taken && bq && bq->op == TCCIR_OP_RETURNVALUE)
+    {
+      uint32_t jk = c.pk, jv = c.pv;
+      int saved_mode = c.exit_mode;
+      c.report = 0;
+      c.exit_mode = 0;
+      c.take_mode = 1;
+      memset(c.take_exit, 0, c.nvars);
+      memset(c.take_bad, 0, c.nvars);
+      for (int m = 0; m < cn[b]; m++)
+      {
+        c.pk = bk[m], c.pv = bv[m];
+        lt_block(&c, b, bs + (size_t)m * nv, out);
+      }
+      c.pk = jk, c.pv = jv;
+      c.report = 1;
+      c.exit_mode = saved_mode;
+      c.take_mode = 2;
+    }
     lt_block(&c, b, joined, NULL);
     c.exit_mode = 0;
+    c.take_mode = 0;
   }
   /* -Wparam-access: an inout parameter wider than its body */
   for (int v = 0; v < c.nvars; v++)
@@ -6204,6 +6830,9 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
         !tcc_warn_wanted(warn_param_access) ||
         lt_param_marked_unused(func, lv->tok))
       continue;
+    /* the parameter that chooses the result: null on some returns, never written there */
+    if (!(c.io[v] & LT_IO_EXIT) && lt_param_chooses(func, lv->tok))
+      continue;
     if (!(c.io[v] & LT_IO_EXIT))
       tcc_warning_c(warn_param_access)("%i:'%s' is ?out, but every return of '%s' writes '*%s': say out", lv->line,
                                        name, funcname, name);
@@ -6223,6 +6852,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   tcc_free(c.eknown);
   tcc_free(c.eval);
   tcc_free(c.efeas);
+  tcc_free(c.take_exit);
+  tcc_free(c.take_bad);
   tcc_free(reached);
   tcc_free(out);
   tcc_free(c.scratch);
@@ -6281,6 +6912,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   tcc_free(c.inl);
   tcc_free(c.tcall);
   tcc_free(c.tcall_gen);
+  tcc_free(c.terr);
+  tcc_free(c.terr_gen);
   tcc_free(c.tout);
   tcc_free(c.out_call);
   tcc_free(c.cur);
@@ -7202,7 +7835,7 @@ static void lt_return_local_check(TCCIRState *ir, const LtCalls *calls)
       int f = 0;
       if (irop_is_none(op))
         continue;
-      if (lt_is_addr(op) || (!k && lt_lea_of_local(q, op)))
+      if (lt_is_addr(op) || (!k && lt_lea_of_local(q, op)) || (!k && lt_alloca_load(ir, op)))
         f = 1;
       else if ((vreg = irop_get_vreg(op)) >= 0 && TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_TEMP &&
                irop_is_vreg_value(op) && TCCIR_DECODE_VREG_POSITION(vreg) < nt)
@@ -7229,11 +7862,12 @@ static void lt_return_local_check(TCCIRState *ir, const LtCalls *calls)
         TCCIR_DECODE_VREG_POSITION(irop_get_vreg(dest)) < nt)
     {
       int f = 0;
-      if (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA)
+      if (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || (q->op == TCCIR_OP_LOAD && lt_alloca_load(ir, src1)))
         f = f1;
       else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
         f = f1 ? f1 : q->op == TCCIR_OP_ADD ? f2 : 0;
-      else if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2 && (id = lt_call_id(ir, calls, src2)) >= 0 && callfr[id])
+      else if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2 && (id = lt_call_id(ir, calls, src2)) >= 0 &&
+               (callfr[id] || calls->v[id].frame))
         f = 2 + id;
       frame[TCCIR_DECODE_VREG_POSITION(irop_get_vreg(dest))] = f;
     }
@@ -7253,6 +7887,22 @@ int tcc_ir_dp_wanted(void)
 {
   TCCState *s1 = tcc_state;
   return tcc_state->ir && !s1->warn_none && ((s1->warn_dangling_pointer | s1->warn_return_local_addr) & WARN_ON);
+}
+
+void tcc_ir_dp_add_frame_name(TCCIRState *ir, Sym *sym)
+{
+  if ((sym->v & SYM_FIELD) || (sym->v & ~SYM_STRUCT) >= SYM_FIRST_ANOM || ir->dp_nb_fnames >= 1024)
+    return;
+  ir->dp_fnames = lt_grow(ir->dp_fnames, 2 * ir->dp_nb_fnames, sizeof(int32_t));
+  ir->dp_fnames[2 * ir->dp_nb_fnames] = (int32_t)sym->c;
+  ir->dp_fnames[2 * ir->dp_nb_fnames + 1] = sym->v;
+  ir->dp_nb_fnames++;
+}
+
+void tcc_ir_dp_add_alloca_slot(TCCIRState *ir, int32_t off)
+{
+  ir->dp_alloca_slots = lt_grow(ir->dp_alloca_slots, ir->dp_nb_alloca_slots, sizeof(int32_t));
+  ir->dp_alloca_slots[ir->dp_nb_alloca_slots++] = off;
 }
 
 void tcc_ir_dp_add_name(TCCIRState *ir, int32_t vreg, Sym *sym)
@@ -7339,6 +7989,8 @@ static uint32_t dp_value(DpCtx *c, const IRQuadCompact *q, IROperand op, int fir
   int v;
   if (irop_is_none(op))
     return 0;
+  if (first && lt_alloca_load(c->ir, op))
+    return DP_FRAME;
   if (dp_frame_source(q, op, first))
   {
     /* &v of a followed variable (its address taken): which one */
@@ -7521,7 +8173,7 @@ static void dp_block(DpCtx *c, int b)
     }
     else if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2 && (id = lt_call_id(ir, c->calls, src2)) >= 0)
     {
-      val = c->callv[id];
+      val = c->calls->v[id].frame ? DP_FRAME : c->callv[id];
       c->callv[id] = 0;
     }
     if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_TEMP)
@@ -7617,7 +8269,8 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
     const IRRegistersConfig *cfg = &irop_config[q->op];
     IROperand dest = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
     IROperand src1 = cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
-    int frame = dp_frame_source(q, src1, 1);
+    const int aload = lt_alloca_load(ir, src1);
+    int frame = dp_frame_source(q, src1, 1) || aload;
     int32_t sv = irop_get_vreg(src1);
     int id;
     if (!frame && sv >= 0 && TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP && irop_is_vreg_value(src1) &&
@@ -7627,7 +8280,8 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
     if (q->op == TCCIR_OP_FUNCPARAMVAL && frame && (id = lt_borrowed_arg(ir, calls, tcc_ir_op_get_src2(ir, q))) >= 0)
       c.callv[id] = DP_FRAME;
     if (q->op == TCCIR_OP_FUNCCALLVAL)
-      frame = cfg->has_src2 && (id = lt_call_id(ir, calls, tcc_ir_op_get_src2(ir, q))) >= 0 && c.callv[id];
+      frame = cfg->has_src2 && (id = lt_call_id(ir, calls, tcc_ir_op_get_src2(ir, q))) >= 0 &&
+              (c.callv[id] || calls->v[id].frame);
     if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
     {
       /* a global given a frame address, or a value that may be one (a
@@ -7642,7 +8296,7 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
       if (TCCIR_DECODE_VREG_POSITION(dv) < c.ntemps)
         c.tflag[TCCIR_DECODE_VREG_POSITION(dv)] =
             (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB ||
-             q->op == TCCIR_OP_FUNCCALLVAL) &&
+             q->op == TCCIR_OP_FUNCCALLVAL || (q->op == TCCIR_OP_LOAD && aload)) &&
                     frame
                 ? DP_FRAME
                 : 0;
@@ -7716,6 +8370,412 @@ done:
   tcc_free(c.vars);
   tcc_free(c.locs);
   tcc_free(c.tflag);
+  tcc_free(c.tgen);
+  tcc_free(c.callv);
+}
+
+/* ------------------------------------------------------------------------ */
+/* -Wdangling-pointer: a pointer into a block's array or struct used after
+ * the block -- `{ char buf[8]; q = buf; } use(q);`, through a call whose
+ * result borrows from it too (`q = getcwd(buf, n)`).  One object at a time:
+ * which followed variables may hold its address while the block runs (live)
+ * and after it was left (dead).  Leaving the block's instructions
+ * [start, end) by any edge, or falling out of them, turns live into dead;
+ * a dead one dereferenced, passed, returned or stored is reported.  The way
+ * back into the block around a loop is not followed (nothing said there). */
+#define BS_LIVE 1
+#define BS_DEAD 2
+
+typedef struct BsCtx
+{
+  TCCIRState *ir;
+  IRCFG *cfg;
+  const LtCalls *calls;
+  int32_t lo, hi;  /* the object's frame bytes */
+  int start, end;  /* its block's instructions */
+  int oname;       /* its name */
+  int32_t *vars;   /* the variables followed: their vregs */
+  int nv, base, report;
+  uint32_t live, dead;
+  uint8_t *tflag;  /* temp position -> BS_*; tvar: the variable it was read from + 1 */
+  int32_t *tvar;
+  uint32_t *tgen;
+  uint32_t gen;
+  int ntemps;
+  uint8_t *callv;  /* call id -> BS_* of an argument its result borrows from */
+  uint8_t *said;   /* variable -> reported */
+} BsCtx;
+
+static int bs_in(const BsCtx *c, int i)
+{
+  return i >= c->start && i < c->end;
+}
+
+static int bs_var(const BsCtx *c, int32_t vreg)
+{
+  for (int i = 0; i < c->nv; i++)
+    if (c->vars[i] == vreg)
+      return i;
+  return -1;
+}
+
+/* what a vreg holds: BS_* (*var: the followed variable it came from, or -1) */
+static int bs_vreg(BsCtx *c, int32_t vreg, int *var)
+{
+  int v;
+  *var = -1;
+  if (vreg < 0)
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_TEMP)
+  {
+    int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+    if (pos >= c->ntemps || c->tgen[pos] != c->gen)
+      return 0;
+    *var = c->tvar[pos] - 1;
+    return c->tflag[pos];
+  }
+  if (TCCIR_DECODE_VREG_TYPE(vreg) != TCCIR_VREG_TYPE_VAR || (v = bs_var(c, vreg)) < c->base || v >= c->base + 32)
+    return 0;
+  *var = v;
+  return (c->dead >> (v - c->base)) & 1 ? BS_DEAD : (c->live >> (v - c->base)) & 1 ? BS_LIVE : 0;
+}
+
+/* an operand's value (not memory it names) */
+static int bs_value(BsCtx *c, const IRQuadCompact *q, IROperand op, int first, int *var)
+{
+  *var = -1;
+  if (irop_is_none(op))
+    return 0;
+  if (lt_is_addr(op) || (first && lt_lea_of_local(q, op)))
+  {
+    int32_t off = irop_get_stack_offset(op);
+    return off >= c->lo && off < c->hi ? BS_LIVE : 0;
+  }
+  if (!irop_is_vreg_value(op))
+    return 0;
+  return bs_vreg(c, irop_get_vreg(op), var);
+}
+
+static void bs_report(BsCtx *c, int var, int line)
+{
+  const char *o = get_tok_str(c->oname, NULL);
+  if (!c->report)
+    return;
+  if (var >= 0)
+  {
+    const IRLtVar *n = dp_name(c->ir, c->vars[var]);
+    if (c->said[var])
+      return;
+    c->said[var] = 1;
+    if (n)
+    {
+      tcc_warning_c(warn_dangling_pointer)("%i:'%s' points into '%s', whose scope has ended", line,
+                                           get_tok_str(n->tok, NULL), o);
+      return;
+    }
+  }
+  tcc_warning_c(warn_dangling_pointer)("%i:a pointer into '%s' is used after its scope has ended", line, o);
+}
+
+/* a memory operand through a pointer that is dead */
+static void bs_deref(BsCtx *c, IROperand op, int line)
+{
+  int var;
+  if (!irop_is_none(op) && op.is_lval && irop_get_tag(op) == IROP_TAG_VREG &&
+      bs_vreg(c, irop_get_vreg(op), &var) == BS_DEAD)
+    bs_report(c, var, line);
+}
+
+static void bs_kill(BsCtx *c)
+{
+  c->dead |= c->live;
+  c->live = 0;
+}
+
+static void bs_block(BsCtx *c, int b)
+{
+  TCCIRState *ir = c->ir;
+  IRBasicBlock *bb = &c->cfg->blocks[b];
+  c->gen++;
+  for (int i = bb->start_idx; i < bb->end_idx; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *cfg = &irop_config[q->op];
+    IROperand dest = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+    IROperand src1 = cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
+    IROperand src2 = cfg->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none();
+    int var1, var2, id;
+    int v1, v2;
+    if (i > bb->start_idx && bs_in(c, i - 1) && !bs_in(c, i))
+      bs_kill(c);
+    v1 = bs_value(c, q, src1, 1, &var1);
+    v2 = bs_value(c, q, src2, 0, &var2);
+    bs_deref(c, src1, q->line_num);
+    bs_deref(c, src2, q->line_num);
+    bs_deref(c, dest, q->line_num);
+    /* passed on, returned, stored: used */
+    if ((q->op == TCCIR_OP_FUNCPARAMVAL || q->op == TCCIR_OP_RETURNVALUE ||
+         (q->op == TCCIR_OP_STORE && (irop_is_none(dest) || !irop_dest_defines_vreg(dest)))) &&
+        v1 == BS_DEAD)
+      bs_report(c, var1, q->line_num);
+    if (q->op == TCCIR_OP_FUNCPARAMVAL && v1 == BS_LIVE && (id = lt_borrowed_arg(ir, c->calls, src2)) >= 0 &&
+        !lt_borrowed_deref(ir, c->calls, src2))
+      c->callv[id] = BS_LIVE;
+
+    if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
+      continue;
+    int32_t vreg = irop_get_vreg(dest);
+    int val = 0, from = -1;
+    if (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_STORE ||
+        (q->op == TCCIR_OP_LOAD && !(src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG)))
+      val = v1, from = var1;
+    else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
+    {
+      if (v1)
+        val = v1, from = var1;
+      else if (q->op == TCCIR_OP_ADD)
+        val = v2, from = var2;
+    }
+    else if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2 && (id = lt_call_id(ir, c->calls, src2)) >= 0)
+    {
+      val = c->callv[id];
+      c->callv[id] = 0;
+    }
+    if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_TEMP)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+      if (pos < c->ntemps)
+      {
+        c->tflag[pos] = (uint8_t)val;
+        c->tvar[pos] = from + 1;
+        c->tgen[pos] = c->gen;
+      }
+      continue;
+    }
+    int v = TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR ? bs_var(c, vreg) : -1;
+    if (v < c->base || v >= c->base + 32)
+      continue;
+    uint32_t bit = 1u << (v - c->base);
+    c->live &= ~bit;
+    c->dead &= ~bit;
+    if (val == BS_LIVE)
+      c->live |= bit;
+    else if (val == BS_DEAD)
+      c->dead |= bit;
+  }
+}
+
+/* the result of a call given the function's own choosing parameter
+   (IRLtCall.selfwd) is that buffer or an allocation, as the function's own
+   result is: it goes back as it is, never kept, freed or passed */
+static void lt_selfwd_check(TCCIRState *ir, const LtCalls *calls)
+{
+  int n = ir->next_instruction_index, nt = ir->next_temporary_variable, any = 0;
+  int32_t *fwd; /* temp position -> call id + 1 of the forwarded result it holds */
+  for (int k = 0; k < calls->n && !any; k++)
+    any = calls->v[k].noted && calls->v[k].selfwd;
+  if (!any || !n)
+    return;
+  fwd = tcc_mallocz((nt + 1) * sizeof(int32_t));
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *cfg = &irop_config[q->op];
+    IROperand d = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+    IROperand ops[2] = {cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none(),
+                        cfg->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none()};
+    int32_t dv = !irop_is_none(d) && irop_dest_defines_vreg(d) ? irop_get_vreg(d) : -1;
+    int dtemp = dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP && TCCIR_DECODE_VREG_POSITION(dv) < nt;
+    int id;
+    for (int s = 0; s < 2; s++)
+    {
+      int32_t sv = irop_is_none(ops[s]) ? -1 : irop_get_vreg(ops[s]);
+      if (q->op == TCCIR_OP_FUNCCALLVAL || sv < 0 || TCCIR_DECODE_VREG_TYPE(sv) != TCCIR_VREG_TYPE_TEMP ||
+          TCCIR_DECODE_VREG_POSITION(sv) >= nt || !fwd[TCCIR_DECODE_VREG_POSITION(sv)])
+        continue;
+      if (q->op == TCCIR_OP_RETURNVALUE && !s)
+        continue;
+      if (q->op == TCCIR_OP_ASSIGN && !s && dtemp)
+      {
+        fwd[TCCIR_DECODE_VREG_POSITION(dv)] = fwd[TCCIR_DECODE_VREG_POSITION(sv)];
+        continue;
+      }
+      {
+        int callee = calls->v[fwd[TCCIR_DECODE_VREG_POSITION(sv)] - 1].callee;
+        tcc_warning_c(warn_lifetime)("%i:the result of '%s' is either the buffer '%s' was given or an allocation: "
+                                     "'%s' returns it as it is, or tests the buffer before the call",
+                                     q->line_num, callee ? get_tok_str(callee, NULL) : "the call", funcname, funcname);
+      }
+      fwd[TCCIR_DECODE_VREG_POSITION(sv)] = 0;
+    }
+    if (q->op == TCCIR_OP_FUNCCALLVAL && dv >= 0 && cfg->has_src2 && (id = lt_call_id(ir, calls, ops[1])) >= 0 &&
+        calls->v[id].selfwd)
+    {
+      if (dtemp)
+        fwd[TCCIR_DECODE_VREG_POSITION(dv)] = id + 1;
+      else
+        tcc_warning_c(warn_lifetime)("%i:the result of '%s' is either the buffer '%s' was given or an allocation: "
+                                     "'%s' returns it as it is, or tests the buffer before the call",
+                                     q->line_num, calls->v[id].callee ? get_tok_str(calls->v[id].callee, NULL)
+                                                                       : "the call",
+                                     funcname, funcname);
+    }
+    else if (dtemp && q->op != TCCIR_OP_ASSIGN)
+      fwd[TCCIR_DECODE_VREG_POSITION(dv)] = 0;
+  }
+  tcc_free(fwd);
+}
+
+static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
+{
+  BsCtx c;
+  int n = ir->next_instruction_index;
+  if (!n || !ir->dp_nb_fnames || !ir->frame_obj_count)
+    return;
+  memset(&c, 0, sizeof c);
+  c.ir = ir;
+  c.calls = calls;
+  c.ntemps = ir->next_temporary_variable;
+  for (int k = 0; k < ir->frame_obj_count; k++)
+  {
+    const int32_t *o = &ir->frame_objs[FRAME_OBJ_WORDS * k];
+    int e = o[3] >> 4, name = 0;
+    if (!o[4] || !e || e >= (1 << 26) || e - 1 >= n || o[4] - 1 >= e - 1 || o[2] <= 0)
+      continue;
+    for (int f = 0; f < ir->dp_nb_fnames; f++)
+      if (ir->dp_fnames[2 * f] == o[0])
+        name = ir->dp_fnames[2 * f + 1];
+    if (!name)
+      continue;
+    c.lo = o[0], c.hi = o[0] + o[2];
+    c.start = o[4] - 1, c.end = e - 1;
+    c.oname = name;
+    /* the variables that may be given its address: a linear look, twice
+       for copies between them (the dataflow decides where) */
+    if (!c.tflag)
+    {
+      c.tflag = tcc_mallocz(c.ntemps + 1);
+      c.tvar = tcc_mallocz((c.ntemps + 1) * sizeof(int32_t));
+      c.tgen = tcc_mallocz((c.ntemps + 1) * sizeof(uint32_t));
+      c.callv = tcc_mallocz(calls->n + 1);
+    }
+    c.nv = 0;
+    for (int pass = 0; pass < 2; pass++)
+    {
+      memset(c.tflag, 0, c.ntemps + 1);
+      memset(c.callv, 0, calls->n + 1);
+      for (int i = 0; i < n; i++)
+      {
+        IRQuadCompact *q = &ir->compact_instructions[i];
+        const IRRegistersConfig *cfg = &irop_config[q->op];
+        IROperand dest = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+        IROperand src1 = cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
+        IROperand src2 = cfg->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none();
+        int has = 0, id;
+        for (int s = 0; s < 2 && !has; s++)
+        {
+          IROperand op = s ? src2 : src1;
+          int32_t sv;
+          if (irop_is_none(op))
+            continue;
+          if (lt_is_addr(op) || (!s && lt_lea_of_local(q, op)))
+            has = irop_get_stack_offset(op) >= c.lo && irop_get_stack_offset(op) < c.hi;
+          else if (irop_is_vreg_value(op) && (sv = irop_get_vreg(op)) >= 0)
+            has = TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP
+                      ? TCCIR_DECODE_VREG_POSITION(sv) < c.ntemps && c.tflag[TCCIR_DECODE_VREG_POSITION(sv)]
+                      : bs_var(&c, sv) >= 0;
+          if (s && q->op != TCCIR_OP_ADD)
+            has = 0;
+        }
+        if (q->op == TCCIR_OP_FUNCPARAMVAL && has && (id = lt_borrowed_arg(ir, calls, src2)) >= 0)
+          c.callv[id] = 1;
+        if (q->op == TCCIR_OP_FUNCCALLVAL)
+          has = cfg->has_src2 && (id = lt_call_id(ir, calls, src2)) >= 0 && c.callv[id];
+        else if (!(q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ADD ||
+                   q->op == TCCIR_OP_SUB || q->op == TCCIR_OP_LOAD))
+          has = 0;
+        if (!has || irop_is_none(dest) || !irop_dest_defines_vreg(dest))
+          continue;
+        int32_t dv = irop_get_vreg(dest);
+        if (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP)
+        {
+          if (TCCIR_DECODE_VREG_POSITION(dv) < c.ntemps)
+            c.tflag[TCCIR_DECODE_VREG_POSITION(dv)] = 1;
+        }
+        else if (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_VAR && bs_var(&c, dv) < 0)
+        {
+          c.vars = lt_grow(c.vars, c.nv, sizeof(int32_t));
+          c.vars[c.nv++] = dv;
+        }
+      }
+    }
+    if (!c.nv)
+      continue;
+    if (!c.cfg)
+    {
+      c.cfg = tcc_ir_cfg_build(ir);
+      if (!c.cfg)
+        break;
+      tcc_ir_cfg_compute_rpo(c.cfg);
+    }
+    int nb = c.cfg->num_blocks;
+    uint32_t *in_l = tcc_malloc(nb * sizeof(uint32_t)), *in_d = tcc_malloc(nb * sizeof(uint32_t));
+    uint8_t *reached = tcc_malloc(nb);
+    c.said = tcc_mallocz(c.nv);
+    tcc_state->diag_noabort++;
+    for (c.base = 0; c.base < c.nv; c.base += 32)
+    {
+      memset(in_l, 0, nb * sizeof(uint32_t));
+      memset(in_d, 0, nb * sizeof(uint32_t));
+      memset(reached, 0, nb);
+      memset(c.callv, 0, calls->n + 1);
+      reached[0] = 1;
+      c.report = 0;
+      for (int changed = 1; changed;)
+      {
+        changed = 0;
+        for (int r = 0; r < c.cfg->rpo_count; r++)
+        {
+          int b = c.cfg->rpo_order[r];
+          IRBasicBlock *bb = &c.cfg->blocks[b];
+          if (!reached[b])
+            continue;
+          c.live = in_l[b];
+          c.dead = in_d[b];
+          bs_block(&c, b);
+          int leaves = bb->end_idx > bb->start_idx && bs_in(&c, bb->end_idx - 1);
+          for (int s = 0; s < bb->num_succs; s++)
+          {
+            int t = bb->succs[s];
+            uint32_t l = c.live, d = c.dead;
+            if (leaves && !bs_in(&c, c.cfg->blocks[t].start_idx))
+              d |= l, l = 0;
+            if ((in_l[t] | l) != in_l[t] || (in_d[t] | d) != in_d[t] || !reached[t])
+              in_l[t] |= l, in_d[t] |= d, reached[t] = 1, changed = 1;
+          }
+        }
+      }
+      c.report = 1;
+      for (int b = 0; b < nb; b++)
+        if (reached[b])
+        {
+          c.live = in_l[b];
+          c.dead = in_d[b];
+          bs_block(&c, b);
+        }
+    }
+    tcc_state->diag_noabort--;
+    tcc_free(c.said);
+    c.said = NULL;
+    tcc_free(in_l);
+    tcc_free(in_d);
+    tcc_free(reached);
+  }
+  if (c.cfg)
+    tcc_ir_cfg_free(c.cfg);
+  tcc_free(c.vars);
+  tcc_free(c.tflag);
+  tcc_free(c.tvar);
   tcc_free(c.tgen);
   tcc_free(c.callv);
 }
@@ -9000,6 +10060,12 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
     c.allowed = (rt->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (rq & YASC_VIEW) && !(rq & YASC_UNCHECKED)
                     ? (uint64_t)type_borrows(rt) & VE_ARGS
                     : ~0ull;
+    /* the parameter that chooses the result: a borrow of it is the answer
+       for a non-null one (lt_sel_return holds each return to that) */
+    int k = 0;
+    for (Sym *pa = sym_first(func->type.ref); pa && k < 64; pa = pa->next, k++)
+      if (pa->yasc & YASC_PARAM_SEL)
+        c.allowed |= 1ull << k;
   }
   /* the variables that may get such a value: copies of a followed variable
      or of a temp holding one, until no more appear */
@@ -9543,7 +10609,7 @@ void tcc_ir_dealloc_check(TCCIRState *ir)
       if (call && call->known && !call->in_inline && (k -= call->implicit) >= 0 && k < 32 &&
           (call->drop & (1u << k)))
       {
-        int p = call->drop_dealloc ? call->drop_dealloc : call->callee;
+        int p = call->drop_dealloc ? call->drop_dealloc : yasc_dealloc_tok(call->callee);
         if (p && p != d)
         {
           if (var >= 0)
@@ -10334,7 +11400,7 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
           if ((call->owned >> k) & 1)
           {
             /* released: by the deallocator its type names (owned(fclose))? */
-            int p = call->drop_dealloc ? call->drop_dealloc : call->callee;
+            int p = call->drop_dealloc ? call->drop_dealloc : yasc_dealloc_tok(call->callee);
             if (((call->drop >> k) & 1) && c->report && !c->it[x].silent && c->it[x].dealloc && p &&
                 p != c->it[x].dealloc)
               tcc_warning_c(warn_lifetime)("%i:'%s' is released by %s, not %s", line, c->it[x].name,
@@ -10354,7 +11420,7 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
         else if (sc_addr(c, src1, &off) && ((call->dropobj >> k) & 1))
         {
           /* regfree(&re): the object is released -- by its own deallocator? */
-          int p = call->dropobj_dealloc ? call->dropobj_dealloc : call->callee;
+          int p = call->dropobj_dealloc ? call->dropobj_dealloc : yasc_dealloc_tok(call->callee);
           for (x = 0; x < c->ni; x++)
             if (!c->untracked[x] && (c->it[x].kind & LTV_OBJECT) && c->it[x].base <= off &&
                 off < c->it[x].base + c->it[x].base_size)
@@ -13151,7 +14217,11 @@ void tcc_ir_flow_checks(TCCIRState *ir, Sym *func)
       (func->type.ref->type.t & VT_BTYPE) == VT_PTR)
     lt_return_local_check(ir, &calls);
   if (tcc_ir_dp_wanted())
+  {
     lt_dangling_check(ir, func, &calls);
+    lt_block_scope_check(ir, &calls);
+  }
+  lt_selfwd_check(ir, &calls);
   tcc_free(calls.v);
   tcc_max_errors_stop(tcc_state);
 }

@@ -2701,6 +2701,15 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     ra_fuse_umaal(ir);
   tcc_ir_dump_after_pass(ir, "ra:umaal");
 
+  /* Float product + add/sub -> VFMA/VFMS/VFNMS, where the source lets them
+   * contract (opt/ra/fma_fusion.c).  Unseen by every pass before, as UMAAL. */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:fma") && ra_fuse_fma(ir))
+    tcc_ir_dump_after_pass(ir, "ra:fma");
+  /* Sign-extended halfwords into MUL / MLA -> SMUL<x><y> / SMLA<x><y> (DSP
+   * extension), the extensions dropped.  After ra:umaal for the same reason. */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:smulxy") && ra_fuse_smulxy(ir))
+    tcc_ir_dump_after_pass(ir, "ra:smulxy");
+
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:bump_sink") && ra_bump_sink(ir))
     tcc_ir_dump_after_pass(ir, "ra:bump_sink");
 

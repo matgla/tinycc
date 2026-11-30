@@ -118,16 +118,21 @@ static __attribute__((noinline)) void vstore_w1c_end(IRW1cNote *w, int from)
 
 /* yasc, for the lifetime check: LT_RO_LOCAL when D is a plain local pointer
    (a view, not owned, regular C or a parameter) whose target is not const --
-   it may take a read-only value; LT_RO_CONSTDEST when D is memory (not a
-   variable) of a pointer type whose target is const -- a read-only value may
-   go there; else 0 */
+   it may take a read-only value; LT_RO_CONSTDEST when a read-only value may
+   go there and nothing is ever written through it: D is memory (not a
+   variable) of a pointer type whose target is const, or D is not a pointer
+   at all -- what is stored there is a value, no level of which to write
+   through; else 0 */
 static int vstore_ro_kind(SValue *d)
 {
-  int q;
-  if ((d->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !d->type.ref || !(d->r & VT_LVAL))
+  int is_var, q;
+  if (!(d->r & VT_LVAL))
     return 0;
+  is_var = (d->r & VT_VALMASK) == VT_LOCAL && d->vr >= 0 && TCCIR_DECODE_VREG_TYPE(d->vr) == TCCIR_VREG_TYPE_VAR;
+  if ((d->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !d->type.ref)
+    return is_var ? 0 : LT_RO_CONSTDEST;
   q = type_yasc(&d->type);
-  if ((d->r & VT_VALMASK) == VT_LOCAL && d->vr >= 0 && TCCIR_DECODE_VREG_TYPE(d->vr) == TCCIR_VREG_TYPE_VAR)
+  if (is_var)
     return (q & YASC_VIEW) && !(q & (YASC_OWNED | YASC_UNCHECKED)) && !(d->type.ref->type.t & VT_CONSTANT) ? LT_RO_LOCAL
                                                                                                          : 0;
   return (d->type.ref->type.t & VT_CONSTANT) ? LT_RO_CONSTDEST : 0;

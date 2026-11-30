@@ -298,6 +298,12 @@ void tcc_ir_free(TCCIRState *ir)
     ir->bfi_params = NULL;
     ir->bfi_params_len = 0;
   }
+  if (ir->fp_contract_bits)
+  {
+    tcc_free(ir->fp_contract_bits);
+    ir->fp_contract_bits = NULL;
+    ir->fp_contract_len = 0;
+  }
 
   tcc_free(ir->codegen_return_jump_addrs);
   ir->codegen_return_jump_addrs = NULL;

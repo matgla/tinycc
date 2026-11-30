@@ -108,6 +108,11 @@ typedef struct PlainParam
   int own_line, maybe_line;
   int own_via, maybe_via; /* through this alias (a token), 0: itself */
   char spell[64];         /* "char *": the pointer, for an error with no name */
+  /* a diagnostic about the local's own pointer that waits for the body:
+     said when the local stays a view, dropped when its own error comes
+     (yasc_pp_defer_addr) */
+  char *defer_msg;
+  int defer_line;
 } PlainParam;
 static PlainParam *pp;
 static int pp_nb, pp_cap, pp_ids;
@@ -168,17 +173,33 @@ static void pp_fixits(int i, const char *name, const char *kw, const char *note,
   tcc_fixit_next_alt(pp_alt_word, cnst ? FIXIT_REPLACE_FIRST : FIXIT_REPLACE, pp_alt_text);
 }
 
+static void pp_report_deferred(int i, int say)
+{
+  if (say && pp[i].defer_msg)
+    tcc_warning_c(warn_lifetime)("%i:%s", pp[i].defer_line, pp[i].defer_msg);
+  tcc_free(pp[i].defer_msg);
+  pp[i].defer_msg = NULL;
+}
+
 static void pp_report(int i)
 {
   const char *name = pp[i].tok ? get_tok_str(pp[i].tok, NULL) : NULL;
   int f = pp[i].flags, n;
   if (pp[i].state == PPS_ALIAS)
+  {
+    pp_report_deferred(i, 1);
     return;
+  }
   /* a local pointer the body does not own is the `view` it was while the
      body was parsed (declarator.c): no error.  The checks followed it as a
      written one (null stored into it: lifetime.c says `* maybe`). */
   if (pp[i].state == PPS_BODY && pp[i].is_local && pp[i].ptr_local && name && !(f & PP_OWN))
+  {
+    pp_report_deferred(i, 1);
     return;
+  }
+  /* its own error comes: the fix-it settles what waited */
+  pp_report_deferred(i, 0);
   /* an error: the flow checks say nothing more of it */
   if (pp[i].state == PPS_BODY && pp[i].is_local)
     tcc_ir_lt_silence(tcc_state->ir, pp[i].local_vr);
@@ -595,6 +616,33 @@ static void pp_set_via(int i, int how, int via, int depth)
 static void pp_set(int i, int how)
 {
   pp_set_via(i, how, 0, 0);
+}
+
+/* SV is the address of a followed local (`&line`) and MSG at LINE is about
+   that local's own pointer (assign_check.c: null may be stored into it, and
+   it does not say '?').  Its type is the body's to decide: when the body
+   owns it, its own error and fix-it (`*?owned`: the address handed there
+   says it may be null) say it all; when it stays a view, MSG is said at the
+   end of the body.  1: it waits here. */
+int yasc_pp_defer_addr(const SValue *sv, int line, const char *msg)
+{
+  /* the address, maybe in a register by now: its target is the local's type */
+  if (!sv->sym || (sv->r & VT_LVAL) || (sv->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !sv->type.ref ||
+      pointed_type((CType *)&sv->type)->ref != sv->sym->type.ref || tcc_state->in_inline_expansion)
+    return 0;
+  for (int i = pp_nb; i-- > 0;)
+    if (pp[i].state == PPS_BODY && pp[i].is_local && pp[i].ptr_local && pp[i].local == sv->sym &&
+        pp_same_local(i, sv->sym->vreg, sv->sym->c))
+    {
+      pp_set(i, PP_MAYBESRC);
+      if (!pp[i].defer_msg)
+      {
+        pp[i].defer_msg = tcc_strdup(msg);
+        pp[i].defer_line = line;
+      }
+      return 1;
+    }
+  return 0;
 }
 
 /* SV, argument IDX (from 0) of a call of FSYM (NULL: through a pointer),

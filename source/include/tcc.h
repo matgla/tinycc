@@ -862,6 +862,20 @@ struct Sym
    it is written), but a return may leave *p unwritten: callers do not count
    it as written, nor as read */
 #define YASC_PARAM_OUTMAYBE 0x04
+/* on a function type's parameter Sym: `int takes(p, ok: 0) f(...)` -- the
+   int result says whether p was taken: ok when it is 0 (OK0) or >= 0 (OKGE),
+   a failure otherwise (p is still the caller's) */
+#define YASC_PARAM_OK0 0x08
+#define YASC_PARAM_OKGE 0x10
+/* on a function type's parameter Sym: `const? char **endptr` -- its base
+   type's const is the caller's: an argument with it or without it (C23's
+   QChar), and the C header gets a _Generic twin (decl/module.c) */
+#define YASC_PARAM_QCONST 0x40
+/* on a function type's parameter Sym: `T *?@(p ? borrows(p) : owned(free))
+   f(?out T p[?n], ...)` -- p chooses the result: a null argument (nullptr
+   written) gets the declared result (owned), any other borrows p, and the
+   caller must prove it is not null (getcwd, realpath, tmpnam) */
+#define YASC_PARAM_SEL 0x20
 /* yasc modules (decl/module.c), in Sym.ymod of a file-scope identifier Sym or
    a struct/union/enum tag Sym: declared by the module itself, and exported */
 #define YASC_MODULE_OWN 0x01
@@ -871,6 +885,9 @@ struct Sym
    importers know it as MODULE.tag (tag Syms only: -Wunused-* never marks one) */
 #define YASC_MODULE_TAG 0x08
 #define YASC_SLICE_NODE 0x80  /* a slice type's node (expr/yasc_slices.c): its type the element */
+/* an export of the module's `export public { ... }` (file-scope identifier and
+   tag Syms, never slice nodes): its C header is the installed one */
+#define YASC_EXPORT_PUBLIC 0x80
 /* -Wunused-* (frontend/gen/core/unused.c), in Sym.ymod of a variable, a
    parameter, a function or a label: set only while unused_on */
 #define SYM_UNUSED_TRACK 0x08 /* reported if still unused when its scope (or the unit) ends */
@@ -1001,12 +1018,15 @@ ST_FUNC void yasc_requalify(CType *type, int yasc);
 
 /* yasc `borrows(...)`: where a view points.  On a pointer node, in its vreg
  * (-1 on every other one), part of the node's identity: the positions of a
- * function's parameters its result points into, and static storage.  Only a
- * function's result type is read this way (its own, or a callee's); a copy
- * of the type elsewhere carries the bits along unread. */
+ * function's parameters its result points into, static storage, and the
+ * caller's frame (`borrows(frame)`: alloca's memory, gone when the calling
+ * function returns).  Only a function's result type is read this way (its
+ * own, or a callee's); a copy of the type elsewhere carries the bits along
+ * unread. */
 #define YASC_BORROWS_STATIC (1 << 28)
-#define YASC_BORROWS_ARGS ((1 << 28) - 1)
-#define YASC_BORROWS_MAX_PARAMS 28
+#define YASC_BORROWS_FRAME (1 << 27)
+#define YASC_BORROWS_ARGS ((1 << 27) - 1)
+#define YASC_BORROWS_MAX_PARAMS 27
 #define type_borrows(type)                                                                                             \
   ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref && (type)->ref->vreg > 0 &&                          \
     (type)->ref->vreg < (1 << 29))                                                                                     \
@@ -1059,7 +1079,7 @@ ST_FUNC void yasc_struct_result_bind(int name, int code); /* function NAME's res
 ST_FUNC int yasc_struct_result_code(int name);         /* -1: none recorded */
 ST_DATA int yasc_sbind_pending, yasc_sbind_static, yasc_sbind_nb, yasc_sbind_names[4];
 ST_DATA Sym yasc_static_bound; /* SValue.sym of a call result bound to static storage */
-ST_DATA int yasc_borrows_field_ok, yasc_field_bnb, yasc_field_bstatic, yasc_field_bnames[28];
+ST_DATA int yasc_borrows_field_ok, yasc_field_bnb, yasc_field_bstatic, yasc_field_bnames[YASC_BORROWS_MAX_PARAMS];
 /* yasc `static T *?borrows(owner) g;`: a file-scope global whose pointer
  * points into what the global OWNER (an owned pointer) owns.  By the
  * global's Sym, for the unit (declarator.c); ir/lifetime.c gb_check keeps
@@ -1154,7 +1174,10 @@ typedef struct SymLocalFacts
   unsigned char deprecated;    /* -Wdeprecated-declarations at each use */
   unsigned char yasc_unsafe;   /* -Wyasc-unsafe-call: yasc code calls it only inside unsafe */
   int yasc_unsafe_msg;         /* what to use instead: a token, or 0 */
+  unsigned char unimplemented; /* yasc_unimplemented("why"): -Wunimplemented-call */
+  int unimplemented_msg;       /* why it is not implemented: a token, or 0 */
   unsigned char unused_result; /* ATTR_WUR / ATTR_NODISCARD: -Wunused-result */
+  unsigned char discardable;   /* yasc @discard: its result may be dropped (no "use every result") */
   unsigned char fmt_kind, fmt_idx, fmt_first; /* format(): -Wformat */
   unsigned char fmt_arg;                      /* format_arg(n): the result is argument n's format */
   unsigned char tainted_result;                /* tainted_result: -Wtainted-format (ir/taint.c) */
@@ -1222,6 +1245,7 @@ void yasc_capi_call_masks(struct Sym *ftype, int *ret, uint32_t *out, uint32_t *
 int objsize_alloc_size_args(struct Sym *fsym, int *a, int *b); /* ir/bounds.c: an allocator's size arguments */
 int objsize_dealloc_arg(struct Sym *fsym); /* ir/bounds.c: the argument a deallocator releases */
 void type_to_str(char *buf, int buf_size, CType *type, const char *varstr); /* gen/type: gcc's spelling of a type */
+extern int type_to_str_c_only; /* type_to_str leaves yasc's pointer words out: a C header's spelling */
 const SymLocalFacts *sym_facts_get(const struct Sym *s);
 #define SYM_FACTS(s) sym_facts_get(s)
 SymLocalFacts *sym_facts(struct Sym *s);
@@ -1285,6 +1309,7 @@ typedef struct SectionSpill
   int fd, src_fd;
   const char *src_path;
   char *path;
+  int unlinked; /* path removed already, the file lives on through fd (Unix host) */
 } SectionSpill;
 
 /* Where one object's relocations for a function are, and how to read them
@@ -1453,6 +1478,8 @@ typedef struct YaffImportLib
 #define MACRO_JOIN 2 /* macro uses ## */
 #define MACRO_YASC 4 /* defined in yasc code: its expansion is yasc too */
 #define MACRO_SYS 8  /* defined in a system header: warnings in its expansion are quiet (gcc) */
+#define MACRO_CONSTEXPR 16 /* a `constexpr` constant: the compiler made this
+                              macro, a yasc source may not #undef or redefine it */
 
 /* field 'Sym.r' for C labels */
 #define LABEL_DEFINED 0  /* label is defined */
@@ -1497,7 +1524,9 @@ typedef struct BufferedFile
   int prev_tok_flags;     /* saved tok_flags */
   char filename[1024];    /* filename */
   char *true_filename;    /* filename not modified by # line directive */
-  int col_base;           /* -fstack-usage: bytes of the current line before buffer[0] */
+  int line_delta;         /* the text's own line = line_num + line_delta (a #line moved it) */
+  struct CString *src_copy; /* stdin: the text read so far, for reading lines back (pp_file_lines) */
+  int col_base;          /* -fstack-usage: bytes of the current line before buffer[0] */
   unsigned char unget[4];
   unsigned char yasc;      /* this file is yasc (see TCCState.yasc) */
   unsigned char sys;       /* found on a system include path (or next to such a header) */
@@ -1587,7 +1616,10 @@ typedef struct AttributeDef
   char attr_mode;   /* __attribute__((__mode__(...))) */
   unsigned short yasc; /* yasc qualifiers written before the type: out, inout, in, drop, view */
   unsigned char yslice; /* yasc `[]T` (1) or `[:0]T` (2): the declarator wraps the type */
+  int ytakes;           /* yasc takes(NAME) after a result's type with no '*' (`!void takes(p) f(...)`) */
+  unsigned char ytakes_ok; /* ... `takes(p, ok: 0)` (1) or `ok: >= 0` (2): an int status result */
   unsigned char attr_unused; /* unused / maybe_unused: no -Wunused-* for it */
+  int static_line;  /* the line of a `static` written in the source (not from a macro): -Wredundant-static */
   int vector_size;  /* __attribute__((vector_size(N))) — total bytes, 0 if not a vector */
   /* What GCC attributes say about pointers (applied by attr_apply_pointer_facts):
      -Wnonnull reads nonnull, the yasc checks read all of them. */
@@ -1606,6 +1638,7 @@ typedef struct AttributeDef
      attr_apply_decl_facts moves them into the declared Sym's SymLocalFacts. */
   unsigned char attr_deprecated;      /* deprecated; attr_deprecated_msg its text (a token), or 0 */
   unsigned char attr_unused_result;   /* ATTR_WUR / ATTR_NODISCARD */
+  unsigned char attr_discardable;     /* yasc @discard before the type */
   unsigned char attr_fmt_kind;        /* format(): ATTR_FMT_* */
   unsigned char attr_fmt_idx;         /* format(kind, idx, first): the format's argument, from 1 */
   unsigned char attr_fmt_first;       /* the first argument it formats, 0 for a va_list */
@@ -1621,6 +1654,8 @@ typedef struct AttributeDef
   int attr_deprecated_msg;
   unsigned char attr_yasc_unsafe;     /* yasc_unsafe; attr_yasc_unsafe_msg its text (a token), or 0 */
   int attr_yasc_unsafe_msg;
+  unsigned char attr_unimplemented;   /* yasc_unimplemented("why"): -Wunimplemented-call */
+  int attr_unimplemented_msg;         /* ... its text: a token, or 0 */
   int attr_nodiscard_msg;             /* [[nodiscard("why")]]: a token, or 0 */
   /* C23 `auto` (C23 or yasc) or `__auto_type` with no type specifier: the
      keyword; the declaration takes its type from the initializer (decl.c) */
@@ -1630,6 +1665,15 @@ typedef struct AttributeDef
   int yhandle_dealloc;
   /* `regex_t owned(regfree)`: an object owned as a whole, its deallocator */
   int yobj_dealloc;
+  /* the `constexpr` declaration word (yasc): this declaration is a compile-time
+     constant with no storage; the compiler makes a same-named macro for it */
+  unsigned char yasc_constexpr;
+  /* the `alias` declaration word (yasc): `alias T f(params) = target;` names
+     TARGET by F (decl/module.c yasc_alias_decl); 2: no type followed it,
+     `alias complex = _Complex;`, another spelling of a C keyword */
+  unsigned char yasc_alias;
+  /* `const?` in a parameter's type (yasc): YASC_PARAM_QCONST */
+  unsigned char yasc_qconst;
   /* `struct T borrows(src)` where the type is used: what its values borrow */
   unsigned char sbind_set, sbind_static, sbind_nb;
   int sbind_names[4];
@@ -1862,6 +1906,8 @@ enum
   TCC_PCH_REPLAY_ERROR,         /* an error said where the parse reaches it: index 0
                                    the lexer's error that cut a saved body (save_body_cut),
                                    else tcc_error_stash's entry index - 1 */
+  TCC_PCH_REPLAY_FP_CONTRACT,   /* #pragma STDC FP_CONTRACT in a saved body: 0 off, 1 on,
+                                   2 DEFAULT (what -ffp-contract says) */
 };
 
 #ifdef CONFIG_TCC_ASM
@@ -1997,14 +2043,33 @@ struct TCCState
                                       _FORTIFY_SOURCE asks for it) */
   unsigned char yasc_main_decl_seen; /* the main file has had a declaration: too late for `module` */
   char *yasc_module;                /* `module NAME;` of this TU (decl/module.c), else NULL */
+  unsigned char yasc_module_private; /* its C header is internal: no `export public { ... }` block */
   char **yasc_includes;             /* the main file's #includes, for the module interface */
   int nb_yasc_includes;
+  int yasc_cur_include;              /* the one of them being read (its declarations: module.c yasc_note_global) */
   char **module_dirs;               /* -fmodule-dir=: where interfaces are written (the first) and read */
   unsigned char module_deps;        /* -fmodule-deps: print module/import lines, compile nothing */
   char *module_header_dir;          /* -fmodule-header=DIR: also write a module's C header there */
+  char *module_header_private_dir;  /* -fmodule-header-private=DIR: `module private NAME;` headers go
+                                       here instead, so the build keeps them out of the installed tree */
   CString yasc_c_header_text;       /* the main file's `#pragma yasc c_header begin`..`end` lines, verbatim */
+  unsigned char yasc_iso646;        /* `#pragma tcc iso646` seen: and/or/not... are operators (yasc) */
+  int *yasc_c_header_lines;         /* per block, in that same order: the line its first stored line is on .. */
+  int *yasc_c_header_sizes;         /* .. and how many bytes of yasc_c_header_text it holds (an importer numbers its replay with these) */
+  int nb_yasc_c_headers, yasc_c_header_cap;
   int yasc_c_header_line;           /* the open block's begin line, 0 when none is open */
+  unsigned char *yasc_c_header_place; /* per block: where the C header puts it (YASC_CH_*) */
+  int yasc_c_header_open_place;     /* the open block's, from its `begin` line */
   int nb_module_dirs;
+  char **module_src_dirs;           /* -fmodule-src=: where a missing interface's module source is looked for */
+  int nb_module_src_dirs;
+  unsigned char module_interface;   /* -fmodule-interface: write the module's interface (and C header),
+                                       read only up to the end of its export section, no object */
+  unsigned char no_module_build;    /* -fno-module-build: a missing or stale interface is an error,
+                                       never built from its source */
+  char *yasc_need_module;           /* the compile stopped for this module's interface, which the driver */
+  char *yasc_need_src;              /* builds from this source before compiling the unit again */
+  char *yasc_need_by;               /* where it was asked for ("FILE:LINE"), for a cycle's message */
   uint32_t warn_user[4];           /* options_W entries the command line set (by index) */
 
   /* C language options */
@@ -2068,6 +2133,7 @@ struct TCCState
   unsigned char warn_unchecked;                 /* yasc: a regular-C pointer becomes owned / view outside unsafe */
   unsigned char warn_redundant_view;            /* yasc: `view` on a parameter's own pointer, which is one anyway */
   unsigned char warn_implicit_module_import;   /* yasc: an #include'd header imported a module (#pragma yasc import) */
+  unsigned char warn_redundant_static;          /* yasc module: `static` on a file-scope declaration, private anyway */
   unsigned char warn_redundant_const;           /* yasc: `const` on what an in parameter points to, which is const anyway */
   unsigned char warn_param_access;              /* yasc: an inout parameter that only writes (out) or never writes (in) */
   unsigned char warn_zero_as_null_pointer_constant; /* yasc: a null pointer written NULL or 0, not nullptr */
@@ -2114,6 +2180,7 @@ struct TCCState
   unsigned char warn_tainted_format;            /* a printf format from untrusted input (ir/taint.c) */
   unsigned char warn_yasc_c_api;                /* writes through what a yasc function's c_api(...) handed C (ir/capi_check.c) */
   unsigned char warn_yasc_unsafe_call;          /* yasc code calls a yasc_unsafe function outside unsafe (attr_checks.c) */
+  unsigned char warn_unimplemented_call;        /* a call to a yasc_unimplemented function (expr/attr_checks.c) */
   /* -Wunused-* (frontend/gen/core/unused.c) */
   unsigned char warn_unused;                    /* -Wunused: the name of the group below */
   unsigned char warn_unused_variable;           /* a local, or a file-scope static, never used */
@@ -2157,6 +2224,7 @@ struct TCCState
                                     (sticky: a #pragma turning it off must not lose a use) */
   unsigned char syntax_only;     /* -fsyntax-only: parse and check, generate and write nothing */
   unsigned char unsafe_report;   /* -funsafe-report: a line per yasc unsafe region */
+  unsigned char decls_dump;      /* -fdump-decls: a line per declared name, where it is (decl/decl_dump.c) */
   unsigned char yasc_facts;      /* -fyasc-facts: the optimizer may assume what checked yasc types say
                                     (S4; only with strict_lifetime, never at -O0) */
   /* stack use (backend/generators/stack_usage.c) */
@@ -2176,6 +2244,9 @@ struct TCCState
   /* the last declarator's name (type_decl, only while TCC_SU_WANTED): a
    * function definition's .su location, gcc's line and column of the name */
   int su_name_tok, su_name_line, su_name_col;
+  /* the same for -fdump-decls (decl/decl_dump.c): the declarator's name and
+   * where its identifier was read, so a written line names that place */
+  int decl_dump_tok, decl_dump_line, decl_dump_col;
   unsigned warned_attributes;    /* -Wignored-attributes: the ones already reported in this unit */
   /* #pragma GCC/tcc diagnostic: the warning options as each pragma left them,
      by file and line, so a diagnostic reported later than its line was parsed
@@ -2256,6 +2327,13 @@ struct TCCState
   unsigned char opt_disp_fusion;      /* -fdisp-fusion: ADD+LOAD/STORE -> displacement-addressed mem op */
   unsigned char opt_lea_fold;         /* -flea-fold: LEA Addr[StackLoc]+deref -> direct stack slot access */
   unsigned char opt_mla_fusion;       /* -fmla-fusion: multiply-accumulate fusion */
+  /* -ffp-contract=off|on|fast (0/1/2, default on): may a float product fuse
+   * into the add or subtract that uses it (one rounding, VFMA)?  on: within
+   * one expression only, as C 6.5p8 allows, and #pragma STDC FP_CONTRACT
+   * turns it off and on; fast: any product whose only use is an add. */
+  unsigned char fp_contract;
+  unsigned char fp_contract_on; /* the pragma's state where the parse is (on: fp_contract != 0) */
+  unsigned char fp_contract_pragma_seen; /* this file said #pragma STDC FP_CONTRACT: saved bodies keep the state */
   unsigned char opt_stack_addr_cse;   /* -fstack-addr-cse: stack address CSE */
   unsigned char opt_licm;             /* -flicm: loop-invariant code motion */
   unsigned char opt_strength_red;     /* -fstrength-reduce: strength reduction for multiply */
@@ -2360,6 +2438,7 @@ struct TCCState
   unsigned char fp_inline;  /* -mfp-inline=: enum arm_fp_inline */
   unsigned char fp_lib;     /* -mfp-lib=: enum arm_fp_lib */
   const char *march_str;   /* -march= value, NULL means default */
+  const char *mcpu_str;    /* -mcpu= value: the core's -march when -march is not given */
 #endif
   unsigned char text_and_data_separation; /* support for GCC
                                              -mno-pic-data-is-text-relative */
@@ -2844,6 +2923,10 @@ struct TCCState
   /* The functions whose bodies are being expanded, outermost first: a callee
    * already here is recursion, never expanded again. */
   struct Sym *inline_expansion_syms[INLINE_NEST_MAX];
+  /* the name and file of each body being replayed (cleanup bodies too):
+     @src() in it names where it is written, not the caller */
+  int inline_src_funcs[INLINE_NEST_MAX];
+  const char *inline_src_files[INLINE_NEST_MAX];
   /* Tokens nested auto-inline expansions may still add to the function being
    * compiled (reset by gen_function): helpers calling helpers can fan out. */
   int nested_inline_budget;
@@ -3444,9 +3527,14 @@ PUB_FUNC void tcc_fixit_call_emit(const char *rename, const char *append);
    an error, which aborts before its caller could add them.  Strings must live
    on (literals, token names). */
 PUB_FUNC void tcc_fixit_next(int line, const char *word, int where, const char *text, const char *note);
+/* the file the note tcc_fixit_next() gives is about, when not the file read */
+PUB_FUNC void tcc_fixit_next_at(const char *file);
 /* after tcc_fixit_next(): a fix-it to give instead when its word is not on
    the line exactly once (WORD NULL: none); up to two, tried in turn */
 PUB_FUNC void tcc_fixit_next_alt(const char *word, int where, const char *text);
+/* a second note for that same diagnostic, at LINE in FILE (0 / NULL: the
+   diagnostic's own place): what says why two declarations do not match */
+PUB_FUNC void tcc_note_next(int line, const char *file, const char *note);
 #define tcc_internal_error(msg) tcc_error("internal compiler error in %s:%d: %s", __FUNCTION__, __LINE__, msg)
 
 /* other utilities */
@@ -3690,6 +3778,7 @@ enum
   DIAG_PRAGMA_WARNING,
   DIAG_PRAGMA_ERROR
 };
+ST_FUNC void tcc_diag_include_edge(TCCState *s1, const char *file, int line);
 ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option, const char *file, int line);
 ST_FUNC void tcc_unsafe_begin(TCCState *s1, const char *file, int line);
 ST_FUNC void tcc_unsafe_end(TCCState *s1, const char *file, int line);
@@ -3754,6 +3843,8 @@ ST_FUNC void skip_to_eol(int warn);
 ST_FUNC void preprocess(int is_bof);
 ST_FUNC void next(void);
 ST_INLN void unget_tok(int last_tok);
+ST_FUNC void pp_subst_constexpr(Sym *s, int keep);
+ST_FUNC TokenString *pp_yasc_unexpanded_arg(CString *text, int marker, int *flag);
 ST_FUNC void preprocess_start(TCCState *s1, int filetype);
 ST_FUNC void preprocess_end(TCCState *s1);
 ST_FUNC void tccpp_new(TCCState *s);
@@ -4010,15 +4101,26 @@ ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep);
 ST_INLN Sym *struct_find(int v);
 /* yasc modules (frontend/gen/decl/module.c): -fmodule-deps */
 ST_FUNC void yasc_module_scan(TCCState *s1);
+ST_FUNC NORETURN void tcc_compile_stop(TCCState *s1, int failed);
+LIBTCCAPI void tcc_yasc_interface_job(TCCState *s, const char *src); /* tcc.c: build an interface a compile needs */
+ST_FUNC int yasc_header_module(TCCState *s1, const char *header, int angle);
+ST_FUNC void pp_yasc_import_inject(TCCState *s1, const char *name, int line);
+ST_FUNC int yasc_section_is_closed(void);
 /* yasc module namespaces (module.c): with an alias registered (`import M;`,
    `import M as c;`) next() hands identifiers to yasc_ns_next, which reads
    `M.name` as the one token M's export is declared under; with a `*` import,
    sym_find and struct_find fall back to yasc_star_sym for a plain name. */
 ST_DATA int yasc_ns_active;
 ST_DATA int yasc_star_len;
+ST_DATA int yasc_self_ns; /* the module compiled reads its own exports as NAME.x (decl/module.c) */
 ST_FUNC void yasc_ns_next(void);
+ST_FUNC void yasc_ns_check_constexpr(const char *path, int x);
 ST_FUNC Sym *yasc_star_sym(int v, int tag);
+/* C 6.2.7 between modules: struct/union S1 and S2 are one type (same plain
+   tag, from different modules or plain C, one of them never completed) */
+ST_FUNC int yasc_tags_one_type(Sym *s1, Sym *s2);
 ST_FUNC int yasc_ns_plain_tok(int v);
+ST_FUNC int yasc_dealloc_tok(int t);
 ST_FUNC Sym *sym_tag_head(int v);
 ST_FUNC void sym_set_tag_head(int v, Sym *s);
 ST_FUNC Sym *sym_label_head(int v);
@@ -4082,6 +4184,8 @@ ST_FUNC void mk_pointer_yasc(CType *type, int yasc);
 ST_FUNC void type_yasc_strip(CType *type);
 ST_FUNC void type_yasc_derive(CType *type);
 ST_FUNC void yasc_verify_discard(void);
+ST_FUNC void yasc_verify_discard_owned(void);
+ST_FUNC void yasc_fnptr_sel_check(CType *dst, CType *src);
 ST_FUNC void mk_private_pointer(CType *type);
 ST_FUNC void vstore(void);
 ST_FUNC void inc(int post, int c);
@@ -4100,6 +4204,29 @@ ST_FUNC void unary(void);
 ST_FUNC void gexpr(void);
 ST_FUNC int64_t expr_const64(void);
 ST_FUNC int expr_const(void);
+ST_FUNC int64_t expr_const64(void);
+/* the macro of a `constexpr` constant (tccpp.c, called by decl.c): object-like,
+   body one number spelled SPELLING, marked MACRO_CONSTEXPR */
+ST_FUNC void yasc_const_define(int v, const char *spelling, int line, int replay);
+ST_FUNC void yasc_const_define_c(int v, const char *spelling, const char *c_text, int line, int replay);
+ST_FUNC int yasc_source_line(int line, struct CString *out);
+ST_FUNC void yasc_define_text(const char *text);
+ST_FUNC int yasc_source_lines(int line, int n, struct CString *out);
+extern int yasc_constexpr_name;
+ST_FUNC void yasc_const_define_body(int v, struct TokenString *body, const char *c_text, int line, int replay);
+/* `#pragma yasc c_header begin [after|unguarded]`: before the declarations
+   (the default), after them, or after the include guard's #endif */
+#define YASC_CH_BEFORE 0
+#define YASC_CH_AFTER 1
+#define YASC_CH_UNGUARDED 2
+ST_FUNC void yasc_c_header_block(TCCState *s1, int at, int line);
+ST_FUNC struct TokenString *yasc_read_raw_parens(void);
+ST_FUNC struct TokenString *yasc_expand_tokens(const int *raw);
+/* a file-scope yasc `constexpr if` (decl/module.c): a group is open, the arm
+   being read is another target's, a constant of the group wrote header text */
+extern int yasc_cif_open, yasc_cif_skip, yasc_cif_any;
+ST_FUNC void yasc_cif_defer(int v, int *body);
+ST_FUNC void yasc_note_main_include(int i);
 /* get_sym_ref is used unconditionally by the IR optimization passes
    (ir/opt.c, ir/opt_switch_data.c) and for string/rodata literals in
    tccgen.c, so its prototype must always be visible. */
@@ -4630,6 +4757,12 @@ ST_FUNC int tcc_machine_has_bit_ops(void);
 ST_FUNC int tcc_machine_has_unaligned_words(void);
 /* UMAAL (DSP extension): gates the umaal fusion; see tcc_gen_machine_umaal_mop. */
 ST_FUNC int tcc_machine_has_umaal(void);
+ST_FUNC int tcc_machine_has_ffma(void);
+/* SMUL<x><y> / SMLA<x><y> (DSP extension): gates ra:smulxy.  halves as
+ * tcc_ir_smulxy_halves; accum is MACH_OP_NONE for SMUL<x><y>. */
+ST_FUNC int tcc_machine_has_smulxy(void);
+ST_FUNC void tcc_gen_machine_smulxy_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
+                                        MachineOperand dest, int halves);
 ST_FUNC void tcc_gen_machine_umaal_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
                                        MachineOperand dest);
 ST_FUNC void tcc_gen_machine_assign_mop(MachineOperand src, MachineOperand dest, TccIrOp op);
@@ -4676,6 +4809,8 @@ ST_FUNC void tcc_gen_machine_umull_mop(MachineOperand src1, MachineOperand src2,
 ST_FUNC void tcc_gen_machine_smull_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest);
 ST_FUNC int tcc_gen_machine_mlal_accum_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
                                            MachineOperand dest, int is_signed);
+ST_FUNC void tcc_gen_machine_fma_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                                     TccIrOp op);
 ST_FUNC void tcc_gen_machine_fp_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest, TccIrOp op,
                                     int is_complex);
 ST_FUNC void tcc_gen_machine_vla_mop(MachineOperand dest, MachineOperand src1, MachineOperand src2, TccIrOp op);

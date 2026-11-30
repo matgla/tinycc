@@ -80,7 +80,7 @@ def _errors(proc):
         ("int h(struct __yasc_src at) { return &at.file != 0; }",
          "cannot take the address of a yasc_src name: its word is a distance, not a pointer"),
         ("struct __yasc_src { int x; };", "struct/union/enum already defined"),
-        ("int x = @foo();", "unknown builtin '@foo' (there are @min, @max and @src)"),
+        ("int x = @foo();", "unknown builtin '@foo' (there are @min, @max, @bswap, @src, @assert and @discard)"),
     ],
 )
 def test_rejected(tmp_path, body, err):
@@ -189,8 +189,8 @@ def test_c_header_drops_defaults(tmp_path):
     )
     proc = subprocess.run([str(TCC), "-yasc-c-header", "yasc/log.h"], cwd=inc, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
-    assert "void log_at(const char *msg, yasc_src at);" in proc.stdout, proc.stdout
-    assert "int parse(const char *s, int base, int (*conv)(int));" in proc.stdout, proc.stdout
+    assert "void log_at(const char *msg, yasc_src at) __yl_nonnull(1);" in proc.stdout, proc.stdout
+    assert "int parse(const char *s, int base, int (*conv)(int)) __yl_nonnull(1, 3);" in proc.stdout, proc.stdout
     assert "=" not in proc.stdout.split("#include <yasc_src.h>", 1)[1], proc.stdout
 
 
@@ -200,8 +200,14 @@ def test_module_defaults(tmp_path):
     ifc, hdr = tmp_path / "ifc", tmp_path / "hdr"
     proc, _ = _compile(
         tmp_path,
-        "#pragma yasc\nmodule logm;\n#include <yasc_src.h>\n"
-        "export int log_at(int level = 2, yasc_src at = @src()) { return level * 1000 + (int)at.line; }\n",
+        "#pragma yasc\n"
+        "module logm;\n"
+        "#include <yasc_src.h>\n"
+        "export public {\n"
+        "  int log_at(int level = 2, yasc_src at = @src());\n"
+        "}\n"
+        "\n"
+        "int log_at(int level = 2, yasc_src at = @src()) { return level * 1000 + (int)at.line; }\n",
         f"-fmodule-dir={ifc}",
         f"-fmodule-header={hdr}",
         name="logm.c",
@@ -216,3 +222,22 @@ def test_module_defaults(tmp_path):
         name="user.c",
     )
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_inlined_body_names_its_own_function(tmp_path, opt):
+    """An inlined body is parsed again in its caller: @src() there (and a
+    default @src() of a call there) names the inlined function, as
+    __func__ would -- not the caller it was expanded into."""
+    body = (
+        "#pragma yasc\nextern void where(const char *f);\n"
+        "void log_at(struct __yasc_src at = @src());\n"
+        "static inline __attribute__((always_inline)) void inner(void) { where(@src().func); log_at(); }\n"
+        "void outer(void) { inner(); }\n"
+    )
+    proc, obj = _compile(tmp_path, body, opt)
+    assert proc.returncode == 0, proc.stderr
+    data = obj.read_bytes()
+    assert b"\0inner\0" in data
+    # "outer" is the symbol's name in .strtab; .rodata must not say it
+    assert data.count(b"outer\0") == 1, "a name of the caller in .rodata"

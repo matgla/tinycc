@@ -32,6 +32,13 @@ struct dirent { uint32_t d_ino; uint16_t d_reclen; char d_name[2]; };
 struct dir { int pos; _Alignas(struct dirent) char buf[32]; };
 static struct dir g_dir;
 
+/* bits of a const object: the copy it is read through is not const */
+static __attribute__((noinline)) unsigned const_local_bits(long v)
+{
+  const long c = v;
+  return cast<bits(unsigned)>(c);
+}
+static __attribute__((noinline)) uint32_t const_param_bits(const float x) { return cast<bits(uint32_t)>(x); }
 static __attribute__((noinline)) int to_u8(int x) { return cast<int(uint8_t)>(x); }
 static __attribute__((noinline)) int to_i8(int x) { return cast<int(int8_t)>(x); }
 static __attribute__((noinline)) unsigned to_u32(int x) { return cast<int(uint32_t)>(x); }
@@ -131,6 +138,10 @@ int main(int argc, const char *view *argv)
     r = aligned_at(v_1);
   else if (!strcmp(c, "bits"))
     r = cast<bits(uint32_t)>(v_f);
+  else if (!strcmp(c, "bits_const"))
+    r = const_local_bits(v_m1);
+  else if (!strcmp(c, "bits_const_param"))
+    r = const_param_bits(v_f);
   else if (!strcmp(c, "bits_back"))
     r = cast<int(int)>(cast<bits(float)>(0x40400000u) * 2.0f);
   else if (!strcmp(c, "float"))

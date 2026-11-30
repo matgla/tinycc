@@ -77,6 +77,8 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       loc -= PTR_SIZE;
       int alloca_slot = loc;
       tcc_ir_gen_vla_sp_save(tcc_state->ir, alloca_slot);
+      /* a load of it is a frame address: -Wreturn-local-addr, -Wdangling-pointer */
+      tcc_ir_dp_add_alloca_slot(tcc_state->ir, alloca_slot);
 #ifdef CONFIG_TCC_BCHECK
       if (tcc_state->do_bounds_check)
         bcheck_alloca(alloca_slot, &size_sv);

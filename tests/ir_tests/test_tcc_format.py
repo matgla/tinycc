@@ -140,6 +140,17 @@ int g(int c) {
 }
 """,
     ),
+    "yasc_takes_after_the_type": (
+        # takes(p[, ok: ...]) after a result's type: `ok:` as _Generic's `int: 1`
+        "int takes( item , ok : >= 0 ) q_add(void *owned item);\n"
+        "int takes(item,ok:0) q_push(void *owned item);\n"
+        "!void takes(item) push(void *owned item);\n",
+        """\
+int takes(item, ok: >= 0) q_add(void *owned item);
+int takes(item, ok: 0) q_push(void *owned item);
+!void takes(item) push(void *owned item);
+""",
+    ),
     "compound_literal_of_a_tag": (
         "void f(struct tm *tm) { *tm = (struct tm){}; *tm = (struct tm){.tm_year = 1}; }\n",
         """\
@@ -276,6 +287,36 @@ void f(void) {
         '#ifdef __cplusplus\nextern "C" {\n#endif\n\nint f(void);\n\n#ifdef __cplusplus\n}\n#endif\n',
         '#ifdef __cplusplus\nextern "C" {\n#endif\n\nint f(void);\n\n#ifdef __cplusplus\n}\n#endif\n',
     ),
+    # a yasc module's export block: its declarations indented one level, at
+    # file scope (a struct body, a function below it as usual)
+    "module_export_block": (
+        "module m export {\n    typedef struct {\nint q;\n} q_t;\n      int f(void);\n#ifdef X\n int g(void);\n#endif\n}\n\nimport n *;\nint f(void) { return 1; }\n",
+        """\
+module m export {
+  typedef struct {
+    int q;
+  } q_t;
+  int f(void);
+#ifdef X
+  int g(void);
+#endif
+}
+
+import n *;
+int f(void) {
+  return 1;
+}
+""",
+    ),
+    "export_block_after_imports": (
+        "module m;\nimport a *;\nexport {\nint f(void);\n  inline int g(void) {\nreturn 2;\n}\n}\n",
+        "module m;\nimport a *;\nexport {\n  int f(void);\n  inline int g(void) {\n    return 2;\n  }\n}\n",
+    ),
+    "import_name_list": (
+        # import M: x, y; -- the colon as _Generic's `int: 1`; a bit-field keeps its spaces
+        "import errno :a,b ;\nimport x . y:c;\nstruct s { int x:3; };\n",
+        "import errno: a, b;\nimport x.y: c;\nstruct s {\n  int x : 3;\n};\n",
+    ),
     "off_regions_and_if0": (
         "void f(void) {\n  /* tcc-format off */\n  int   keep  =  1;\n  /* tcc-format on */\n#if 0\nnot { code 'at all\n#endif\n  int  x=1;\n}\n",
         "void f(void) {\n  /* tcc-format off */\n  int   keep  =  1;\n  /* tcc-format on */\n#if 0\nnot { code 'at all\n#endif\n  int x = 1;\n}\n",
@@ -391,3 +432,145 @@ def test_function_pointer_casts_and_declarators():
     )
     r = fmt(src)
     assert r.stdout == src
+
+
+def test_import_name_list_lines_up():
+    """`import M: x, y;` -- no space before the ':', in an export block too, and
+    a list the author broke goes on under its first name."""
+    src = (
+        "module u;\n\nimport u.a : x,\n    y;\n\nexport public {\n"
+        "  import u.b : one, two,\n          three,\n   four;\n  import u.c: z;\n}\n"
+    )
+    want = (
+        "module u;\n\nimport u.a: x,\n            y;\n\nexport public {\n"
+        "  import u.b: one, two,\n              three,\n              four;\n  import u.c: z;\n}\n"
+    )
+    r = fmt(src, name="u.yc")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == want
+
+
+def _fmt_ok(src, *args, **kw):
+    r = fmt(src, *args, **kw)
+    assert r.returncode == 0, r.stderr
+    again = fmt(r.stdout, *args, **kw)
+    assert again.stdout == r.stdout, "not stable when formatted again"
+    return r.stdout
+
+
+def test_column_limit_breaks_parameter_list():
+    """ColumnLimit (80): a declaration too long is broken after a comma, the
+    rest under the first parameter; a pointer word's and @(...)'s commas stay."""
+    src = (
+        "int posix_spawn(pid_t *?pid, char *path, posix_spawn_file_actions_t *?file_actions, "
+        "char *@(view, c_api(char *const)) argv[], char *?@(view, c_api(char *const)) envp[]);\n"
+        "char *borrows(msgid1, msgid2) dngettext(char *?domainname, char *msgid1, char *msgid2, unsigned long n);\n"
+    )
+    want = (
+        "int posix_spawn(pid_t *?pid, char *path,\n"
+        "                posix_spawn_file_actions_t *?file_actions,\n"
+        "                char *@(view, c_api(char *const)) argv[],\n"
+        "                char *?@(view, c_api(char *const)) envp[]);\n"
+        "char *borrows(msgid1, msgid2) dngettext(char *?domainname, char *msgid1,\n"
+        "                                        char *msgid2, unsigned long n);\n"
+    )
+    assert _fmt_ok(src, name="s.yc") == want
+
+
+def test_column_limit_breaks_calls_least_deep_first():
+    src = ("void f(void) {\n  return some_function_with_long_name(first_argument, second_argument, "
+           "nested(a, b), last_one, more);\n}\n")
+    want = ("void f(void) {\n  return some_function_with_long_name(first_argument, second_argument,\n"
+            "                                      nested(a, b), last_one, more);\n}\n")
+    assert _fmt_ok(src) == want
+
+
+def test_column_limit_import_names():
+    src = ("export public {\n  import stdlib.conv: atoi, atol, atoll, strtol, strtoll, strtoul, "
+           "strtoull, strtod, strtof;\n}\n")
+    want = ("export public {\n  import stdlib.conv: atoi, atol, atoll, strtol, strtoll, strtoul, strtoull,\n"
+            "                      strtod, strtof;\n}\n")
+    assert _fmt_ok(src, name="u.yc") == want
+
+
+def test_column_limit_leaves_what_it_must():
+    """Directives, lines with a comment, #if 0 bodies and strings stay long; a
+    line that fits is not touched."""
+    long_args = ", ".join(f"argument_{i}" for i in range(12))
+    src = (
+        f"#define CALL(x) call({long_args}, x)\n"
+        f"int a = call({long_args}); /* why */\n"
+        "#if 0\n"
+        f"int b = call({long_args});\n"
+        "#endif\n"
+        'const char *s = "a string, with commas, that is far too long to fit on a line of eighty columns at all";\n'
+        "int c = f(1, 2);\n"
+    )
+    assert _fmt_ok(src) == src
+
+
+def test_column_limit_setting(tmp_path):
+    (tmp_path / ".tcc-format").write_text("ColumnLimit: 40\n")
+    (tmp_path / "off").mkdir()
+    (tmp_path / "off" / ".tcc-format").write_text("ColumnLimit: 0\n")
+    src = "int f(int alpha, int beta, int gamma, int delta);\n"
+    assert _fmt_ok(src, name=str(tmp_path / "a.c")) == (
+        "int f(int alpha, int beta, int gamma,\n      int delta);\n")
+    long_src = "int f(" + ", ".join(f"int a{i}" for i in range(20)) + ");\n"
+    assert _fmt_ok(long_src, name=str(tmp_path / "off" / "a.c")) == long_src
+
+
+def test_column_limit_breaks_after_the_parenthesis():
+    """No comma that fits: the break goes after the '(' and the rest is
+    ContinuationIndentWidth deeper, also when the author broke there."""
+    src = ("export public {\n  int posix_spawn_file_actions_addopen(inout posix_spawn_file_actions_t *file_actions, "
+           "int fildes, char *path, int oflag, mode_t mode);\n"
+           "  int posix_spawn_file_actions_init(?out posix_spawn_file_actions_t *file_actions);\n}\n")
+    want = ("export public {\n  int posix_spawn_file_actions_addopen(\n"
+            "      inout posix_spawn_file_actions_t *file_actions, int fildes, char *path,\n"
+            "      int oflag, mode_t mode);\n"
+            "  int posix_spawn_file_actions_init(\n"
+            "      ?out posix_spawn_file_actions_t *file_actions);\n}\n")
+    assert _fmt_ok(src, name="s.yc") == want
+    assert _fmt_ok(want, name="s.yc") == want
+
+
+def test_view_before_nested_declarator():
+    """`view` on a function pointer's result keeps its space before the
+    nested declarator; `view(...)` in an expression stays a call."""
+    src = ("int f(void *?view(*start)(void *?arg), char *view(*g)(int));\n"
+           "int h(void) { return view(1) + x * view(2); }\n")
+    want = ("int f(void *?view (*start)(void *?arg), char *view (*g)(int));\n"
+            "int h(void) {\n  return view(1) + x * view(2);\n}\n")
+    assert _fmt_ok(src, name="v.yc") == want
+
+
+def test_column_limit_breaks_after_assign_and_logical_ops():
+    """A long alias breaks after its ` = `, a long condition after ` || ` / ` && `
+    (under the condition's first operand), never inside defined(...)."""
+    src = ("export public {\n"
+           "  constexpr if (defined(__TINYC__) || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11)) {\n"
+           "    alias __printflike(fmtarg, firstvararg) = __attribute__((__format__(__printf__, fmtarg, firstvararg)));\n"
+           "    alias __THROW = ;\n"
+           "  }\n"
+           "}\n")
+    want = ("export public {\n"
+            "  constexpr if (defined(__TINYC__) ||\n"
+            "                (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11)) {\n"
+            "    alias __printflike(fmtarg, firstvararg) =\n"
+            "        __attribute__((__format__(__printf__, fmtarg, firstvararg)));\n"
+            "    alias __THROW = ;\n"
+            "  }\n"
+            "}\n")
+    assert _fmt_ok(src, name="u.yc") == want
+
+
+def test_qconst_and_iso646_words():
+    """`const?` is one word; <iso646.h>'s words are operators, spaced as `&&`."""
+    src = ("#include <iso646.h>\n"
+           "long f(char *s, out const ? char *view *?e, int b);\n"
+           "int g(int a, int b) { return (a and b)or not a; }\n")
+    want = ("#include <iso646.h>\n"
+            "long f(char *s, out const? char *view *?e, int b);\n"
+            "int g(int a, int b) {\n  return (a and b) or not a;\n}\n")
+    assert _fmt_ok(src, name="u.yc") == want

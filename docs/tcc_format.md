@@ -41,13 +41,21 @@ editor that formats on save keeps the text.
 - **Trailing comments** on neighbouring lines line up one column after the
   longest line's code; a `//` comment continuing one of them on the next line
   stays under it.
+- **Long lines**: a line longer than `ColumnLimit` (80) is broken after a
+  comma and goes on under the first argument or parameter of the parenthesis
+  or bracket the comma is in (`int f(int a,` / `      int b);`), the names of
+  `import M: a, b;` under the first name. Of the commas whose line then
+  fits, the one least deep in brackets wins, the last of those; a line still
+  too long is broken again. Left long: a line with no such comma, a line with
+  a comment, directives and macro bodies, `#if 0` and `tcc-format off` text,
+  and the commas inside a pointer word's or attribute's parentheses
+  (`borrows(a, b)`, `@(view, c_api(T))`, `__attribute__((x, y))`).
 - Trailing blanks go; the file ends with one newline. CRLF files stay CRLF.
 
 ## What it keeps
 
-- **Your line breaks inside a statement.** Nothing is re-wrapped to a column
-  limit (zig fmt works the same way): a long line stays long, and a statement
-  you broke stays broken. A continued line lines up after the open
+- **Your line breaks inside a statement.** A statement you broke stays
+  broken; lines are never joined. A continued line lines up after the open
   parenthesis, bracket or brace it is in (`f(a,` / `  b)`), or, after an
   opener that ends its line, is indented `ContinuationIndentWidth` (4) more
   than that line; otherwise it is indented 4 more than the statement. A
@@ -89,6 +97,7 @@ comments (clang-format's `.clang-format` is not read: its options do not map).
 | `IndentWidth` | 2 | columns per block |
 | `ContinuationIndentWidth` | 4 | a continued line, an initializer's elements |
 | `BraceStyle` | `attach` | `attach`: every `{` ends a line (`) {`); `linux`: a function's `{` on a line of its own; `mozilla`: also struct/union/enum; `allman`: every block's, and `else` after `}` on its own line |
+| `ColumnLimit` | 80 | longer lines are broken after a comma (Long lines above); 0: never |
 | `AllowShortCaseLabelsOnASingleLine` | false | `case 1: return x;` stays on one line when written on one |
 | `DisableFormat` | false | files under it are left as they are |
 

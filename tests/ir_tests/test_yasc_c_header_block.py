@@ -43,8 +43,7 @@ def _error(proc):
     return lines[0]
 
 
-MODULE = """\
-module m;
+MODULE = """module m;
 #include <stddef.h>
 
 #pragma yasc c_header begin
@@ -55,7 +54,11 @@ module m;
 #endif
 #pragma yasc c_header end
 
-export size_t m_len(void) { return sizeof(M_PATH) - 1 + M_TWICE(0); }
+export public {
+  size_t m_len(void);
+}
+
+size_t m_len(void) { return sizeof(M_PATH) - 1 + M_TWICE(0); }
 """
 
 HEADER = """\
@@ -93,12 +96,17 @@ module m;
 #pragma yasc c_header begin
 #define FIRST 1
 #pragma yasc c_header end
-export int f(void) { return FIRST; }
 #pragma yasc c_header begin
 /* second */
 #define SECOND (FIRST + 1)
 #pragma yasc c_header end
-export int g(void) { return SECOND; }
+export public {
+  int f(void);
+  int g(void);
+}
+
+int f(void) { return FIRST; }
+int g(void) { return SECOND; }
 """
     proc, hdr = _header(tmp_path, body)
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
@@ -110,13 +118,16 @@ export int g(void) { return SECOND; }
 
 def test_block_text_is_not_preprocessed(tmp_path):
     # an #include and a macro that names another stay as they are
-    body = """\
-module m;
+    body = """module m;
 #pragma yasc c_header begin
 #include <stddef.h>
 #define M_SIZE sizeof(size_t)
 #pragma yasc c_header end
-export int m_size(void) { return M_SIZE; }
+export public {
+  int m_size(void);
+}
+
+int m_size(void) { return M_SIZE; }
 """
     proc, hdr = _header(tmp_path, body)
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
@@ -133,6 +144,30 @@ def test_header_serves_another_compiler(tmp_path):
                    "int main(void) { return m_len() == sizeof(M_PATH) - 1 + M_TWICE(0) ? 0 : 1; }\n")
     out = subprocess.run([GCC, "-c", str(use), "-o", str(tmp_path / "use.o")], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+
+
+def test_an_imported_block_keeps_the_module_line_numbers(tmp_path):
+    # the block's text is compiled again in the importer's own buffer: it is
+    # numbered as the module's file, so the error names line 7 of m.yc and not
+    # a line of that buffer
+    body = (("module m;\n"
+             "\n"
+             "#define NEED_ME 7\n"
+             "\n"
+             "#pragma yasc c_header begin\n"
+             "#define OK_MACRO 1\n"
+             "int q = NEED_ME;\n"
+             "#pragma yasc c_header end\n"
+             "export public {\n"
+             "  int f(void);\n"
+             "}\n"
+             "\n"
+             "int f(void) { return OK_MACRO; }\n"))
+    proc = _cc(tmp_path, "m", body)
+    assert proc.returncode == 0, proc.stderr
+    proc = _cc(tmp_path, "u", "module u;\nimport m;\n")
+    assert proc.returncode != 0, proc.stderr
+    assert "m.yc:7:" in proc.stderr and "'NEED_ME' undeclared" in proc.stderr
 
 
 def test_without_module_header_nothing_is_written(tmp_path):
@@ -178,7 +213,7 @@ def test_outside_a_module_warns(tmp_path):
     ("module m;\n#pragma yasc c_header end\n", "'#pragma yasc c_header end' without a begin"),
     ("module m;\n#pragma yasc c_header begin\n#pragma yasc c_header begin\n",
      "'#pragma yasc c_header begin' inside another (begun on line 2)"),
-    ("module m;\n#pragma yasc c_header begin\n#define X 1\nexport int f(void) { return X; }\n",
+    ("module m;\n#pragma yasc c_header begin\n#define X 1\nexport public {\n  int f(void);\n}\n\nint f(void) { return X; }\n",
      "'#pragma yasc c_header begin' (line 2) has no '#pragma yasc c_header end'"),
     ("module m;\n#pragma yasc c_header\n", "'#pragma yasc c_header' takes 'begin' or 'end'"),
     ("module m;\n#pragma yasc c_header start\n", "'#pragma yasc c_header' takes 'begin' or 'end'"),
@@ -189,13 +224,21 @@ def test_errors(tmp_path, body, message):
 
 def test_only_in_the_module_file(tmp_path):
     (tmp_path / "part.h").write_text("#pragma yasc c_header begin\n#define X 1\n#pragma yasc c_header end\n")
-    proc = _cc(tmp_path, "m", 'module m;\n#include "part.h"\nexport int f(void) { return X; }\n')
+    proc = _cc(tmp_path, "m", "module m;\n#include \"part.h\"\nexport public {\n  int f(void);\n}\n\nint f(void) { return X; }\n")
     assert _error(proc) == ("'#pragma yasc c_header' belongs in the module's own file, "
                             "not in an #include'd one")
 
 
 def test_line_directive_inside_is_reported(tmp_path):
-    body = "module m;\n#pragma yasc c_header begin\n#line 100\n#define X 1\n#pragma yasc c_header end\n" \
-           "export int f(void) { return X; }\n"
+    body = ("module m;\n"
+            "#pragma yasc c_header begin\n"
+            "#line 100\n"
+            "#define X 1\n"
+            "#pragma yasc c_header end\n"
+            "export public {\n"
+            "  int f(void);\n"
+            "}\n"
+            "\n"
+            "int f(void) { return X; }\n")
     proc, _ = _header(tmp_path, body)
     assert "cannot be read back" in _error(proc)

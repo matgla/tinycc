@@ -30,6 +30,861 @@ int tok_is_static_assert(void)
   return tok == TOK_STATIC_ASSERT || (tok == TOK_static_assert && TCC_C23(tcc_state));
 }
 
+/* the name a constexpr makes a macro of: not one yet, not declared */
+static void yasc_const_name_free(int v)
+{
+  if (yasc_cif_skip)
+    return; /* another target's arm: this target's may have the name */
+  /* a macro of the name already - another constexpr (POSIX puts SEEK_SET in
+     two headers) or a plain #define (a C header's) - is fine when the
+     constant spells it the same: yasc_const_define_body and define_push
+     compare the bodies */
+  if (define_find(v))
+    return;
+  if (sym_find(v))
+    tcc_error("'%s' was already declared: 'constexpr' has no storage to agree with it", get_tok_str(v, NULL));
+}
+
+/* A constexpr string's initializer as the source at LINE spells it, when
+   it joins other constexpr strings (`P64 "d"`, `m.A "b"`): TEXT gets the C
+   header's text (names and literals as written, `m.A` as `A`: C names are
+   plain), BODY the macro's tokens, the same as a `#define` of that text
+   reads.  0 (nothing added) when it names nothing or cannot be read: then
+   the bytes are the spelling.  The value itself came from the tokens: the
+   declaration may be a replay (an export block's), whose names next() has
+   expanded already -- the source keeps what they were. */
+__attribute__((noinline)) static int yasc_const_str_spelling(int v, int line, CString *text, TokenString *body)
+{
+  CString src, path;
+  const char *n = get_tok_str(v, NULL), *p, *start = NULL;
+  size_t nl = strlen(n);
+  int names = 0, pieces = 0, ok = 0;
+  CValue cv;
+
+  cstr_new(&src);
+  if (!yasc_source_lines(line, 16, &src))
+    goto done;
+  cstr_ccat(&src, 0);
+  /* NAME [ ... ] = */
+  for (p = src.data; (p = strstr(p, n)); p += nl)
+  {
+    const char *q = p + nl;
+    if ((p > src.data && (isid(p[-1]) || isnum(p[-1]))) || isid(*q) || isnum(*q))
+      continue;
+    while (*q == ' ' || *q == '\t')
+      q++;
+    if (*q == '[')
+    {
+      while (*q && *q != ']')
+        q++;
+      if (*q)
+        q++;
+      while (*q == ' ' || *q == '\t')
+        q++;
+    }
+    if (*q == '=' && q[1] != '=')
+    {
+      start = q + 1;
+      break;
+    }
+  }
+  if (!start)
+    goto done;
+  cstr_new(&path);
+  for (p = start;;)
+  {
+    /* blanks, line ends and comments between the pieces */
+    for (;;)
+    {
+      if (*p == ' ' || *p == '\t' || *p == '\n')
+        p++;
+      else if (p[0] == '/' && p[1] == '*')
+      {
+        const char *e = strstr(p + 2, "*/");
+        if (!e)
+          goto fail;
+        p = e + 2;
+      }
+      else if (p[0] == '/' && p[1] == '/')
+      {
+        while (*p && *p != '\n')
+          p++;
+      }
+      else
+        break;
+    }
+    if (*p == ';' || *p == ',')
+      break;
+    if (pieces++)
+    {
+      tok_str_add(body, ' ');
+      cstr_ccat(text, ' ');
+    }
+    if (*p == '"')
+    {
+      const char *q = p + 1;
+      CString lit;
+      while (*q && *q != '"' && *q != '\n')
+        q += q[0] == '\\' && q[1] ? 2 : 1;
+      if (*q != '"')
+        goto fail;
+      q++;
+      cstr_new(&lit);
+      cstr_cat(&lit, p, q - p);
+      cstr_ccat(&lit, 0);
+      cv.str.data = lit.data;
+      cv.str.size = lit.size;
+      tok_str_add2(body, TOK_PPSTR, &cv);
+      cstr_cat(text, p, q - p);
+      cstr_free(&lit);
+      p = q;
+    }
+    else if (isid(*p))
+    {
+      /* NAME, or M.NAME / a.b.NAME by an imported module's name */
+      const char *w = p;
+      int x;
+      cstr_reset(&path);
+      for (;;)
+      {
+        const char *q;
+        while (isid(*p) || isnum(*p))
+          p++;
+        x = tok_alloc(w, p - w)->tok;
+        for (q = p; *q == ' ' || *q == '\t'; q++)
+          ;
+        if (*q != '.')
+          break;
+        for (q++; *q == ' ' || *q == '\t'; q++)
+          ;
+        if (!isid(*q))
+          goto fail;
+        if (path.size)
+          cstr_ccat(&path, '.');
+        cstr_cat(&path, w, p - w);
+        w = p = q;
+      }
+      if (path.size)
+      {
+        cstr_ccat(&path, 0);
+        yasc_ns_check_constexpr(path.data, x);
+      }
+      else if (!define_find(x))
+        tcc_error("'constexpr' string '%s': '%s' is not a 'constexpr' string", n, get_tok_str(x, NULL));
+      tok_str_add(body, x);
+      cstr_cat(text, get_tok_str(x, NULL), -1);
+      names++;
+    }
+    else
+      goto fail;
+  }
+  ok = names > 0;
+fail:
+  cstr_free(&path);
+done:
+  cstr_free(&src);
+  if (!ok)
+  {
+    cstr_reset(text);
+    tok_str_free_str(tok_str_ensure_heap(body));
+    tok_str_new(body);
+  }
+  return ok;
+}
+
+/* `constexpr char NAME[] = "text";` (yasc_const_decl): the macro is the
+   literal, as `#define NAME "text"` would be.  The initializer may join
+   literals and other constexpr strings, C's way (`P64 "d"`, `m.A "b"`):
+   then the macro and the C header keep that spelling
+   (yasc_const_str_spelling), so a header whose names differ per target (a
+   `constexpr if`'s arms) is right for every target. */
+static void yasc_const_str_decl(CType *type, int v, int exported)
+{
+  CString *s, text;
+  TokenString body;
+  CValue cv;
+  int line, i, n = type->ref->c;
+
+  yasc_const_name_free(v);
+  line = file->line_num;
+  if (tok != '=')
+    tcc_error("'constexpr' string '%s' needs a value", get_tok_str(v, NULL));
+  next();
+  if (tok >= TOK_IDENT)
+    tcc_error("'constexpr' string '%s': '%s' is not a 'constexpr' string", get_tok_str(v, NULL),
+              get_tok_str(tok, NULL));
+  if (tok != TOK_STR)
+    tcc_error("'constexpr' string '%s' wants string literals and 'constexpr' strings, joined as C joins them",
+              get_tok_str(v, NULL));
+  s = parse_mult_str("a string literal");
+  if (tok != ',' && tok != ';')
+    tcc_error("'constexpr' string '%s' wants string literals and 'constexpr' strings, joined as C joins them",
+              get_tok_str(v, NULL));
+  if (n >= 0 && n < s->size)
+    tcc_error("'constexpr' string '%s' is longer than its array (%d bytes, %d with its 0)", get_tok_str(v, NULL), n,
+              s->size);
+  cstr_new(&text);
+  tok_str_new(&body);
+  if (yasc_const_str_spelling(v, line, &text, &body))
+  {
+    cstr_ccat(&text, 0);
+    yasc_const_define_body(v, &body, text.data, line, exported);
+    cstr_free(&text);
+    return;
+  }
+  /* as C writes it: the bytes but quotes, backslashes and the unprintable */
+  cstr_ccat(&text, '"');
+  for (i = 0; i < s->size - 1; i++)
+  {
+    unsigned char c = s->data[i];
+    if (c == '"' || c == '\\')
+      cstr_ccat(&text, '\\'), cstr_ccat(&text, c);
+    else if (c == '\n')
+      cstr_cat(&text, "\\n", 2);
+    else if (c == '\t')
+      cstr_cat(&text, "\\t", 2);
+    else if (c < 0x20 || c >= 0x7f)
+      cstr_printf(&text, "\\%03o", c);
+    else
+      cstr_ccat(&text, c);
+  }
+  cstr_ccat(&text, '"');
+  cstr_ccat(&text, 0);
+  cv.str.data = s->data;
+  cv.str.size = s->size;
+  tok_str_add2(&body, TOK_STR, &cv);
+  yasc_const_define_body(v, &body, text.data, line, exported);
+  cstr_free(&text);
+}
+
+/* `constexpr T *NAME = <integer constant as a pointer>;` (yasc_const_decl):
+   SIG_ERR, MAP_FAILED.  The macro is the initializer as written; a C header
+   (and an importer, which compiles that text) gets a C cast of the value. */
+static void yasc_const_ptr_decl(CType *type, int v, int exported)
+{
+  TokenString *init;
+  int line, level = 0;
+  int64_t value;
+  char ctype[256], c_text[320];
+
+  yasc_const_name_free(v);
+  line = file->line_num;
+  if (tok != '=')
+    tcc_error("'constexpr' pointer '%s' needs a value", get_tok_str(v, NULL));
+  next();
+  /* the initializer's tokens: kept for the macro, then read as an expression */
+  init = tok_str_alloc();
+  while (tok != TOK_EOF && !(level == 0 && (tok == ',' || tok == ';')))
+  {
+    if (tok == '(' || tok == '[' || tok == '{')
+      level++;
+    else if (tok == ')' || tok == ']' || tok == '}')
+      level--;
+    tok_str_add_tok(init);
+    next();
+  }
+  {
+    TokenString *replay = tok_str_alloc();
+    const int *p = tok_str_buf(init), *stop = p + init->len;
+    int t;
+    CValue cv;
+    while (p < stop)
+    {
+      tok_get(&t, &p, &cv);
+      tok_str_add2(replay, t, &cv);
+    }
+    tok_str_add2(replay, tok, &tokc); /* the ',' or ';' after it */
+    tok_str_add(replay, 0);
+    begin_macro(replay, 1);
+    next();
+    expr_eq();
+    if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && (vtop->r & VT_SYM))
+    {
+      /* an object's or a function's address (`&__fe_dfl_env`): the C
+         header writes it as written, in parentheses */
+      CType to = *type;
+      CString ct;
+      const int *p = tok_str_buf(init), *stop = p + init->len;
+      int t, prev = 0;
+      CValue cv;
+      to.t &= ~VT_CONSTANT;
+      gen_assign_cast(&to);
+      vpop();
+      cstr_new(&ct);
+      cstr_ccat(&ct, '(');
+      while (p < stop)
+      {
+        tok_get(&t, &p, &cv);
+        if (t == TOK_LINENUM)
+          continue;
+        if (prev >= TOK_IDENT && t >= TOK_IDENT)
+          cstr_ccat(&ct, ' ');
+        cstr_cat(&ct, get_tok_str(t, &cv), -1);
+        prev = t;
+      }
+      cstr_ccat(&ct, ')');
+      cstr_ccat(&ct, 0);
+      yasc_const_define_body(v, init, ct.data, line, exported);
+      cstr_free(&ct);
+      tcc_free(init);
+      return;
+    }
+    if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
+      tcc_error("'constexpr' pointer '%s' wants an integer constant made a pointer (unsafe_cast<addr(T)> or "
+                "unsafe_cast<fn(T)>), or an object's address",
+                get_tok_str(v, NULL));
+    {
+      CType to = *type; /* constexpr made it const: the value is not stored */
+      to.t &= ~VT_CONSTANT;
+      gen_assign_cast(&to);
+    }
+    value = vtop->c.i;
+    vpop();
+  }
+  {
+    CType plain = *type; /* the constant's own const is not the cast's */
+    plain.t &= ~VT_CONSTANT;
+    type_to_str_c_only = 1;
+    type_to_str(ctype, sizeof ctype, &plain, NULL);
+    type_to_str_c_only = 0;
+  }
+  snprintf(c_text, sizeof c_text, "((%s)%lld)", ctype, (long long)value);
+  yasc_const_define_body(v, init, c_text, line, exported);
+  tcc_free(init);
+}
+
+/* `constexpr float _Complex I = _Complex_I;` (yasc_const_decl): a floating or
+   complex constant.  Its value is checked here and its type must be the one
+   C gives the initializer as written; the macro and the C header keep that
+   spelling -- numbers, `+ - * / ( )` and other constexpr names (`M.X` as
+   `X`: C names are plain) -- so a C reader gets the same value of the same
+   type, and a name stays the name (C's `I` is `_Complex_I`).  The spelling is
+   read from the source (an export block's declaration is replayed with its
+   names expanded). */
+static void yasc_const_float_decl(CType *type, int v, int exported)
+{
+  const char *n = get_tok_str(v, NULL), *p, *start = NULL;
+  const size_t nl = strlen(n);
+  CString src, text, path;
+  TokenString body;
+  CValue cv;
+  CType et;
+  int line, pieces = 0;
+  char b1[96], b2[96];
+
+  yasc_const_name_free(v);
+  line = file->line_num;
+  if (tok != '=')
+    tcc_error("'constexpr' constant '%s' needs a value", n);
+  next();
+  expr_eq();
+  if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM | VT_NONCONST)) != VT_CONST)
+    tcc_error("'constexpr' constant '%s' wants a constant expression", n);
+  et = vtop->type;
+  vpop();
+  if (tok != ',' && tok != ';')
+    expect("',' or ';'");
+  if ((et.t & (VT_BTYPE | VT_LONG | VT_COMPLEX)) != (type->t & (VT_BTYPE | VT_LONG | VT_COMPLEX)))
+  {
+    CType dt = *type;
+    dt.t &= ~(VT_CONSTANT | VT_STORAGE);
+    et.t &= ~(VT_CONSTANT | VT_STORAGE);
+    type_to_str(b1, sizeof b1, &et, NULL);
+    type_to_str(b2, sizeof b2, &dt, NULL);
+    tcc_error("'constexpr' constant '%s': its value is a '%s', not '%s' (C reads the spelling: write the type's "
+              "suffix, f or L, or the type's own constants)",
+              n, b1, b2);
+  }
+
+  cstr_new(&src);
+  cstr_new(&text);
+  cstr_new(&path);
+  tok_str_new(&body);
+  if (!yasc_source_lines(line, 16, &src))
+    tcc_error("'constexpr' constant '%s': its spelling cannot be read from the source", n);
+  cstr_ccat(&src, 0);
+  /* NAME = */
+  for (p = src.data; (p = strstr(p, n)); p += nl)
+  {
+    const char *q = p + nl;
+    if ((p > src.data && (isid(p[-1]) || isnum(p[-1]))) || isid(*q) || isnum(*q))
+      continue;
+    while (*q == ' ' || *q == '\t')
+      q++;
+    if (*q == '=' && q[1] != '=')
+    {
+      start = q + 1;
+      break;
+    }
+  }
+  if (!start)
+    tcc_error("'constexpr' constant '%s': its spelling cannot be read from the source", n);
+  for (p = start;;)
+  {
+    int blank = 0;
+    for (;;)
+    {
+      if (*p == ' ' || *p == '\t' || *p == '\n')
+        p++, blank = 1;
+      else if (p[0] == '/' && p[1] == '*')
+      {
+        const char *e = strstr(p + 2, "*/");
+        if (!e)
+          goto bad;
+        p = e + 2, blank = 1;
+      }
+      else if (p[0] == '/' && p[1] == '/')
+      {
+        while (*p && *p != '\n')
+          p++;
+      }
+      else
+        break;
+    }
+    if (*p == ';' || *p == ',')
+      break;
+    if (blank && pieces)
+    {
+      tok_str_add(&body, ' ');
+      cstr_ccat(&text, ' ');
+    }
+    pieces++;
+    if (isnum(*p) || (*p == '.' && isnum(p[1])))
+    {
+      /* a pp-number: digits, letters, '.', a sign after an exponent */
+      const char *q = p;
+      CString num;
+      while (isnum(*q) || isid(*q) || *q == '.' ||
+             ((*q == '+' || *q == '-') && strchr("eEpP", q[-1])))
+        q++;
+      cstr_new(&num);
+      cstr_cat(&num, p, q - p);
+      cstr_ccat(&num, 0);
+      cv.str.size = num.size;
+      cv.str.data = num.data;
+      tok_str_add2(&body, TOK_PPNUM, &cv);
+      cstr_cat(&text, p, q - p);
+      cstr_free(&num);
+      p = q;
+    }
+    else if (isid(*p))
+    {
+      /* NAME, or M.NAME by an imported module's name */
+      const char *w = p;
+      int x;
+      cstr_reset(&path);
+      for (;;)
+      {
+        const char *q;
+        while (isid(*p) || isnum(*p))
+          p++;
+        x = tok_alloc(w, p - w)->tok;
+        for (q = p; *q == ' ' || *q == '\t'; q++)
+          ;
+        if (*q != '.')
+          break;
+        for (q++; *q == ' ' || *q == '\t'; q++)
+          ;
+        if (!isid(*q))
+          goto bad;
+        if (path.size)
+          cstr_ccat(&path, '.');
+        cstr_cat(&path, w, p - w);
+        w = p = q;
+      }
+      if (path.size)
+      {
+        cstr_ccat(&path, 0);
+        yasc_ns_check_constexpr(path.data, x);
+      }
+      else if (!define_find(x))
+        tcc_error("'constexpr' constant '%s': '%s' is not a 'constexpr' constant", n, get_tok_str(x, NULL));
+      tok_str_add(&body, x);
+      cstr_cat(&text, get_tok_str(x, NULL), -1);
+    }
+    else if (strchr("+-*/()", *p) && *p)
+    {
+      tok_str_add(&body, (unsigned char)*p);
+      cstr_ccat(&text, *p++);
+    }
+    else
+      goto bad;
+  }
+  cstr_free(&src);
+  cstr_free(&path);
+  cstr_ccat(&text, 0);
+  yasc_const_define_body(v, &body, text.data, line, exported);
+  cstr_free(&text);
+  return;
+bad:
+  tcc_error("'constexpr' constant '%s' wants numbers, '+ - * / ( )' and 'constexpr' names: C reads its spelling", n);
+}
+
+/* `constexpr pthread_mutex_t PTHREAD_MUTEX_INITIALIZER = {{0}};`
+   (yasc_const_decl): an initializer of a struct, union or array.  The macro
+   and the C header are its text as written (braces, numbers, designators,
+   other constants' names); a declaration that uses it checks it. */
+static void yasc_const_aggr_decl(CType *type, int v, int exported)
+{
+  const char *n = get_tok_str(v, NULL), *p, *eq = NULL, *end;
+  const size_t nl = strlen(n);
+  CString src, text;
+  int line = file->line_num, level = 0;
+
+  yasc_const_name_free(v);
+  if (tok != '=')
+    tcc_error("'constexpr' constant '%s' needs a value", n);
+  next();
+  if (tok != '{')
+    tcc_error("'constexpr' constant '%s' of a struct, union or array: its value is a braced initializer", n);
+  while (tok != TOK_EOF && !(level == 0 && (tok == ',' || tok == ';')))
+  {
+    if (tok == '{' || tok == '(' || tok == '[')
+      level++;
+    else if (tok == '}' || tok == ')' || tok == ']')
+      level--;
+    else if (tok >= TOK_UIDENT && level > 0)
+    {
+      /* a designator's member, or a constant */
+    }
+    next();
+  }
+  cstr_new(&src);
+  cstr_new(&text);
+  if (yasc_source_lines(line, 8, &src))
+  {
+    cstr_ccat(&src, 0);
+    for (p = src.data; (p = strstr(p, n)); p += nl)
+    {
+      const char *q = p + nl;
+      if ((p > src.data && (isid(p[-1]) || isnum(p[-1]))) || isid(*q) || isnum(*q))
+        continue;
+      while (*q == ' ' || *q == '\t')
+        q++;
+      if (*q == '=' && q[1] != '=')
+      {
+        eq = q + 1;
+        break;
+      }
+    }
+  }
+  if (!eq)
+    tcc_error("'constexpr' constant '%s': its spelling cannot be read from the source", n);
+  for (level = 0, p = eq; *p && !(level == 0 && (*p == ';' || *p == ','));)
+  {
+    if (*p == '{')
+      level++;
+    else if (*p == '}')
+      level--;
+    if (*p == '\n' || *p == '\t')
+    {
+      cstr_ccat(&text, ' ');
+      p++;
+      continue;
+    }
+    if (*p == '/' && p[1] == '*')
+    {
+      const char *e = strstr(p + 2, "*/");
+      p = e ? e + 2 : p + strlen(p);
+      continue;
+    }
+    if (*p == '"' || *p == '\'')
+      tcc_error("'constexpr' constant '%s': its initializer holds numbers, names and braces", n);
+    cstr_ccat(&text, *p++);
+  }
+  end = text.data;
+  (void)end;
+  cstr_ccat(&text, 0);
+  {
+    char *t = text.data, *e;
+    while (*t == ' ')
+      t++;
+    e = t + strlen(t);
+    while (e > t && e[-1] == ' ')
+      *--e = 0;
+    yasc_const_define_c(v, "", t, line, exported);
+  }
+  cstr_free(&text);
+  cstr_free(&src);
+}
+
+/* yasc `constexpr T NAME = <constant expression>`: a compile-time constant with
+ * no storage and no symbol. The initializer must be an integer constant that
+ * fits T; its value becomes an object-like macro of the name (yasc_const_define,
+ * tccpp.c), so every reader sees it - in expressions, in #if, in #ifndef
+ * include guards - exactly like the `#define` it replaces. EXPORTED: a module
+ * exports it, so yasc_const_define also adds the `#define` line to the module's
+ * c_header blocks - importers and C headers get the same macro across the
+ * boundary. On return tok is ',' or ';', so a declaration list continues
+ * normally. */
+/* [p, end) is one character constant: `'0'`, `'\n'`, `'\''`, `'\x7f'` */
+static int yasc_one_char_constant(const char *p, const char *end)
+{
+  if (end - p < 3 || *p != '\'' || end[-1] != '\'')
+    return 0;
+  for (p++; p < end - 1; p++)
+  {
+    if (*p == '\\')
+    {
+      if (++p >= end - 1)
+        return 0;
+    }
+    else if (*p == '\'' || *p == '\n')
+      return 0;
+  }
+  return 1;
+}
+
+/* [p, end) spells an integer constant C reads the same way: numbers,
+   operators, parentheses and the names of other constants (macros: a
+   constexpr's, or a #define's), never `M.X` */
+static int yasc_int_spelling_ok(const char *p, const char *end)
+{
+  while (p < end)
+  {
+    if (isnum(*p))
+    {
+      while (p < end && (isnum(*p) || isid(*p)))
+        p++;
+    }
+    else if (isid(*p))
+    {
+      const char *w = p;
+      while (p < end && (isid(*p) || isnum(*p)))
+        p++;
+      {
+        /* a constant: a macro's name, or an enumerator's */
+        const int x = tok_alloc(w, p - w)->tok;
+        Sym *e = define_find(x) ? NULL : sym_find(x);
+        if (!define_find(x) && !(e && !e->sym_scope && IS_ENUM_VAL(e->type.t)))
+          return 0;
+      }
+      while (p < end && (*p == ' ' || *p == '\t'))
+        p++;
+      if (p < end && *p == '.')
+        return 0;
+    }
+    else if (strchr("()+-*/%<>&|^~!= \t", *p) && *p)
+      p++;
+    else
+      return 0;
+  }
+  return 1;
+}
+
+void yasc_const_decl(CType *type, int v, int l, int exported)
+{
+  yasc_constexpr_name = 0; /* the name was not a macro: not the value's */
+  int64_t value;
+  char spelling[96];
+  const char *suffix = "";
+  int size, align, line, src_line, bt = type->t & VT_BTYPE;
+  CType et;
+
+  if (l != VT_CONST)
+  {
+    tcc_error("'constexpr' constant '%s' wants file scope: inside a function no macro comes of it",
+              get_tok_str(v, NULL));
+    return;
+  }
+  if (type->t & VT_TYPEDEF)
+  {
+    tcc_error("'constexpr' does not make a typedef: '%s'", get_tok_str(v, NULL));
+    return;
+  }
+  /* a string (`constexpr char NAME[] = "..."`) or a pointer made of an
+     integer (`constexpr sighandler_t SIG_ERR = unsafe_cast<fn(...)>(-1)`) */
+  if ((type->t & VT_ARRAY) && type->ref && (type->ref->type.t & VT_BTYPE) == VT_BYTE &&
+      !(type->ref->type.t & VT_ARRAY))
+  {
+    yasc_const_str_decl(type, v, exported);
+    return;
+  }
+  if ((type->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR)
+  {
+    yasc_const_ptr_decl(type, v, exported);
+    return;
+  }
+  if ((type->t & VT_BTYPE) == VT_STRUCT || (type->t & VT_ARRAY))
+  {
+    yasc_const_aggr_decl(type, v, exported);
+    return;
+  }
+  if ((bt == VT_FLOAT || bt == VT_DOUBLE || bt == VT_LDOUBLE) && !(type->t & (VT_ARRAY | VT_BITFIELD)))
+  {
+    yasc_const_float_decl(type, v, exported);
+    return;
+  }
+  if (type->t & VT_COMPLEX)
+  {
+    tcc_error("'constexpr' constant '%s': a complex constant is a floating one (float, double or long double "
+              "_Complex)",
+              get_tok_str(v, NULL));
+    return;
+  }
+  switch (bt)
+  {
+  case VT_BOOL:
+  case VT_BYTE:
+  case VT_SHORT:
+  case VT_INT:
+  case VT_LONG:
+  case VT_LLONG:
+    break;
+  default:
+    tcc_error("'constexpr' constant '%s' wants an integer or floating type, a char array (a string) or a pointer",
+              get_tok_str(v, NULL));
+    return;
+  }
+  if (type->t & (VT_ARRAY | VT_BITFIELD))
+  {
+    tcc_error("'constexpr' constant '%s' wants a scalar", get_tok_str(v, NULL));
+    return;
+  }
+  /* the name must mean one thing: not already a macro (-D, a #define above),
+     not an object or function already declared */
+  yasc_const_name_free(v);
+  /* the declaration's line: an exported constant's replayed `#define` is
+     numbered with it, so an error at the use names this one */
+  line = tokc.i;
+  if (tok != '=')
+    tcc_error("'constexpr' constant '%s' needs a value", get_tok_str(v, NULL));
+  src_line = file->line_num;
+  next();
+  if (yasc_cif_skip)
+  {
+    /* another target's arm: its text only, as C's #if leaves an arm it does
+       not take (its names may be another target's: __WCHAR_MAX__) */
+    CString src;
+    const char *n = get_tok_str(v, NULL), *p, *eq = NULL, *end;
+    const size_t nl = strlen(n);
+    int level = 0;
+    while (tok != TOK_EOF && !(level == 0 && (tok == ',' || tok == ';')))
+    {
+      if (tok == '(')
+        level++;
+      else if (tok == ')')
+        level--;
+      next();
+    }
+    cstr_new(&src);
+    if (yasc_source_line(src_line, &src))
+    {
+      cstr_ccat(&src, 0);
+      for (p = src.data; (p = strstr(p, n)); p += nl)
+      {
+        const char *q = p + nl;
+        if ((p > src.data && (isid(p[-1]) || isnum(p[-1]))) || isid(*q) || isnum(*q))
+          continue;
+        while (*q == ' ' || *q == '\t')
+          q++;
+        if (*q == '=' && q[1] != '=')
+        {
+          eq = q + 1;
+          break;
+        }
+      }
+    }
+    if (!eq || !(end = strpbrk(eq, ";,")))
+      tcc_error("'constexpr' constant '%s': its spelling cannot be read from the source", n);
+    while (*eq == ' ' || *eq == '\t')
+      eq++;
+    while (end > eq && (end[-1] == ' ' || end[-1] == '\t'))
+      end--;
+    {
+      char *own = tcc_malloc(end - eq + 1);
+      memcpy(own, eq, end - eq);
+      own[end - eq] = 0;
+      yasc_const_define_c(v, own, own, line, exported);
+      tcc_free(own);
+    }
+    cstr_free(&src);
+    return;
+  }
+  /* the value and the type C gives the expression as written */
+  expr_const1();
+  if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM | VT_NONCONST)) != VT_CONST)
+    expect("constant expression");
+  value = vtop->c.i;
+  et = vtop->type;
+  vpop();
+  /* range-check against the declared type, target widths from type_size */
+  size = type_size(type, &align);
+  if (size <= 0 || size > 8)
+    tcc_error("'constexpr' constant '%s' has an incomplete type", get_tok_str(v, NULL));
+  else if (yasc_cif_skip)
+    ; /* another target's arm: its widths are not this target's (`long`) */
+  else if (size == 8 && (type->t & VT_UNSIGNED) && (et.t & VT_UNSIGNED) && btype_size(et.t & VT_BTYPE) == 8)
+    ; /* every 64-bit pattern of an unsigned 64-bit expression (0xff..ffULL) */
+  else if (type->t & VT_UNSIGNED || bt == VT_BOOL)
+  {
+    if (value < 0 || (size < 8 && value >> (8 * size)))
+      tcc_error("'%s' value %lld does not fit its declared type", get_tok_str(v, NULL), (long long)value);
+  }
+  else if (size < 8 &&
+           (value < -(1LL << (8 * size - 1)) || value >= (1LL << (8 * size - 1))))
+    tcc_error("'%s' value %lld does not fit its declared type", get_tok_str(v, NULL), (long long)value);
+  /* the macro's spelling: decimal with the declared type's suffix, so a C
+     reader gets a constant of the same type (as yasc_c_token writes exports) */
+  /* `long` is VT_INT (or VT_LLONG) with the VT_LONG bit: its own suffix */
+  if (type->t & VT_UNSIGNED)
+    suffix = (type->t & VT_LONG) ? "ul" : bt == VT_INT ? "u" : bt == VT_LLONG ? "ull" : "";
+  else
+    suffix = (type->t & VT_LONG) ? "l" : bt == VT_LLONG ? "ll" : "";
+  snprintf(spelling, sizeof spelling, "%lld%s", (long long)value, suffix);
+  /* the macro (and an exported one's C header) keeps the source's spelling
+     (`(1 << 0)`, `0040000`) when C gives it the declared type and it names
+     nothing: numbers and operators only.  A header that #defines the same
+     text, before or after, is then the same macro */
+  {
+    CString src;
+    const char *c_text = spelling;
+    char *own = NULL;
+    /* another target's arm: C gives the spelling its type there */
+    const int same = yasc_cif_skip ||
+                     (et.t & (VT_BTYPE | VT_UNSIGNED | VT_LONG)) == (type->t & (VT_BTYPE | VT_UNSIGNED | VT_LONG));
+    cstr_new(&src);
+    /* a char constant has C's type int, as its value's decimal spelling
+       does: `constexpr char T = '0'` keeps `'0'` too */
+    if ((same || bt == VT_BYTE) && yasc_source_line(src_line, &src))
+    {
+      const char *n = get_tok_str(v, NULL), *p = src.data, *eq = NULL, *end;
+      size_t nl = strlen(n);
+      cstr_ccat(&src, 0);
+      for (p = src.data; (p = strstr(p, n)); p += nl)
+      {
+        const char *q = p + nl;
+        if ((p > src.data && ((isid(p[-1]) || isnum(p[-1])) || p[-1] == '_')) || (isid(*q) || isnum(*q)) || *q == '_')
+          continue;
+        while (*q == ' ' || *q == '\t')
+          q++;
+        if (*q == '=' && q[1] != '=')
+        {
+          eq = q + 1;
+          break;
+        }
+      }
+      if (eq && (end = strchr(eq, ';')))
+      {
+        while (*eq == ' ' || *eq == '\t')
+          eq++;
+        while (end > eq && (end[-1] == ' ' || end[-1] == '\t'))
+          end--;
+        if (end > eq && ((same && yasc_int_spelling_ok(eq, end)) || yasc_one_char_constant(eq, end)))
+        {
+          own = tcc_malloc(end - eq + 1);
+          memcpy(own, eq, end - eq);
+          own[end - eq] = 0;
+          c_text = own;
+        }
+      }
+    }
+    cstr_free(&src);
+    yasc_const_define_c(v, spelling, c_text, line, exported);
+    tcc_free(own);
+  }
+}
+
 void do_Static_assert(void)
 {
   int c;
@@ -1397,7 +2252,7 @@ int decl(int l)
       yasc_exporting = 0;
       /* a module's C header imports it in a yasc unit, the header itself
          being regular C (`#pragma yasc import`, decl/module.c) */
-      if (tcc_state->yasc || tok == TOK___yasc_pragma_import)
+      if (tcc_state->yasc || tok == TOK___yasc_pragma_import || yasc_c_region_export())
       {
         exported = yasc_file_scope_decl();
         if (exported == -2)
@@ -1408,7 +2263,11 @@ int decl(int l)
     }
 
     oldint = 0;
-    if (!parse_btype(&btype, &adbase, l == VT_LOCAL))
+    /* yasc `alias` is a declaration word at file scope only (btype.c) */
+    yasc_alias_scope = l == VT_CONST;
+    const int got_btype = parse_btype(&btype, &adbase, l == VT_LOCAL);
+    yasc_alias_scope = 0;
+    if (!got_btype)
     {
       if (l == VT_JMP)
         DECL_RETURN(0);
@@ -1508,6 +2367,7 @@ int decl(int l)
       yasc_gborrow_clear_pending();
       type_decl(&type, &ad, &v, TYPE_DIRECT);
       yasc_global_decl = 0;
+      yasc_alias_params = 0; /* an alias's parameter list is over (btype_no_auto) */
       recover_decl.l = 0;
       if (pp_local >= 0)
       {
@@ -1537,7 +2397,7 @@ int decl(int l)
       }
       /* yasc module: private unless exported (decl/module.c) */
       in_module = l == VT_CONST && tcc_state->yasc_module && yasc_in_main_file();
-      this_exported = in_module ? yasc_module_linkage(&type, v, exported) : 0;
+      this_exported = in_module ? yasc_module_linkage(&type, v, exported, ndecl ? 0 : adbase.static_line) : 0;
       if (ad.attr_mode && !(type.t & VT_VECTOR) && (btype.t & (VT_BTYPE | VT_LONG)) != (ad.attr_mode - 1))
       {
         int u = ad.attr_mode - 1;
@@ -1561,6 +2421,23 @@ int decl(int l)
                 printf("type = '%s'\n", buf);
             }
 #endif
+      /* yasc `constexpr`: check, fold, macro (yasc_const_decl) — no symbol, no
+         storage: the name is a macro for every reader from here on. An exported
+         one also rides the module's c_header blocks to importers and C headers.
+         The declaration list continues at the tail below. */
+      if (ad.yasc_constexpr)
+      {
+        /* `constexpr T f(params) { return EXPR; }` (decl/module.c): a
+           definition, the list ends at its '}' */
+        if ((type.t & VT_BTYPE) == VT_FUNC && tok == '{' && l == VT_CONST)
+        {
+          yasc_constexpr_name = 0;
+          yasc_const_fn_decl(&type, v, in_module && this_exported, in_module);
+          break;
+        }
+        yasc_const_decl(&type, v, l, in_module && this_exported);
+        goto constexpr_done;
+      }
       if ((type.t & VT_BTYPE) == VT_FUNC)
       {
         if ((type.t & VT_STATIC) && (l != VT_CONST))
@@ -1603,7 +2480,11 @@ int decl(int l)
         tcc_warning_once(warn_implicit_int, "type defaults to int");
       }
 
-      if (gnu_ext && (tok == TOK_ASM1 || tok == TOK_ASM2 || tok == TOK_ASM3))
+      /* yasc `alias T f(params) = target;`: reads `= target`, gives the
+         declaration TARGET's symbol (decl/module.c) */
+      if (ad.yasc_alias)
+        yasc_alias_decl(&type, &ad, v, l, in_module && this_exported);
+      else if (gnu_ext && (tok == TOK_ASM1 || tok == TOK_ASM2 || tok == TOK_ASM3))
       {
         ad.asm_label = asm_label_instr();
         /* parse one last attribute list, after asm label */
@@ -1650,6 +2531,14 @@ int decl(int l)
           dl->active = 0; /* a definition, no list */
         if ((type.t & VT_BTYPE) != VT_FUNC)
           expect("function definition");
+        /* its result would point into its own frame, gone at the return */
+        if (type_borrows(&type.ref->type) & YASC_BORROWS_FRAME)
+          tcc_error("'%s' returns borrows(frame), memory in its caller's frame: only a builtin (alloca) gives that, "
+                    "declare it as an alias of one",
+                    get_tok_str(v, NULL));
+        /* a yasc module's first body ends its export section (decl/module.c) */
+        if (l == VT_CONST && tcc_state->yasc_module)
+          yasc_function_body(exported > 0);
 
         /* reject abstract declarators in old-style function definition
            make old style params without decl have int type.
@@ -1978,6 +2867,7 @@ int decl(int l)
         yasc_pp_rekey(sym->type.ref); /* the prototype's type, when one came first */
         if (TCC_SU_WANTED(tcc_state))
           tcc_stack_usage_declarator(tcc_state, sym, v, decl_line);
+        decl_dump_note(v, decl_line, 'f'); /* -fdump-decls: this name is defined here */
         attr_apply_decl_facts(sym, &ad);
         if (in_module)
           yasc_module_sym(sym, this_exported);
@@ -2050,6 +2940,7 @@ int decl(int l)
           }
           sym->a = ad.a;
           attr_apply_decl_facts(sym, &ad);
+          decl_dump_note(v, decl_line, 't'); /* -fdump-decls: the name it declares */
           if ((type.t & VT_BTYPE) == VT_FUNC)
             merge_funcattr(&sym->type.ref->f, &ad.f);
           if (in_module)
@@ -2097,6 +2988,14 @@ int decl(int l)
           }
           if (has_init && (type.t & VT_VLA))
             tcc_error("variable length array cannot be initialized");
+
+          /* where this declaration of a file-scope name is: a later one that
+             does not match says which one it conflicts with */
+          if (!local_scope && !(type.t & VT_TYPEDEF))
+            decl_place_here(v);
+          /* -fdump-decls: a prototype or an extern is `d`, anything with its
+             own storage (a global, a local) is `v` */
+          decl_dump_note(v, decl_line, (type.t & VT_BTYPE) == VT_FUNC ? 'd' : 'v');
 
           if (((type.t & VT_EXTERN) && (!has_init || l != VT_CONST)) ||
               (type.t & VT_BTYPE) == VT_FUNC
@@ -2150,7 +3049,7 @@ int decl(int l)
             if (!(has_init && l == VT_CONST && defer_static_data(&type, &ad, r, v)))
               decl_initializer_alloc(&type, &ad, r, has_init, v, l == VT_CONST);
             yasc_decl_undefined = 0;
-            if (ad.attr_deprecated | ad.attr_unused_result | ad.attr_fmt_kind | ad.attr_fmt_arg)
+            if (ad.attr_deprecated | ad.attr_unused_result | ad.attr_discardable | ad.attr_fmt_kind | ad.attr_fmt_arg)
               attr_apply_decl_facts(sym_find(v), &ad);
             if (tcc_state->unused_on)
               unused_decl_var(l, &type, &ad, v, decl_line);
@@ -2161,6 +3060,7 @@ int decl(int l)
           if (in_module)
             yasc_module_sym(sym_find(v), this_exported);
         }
+      constexpr_done:
         if (tcc_state->yasc)
           yasc_gborrow_bind(gb_decl && v && !(type.t & VT_TYPEDEF) && (type.t & VT_BTYPE) != VT_FUNC ? sym_find(v)
                                                                                                     : NULL);

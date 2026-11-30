@@ -231,21 +231,24 @@ def test_lifetime_stack_object_cannot_drop(tmp_path):
 
 # Modules: the exported struct's methods are exported with it.
 MODULE = """#pragma yasc
-module pts;
-export struct pt
-{
-  int x, y;
-  struct pt make(int x, int y) { return (struct pt){x, y}; }
-  int sum(const struct pt *self) { return self->x + self->y; }
-  inline int neg(const struct pt *self) { return -self->x; }
-  static inline int twice(const struct pt *self) { return 2 * pt__sum(self); }
-};
+module pts export public {
+  struct pt
+  {
+    int x, y;
+    struct pt make(int x, int y) { return (struct pt){x, y}; }
+    int sum(const struct pt *self) { return self->x + self->y; }
+    inline int neg(const struct pt *self) { return -self->x; }
+    static inline int twice(const struct pt *self) { return 2 * pt__sum(self); }
+  };
+  int pts_hidden(int v);
+}
+
 struct hidden
 {
   int v;
   int get(const struct hidden *self) { return self->v; }
 };
-export int pts_hidden(int v) { struct hidden h = {v}; return h.get(); }
+int pts_hidden(int v) { struct hidden h = {v}; return h.get(); }
 """
 
 
@@ -256,8 +259,8 @@ def test_module_c_header(tmp_path):
     body = header.split("#define YASC_MODULE_PTS_H", 1)[1]
     # the struct without its methods, then each method's C declaration
     assert "struct pt {\n  int x, y;\n};" in body, header
-    for decl in ("struct pt pt__make(int x, int y);", "int pt__sum(const struct pt * self);",
-                 "int pt__neg(const struct pt * self);", "static inline int pt__twice(const struct pt * self) {"):
+    for decl in ("struct pt pt__make(int x, int y);", "int pt__sum(const struct pt * self) __attribute__((__nonnull__(1)));",
+                 "int pt__neg(const struct pt * self) __attribute__((__nonnull__(1)));", "static inline int pt__twice(const struct pt * self) {"):
         assert decl in body, header
     assert "hidden" not in body.replace("pts_hidden", ""), header
     # a C program uses them through the header

@@ -2,8 +2,11 @@
 #include "../frontend/gen/decl/attribute.c"
 #include "../frontend/gen/decl/btype.c"
 #include "../frontend/gen/decl/c_api.c"
+#include "../frontend/gen/decl/decl_dump.c"
 #include "../frontend/gen/decl/declarator.c"
 #undef YASC_BORROWS_MAX
+#undef YASC_PAREN_MAX
+#undef YASC_PC_STARS
 #undef YASC_PLAIN_MAX
 #include "../frontend/gen/decl/default_arg.c"
 #include "../frontend/gen/decl/method.c"

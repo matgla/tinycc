@@ -304,7 +304,9 @@ UT_MODULE_SRCS := \
 		$(TOP)/source/opt/ra/load_sink.c \
 		$(TOP)/source/opt/ra/phi_const_chain.c \
 		$(TOP)/source/opt/ra/return_sink.c \
+		$(TOP)/source/opt/ra/smulxy_fusion.c \
 		$(TOP)/source/opt/ra/umaal_fusion.c \
+		$(TOP)/source/opt/ra/fma_fusion.c \
 		$(TOP)/source/ir/codegen.c \
 		$(TOP)/source/ir/machine_op.c \
 		$(TOP)/source/machine/tccls.c \

@@ -279,8 +279,16 @@ static void yh_strip(YhState *st, YhToks *v, int a, int b, int body)
     if (!yh_sig(t) || t->del)
       continue;
     if (yh_word_with_group(st, t)) {
-      t->del = 1;
       n = yh_next(v, i + 1, b);
+      /* after a type, takes(p[, ok: ...]) is a word when the declared name follows; else a
+         function called takes (`int takes(int v);`) -- inside a pointer's group it always is */
+      if (yh_is(st, t, "takes") && n < b && yh_is(st, &v->data[n], "(") && (p = yh_prev(v, i, a)) >= 0 &&
+          !yh_is(st, &v->data[p], "(") && !yh_is(st, &v->data[p], ",")) {
+        int c = yh_close(st, v, n, b), after = yh_next(v, c + 1, b);
+        if (after >= b || v->data[after].kind != YH_ID)
+          continue;
+      }
+      t->del = 1;
       if (n < b && yh_is(st, &v->data[n], "(")) {
         int c = yh_close(st, v, n, b);
         for (k = i + 1; k <= c && k < b; k++)
@@ -289,6 +297,42 @@ static void yh_strip(YhState *st, YhToks *v, int a, int b, int body)
       }
     } else if (yh_word_alone(st, t)) {
       t->del = 1;
+    } else if (yh_is(st, t, "@") && i + 1 < b && yh_is(st, &v->data[i + 1], "unimplemented")) {
+      /* @unimplemented("why") reads __yl_unimplemented("why"): the C header
+         keeps the warning through sys/_attrs.h (sys/_attrs.h's guard drops
+         it where a compiler does not know the attribute) */
+      YhTok *w = &v->data[i + 1];
+      t->del = 1;
+      if (i + 2 < b && yh_is(st, &v->data[i + 2], "("))
+        w->repl = "__yl_unimplemented";
+      else
+        w->repl = "__yl_unimplemented(\"\")";
+      st->need_attrs = 1;
+      i++;
+    } else if (yh_is(st, t, "@") && i + 1 < b && yh_is(st, &v->data[i + 1], "noreturn")) {
+      /* @noreturn reads __yl_noreturn (sys/_attrs.h: __attribute__((__noreturn__))) */
+      t->del = 1;
+      v->data[i + 1].repl = "__yl_noreturn";
+      st->need_attrs = 1;
+      i++;
+    } else if (yh_is(st, t, "@") && i + 1 < b && yh_is(st, &v->data[i + 1], "discard") &&
+               !(i + 2 < b && yh_is(st, &v->data[i + 2], "("))) {
+      /* @discard before a declaration: regular C asks for no result anyway */
+      t->del = 1;
+      v->data[i + 1].del = 1;
+      i++;
+    } else if (yh_is(st, t, "@") && i + 1 < b && yh_is(st, &v->data[i + 1], "deprecated")) {
+      /* @deprecated is for this codebase's own warning: regular C does not
+         get it, the word and its message are left out */
+      YhTok *w = &v->data[i + 1];
+      t->del = 1;
+      w->del = 1;
+      if (i + 2 < b && yh_is(st, &v->data[i + 2], "(")) {
+        int c2 = yh_close(st, v, i + 2, b);
+        for (k = i + 2; k <= c2 && k < b; k++)
+          v->data[k].del = 1;
+        i = c2 - 1; /* the loop's i++ lands past the group */
+      }
     } else if (body && yh_is(st, t, "unused") && (p = yh_prev(v, i, a)) >= 0 &&
                (yh_is(st, &v->data[p], ";") || yh_is(st, &v->data[p], "{") || yh_is(st, &v->data[p], "}")) &&
                (n = yh_next(v, i + 1, b)) < b && yh_is(st, &v->data[n], "(")) {
@@ -704,12 +748,24 @@ static void yh_sized_param(YhState *st, YhToks *v, int a, int b, int pname, int 
 }
 
 /* A prototype: its name at name, its parameters in (lp, rp); the attributes go before the ';' at semi. */
+/* inside the `#else` of `#ifdef __YASC__` (or `#ifndef __YASC__`): C written
+   for C readers, no `?` to read nullability from */
+static int yh_in_c_arm(YhState *st)
+{
+  size_t k;
+  for (k = 0; k < st->frames.size; k++)
+    if (st->frames.data[k] == YH_FRAME_NOT_YASC)
+      return 1;
+  return 0;
+}
+
 static void yh_prototype(YhState *st, YhToks *v, int a, int name, int lp, int rp, int semi)
 {
   YhLevel res;
   char attrs[240] = "", num[96], cstr[64] = "";
   int i, start = lp + 1, depth = 0, index = 0, drop_arg = 0, w, eq = -1;
   int np = 0, ps[32], pe[32], pn[32], pb[32];
+  int nn[32], nn_n = 0; /* the never-null pointer parameters (1-based) */
   yh_level(st, v, a, name, 0, &res);
   /* the parameters' slots and names first: a bound may name a later one */
   for (i = lp + 1; i <= rp; i++) {
@@ -773,7 +829,13 @@ static void yh_prototype(YhState *st, YhToks *v, int a, int name, int lp, int rp
         eq = -1;
       }
       if (f < i && !(yh_is(st, &v->data[f], "void") && yh_next(v, f + 1, i) == i) && !yh_is(st, &v->data[f], ".")) {
+        YhLevel pl;
         index++;
+        /* a pointer parameter without `?` is never null: C callers' nonnull
+           (`?` says where null is allowed; regular C writes __yl_nonnull) */
+        yh_level(st, v, start, i, 1, &pl);
+        if (!st->c_region && !yh_in_c_arm(st) && pl.pointer && !pl.maybe && nn_n < (int)(sizeof nn / sizeof nn[0]))
+          nn[nn_n++] = index;
         if (yh_has_word(st, v, start, i, ":") && !yh_has_word(st, v, rp, semi, "__yl_cstr")) {
           snprintf(num, sizeof num, " __yl_cstr(%d)", index);
           yh_append(cstr, sizeof cstr, num);
@@ -803,6 +865,15 @@ static void yh_prototype(YhState *st, YhToks *v, int a, int name, int lp, int rp
     yh_append(attrs, sizeof attrs, num);
   }
   yh_append(attrs, sizeof attrs, cstr);
+  if (nn_n && !yh_has_word(st, v, rp, semi, "__yl_nonnull")) {
+    int k;
+    yh_append(attrs, sizeof attrs, " __yl_nonnull(");
+    for (k = 0; k < nn_n; k++) {
+      snprintf(num, sizeof num, k ? ", %d" : "%d", nn[k]);
+      yh_append(attrs, sizeof attrs, num);
+    }
+    yh_append(attrs, sizeof attrs, ")");
+  }
   yh_capi(st, v, a, semi, name, lp, rp, attrs, sizeof attrs);
   if (attrs[0]) {
     yh_append(v->data[semi].ins, sizeof v->data[semi].ins, attrs);
@@ -1343,7 +1414,24 @@ static char *yh_normalize(const char *s, int n, int *out_len)
       i++; /* the '@' */
       for (; i < n; i++) {
         if (s[i] == '(' && depth++ == 0) {
+          int e = i + 1, d = 0;
           yh_cat(&o, " ", 1);
+          /* `@(buf ? borrows(buf) : owned(free))`: the result a parameter
+             chooses -- C only sees a pointer, never a deallocator */
+          while (e < n && (s[e] == ' ' || s[e] == '\t'))
+            e++;
+          if (e < n && yh_is_idchar((unsigned char)s[e])) {
+            while (e < n && yh_is_idchar((unsigned char)s[e]))
+              e++;
+            while (e < n && (s[e] == ' ' || s[e] == '\t'))
+              e++;
+            if (e < n && s[e] == '?') {
+              for (; e < n && !(d == 0 && s[e] == ')'); e++)
+                d += s[e] == '(' ? 1 : s[e] == ')' ? -1 : 0;
+              yh_cat(&o, "view ", -1);
+              i = e - 1; /* the loop's ')' closes the group */
+            }
+          }
           continue;
         }
         if (s[i] == ')' && --depth == 0) {

@@ -424,6 +424,23 @@ static int parse_checked_attribute(AttributeDef *ad, int t)
       ad->attr_yasc_unsafe_msg = m;
     return 1;
   }
+  /* yasc_unimplemented("why"): the function is a stub that always fails
+     (-Wunimplemented-call at each call: ENOSYS stubs, unsupported sockets...) */
+  if (attr_named(t, "yasc_unimplemented"))
+  {
+    int m = attr_message();
+    ad->attr_unimplemented = 1;
+    if (m)
+      ad->attr_unimplemented_msg = m;
+    return 1;
+  }
+  /* yasc_discard: yasc's @discard -- the result may be dropped (printf's
+     count); regular C headers write it __yl_discard (sys/_attrs.h) */
+  if (attr_named(t, "yasc_discard"))
+  {
+    ad->attr_discardable = 1;
+    return 1;
+  }
   /* -fstack-protector*'s choice for this function (op/ubsan.c
      ssp_begin_function).  Under -fstack-protector* not inlined, as gcc does
      not inline across a mismatch: an inlined body is protected or not with
@@ -595,7 +612,8 @@ ST_FUNC int tcc_attribute_supported(int t)
              attr_named(t, "deprecated") || attr_named(t, "tainted_result") || attr_named(t, "tainted_arg") ||
              attr_named(t, "warn_unused_result") || attr_named(t, "fallthrough") ||
              attr_named(t, "stack_protect") || attr_named(t, "no_stack_protector") || attr_named(t, "yasc_view") ||
-             attr_named(t, "yasc_maybe") || attr_named(t, "yasc_c_api") || attr_named(t, "yasc_unsafe");
+             attr_named(t, "yasc_maybe") || attr_named(t, "yasc_c_api") || attr_named(t, "yasc_unsafe") ||
+             attr_named(t, "yasc_unimplemented") || attr_named(t, "yasc_discard");
     return 0;
   }
 }
@@ -970,7 +988,7 @@ void attr_apply_pointer_facts(CType *type, AttributeDef *ad, int own_functype)
     attr_requalify(ret, YASC_OWNED | (ad->attr_returns_nonnull ? 0 : YASC_MAYBE));
     /* malloc(fclose, 1): released by fclose, as `owned(fclose)` says */
     if (ad->attr_dealloc)
-      ret->ref = sym_pointer_node_b(&ret->ref->type, ret->ref->yasc, ad->attr_dealloc);
+      ret->ref = sym_pointer_node_b(&ret->ref->type, ret->ref->yasc, yasc_dealloc_tok(ad->attr_dealloc));
   }
   if (ad->attr_dealloc)
   {
@@ -985,7 +1003,7 @@ void attr_apply_pointer_facts(CType *type, AttributeDef *ad, int own_functype)
     if (p && (p->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR)
     {
       attr_requalify(&p->type, YASC_OWNED | YASC_MAYBE | YASC_DROP);
-      p->type.ref = sym_pointer_node_b(&p->type.ref->type, p->type.ref->yasc, ad->attr_dealloc);
+      p->type.ref = sym_pointer_node_b(&p->type.ref->type, p->type.ref->yasc, yasc_dealloc_tok(ad->attr_dealloc));
     }
   }
 }
@@ -999,13 +1017,46 @@ void attr_apply_decl_facts(Sym *s, AttributeDef *ad)
   attr_apply_decl_facts_at(s, ad, 0);
 }
 
+/* yasc @discard on S: only a result whose loss loses nothing.  An owned
+   one leaks, an error union drops its error, a takes(p, ok: ...) status
+   says who owns p; nodiscard / warn_unused_result say the opposite. */
+static void yasc_discardable_check(Sym *s, AttributeDef *ad)
+{
+  const char *n = get_tok_str(s->v, NULL), *why = NULL;
+  CType *rt;
+  if ((s->type.t & VT_BTYPE) != VT_FUNC || !s->type.ref)
+  {
+    tcc_error_noabort("'@discard' goes on a function: '%s' is not one", n);
+    return;
+  }
+  rt = &s->type.ref->type;
+  if ((type_yasc(rt) & YASC_OWNED) || (type_is_handle(rt) && (type_yasc(rt) & YASC_OWNED)))
+    why = type_is_handle(rt) ? "its result is an owned handle: dropping it never releases it"
+                             : "its result is owned: dropping it leaks it";
+  else if (type_is_errunion(rt))
+    why = "its result is an error union: dropping it loses the error";
+  else
+    for (Sym *pa = sym_first(s->type.ref); pa; pa = pa->next)
+      if (pa->yasc & (YASC_PARAM_OK0 | YASC_PARAM_OKGE))
+      {
+        why = "its status says whether it took a parameter: dropping it loses who owns it";
+        break;
+      }
+  if (!why && ad->attr_unused_result)
+    why = ad->attr_unused_result == ATTR_NODISCARD ? "it is also 'nodiscard'" : "it is also 'warn_unused_result'";
+  if (why)
+    tcc_error_noabort("'@discard' on '%s', but %s", n, why);
+}
+
 /* The same, the declaration at LINE of this file (0: the current line) */
 void attr_apply_decl_facts_at(Sym *s, AttributeDef *ad, int line)
 {
   SymLocalFacts *f;
   if (s)
     yasc_capi_attr_apply(&s->type, ad);
-  if (!s || !(ad->attr_deprecated | ad->attr_yasc_unsafe | ad->attr_unused_result | ad->attr_fmt_kind | ad->attr_fmt_arg | ad->attr_alloc_a |
+  if (s && ad->attr_discardable)
+    yasc_discardable_check(s, ad);
+  if (!s || !(ad->attr_deprecated | ad->attr_yasc_unsafe | ad->attr_unimplemented | ad->attr_unused_result | ad->attr_discardable | ad->attr_fmt_kind | ad->attr_fmt_arg | ad->attr_alloc_a |
                ad->attr_malloc | ad->attr_tainted_result | ad->attr_tainted_args | ad->attr_ssp | ad->attr_cstr_args |
                ad->attr_access_n))
     return;
@@ -1040,8 +1091,18 @@ void attr_apply_decl_facts_at(Sym *s, AttributeDef *ad, int line)
     if (ad->attr_yasc_unsafe_msg)
       f->yasc_unsafe_msg = ad->attr_yasc_unsafe_msg;
   }
+  if (ad->attr_unimplemented)
+  {
+    if (!f->deprecated && !f->yasc_unsafe && !f->unimplemented)
+      attr_decl_place(f, line);
+    f->unimplemented = 1;
+    if (ad->attr_unimplemented_msg)
+      f->unimplemented_msg = ad->attr_unimplemented_msg;
+  }
   if (ad->attr_unused_result > f->unused_result)
     f->unused_result = ad->attr_unused_result;
+  if (ad->attr_discardable && (s->type.t & VT_BTYPE) == VT_FUNC)
+    f->discardable = 1;
   if (ad->attr_nodiscard_msg)
     f->nodiscard_msg = ad->attr_nodiscard_msg;
   if (ad->attr_fmt_arg)

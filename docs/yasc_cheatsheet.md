@@ -45,7 +45,9 @@ is a `view` unless it says `owned` or `borrows(...)` -- the most a callee can
 do with it is look -- so a parameter writes only what changes hands (`owned`,
 `drop ... owned`), `?`, `inout` / `out`. Writing `view` there anyway is
 `-Wredundant-view`. Its inner levels are views too: `char **pp` is
-`char *view *view pp`; one that holds what another parameter points into
+`char *view *view pp`, and an array parameter's elements, the same level:
+`char *argv[]` is `char *view argv[]` (`char *?argv[]` when an element may
+be null); one that holds what another parameter points into
 says `borrows` (`out const char *borrows(s) *end`), one that changes hands
 says `owned`. A local pointer variable likewise is a `view` (one that
 may hold null: what it holds is what flows into it) unless its function owns
@@ -59,7 +61,11 @@ its elements may be null. A struct or union member's own pointer, its inner
 levels and an array member's elements are views too, never null:
 `struct s { const char *name; }` is `const char *view name`; a member
 writes `owned`, `borrows(...)` or `?`, and `view` there is
-`-Wredundant-view`. Never null is checked where a value
+`-Wredundant-view`. An inner level's `?` is part of the type: pointers
+that may be null (`char *?m[]`) do not go where that level is never null
+(`char *a[]`, `char **a`; an `out` level, written first, takes them), and
+never-null ones do not go where null may be stored in them (`inout char
+*?a[]`; an `in` target stores nothing). Never null is checked where a value
 goes in: null (or a pointer that may be null) stored through `->` / `.`,
 into a global struct's member, into an element (`a[i] = v`) or through a
 pointer (`*pp = v`), and in an initializer (a null constant, or a value that
@@ -133,8 +139,8 @@ Each level says what it is:
 
 ```c
 char *owned *view argv_copy;       /* a view of an array of owned strings */
-void f(char *view args[]);          /* same as char **args: an array element says it */
-void g(char *view args[owned]);     /* C99-style: the brackets qualify that pointer */
+void f(char *args[]);               /* same as char **args: its elements are views */
+void g(char *args[owned]);          /* C99-style: the brackets qualify that pointer */
 void h(int a[?4]);                  /* also [view], [restrict], [const static 2] */
 int main(int argc, const char *view *argv);  /* in: argv[i] is not reassigned */
 ```
@@ -256,9 +262,40 @@ nothing, is an error.  No code; `-funsafe-report` lists it.  A name
 | `T *borrows(a) f(T *a, T *b)` | borrows from `a` only |
 | `char *borrows(static) name(int e)` | points to static storage, read-only |
 | `inout struct tm *?borrows(static) localtime(time_t *t)` | static storage the caller may write |
+| `alias void *borrows(frame) alloca(size_t size) = __builtin_alloca` | the caller's frame (gone when it returns), writable; only a builtin's |
 | `void *?@(owned, takes(p)) grow(void *owned p, unsigned n)` | on success the result took over `p`; on null `p` is still yours |
+| `!void takes(item) push(struct queue *q, void *owned item)` | on success `push` took `item`; on an error (`catch`, a failing `try`) it is still yours |
+| `int takes(item, ok: 0) q_push(struct queue *q, void *owned item)` | C ABI: status 0 = `q_push` took `item`; any other = still yours (`ok: >= 0`: negative = still yours) |
+| `char *?@(buf ? borrows(buf) : owned(free)) getcwd(?out char buf[?n], size_t n)` | `buf` chooses: `nullptr` gets an owned result to free, a buffer gets a borrow of it (both null on failure) |
+| `char *?@(s ? borrows(s) : borrows(static)) tmpnam(?out char s[?L_tmpnam])` | the same with static storage for a null one |
 
 A view result with no view parameter is an error: write `borrows(static)`.
+
+**A result a parameter chooses** (`p ? borrows(p) : ...`, glued in the
+pointer's `@( )`): the call decides which, and the compiler must know.
+
+- `nullptr` written for `p` is the null answer (`owned(free)`: tested,
+  freed, never dropped; `borrows(static)`: never freed).  A variable that is
+  null is no choice: `write nullptr for argument 1`.
+- Anything else must be proven not null: an array, `&x`, a pointer without
+  `?`, or a `?` pointer tested right there (the same variable or member, not
+  a copy taken before something could change it).  The result then borrows
+  it: never freed, never stored in an owned pointer, dead with the buffer.
+- Anything the compiler cannot prove -- an untested `?` parameter, member or
+  inner level (`char *?*pp`), a regular-C pointer, `c ? buf : nullptr` -- is
+  an error: `cannot prove argument 1 of 'getcwd' ... is not null`; the call
+  could allocate behind the caller's back.
+- The definition is held to it at each return: an owned value only where
+  `p` is null, anything else only where it is not (`p` itself and `nullptr`
+  are right either way), a return where the compiler cannot tell is `test
+  'p' first`.  `return getcwd(p, n);` hands the choice on (the same answer
+  for a null one); that result kept, freed or passed anywhere else is an
+  error.  `p` must be a `?` pointer the function borrows.
+
+`tcc -yasc-c-header` writes the plain C (`char *getcwd(char *buf, size_t
+size)`), no deallocator.  A function pointer to such a function says the
+same choice in its type (or is `auto`): one that does not is an error, as
+a call through it would take a buffer's borrow for an owned result.
 
 A view result is read-only on every level, as an `in` parameter is, unless
 `inout` before the function's type says it may be written through. That is
@@ -272,8 +309,10 @@ A plain local takes a read-only value, and what flows into it is followed, as
 for a value that may be null (`char *e = strerror(n); puts(e);` is fine).
 Written through, handed to a parameter that may write through it, stored where
 it may be written through, or returned as a writable result, it is an error
-(-Wlifetime). A global, a member or an owned local takes no read-only value:
-the type says it (`discards 'const'`).
+(-Wlifetime). Only where what is stored goes to a place that holds a pointer:
+copying a value out of read-only memory into ordinary memory is what it is,
+nothing stored there has a level to write through. A global, a member or an
+owned local takes no read-only value: the type says it (`discards 'const'`).
 
 ### The C API beside the yasc one: `c_api(T)`
 
@@ -474,7 +513,7 @@ prove it (a constant at compile time; the optimizer drops what it proves);
 `-fno-sanitize=cast` drops the runtime checks.  A cast in a regular-C
 header's macro is regular C.  Details: `docs/yasc_casts.md`.
 
-## Builtins: @min, @max (and @src, below)
+## Builtins: @min, @max, @bswap, @assert (and @src, below)
 
 ```c
 size_t n = @min(buflen, PATH_MAX);  /* each operand once, left to right */
@@ -498,6 +537,76 @@ compiler also builds spells it through a macro:
 #define MIN_OF(a, b) ({ __typeof__(a) _a = (a); __typeof__(b) _b = (b); _a < _b ? _a : _b; })
 #endif
 ```
+
+`@bswap(x)` reverses the bytes of an integer, sized and typed by `x` itself
+before promotion (Zig's `@byteSwap`): a `uint16_t` is one `rev16` and stays
+`uint16_t`, an `int16_t` stays signed, a `uint32_t` is one `rev`, a `uint64_t`
+two `rev`s (no `__bswapdi3` call), a one-byte integer is itself.  Constants
+fold (`_Static_assert`, static initializers).  Floats, pointers, `bool`, enums
+and bit-fields are errors.  Without Thumb-2 (v8-M Baseline) the 32- and 64-bit
+swaps call libtcc1.
+
+```c
+uint32_t be = @bswap(host);         /* a byteswap.h bswap_32 without the call */
+```
+
+`@assert(expr)` is C's `assert` without the macro.  The operand is checked
+like any expression (and narrows: `@assert(p != nullptr); *p` is clean).
+When it is 0, `__assert_fail(text, file, line, func)` runs, with the
+operand's text as written: macros unexpanded, as `#__VA_ARGS__` gives it.
+With `NDEBUG` defined where the `@assert` is written, the operand is still
+checked but never evaluated.  The `NDEBUG` that counts is the one at that
+line, even at -O1 and up, where a body is parsed after the rest of the file.
+`<assert.h>` exports `alias void assert(bool e) = @assert;`, so yasc code
+calls `assert(x)` with no macro, and C gets C's own macro (`docs/yasc_modules.md`,
+"Aliases").
+
+```c
+@assert(n < LIMIT);                 /* "n < LIMIT", not "n < 8" */
+```
+
+## Declaration words: @unimplemented, @deprecated, @noreturn; @discard
+
+```c
+@unimplemented("the kernel has no xattr support") int setxattr(int fd);
+int probe(void) { return setxattr(1); }  /* warning: 'setxattr' is not implemented: ... */
+
+@deprecated("use strlcpy") void mycopy(char *d, const char *s);
+
+@noreturn void exit(int status);   /* _Noreturn / __attribute__((noreturn)) */
+```
+
+`@unimplemented("why")` marks a stub that only answers with an error (ENOSYS):
+every call gets a `-Wunimplemented-call` warning naming why, in yasc and in
+regular C alike (`-Wno-unimplemented-call` takes it away; the attribute behind
+it is `yasc_unimplemented`).  `@deprecated("msg")` is sugar for the checked
+`deprecated` attribute — only yasc code is told.  Exported C headers write the
+first as `__yl_unimplemented("why")` from `<sys/_attrs.h>`; `tcc -yasc-c-header`
+does it for a yasc header.  `@noreturn` is `_Noreturn`: a function that ends
+in a call to it needs no `return` after it.  A yasc header's C form writes it
+`__yl_noreturn`, a module's C header `__attribute__((__noreturn__))`.
+
+yasc wants every function's result used: a statement that drops one warns
+(`-Wunused-result`).  `@discard(e)` says taking the value was on purpose, as
+does `(void)e`:
+
+```c
+int g(void);
+void h(void) {
+  g();                 /* warning: ignoring return value of 'g': use it or write @discard(...) */
+  @discard(g());       /* silent: an owned result still reports a lost allocation */
+  (void)g();           /* silent too; (void)malloc(4) is a lost allocation as well */
+}
+```
+
+`@discard` before a declaration (no parentheses after it) says the result
+may be dropped at every call: `@discard int printf(const char *fmt, ...);`.
+It is refused where dropping loses something -- an owned result or handle,
+an error union, a `takes(p, ok: ...)` status, a result a parameter chooses --
+and next to `nodiscard` / `warn_unused_result`.  Regular C headers (and a
+`#pragma tcc c_begin` region) write `__yl_discard` after the declarator, from
+`<sys/_attrs.h>` (`__attribute__((yasc_discard))`); generated C headers leave
+both out.
 
 ## @src() and default arguments
 
@@ -527,7 +636,9 @@ export vec2_t vec_add(vec2_t a, vec2_t b);       /* private unless exported */
 import lib.vec;                                  /* instead of #include: lib.vec.vec_add() */
 import lib.vec as v;                             /* v.vec_add(), v.vec2_t */
 import lib.vec *;                                /* vec_add(), vec2_t */
-export import lib.vec;                           /* re-export: an umbrella module */
+export { import lib.vec; ... }                   /* re-export: an umbrella module */
+export public { ... }                            /* in the installed C header, a/b.h */
+export private { ... }                           /* in private/a/__b.h (export { } = private) */
 #include <lib/vec.h>                             /* its C header: in yasc, import lib.vec * */
 #pragma yasc c_header begin                      /* text for the C header only: macros */
 #define VEC_MAX 8
@@ -568,14 +679,18 @@ sizeof b)`, `snprintf(b, sizeof b, ...)`).
 | free twice / use after free | `'s' is freed twice` / `is used after it was freed` |
 | `?` used untested | `'s' may be null where it is dereferenced` |
 | `?` into a non-`?` | `a pointer that may be null is passed as argument 1` |
-| owned result ignored | `an owned result is discarded` |
+| owned result ignored (a statement, `(void)`, `@discard(...)`) | `an owned result is discarded` |
+| a result a parameter chooses, argument maybe null | `cannot prove argument 1 of 'getcwd' ('b') is not null` |
+| ... a return that does not match what is known of it | `the result must borrow 'buf'` / `the result must be owned` / `test 'buf' first` |
+| pointer into a block's array used after the block | `'q' points into 'buf', whose scope has ended` |
 | a view kept | `'s' is a view: it cannot leave the function` |
 | a view parameter freed or kept | `the parameter 'p' owns nothing (a view unless it says owned): write '*owned p' ...` |
 | `drop` on a target that owns nothing | `'drop' without owned frees what the target owns, not the pointer, but 'int' owns nothing: write '*owned p' to consume the pointer` (fix-it `*owned`) |
 | a handle in a plain int | `a handle is stored in a plain int: where it goes says 'int view' or 'int owned', or cast<as(int)>(fd) takes its number` |
 | `view` on a parameter | `a parameter's pointer is a view unless it says owned: drop 'view'` (-Wredundant-view) |
-| `const` on what an `in` parameter points to | `a parameter's target is read-only, every level of it, unless it says inout or out: drop 'const'` (-Wredundant-const) |
+| `const` on what an `in` parameter points to | `the target of parameter 1 ('s') is read-only, every level of it, unless it says inout or out: drop 'const'` (-Wredundant-const) |
 | `view` on a member | `a member's pointer is a view unless it says owned: drop 'view'` (-Wredundant-view) |
+| `static` at file scope in a module | `a module's declaration is private unless it says export: drop 'static' on 'f'` (-Wredundant-static) |
 | null into a member | `a null pointer is stored in 'x->p', which is not '?'` / `a null pointer initializes 'p', which is not '?'` |
 | `view` on a global / static | `a global's pointer is a view unless it says owned: drop 'view'` / `a static's ...` (-Wredundant-view) |
 | null into a global / static | `a null pointer is stored in 'g', which is not '?'` |

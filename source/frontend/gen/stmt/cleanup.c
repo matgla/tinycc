@@ -200,6 +200,12 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   tcc_state->inline_return_vr = -1;
   tcc_state->inline_return_redirected = 0;
   tcc_state->inline_return_copied = 0;
+  if (tcc_state->inline_expansion_depth < INLINE_NEST_MAX)
+  {
+    /* @src() in the cleanup's body names it (builtin/misc.c src_names_here) */
+    tcc_state->inline_src_funcs[tcc_state->inline_expansion_depth] = fs->v & ~SYM_FIELD;
+    tcc_state->inline_src_files[tcc_state->inline_expansion_depth] = inline_fn->filename;
+  }
   tcc_state->inline_expansion_depth++;
   root_scope = cur_scope;
 

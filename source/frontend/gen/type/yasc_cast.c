@@ -319,7 +319,9 @@ static void yc_need(CType *st, CType *dt, YcNeed *n)
     }
     if (yc_is_int(&s) && yc_bt(&s) != VT_BOOL)
     {
-      n->perms = YC_ADDR, n->unsafe = 1;
+      /* making an integer into a callable is fn, not addr (SIG_ERR); an
+         integer becoming data is still addr */
+      n->perms = yc_is_fnptr(dt) ? YC_FN : YC_ADDR, n->unsafe = 1;
       return;
     }
     n->bad = "only an integer becomes a pointer: addr(T *)";
@@ -562,7 +564,8 @@ static void yc_bit_cast(CType *dt)
   loc = tcc_ir_frame_alloc(loc, ss > ts ? ss : ts, -al);
   svalue_init(&slot);
   slot.type = s;
-  slot.type.t &= ~VT_STORAGE;
+  /* the copy is ours: a const or volatile source does not make it one */
+  slot.type.t &= ~(VT_STORAGE | VT_CONSTANT | VT_VOLATILE);
   slot.r = VT_LOCAL | VT_LVAL;
   slot.c.i = loc;
   slot.union_member = 1;

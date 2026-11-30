@@ -5,37 +5,53 @@ NAME
 
 SYNOPSIS
        module NAME;                 the first declaration of a module's file
-       export DECLARATION           visible to importers
+       export public { DECLS }      its installed interface, after its imports
+       export private { DECLS }     its internal one (export { } is private)
+       module NAME export public { ... }
+                                    the declaration and its first block
        import NAME;                 use a module: NAME.x
        import NAME as ID;           ... as ID.x
        import NAME *;               ... as plain x
+       import NAME: x, y;           ... x, y plainly too
 
        tcc -c mod.yc                also writes the interface, NAME.ymi
+       tcc -fmodule-interface ...   only the interface (and C header)
+       tcc -fmodule-src=DIR ...     where a missing interface's source is
+       tcc -fno-module-build ...    never build a missing interface
        tcc -fmodule-deps FILE...    what each file is and imports
        tcc -fmodule-dir=DIR ...     where interfaces are written and read
        tcc -fmodule-header=DIR ...  also write a C header of a module
+       tcc -fmodule-header-private=DIR ...
+                                    where an internal header goes
 
 DESCRIPTION
        yasc is tcc's C dialect, on by default (tcc without -ccompat; or
        -std=yasc, or #pragma yasc). #include stays what it is in C: legacy
        text. A yasc file shares its declarations as a module instead:
 
-           module lib.vec;
-
-           export typedef struct vec2 { int x, y; } vec2_t;
-           export vec2_t vec_add(vec2_t a, vec2_t b);
+           module lib.vec export {
+             typedef struct vec2 { int x, y; } vec2_t;
+             vec2_t vec_add(vec2_t a, vec2_t b);
+           }
            static int helper(int v);         /* private */
            int count(void) { return 0; }      /* private too */
+           vec2_t vec_add(vec2_t a, vec2_t b) { ... }  /* exported */
 
        and another file says
 
            import lib.vec;              /* lib.vec.vec_add(a, b) */
            import lib.vec as v;         /* v.vec2_t, v.vec_add(a, b) */
            import lib.vec *;            /* vec2_t, vec_add(a, b) */
+           import lib.vec: vec_add;     /* vec_add plainly, the rest not */
 
        An import names the module's exports through the module: its name
        (dotted as written), an alias given with as, or with * the plain
-       names. The importer's own names never collide with a module's; a
+       names. An import written "M: x, y" is a narrower *: the names it
+       lists come by plain names too, while the module keeps its own
+       spelling for the rest, which is what keeps one file's scope small
+       beside another module's names; it cannot be an import inside the
+       export block, which re-exports a whole interface. The importer's own names never
+       collide with a module's; a
        variable or type of the module's name hides it. The symbols in the
        object files keep the plain C names (vec_add), so C code links
        against a module, and two modules that export one function name
@@ -56,21 +72,33 @@ DESCRIPTION
 
 EXPORTS
        In a module every file-scope declaration is private -- internal
-       linkage, as if static -- unless it says export. Exported names keep
-       their C symbol names: C code links against a module directly, and two
-       modules' private helpers never clash.
+       linkage, as if static -- unless its export block declares it.
+       Exported names keep their C symbol names: C code links against a
+       module directly, and two modules' private helpers never clash.
 
-       export works on functions, objects, typedefs and struct, union and
-       enum definitions. The definition of an exported prototype is
-       exported without saying it again. extern still names something
-       outside the module.
+       A module starts with its export section: module NAME; its imports,
+       #includes and the private prototypes its exports name, then
 
-       export inline F
-              Importers get the body and may inline it; the module also
-              defines F, for C callers.
+           export {
+             DECLARATIONS
+           }
 
-       export static inline F
+       which ends the section (without a block, the first function body
+       does). Everything exported is declared there, once: export after
+       the section is an error. The block holds functions' prototypes,
+       objects, typedefs, struct, union and enum definitions, constexpr
+       values; a function it declares is defined below it and stays
+       exported. extern still names something outside the module.
+
+       inline F { ... }
+              In the block: importers get the body and may inline it; the
+              module also defines F, for C callers.
+
+       static inline F { ... }
               No symbol: the body goes to importers only.
+
+       Any other body in the block is an error. scripts/yasc_export_block.py
+       (tinycc) rewrites a module written with export on each declaration.
 
        What an importer could not resolve is an error when the module is
        compiled:
@@ -108,14 +136,36 @@ INTERFACES
        included are included for the importer too, macros and all.
 
        An interface records the compiler and the ABI (float ABI, char
-       signedness, ...): one built by another compiler, or for another ABI,
-       is an error that says to rebuild that module. So are a missing
-       interface, a damaged file, a module importing itself and modules
-       importing each other.
+       signedness, ...) and its source's time and size. When an import
+       finds the module's source -- NAME.yc (a.b: a/b.yc) in the importing
+       file's module root (its directory, one up per '.' of its own module
+       name) or in -fmodule-src=DIR -- and the interface is missing, from
+       another compiler or older than that source, the compile builds it
+       first: tcc reads the module up to the end of its export section
+       (-fmodule-interface), writes the interface, and compiles the
+       importer again. An #include <NAME.h> of a module's header that is
+       not written yet does the same in yasc (the header would only import
+       it); regular C needs -fmodule-header=DIR -I DIR for it. Without the
+       source (an installed library) the interface is used as found.
+       -fno-module-build turns this off.
+
+       An interface whose bytes do not change keeps its time, so make
+       rebuilds no importer after an edited function body.
+
+CYCLES
+       Imports above the end of the export section are the interface's: an
+       importer loads them first. Imports below it are the bodies' own:
+       they are not in the interface, and modules may import each other
+       that way (stdlib's bodies call unistd, unistd's interface names a
+       stdlib type). Export sections that import each other are an error
+       that prints the whole chain: move an import only bodies need below
+       its block.
 
 BUILD ORDER
-       A module is compiled before the files that import it.
-       tcc -fmodule-deps FILE prints, without compiling anything:
+       None is needed: compile the files in any order, make -j as wide as
+       you like; each compile builds the interfaces it lacks. For make's
+       dependencies, tcc -fmodule-deps FILE prints, without compiling
+       anything:
 
            module shapes
            import lib.vec
@@ -171,13 +221,33 @@ C CALLERS
        with -ccompat and -IDIR; gcc takes the headers too. yasc code should
        import the module instead: the header has no qualifiers.
 
+       The export blocks choose the header: export public { ... } is
+       the installed header's, export private { ... } (or export { ...
+       }) the internal one's. With both blocks, one after the other, a.b
+       writes both: DIR/a/b.h with the public block, and the internal
+       header, which includes <a/b.h> and adds the private block. A
+       public export cannot name a type of the private block; yasc
+       importers see both blocks. A module without a public block has
+       only the internal header. The internal header of a.b goes to
+       DIR/private/a/__b.h, the `private/' subdirectory of the same
+       -fmodule-header=DIR tree with __ on the file name. An importer's
+       header writes it as <private/a/__b.h>, so the one -IDIR reaches it
+       like the public headers. -fmodule-header-private=DIR2 only moves
+       those files: when DIR2 is outside DIR an importer writes the plain
+       <a/__b.h> and the build adds -IDIR2 for what includes it. An
+       internal header does not hide the module: another module may
+       import it, an umbrella re-exports it, only its header stays
+       uninstalled.
+
        Under #ifdef __YASC__ the header says #pragma yasc import a.b
        instead of the declarations: yasc code including it imports the
        module (import a.b *), qualifiers and all; -Wimplicit-module-import
        warns at such an #include of the main file.
 
-       export import M; re-exports M: importers of the module find M's
-       exports as its own (an umbrella module). A part of an umbrella
+       An import M; inside the export block re-exports M: importers of the
+       module find M's exports as its own (an umbrella module). The block
+       is the whole interface; export import M; is an error, and imports
+       above or below the block are not re-exported. A part of an umbrella
        cannot import the umbrella or include its header.
 
        Lines between #pragma yasc c_header begin and #pragma yasc c_header

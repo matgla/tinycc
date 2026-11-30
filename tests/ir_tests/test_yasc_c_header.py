@@ -106,16 +106,16 @@ typedef char ctx_fits[(sizeof(ctx) <= 16) ? 1 : -1];
 
 void rec_free(int flags, rec *r);
 rec *rec_new(const char *name) __yl_nonnull(1) __yl_dealloc(rec_free, 2);
-char *rec_find(const char *s, int c);
-long rec_read(rec *r, char *dst, const char *src);
-int rec_open(int fd, char **out_name);
+char *rec_find(const char *s, int c) __yl_nonnull(1);
+long rec_read(rec *r, char *dst, const char *src) __yl_nonnull(1, 3);
+int rec_open(int fd, char **out_name) __yl_nonnull(2);
 char *rec_base(char path[]) __yl_cstr(1);
-int rec_sort(rec *base, int (*cmp)(const rec *, const rec *));
+int rec_sort(rec *base, int (*cmp)(const rec *, const rec *)) __yl_nonnull(1, 2);
 long rec_fill(int fd, void *buf, unsigned long n) __yl_access(write_only, 2, 3);
-void rec_copy(char *dst, const char *src, unsigned long n) __yl_access(write_only, 1, 3) __yl_access(read_only, 2, 3);
-int rec_sum(unsigned long n, const int *v) __yl_access(read_only, 2, 1);
-void rec_bump(int *v, int k) __yl_access(read_write, 1, 2);
-int rec_pair(int fds[2]);
+void rec_copy(char *dst, const char *src, unsigned long n) __yl_access(write_only, 1, 3) __yl_access(read_only, 2, 3) __yl_nonnull(1, 2);
+int rec_sum(unsigned long n, const int *v) __yl_access(read_only, 2, 1) __yl_nonnull(2);
+void rec_bump(int *v, int k) __yl_access(read_write, 1, 2) __yl_nonnull(1);
+int rec_pair(int fds[2]) __yl_nonnull(1);
 int rec_count(const char *names, int n);
 #endif /* __YASC__ */
 """
@@ -251,6 +251,22 @@ def test_parameter_words_used_as_names(tmp_path):
     proc = _gen(inc)
     assert proc.returncode == 0, proc.stderr
     assert "struct w { int out; int drop; char *inout __yl_view; };" in proc.stdout, proc.stdout
-    assert "void name(char *out, int drop, int *inout);" in proc.stdout, proc.stdout
+    assert "void name(char *out, int drop, int *inout) __yl_nonnull(1, 3);" in proc.stdout, proc.stdout
     assert "int close(int fd);" in proc.stdout, proc.stdout
     assert "static inline int sum(int out, int in) { int drop = out + in; return drop; }" in proc.stdout, proc.stdout
+
+
+def test_takes_after_the_result_type(tmp_path):
+    """takes(p, ok: 0) after an int status's type leaves the C header; a function
+    called takes (`int takes(int v);`) stays"""
+    inc = _tree(tmp_path, "#pragma yasc\n#pragma once\n"
+                "int takes(item, ok: 0) q_push(void *owned item);\n"
+                "int takes(item, ok: >= 0) q_add(void *owned item);\n"
+                "void *?@(owned, takes(p)) grow(void *owned p, unsigned n);\n"
+                "int takes(int v);\n")
+    proc = _gen(inc)
+    assert proc.returncode == 0, proc.stderr
+    assert "int q_push(void *item) __yl_nonnull(1);" in proc.stdout, proc.stdout
+    assert "int q_add(void *item) __yl_nonnull(1);" in proc.stdout, proc.stdout
+    assert "int takes(int v);" in proc.stdout, proc.stdout
+    assert "takes(item" not in proc.stdout and "takes(p)" not in proc.stdout, proc.stdout

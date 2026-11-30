@@ -52,6 +52,8 @@ int nb_sym_pools;
 Sym *all_cleanups, *pending_gotos;
 int local_scope;
 int func_param_decl_depth;
+int yasc_alias_scope; /* decl() reads file-scope specifiers: `alias` is a word */
+int yasc_alias_params, yasc_alias_generic; /* an alias's parameters are read; one said `auto` */
 ST_DATA char debug_modes;
 
 FuncallScratch *funcall_scratch_stack;
@@ -214,6 +216,9 @@ ST_FUNC int tccgen_compile(TCCState *s1)
   tcc_free(s1->yasc_module);
   s1->yasc_module = NULL;
   s1->yasc_main_decl_seen = 0;
+  /* a module's C header is internal unless it says `module public NAME;`; a
+     previous TU's word is not this one's */
+  s1->yasc_module_private = 1;
   yasc_module_reset();
   yasc_methods_reset();
   s1->tu_first_sym = symtab_section ? symtab_section->data_offset / sizeof(ElfW(Sym)) : 1;
@@ -269,6 +274,13 @@ ST_FUNC int tccgen_compile(TCCState *s1)
     yasc_module_finish(s1);
   else if (s1->yasc_c_header_text.size)
     tcc_warning("'#pragma yasc c_header' outside a module: no C header is written from this file");
+  /* -fmodule-interface: the file had no function body after its exports */
+  if (s1->module_interface)
+  {
+    if (!s1->yasc_module)
+      tcc_error_noabort("-fmodule-interface: '%s' is not a module (no 'module NAME;')", file ? file->filename : "?");
+    return 0;
+  }
   /* Drop the statics nothing live refers to, and define the objects whose
    * initializers were saved (-fdrop-unused-statics). */
   prune_unused_statics(s1);
@@ -539,6 +551,7 @@ ST_FUNC void tccgen_finish(TCCState *s1)
   dynarray_reset(&sym_pools, &nb_sym_pools);
   sym_heads_free();
   sym_facts_free_all();
+  decl_place_free(); /* where names were last declared: the next unit numbers them again */
   shadow_free();
   /* by token number: the next unit numbers its tokens again */
   tcc_free(s1->sys_globals);

@@ -114,6 +114,7 @@ static int pp_debug_tok, pp_debug_symv;
 static int pp_counter;
 static void tok_print(const int *str, const char *msg, ...);
 static void next_nomacro(void);
+static int pp_constexpr_name_here(void);
 static void next_nomacro_raw(void);
 static void parse_number(const char *p);
 static void tcc_predef_try_materialize(TokenSym *ts, const char *str, int len);
@@ -1653,6 +1654,16 @@ static int handle_eob(void)
       len = read(bf->fd, bf->buffer, len);
       if (len < 0)
         len = 0;
+      if (bf->fd == 0 && len > 0)
+      {
+        /* stdin cannot be opened again: keep what it gave (pp_file_lines) */
+        if (!bf->src_copy)
+        {
+          bf->src_copy = tcc_malloc(sizeof(CString));
+          cstr_new(bf->src_copy);
+        }
+        cstr_cat(bf->src_copy, (const char *)bf->buffer, len);
+      }
     }
     else
     {
@@ -2441,6 +2452,7 @@ static int nb_tok_spill_loaded, cap_tok_spill_loaded;
 static int tok_spill_fd = -1;
 static int tok_spill_off; /* the file could not be made or written: spill no more this TU */
 static char *tok_spill_path;
+static int tok_spill_unlinked; /* the name is gone already (Unix host) */
 
 /* Writes collect here and reach the file only when it fills, so a small
  * compilation -- all its records in the buffer -- never creates the file, and
@@ -2491,6 +2503,17 @@ static int tok_spill_open(void)
     tok_spill_off = 1;
     return -1;
   }
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__yasos__)
+  /* A Unix host keeps the open file without its name: a compile killed
+   * midway (an editor restarting its -fsyntax-only run) leaves nothing
+   * behind.  YasOS keeps the name until tok_str_spill_close. */
+  if (unlink(tok_spill_path) == 0)
+  {
+    tcc_free(tok_spill_path);
+    tok_spill_path = tcc_strdup("<internal spill>");
+    tok_spill_unlinked = 1;
+  }
+#endif
   spill_flushed = 0;
   return 0;
 }
@@ -2710,8 +2733,10 @@ ST_FUNC void tok_str_spill_close(void)
   if (tok_spill_fd >= 0)
   {
     close(tok_spill_fd);
-    unlink(tok_spill_path);
+    if (!tok_spill_unlinked)
+      unlink(tok_spill_path);
   }
+  tok_spill_unlinked = 0;
   tok_spill_fd = -1;
   tok_spill_off = 0;
   tcc_free(tok_spill_path);
@@ -3247,6 +3272,9 @@ ST_FUNC void pp_apply_pack_replay(TCCState *s1, int code)
   case TCC_PCH_REPLAY_ERROR:
     tcc_error_stash_raise(s1, value);
     break;
+  case TCC_PCH_REPLAY_FP_CONTRACT:
+    s1->fp_contract_on = value == 2 ? s1->fp_contract != 0 : value;
+    break;
   }
 }
 
@@ -3423,7 +3451,14 @@ ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg)
   define_set(tok_ensure(v), s);
 
   if (o && !macro_is_equal(o->d, s->d))
-    tcc_warning("%s redefined", get_tok_str(v, NULL));
+  {
+    if (o->type.t & MACRO_CONSTEXPR)
+      tcc_error("'%s' is a 'constexpr' constant: it cannot be redefined with a different value (or spelling: "
+                "the macros must be the same, as C's #define rule says)",
+                get_tok_str(v, NULL));
+    else
+      tcc_warning("%s redefined", get_tok_str(v, NULL));
+  }
 }
 
 /* undefined a define symbol. Its name is just set to zero */
@@ -3662,6 +3697,8 @@ static void pp_note_main_include(TCCState *s1, int c, const char *name, const ch
       libc_free(real);
   }
   dynarray_add(&s1->yasc_includes, &s1->nb_yasc_includes, note);
+  s1->yasc_cur_include = s1->nb_yasc_includes - 1;
+  yasc_note_main_include(s1->yasc_cur_include); /* in an export block: re-exported */
 }
 
 static void pp_yasc_file(TCCState *s1);
@@ -3726,6 +3763,9 @@ static int parse_include(TCCState *s1, int do_next, int test)
       }
       else if (test)
         return 0;
+      /* a module's C header not written yet (decl/module.c) */
+      else if (yasc_header_module(s1, name, c == '<'))
+        return 1;
       else
         tcc_error("include file '%s' not found", name);
       if (filter && !inc_dir_may_hold(s1, p, name))
@@ -3789,6 +3829,7 @@ static int parse_include(TCCState *s1, int do_next, int test)
       if (s1->include_sys_deps || i - 2 < s1->nb_include_paths)
         dynarray_add(&s1->target_deps, &s1->nb_target_deps, tcc_strdup(buf));
     }
+    tcc_diag_include_edge(s1, file->filename, 1);
     /* add include file debug info */
     tcc_debug_bincl(s1);
   }
@@ -4261,7 +4302,7 @@ static const char *TCC_RODATA_REL const tcc_builtins_supported[] = {
     "__builtin_memcpy", "__builtin_memmove", "__builtin_memset", "__builtin_memcmp", "__builtin_strlen",
     "__builtin_abs", "__builtin_labs", "__builtin_llabs", "__builtin_alloca", "__builtin_offsetof",
     "__builtin_va_start", "__builtin_va_end", "__builtin_va_arg", "__builtin_va_copy",
-    "__builtin_object_size", "__builtin_dynamic_object_size",
+    "__builtin_object_size", "__builtin_dynamic_object_size", "__builtin_complex",
     /* _FORTIFY_SOURCE headers ask for these (builtin/chk.c) */
     "__builtin___memcpy_chk", "__builtin___memmove_chk", "__builtin___memset_chk", "__builtin___mempcpy_chk",
     "__builtin___strcpy_chk", "__builtin___stpcpy_chk", "__builtin___strcat_chk", "__builtin___strncpy_chk",
@@ -4570,48 +4611,88 @@ static void pp_yasc_pragma(TCCState *s1, int on)
     file->yasc = on; /* an #include in between returns to it */
 }
 
-/* The text of lines FIRST..LAST (1-based) of the file PATH, appended to OUT.
-   0 when the file cannot be read or is shorter. */
-static int pp_file_lines(const char *path, int first, int last, CString *out)
+/* The text of lines FIRST..LAST (1-based, numbered as BF's line_num: a
+   #line moved them by line_delta) of BF's source, appended to OUT.  0 when
+   the file cannot be read or is shorter.  stdin is read from the copy kept
+   of what it gave (src_copy): an editor's buffer has no file to reopen. */
+static int pp_file_lines(BufferedFile *bf, int first, int last, CString *out)
 {
-  FILE *f = fopen(path, "rb");
+  FILE *f = NULL;
+  const char *p = NULL, *end = NULL;
   int line = 1, c, ok;
-  if (!f)
-    return 0;
-  while (line <= last && (c = getc(f)) != EOF)
+  first += bf->line_delta;
+  last += bf->line_delta;
+  if (bf->fd == 0)
   {
+    if (!bf->src_copy)
+      return 0;
+    p = bf->src_copy->data;
+    end = p + bf->src_copy->size;
+  }
+  else if (!bf->true_filename || !(f = fopen(bf->true_filename, "rb")))
+    return 0;
+  while (line <= last)
+  {
+    if (f)
+    {
+      if ((c = getc(f)) == EOF)
+        break;
+    }
+    else if (p < end)
+      c = (unsigned char)*p++;
+    else
+      break;
     if (line >= first && c != '\r')
       cstr_ccat(out, c);
     if (c == '\n')
       line++;
   }
   ok = line > last;
-  fclose(f);
+  if (f)
+    fclose(f);
   return ok;
 }
 
-/* the line LINE of PATH has `c_header` and WORD in it: the line numbers
-   still name the file's own lines (no #line moved them) */
-static int pp_file_line_has(const char *path, int line, const char *word)
+/* the line LINE of BF has `c_header` and WORD in it */
+static int pp_file_line_has(BufferedFile *bf, int line, const char *word)
 {
   CString cs;
   int ok;
   cstr_new(&cs);
-  ok = pp_file_lines(path, line, line, &cs);
+  ok = pp_file_lines(bf, line, line, &cs);
   cstr_ccat(&cs, 0);
   ok = ok && strstr(cs.data, "c_header") && strstr(cs.data, word);
   cstr_free(&cs);
   return ok;
 }
 
+/* one more c_header block: LINE its first line, SIZE its bytes, PLACE where the
+   C header puts it */
+static void pp_yasc_c_header_add(TCCState *s1, int line, int size, int place)
+{
+  if (s1->nb_yasc_c_headers == s1->yasc_c_header_cap)
+  {
+    s1->yasc_c_header_cap = s1->yasc_c_header_cap ? 2 * s1->yasc_c_header_cap : 8;
+    s1->yasc_c_header_lines = tcc_realloc(s1->yasc_c_header_lines, s1->yasc_c_header_cap * sizeof(int));
+    s1->yasc_c_header_sizes = tcc_realloc(s1->yasc_c_header_sizes, s1->yasc_c_header_cap * sizeof(int));
+    s1->yasc_c_header_place = tcc_realloc(s1->yasc_c_header_place, s1->yasc_c_header_cap);
+  }
+  s1->yasc_c_header_lines[s1->nb_yasc_c_headers] = line;
+  s1->yasc_c_header_place[s1->nb_yasc_c_headers] = place;
+  s1->yasc_c_header_sizes[s1->nb_yasc_c_headers++] = size;
+}
+
 /* #pragma yasc c_header begin / end (tok is `c_header`): the main file's lines
    in between are compiled as any others and also go, as they are written, into
    the module's C header (-fmodule-header=): its macros, which a module cannot
    export, and text for other compilers and targets.  The lines are read from
-   the file again at `end`: the preprocessor keeps no source text. */
+   the file again at `end`: the preprocessor keeps no source text.
+   `begin after` puts the block after the declarations (macros that rename
+   them), `begin unguarded` after the include guard (read at every #include,
+   as <assert.h>'s assert). */
 static void pp_yasc_c_header(TCCState *s1)
 {
-  int begin;
+  int begin, at;
   next_nomacro();
   if (tok < TOK_IDENT || (strcmp(get_tok_str(tok, NULL), "begin") && strcmp(get_tok_str(tok, NULL), "end")))
     tcc_error("'#pragma yasc c_header' takes 'begin' or 'end'");
@@ -4622,21 +4703,46 @@ static void pp_yasc_c_header(TCCState *s1)
   {
     if (s1->yasc_c_header_line)
       tcc_error("'#pragma yasc c_header begin' inside another (begun on line %d)", s1->yasc_c_header_line);
-    s1->yasc_c_header_line = file->line_num;
+    /* an interface built from the export section alone (-fmodule-interface)
+       would leave it out */
+    if (s1->yasc_module && yasc_section_is_closed())
+      tcc_error("'#pragma yasc c_header' after the module's export section: it is part of the interface, so it "
+                "goes above the export block");
+    s1->yasc_c_header_line = file->line_num; /* before the newline is read */
+    s1->yasc_c_header_open_place = YASC_CH_BEFORE;
+    next_nomacro();
+    if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "after"))
+      s1->yasc_c_header_open_place = YASC_CH_AFTER;
+    else if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "unguarded"))
+      s1->yasc_c_header_open_place = YASC_CH_UNGUARDED;
+    else if (tok != TOK_LINEFEED)
+      tcc_error("'#pragma yasc c_header begin' takes nothing, 'after' or 'unguarded'");
     return;
   }
   if (!s1->yasc_c_header_line)
     tcc_error("'#pragma yasc c_header end' without a begin");
   begin = s1->yasc_c_header_line;
   s1->yasc_c_header_line = 0;
-  /* only -fmodule-header= reads the text (an editor's stdin buffer has no file) */
-  if (!s1->module_header_dir || s1->syntax_only || s1->output_type == TCC_OUTPUT_PREPROCESS)
+  /* the text goes into the module's interface (its importers get the
+     macros) and its C header; -fsyntax-only and -E write neither */
+  if ((!s1->module_header_dir && !s1->yasc_module) || s1->syntax_only || s1->output_type == TCC_OUTPUT_PREPROCESS)
     return;
-  if (!pp_file_line_has(file->true_filename, begin, "begin") ||
-      !pp_file_line_has(file->true_filename, file->line_num, "end"))
+  if (!pp_file_line_has(file, begin, "begin") ||
+      !pp_file_line_has(file, file->line_num, "end"))
+  {
+    /* an editor's stdin buffer has no file: only a C header needs the text */
+    if (!s1->module_header_dir)
+      return;
     tcc_error("the lines of this '#pragma yasc c_header' block cannot be read back from '%s' (a #line moved them?)",
               file->true_filename);
-  pp_file_lines(file->true_filename, begin + 1, file->line_num - 1, &s1->yasc_c_header_text);
+  }
+  /* the block's lines and where they start in the file: an importer replays
+     this text in a buffer of its own, so it needs these to number them back
+     as the module's (`#line` before each block, module.c yasc_import) */
+  at = s1->yasc_c_header_text.size;
+  pp_file_lines(file, begin + 1, file->line_num - 1, &s1->yasc_c_header_text);
+  if (s1->yasc_c_header_text.size > at)
+    pp_yasc_c_header_add(s1, begin + 1, s1->yasc_c_header_text.size - at, s1->yasc_c_header_open_place);
 }
 
 /* #pragma yasc import NAME (tok is `import`): the module's C header says it
@@ -4645,11 +4751,32 @@ static void pp_yasc_c_header(TCCState *s1)
    their yasc qualifiers, by their plain names.  The parser does the import at
    file scope: the pragma hands it TOK___yasc_pragma_import "NAME" ';', read
    after the directive as #embed's list is. */
+/* `import NAME *;` from here: what `#pragma yasc import NAME` does, and an
+   #include of a module's C header that is not written yet (decl/module.c
+   yasc_header_module) */
+ST_FUNC void pp_yasc_import_inject(TCCState *s1, const char *name, int line)
+{
+  TokenString *ts;
+  CValue cv;
+
+  ts = tok_str_alloc();
+  tok_str_add(ts, TOK___yasc_pragma_import);
+  cv.str.data = (char *)name;
+  cv.str.size = strlen(name) + 1;
+  tok_str_add2(ts, TOK_STR, &cv);
+  /* LINE: the main file's #include line when it included the header itself,
+     else 0 (-Wimplicit-module-import names that line, decl/module.c) */
+  cv.i = line;
+  tok_str_add2(ts, TOK_CINT, &cv);
+  tok_str_add(ts, ';');
+  tok_str_add(ts, 0);
+  begin_macro(ts, 1);
+  pp_embed_pending = 1;
+}
+
 static void pp_yasc_import(TCCState *s1)
 {
   CString name;
-  TokenString *ts;
-  CValue cv;
 
   cstr_new(&name);
   for (;;)
@@ -4669,22 +4796,14 @@ static void pp_yasc_import(TCCState *s1)
   /* the header itself is regular C; the unit it is included in is yasc */
   if (!define_find(tok_alloc("__YASC__", 8)->tok))
     tcc_error("'#pragma yasc import %s' in regular C: only yasc code imports a module", (char *)name.data);
-  ts = tok_str_alloc();
-  tok_str_add(ts, TOK___yasc_pragma_import);
-  cv.str.data = name.data;
-  cv.str.size = name.size;
-  tok_str_add2(ts, TOK_STR, &cv);
-  /* the main file's #include line when it included this header itself, else
-     0: -Wimplicit-module-import names that line (decl/module.c); an
-     #include has read its newline */
-  cv.i = s1->include_stack_ptr == s1->include_stack + 1 ? s1->include_stack[0]->line_num - 1 : 0;
-  tok_str_add2(ts, TOK_CINT, &cv);
-  tok_str_add(ts, ';');
-  tok_str_add(ts, 0);
-  begin_macro(ts, 1);
-  pp_embed_pending = 1;
+  /* an #include has read its newline */
+  pp_yasc_import_inject(s1, name.data,
+                        s1->include_stack_ptr == s1->include_stack + 1 ? s1->include_stack[0]->line_num - 1 : 0);
   cstr_free(&name);
 }
+
+/* <iso646.h>'s words, as tokens (`#pragma tcc iso646`) */
+static int pp_iso646_tok[11];
 
 static int pragma_parse(TCCState *s1)
 {
@@ -4884,6 +5003,37 @@ static int pragma_parse(TCCState *s1)
       tcc_free(p);
     }
   }
+  else if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "STDC"))
+  {
+    /* #pragma STDC FP_CONTRACT ON|OFF|DEFAULT (C 7.12.2): may a float product
+     * fuse into the add that uses it (ra:fma).  It holds from here to the end
+     * of the file -- not only to the end of the enclosing block as the
+     * standard has it.  -ffp-contract=off and =fast are not changed by it.
+     * In a body saved for later, it takes effect where the body is parsed,
+     * like #pragma pack; and once a file says it, a saved body starts with the
+     * state it was saved under (skip_or_save_block): -O1 parses function
+     * bodies at the end of the file. */
+    next();
+    if (tok < TOK_IDENT || strcmp(get_tok_str(tok, NULL), "FP_CONTRACT"))
+    {
+      tcc_warning_c(warn_all)("#pragma STDC %s ignored", get_tok_str(tok, &tokc));
+      return 0;
+    }
+    next();
+    const char *w = tok >= TOK_IDENT ? get_tok_str(tok, NULL) : "";
+    int v = !strcmp(w, "ON") ? 1 : !strcmp(w, "OFF") ? 0 : !strcmp(w, "DEFAULT") ? 2 : -1;
+    if (v < 0)
+      tcc_error("'#pragma STDC FP_CONTRACT' takes ON, OFF or DEFAULT");
+    s1->fp_contract_pragma_seen = 1;
+    if (pp_pragma_capture)
+    {
+      CValue cv;
+      cv.i = ((unsigned)TCC_PCH_REPLAY_FP_CONTRACT << 16) | (unsigned)v;
+      tok_str_add2(pp_pragma_capture, TOK_PACK_REPLAY, &cv);
+    }
+    else
+      s1->fp_contract_on = v == 2 ? s1->fp_contract != 0 : v;
+  }
   else if (tok >= TOK_IDENT && (!strcmp(get_tok_str(tok, NULL), "GCC") || !strcmp(get_tok_str(tok, NULL), "tcc") ||
                                  !strcmp(get_tok_str(tok, NULL), "clang")))
   {
@@ -4901,6 +5051,46 @@ static int pragma_parse(TCCState *s1)
       pp_yasc_pragma(s1, get_tok_str(tok, NULL)[2] == 'e');
       if (s1->output_type == TCC_OUTPUT_PREPROCESS)
         return 0;
+      next();
+      return 1;
+    }
+    if (tccw && tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "iso646"))
+    {
+      /* `#pragma tcc iso646` (<iso646.h> in yasc): and, or, not ... are
+         operators from here on, as C++ has them -- words, not macros */
+      static const char *const words[] = {"and", "and_eq", "bitand", "bitor",  "compl", "not",
+                                          "not_eq", "or",   "or_eq",  "xor",    "xor_eq"};
+      for (int k = 0; k < 11; k++)
+        pp_iso646_tok[k] = tok_alloc_const(words[k]); /* the asm's `and` may own the word */
+      s1->yasc_iso646 = 1;
+      if (s1->output_type == TCC_OUTPUT_PREPROCESS)
+        return 0;
+      next();
+      return 1;
+    }
+    if (tccw && tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "yasc_constexpr"))
+    {
+      /* `#pragma tcc yasc_constexpr NAME`: marks the macro NAME as one that
+         came from a yasc `constexpr` (yasc_const_define writes this line
+         after each `#define` it synthesizes for an exported module constant).
+         Wherever this text is compiled - an importer's replay, a generated
+         C header read by tcc - the name keeps its meaning: redefining it
+         with a different value or #undef-ing it is an error (define_push
+         and define_undef check the bit). The word is not a keyword: the
+         handler reads tokens, and `constexpr` would be converted. */
+      Sym *ms;
+      int nv;
+      next_nomacro(); /* the name: reading it plainly - the macro expands */
+      nv = tok;
+      ms = nv >= TOK_IDENT ? define_find(nv) : NULL;
+      /* a name only some target defines (a `constexpr if` group's): nothing
+         to mark on the others */
+      if (nv < TOK_IDENT)
+        tcc_error("'#pragma tcc yasc_constexpr' wants a macro's name");
+      else if (ms)
+        ms->type.t |= MACRO_CONSTEXPR;
+      if (s1->output_type == TCC_OUTPUT_PREPROCESS)
+        return 0; /* -E: keep the line, its re-compile marks it again */
       next();
       return 1;
     }
@@ -5078,6 +5268,10 @@ redo:
     next_nomacro();
     pp_debug_symv = tok;
     s = define_find(tok);
+    /* a `constexpr` constant made this macro: taking it away would leave the
+       declaration and disagree with every reader (decl.c keeps no symbol) */
+    if (s && (s->type.t & MACRO_CONSTEXPR))
+      tcc_error("'constexpr' constant '%s' cannot be undefined", get_tok_str(tok, NULL));
     /* undefine symbol by putting an invalid name */
     if (s)
       define_undef(s);
@@ -5215,6 +5409,7 @@ redo:
     if (file->fd > 0)
       total_lines += file->line_num - n;
     file->line_ref += file->line_num - n;
+    file->line_delta += file->line_num - n;
     file->line_num = n;
     goto ignore; /* skip optional level number */
 
@@ -6205,6 +6400,7 @@ redo_no_start:
         /* pop include stack */
         tcc_close();
         s1->include_stack_ptr--;
+        tcc_diag_include_edge(s1, file->filename, file->line_num);
         p = file->buf_ptr;
         goto maybe_newline;
       }
@@ -6790,7 +6986,9 @@ static int yasc_glue(int glued)
     }
     else if (t == ',' && yg_depth == 1)
       return 1;
-    else if (t == '?')
+    /* `*?@(buf ? borrows(buf) : owned(free))`: the result chosen by
+       whether the parameter is null (the parser reads `buf ? ... :`) */
+    else if (t == '?' && !(yg_depth == 1 && prev >= TOK_UIDENT && !yg_is_word(prev)))
       YG_ERROR("'?' in *@( ): write it against the '*', before the '@': '*?@(...)'");
     return 0;
   case YG_ARGS:
@@ -7697,6 +7895,7 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
   TokenString macro_view;
   const int *const base = macro_str, *at;
   int xk = 0; /* in's toggles up to the token read now */
+  int after = 0; /* 1: t follows a name; 2: a name and '.' (yasc `M.NAME`) */
 
 #ifdef PP_DEBUG
   int tlen = tok_str->len;
@@ -7716,6 +7915,11 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
     {
       s = define_find(t);
       if (s == NULL || nosubst)
+        goto no_subst;
+      /* yasc `M.NAME`, NAME a module's constexpr: the parser reads the name
+         (decl/module.c yasc_ns_qualify), as it does outside an expansion */
+      if (after == 2 && (s->type.t & MACRO_CONSTEXPR) && yasc_ns_active &&
+          tcc_state->yasc)
         goto no_subst;
       /* if nested substitution, do nothing */
       if (sym_find2(*nested_list, t))
@@ -7739,6 +7943,7 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
       }
       macro_str = macro_ptr;
       end_macro();
+      after = 0;
     }
     else if (t == ' ')
     {
@@ -7751,6 +7956,7 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
       if (in || tok_str->xs)
         xs_mark(tok_str, xk & 1);
       tok_str_add2_spc(tok_str, t, &cval);
+      after = (t & ~SYM_FIELD) >= TOK_IDENT ? 1 : t == '.' && after == 1 ? 2 : 0;
       if (nosubst && t != '(')
         nosubst = 0;
       /* GCC supports 'defined' as result of a macro substitution; the
@@ -7986,6 +8192,14 @@ restart:
   {
     /* if reading from file, try to substitute macros */
     Sym *s = define_find(t);
+    /* `constexpr int NAME` where NAME already is a constexpr's macro (a C
+       header's, another module's, a constexpr if's other arm): the name, not
+       its value (btype.c arms it at the word) */
+    if (s && yasc_constexpr_name && ((s->type.t & MACRO_CONSTEXPR) || pp_constexpr_name_here()))
+    {
+      yasc_constexpr_name = 0;
+      s = NULL;
+    }
     if (s)
     {
       Sym *nested_list = NULL;
@@ -8004,6 +8218,9 @@ restart:
     }
     goto check_pragma;
   }
+  /* past a constexpr's name (it was no macro): its size and value expand */
+  if (yasc_constexpr_name && (t == '[' || t == '=' || t == ';' || t == ','))
+    yasc_constexpr_name = 0;
   goto convert;
 
 check_pragma:
@@ -8011,13 +8228,26 @@ check_pragma:
      C11 tokens (a macro of that name, stdalign.h's, has been expanded
      already), in C23 (as static_assert and bool); constexpr objects are const (not
      usable in constant expressions yet).  Not in #if, and not for tcc -E,
-     which keeps the spelling. */
+     which keeps the spelling.  yasc keeps `constexpr` as its own word: a
+     compile-time constant with no storage, whose name becomes a macro (btype/decl.c). */
   if ((unsigned)(tok - TOK_alignas) <= TOK_constexpr - TOK_alignas && TCC_C23(s1) && !pp_expr &&
       s1->output_type != TCC_OUTPUT_PREPROCESS)
     tok = tok == TOK_alignas      ? TOK_ALIGNAS
           : tok == TOK_alignof    ? TOK_ALIGNOF3
           : tok == TOK_thread_local ? TOK_THREAD_LOCAL
-                                  : TOK_CONST1;
+                                  : s1->yasc ? tok : TOK_CONST1;
+  /* <iso646.h>'s words in yasc (`#pragma tcc iso646`): the operators */
+  /* also in a C macro's arguments (regular C): the unit said it wants them */
+  if (s1->yasc_iso646 && tok >= TOK_UIDENT && !pp_expr && s1->output_type != TCC_OUTPUT_PREPROCESS)
+  {
+    static const short iso_ops[] = {TOK_LAND, TOK_A_AND, '&', '|', '~', '!', TOK_NE, TOK_LOR, TOK_A_OR, '^', TOK_A_XOR};
+    for (int k = 0; k < 11; k++)
+      if (tok == pp_iso646_tok[k])
+      {
+        tok = iso_ops[k];
+        break;
+      }
+  }
   /* The C11 _Pragma operator is recognized here, after macro expansion, so
      that it also works when produced by a macro (e.g. DO_PRAGMA(x)). */
   if (tok == TOK__Pragma && (parse_flags & PARSE_FLAG_PREPROCESS))
@@ -8137,6 +8367,285 @@ ST_FUNC void pp_errno_macros(void (*cb)(int tok, int value))
   }
 }
 
+/* The macro of a `constexpr` constant NAME (decl.c yasc_const_decl): object-like,
+   its body one number spelled SPELLING (with the declared type's suffix), as if
+   the source had written `#define NAME SPELLING`. MACRO_CONSTEXPR marks it: an
+   `#undef` or a redefinition of it is an error, not a silent divergence.
+
+   REPLAY: the name was exported by a module, so its `#define` line goes into
+   the module's c_header blocks - the interface carries those, an importer
+   compiles them and gets the same macro, and -fmodule-header= writes them into
+   the C header for C callers (module.c). LINE is the declaration's line: the
+   replay numbers its text with it, so an error there names the declaration. */
+/* line LINE of the main file's source, as written (a constexpr's spelling,
+   decl.c); 0 when it cannot be read */
+int yasc_constexpr_name; /* after `constexpr`: its name is read, not expanded (next) */
+
+/* After `constexpr`, a plain macro's name was just read from the file: is it
+   the declarator's name - '=' or '[' next - rather than a type the name
+   follows (`constexpr bool X`)?  Then it is the name, not its expansion
+   (yasc_const_define_body accepts the macro when the constant spells it
+   the same).  Looks at the file's next characters past blanks. */
+static int pp_constexpr_name_here(void)
+{
+  const uint8_t *p;
+  if (macro_ptr || !file || !file->buf_ptr)
+    return 0;
+  for (p = file->buf_ptr; *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'; p++)
+    ;
+  return (p[0] == '=' && p[1] != '=') || p[0] == '[';
+}
+
+ST_FUNC int yasc_source_line(int line, CString *out)
+{
+  return file && pp_file_lines(file, line, line, out);
+}
+
+/* lines LINE.. LINE+N-1 of the main file's source (fewer at its end); 0
+   when nothing can be read (a constexpr string's spelling, decl.c) */
+ST_FUNC int yasc_source_lines(int line, int n, CString *out)
+{
+  if (!file)
+    return 0;
+  pp_file_lines(file, line, line + n - 1, out);
+  return out->size > 0;
+}
+
+ST_FUNC void yasc_const_define(int v, const char *spelling, int line, int replay)
+{
+  yasc_const_define_c(v, spelling, spelling, line, replay);
+}
+
+/* yasc_const_define, the C header writing C_TEXT for the value SPELLING
+   (the source's own spelling of the same constant: `(1 << 0)`, `0040000`) */
+ST_FUNC void yasc_const_define_c(int v, const char *spelling, const char *c_text, int line, int replay)
+{
+  TokenString str;
+  CValue cval;
+  const char *full = spelling; /* the whole text: a '-' is split below, not here */
+
+  tok_str_new(&str);
+  if (c_text != spelling)
+  {
+    /* the macro is the source's spelling too, token for token: the same
+       constant read from a C header (its #define of this text) is then the
+       same macro (macro_is_equal compares spellings).  The text is numbers,
+       parentheses and operators only, or one character constant (decl.c
+       checked), which a #define's body keeps as written (TOK_PPSTR). */
+    const char *p = c_text;
+    while (*p)
+    {
+      static const struct
+      {
+        char s[3];
+        short t;
+      } two[] = {{"<<", TOK_SHL}, {">>", TOK_SAR}, {"&&", TOK_LAND}, {"||", TOK_LOR},
+                 {"<=", TOK_LE},  {">=", TOK_GE},  {"==", TOK_EQ},   {"!=", TOK_NE}};
+      size_t k;
+      if (*p == ' ' || *p == '\t')
+      {
+        /* as a #define's body has it: one space token between tokens that
+           whitespace separates (macro_is_equal compares those too) */
+        while (*p == ' ' || *p == '\t')
+          p++;
+        if (str.len && *p)
+          tok_str_add(&str, ' ');
+        continue;
+      }
+      if (*p == '\'')
+      {
+        const char *q = p + 1;
+        CString chr;
+        while (*q && *q != '\'')
+          q += q[0] == '\\' && q[1] ? 2 : 1;
+        if (*q)
+          q++;
+        cstr_new(&chr);
+        cstr_cat(&chr, p, q - p);
+        cstr_ccat(&chr, 0);
+        cval.str.size = chr.size;
+        cval.str.data = chr.data;
+        tok_str_add2_spc(&str, TOK_PPSTR, &cval);
+        cstr_free(&chr);
+        p = q;
+        continue;
+      }
+      if (isnum(*p))
+      {
+        const char *q = p;
+        CString num;
+        while (isnum(*q) || isid(*q))
+          q++;
+        cstr_new(&num);
+        cstr_cat(&num, p, q - p);
+        cstr_ccat(&num, 0);
+        cval.str.size = num.size;
+        cval.str.data = num.data;
+        tok_str_add2_spc(&str, TOK_PPNUM, &cval);
+        cstr_free(&num);
+        p = q;
+        continue;
+      }
+      if (isid(*p))
+      {
+        /* another constant's name (decl.c checked it is a macro) */
+        const char *q = p;
+        while (isid(*q) || isnum(*q))
+          q++;
+        tok_str_add(&str, tok_alloc(p, q - p)->tok);
+        p = q;
+        continue;
+      }
+      for (k = 0; k < sizeof two / sizeof two[0]; k++)
+        if (p[0] == two[k].s[0] && p[1] == two[k].s[1])
+          break;
+      if (k < sizeof two / sizeof two[0])
+      {
+        tok_str_add(&str, two[k].t);
+        p += 2;
+      }
+      else
+        tok_str_add(&str, (unsigned char)*p++);
+    }
+    yasc_const_define_body(v, &str, c_text, line, replay);
+    return;
+  }
+  if (spelling[0] == '-')
+  {
+    /* '-' and the digits as two tokens: a PPNUM does not start with a sign,
+       and the expansion stays valid in every context (`#if X < 0`, case) */
+    tok_str_add(&str, '-');
+    spelling++;
+  }
+  cval.str.size = strlen(spelling) + 1;
+  cval.str.data = (char *)spelling;
+  tok_str_add2_spc(&str, TOK_PPNUM, &cval);
+  yasc_const_define_body(v, &str, c_text, line, replay);
+  (void)full;
+}
+
+/* The macro of any `constexpr` (decl.c yasc_const_decl): BODY its tokens (0
+   not yet added; consumed), C_TEXT the body as a C header writes it.  That
+   text is C for every reader: a macro of C header text expands as regular C
+   in yasc code too (a pointer constant's C cast is fine there), while the
+   module itself keeps BODY, as written.  REPLAY and LINE as for
+   yasc_const_define. */
+ST_FUNC void yasc_const_define_body(int v, TokenString *body, const char *c_text, int line, int replay)
+{
+  const char *name = get_tok_str(v, NULL);
+  int *str;
+  tok_str_add(body, 0);
+  tok_str_fit(body);
+  str = tok_str_ensure_heap(body);
+  /* a plain #define of the name came first (a C header): the constant is
+     that macro when it spells it the same, an error when it does not */
+  if (!yasc_cif_skip)
+  {
+    Sym *o = define_find(v);
+    if (o && !(o->type.t & MACRO_CONSTEXPR) && !macro_is_equal(o->d, str))
+      tcc_error("'%s' is already a macro with another body: the 'constexpr' would make another one", name);
+  }
+  /* in a file-scope `constexpr if` (decl/module.c): another target's arm
+     only writes its text; this target's is defined when the group closes,
+     so a later arm's declaration of the name does not meet the macro */
+  if (yasc_cif_skip)
+    tok_str_free_str(str);
+  else if (yasc_cif_open)
+    yasc_cif_defer(v, str);
+  else
+    define_push(v, MACRO_OBJ | MACRO_CONSTEXPR, str, NULL);
+  if (replay)
+  {
+    TCCState *s1 = tcc_state;
+    int at = s1->yasc_c_header_text.size;
+
+    /* the pragma marks the macro in whoever compiles this text (an importer's
+       replay, a C header read by tcc): a redefinition or an #undef of it is
+       an error there too, as it was here. Other compilers ignore it. */
+    cstr_printf(&s1->yasc_c_header_text, "#define %s %s\n", name, c_text);
+    cstr_printf(&s1->yasc_c_header_text, "#pragma tcc yasc_constexpr %s\n", name);
+    if (yasc_cif_open)
+      yasc_cif_any = 1; /* the group's block holds it */
+    else
+      yasc_c_header_block(s1, at, line);
+  }
+}
+
+/* yasc `alias NAME(P) = __attribute__((...));` (decl/module.c): TEXT is
+   `NAME(P) BODY`, defined as `#define TEXT` would, and marked as a
+   constexpr's macro (one meaning: no redefinition with another body).  Read
+   from a buffer of its own; the stream being parsed is left as it was. */
+ST_FUNC void yasc_define_text(const char *text)
+{
+  TCCState *s1 = tcc_state;
+  const int *saved_macro = macro_ptr;
+  const int saved_tok = tok, saved_flags = parse_flags, saved_tok_flags = tok_flags;
+  const CValue saved_tokc = tokc;
+  const size_t len = strlen(text);
+  Sym *m;
+  int v;
+
+  macro_ptr = NULL;
+  parse_flags = PARSE_FLAG_PREPROCESS | PARSE_FLAG_LINEFEED;
+  tcc_open_bf(s1, ":alias:", len + 1);
+  memcpy(file->buffer, text, len);
+  file->buffer[len] = '\n'; /* the #define's line ends: no NUL in the buffer */
+  tok_flags = 0;
+  next_nomacro();
+  v = tok;
+  parse_define();
+  tcc_close();
+  macro_ptr = saved_macro;
+  tok = saved_tok;
+  tokc = saved_tokc;
+  parse_flags = saved_flags;
+  tok_flags = saved_tok_flags;
+  if (v >= TOK_IDENT && (m = define_find(v)))
+    m->type.t |= MACRO_CONSTEXPR;
+}
+
+/* RAW (0-terminated) with its macros expanded, into a new string */
+ST_FUNC TokenString *yasc_expand_tokens(const int *raw)
+{
+  TokenString *out = tok_str_alloc();
+  Sym *nested = NULL;
+  macro_subst(out, &nested, raw, NULL);
+  return out;
+}
+
+/* tok is '(': the tokens up to its ')' as written, macros not expanded (a
+   file-scope `constexpr if`'s condition, decl/module.c); tok is the ')' */
+ST_FUNC TokenString *yasc_read_raw_parens(void)
+{
+  TokenString *str = tok_str_alloc();
+  int level = 0;
+  for (;;)
+  {
+    next_nomacro();
+    if (tok == TOK_EOF || tok == TOK_LINEFEED)
+    {
+      if (tok == TOK_EOF)
+        tcc_error("unexpected end of file in a 'constexpr if' condition");
+      continue;
+    }
+    if (tok == '(')
+      level++;
+    else if (tok == ')' && level-- == 0)
+      break;
+    tok_str_add2(str, tok, &tokc);
+  }
+  return str;
+}
+
+/* The c_header text from AT on is one more block, numbered from LINE: as
+   pp_yasc_c_header adds the file's own */
+ST_FUNC void yasc_c_header_block(TCCState *s1, int at, int line)
+{
+  if (s1->yasc_c_header_text.size <= at)
+    return;
+  pp_yasc_c_header_add(s1, line, s1->yasc_c_header_text.size - at, YASC_CH_BEFORE);
+}
+
 /* push back current token and set current token to 'last_tok'. Only
    identifier case handled for labels. */
 ST_INLN void unget_tok(int last_tok)
@@ -8150,6 +8659,134 @@ ST_INLN void unget_tok(int last_tok)
   tok_str_add(str, 0);
   begin_macro(str, alloc);
   tok = last_tok;
+}
+
+/* yasc `M.NAME`, NAME the constexpr macro S (decl/module.c yasc_ns_qualify):
+   tok becomes the first token of S's value, the rest of it follows, then the
+   token current now when KEEP. */
+ST_FUNC void pp_subst_constexpr(Sym *s, int keep)
+{
+  Sym *nested_list = NULL;
+  TokenString *str = tok_str_alloc();
+  macro_subst_tok(str, &nested_list, s);
+  if (keep)
+    tok_str_add2(str, tok, &tokc);
+  tok_str_add(str, 0);
+  begin_macro(str, 1);
+  next();
+}
+
+/* The next token as it is written: from the macro string being read (its
+   tokens were expanded already) or from the file, no macro expanded. */
+static void pp_next_unexpanded(void)
+{
+  while (macro_ptr)
+  {
+    const int t = *macro_ptr;
+    if (t == 0)
+    {
+      end_macro();
+      continue;
+    }
+    if (TOK_HAS_VALUE(t))
+    {
+      tok_get(&tok, &macro_ptr, &tokc);
+      if (t == TOK_LINENUM)
+      {
+        file->line_num = tokc.i;
+        continue;
+      }
+      if (t == TOK_PACK_REPLAY)
+        tcc_error("a #pragma inside the operand of @assert");
+      return;
+    }
+    ++macro_ptr;
+    tok = t & ~SYM_FIELD;
+    return;
+  }
+  next_nomacro();
+}
+
+/* yasc @assert(EXPR) (builtin/misc.c), tok its '(': reads EXPR up to the
+   matching ')' as it is written -- no macro expanded, as C's # operator sees
+   a macro's argument -- and puts its spelling in TEXT, one space where the
+   source has white space.  Returns EXPR's tokens with the macros expanded
+   (not ended: the caller adds to them); tok is the ')'.
+   An operand saved before (a function body kept as tokens, MARKER first,
+   then the text and *FLAG as they were where it was written, then the
+   expanded tokens) gives those back, *FLAG set from it. */
+ST_FUNC TokenString *pp_yasc_unexpanded_arg(CString *text, int marker, int *flag)
+{
+  TokenString *raw = tok_str_alloc(), *out;
+  Sym *nested_list = NULL;
+  const int saved_flags = parse_flags;
+  int level = 0, space = 0, word, prev_word = 0, line = file->line_num, saved = 0;
+
+  parse_flags |= PARSE_FLAG_SPACES;
+  for (;;)
+  {
+    pp_next_unexpanded();
+    if (tok == ' ' || tok == '\t')
+    {
+      space = 1;
+      continue;
+    }
+    if (tok == marker && !raw->len && !saved)
+    {
+      pp_next_unexpanded();
+      if (tok != TOK_STR)
+        break; /* the parse says what is wrong */
+      cstr_cat(text, tokc.str.data, tokc.str.size - 1);
+      pp_next_unexpanded();
+      if (tok != TOK_CINT)
+        break;
+      *flag = (int)tokc.i;
+      saved = 1;
+      continue;
+    }
+    if (tok == TOK_EOF || tok == TOK_LINEFEED)
+    {
+      parse_flags = saved_flags;
+      tcc_error("unexpected end of file in the operand of @assert");
+    }
+    if (tok == '(' || tok == '[' || tok == '{')
+      level++;
+    else if (tok == ')' || tok == ']' || tok == '}')
+    {
+      if (level == 0)
+      {
+        if (tok != ')')
+          expect("')'");
+        break;
+      }
+      level--;
+    }
+    tok_str_add2(raw, tok, &tokc);
+    if (saved)
+      continue;
+    /* a line break is white space too; tokens that would run together
+       (two names, a name and a number: from a macro, which keeps no
+       spaces) are kept apart */
+    if (file->line_num != line)
+      space = 1, line = file->line_num;
+    word = tok >= TOK_IDENT || tok == TOK_PPNUM || (tok >= TOK_CCHAR && tok <= TOK_CLDOUBLE);
+    if (prev_word && word)
+      space = 1;
+    if (space && text->size)
+      cstr_ccat(text, ' ');
+    space = 0;
+    cstr_cat(text, get_tok_str(tok, &tokc), -1);
+    prev_word = word;
+  }
+  parse_flags = saved_flags;
+  cstr_ccat(text, 0);
+  if (saved)
+    return raw; /* expanded when it was saved */
+  tok_str_add(raw, 0);
+  out = tok_str_alloc();
+  macro_subst(out, &nested_list, tok_str_buf(raw), NULL);
+  tok_str_free(raw);
+  return out;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -8418,6 +9055,24 @@ static void tcc_predef_try_materialize(TokenSym *ts, const char *str, int len)
   }
 }
 
+#if defined TCC_TARGET_ARM_ARCHV8M
+/* Whether -march gives the DSP extension.  The same answer the backend's
+ * thop_feats_from_march gives, read straight from the option: the target
+ * features are resolved after the predefines are written.  Every Mainline
+ * profile tcc knows (and the default, armv8-m.main) carries DSP; v6-M, v7-M
+ * and v8-M Baseline only with +dsp. */
+static int predef_march_has_dsp(const char *march)
+{
+  if (!march)
+    return 1;
+  for (const char *p = strchr(march, '+'); p; p = strchr(p + 1, '+'))
+    if (!strncmp(p + 1, "dsp", 3) && (p[4] == '\0' || p[4] == '+'))
+      return 1;
+  return !strncmp(march, "armv7e-m", 8) || !strncmp(march, "armv8-m.main", 12) ||
+         !strncmp(march, "armv8.1-m.main", 14);
+}
+#endif
+
 static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_base_file)
 {
   cstr_printf(cs, "#define __TINYC__ 9%.2s\n", *&TCC_VERSION + 4);
@@ -8426,8 +9081,9 @@ static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_
 #if defined TCC_TARGET_ARM_ARCHV8M
   /* The ACLE description of ARMv8-M Mainline gcc and clang give a Cortex-M33
    * (pico-sdk's spin locks pick their LDREX path on __ARM_ARCH_8M_MAIN__).
-   * DSP and CMSE are left out: code reaching for their intrinsics is not
-   * code tcc has been taught to emit. */
+   * __ARM_FEATURE_DSP / __ARM_FEATURE_SIMD32 follow -march: their intrinsics
+   * are in include/arm_acle.h.  CMSE is left out: code reaching for its
+   * intrinsics is not code tcc has been taught to emit. */
   cstr_printf(cs, "#define __ARM_ARCH 8\n"
                   "#define __ARM_ARCH_8M_MAIN__ 1\n"
                   "#define __ARM_ARCH_ISA_THUMB 2\n"
@@ -8438,6 +9094,9 @@ static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_
                   "#define __ARM_FEATURE_QBIT 1\n"
                   "#define __ARM_FEATURE_SAT 1\n"
                   "#define __ARM_FEATURE_UNALIGNED 1\n");
+  if (predef_march_has_dsp(s1->march_str))
+    cstr_printf(cs, "#define __ARM_FEATURE_DSP 1\n"
+                    "#define __ARM_FEATURE_SIMD32 1\n");
 #endif
 
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
@@ -8475,6 +9134,10 @@ static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_
     }
     if (arm_fp)
       cstr_printf(cs, "#define __ARM_FP %d\n", arm_fp);
+    /* VFPv4 and later fuse float multiply-adds (ra:fma, -ffp-contract), as
+       gcc says for FPv4/FPv5 */
+    if (arm_fp && s1->fpu_type != ARM_FPU_VFP && s1->fpu_type != ARM_FPU_VFPV3)
+      putdef(cs, "__ARM_FEATURE_FMA");
     putdef(cs, "__VFP_FP__");
     /* The RP2350 double coprocessor flushes subnormal operands and results to
        zero and offers no path that doesn't (pico-sdk's own double_aeabi_dcp.S
@@ -8633,6 +9296,8 @@ ST_FUNC void preprocess_start(TCCState *s1, int filetype)
   s1->warned_attributes = 0;
   dynarray_reset(&s1->yasc_includes, &s1->nb_yasc_includes);
   cstr_reset(&s1->yasc_c_header_text);
+  s1->yasc_iso646 = 0;
+  s1->nb_yasc_c_headers = 0;
   s1->yasc_c_header_line = 0;
   /* -Wtautological-compare's operand hash: only while it can be wanted */
   fe_tokfp_on = ((s1->warn_tautological_compare | s1->warn_sizeof_pointer_memaccess) & WARN_ON) &&
@@ -8644,6 +9309,8 @@ ST_FUNC void preprocess_start(TCCState *s1, int filetype)
   s1->pack_stack[0] = 0;
   s1->pack_stack_ptr = s1->pack_stack;
   s1->visibility_stack_depth = 0;
+  s1->fp_contract_on = s1->fp_contract != 0;
+  s1->fp_contract_pragma_seen = 0;
 
   set_idnum('$', !is_asm && s1->dollars_in_identifiers ? IS_ID : 0);
   set_idnum('.', is_asm ? IS_ID : 0);

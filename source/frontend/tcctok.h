@@ -388,6 +388,7 @@ DEF(TOK_builtin_add_overflow_p, "__builtin_add_overflow_p")
 DEF(TOK_builtin_sub_overflow_p, "__builtin_sub_overflow_p")
 DEF(TOK_builtin_mul_overflow_p, "__builtin_mul_overflow_p")
 DEF(TOK_builtin_shuffle, "__builtin_shuffle")
+DEF(TOK_builtin_complex, "__builtin_complex")
 DEF(TOK_builtin_conjf, "__builtin_conjf")
 DEF(TOK_builtin_conj, "__builtin_conj")
 DEF(TOK_builtin_conjl, "__builtin_conjl")
@@ -522,6 +523,7 @@ DEF(TOK_module, "module")
 DEF(TOK_import, "import")
 DEF(TOK_export, "export")
 DEF(TOK___yasc_import_end, "__yasc_import_end") /* ends an import's headers */
+DEF(TOK___yasc_alias_arg, "__yasc_alias_arg") /* an alias argument as its parameter type (decl/module.c) */
 DEF(TOK___yasc_pragma_import, "__yasc_pragma_import") /* `#pragma yasc import M`, for the parser */
 /* yasc methods: the replay of a struct's method (decl/method.c) */
 DEF(TOK___yasc_method, "__yasc_method")

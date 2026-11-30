@@ -391,7 +391,9 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/ra/load_sink.c",
     "source/opt/ra/phi_const_chain.c",
     "source/opt/ra/return_sink.c",
+    "source/opt/ra/smulxy_fusion.c",
     "source/opt/ra/umaal_fusion.c",
+    "source/opt/ra/fma_fusion.c",
     # source/opt/ssa/cfg/
     "source/opt/ssa/cfg/branch.c",
     "source/opt/ssa/cfg/switch_fold.c",

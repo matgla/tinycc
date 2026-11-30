@@ -125,6 +125,12 @@ TEST_FILES = [
     # YasOS libc's); 912 under softfp too, in test_complex_div_runtime_abi
     ("911_libgcc_bit_helpers.c", 0),
     ("912_complex_div_runtime.c", 0),
+    # include/arm_acle.h: every ACLE DSP / SIMD32 / saturation intrinsic, checked
+    # against arm-none-eabi-gcc's arm_acle.h on the same program
+    ("913_arm_acle_dsp.c", 0),
+    # 16x16 multiplies of sign-extended halfwords -> SMUL<x><y> / SMLA<x><y>
+    # (opt/ra/smulxy_fusion.c); expected output from arm-none-eabi-gcc
+    ("914_smulxy_select.c", 0),
     ("bug_const_local_table_direct_frame_reads.c", 0),
     ("bug_const_local_table_var_dest.c", 0),
     ("bug_const_local_table_join_store.c", 0),
@@ -206,6 +212,10 @@ TEST_FILES = [
     # A far (>4 KB) SP-relative spill access whose offset scratch had to be
     # PUSHed read the slot 4 bytes low (gcc pr28982b under the YasOS ABI).
     ("bug_far_spill_scratch_push_sp_bias.c", 0),
+    # A char/short/_Bool call was typed int (sizeof, _Generic, typeof).
+    ("bug_call_narrow_return_type.c", 0),
+    # The STORE-source ADD fusion lost the dereference's signedness.
+    ("bug_ssa_inline_narrow_load_sign.c", 0),
     # ("bug_ternary_string.c", 0),  # Nested ternary with string literals
     # ("bug_return_else_string.c", 0),  # Return string from else block
     ("test_cleanup_double.c", 0),
@@ -622,6 +632,12 @@ TEST_FILES = [
     # Signed constant arguments must be converted to the builtin's unsigned
     # parameter width before constant folding, just like runtime arguments.
     ("bug_bswap_signed_const.c", 0),
+
+    # __builtin_bswap64 inline on Thumb-2 (two REVs, words swapped)
+    ("bswap64_rev.c", 0),
+
+    # @bswap: sized and typed by its operand, evaluated once
+    ("913_at_bswap.c", 0),
 
     # __builtin_add_overflow, __builtin_sub_overflow, __builtin_mul_overflow tests
     ("165_builtin_add_overflow.c", 0),
@@ -2426,6 +2442,10 @@ TEST_FILES = [
     ("yasc_move.c", 0),
     # @src() and yasc default arguments (docs/yasc_default_args.md)
     ("yasc_src.c", 0),
+    # @assert and an alias of it: the text unexpanded, NDEBUG checks without evaluating
+    ("yasc_assert.c", 0),
+    # __builtin_complex: constants, static data, runtime parts (inf/NaN imag)
+    ("builtin_complex.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -2951,6 +2971,26 @@ def test_hard_float_execution(test_file, expected_exit_code, opt_level, tmp_path
     _run_qemu_test(test_file, expected_exit_code, opt_level=cflags, output_dir=tmp_path, float_abi="hard")
 
 
+# Float multiply-add contraction (opt/ra/fma_fusion.c, -ffp-contract): which
+# results come out fused, by the bits of a sum that only a fused product makes
+# non-zero.  EXPECT_FUSED: the source allows it and the compile fuses (-O1 and
+# up, an FPU, not -ffp-contract=off); EXPECT_FAST: across statements too.
+_FMA_CASES = (
+    [(f"{o}", abi, 1, 0) for o in ("-O1", "-O2", "-Os") for abi in ("softfp", "hard")]
+    + [("-O0", abi, 0, 0) for abi in ("softfp", "hard")]
+    + [("-O2 -ffp-contract=off", "hard", 0, 0), ("-O2 -ffp-contract=on", "softfp", 1, 0),
+       ("-O2 -ffp-contract=fast", "hard", 1, 1), ("-O1 -ffp-contract=fast", "softfp", 1, 1),
+       ("-O2", "soft", 0, 0)]
+)
+
+
+@pytest.mark.parametrize("opt_level,float_abi,fused,fast", _FMA_CASES,
+                         ids=[f"{o.replace(' ', '')}_{abi}" for o, abi, _, _ in _FMA_CASES])
+def test_fp_contract_fma(opt_level, float_abi, fused, fast, tmp_path):
+    _run_qemu_test("911_fp_contract_fma.c", 0, defines=[f"EXPECT_FUSED={fused}", f"EXPECT_FAST={fast}"],
+                   opt_level=opt_level, output_dir=tmp_path, float_abi=float_abi)
+
+
 # ra:struct_arg_split under the hard-float ABI: the pass changes how by-value
 # struct arguments reach the call, and the shapes it rewrites (tuple round trips
 # through frame slots) only appear with hard float -- soft float already passes
@@ -3131,6 +3171,42 @@ def test_yasc_modules_run(opt_level, tmp_path):
         objs.append(obj)
     assert (ifc / "geom.ymi").is_file() and (ifc / "shapes.ymi").is_file()
     test_file = "yasc_module_main.c"
+    expected_lines, _ = load_expect_file(test_file)
+    config = CompileConfig(extra_cflags=f"{opt_level} -fmodule-dir={ifc}", output_suffix=f"_{opt_level[1:]}",
+                           output_dir=tmp_path / "build", extra_objs=objs)
+    sut, loglines = run_test(test_file, MACHINE, config=config)
+    expected_lines = _strip_compiler_output(expected_lines, loglines)
+    try:
+        for line in expected_lines:
+            _expect_line(sut, line, timeout=10)
+        sut.wait()
+        assert sut.exitstatus == 0, f"exit code {sut.exitstatus}"
+    finally:
+        sut.close()
+        sut.logfile.close()
+
+
+# yasc modules whose bodies import each other (docs/yasc_modules.md "Cycles"):
+# yasc_cycle/cyc_a.yc imports cyc_b below its export block, cyc_b's interface
+# imports cyc_a.  No interface exists beforehand: each compile builds the ones
+# it is missing (cyc_a's object needs cyc_b's interface, which needs cyc_a's).
+@pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_module_cycle{o}" for o in OPT_LEVELS])
+def test_yasc_module_cycle_run(opt_level, tmp_path):
+    import subprocess
+    tcc = CURRENT_DIR.parent.parent / "armv8m-tcc"
+    ifc = tmp_path / "ifc"
+    (tmp_path / "mods").mkdir()
+    objs = []
+    for name in ("cyc_a", "cyc_b"):
+        obj = tmp_path / "mods" / f"{name}.o"
+        r = subprocess.run([str(tcc), "-ccompat", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-nostdlib",
+                            "-fvisibility=hidden", "-ffunction-sections", *BARE_METAL_FLAGS, opt_level, f"-fmodule-dir={ifc}",
+                            "-c", str(CURRENT_DIR / "yasc_cycle" / f"{name}.yc"), "-o", str(obj)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and not r.stderr, r.stderr
+        objs.append(obj)
+    assert (ifc / "cyc_a.ymi").is_file() and (ifc / "cyc_b.ymi").is_file()
+    test_file = "yasc_module_cycle_main.c"
     expected_lines, _ = load_expect_file(test_file)
     config = CompileConfig(extra_cflags=f"{opt_level} -fmodule-dir={ifc}", output_suffix=f"_{opt_level[1:]}",
                            output_dir=tmp_path / "build", extra_objs=objs)

@@ -949,6 +949,14 @@ static int frame_op_passes_value(int op)
   case TCCIR_OP_UMULL:
   case TCCIR_OP_UMAAL:
   case TCCIR_OP_SMULL:
+  case TCCIR_OP_SMULBB:
+  case TCCIR_OP_SMULBT:
+  case TCCIR_OP_SMULTB:
+  case TCCIR_OP_SMULTT:
+  case TCCIR_OP_SMLABB:
+  case TCCIR_OP_SMLABT:
+  case TCCIR_OP_SMLATB:
+  case TCCIR_OP_SMLATT:
   case TCCIR_OP_DIV:
   case TCCIR_OP_UDIV:
   case TCCIR_OP_PDIV:
@@ -976,6 +984,7 @@ static int frame_op_passes_value(int op)
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
   case TCCIR_OP_REV16:
+  case TCCIR_OP_REV64:
     return 1;
   default:
     return 0;

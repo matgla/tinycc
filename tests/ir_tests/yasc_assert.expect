@@ -1,0 +1,6 @@
+in range 2
+fail [n < LIMIT && n >= FLOOR] yasc_assert.c:42 in_range
+deref 7
+fail [count() == 1 && (v, count()) == 3] yasc_assert.c:65 main
+calls 2
+calls 2

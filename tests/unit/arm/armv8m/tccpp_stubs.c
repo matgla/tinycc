@@ -442,3 +442,18 @@ int yasc_ns_active;
 void yasc_ns_next(void)
 {
 }
+
+/* decl/module.c: a module's C header that is not written yet, and whether
+   the export section is over (a `#pragma yasc c_header` too late) */
+int yasc_header_module(TCCState *s1, const char *header, int angle)
+{
+  (void)s1;
+  (void)header;
+  (void)angle;
+  return 0;
+}
+
+int yasc_section_is_closed(void)
+{
+  return 0;
+}

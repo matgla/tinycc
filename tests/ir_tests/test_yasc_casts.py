@@ -38,6 +38,8 @@ RUNS = {
     "align_ok": 9,
     "align_n_ok": 7,
     "bits": 0x3FC00000,
+    "bits_const": 0xFFFFFFFF,
+    "bits_const_param": 0x3FC00000,
     "bits_back": 6,
     "float": 3000000,
 }
@@ -158,6 +160,9 @@ ERRORS = {
     "fn_safe": ("typedef int (*cmp_t)(void *, void *);\n"
                 "int c2(int *a, int *b);\n"
                 "cmp_t f(void) { return cast<fn(cmp_t)>(c2); }", "write unsafe_cast"),
+    "int_to_fn_needs_fn": ("typedef void (*sigh_t)(int);\n"
+                           "sigh_t f(int x) { return unsafe_cast<addr(sigh_t)>(x); }",
+                           "needs unsafe_cast<fn("),
     "inner_plain": ("const char *view * f(char *view *view p) { return cast<ptr(const char **)>(p); }",
                     "only the outermost '*'"),
     # the C cast
@@ -203,6 +208,7 @@ void f(struct d *view s, char *view str, char *view *view argv, uint8_t *view ra
   volatile uint32_t *view reg = unsafe_cast<addr(volatile uint32_t *)>(0x40070000u);
   uintptr_t ad = cast<addr(uintptr_t)>(str);
   cmp_t cmp = unsafe_cast<fn(cmp_t)>(c2);
+  cmp_t sig_err = unsafe_cast<fn(cmp_t)>(-1);                    /* an integer made a callable (SIG_ERR) */
   const void *view vp = cast<as(const void *)>(raw);
   const uint8_t *view back = cast<ptr(const uint8_t *)>(vp);
   uint8_t lo = cast<trunc(uint8_t)>(s->pos);

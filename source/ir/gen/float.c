@@ -11,6 +11,27 @@
 #define USING_GLOBALS
 #include "ir.h"
 
+/* Is SV an expression temporary that an FMUL just computed?  A temporary
+ * lives only inside the expression that made it -- a value given a name, or
+ * cast, or passed through an assignment, is another vreg -- so an add reading
+ * one adds a product of its own expression: C 6.5p8 lets the two contract
+ * into one fused multiply-add.  The FMUL is near: look back a few quads. */
+static int ir_gen_is_product_temp(TCCIRState *ir, const SValue *sv)
+{
+  if ((sv->r & (VT_LVAL | VT_VALMASK)) != 0 || sv->vr < 0 || (sv->type.t & VT_COMPLEX) ||
+      TCCIR_DECODE_VREG_TYPE(sv->vr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  int lo = ir->next_instruction_index - 32;
+  for (int i = ir->next_instruction_index - 1; i >= 0 && i >= lo; i--)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (!irop_config[q->op].has_dest || !tcc_ir_op_dest_has_vreg(ir, q) || tcc_ir_op_dest_vreg(ir, q) != sv->vr)
+      continue;
+    return q->op == TCCIR_OP_FMUL;
+  }
+  return 0;
+}
+
 /* FP operations */
 void tcc_ir_gen_fadd(TCCIRState *ir)
 {
@@ -213,6 +234,8 @@ void tcc_ir_gen_f(TCCIRState *ir, int op)
   }
 
   /* Binary FP operations */
+  const int contract = (ir_op == TCCIR_OP_FADD || ir_op == TCCIR_OP_FSUB) && tcc_state->fp_contract_on &&
+                       (ir_gen_is_product_temp(ir, &vtop[-1]) || ir_gen_is_product_temp(ir, &vtop[0]));
   svalue_init(&dest);
   dest.vr = tcc_ir_get_vreg_temp(ir);
   dest.r = 0;
@@ -221,6 +244,9 @@ void tcc_ir_gen_f(TCCIRState *ir, int op)
   is_double = (vtop[-1].type.t & VT_BTYPE) == VT_DOUBLE || (vtop[-1].type.t & VT_BTYPE) == VT_LDOUBLE;
   tcc_ir_set_float_type(ir, dest.vr, 1, is_double);
   tcc_ir_put(ir, ir_op, &vtop[-1], &vtop[0], &dest);
+  if (contract && ir->next_instruction_index > 0 &&
+      ir->compact_instructions[ir->next_instruction_index - 1].op == ir_op)
+    tcc_ir_set_fp_contract(ir, ir->compact_instructions[ir->next_instruction_index - 1].orig_index);
   vtop[-1].vr = dest.vr;
   vtop[-1].r = 0;
   --vtop;

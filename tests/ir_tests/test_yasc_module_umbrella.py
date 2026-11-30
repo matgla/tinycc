@@ -1,7 +1,8 @@
 """Umbrella modules and C headers that import.
 
-- `export import M;` re-exports M: an importer of the umbrella finds M's
-  exports as the umbrella's (`import U *;` plainly, `import U;` as U.x).
+- `import M;` inside the export block re-exports M: an importer of the
+  umbrella finds M's exports as the umbrella's (`import U *;` plainly,
+  `import U;` as U.x). `export import M;` is an error that says so.
 - A module's C header (-fmodule-header=) says `#pragma yasc import NAME` under
   `#ifdef __YASC__` and the plain declarations otherwise: yasc code that
   #includes it gets the module (its qualifiers), C gets C.
@@ -25,16 +26,19 @@ GCC = shutil.which("gcc")
 
 pytestmark = pytest.mark.skipif(not TCC.exists(), reason="needs armv8m-tcc")
 
-ALLOC = "module lib.alloc;\nexport char *?owned lib_alloc(int n);\nexport void lib_free(drop char *?owned p);\n"
-TMP = "module lib.tmp;\nexport int lib_tmp(int x) { return x + 1; }\n"
-UMBRELLA = """\
-module lib;
-export import lib.alloc;
-export import lib.tmp *;
+ALLOC = "module lib.alloc export public {\n  char *?owned lib_alloc(int n);\n  void lib_free(drop char *?owned p);\n}\n\n"
+TMP = "module lib.tmp export public {\n  int lib_tmp(int x);\n}\n\nint lib_tmp(int x) { return x + 1; }\n"
+UMBRELLA = """module lib;
 #pragma yasc c_header begin
 #define LIB_MAX 42
 #pragma yasc c_header end
-export int lib_own(void) { return LIB_MAX + lib_tmp(0); }
+export public {
+  import lib.alloc;
+  import lib.tmp *;
+  int lib_own(void);
+}
+
+int lib_own(void) { return LIB_MAX + lib_tmp(0); }
 """
 
 
@@ -85,13 +89,13 @@ def test_alias_import_reaches_reexported_names(tmp_path):
 
 def test_reexport_is_transitive(tmp_path):
     _lib(tmp_path)
-    _ok(_cc(tmp_path, "top", "module top;\nexport import lib;\n"))
+    _ok(_cc(tmp_path, "top", "module top;\nexport public {\n  import lib;\n}\n"))
     _ok(_cc(tmp_path, "u", "import top *;\nint f(void) { return lib_tmp(1) + lib_own(); }\n"))
 
 
 def test_plain_import_still_hides_the_dependency(tmp_path):
     _lib(tmp_path)
-    _ok(_cc(tmp_path, "mid", "module mid;\nimport lib.tmp;\nexport int mid_f(void) { return lib.tmp.lib_tmp(0); }\n"))
+    _ok(_cc(tmp_path, "mid", "module mid;\nimport lib.tmp;\nexport public {\n  int mid_f(void);\n}\n\nint mid_f(void) { return lib.tmp.lib_tmp(0); }\n"))
     msg = _error(_cc(tmp_path, "u", "import mid *;\nint f(void) { return lib_tmp(1); }\n"))
     assert "does not import it" in msg
 
@@ -101,15 +105,18 @@ def test_interface_marks_reexports(tmp_path):
 
     _lib(tmp_path)
     d = _load_ymi(tmp_path / "ifc" / "lib.ymi")
-    assert d["version"] == 3
+    assert d["version"] == 10
     assert d["imports"] == ["+lib.alloc", "+lib.tmp"]
 
 
 def test_header_imports_for_yasc_and_declares_for_c(tmp_path):
     _lib(tmp_path)
     text = (tmp_path / "inc" / "lib.h").read_text()
-    assert ("#include <lib/alloc.h>\n#include <lib/tmp.h>\n\n#define LIB_MAX 42\n\n"
-            "#ifdef __YASC__\n#pragma yasc import lib\n#else\nint lib_own(void);\n#endif\n") in text
+    # the parts (lib.x) are in the umbrella's header itself: no header of theirs
+    assert ("#define LIB_MAX 42\n\n#ifdef __YASC__\n#pragma yasc import lib\n#else\n"
+            "char * lib_alloc(int n);\nvoid lib_free(char * p);\nint lib_tmp(int x);\nint lib_own(void);\n"
+            "#endif\n") in text
+    assert "#include <lib/" not in text
     part = (tmp_path / "inc" / "lib" / "alloc.h").read_text()
     assert "#ifdef __YASC__\n#pragma yasc import lib.alloc\n#else\nchar * lib_alloc(int n);\n" in part
 
@@ -163,7 +170,49 @@ def test_module_deps_lists_header_imports(tmp_path):
     out = subprocess.run([str(TCC), *INCLUDE_FLAGS, f"-I{tmp_path / 'inc'}", "-fmodule-deps", str(src)],
                          capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.split("\n") == ["import lib.alloc", "import lib.tmp", "import lib", "import lib.tmp", ""]
+    assert out.stdout.split("\n") == ["header-import lib", "import lib.tmp", ""], out.stdout
+
+
+def test_module_deps_lists_export_block_imports(tmp_path):
+    # the imports inside the export block are re-exports, and imports for the
+    # build: after a struct, an inline body and a declaration of the block too;
+    # a struct member or local named like a module stays out
+    src = tmp_path / "u.yc"
+    src.write_text("module u;\nimport a;\nexport public {\n  import b;\n"
+                   "  struct s { int import_; };\n  import c *;\n"
+                   "  static inline int f(void) { return 0; }\n  import d.e;\n"
+                   "  int g(void);\n  import f as x;\n}\nimport g;\nint g(void) { return 0; }\n")
+    out = subprocess.run([str(TCC), *INCLUDE_FLAGS, "-fmodule-deps", str(src)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("\n") == ["module u", "import a", "import b", "import c", "import d.e", "import f",
+                                       "import g", ""], out.stdout
+
+
+def test_module_deps_lists_module_export_block_imports(tmp_path):
+    src = tmp_path / "v.yc"
+    src.write_text("module v export public {\n  import a;\n  int h(void);\n}\nint h(void) { return 0; }\n")
+    out = subprocess.run([str(TCC), *INCLUDE_FLAGS, "-fmodule-deps", str(src)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("\n") == ["module v", "import a", ""], out.stdout
+
+
+def test_reexport_in_module_export_block(tmp_path):
+    # `module NAME export { import M; ... }` re-exports as the separate block does
+    _lib(tmp_path)
+    _ok(_cc(tmp_path, "top", "module top export public {\n  import lib.tmp *;\n  int top_f(void);\n}\n"
+                             "int top_f(void) { return lib_tmp(0); }\n"))
+    _ok(_cc(tmp_path, "u", "import top *;\nint f(void) { return lib_tmp(1) + top_f(); }\n"))
+
+
+def test_import_above_and_below_the_block_is_not_reexported(tmp_path):
+    _lib(tmp_path)
+    _ok(_cc(tmp_path, "mid", "module mid;\nimport lib.alloc;\nexport public {\n  int mid_f(void);\n}\n"
+                             "import lib.tmp *;\nint mid_f(void) { return lib_tmp(0); }\n"))
+    # above the block: loaded for mid's importers, not named there
+    assert "does not import it" in _error(_cc(tmp_path, "u", "import mid *;\nvoid f(void) { lib_free(lib_alloc(1)); }\n"))
+    # below it: the bodies' own, not in the interface at all
+    assert "implicit declaration of function 'lib_tmp'" in _error(
+        _cc(tmp_path, "w", "import mid *;\nint f(void) { return lib_tmp(1); }\n"))
 
 
 def test_warning_is_off_by_default(tmp_path):
@@ -174,7 +223,7 @@ def test_warning_is_off_by_default(tmp_path):
 
 def test_warning_names_the_include_line(tmp_path):
     _lib(tmp_path)
-    body = "#include <stddef.h>\n#include <lib.h>\nint f(void) { return lib_tmp(1); }\n"
+    body = "/* lib.h on line 2 */\n#include <lib.h>\nint f(void) { return lib_tmp(1); }\n"
     proc = _cc(tmp_path, "u", body, "-Wimplicit-module-import")
     assert proc.returncode == 0, proc.stderr
     warnings = [line for line in proc.stderr.splitlines() if "warning:" in line]
@@ -212,13 +261,12 @@ def test_pragma_in_regular_c_is_an_error(tmp_path):
 
 def test_part_including_its_umbrella_is_a_cycle(tmp_path):
     _lib(tmp_path)
-    # lib.alloc again, now #including the umbrella's header (which includes
-    # lib.alloc's own header first)
-    msg = _error(_cc(tmp_path, "alloc", ALLOC.replace("module lib.alloc;\n", "module lib.alloc;\n#include <lib.h>\n")))
-    assert msg.startswith("module 'lib.alloc' imports itself: the C header '")
-    assert "lib.h' #included here brings its own header '" in msg
-    assert msg.endswith("alloc.h'; a part of an umbrella cannot include the umbrella's header: import the "
-                        "modules it needs instead")
+    # lib.alloc again, now #including the umbrella's header (which imports
+    # lib, which re-exports lib.alloc)
+    msg = _error(_cc(tmp_path, "alloc", ALLOC.replace("module lib.alloc export public {\n", "module lib.alloc;\n#include <lib.h>\nexport public {\n")))
+    assert msg.startswith("module 'lib' re-exports 'lib.alloc', the module being compiled: a part of an umbrella "
+                          "cannot import it (its C header '")
+    assert msg.endswith("lib.h' was #included, which imports it); import the modules it needs instead")
     # through an import of the umbrella
     msg = _error(_cc(tmp_path, "alloc2", "module lib.alloc;\nimport lib;\n"))
     assert msg == ("module 'lib' re-exports 'lib.alloc', the module being compiled: a part of an umbrella "
@@ -234,7 +282,7 @@ def test_part_before_its_umbrella_says_cycle(tmp_path):
 
 def test_module_including_its_own_header(tmp_path):
     _lib(tmp_path)
-    msg = _error(_cc(tmp_path, "tmp", TMP.replace("module lib.tmp;\n", "module lib.tmp;\n#include <lib/tmp.h>\n")))
+    msg = _error(_cc(tmp_path, "tmp", TMP.replace("module lib.tmp export public {\n", "module lib.tmp;\n#include <lib/tmp.h>\nexport public {\n")))
     assert msg.startswith("module 'lib.tmp' imports itself: '")
     assert msg.endswith("tmp.h' is its own C header, which a module does not #include")
 
@@ -244,3 +292,341 @@ def test_header_above_the_module_declaration(tmp_path):
     msg = _error(_cc(tmp_path, "tmp", "#include <lib.h>\n" + TMP))
     assert msg == ("module 'lib.tmp' was imported above its 'module' declaration (by a C header #included before "
                    "it): put 'module lib.tmp;' first")
+
+
+# --- re-export by a name list -----------------------------------------------
+# `import U.part: x, y;` in an export block re-exports only those names: the
+# umbrella's importers see them, its C header declares them, and a listed
+# declaration that names an unlisted one of the part is an error.
+
+PART = """module sel.math;
+export public {
+  typedef struct { int q; int r; } pair_t;
+  pair_t split(int a, int b);
+  int twice(int a);
+  int hidden(int a);
+}
+export private {
+  int internal(int a);
+}
+pair_t split(int a, int b) { pair_t p = {.q = a / b, .r = a % b}; return p; }
+int twice(int a) { return 2 * a; }
+int hidden(int a) { return a; }
+int internal(int a) { return a; }
+"""
+
+
+def _sel(tmp_path, names):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "math", PART, hdr))
+    return _cc(tmp_path, "sel", "module sel;\nexport public {\n  import sel.math: %s;\n}\n" % names, hdr)
+
+
+def test_name_list_reexports_only_those(tmp_path):
+    _ok(_sel(tmp_path, "pair_t, split, twice"))
+    _ok(_cc(tmp_path, "u", "import sel *;\nint f(void) { pair_t p = split(7, 2); return twice(p.q); }\n"))
+    assert "'hidden' undeclared" in _error(_cc(tmp_path, "v", "import sel *;\nint f(void) { return hidden(1); }\n"))
+    assert "module 'sel' has no export 'hidden'" in _error(
+        _cc(tmp_path, "w", "import sel;\nint f(void) { return sel.hidden(1); }\n"))
+
+
+def test_name_list_header_declares_only_those(tmp_path):
+    _ok(_sel(tmp_path, "pair_t, split, twice"))
+    text = (tmp_path / "inc" / "sel.h").read_text()
+    assert "pair_t split(int a, int b);\nint twice(int a);\n#endif" in text
+    assert "hidden" not in text and "internal" not in text
+
+
+def test_name_list_needs_what_a_listed_declaration_uses(tmp_path):
+    assert "re-exports 'split' of 'sel.math', whose declaration uses 'pair_t': list it too" in _error(
+        _sel(tmp_path, "split"))
+
+
+def test_name_list_names_must_exist(tmp_path):
+    assert "module 'sel.math' has no export 'nope'" in _error(_sel(tmp_path, "twice, nope"))
+
+
+PART_CX = """module sel.lim;
+export public {
+  /* lim_get() */
+  constexpr int LIM_MAX = 9;
+  int lim_get(void);
+  int lim_other(void);
+}
+int lim_get(void) { return LIM_MAX; }
+int lim_other(void) { return 1; }
+"""
+
+
+def test_name_list_brings_the_parts_constants(tmp_path):
+    # a part's constants come with any name re-exported from it: in the C
+    # header and to yasc importers, by M.NAME and by a name list
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "lim", PART_CX, hdr))
+    _ok(_cc(tmp_path, "sel", "module sel;\nexport public {\n  import sel.lim: lim_get;\n}\n", hdr))
+    assert "#define LIM_MAX 9" in (tmp_path / "inc" / "sel.h").read_text()
+    _ok(_cc(tmp_path, "a", "import sel: LIM_MAX, lim_get;\nint f(void) { return LIM_MAX + lim_get(); }\n"))
+    _ok(_cc(tmp_path, "b", "import sel;\nint f(void) { return sel.LIM_MAX + sel.lim_get(); }\n"))
+    _ok(_cc(tmp_path, "c", "import sel *;\nint f(void) { return LIM_MAX + lim_get(); }\n"))
+    # the unlisted function still is not
+    assert "module 'sel' has no export 'lim_other'" in _error(
+        _cc(tmp_path, "d", "import sel;\nint f(void) { return sel.lim_other(); }\n"))
+
+
+def test_name_list_of_another_module_header_declares_only_those(tmp_path):
+    # unistd re-exports close/write of syscalls: not a part, but its header
+    # still holds only the listed declarations, not #include <syscalls.h>
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "low", PART.replace("module sel.math;", "module low;"), hdr))
+    _ok(_cc(tmp_path, "top", "module top;\nexport public {\n  import low: pair_t, split;\n  int own(int a);\n}\n"
+            "int own(int a) { return a; }\n", hdr))
+    text = (tmp_path / "inc" / "top.h").read_text()
+    assert "pair_t split(int a, int b);\nint own(int a);\n#endif" in text
+    assert "#include <low.h>" not in text and "twice" not in text and "hidden" not in text
+    _ok(_cc(tmp_path, "c", '#include "top.h"\nint f(void) { pair_t p = split(7, 2); return own(p.q); }\n',
+            ext=".c"))
+
+
+def test_whole_reexport_keeps_a_parts_private_block_out(tmp_path):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "math", PART, hdr))
+    _ok(_cc(tmp_path, "sel", "module sel;\nexport public {\n  import sel.math *;\n}\n", hdr))
+    text = (tmp_path / "inc" / "sel.h").read_text()
+    assert "int hidden(int a);" in text and "internal" not in text
+
+
+def test_interface_records_the_name_list(tmp_path):
+    from test_yasc_modules import _load_ymi
+
+    _ok(_sel(tmp_path, "pair_t, split, twice"))
+    d = _load_ymi(tmp_path / "ifc" / "sel.ymi")
+    assert d["reexport_lists"] == [("sel.math", "pair_t,split,twice")]
+
+
+# --- copyright notices in C headers -----------------------------------------
+# The comments above a module's first code that say "Copyright" go to the top
+# of its C header; an umbrella's header carries its parts' notices too, each
+# once.
+
+NOTICED = """// Copyright (C) 2010 Someone Else
+// Please check the README for copying conditions.
+
+// What this part does: not a notice.
+
+module note.part;
+export public {
+  int note_f(int a);
+}
+int note_f(int a) { return a; }
+"""
+
+
+def test_header_carries_the_copyright_notice(tmp_path):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "part", NOTICED, hdr))
+    text = (tmp_path / "inc" / "note" / "part.h").read_text()
+    assert text.startswith("// Copyright (C) 2010 Someone Else\n// Please check the README for copying conditions.\n")
+    assert "not a notice" not in text
+
+
+def test_umbrella_header_carries_its_parts_notices(tmp_path):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "part", NOTICED, hdr))
+    _ok(_cc(tmp_path, "note", "/* Copyright (C) 2026 Umbrella Author */\nmodule note;\nexport public {\n"
+            "  import note.part: note_f;\n}\n", hdr))
+    text = (tmp_path / "inc" / "note.h").read_text()
+    assert text.startswith("/* Copyright (C) 2026 Umbrella Author */\n")
+    assert "/* note.part: */\n// Copyright (C) 2010 Someone Else\n" in text
+    assert text.count("Someone Else") == 1
+
+
+def test_no_notice_no_comment(tmp_path):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "plain", "module plain;\nexport public {\n  int p(void);\n}\nint p(void) { return 0; }\n", hdr))
+    assert (tmp_path / "inc" / "plain.h").read_text().startswith("/* C header of yasc module plain")
+
+
+def test_name_list_picks_functions_with_yasc_words(tmp_path):
+    """`*?owned(free) grab(...)`: the function is grab, not the `owned` before
+    its own (...)."""
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    part = ("module own.mem;\n#include <stddef.h>\nexport public {\n  void drop_it(drop void *?owned p);\n"
+            "  void *?owned(drop_it) grab(size_t n);\n  char *borrows(s) first(char *s);\n}\n"
+            "void drop_it(drop void *?owned p) { unsafe_suppress(leak, p); }\n"
+            "void *?owned(drop_it) grab(size_t n) { unused(n); return nullptr; }\n"
+            "char *borrows(s) first(char *s) { return s; }\n")
+    _ok(_cc(tmp_path, "mem", part, hdr))
+    _ok(_cc(tmp_path, "own", "module own;\nexport public {\n  import own.mem: drop_it, grab, first;\n}\n", hdr))
+    text = (tmp_path / "inc" / "own.h").read_text()
+    for decl in ("void drop_it(void * p);", "void * grab(size_t n);", "char * first(char const * s) __attribute__((__nonnull__(1)));"):
+        assert decl in text, text
+
+
+def test_interface_keeps_an_include_that_imports(tmp_path):
+    """A module #includes another module's C header and its exports use the
+    names that brought (in yasc and in a C section): its importers need that
+    #include too.  The names came from the header's import, not from its text,
+    and the interface used to drop it."""
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "ty", "module ty;\nexport public {\n  typedef long pos_t;\n"
+            "  typedef struct set { int a; } set_t;\n}\n", hdr))
+    _ok(_cc(tmp_path, "a", "module a;\n#include <ty.h>\nexport public {\n#pragma tcc c_begin\n"
+            "  int get(pos_t *p);\n#pragma tcc c_end\n  int get2(set_t *p);\n}\n"
+            "int get2(set_t *p) { return p->a; }\n", hdr))
+    _ok(_cc(tmp_path, "b", "import a *;\nint f(void) { return 0; }\n"))
+
+
+def test_keyword_as_module_name_part(tmp_path):
+    """`module net.if;`: <net/if.h> is a POSIX header, and `if` a keyword.  A
+    part after the first may be a keyword: its file is net/if.ymi, its C header
+    net/if.h, and `import net.if;` and the header's `#pragma yasc import` find it."""
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    (tmp_path / "net").mkdir()
+    src = tmp_path / "net" / "if.yc"
+    src.write_text("module net.if;\nexport public {\n  constexpr int IFNAMSIZ = 16;\n"
+                   "  unsigned if_nametoindex(char *name);\n}\n"
+                   "unsigned if_nametoindex(char *name) { return name[0] ? 1u : 0u; }\n")
+    _ok(subprocess.run([str(TCC), *INCLUDE_FLAGS, f"-fmodule-dir={tmp_path / 'ifc'}", hdr,
+                        "-c", str(src), "-o", str(tmp_path / "if.o")], capture_output=True, text=True))
+    assert (tmp_path / "ifc" / "net" / "if.ymi").exists()
+    header = (tmp_path / "inc" / "net" / "if.h").read_text()
+    assert "#pragma yasc import net.if" in header
+    _ok(_cc(tmp_path, "u", "import net.if *;\nunsigned f(void) { return if_nametoindex(\"x\") + IFNAMSIZ; }\n"))
+    _ok(_cc(tmp_path, "h", "#include <net/if.h>\nunsigned f(void) { return if_nametoindex(\"x\") + IFNAMSIZ; }\n"))
+
+
+PLACED = """module chk;
+#pragma yasc c_header begin
+#define CHK_BEFORE 1
+#pragma yasc c_header end
+#pragma yasc c_header begin after
+#define chk_twice(x) chk_once(chk_once(x))
+#pragma yasc c_header end
+#pragma yasc c_header begin unguarded
+#undef chk
+#ifdef NDEBUG
+#define chk(x) ((void)0)
+#else
+#define chk(x) chk_once(x)
+#endif
+#pragma yasc c_header end
+export public {
+  int chk_once(int x);
+}
+int chk_once(int x) { return x + CHK_BEFORE; }
+"""
+
+
+def test_c_header_blocks_after_and_unguarded(tmp_path):
+    """`c_header begin after` goes after the declarations (a macro that renames
+    one), `begin unguarded` after the include guard: every #include reads it,
+    as <assert.h> asks with NDEBUG."""
+    _ok(_cc(tmp_path, "chk", PLACED, f"-fmodule-header={tmp_path / 'inc'}"))
+    h = (tmp_path / "inc" / "chk.h").read_text()
+    decl, after, guard_end, ung = (h.index("int chk_once(int x);"), h.index("#define chk_twice"),
+                                   h.rindex("#endif\n\n#undef chk"), h.index("#undef chk"))
+    assert h.index("#define CHK_BEFORE") < decl < after < guard_end < ung, h
+    # C: the second #include, with NDEBUG, redefines chk; the guard keeps the rest once
+    src = tmp_path / "c.c"
+    src.write_text("#include <chk.h>\nint a(void) { return chk(1) + chk_twice(1); }\n"
+                   "#define NDEBUG\n#include <chk.h>\nvoid b(void) { chk(1); }\n")
+    _ok(subprocess.run([str(TCC), *INCLUDE_FLAGS, "-ccompat", f"-I{tmp_path / 'inc'}", "-c", str(src),
+                        "-o", str(tmp_path / "c.o")], capture_output=True, text=True))
+    if GCC:
+        _ok(subprocess.run([GCC, "-std=c99", "-Wall", "-Werror", "-pedantic", f"-I{tmp_path / 'inc'}",
+                            "-fsyntax-only", str(src)], capture_output=True, text=True))
+    # yasc importers replay every block
+    _ok(_cc(tmp_path, "u", "#include <chk.h>\nint f(void) { return chk_twice(1); }\n"))
+
+
+def test_c_header_begin_takes_after_or_unguarded(tmp_path):
+    msg = _error(_cc(tmp_path, "bad", "module bad;\n#pragma yasc c_header begin later\n#define X 1\n"
+                     "#pragma yasc c_header end\nexport public { int f(void); }\n"))
+    assert "takes nothing, 'after' or 'unguarded'" in msg
+
+
+TAG_USER = """module tuser;
+export public {
+  struct dent;                       /* only pointed at: the type is tdef's */
+  typedef struct tctx { struct dent *?p; } tctx;
+  int tget(struct dent *?p);
+}
+int tget(struct dent *?p) { return p != nullptr; }
+"""
+TAG_DEF = """module tdef;
+export public {
+  struct dent { int x; };
+  int tuse(inout struct dent *p);
+}
+import tuser: tget, tctx;
+int tuse(inout struct dent *p) { tctx c = {.p = p}; return tget(c.p) + p->x; }
+"""
+
+
+def _tag_modules(tmp_path):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "tuser", TAG_USER, hdr))
+    _ok(_cc(tmp_path, "tdef", TAG_DEF, hdr))
+
+
+@pytest.mark.parametrize("head", ["import tuser *;\nimport tdef *;\n", "import tdef *;\nimport tuser *;\n",
+                                  "#include <tuser.h>\n#include <tdef.h>\n", "#include <tdef.h>\n#include <tuser.h>\n"])
+def test_a_tag_one_module_only_declares_is_the_one_another_defines(tmp_path, head):
+    """Modules are translation units of their own, so C 6.2.7 holds between
+    them: `struct dent;` in one module and `struct dent { ... }` in another are
+    one type -- the same tag, one of them never completed.  An importer of
+    both finds the complete one by the plain tag."""
+    _tag_modules(tmp_path)
+    _ok(_cc(tmp_path, "u", head + "int f(void) { struct dent v = {.x = 1}; tctx c = {.p = &v};\n"
+            "  return tget(c.p) + tuse(&v) + v.x; }\n"))
+
+
+def test_two_complete_tags_of_one_name_stay_apart(tmp_path):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "ta", "module ta;\nexport public {\n  struct pt { int x; };\n  int fa(struct pt *p);\n}\n"
+            "int fa(struct pt *p) { return p->x; }\n", hdr))
+    _ok(_cc(tmp_path, "tb", "module tb;\nexport public {\n  struct pt { int x; };\n}\n", hdr))
+    msg = _error(_cc(tmp_path, "u", "import ta;\nimport tb;\n"
+                     "int f(struct tb.pt *p) { return ta.fa(p); }\n"))
+    assert "incompatible" in msg or "pointer" in msg, msg
+
+
+def test_a_declared_tag_beside_a_function_of_its_name(tmp_path):
+    """sys.stat exports stat() and struct stat; a module that only points at
+    struct stat exports the tag alone.  `import *` of both: stat is the
+    function, struct stat the complete type."""
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "st", "module st;\nexport public {\n  struct stat { int size; };\n"
+            "  int stat(char *path, out struct stat *buf);\n}\n"
+            "int stat(char *path, out struct stat *buf) { buf->size = path[0]; return 0; }\n", hdr))
+    _ok(_cc(tmp_path, "sc", "module sc;\nexport public {\n  struct stat;\n"
+            "  typedef struct sc_ctx { struct stat *?buf; } sc_ctx;\n}\n", hdr))
+    for head in ("import sc *;\nimport st *;\n", "import st *;\nimport sc *;\n"):
+        _ok(_cc(tmp_path, "u", head + "int f(void) { struct stat s = undefined; sc_ctx c = {.buf = &s};\n"
+                "  return stat(\"x\", &s) + s.size + (c.buf != nullptr); }\n"))
+
+
+def test_interface_loads_what_an_include_brought(tmp_path):
+    """A module #includes <ty.h>, a module's C header, and names its types.  An
+    importer whose include path finds another library's <ty.h> still gets the
+    types (the interface lists ty as a name-only import), but not ty's
+    c_header macros -- that other header may define them its own way.  An
+    `import ty;` later in the unit gives the macros after all."""
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "ty", "module ty;\n#pragma yasc c_header begin\n#define TY_MAX 100\n#pragma yasc c_header end\n"
+            "export public {\n  typedef unsigned short ty_word;\n}\n", hdr))
+    _ok(_cc(tmp_path, "uses", "module uses;\n#include <ty.h>\nexport public {\n  ty_word w_twice(ty_word w);\n}\n"
+            "ty_word w_twice(ty_word w) { return cast<trunc(ty_word)>(w * 2); }\n", hdr))
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "ty.h").write_text("#define TY_MAX 7\n")
+    src = tmp_path / "u.yc"
+    src.write_text("#include <ty.h>\nimport uses *;\n_Static_assert(TY_MAX == 7, \"the other header's\");\n"
+                   "int f(void) { return w_twice(1); }\n")
+    _ok(subprocess.run([str(TCC), *INCLUDE_FLAGS, "-Wno-missing-prototypes", f"-fmodule-dir={tmp_path / 'ifc'}",
+                        f"-I{other}", "-c", str(src), "-o", str(tmp_path / "u.o")], capture_output=True, text=True))
+    _ok(_cc(tmp_path, "v", "import uses *;\nimport ty *;\n_Static_assert(TY_MAX == 100, \"ty's own\");\n"
+            "int g(void) { ty_word w = 3; return w_twice(w); }\n"))
+    # the C header of `uses` includes <ty.h>, and no "~ty"
+    h = (tmp_path / "inc" / "uses.h").read_text()
+    assert "#include <ty.h>" in h and "~" not in h, h

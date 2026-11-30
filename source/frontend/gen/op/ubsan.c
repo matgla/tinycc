@@ -33,8 +33,8 @@
  *
  * Handler mode (-fno-sanitize-trap, -fsanitize-recover, -fno-sanitize-recover
  * for the checks they name, unless -fsanitize-trap names them too): the
- * failing side calls the runtime's __ubsan_handle_<check> (libc's ubsan.c)
- * with clang's ABI instead of trapping -- a static record per check in .data
+ * failing side calls the runtime's __ubsan_handle_<check> (libtcc1's
+ * lib/ubsan.c) with clang's ABI instead of trapping -- a static record per check in .data
  * (the source location {file, line, column 0}, then its type descriptors
  * {kind, info, name} from .rodata, shared like string literals) and the
  * operands as ValueHandles (a 32-bit value itself, a long long through a
