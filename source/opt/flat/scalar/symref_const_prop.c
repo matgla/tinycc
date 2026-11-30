@@ -116,6 +116,8 @@ int tcc_ir_opt_symref_const_prop(TCCIRState *ir)
         new_opnd.u.s.aux_data = (int16_t)map[pos].pool_idx;
       }
       new_opnd.is_unsigned = opnd.is_unsigned;
+      /* A _Complex argument read through the pointer stays a pair. */
+      new_opnd.is_complex = opnd.is_complex;
       /* Same access, its address spelled as the symbol: keep what is proven
        * about it (not volatile, alignment).  Without NONVOLATILE the load
        * counts as possibly volatile in any function with a volatile or atomic

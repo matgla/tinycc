@@ -310,6 +310,9 @@ TEST_FILES = [
     # a folded stack address keeps a _Complex operand's two halves (lea_fold,
     # stack_addr_fold, the indexed-load fusions)
     ("bug_lea_fold_complex_operand.c", 0),
+    # a _Complex argument read from a constant-initialised struct/union keeps
+    # both halves when symref_prop moves its deref onto the .data copy
+    ("bug_complex_arg_const_aggregate_member.c", 0),
 
     # struct field post-increment in for-loop (spilled lvalue address fix)
     ("bug_struct_field_postinc.c", 0),
