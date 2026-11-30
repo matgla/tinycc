@@ -215,3 +215,33 @@ def test_qconst_header_serves_c(tmp_path, std, ok):
 
 def test_qconst_is_a_parameters(tmp_path):
     assert "is a parameter's" in _error(_cc(tmp_path, "g", "const? char *g;\n"))
+
+
+MA = """module ma;
+export public {
+  struct ts { long tv_sec; long tv_nsec; };
+  struct st {
+    int st_mode;
+    struct ts st_atim;
+    struct ts st_mtim;
+    alias st_atime = st_atim.tv_sec;
+    alias st_mtime = st_mtim.tv_sec;
+  };
+}
+"""
+
+
+def test_member_alias(tmp_path):
+    """`alias st_atime = st_atim.tv_sec;` in a struct: in yasc the name reads as
+    the path (only after '.' / '->' on that struct: no global macro); the C
+    header gets POSIX's `#define`."""
+    proc = _cc(tmp_path, "ma", MA, f"-fmodule-header={tmp_path / 'inc'}")
+    assert proc.returncode == 0, proc.stderr
+    text = (tmp_path / "inc" / "ma.h").read_text()
+    assert "#define st_atime st_atim.tv_sec\n" in text and "#define st_mtime st_mtim.tv_sec\n" in text
+    assert "alias" not in text.split("#else", 1)[1]
+    use = _cc(tmp_path, "u", "import ma *;\nlong f(inout struct st *p, struct st s) { p->st_atime = 5; "
+              "return p->st_atime + s.st_mtime; }\nint st_atime = 3;\n")
+    assert use.returncode == 0, use.stderr
+    bad = _cc(tmp_path, "b", "struct q { int a; alias b = c.d; };\n")
+    assert "is no member declared above it" in _error(bad)

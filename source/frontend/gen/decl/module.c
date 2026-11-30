@@ -1772,7 +1772,7 @@ void yasc_member_alias_decl(Sym *st)
 void yasc_member_alias_use(CType *t)
 {
   int cumofs, i;
-  if ((t->t & VT_BTYPE) != VT_STRUCT || !t->ref || find_field(t, tok, &cumofs))
+  if ((t->t & VT_BTYPE) != VT_STRUCT || !t->ref || tok < TOK_UIDENT || find_field(t, tok | SYM_FIELD, &cumofs))
     return;
   for (i = 0; i < yasc_nb_member_aliases; i++)
     if (yasc_malias_tag[i] == t->ref && yasc_malias_name[i] == tok)
