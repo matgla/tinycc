@@ -49,7 +49,8 @@ editor that formats on save keeps the text.
   too long is broken again. Left long: a line with no such comma, a line with
   a comment, directives and macro bodies, `#if 0` and `tcc-format off` text,
   and the commas inside a pointer word's or attribute's parentheses
-  (`borrows(a, b)`, `@(view, c_api(T))`, `__attribute__((x, y))`).
+  (`borrows(a, b)`, `@(view, c_api(T))`, `__attribute__((x, y))`). Never
+  broken after a designated initializer's ` = ` (`.x =`, `[i] =`).
 - Trailing blanks go; the file ends with one newline. CRLF files stay CRLF.
 
 ## What it keeps

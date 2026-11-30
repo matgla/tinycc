@@ -933,6 +933,7 @@ tok_next:
   case TOK_builtin_uadd_overflow:
   case TOK_builtin_ssub_overflow:
   case TOK_builtin_usub_overflow:
+  case TOK_builtin_smul_overflow:
   case TOK_builtin_umul_overflow:
   case TOK_builtin_add_overflow_p:
   case TOK_builtin_sub_overflow_p:

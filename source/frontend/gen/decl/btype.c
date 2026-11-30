@@ -672,6 +672,19 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
         break;
       }
 
+      /* yasc `literal T c`: a constexpr function's parameter (decl/module.c);
+         only where a parameter's declaration starts, unless it names a type */
+      if (tcc_state->yasc && tok == TOK_literal && !typespec_found && func_param_decl_depth > 0 && !pp_in_c())
+      {
+        Sym *u = sym_find(TOK_literal);
+        if (!u || !(u->type.t & VT_TYPEDEF))
+        {
+          ad->yasc |= YASC_LITERAL;
+          next();
+          break;
+        }
+      }
+
       /* yasc `unused int x`: a parameter the body may leave alone, as
          __attribute__((unused)) does; only where a parameter's declaration
          starts (a name everywhere else), unless `unused` names a type */

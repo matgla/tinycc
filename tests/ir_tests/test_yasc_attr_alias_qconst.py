@@ -192,8 +192,9 @@ def test_qconst_header(tmp_path):
     text = _qc(tmp_path)
     assert "long qc_strtol(char const * s, char * * endptr, int base)" in text
     assert "#if __STDC_VERSION__ >= 202311L && !defined(__cplusplus)\n" in text
-    assert 'long __yasc_cg_qc_strtol(const char *, const char **, int) __asm__("qc_strtol");\n' in text
-    assert ("#define qc_strtol(s, endptr, base) _Generic((endptr), const char **: __yasc_cg_qc_strtol, "
+    assert ('long __yasc_cg_qc_strtol(char const * s, const char * * endptr, int base) __asm__("qc_strtol");\n'
+            in text)
+    assert ("#define qc_strtol(s, endptr, base) _Generic((endptr), const char * *: __yasc_cg_qc_strtol, "
             "default: qc_strtol)(s, endptr, base)\n") in text
     assert "const ?" not in text
 
@@ -211,6 +212,59 @@ def test_qconst_header_serves_c(tmp_path, std, ok):
     proc = subprocess.run([GCC, f"-std={std}", "-Wall", "-Werror", "-fsyntax-only", f"-I{tmp_path / 'inc'}",
                            str(src)], capture_output=True, text=True)
     assert (proc.returncode == 0) == ok, proc.stderr
+
+
+QT = """module qt;
+export public {
+  constexpr if (__x86_64__) {
+    typedef long qt_max;
+    typedef unsigned qt_wc;
+  } else {
+    typedef long long qt_max;
+    typedef int qt_wc;
+  }
+  @unimplemented("not yet")
+  qt_max qt_strto(qt_wc *s, out const? qt_wc *borrows(s) *?endptr, int base);
+}
+qt_max qt_strto(qt_wc *s, out const? qt_wc *borrows(s) *?endptr, int base) {
+  unused(base);
+  if (endptr)
+    *endptr = s;
+  return 0;
+}
+"""
+
+
+def _qt(tmp_path):
+    proc = _cc(tmp_path, "qt", QT, f"-fmodule-header={tmp_path / 'inc'}")
+    assert proc.returncode == 0, proc.stderr
+    return (tmp_path / "inc" / "qt.h").read_text()
+
+
+def test_qconst_twin_keeps_typedef_names(tmp_path):
+    """The twin is spelt as the prototype is (intmax_t, wchar_t), not as the
+    types the generating target resolves them to: the header serves other
+    targets, where they differ.  It carries @unimplemented too."""
+    text = _qt(tmp_path)
+    assert ('__yasc_unimplemented("not yet") qt_max __yasc_cg_qt_strto(qt_wc const * s, const qt_wc * * endptr, '
+            'int base) __asm__("qt_strto");\n') in text
+    assert ("#define qt_strto(s, endptr, base) _Generic((endptr), const qt_wc * *: __yasc_cg_qt_strto, "
+            "default: qt_strto)(s, endptr, base)\n") in text
+
+
+@pytest.mark.skipif(not GCC, reason="needs gcc")
+def test_qconst_twin_typedefs_serve_another_target(tmp_path):
+    """The ARM cross writes the header; x86_64 gcc's C23 reads it, where
+    qt_max is long and qt_wc unsigned."""
+    _qt(tmp_path)
+    src = tmp_path / "c.c"
+    src.write_text('#include "qt.h"\n'
+                   "qt_max a(const qt_wc *s) { const qt_wc *p; return qt_strto(s, &p, 10) + *p; }\n"
+                   "static_assert(_Generic(qt_strto((const qt_wc *)0, (const qt_wc **)0, 0), qt_max: 1, "
+                   "default: 0));\n")
+    proc = subprocess.run([GCC, "-std=c23", "-Wall", "-Werror", "-Wno-deprecated-declarations", "-fsyntax-only",
+                           f"-I{tmp_path / 'inc'}", str(src)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_qconst_is_a_parameters(tmp_path):

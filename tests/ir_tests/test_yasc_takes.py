@@ -26,7 +26,7 @@ void free(drop void *?owned p);
 void *?owned malloc(unsigned n);
 void *?@(owned, takes(p)) grow(void *owned p, unsigned n);
 void *@(owned, takes(p)) wrap(void *owned p);
-int use(void *p);
+@discard int use(void *p);
 """
 PRELUDE_LINES = PRELUDE.count("\n")
 START = "void f(unsigned n)\n{\n  void *?owned p = malloc(4);\n  if (!p)\n    return;\n"
@@ -244,7 +244,7 @@ EU_PRELUDE = """\
 #pragma yasc
 void free(drop void *?owned p);
 void *?owned malloc(unsigned n);
-int use(void *p);
+@discard int use(void *p);
 int takes(int v);
 !void takes(item) push(void *owned item);
 void *?owned slot;
@@ -349,7 +349,7 @@ ST_PRELUDE = """\
 #pragma yasc
 void free(drop void *?owned p);
 void *?owned malloc(unsigned n);
-int use(void *p);
+@discard int use(void *p);
 int helper(void);
 int takes(item, ok: 0) q_push(void *owned item);
 int takes(item, ok: >= 0) q_add(void *owned item);

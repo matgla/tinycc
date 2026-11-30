@@ -60,7 +60,7 @@ def test_view_member_needs_no_unsafe(tmp_path, opt):
     body = """\
 void consume(void *args)
 {
-  const ctx *view c = cast<ptr(const ctx *view)>(args);
+  const ctx *c = cast<ptr(const ctx *view)>(args);
   *c->result = cast<as(long)>(c->fd);
   if (c->opt)
     *c->opt = 2;
@@ -70,7 +70,7 @@ int spec(struct spec *s) { return *s->x + *s->y; }
 long produce(void)
 {
   long r = 0, o = 0, a = 0;
-  ctx c = {.fd = 1, .buf = nullptr, .result = &r, .opt = &o, .plain = nullptr, .a = &a, .b = nullptr};
+  ctx c = {.fd = 1, .buf = &r, .result = &r, .opt = &o, .plain = nullptr, .a = &a, .b = nullptr};
   consume(&c);
   return r + o + a;
 }"""

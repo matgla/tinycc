@@ -293,6 +293,9 @@ TH_TABLE(TH_VMOV_2GP_DP, "vmov.2gp_dp", {THOP_SHAPE_VMOV2GPDP, 0xec400b10, THOP_
 /* VMRS */
 TH_TABLE(TH_VMRS, "vmrs", {THOP_SHAPE_VMRS, 0xeef10a10, 0});
 
+/* VMSR (FPSCR <- Rt): the same shape, Rt in bits 12-15 */
+TH_TABLE(TH_VMSR, "vmsr", {THOP_SHAPE_VMRS, 0xeee10a10, 0});
+
 /* VCVT.F64.F32 (SP -> DP) */
 TH_TABLE(TH_VCVT_FD, "vcvt.f64.f32", {THOP_SHAPE_VCVT_FD, 0xeeb70ac0, THOP_CUSTOM_vcvt_fd_emit});
 
@@ -425,6 +428,11 @@ thumb_opcode th_vmov_2gp_dp(uint16_t rt, uint16_t rt2, uint16_t dm, uint16_t to_
 thumb_opcode th_vmrs(uint16_t rt)
 {
   return thop_emit_table(&TH_VMRS, (thop_args){.rd = rt});
+}
+
+thumb_opcode th_vmsr(uint16_t rt)
+{
+  return thop_emit_table(&TH_VMSR, (thop_args){.rd = rt});
 }
 
 thumb_opcode th_vcvt_float_to_double(uint32_t vd, uint32_t vm)

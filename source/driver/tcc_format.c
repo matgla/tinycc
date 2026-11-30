@@ -1427,8 +1427,10 @@ static int ft_space(FmtState *st, int p, int t)
         return 1; /* void *?view (*f)(void) */
       return 0;
     }
+    /* after a qualifier's or attribute's (...): a nested declarator,
+       `void *borrows(static) (*f)(void)` */
     if (ft_is_punct(st, p, ")") || ft_is_punct(st, p, "]"))
-      return pr == R_CTRL_CLOSE;
+      return pr == R_CTRL_CLOSE || pr == R_ARG_CLOSE;
     return pr == R_BINARY || pr == R_PTR || ft_is_punct(st, p, "}") || ft_is_punct(st, p, "?");
   }
   if (tr == R_IDX_OPEN)
@@ -2218,6 +2220,49 @@ static int fw_atomic_paren(const char *s, int from, int i)
   return 0;
 }
 
+/* the '<' at s[i] opens a cast's type: `cast<` or `unsafe_cast<` */
+static int fw_cast_word(const char *s, int from, int i)
+{
+  int b = i;
+  while (b > from && ft_is_idchar((unsigned char)s[b - 1]))
+    b--;
+  if (b > from && ft_is_idchar((unsigned char)s[b - 1]))
+    return 0;
+  return (i - b == 4 && !memcmp(s + b, "cast", 4)) || (i - b == 11 && !memcmp(s + b, "unsafe_cast", 11));
+}
+
+/* the ` = ` after s[a, end) is a designated initializer's (`{.x = `,
+   `, [i] = `, `.x = ` that begins a line), not a statement's */
+static int fw_designator(const char *s, int a, int end)
+{
+  int i = end, parts = 0;
+  for (;;) {
+    int b;
+    while (i > a && s[i - 1] == ' ')
+      i--;
+    if (i > a && s[i - 1] == ']') {
+      int d = 0;
+      for (b = i; b > a; b--) {
+        if (s[b - 1] == ']')
+          d++;
+        else if (s[b - 1] == '[' && --d == 0)
+          break;
+      }
+      if (b == a)
+        break;
+      i = b - 1;
+    } else {
+      for (b = i; b > a && ft_is_idchar((unsigned char)s[b - 1]); b--)
+        ;
+      if (b == i || b == a || s[b - 1] != '.')
+        break;
+      i = b - 1;
+    }
+    parts++;
+  }
+  return parts && (i == a || s[i - 1] == '{' || s[i - 1] == ',');
+}
+
 /* the '(' at s[i] is closed before b */
 static int fw_closed_by(const char *s, int i, int b)
 {
@@ -2260,6 +2305,9 @@ static void fw_scan(const char *s, int from, int a, int b, int col, FwStack *k, 
     int pos, col, endcol, depth, minafter, q, open, rest_fits;
   } cand[64];
   int nc = 0, i = a, best = -1, endd;
+  /* inside cast<...> / unsafe_cast<...> (opened K->n deep): its type list is
+     never broken; ANGLE_END: the '>' that closed the last one */
+  int angle = -1, angle_end = -1;
   *cut = -1;
   *cut_open = 0;
   while (i < b) {
@@ -2292,12 +2340,14 @@ static void fw_scan(const char *s, int from, int a, int b, int col, FwStack *k, 
         FwOpen *o = &k->o[k->n];
         o->col = col + 1;
         o->kind = c;
-        o->atomic = (k->n && k->o[k->n - 1].atomic) || (c == '(' && fw_atomic_paren(s, from, i));
+        o->atomic = angle >= 0 || (k->n && k->o[k->n - 1].atomic) || (c == '(' && fw_atomic_paren(s, from, i));
         /* a break after a call's or a declaration's '(' (`f(`, `(*fp)(`)
            closed on this line: the rest BRK_COL deep, as after an opener
-           that ends its line.  Not after `if (`, a cast's or a bracket. */
+           that ends its line, and the value's '(' after cast<T>.  Not after
+           `if (`, a C cast's or a bracket. */
         if (lim > 0 && c == '(' && !o->atomic && i > from &&
-            (ft_is_idchar((unsigned char)s[i - 1]) || s[i - 1] == ')') && s[i + 1] != ')' && brk_col < col + 1 &&
+            (ft_is_idchar((unsigned char)s[i - 1]) || s[i - 1] == ')' || i - 1 == angle_end) && s[i + 1] != ')' &&
+            brk_col < col + 1 &&
             fw_closed_by(s, i, b) && nc < 64)
           cand[nc].pos = i + 1, cand[nc].col = brk_col, cand[nc].endcol = col + 1, cand[nc].depth = k->n,
           cand[nc].minafter = k->n + 1, cand[nc].q = 0, cand[nc].open = 1, cand[nc].rest_fits = 0, nc++;
@@ -2309,6 +2359,13 @@ static void fw_scan(const char *s, int from, int a, int b, int col, FwStack *k, 
       for (int j = 0; j < nc; j++)
         if (cand[j].minafter > k->n)
           cand[j].minafter = k->n;
+    } else if (c == '<' && angle < 0 && fw_cast_word(s, from, i)) {
+      angle = k->n;
+    } else if (c == '>' && angle == k->n) {
+      angle = -1;
+      angle_end = i;
+    } else if (angle >= 0) {
+      /* nothing to break at in a cast's type */
     } else if (c == '?' && i > a && s[i - 1] == ' ' && i + 1 < b && s[i + 1] == ' ') {
       for (int j = 0; j < nc; j++)
         cand[j].q++;
@@ -2322,7 +2379,9 @@ static void fw_scan(const char *s, int from, int a, int b, int col, FwStack *k, 
          at the top level BRK_COL deep, in a '(' under its first operand */
       const int op_len = c == '=' ? 1 : 2, d = k->n;
       int cc = -1;
-      if (d == 0 || (d <= FW_DEPTH && k->o[d - 1].kind == '{'))
+      if (c == '=' && d > 0 && d <= FW_DEPTH && k->o[d - 1].kind == '{' && fw_designator(s, a, i))
+        cc = -1; /* the commas around it are no break points: the line stays */
+      else if (d == 0 || (d <= FW_DEPTH && k->o[d - 1].kind == '{'))
         cc = brk_col; /* a statement's or a declaration's own level */
       else if (d <= FW_DEPTH && k->o[d - 1].kind == '(' && !k->o[d - 1].atomic)
         cc = k->o[d - 1].col;

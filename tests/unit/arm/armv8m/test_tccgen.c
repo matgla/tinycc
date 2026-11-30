@@ -426,6 +426,96 @@ void yasc_pp_store(const SValue *dst, const SValue *val)
   (void)val;
 }
 
+/* decl/plain_param.c: `&p` of a local is never deferred here */
+int yasc_pp_defer_addr(const SValue *sv, int line, const char *msg)
+{
+  (void)sv;
+  (void)line;
+  (void)msg;
+  return 0;
+}
+
+/* decl/module.c: no module compiled, no globals noted, no tags shared */
+int yasc_self_ns;
+void yasc_note_global(int v)
+{
+  (void)v;
+}
+int yasc_tags_one_type(Sym *s1, Sym *s2)
+{
+  (void)s1;
+  (void)s2;
+  return 0;
+}
+
+/* decl/c_api.c: no c_api(...) declarations here */
+Sym *yasc_capi_of(Sym *fref)
+{
+  (void)fref;
+  return NULL;
+}
+Sym *yasc_capi_yasc_type(Sym *f)
+{
+  (void)f;
+  return NULL;
+}
+int yasc_capi_redecl(Sym *sym, CType *type)
+{
+  (void)sym;
+  (void)type;
+  return 0;
+}
+void yasc_capi_merge(Sym *sym, Sym *ca_old, Sym *ca_new, Sym *ya_old, Sym *ya_new)
+{
+  (void)sym;
+  (void)ca_old;
+  (void)ca_new;
+  (void)ya_old;
+  (void)ya_new;
+}
+int yasc_capi_fnptr_ok(CType *dst, CType *src)
+{
+  (void)dst;
+  (void)src;
+  return 0;
+}
+
+/* tccpp.c: the tokenizer's state, never reading a file here */
+int tok_flags;
+const int *macro_ptr;
+
+/* libtcc.c: diagnostics' places and notes */
+const char *tcc_diag_file(BufferedFile **pf)
+{
+  if (pf)
+    *pf = NULL;
+  return NULL;
+}
+void tcc_note_next(int line, const char *file, const char *note)
+{
+  (void)line;
+  (void)file;
+  (void)note;
+}
+void tcc_fixit_next_at(const char *file)
+{
+  (void)file;
+}
+
+/* ir/lifetime.c + ir dump: no IR checks here */
+void tcc_ir_lt_note_ro(TCCIRState *ir, int from, int to, int kind)
+{
+  (void)ir;
+  (void)from;
+  (void)to;
+  (void)kind;
+}
+void tcc_ir_dp_add_frame_name(TCCIRState *ir, struct Sym *sym)
+{
+  (void)ir;
+  (void)sym;
+}
+
 /* decl/module.c: no `import M *` names here */
 int yasc_star_len;
 Sym *yasc_star_sym(int v, int tag)
@@ -4726,7 +4816,10 @@ UT_TEST(test_nested_callee_has_genuine_capture)
   fsym.type.ref = &fref; /* function with no parameters yet */
   fref.next = NULL;
   nf.sym = &fsym;
+  static int captured_tokens[1];
   nf.nb_captured = 1;
+  nf.cap_captured = 1;
+  nf.captured_tokens = captured_tokens;
   nf.captured_tokens[0] = TOK_IDENT + 5;
   nf.func_str = NULL;
 

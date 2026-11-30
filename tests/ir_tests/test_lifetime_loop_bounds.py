@@ -32,7 +32,7 @@ void *?owned malloc(unsigned n);
 void free(drop void *?owned p);
 typedef struct FILE FILE;
 FILE *?owned(fclose) fopen(const char *path, const char *mode);
-int fclose(drop FILE *?owned f);
+@discard int fclose(drop FILE *?owned f);
 """
 PRELUDE_LINES = PRELUDE.count("\n")
 
@@ -48,7 +48,7 @@ CLEAN = {
     "deallocator_from_type": "void f(int n)\n{\n  FILE *?owned(fclose) a[8] = undefined;\n"
     "  for (int k = 0; k < n; k++)\n    a[k] = fopen(\"x\", \"r\");\n"
     "  for (int j = 0; j < n; j++)\n    fclose(a[j]);\n}\n",
-    "used_between": "int use(char *?p);\nvoid f(int n)\n{\n  char *?owned a[8] = undefined;\n" + ALLOC
+    "used_between": "@discard int use(char *?p);\nvoid f(int n)\n{\n  char *?owned a[8] = undefined;\n" + ALLOC
     + "  for (int k = 0; k < n; k++)\n    use(a[k]);\n  for (int k = 0; k < n; k++)\n    free(a[k]);\n}\n",
 }
 

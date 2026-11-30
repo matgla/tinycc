@@ -60,6 +60,32 @@ generated for the conversion. The compiler refuses:
 - **Function pointers:** the function converts to a pointer of exactly its C
   type (`struct ops { char *(*err)(void); } o = { dlerror };`). Any other type
   is still an incompatible pointer.
+- **A callback's parameters** may say it too. The callback's C type then takes
+  the place of its yasc one in the function's C type, so POSIX's `scandir`
+  matches its C declaration, and `alphasort` (declared the same way) is a valid
+  callback in yasc and in C:
+
+  ```c
+  int scandir(char *path, ?out struct dirent ***namelist, int (*?sel)(struct dirent *),
+              int (*?compar)(struct dirent *@(c_api(const struct dirent *)) *a,
+                             struct dirent *@(c_api(const struct dirent *)) *b));
+  ```
+- **A callback's result** may say it before the parentheses. yasc reads it
+  as written (read-only, as a yasc function's view result is), and C sees the
+  plain C type. That is POSIX's `pthread_create`, whose start routine a yasc
+  function `void *?view start(inout void *?arg)` fits:
+
+  ```c
+  int pthread_create(?out pthread_t *thread, pthread_attr_t *?attr,
+                     const void *?@(view, c_api(void *)) (*start)(inout void *?arg),
+                     inout void *?arg);
+  /* C header: int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                                  void *(*start)(void *arg), void *arg); */
+  ```
+
+  The value comes from the callback into yasc, so T may not say `const` where
+  the yasc type does not. `c_api` on the callback pointer's own `*` (inside the
+  parentheses) is not supported.
 - **Two yasc declarations** that give different `c_api(...)` are an error.
 - **`tcc -yasc-c-header`** (docs/yasc_c_headers.md) writes T in place of the
   replaced part. On a prototype it also adds
@@ -75,8 +101,7 @@ generated for the conversion. The compiler refuses:
 
   libc's `<sys/_attrs.h>` turns `__yl_c_api` into tcc's
   `__attribute__((yasc_c_api(n, T)))`. gcc, clang and an older tcc see nothing.
-- **`-fmodule-header`** does not write C for it yet: it reports an error. Declare
-  such a function in a yasc header instead.
+- **`-fmodule-header`** writes T in the same way, without `__yl_c_api`.
 
 ## `-Wyasc-c-api`: C callers that write through it
 

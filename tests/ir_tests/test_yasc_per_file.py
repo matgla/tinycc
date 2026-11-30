@@ -101,10 +101,10 @@ def test_pragma_ends_with_its_file(tmp_path):
 
 
 def test_pragma_still_reaches_the_end_of_its_file(tmp_path):
-    main = '#include "c.h"\n#pragma yasc\nint g(void)\n{\n  int out = 1;\n  return out;\n}\n'
+    main = '#include "c.h"\n#pragma yasc\nint g(void)\n{\n  int owned = 1;\n  return owned;\n}\n'
     proc = _run(tmp_path, main, "-ccompat")
     assert proc.returncode != 0
-    assert "'out' is a yasc keyword" in proc.stderr
+    assert "'owned' is a yasc keyword" in proc.stderr
 
 
 def test_yasc_macro_stays_yasc(tmp_path):

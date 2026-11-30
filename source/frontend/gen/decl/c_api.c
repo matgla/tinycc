@@ -58,34 +58,46 @@ static void capi_parse(CType *c)
 }
 
 /* The c_api(...) of the declarator being read, by func_param_decl_depth: 0
-   a declaration's own (a result, a variable, a member), 1 a parameter's.
+   a declaration's own (a result, a variable, a member), 1 a parameter's, 2
+   a parameter's of a function pointer parameter (a callback), and so on.
    Kept here, not in type_decl's or post_type's frame: they recurse, and the
    parser's stack budget allows them no growth (test_parse_stack_depth.py). */
+#define CAPI_DEPTHS 4
 static struct
 {
   unsigned char star; /* after the star-th '*' of the declarator (0: none) */
   signed char lv;     /* the levels of the type it ends, once known */
+  unsigned char in_parens; /* written in a declarator in parentheses */
   CType c;
-} capi_g[2];
-static int capi_nparams; /* the parameters of the list being read that said it */
-int yasc_capi_pending;   /* any of the above */
+} capi_g[CAPI_DEPTHS];
+/* by depth: the parameters of the list being read that have a C type */
+static int capi_nparams[CAPI_DEPTHS];
+/* by depth: a function type of a parameter list one deeper got a C type
+   (a callback's), for the parameter declared with it (yasc_capi_param) */
+static unsigned char capi_fn[CAPI_DEPTHS];
+int yasc_capi_pending; /* any of the above */
 
 static void capi_update(void)
 {
-  yasc_capi_pending = capi_g[0].star || capi_g[1].star || capi_nparams;
+  int d;
+  yasc_capi_pending = 0;
+  for (d = 0; d < CAPI_DEPTHS; d++)
+    yasc_capi_pending |= capi_g[d].star || capi_nparams[d] || capi_fn[d];
 }
 
-/* type_decl: `c_api` after the NSTAR-th '*' */
-void yasc_capi_word(int nstar)
+/* type_decl: `c_api` after the NSTAR-th '*' (IN_PARENS: of a declarator in
+   parentheses, `int (*c_api(T) f)(void)`, not before it) */
+void yasc_capi_word(int nstar, int in_parens)
 {
   const int d = func_param_decl_depth;
-  if (d > 1)
-    tcc_error("c_api(...) in a nested parameter list is not supported");
+  if (d >= CAPI_DEPTHS)
+    tcc_error("c_api(...) in parameter lists nested %d deep is not supported", d);
   if (capi_g[d].star)
     tcc_error("c_api(...) twice in one declarator");
   capi_parse(&capi_g[d].c);
   capi_g[d].star = (unsigned char)nstar;
   capi_g[d].lv = -1;
+  capi_g[d].in_parens = in_parens != 0;
   capi_update();
 }
 
@@ -125,7 +137,7 @@ __attribute__((noinline)) void yasc_capi_in_c(void)
 void yasc_capi_star(int nstar, CType *type)
 {
   const int d = func_param_decl_depth;
-  if (d <= 1 && capi_g[d].star == nstar && capi_g[d].lv < 0)
+  if (d < CAPI_DEPTHS && capi_g[d].star == nstar && capi_g[d].lv < 0)
     capi_g[d].lv = (signed char)yasc_capi_levels(type);
 }
 
@@ -262,35 +274,75 @@ static Sym *capi_functype(Sym *f, CType *res, CapiList *l)
   return s;
 }
 
+/* SLOT with the function type it points to replaced by that function's C
+   type in OUT; 0 when it points to none that has one */
+static int capi_fn_rebuild(CType *out, CType *slot)
+{
+  CType inner;
+  Sym *ca;
+  if ((slot->t & VT_BTYPE) == VT_FUNC && (ca = yasc_capi_of(slot->ref)))
+  {
+    out->t = slot->t & ~VT_STORAGE;
+    out->ref = ca;
+    return 1;
+  }
+  if ((slot->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !slot->ref || !capi_fn_rebuild(&inner, &slot->ref->type))
+    return 0;
+  *out = inner;
+  mk_pointer(out);
+  out->t |= slot->t & (VT_CONSTANT | VT_VOLATILE);
+  return 1;
+}
+
 /* post_type: parameter S is in (its type final: in made its target const) */
 void yasc_capi_param(Sym *s)
 {
+  const int d = func_param_decl_depth;
   CType full, c;
   int lv;
   Sym *h;
-  if (func_param_decl_depth != 1 || !capi_g[1].star)
+  if (d < 1 || d >= CAPI_DEPTHS)
     return;
-  c = capi_g[1].c, lv = capi_g[1].lv;
-  capi_g[1].star = 0;
-  capi_update();
-  capi_slot(&s->type, lv, &c, 0, &full);
+  if (capi_fn[d])
+  {
+    /* a callback whose parameters said c_api(...): the C type of it */
+    capi_fn[d] = 0;
+    capi_update();
+    if (capi_g[d].star)
+      tcc_error("c_api(...) of a function pointer whose parameters say it is not supported");
+    if (!capi_fn_rebuild(&full, &s->type))
+      return;
+  }
+  else if (!capi_g[d].star)
+    return;
+  else
+  {
+    c = capi_g[d].c, lv = capi_g[d].lv;
+    capi_g[d].star = 0;
+    capi_update();
+    capi_slot(&s->type, lv, &c, 0, &full);
+  }
   /* the parameter's C type, as a type Sym's, until its function is complete */
   h = sym_push2(local_stack ? &local_stack : &global_stack, SYM_FIELD, full.t, 0);
   h->type.ref = full.ref;
   capi_facts(s)->c_api_ref = h;
-  capi_nparams++;
+  capi_nparams[d]++;
   capi_update();
 }
 
 /* post_type: function type F is complete; its parameters' C types */
 void yasc_capi_function(Sym *f)
 {
+  const int d = func_param_decl_depth;
   CapiList l;
   Sym *p;
   int i, np = 0;
-  if (func_param_decl_depth != 0 || !capi_nparams)
+  if (d + 1 >= CAPI_DEPTHS || !capi_nparams[d + 1])
     return;
-  capi_nparams = 0;
+  capi_nparams[d + 1] = 0;
+  /* a callback's: the parameter it is the type of takes its C type */
+  if (d > 0)
+    capi_fn[d] = 1;
   capi_update();
   for (p = sym_first(f); p; p = p->next)
     np++;
@@ -314,7 +366,11 @@ void yasc_capi_declarator(CType *type, int td, int nested)
   const int d = func_param_decl_depth;
   CType full, c;
   int lv;
-  if (d > 1 || !capi_g[d].star)
+  if (d >= CAPI_DEPTHS || !capi_g[d].star)
+    return;
+  /* `T *c_api(C) (*f)(...)`: the declarator in parentheses is read; the
+     c_api(...) before it is the outer declarator's, applied at its end */
+  if ((td & TYPE_NESTDECL) && !capi_g[d].in_parens)
     return;
   /* a parameter: post_type checks it once its type is final (yasc_capi_param) */
   if ((td & TYPE_PARAM) && !nested && !(td & TYPE_NESTDECL))
@@ -322,6 +378,31 @@ void yasc_capi_declarator(CType *type, int td, int nested)
   c = capi_g[d].c, lv = capi_g[d].lv;
   capi_g[d].star = 0;
   capi_update();
+  if (nested && !(td & TYPE_NESTDECL))
+  {
+    /* a function pointer's result: the function pointed to gets a C type
+       whose result is C.  Its value comes from C into yasc: C may not say
+       const where yasc may write through it (to_c 0) */
+    CType *s = type;
+    Sym *f, *ca;
+    while ((s->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && s->ref)
+      s = &s->ref->type;
+    if (s == type || (s->t & VT_BTYPE) != VT_FUNC || !s->ref)
+      tcc_error("c_api(...) in a declarator in parentheses is not supported");
+    f = s->ref, ca = yasc_capi_of(f);
+    capi_slot(&f->type, lv, &c, 0, &full);
+    if (ca)
+      ca->type = full;
+    else
+      capi_facts(f)->c_api_ref = capi_functype(f, &full, NULL);
+    /* a parameter's: it takes the C type of the callback (yasc_capi_param) */
+    if (d > 0)
+    {
+      capi_fn[d] = 1;
+      capi_update();
+    }
+    return;
+  }
   if (nested || (td & TYPE_NESTDECL))
     tcc_error("c_api(...) in a declarator in parentheses is not supported");
   if ((type->t & VT_BTYPE) == VT_FUNC && type->ref)

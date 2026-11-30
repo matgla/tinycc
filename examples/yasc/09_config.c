@@ -29,7 +29,7 @@ static void say(char *fmt, ...)
 {
   va_list ap;
   va_start(ap, fmt);
-  vprintf(fmt, ap);
+  @discard(vprintf(fmt, ap));
   va_end(ap);
 }
 
@@ -99,7 +99,7 @@ struct config
   int parse(inout struct config *self, char *text)
   {
     int line = 0;
-    for (const char *view p = text; *p;)
+    for (const char *p = text; *p;)
     {
       int n = 0;
       while (p[n] && p[n] != '\n')
@@ -116,7 +116,7 @@ struct config
 
   const char *?view text(struct config *self, char *key)
   {
-    for (const struct entry *e = self->first; e; e = e->next)
+    for (const struct entry *?e = self->first; e; e = e->next)
       if (same(e->key, key))
         return e->value;
     return nullptr;
@@ -167,7 +167,7 @@ int main(void)
     const char *?name = cfg.text("name");
     say("name: %s\n", name ? name : "(none)");
     say("area: %d\n", area(&cfg) catch -1);
-    const char *view keys[] = {"depth", "speed"};
+    const char *keys[] = {"depth", "speed"};
     for (int i = 0; i < 2; i++)
     {
       int v = cfg.number(keys[i]) catch |e| {

@@ -144,7 +144,7 @@ def test_restrict_is_part_of_the_type(tmp_path):
     checks (a restrict view converts to a view freely)."""
     body = (
         "char *@(restrict, view) pick(inout char *restrict a)\n{\n  return a;\n}\n"
-        "int g(inout char *restrict r)\n{\n  char *view v = r;\n  return *v + *pick(r);\n}\n"
+        "int g(inout char *restrict r)\n{\n  char *v = r;\n  return *v + *pick(r);\n}\n"
     )
     proc = _compile(tmp_path, body)
     assert proc.returncode == 0 and _diags(proc) == [], proc.stderr

@@ -39,7 +39,7 @@ int null_deref(void)
 
 void discarded(void)
 {
-  mem_strdup("x"); /* an owned result nobody frees */
+  @discard(mem_strdup("x")); /* an owned result nobody frees: @discard does not excuse that */
 }
 
 void not_mine(inout char *borrowed)
@@ -72,7 +72,7 @@ void null_argument(void)
   mem_free(s);
 }
 
-/* The checks below came later: a maybe member, a borrow, a frame address
+/* The checks below came later: a `?` member, a borrow, a frame address
  * that escapes, and a null the optimizer finds. */
 
 struct node
@@ -81,7 +81,7 @@ struct node
   int v;
 };
 
-int maybe_member(struct node *q)
+int nullable_member(struct node *q)
 {
   return q->next->v; /* q->next may be null */
 }
@@ -94,7 +94,7 @@ static int length(char *s) /* s may not be null */
   return n;
 }
 
-int maybe_argument(char *?s)
+int nullable_argument(char *?s)
 {
   return length(s); /* test s first */
 }
@@ -109,7 +109,7 @@ int borrow_outlives_owner(void)
   return tail[0]; /* s is gone, and tail with it */
 }
 
-void dangling(out int *view *slot)
+void dangling(out int **slot)
 {
   int x = 1;
   *slot = &x; /* x dies when dangling returns; *slot lives on */

@@ -71,14 +71,14 @@ int main(void)
     return 1;
   for (int i = 1; i <= 4; i++)
     if (s->push(i * 10) != 0)
-      printf("full at %d\n", i * 10);
+      @discard(printf("full at %d\n", i * 10));
   while (!s->empty())
-    printf("pop %d\n", s->pop());
+    @discard(printf("pop %d\n", s->pop()));
   s->destroy();   /* s owns nothing now: using it again would be caught */
 
   struct range r = {5, 9};
-  printf("range %d, has 7: %d, has 9: %d\n", r.length(), r.contains(7), r.contains(9));
-  printf("by name: %d\n", range__length(r));
-  printf("blocks left: %d\n", mem_live());
+  @discard(printf("range %d, has 7: %d, has 9: %d\n", r.length(), r.contains(7), r.contains(9)));
+  @discard(printf("by name: %d\n", range__length(r)));
+  @discard(printf("blocks left: %d\n", mem_live()));
   return 0;
 }

@@ -38,7 +38,7 @@ PRELUDE = """\
 #pragma yasc
 void *owned malloc(unsigned n);
 void free(drop void *?owned p);
-int use(char *p);
+@discard int use(char *p);
 struct node { int v; struct node *?next; };
 inout struct node *?borrows(static) find(int k);
 inout struct node *borrows(static) must(int k);
@@ -49,8 +49,8 @@ static inline struct node *?borrows(static) ifind(int k)
     return nullptr;
   return &gn;
 }
-int peek(char *owned *pp);
-static inline int ipeek(char *owned *pp)
+@discard int peek(char *owned *pp);
+@discard static inline int ipeek(char *owned *pp)
 {
   return **pp;
 }

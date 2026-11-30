@@ -54,6 +54,43 @@ int nested_chain_level(const NestedFunc *callee)
   return cur_level >= callee_level ? cur_level - callee_level + 1 : 0;
 }
 
+/* A call of `fs` the function being compiled emits.  For a nested callee it
+ * counts the call in nb_real_calls (gen_function must know a real call
+ * survives) and returns the SET_CHAIN level, or -1 when none is needed: not
+ * nested, or a sibling (level 1, our incoming chain, already in R10). */
+int nested_call_begin(Sym *fs, NestedFunc **nf_out)
+{
+  NestedFunc *nf = NULL;
+  int level = -1;
+  if (tcc_state->ir && fs && fs->a.nested_func)
+  {
+    nf = find_nested_func_by_sym(fs);
+    if (nf)
+      nf->nb_real_calls++;
+    level = nested_chain_level(nf);
+    if (level == 1)
+      level = -1;
+  }
+  if (nf_out)
+    *nf_out = nf;
+  return level;
+}
+
+/* SET_CHAIN for the call being emitted: R10 = the chain at `level`
+ * (nested_call_begin); level < 0: no chain to set. */
+void nested_emit_set_chain(int level)
+{
+  if (level < 0 || !tcc_state->ir)
+    return;
+  SValue src;
+  svalue_init(&src);
+  src.type.t = VT_INT;
+  src.r = VT_CONST;
+  src.c.i = level;
+  src.vr = -1;
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_SET_CHAIN, &src, NULL, NULL);
+}
+
 /* The address of a nested function: a trampoline that loads the static chain
  * and branches to it, written into a 16-byte block of this frame when the
  * address is taken (TCCIR_OP_INIT_CHAIN_SLOT), so each activation of a

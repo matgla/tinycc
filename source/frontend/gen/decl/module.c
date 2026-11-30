@@ -66,6 +66,8 @@ static int nb_yasc_priv_reexports;
    names.  Each entry is "M\0x,y" (the module, then the names comma-joined). */
 static char **yasc_reexp_lists;
 static int nb_yasc_reexp_lists;
+/* the line of each of those imports, for an error the C header finds later */
+static int *yasc_reexp_lines;
 /* The names each C-text piece declares, comma-joined, in step with the
    TOK_LINEFEED that ends each export in yasc_cheader / yasc_cheader_pub: an
    umbrella that re-exports a part by a name list picks its pieces by them. */
@@ -488,6 +490,8 @@ static void yasc_import_decl(int reexport)
       char *e = tcc_malloc(l.size);
       memcpy(e, l.data, l.size);
       dynarray_add(&yasc_reexp_lists, &nb_yasc_reexp_lists, e);
+      yasc_reexp_lines = tcc_realloc(yasc_reexp_lines, nb_yasc_reexp_lists * sizeof(int));
+      yasc_reexp_lines[nb_yasc_reexp_lists - 1] = file ? file->line_num : 0;
     }
     cstr_free(&l);
   }
@@ -1010,20 +1014,37 @@ void yasc_export_tag(Sym *s)
 
 int yasc_cif_open, yasc_cif_skip, yasc_cif_any;
 static int yasc_cif_in_arm, yasc_cif_taken, yasc_cif_at, yasc_cif_line;
-static int *yasc_cif_q_v, **yasc_cif_q_body, yasc_cif_nq;
+/* the group's typedefs, under the same #if lines: a declaration of the C
+   header (yasc_cif_decl_piece), not a c_header block, so a type the module
+   declares above is there before them; the names they declare, comma-joined */
+static CString yasc_cif_dtext, yasc_cif_dnames;
+static int yasc_cif_dany;
+static void yasc_cif_decl_piece(void);
+static void yasc_piece_declared(TokenString *str, CString *names);
+static int yasc_in_list(const char *list, const char *word, size_t len);
+static Sym **yasc_cif_q;
+static int yasc_cif_nq, yasc_cif_hidden;
 static int yasc_target_done;
 
-/* this target's constant V, its macro body STR: defined when the group closes */
-ST_FUNC void yasc_cif_defer(int v, int *str)
+/* this target's constant V, its macro body STR: defined for the rest of its
+   arm, hidden in the arms after it (yasc_cif_arm_end) and back when the group
+   closes */
+ST_FUNC void yasc_cif_define(int v, int *str)
 {
+  define_push(v, MACRO_OBJ | MACRO_CONSTEXPR, str, NULL);
   if (!(yasc_cif_nq & (yasc_cif_nq - 1)))
-  {
-    const int n = yasc_cif_nq ? 2 * yasc_cif_nq : 4;
-    yasc_cif_q_v = tcc_realloc(yasc_cif_q_v, n * sizeof(int));
-    yasc_cif_q_body = tcc_realloc(yasc_cif_q_body, n * sizeof(int *));
-  }
-  yasc_cif_q_v[yasc_cif_nq] = v;
-  yasc_cif_q_body[yasc_cif_nq++] = str;
+    yasc_cif_q = tcc_realloc(yasc_cif_q, (yasc_cif_nq ? 2 * yasc_cif_nq : 4) * sizeof(Sym *));
+  yasc_cif_q[yasc_cif_nq++] = define_find(v);
+}
+
+static void yasc_cif_hide(void)
+{
+  int i;
+  if (yasc_cif_hidden)
+    return;
+  yasc_cif_hidden = 1;
+  for (i = 0; i < yasc_cif_nq; i++)
+    define_undef(yasc_cif_q[i]);
 }
 
 /* The target words that are not this target's macros: constants 0, so a
@@ -1185,6 +1206,10 @@ static void yasc_cif_begin(void)
   active = yasc_cif_cond(&c);
   yasc_cif_at = s1->yasc_c_header_text.size;
   cstr_printf(&s1->yasc_c_header_text, "#if %s\n", c.data);
+  cstr_reset(&yasc_cif_dtext);
+  cstr_reset(&yasc_cif_dnames);
+  yasc_cif_dany = 0;
+  cstr_printf(&yasc_cif_dtext, "#if %s\n", c.data);
   cstr_free(&c);
   yasc_cif_arm(active);
 }
@@ -1194,6 +1219,8 @@ static void yasc_cif_arm_end(void)
 {
   TCCState *s1 = tcc_state;
   int i;
+  /* before the next token is read: no later arm meets this one's macros */
+  yasc_cif_hide();
   next();
   if (tok == TOK_ELSE)
   {
@@ -1206,6 +1233,7 @@ static void yasc_cif_arm_end(void)
       cstr_new(&c);
       cond = yasc_cif_cond(&c);
       cstr_printf(&s1->yasc_c_header_text, "#elif %s\n", c.data);
+      cstr_printf(&yasc_cif_dtext, "#elif %s\n", c.data);
       cstr_free(&c);
       yasc_cif_arm(!yasc_cif_taken && cond);
       return;
@@ -1214,6 +1242,7 @@ static void yasc_cif_arm_end(void)
       expect("'{' or 'if' after 'else' of a 'constexpr if'");
     next();
     cstr_printf(&s1->yasc_c_header_text, "#else\n");
+    cstr_cat(&yasc_cif_dtext, "#else\n", -1);
     yasc_cif_arm(!yasc_cif_taken);
     return;
   }
@@ -1226,9 +1255,11 @@ static void yasc_cif_arm_end(void)
   }
   else
     s1->yasc_c_header_text.size = yasc_cif_at;
-  yasc_cif_open = yasc_cif_skip = yasc_cif_in_arm = 0;
+  if (yasc_cif_dany)
+    yasc_cif_decl_piece();
+  yasc_cif_open = yasc_cif_skip = yasc_cif_in_arm = yasc_cif_hidden = 0;
   for (i = 0; i < yasc_cif_nq; i++)
-    define_push(yasc_cif_q_v[i], MACRO_OBJ | MACRO_CONSTEXPR, yasc_cif_q_body[i], NULL);
+    define_restore(yasc_cif_q[i]);
   yasc_cif_nq = 0;
 }
 
@@ -1238,7 +1269,6 @@ static void yasc_cif_arm_end(void)
    A type differs between targets as a constant does: stdint's int64_t. */
 static int yasc_cif_typedef(void)
 {
-  TCCState *s1 = tcc_state;
   TokenString *ts = tok_str_alloc();
   CString text;
   int depth = 0, prev = 0;
@@ -1260,9 +1290,23 @@ static int yasc_cif_typedef(void)
     expect("';' after the typedef");
   cstr_ccat(&text, ';');
   cstr_ccat(&text, '\n');
-  cstr_cat(&s1->yasc_c_header_text, text.data, text.size);
+  cstr_cat(&yasc_cif_dtext, text.data, text.size);
   cstr_free(&text);
-  yasc_cif_any = 1;
+  yasc_cif_dany = 1;
+  {
+    CString name;
+    cstr_new(&name);
+    yasc_piece_declared(ts, &name);
+    if (name.data[0] && !yasc_in_list(yasc_cif_dnames.size ? yasc_cif_dnames.data : "", name.data, strlen(name.data)))
+    {
+      if (yasc_cif_dnames.size)
+        cstr_ccat(&yasc_cif_dnames, ',');
+      cstr_cat(&yasc_cif_dnames, name.data, -1);
+      cstr_ccat(&yasc_cif_dnames, 0);
+      yasc_cif_dnames.size--;
+    }
+    cstr_free(&name);
+  }
   if (yasc_cif_skip)
   {
     tok_str_free(ts);
@@ -1419,14 +1463,14 @@ static int yasc_cif_decl(void)
 
 static void yasc_cif_reset(void)
 {
-  int i;
-  for (i = 0; i < yasc_cif_nq; i++)
-    tok_str_free_str(yasc_cif_q_body[i]);
-  tcc_free(yasc_cif_q_v);
-  tcc_free(yasc_cif_q_body);
-  yasc_cif_q_v = NULL;
-  yasc_cif_q_body = NULL;
-  yasc_cif_nq = 0;
+  cstr_free(&yasc_cif_dtext);
+  cstr_free(&yasc_cif_dnames);
+  cstr_new(&yasc_cif_dtext);
+  cstr_new(&yasc_cif_dnames);
+  yasc_cif_dany = 0;
+  tcc_free(yasc_cif_q); /* the macros are the define stack's */
+  yasc_cif_q = NULL;
+  yasc_cif_nq = yasc_cif_hidden = 0;
   yasc_cif_open = yasc_cif_skip = yasc_cif_any = yasc_cif_in_arm = yasc_cif_taken = 0;
   yasc_target_done = 0;
 }
@@ -1459,7 +1503,10 @@ typedef struct YascCfn
   int ptok[YASC_BORROWS_MAX_PARAMS];      /* the parameters' names */
   int pcast[YASC_BORROWS_MAX_PARAMS];     /* their types (typedef tokens) */
   unsigned char uses[YASC_BORROWS_MAX_PARAMS]; /* how often EXPR names each */
+  unsigned char literal[YASC_BORROWS_MAX_PARAMS]; /* `literal T c` */
+  int ltype[YASC_BORROWS_MAX_PARAMS];     /* such a parameter's type (CType.t) */
   int rcast;                              /* the result's type */
+  int lits;                               /* it has a literal parameter */
 } YascCfn;
 static YascCfn **yasc_tok_alias_cfn;
 /* the exported alias being declared: its C header text, `NAME(P) TARGET(P)` */
@@ -1875,6 +1922,145 @@ int yasc_tok_alias_is_assert(int t)
   return i >= 0 && yasc_tok_alias_target[i] == yasc_at_assert_tok();
 }
 
+/* The suffix of an integer constant of type T (CType.t): long first, which
+   is VT_LLONG on x86_64 */
+static const char *yasc_int_suffix(int t)
+{
+  const int u = t & VT_UNSIGNED;
+  if (t & VT_LONG)
+    return u ? "UL" : "L";
+  if ((t & VT_BTYPE) == VT_LLONG)
+    return u ? "ULL" : "LL";
+  return u ? "U" : "";
+}
+
+/* `literal` parameters (C23 7.22.4's integer-constant macros): next() tells
+   yasc_lit_track every token; in a call of a constexpr function that has one,
+   at that argument's top level, the number read is one of the parameter's
+   type (yasc_lit_read: parse_number asks).  The lexer does it, not the call:
+   a body saved for later (-O1) keeps its tokens as read, the suffix gone. */
+static YascCfn *yasc_lit_c;
+static int yasc_lit_state, yasc_lit_depth, yasc_lit_arg, yasc_lit_name;
+/* the state before the token tracked last: unget_tok gives that token back */
+static struct
+{
+  YascCfn *c;
+  int state, depth, arg, name, on;
+} yasc_lit_before;
+
+static void yasc_lit_arm(void)
+{
+  yasc_lit_on = yasc_lit_arg < YASC_BORROWS_MAX_PARAMS && yasc_lit_c->literal[yasc_lit_arg];
+}
+
+ST_FUNC void yasc_lit_track(void)
+{
+  const int t = tok;
+  yasc_lit_before.c = yasc_lit_c, yasc_lit_before.state = yasc_lit_state, yasc_lit_before.depth = yasc_lit_depth;
+  yasc_lit_before.arg = yasc_lit_arg, yasc_lit_before.name = yasc_lit_name, yasc_lit_before.on = yasc_lit_on;
+  if (yasc_lit_state == 2)
+  {
+    if (t == '(' || t == '[' || t == '{')
+      yasc_lit_depth++, yasc_lit_on = 0;
+    else if (t == ')' || t == ']' || t == '}')
+    {
+      if (--yasc_lit_depth == 0)
+        yasc_lit_state = 0, yasc_lit_on = 0;
+    }
+    else if (t == ',' && yasc_lit_depth == 1)
+      yasc_lit_arg++, yasc_lit_arm();
+    return;
+  }
+  if (yasc_lit_state == 1 && t == '(')
+  {
+    yasc_lit_state = 2, yasc_lit_depth = 1, yasc_lit_arg = 0;
+    yasc_lit_arm();
+    return;
+  }
+  yasc_lit_state = 0;
+  if (t >= TOK_UIDENT)
+  {
+    const int i = yasc_tok_alias_find(t);
+    if (i >= 0 && yasc_tok_alias_cfn[i] && yasc_tok_alias_cfn[i]->lits)
+      yasc_lit_state = 1, yasc_lit_c = yasc_tok_alias_cfn[i], yasc_lit_name = t;
+  }
+}
+
+/* unget_tok: the token current until now is read again, tracked again */
+ST_FUNC void yasc_lit_unget(void)
+{
+  yasc_lit_c = yasc_lit_before.c, yasc_lit_state = yasc_lit_before.state, yasc_lit_depth = yasc_lit_before.depth;
+  yasc_lit_arg = yasc_lit_before.arg, yasc_lit_name = yasc_lit_before.name, yasc_lit_on = yasc_lit_before.on;
+}
+
+/* parse_number: N (OV: wider than 64 bits), SUFFIXED, is argument
+   yasc_lit_arg of yasc_lit_c: tok becomes a constant of its parameter's type */
+ST_FUNC void yasc_lit_read(unsigned long long n, int ov, int suffixed)
+{
+  const char *f = get_tok_str(yasc_lit_name, NULL);
+  const int t = yasc_lit_c->ltype[yasc_lit_arg], u = t & VT_UNSIGNED;
+  const int bits = (t & VT_BTYPE) == VT_LLONG ? 64 : 32;
+  unsigned long long max;
+  yasc_lit_on = 0; /* one number: a second one is no literal argument */
+  if (suffixed)
+    tcc_error("argument %d of '%s' is a 'literal' parameter's: write it without a suffix (its type gives it, "
+              "as C's macro pastes it)",
+              yasc_lit_arg + 1, f);
+  max = u ? (bits == 64 ? ~0ULL : (1ULL << bits) - 1) : (1ULL << (bits - 1)) - 1;
+  if (ov || n > max)
+  {
+    char tb[64];
+    CType ct;
+    ct.t = t, ct.ref = NULL;
+    type_to_str(tb, sizeof tb, &ct, NULL);
+    tcc_error("argument %d of '%s' does not fit its 'literal' parameter's type '%s'", yasc_lit_arg + 1, f, tb);
+  }
+  if (pp_expr)
+    tok = u ? TOK_CULLONG : TOK_CLLONG; /* #if's intmax_t, as for any number there */
+  else
+  {
+    tok = (t & VT_LONG) ? TOK_CLONG : (t & VT_BTYPE) == VT_LLONG ? TOK_CLLONG : TOK_CINT;
+    if (u)
+      tok++;
+  }
+  tokc.i = n;
+}
+
+/* decl.c: a function that is not constexpr has no `literal` parameter */
+void yasc_literal_params_check(CType *type)
+{
+  Sym *pa;
+  for (pa = type->ref ? sym_first(type->ref) : NULL; pa; pa = pa->next)
+    if (pa->yasc & YASC_PARAM_LITERAL)
+      tcc_error("'literal' is only a constexpr function's parameter: its argument is pasted into the function's "
+                "C macro");
+}
+
+/* ARG, a `literal` parameter's (number K of NAME): an integer literal, maybe
+   after a sign -- next() read it with the parameter's type (yasc_lit_read) */
+static void yasc_lit_arg_check(int name, int k, TokenString *arg, int ptok)
+{
+  const int *p = tok_str_buf(arg), *stop = p + arg->len;
+  int t, n = 0, ok = 1, sign = 0;
+  CValue cv;
+  while (p < stop)
+  {
+    tok_get(&t, &p, &cv);
+    if (t == TOK_LINENUM)
+      continue;
+    if (!n && !sign && (t == '-' || t == '+'))
+      sign = 1;
+    else if (!n && t >= TOK_CINT && t <= TOK_CULONG)
+      n = 1;
+    else
+      ok = 0;
+  }
+  if (!ok || !n)
+    tcc_error("argument %d of '%s' is an integer literal (its parameter '%s' is 'literal': C's macro pastes a "
+              "suffix onto it)",
+              k + 1, get_tok_str(name, NULL), get_tok_str(ptok, NULL));
+}
+
 /* the tokens of ARG, as `__yasc_alias_arg(T, (ARG))` into OUT */
 static void yasc_cfn_put_arg(TokenString *out, int cast, TokenString *arg)
 {
@@ -1925,12 +2111,15 @@ static int yasc_cfn_arg_effects(TokenString *arg)
    `__yasc_alias_arg(R, (EXPR))`, each parameter in EXPR the argument
    converted to its type -- a constant when the arguments are.  An argument
    that does something may not be evaluated twice. */
-static void yasc_cfn_use(YascCfn *c, int name, TokenString **args, int na)
+static TokenString *yasc_cfn_tokens(YascCfn *c, int name, TokenString **args, int na)
 {
   TokenString *out = tok_str_alloc();
   const int *p;
   int t, k, prev = 0;
   CValue cv;
+  for (k = 0; k < na; k++)
+    if (c->literal[k])
+      yasc_lit_arg_check(name, k, args[k], c->ptok[k]);
   for (k = 0; k < na; k++)
     if (c->uses[k] > 1 && yasc_cfn_arg_effects(args[k]))
       tcc_error("argument %d of '%s' is evaluated %d times (its parameter '%s' is used that often): give it no side "
@@ -1956,9 +2145,7 @@ static void yasc_cfn_use(YascCfn *c, int name, TokenString **args, int na)
   }
   tok_str_add(out, ')');
   tok_str_add(out, ')');
-  tok_str_add(out, 0);
-  begin_macro(out, 1);
-  next();
+  return out;
 }
 
 /* X converted to type T in a C header's macro, which `#if` may read too:
@@ -1969,7 +2156,8 @@ static void yasc_c_conv(CType *t, const char *x, CString *out)
   const int bt = t->t & VT_BTYPE, u = t->t & VT_UNSIGNED;
   if ((bt == VT_INT || bt == VT_LLONG) && !(t->t & VT_BITFIELD))
   {
-    const char *suffix = bt == VT_LLONG ? (u ? "ULL" : "LL") : (t->t & VT_LONG) ? (u ? "UL" : "L") : (u ? "U" : "");
+    const char *suffix = yasc_int_suffix(t->t);
+    (void)bt, (void)u;
     if (*suffix)
       cstr_printf(out, "((%s) + 0%s)", x, suffix);
     else
@@ -1997,7 +2185,7 @@ static char *yasc_cfn_c_text(CType *type, int v, int line, YascCfn *c, int np, i
   const size_t nl = strlen(n);
   CString src, body, out;
   Sym *pa;
-  int k, depth = 0, prev_member = 0;
+  int k, depth = 0, prev_member = 0, prev_tag = 0;
 
   cstr_new(&src);
   /* an export's body was read already: its declaration is above LINE */
@@ -2067,7 +2255,7 @@ static char *yasc_cfn_c_text(CType *type, int v, int line, YascCfn *c, int np, i
       x = tok_alloc(w, p - w)->tok;
       for (k = 0; k < np && c->ptok[k] != x; k++)
         ;
-      if (k < np && !prev_member)
+      if (k < np && !prev_member && !prev_tag)
       {
         CString one;
         cstr_new(&one);
@@ -2075,12 +2263,22 @@ static char *yasc_cfn_c_text(CType *type, int v, int line, YascCfn *c, int np, i
         cstr_ccat(&one, 0);
         for (pa = sym_first(type->ref); k--; pa = pa->next)
           ;
-        yasc_c_conv(&pa->type, one.data, &body);
+        if (pa->yasc & YASC_PARAM_LITERAL)
+        {
+          /* C23 7.22.4: the suffix pasted onto the literal */
+          const char *sfx = yasc_int_suffix(pa->type.t);
+          cstr_printf(&body, *sfx ? "%s ## %s" : "%s", one.data, sfx);
+        }
+        else
+          yasc_c_conv(&pa->type, one.data, &body);
         cstr_free(&one);
       }
       else
       {
-        if (check && !prev_member && x >= TOK_UIDENT && !define_find(x) && !yasc_is_cfn(x) &&
+        /* a tag (`sizeof(struct h)`) or a typedef is declared in the header:
+         * C reads it */
+        if (check && !prev_member && !prev_tag && x >= TOK_UIDENT && !define_find(x) && !yasc_is_cfn(x) &&
+            !(sym_find(x) && (sym_find(x)->type.t & VT_TYPEDEF)) &&
             strncmp(get_tok_str(x, NULL), "__builtin_", 10))
           tcc_error("constexpr function '%s': '%s' is no name its C macro can read (a parameter, a constant, a "
                     "constexpr function, a member, a __builtin_ function)",
@@ -2088,6 +2286,7 @@ static char *yasc_cfn_c_text(CType *type, int v, int line, YascCfn *c, int np, i
         cstr_cat(&body, w, p - w);
       }
       prev_member = 0;
+      prev_tag = x == TOK_STRUCT || x == TOK_UNION || x == TOK_ENUM;
       continue;
     }
     if (isnum(*p) || (*p == '.' && isnum(p[1])))
@@ -2189,6 +2388,17 @@ void yasc_const_fn_decl(CType *type, int v, int exported, int in_module)
       tcc_error("constexpr function '%s' has too many parameters", name);
     c->ptok[np] = pv;
     c->pcast[np] = yasc_alias_type_tok(v, np, &pa->type);
+    if (pa->yasc & YASC_PARAM_LITERAL)
+    {
+      const int bt = pa->type.t & VT_BTYPE;
+      if ((bt != VT_INT && bt != VT_LLONG) || IS_ENUM(pa->type.t) || (pa->type.t & (VT_BITFIELD | VT_ARRAY)))
+        tcc_error("constexpr function '%s': 'literal' parameter '%s' wants an integer type of int's rank or more "
+                  "(int, unsigned, long, long long): the type of a suffixed literal",
+                  name, get_tok_str(pv, NULL));
+      c->literal[np] = 1;
+      c->ltype[np] = pa->type.t & (VT_BTYPE | VT_UNSIGNED | VT_LONG);
+      c->lits = 1;
+    }
     np++;
   }
   c->rcast = yasc_alias_type_tok(v, YASC_BORROWS_MAX_PARAMS, &type->ref->type);
@@ -2214,7 +2424,8 @@ void yasc_const_fn_decl(CType *type, int v, int exported, int in_module)
   next();
   if (tok != '}')
     tcc_error("constexpr function '%s': its body is one 'return EXPR;', nothing after it", name);
-  next();
+  /* the token after '}' is read once the function is known: an #if there
+     may call it */
   tok_str_add(body, 0);
   /* its constants' macros: the tokens came from the export's replay, which
      next() does not expand again, and a call's tokens are not either */
@@ -2258,6 +2469,7 @@ void yasc_const_fn_decl(CType *type, int v, int exported, int in_module)
     yasc_alias_piece_drop = exported;
     tok_str_free_str(c->body);
     tcc_free(c);
+    next();
     return;
   }
   yasc_tok_alias_add(v, 0, np, NULL, NULL);
@@ -2266,11 +2478,13 @@ void yasc_const_fn_decl(CType *type, int v, int exported, int in_module)
   if (yasc_tok_alias_cfn[k])
     tcc_error("constexpr function '%s' declared twice", name);
   yasc_tok_alias_cfn[k] = c;
+  yasc_lit_watch += c->lits;
   ft = *type;
   ft.t = (ft.t & ~VT_STORAGE) | VT_EXTERN;
   sym = sym_push(v, &ft, VT_CONST, 0);
   if (in_module)
     yasc_module_sym(sym, exported);
+  next();
 }
 
 /* unary(): tok is the alias of entry I.  It becomes its target; a call of an
@@ -2326,9 +2540,12 @@ void yasc_tok_alias_use(int i)
     tcc_error("alias '%s' takes %d argument%s, not %d", get_tok_str(name, NULL), n, n == 1 ? "" : "s", na);
   if (yasc_tok_alias_cfn[i])
   {
-    yasc_cfn_use(yasc_tok_alias_cfn[i], name, args, na);
+    out = yasc_cfn_tokens(yasc_tok_alias_cfn[i], name, args, na);
     for (j = 0; j < na; j++)
       tok_str_free(args[j]);
+    tok_str_add(out, 0);
+    begin_macro(out, 1);
+    next();
     return;
   }
   out = tok_str_alloc();
@@ -2370,6 +2587,33 @@ void yasc_tok_alias_use(int i)
   next();
 }
 
+/* tccpp.c expr_preprocess: tok in a yasc `#if` names no macro.  A constexpr
+   function's call goes into STR as it reads in code (1); anything else is
+   C's 0 (0) */
+ST_FUNC int yasc_cfn_pp(TokenString *str)
+{
+  const int i = yasc_nb_tok_aliases && tok >= TOK_UIDENT ? yasc_tok_alias_find(tok) : -1;
+  TokenString *saved_macro, *body;
+  const int *p, *stop;
+  int t;
+  CValue cv;
+  if (i < 0 || !yasc_tok_alias_cfn[i])
+    return 0;
+  /* yasc_tok_alias_use reads the call and starts its tokens: taken back here */
+  saved_macro = tok_macro_stack();
+  yasc_tok_alias_use(i);
+  body = tok_macro_stack();
+  if (body == saved_macro)
+    return 0;
+  for (tok_str_add_tok(str), p = macro_ptr, stop = tok_str_buf(body) + body->len; p < stop && *p;)
+  {
+    tok_get(&t, &p, &cv);
+    tok_str_add2(str, t, &cv);
+  }
+  macro_ptr = p;
+  return 1;
+}
+
 static void yasc_tok_alias_reset(void)
 {
   int i;
@@ -2382,6 +2626,7 @@ static void yasc_tok_alias_reset(void)
   tcc_free(yasc_tok_alias_map);
   tcc_free(yasc_tok_alias_cast);
   tcc_free(yasc_tok_alias_cfn);
+  yasc_lit_watch = yasc_lit_on = yasc_lit_state = 0;
   yasc_tok_alias_cast = NULL;
   yasc_tok_alias_cfn = NULL;
   tcc_free(yasc_tok_alias_nparams);
@@ -2689,20 +2934,86 @@ static int yasc_craw_tok(void)
   return tok_alloc_const("__yasc_craw");
 }
 
+/* The C text of an export from token START of OUT on defines something with a
+   body (a struct, union or enum, a static inline function): C may see it only
+   once, but a name list copies it into an importer's header too (<mqueue.h>
+   takes `struct timespec` from sys._time).  Both copies come from this text,
+   so a guard named after the module and what the piece defines keeps the
+   second one out: its tag (`struct tm {`), else its first name of NAMES
+   (comma-joined: `typedef struct { ... } div_t;`, an inline function). */
+static void yasc_c_guard_body(TokenString *out, int start, const char *names)
+{
+  const int *p = tok_str_buf(out) + start, *stop = tok_str_buf(out) + out->len;
+  int t, n, i, *saved, body = 0, prev = 0, prev2 = 0, tag = 0;
+  CValue cv;
+  CString g, open;
+  const char *m = tcc_state->yasc_module;
+
+  if (!m)
+    return;
+  while (p < stop && !body)
+  {
+    tok_get(&t, &p, &cv);
+    body = t == '{';
+    if (body && prev >= TOK_UIDENT && (prev2 == TOK_STRUCT || prev2 == TOK_UNION || prev2 == TOK_ENUM))
+      tag = prev;
+    prev2 = prev, prev = t;
+  }
+  if (!body || (!tag && !names[0]))
+    return;
+  cstr_new(&g);
+  for (; *m; m++)
+    cstr_ccat(&g, *m == '.' ? '_' : *m);
+  cstr_ccat(&g, '_');
+  if (tag)
+    cstr_cat(&g, get_tok_str(tag, NULL), -1);
+  else
+    for (; *names && *names != ','; names++)
+      cstr_ccat(&g, *names);
+  cstr_ccat(&g, 0);
+  cstr_new(&open);
+  cstr_printf(&open, "#ifndef __yasc_def_%s\n#define __yasc_def_%s\n", g.data, g.data);
+  cstr_ccat(&open, 0);
+  n = out->len - start;
+  saved = tcc_malloc(n * sizeof(int));
+  memcpy(saved, tok_str_buf(out) + start, n * sizeof(int));
+  out->len = start;
+  tok_str_add(out, yasc_craw_tok());
+  cv.str.data = open.data;
+  cv.str.size = open.size;
+  tok_str_add2(out, TOK_STR, &cv);
+  for (i = 0; i < n; i++)
+    tok_str_add(out, saved[i]);
+  tcc_free(saved);
+  tok_str_add(out, yasc_craw_tok());
+  cv.str.data = "\n#endif";
+  cv.str.size = sizeof "\n#endif";
+  tok_str_add2(out, TOK_STR, &cv);
+  cstr_free(&open);
+  cstr_free(&g);
+}
+
+static void yasc_c_text(CString *cs, TokenString *str);
+
 /* Exported function V has a `const?` parameter: after its standard C
    prototype, C23 code gets a twin with the const -- the same symbol (an asm
    label) -- and a macro that picks it by the argument's type:
-     long __yasc_cg_strtol(const char *, const char **, int) __asm__("strtol");
-     #define strtol(s, endptr, base) _Generic((endptr), const char **: ...)(...)
-   Regular C's own call keeps its type checks either way. */
-static void yasc_qconst_twin(TokenString *out, int v)
+     long __yasc_cg_strtol(char const * s, const char * * endptr, int base) __asm__("strtol");
+     #define strtol(s, endptr, base) _Generic((endptr), const char * *: ...)(...)
+   Regular C's own call keeps its type checks either way.  The twin is the
+   prototype's own tokens -- OUT's FROM..END, `const?` having stood at QPOS --
+   with the const put back, so it names the types as the source does
+   (intmax_t, wchar_t): a resolved type is the generating target's, and the
+   header serves others (x86_64's intmax_t is long, ARM's long long). */
+static void yasc_qconst_twin(TokenString *out, int v, int from, int qpos, int end)
 {
   Sym *f = sym_find(v), *pa;
-  CString t;
+  TokenString *proto, *ptype;
+  CString t, ty;
   CValue cv;
-  char buf[512], tw[160];
+  char tw[160];
   const char *name = get_tok_str(v, NULL);
-  int k, q = -1;
+  int k, q = -1, pname = 0;
 
   if (!f || (f->type.t & VT_BTYPE) != VT_FUNC)
     return;
@@ -2715,45 +3026,86 @@ static void yasc_qconst_twin(TokenString *out, int v)
     {
       if (q >= 0)
         tcc_error("-fmodule-header: '%s' has two 'const?' parameters: C's _Generic twin picks by one", name);
-      q = k;
+      q = k, pname = pa->v & ~SYM_FIELD;
     }
   if (q < 0)
     return;
+  if (qpos < from || qpos > end || end > out->len)
+    tcc_error("-fmodule-header: '%s': the 'const?' parameter's place in the C prototype is lost", name);
   snprintf(tw, sizeof tw, "__yasc_cg_%s", name);
+
+  /* the twin's tokens (named TW), and the `const?` parameter's type without
+     its name: what _Generic picks the twin by */
+  proto = tok_str_alloc();
+  ptype = tok_str_alloc();
+  {
+    const int *base = tok_str_buf(out), *p = base + from, *e = base + end;
+    int tt, named = 0, depth = 0, param = -1;
+    for (;;)
+    {
+      if (p - base == qpos)
+      {
+        tok_str_add(proto, TOK_CONST1);
+        if (param == q)
+          tok_str_add(ptype, TOK_CONST1);
+      }
+      if (p >= e)
+        break;
+      tok_get(&tt, &p, &cv);
+      if (!named && tt == v)
+      {
+        named = 1;
+        tok_str_add(proto, tok_alloc_const(tw));
+        continue;
+      }
+      tok_str_add2(proto, tt, &cv);
+      if (!named)
+        continue;
+      if (tt == '(' && depth++ == 0)
+      {
+        param = 0;
+        continue;
+      }
+      if (tt == ')' && --depth == 0)
+      {
+        param = -1;
+        continue;
+      }
+      if (tt == ',' && depth == 1)
+      {
+        param++;
+        continue;
+      }
+      if (param == q && depth >= 1 && tt != pname)
+        tok_str_add2(ptype, tt, &cv);
+    }
+  }
+
   cstr_new(&t);
   cstr_printf(&t, "\n#if __STDC_VERSION__ >= 202311L && !defined(__cplusplus)\n");
+  cstr_ccat(&t, 0);
+  tok_str_add(out, yasc_craw_tok());
+  cv.str.data = t.data;
+  cv.str.size = t.size;
+  tok_str_add2(out, TOK_STR, &cv);
+  cstr_free(&t);
   {
-    /* `R NAME(T1, T2)`: type_to_str names no function, a declarator does */
-    char decl[400], pb[160];
-    CType rt = f->type.ref->type;
-    snprintf(decl, sizeof decl, "%s(", tw);
-    type_to_str_c_only = 1;
-    for (pa = sym_first(f->type.ref), k = 0; pa; pa = pa->next, k++)
+    const int *p = tok_str_buf(proto), *e = p + proto->len;
+    int tt;
+    while (p < e)
     {
-      CType pt = pa->type;
-      pt.t &= ~VT_STORAGE;
-      type_to_str(pb, sizeof pb, &pt, NULL);
-      pstrcat(decl, sizeof decl, k ? ", " : "");
-      pstrcat(decl, sizeof decl, pb);
+      tok_get(&tt, &p, &cv);
+      tok_str_add2(out, tt, &cv);
     }
-    pstrcat(decl, sizeof decl, ")");
-    rt.t &= ~VT_STORAGE;
-    type_to_str(buf, sizeof buf, &rt, decl);
-    type_to_str_c_only = 0;
   }
-  cstr_printf(&t, "%s __asm__(\"%s\");\n#define %s(", buf, name, name);
+  cstr_new(&ty);
+  yasc_c_text(&ty, ptype);
+  cstr_ccat(&ty, 0);
+  cstr_new(&t);
+  cstr_printf(&t, " __asm__(\"%s\");\n#define %s(", name, name);
   for (pa = sym_first(f->type.ref), k = 0; pa; pa = pa->next, k++)
     cstr_printf(&t, "%s%s", k ? ", " : "", get_tok_str(pa->v & ~SYM_FIELD, NULL));
-  for (pa = sym_first(f->type.ref), k = 0; k < q; pa = pa->next, k++)
-    ;
-  {
-    CType pt = pa->type;
-    pt.t &= ~VT_STORAGE;
-    type_to_str_c_only = 1;
-    type_to_str(buf, sizeof buf, &pt, NULL);
-    type_to_str_c_only = 0;
-  }
-  cstr_printf(&t, ") _Generic((%s), %s: %s, default: %s)(", get_tok_str(pa->v & ~SYM_FIELD, NULL), buf, tw, name);
+  cstr_printf(&t, ") _Generic((%s), %s: %s, default: %s)(", get_tok_str(pname, NULL), ty.data, tw, name);
   for (pa = sym_first(f->type.ref), k = 0; pa; pa = pa->next, k++)
     cstr_printf(&t, "%s%s", k ? ", " : "", get_tok_str(pa->v & ~SYM_FIELD, NULL));
   cstr_printf(&t, ")\n#endif");
@@ -2763,6 +3115,9 @@ static void yasc_qconst_twin(TokenString *out, int v)
   cv.str.size = t.size;
   tok_str_add2(out, TOK_STR, &cv);
   cstr_free(&t);
+  cstr_free(&ty);
+  tok_str_free(proto);
+  tok_str_free(ptype);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2943,10 +3298,7 @@ static void yasc_only_add(YascLoaded *m, const char *name)
   }
   {
     int *slot = yasc_plain_slot(&yasc_star_map, &yasc_star_len, v);
-    if (!*slot)
-      *slot = q;
-    else if (*slot != q)
-      *slot = -1; /* two modules: write which */
+    *slot = yasc_star_merge(*slot, q);
   }
 }
 
@@ -2962,17 +3314,12 @@ static int yasc_ns_lookup(YascLoaded *m, int x)
       return q;
   for (i = 0; i < m->nb_reexp; i++)
   {
-    /* re-exported by a name list: only those names, and the module's
-       constants, which come with any of them (as in the C header) */
+    /* re-exported by a name list: only those names, constants too */
     if (m->reexp_only && m->reexp_only[i])
     {
-      const YascLoaded *r = m->reexp[i];
-      int k;
       for (j = 0; j < m->nb_reexp_only[i] && m->reexp_only[i][j] != x; j++)
         ;
-      for (k = 0; j == m->nb_reexp_only[i] && k < r->nb_cx && r->cx[k] != x; k++)
-        ;
-      if (j == m->nb_reexp_only[i] && k == r->nb_cx)
+      if (j == m->nb_reexp_only[i])
         continue;
     }
     if ((q = yasc_ns_lookup(m->reexp[i], x)))
@@ -3040,6 +3387,35 @@ ST_FUNC int yasc_tags_one_type(Sym *s1, Sym *s2)
   if (!strchr(n1, '.') && !strchr(n2, '.'))
     return 0;
   return !strcmp(yasc_tag_plain(s1), yasc_tag_plain(s2));
+}
+
+/* TYPE is a struct or union nobody completed under its own name: where the
+   unit has the one complete type C 6.2.7 makes it (a module only points at
+   `struct T`, another module or the unit defines it), TYPE becomes that one.
+   With two such it stays incomplete. */
+__attribute__((noinline)) ST_FUNC void yasc_tag_complete(CType *type)
+{
+  Sym *const s = type->ref, *found = NULL;
+  const char *plain;
+  int i;
+
+  if (!nb_yasc_loaded || (type->t & VT_BTYPE) != VT_STRUCT || !s || s->c >= 0)
+    return;
+  if ((s->v & ~SYM_STRUCT) < TOK_IDENT || (s->v & ~SYM_STRUCT) >= SYM_FIRST_ANOM)
+    return;
+  plain = yasc_tag_plain(s);
+  /* i == -1: the unit's own tag of the plain name */
+  for (i = -1; i < nb_yasc_loaded; i++)
+  {
+    Sym *c = sym_tag_head(i < 0 ? tok_alloc(plain, strlen(plain))->tok : yasc_ns_tok(yasc_loaded[i]->name, plain));
+    if (!c || c == found || c->c < 0 || c->sym_scope || c->type.t != s->type.t || !yasc_tags_one_type(s, c))
+      continue;
+    if (found)
+      return;
+    found = c;
+  }
+  if (found)
+    type->ref = found;
 }
 
 __attribute__((noinline)) ST_FUNC Sym *yasc_star_sym(int v, int tag)
@@ -3668,10 +4044,57 @@ static int yasc_paren_word(int t)
   return 0;
 }
 
+/* The name of the declarator in parentheses that begins at V[I], a '(' before
+   a '*' (`int (*B)(int)`, `void (*?d)(void)`, `void (*signal(int))(int)`):
+   its first name past the qualifiers, or 0 */
+static int yasc_paren_declared(const int *v, int i, int nv)
+{
+  int depth;
+
+  if (i + 1 >= nv || v[i + 1] != '*')
+    return 0;
+  for (depth = 0; i < nv; i++)
+  {
+    int t = v[i];
+    if (t == '(')
+      depth++;
+    else if (t == ')')
+    {
+      if (!--depth)
+        break;
+    }
+    else if (t >= TOK_UIDENT && !yasc_ptr_qual(t))
+    {
+      /* `@(view, c_api(T))`, `borrows(s)`: the word and what it takes */
+      if (v[i - 1] != '@' && !yasc_paren_word(t))
+        return t;
+      if (i + 1 < nv && v[i + 1] == '(')
+      {
+        int d = 0;
+        for (i++; i < nv; i++)
+          if (v[i] == '(')
+            d++;
+          else if (v[i] == ')' && !--d)
+            break;
+      }
+    }
+    else if (t == '@' && i + 1 < nv && v[i + 1] == '(')
+    {
+      int d = 0;
+      for (i++; i < nv; i++)
+        if (v[i] == '(')
+          d++;
+        else if (v[i] == ')' && !--d)
+          break;
+    }
+  }
+  return 0;
+}
+
 static void yasc_piece_declared(TokenString *str, CString *names)
 {
   const int *p = tok_str_buf(str), *stop = p + str->len;
-  int *v = NULL, nv = 0, cap = 0, t, i, depth = 0, last = 0, fn = 0, in_enum = 0, enum_depth = 0;
+  int *v = NULL, nv = 0, cap = 0, t, i, depth = 0, last = 0, fn = 0, in_enum = 0, enum_depth = 0, paren = 0;
   CValue cv;
 
   while (p < stop)
@@ -3686,6 +4109,8 @@ static void yasc_piece_declared(TokenString *str, CString *names)
     t = v[i];
     if (t == TOK_ENUM)
       in_enum = 1;
+    if (t == '(' && !depth && !paren)
+      paren = yasc_paren_declared(v, i, nv);
     if (t == '(' || t == '[' || t == '{')
     {
       if (t == '{' && in_enum && !enum_depth)
@@ -3718,6 +4143,10 @@ static void yasc_piece_declared(TokenString *str, CString *names)
       fn = t;
     last = t;
   }
+  /* a name in parentheses is the declared one: what stands before them is
+     the type (`lib_int (*get)(void)`) */
+  if (paren)
+    fn = paren;
   if (fn || last)
   {
     if (names->size)
@@ -3749,6 +4178,43 @@ static void yasc_export_finish(void)
   }
   yasc_pending_level = 0;
   yasc_check_pub = 0;
+}
+
+/* the end of a `constexpr if` group that held typedefs: their #if text is one
+   piece of the C header's declarations, here in the module's order, named by
+   what they declare (a name list picks it by those) */
+static void yasc_cif_decl_piece(void)
+{
+  TokenString *t;
+  CValue cv;
+  char **pn;
+  int npn, pub = yasc_export_block == YASC_LVL_PUBLIC;
+
+  cstr_cat(&yasc_cif_dtext, "#endif", -1);
+  cstr_ccat(&yasc_cif_dtext, 0);
+  if (!tcc_state->module_header_dir)
+    return;
+  if (pub)
+  {
+    t = yasc_cheader, yasc_cheader = yasc_cheader_pub, yasc_cheader_pub = t;
+    pn = yasc_piece_names, yasc_piece_names = yasc_piece_names_pub, yasc_piece_names_pub = pn;
+    npn = nb_yasc_piece_names, nb_yasc_piece_names = nb_yasc_piece_names_pub, nb_yasc_piece_names_pub = npn;
+  }
+  if (!yasc_cheader)
+    yasc_cheader = tok_str_alloc();
+  tok_str_add(yasc_cheader, yasc_craw_tok());
+  cv.str.data = yasc_cif_dtext.data;
+  cv.str.size = yasc_cif_dtext.size;
+  tok_str_add2(yasc_cheader, TOK_STR, &cv);
+  tok_str_add(yasc_cheader, TOK_LINEFEED);
+  dynarray_add(&yasc_piece_names, &nb_yasc_piece_names,
+               tcc_strdup(yasc_cif_dnames.size ? yasc_cif_dnames.data : ""));
+  if (pub)
+  {
+    t = yasc_cheader, yasc_cheader = yasc_cheader_pub, yasc_cheader_pub = t;
+    pn = yasc_piece_names, yasc_piece_names = yasc_piece_names_pub, yasc_piece_names_pub = pn;
+    npn = nb_yasc_piece_names, nb_yasc_piece_names = nb_yasc_piece_names_pub, nb_yasc_piece_names_pub = npn;
+  }
 }
 
 static void yasc_c_api_list_error(void)
@@ -3809,6 +4275,7 @@ static void yasc_export_piece(void)
   int prev2 = 0, ptr_quals = 0, c_arm = 0, c_skip = 0, c_const = 0, c_prev = 0;
   int c_sel = 0, c_next = 0; /* in `buf ? borrows(buf) :` (to its ':'); the word after an `@` dropped */
   int c_qskip = 0, c_qconst = 0; /* `const?`: its '?' to drop; the piece has one (its _Generic twin) */
+  int c_qpos = 0, c_pend = 0;    /* where the const goes back in C's prototype, and where its declarator ends */
   /* a struct's `alias st_atime = st_atim.tv_sec;`: left out of C's struct,
      a `#define` after the piece (c_mdefs) */
   int c_malias = 0;
@@ -3816,6 +4283,7 @@ static void yasc_export_piece(void)
   cstr_new(&c_mdefs);
   int c_noret = 0;            /* the `noreturn` of `@noreturn`: C gets __attribute__((__noreturn__)) */
   int c_unimpl = 0;           /* the `unimplemented` of `@unimplemented`: C gets __yasc_unimplemented("why") */
+  int c_ugroup = -1;          /* inside its ("why"): the parentheses open (-1: not in one) */
   /* the C header leaves out a default argument (`T p = d`, default_arg.c):
      the level of its parameter list while in one */
   int c_dflt = 0;
@@ -3850,25 +4318,23 @@ static void yasc_export_piece(void)
      tccpp.c): importers compile that line and get the macro, C headers carry
      it. A declaration there would only re-declare storage C cannot have. */
   {
-    int q = 0, brace = 0;
-    for (; q < str->len; q++)
-      if (tok_str_buf(str)[q] == TOK_constexpr)
-        break;
+    int constant = 0, brace = 0;
+    const int *r = tok_str_buf(str), *rs = r + str->len;
+    int u, up = 0;
+    /* token by token: the string also holds values, line numbers among them */
+    while (r < rs)
     {
-      const int *r = tok_str_buf(str), *rs = r + str->len;
-      int u, up = 0;
-      while (r < rs)
-      {
-        tok_get(&u, &r, &cv);
-        if (u == TOK_LINENUM)
-          continue;
-        if (u == '{' && up == ')')
-          brace = 1; /* a function's body: not an aggregate's `= {0}` */
-        up = u;
-      }
+      tok_get(&u, &r, &cv);
+      if (u == TOK_LINENUM)
+        continue;
+      if (u == TOK_constexpr)
+        constant = 1;
+      if (u == '{' && up == ')')
+        brace = 1; /* a function's body: not an aggregate's `= {0}` */
+      up = u;
     }
     /* a constexpr function goes on as an alias does (below) */
-    if (q < str->len && !brace)
+    if (constant && !brace)
     {
       tok_str_free(str);
       return;
@@ -3944,7 +4410,10 @@ static void yasc_export_piece(void)
       {
         CString names;
         CValue text;
-        if (yasc_alias_no_cdef) /* @assert's: after the include guard */
+        /* none: the alias's C text is elsewhere (@assert's after the include
+           guard, a `constexpr if` arm's in the arm), so it is no piece either:
+           a name without one would drop every piece (yasc_ymi_pieces) */
+        if (yasc_alias_no_cdef)
           yasc_alias_no_cdef = 0;
         else
         {
@@ -3957,11 +4426,11 @@ static void yasc_export_piece(void)
           tok_str_add(yasc_cheader, TOK_LINEFEED);
           tcc_free(yasc_alias_cdef);
           yasc_alias_cdef = NULL;
+          cstr_new(&names);
+          yasc_piece_declared(str, &names);
+          dynarray_add(&yasc_piece_names, &nb_yasc_piece_names, tcc_strdup(names.data));
+          cstr_free(&names);
         }
-        cstr_new(&names);
-        yasc_piece_declared(str, &names);
-        dynarray_add(&yasc_piece_names, &nb_yasc_piece_names, tcc_strdup(names.data));
-        cstr_free(&names);
       }
       tok_str_free(str);
       return;
@@ -4181,7 +4650,7 @@ static void yasc_export_piece(void)
     else if (c_qskip)
       c_qskip = 0, c_drop = 1;
     else if (yasc_cheader && t >= TOK_CONST1 && t <= TOK_CONST3 && yasc_peek(p, stop, NULL) == '?')
-      c_qskip = c_qconst = c_drop = 1;
+      c_qskip = c_qconst = c_drop = 1, c_qpos = yasc_cheader->len;
     /* `@discard` before a declaration: C asks for no result anyway */
     else if (c_next)
       c_next = 0, c_drop = 1;
@@ -4190,6 +4659,8 @@ static void yasc_export_piece(void)
       static const int attr[] = {TOK_ATTRIBUTE2, '(', '(', TOK_NORETURN2, ')', ')'};
       for (size_t k = 0; k < sizeof attr / sizeof attr[0]; k++)
         tok_str_add(yasc_cheader, attr[k]);
+      if (c_slot_open)
+        c_slot = yasc_cheader->len;
       c_noret = 0, c_drop = 1;
     }
     /* `@unimplemented("why")`: C reads __yasc_unimplemented("why"), which the
@@ -4208,7 +4679,11 @@ static void yasc_export_piece(void)
         tok_str_add(yasc_cheader, '(');
         tok_str_add2(yasc_cheader, TOK_STR, &empty);
         tok_str_add(yasc_cheader, ')');
+        if (c_slot_open)
+          c_slot = yasc_cheader->len; /* c_api(T) replaces what follows only */
       }
+      else
+        c_ugroup = 0;
       c_unimpl = 0, c_drop = 1;
     }
     else if (yasc_cheader && t == '@' && !in_body)
@@ -4344,6 +4819,14 @@ static void yasc_export_piece(void)
           yasc_c_api_list_error();
         else if (t == ',')
           c_list = 1;
+        /* the ("why") of __yasc_unimplemented closed: the declarator's slot
+           starts after it */
+        if (c_ugroup >= 0)
+        {
+          c_ugroup += t == '(' ? 1 : t == ')' ? -1 : 0;
+          if (!c_ugroup)
+            c_ugroup = -1, c_slot = yasc_cheader->len, c_slot_open = 1;
+        }
       }
       if (t >= TOK_CONST1 && t <= TOK_CONST3)
         c_const = 1;
@@ -4380,12 +4863,13 @@ static void yasc_export_piece(void)
     yasc_piece_declared(str, &names);
     /* C callers learn what `?` says (yasc_c_nonnull); a regular-C piece
        writes its own __yl_nonnull, having no `?` */
+    c_pend = yasc_cheader->len;
     if (!yasc_pending_c && names.data[0] && !strchr(names.data, ','))
     {
       if (yasc_pending_end == YASC_END_DECL && yasc_cheader->len &&
           tok_str_buf(yasc_cheader)[yasc_cheader->len - 1] == ';')
       {
-        yasc_cheader->len--;
+        c_pend = --yasc_cheader->len;
         yasc_c_nonnull(yasc_cheader, tok_alloc_const(names.data));
         tok_str_add(yasc_cheader, ';');
       }
@@ -4396,7 +4880,7 @@ static void yasc_export_piece(void)
       tok_str_add(yasc_cheader, ';');
     /* part of this piece (an umbrella picks the pieces by their names) */
     if (c_qconst && names.data[0] && !strchr(names.data, ','))
-      yasc_qconst_twin(yasc_cheader, tok_alloc_const(names.data));
+      yasc_qconst_twin(yasc_cheader, tok_alloc_const(names.data), c_start, c_qpos, c_pend);
     if (c_mdefs.size)
     {
       CValue mv;
@@ -4406,6 +4890,7 @@ static void yasc_export_piece(void)
       mv.str.size = c_mdefs.size;
       tok_str_add2(yasc_cheader, TOK_STR, &mv);
     }
+    yasc_c_guard_body(yasc_cheader, c_start, names.data);
     tok_str_add(yasc_cheader, TOK_LINEFEED);
     dynarray_add(&yasc_piece_names, &nb_yasc_piece_names, tcc_strdup(names.data));
     cstr_free(&names);
@@ -5326,11 +5811,17 @@ static void yasc_ymi_pieces(YBuf *out, char **names, int nb_names, const int *en
   }
 }
 
+/* NAME is a part of the module named OWNER (`OWNER.x`) */
+static int yasc_part_of(const char *owner, const char *name)
+{
+  const size_t n = strlen(owner);
+  return !strncmp(name, owner, n) && name[n] == '.';
+}
+
 /* NAME is a part of the module being compiled: `U.x` for module U */
 static int yasc_is_part(TCCState *s1, const char *name)
 {
-  const size_t n = strlen(s1->yasc_module);
-  return !strncmp(name, s1->yasc_module, n) && name[n] == '.';
+  return yasc_part_of(s1->yasc_module, name);
 }
 
 static const char *yasc_reexp_list(const char *name);
@@ -5344,29 +5835,140 @@ static int yasc_header_selects(TCCState *s1, const char *name)
   return !yasc_is_part(s1, name) && yasc_reexp_list(name) != NULL;
 }
 
-/* The parts IMPORTS reach ("+NAME" or NAME), into ORDER: a part after the
-   parts it imports.  At the TOP (the unit's own imports) also the modules it
-   re-exports by a name list (yasc_header_selects), not what they import. */
-static void yasc_header_parts(TCCState *s1, char **imports, int nb, YascLoaded ***order, int *nb_order, int top)
+/* The name list part OWNER's export block re-exports module NAME by (a
+   fresh "x,y"), or NULL: not by a list */
+static char *yasc_owner_list(YascLoaded *owner, const char *name)
+{
+  CString cs;
+  char *list;
+  int k, j;
+  for (k = 0; k < owner->nb_reexp && strcmp(owner->reexp[k]->name, name); k++)
+    ;
+  if (k == owner->nb_reexp || !owner->reexp_only || !owner->reexp_only[k])
+    return NULL;
+  cstr_new(&cs);
+  for (j = 0; j < owner->nb_reexp_only[k]; j++)
+  {
+    if (j)
+      cstr_ccat(&cs, ',');
+    cstr_cat(&cs, get_tok_str(owner->reexp_only[k][j], NULL), -1);
+  }
+  cstr_ccat(&cs, 0);
+  list = tcc_strdup(cs.data);
+  cstr_free(&cs);
+  return list;
+}
+
+/* What a C header holds of other modules: each one's interface, the name
+   list it holds of it (NULL: all) and the module whose import brought it,
+   which says the export block it lands in */
+typedef struct YascHdrParts
+{
+  YascLoaded **m;
+  char **list;
+  const char **root;
+  int nb;
+} YascHdrParts;
+
+/* The modules IMPORTS ("+NAME" or NAME) of OWNER (NULL: the unit) bring into
+   the header, into P: a part after the parts it imports.  The unit's parts
+   come whole, or the names the unit's name list re-exports, and so do the
+   parts they import.  A name list of another module (the unit's,
+   yasc_header_selects, or one in a part's export block) takes only those
+   names, and of that module's own parts the same names: an umbrella holds
+   them there, never what else it imports.  LIST: OWNER came by that list. */
+static void yasc_header_parts(TCCState *s1, char **imports, int nb, YascHdrParts *p, YascLoaded *owner,
+                              const char *list, const char *root)
 {
   int i, j;
   for (i = 0; i < nb; i++)
   {
     const char *name = imports[i] + (imports[i][0] == '+');
-    const int selected = top && yasc_header_selects(s1, name);
-    if (imports[i][0] == '~')
-      continue;
+    const char *r = root;
+    char *sel = NULL;
     YascLoaded *m;
-    if ((!yasc_is_part(s1, name) && !selected) || !(m = yasc_loaded_find(name)))
+    if (imports[i][0] == '~' || !(m = yasc_loaded_find(name)))
       continue;
-    for (j = 0; j < *nb_order && (*order)[j] != m; j++)
+    if (list)
+    {
+      if (!yasc_part_of(owner->name, name))
+        continue;
+      sel = tcc_strdup(list);
+    }
+    else if (!yasc_is_part(s1, name))
+    {
+      if (!owner && yasc_header_selects(s1, name))
+        sel = tcc_strdup(yasc_reexp_list(name));
+      else if (!owner || imports[i][0] != '+' || !(sel = yasc_owner_list(owner, name)))
+        continue;
+      if (!owner)
+        r = name;
+    }
+    else
+    {
+      const char *own = yasc_reexp_list(name);
+      sel = own ? tcc_strdup(own) : NULL;
+      r = name;
+    }
+    for (j = 0; j < p->nb && p->m[j] != m; j++)
       ;
-    if (j < *nb_order)
+    if (j < p->nb)
+    {
+      /* there already: by a list too, both lists */
+      if (sel && p->list[j])
+      {
+        char *both = tcc_malloc(strlen(p->list[j]) + strlen(sel) + 2);
+        sprintf(both, "%s,%s", p->list[j], sel);
+        tcc_free(p->list[j]);
+        p->list[j] = both;
+      }
+      tcc_free(sel);
       continue;
-    if (!selected)
-      yasc_header_parts(s1, m->imports, m->nb_imports, order, nb_order, 0);
-    dynarray_add(order, nb_order, m);
+    }
+    /* a part of the unit brings its own parts whole, as it is written */
+    yasc_header_parts(s1, m->imports, m->nb_imports, p, m, yasc_is_part(s1, name) ? NULL : sel, r);
+    dynarray_add(&p->m, &p->nb, m);
+    p->list = tcc_realloc(p->list, p->nb * sizeof(char *));
+    p->root = tcc_realloc(p->root, p->nb * sizeof(char *));
+    p->list[p->nb - 1] = sel;
+    p->root[p->nb - 1] = r;
   }
+}
+
+/* Module NAME, or one it re-exports, declares a word of WORDS (comma-joined):
+   its header is what C reads that word from.  Not loaded: it may. */
+static int yasc_module_declares_any(const char *name, const char *words, int depth)
+{
+  YascLoaded *m = yasc_loaded_find(name);
+  int i;
+  if (!m || depth > 16)
+    return 1;
+  for (i = 0; i < m->nb_own; i++)
+  {
+    const char *w = get_tok_str(yasc_ns_plain_tok(m->own[i]), NULL);
+    if (yasc_in_list(words, w, strlen(w)))
+      return 1;
+  }
+  for (i = 0; i < m->nb_cx; i++)
+  {
+    const char *w = get_tok_str(m->cx[i], NULL);
+    if (yasc_in_list(words, w, strlen(w)))
+      return 1;
+  }
+  for (i = 0; i < m->nb_reexp; i++)
+    if (yasc_module_declares_any(m->reexp[i]->name, words, depth + 1))
+      return 1;
+  return 0;
+}
+
+/* Module NAME is one of P's */
+static int yasc_header_has(const YascHdrParts *p, const char *name)
+{
+  int i;
+  for (i = 0; i < p->nb; i++)
+    if (!strcmp(p->m[i]->name, name))
+      return 1;
+  return 0;
 }
 
 /* S, unless it is in LIST already: then 0 */
@@ -5468,18 +6070,28 @@ static char *yasc_header_path(TCCState *s1, const char *dir, int priv)
    public directory, plus the private prefix when it is the internal header.
    The internal C header of the importer (WANT_PRIVATE) takes module NAME's
    internal header when it has one (with both blocks, the one that says all);
-   an installed header takes NAME's installed one when it has one. */
-static void yasc_header_module_include(CString *cs, const char *name, int want_private)
+   an installed header takes NAME's installed one when it has one.  Left out
+   when SEEN (the C includes already written) has that header. */
+static void yasc_header_module_include(CString *cs, const char *name, int want_private, char **seen, int nb_seen)
 {
   YascLoaded *m = yasc_loaded_find(name);
   int priv = m && (m->is_private || (want_private && m->has_private));
   const char *prefix = priv ? yasc_header_private_prefix(tcc_state) : NULL;
+  CString h;
+  int i;
 
-  cstr_cat(cs, "#include <", -1);
+  cstr_new(&h);
+  cstr_ccat(&h, '<');
   if (prefix)
-    cstr_cat(cs, prefix, -1), cstr_ccat(cs, '/');
-  yasc_header_relname(cs, name, priv);
-  cstr_cat(cs, ">\n", -1);
+    cstr_cat(&h, prefix, -1), cstr_ccat(&h, '/');
+  yasc_header_relname(&h, name, priv);
+  cstr_ccat(&h, '>');
+  cstr_ccat(&h, 0);
+  for (i = 0; i < nb_seen && strcmp(seen[i], h.data); i++)
+    ;
+  if (i == nb_seen)
+    yasc_header_include(cs, h.data);
+  cstr_free(&h);
 }
 
 /* NAME is re-exported by the private export block */
@@ -5512,6 +6124,16 @@ static const char *yasc_reexp_list(const char *name)
   return NULL;
 }
 
+/* The line of the import that re-exports part NAME by a name list, or 0 */
+static int yasc_reexp_line(const char *name)
+{
+  int i;
+  for (i = 0; i < nb_yasc_reexp_lists; i++)
+    if (!strcmp(yasc_reexp_lists[i], name))
+      return yasc_reexp_lines[i];
+  return 0;
+}
+
 /* WORD (LEN bytes) is one of the comma-joined LIST */
 static int yasc_in_list(const char *list, const char *word, size_t len)
 {
@@ -5542,39 +6164,6 @@ static int yasc_any_in_list(const char *list, const char *names)
   return 0;
 }
 
-/* The pieces of part M's C TEXT (NB of them, NAMES and ENDS) that declare a
-   name of LIST, into OWN.  A piece that names a piece left out cannot be
-   compiled by C (`div` without `div_t`): that is an error. */
-static void yasc_part_text_selected(CString *own, YascLoaded *m, const char *text, char **names, const int *ends,
-                                    int nb, const char *list)
-{
-  int i, j, start;
-  for (i = 0, start = 0; i < nb; start = ends[i++])
-  {
-    const char *p, *stop = text + ends[i];
-    if (!yasc_any_in_list(list, names[i]))
-      continue;
-    /* what it names of the pieces left out */
-    for (p = text + start; p < stop;)
-    {
-      const char *w = p;
-      if (!(isalpha((unsigned char)*p) || *p == '_'))
-      {
-        p++;
-        continue;
-      }
-      while (p < stop && (isalnum((unsigned char)*p) || *p == '_'))
-        p++;
-      for (j = 0; j < nb; j++)
-        if (j != i && !yasc_any_in_list(list, names[j]) && yasc_in_list(names[j], w, p - w))
-          tcc_error("-fmodule-header: the name list re-exports '%s' of '%s', whose declaration uses '%.*s': list it "
-                    "too",
-                    names[i], m->name, (int)(p - w), w);
-    }
-    cstr_cat(own, text + start, ends[i] - start);
-  }
-}
-
 /* The c_header text of a part re-exported by a name list: what a line of a
    block is.  The compiler writes a constant as `#define N V` + `#pragma tcc
    yasc_constexpr N`, a `constexpr if` as `#if`/`#elif`/`#else`/`#endif`
@@ -5583,7 +6172,7 @@ static void yasc_part_text_selected(CString *own, YascLoaded *m, const char *tex
 enum
 {
   YCH_COND,  /* #if, #elif, #else, #endif */
-  YCH_CONST, /* a constant: comes with any name of the part */
+  YCH_CONST, /* a constant: comes when listed or needed */
   YCH_NAMED, /* declares NAME: comes when needed */
   YCH_OTHER  /* not the compiler's: the block is hand-written */
 };
@@ -5722,11 +6311,110 @@ static void yasc_ch_need_words(CString *needed, const char *text, int len)
   }
 }
 
-/* The c_header text of part M re-exported by LIST into CS: its constants
-   (they come with any name of it), the typedefs and macros of its `constexpr
-   if` groups that a listed name or a declaration kept (SELECTED, the part's
-   declarations already chosen) needs, and a hand-written block only when it
-   defines such a name.  An importer of the umbrella gets the names it lists. */
+/* A word of TEXT (to STOP) that only a piece of part M left out declares
+   (NAMES, not KEEP): C cannot compile the piece NAME is in (`div` without
+   `div_t`).  An error on the line of the import, which does not stop the
+   declaration being read when the header is written (the next import, say). */
+static void yasc_part_needs_left_out(YascLoaded *m, const char *name, const char *text, const char *stop,
+                                     char **names, const char *keep, int nb)
+{
+  const char *p;
+  int j;
+  for (p = text; p < stop;)
+  {
+    const char *w = p;
+    if (!(isalpha((unsigned char)*p) || *p == '_'))
+    {
+      p++;
+      continue;
+    }
+    while (p < stop && (isalnum((unsigned char)*p) || *p == '_'))
+      p++;
+    for (j = 0; j < nb; j++)
+      if (!keep[j] && yasc_in_list(names[j], w, p - w))
+      {
+        int saved = file ? file->line_num : 0, line = yasc_reexp_line(m->name);
+        if (file && line)
+          file->line_num = line;
+        tcc_error_noabort("-fmodule-header: the name list re-exports '%s' of '%s', whose declaration uses '%.*s': "
+                          "list it too",
+                          name, m->name, (int)(p - w), w);
+        if (file)
+          file->line_num = saved;
+        return;
+      }
+  }
+}
+
+/* The pieces of part M's C TEXT (NB of them, NAMES and ENDS) that declare a
+   name of LIST, into OWN.  A `constexpr if` group's typedefs
+   (yasc_cif_decl_piece) come as its constants do: those a listed name or a
+   kept declaration needs, under the group's #if lines. */
+static void yasc_part_text_selected(CString *own, YascLoaded *m, const char *text, char **names, const int *ends,
+                                    int nb, const char *list)
+{
+  YascChUnit **units = tcc_mallocz(nb * sizeof *units);
+  int *nb_units = tcc_mallocz(nb * sizeof *nb_units), i, j, start, changed = 1;
+  char *group = tcc_mallocz(nb), *keep = tcc_mallocz(nb);
+  CString needed;
+
+  cstr_new(&needed);
+  cstr_ccat(&needed, 0);
+  needed.size--;
+  yasc_ch_need_words(&needed, list, strlen(list));
+  for (i = 0, start = 0; i < nb; start = ends[i++])
+  {
+    group[i] = !strncmp(text + start, "#if ", 4) && yasc_ch_units(text + start, ends[i] - start, &units[i], &nb_units[i]);
+    keep[i] = !group[i] && yasc_any_in_list(list, names[i]);
+    if (keep[i])
+      yasc_ch_need_words(&needed, text + start, ends[i] - start);
+  }
+  /* the groups' typedefs those need, and what they need, until nothing changes */
+  while (changed)
+  {
+    changed = 0;
+    for (i = 0; i < nb; i++)
+      for (j = 0; group[i] && j < nb_units[i]; j++)
+      {
+        YascChUnit *u = &units[i][j];
+        if (u->keep || u->kind != YCH_NAMED || !yasc_in_list(needed.data, u->name, strlen(u->name)))
+          continue;
+        u->keep = keep[i] = changed = 1;
+        yasc_ch_need_words(&needed, u->at, u->len);
+      }
+  }
+  for (i = 0, start = 0; i < nb; start = ends[i++])
+  {
+    if (!keep[i])
+      continue;
+    if (!group[i])
+    {
+      yasc_part_needs_left_out(m, names[i], text + start, text + ends[i], names, keep, nb);
+      cstr_cat(own, text + start, ends[i] - start);
+      continue;
+    }
+    for (j = 0; j < nb_units[i]; j++)
+      if (units[i][j].keep || units[i][j].kind == YCH_COND)
+      {
+        if (units[i][j].keep)
+          yasc_part_needs_left_out(m, units[i][j].name, units[i][j].at, units[i][j].at + units[i][j].len, names,
+                                   keep, nb);
+        cstr_cat(own, units[i][j].at, units[i][j].len);
+      }
+  }
+  for (i = 0; i < nb; i++)
+    tcc_free(units[i]);
+  tcc_free(units);
+  tcc_free(nb_units);
+  tcc_free(group);
+  tcc_free(keep);
+  cstr_free(&needed);
+}
+
+/* The c_header text of part M re-exported by LIST into CS: the constants,
+   and the typedefs and macros of its `constexpr if` groups, that a listed
+   name or a declaration kept (SELECTED, the part's declarations already
+   chosen) needs, and a hand-written block only when it defines such a name.  An importer of the umbrella gets the names it lists. */
 static void yasc_c_header_selected(CString *cs, YascLoaded *m, const char *list, const char *selected)
 {
   CString needed;
@@ -5769,13 +6457,6 @@ static void yasc_c_header_selected(CString *cs, YascLoaded *m, const char *list,
         p = nl ? nl + 1 : end;
       }
     }
-    else
-      for (j = 0; j < nb_units[i]; j++)
-        if (units[i][j].kind == YCH_CONST)
-        {
-          units[i][j].keep = 1;
-          yasc_ch_need_words(&needed, units[i][j].at, units[i][j].len);
-        }
   }
   /* what is kept needs more of it, until nothing changes */
   while (changed)
@@ -5787,7 +6468,8 @@ static void yasc_c_header_selected(CString *cs, YascLoaded *m, const char *list,
       for (j = 0; j < nb_units[i]; j++)
       {
         YascChUnit *u = &units[i][j];
-        if (u->keep || u->kind != YCH_NAMED || !yasc_in_list(needed.data, u->name, strlen(u->name)))
+        if (u->keep || (u->kind != YCH_NAMED && u->kind != YCH_CONST) ||
+            !yasc_in_list(needed.data, u->name, strlen(u->name)))
           continue;
         changed = 1;
         if (!hand[i])
@@ -5871,8 +6553,10 @@ static void yasc_header_write_kind(TCCState *s1, int kind)
   CString cs, own;
   YBuf out = {0};
   char *path, *guard, *base, **seen = NULL, **mods = NULL;
-  int nb_seen = 0, nb_mods = 0, nb_parts = 0, i, j, attrs, unimpl, priv_file;
-  YascLoaded **parts = NULL;
+  int nb_seen = 0, nb_mods = 0, nb_parts, i, j, attrs, unimpl, priv_file;
+  YascHdrParts hp = {0};
+  YascLoaded **parts;
+  char **sel_text, **sel_words;
   const char *m;
   TokenString *stream = kind == YASC_HDR_PRIVATE ? yasc_cheader
                         : (kind == YASC_HDR_PUBLIC || (yasc_levels_used & YASC_LVL_PUBLIC)) ? yasc_cheader_pub
@@ -5881,31 +6565,62 @@ static void yasc_header_write_kind(TCCState *s1, int kind)
                         : kind == YASC_HDR_PUBLIC ? yasc_cinc_pub_used
                                                   : yasc_cinc_used;
 
-  yasc_header_parts(s1, yasc_module_imports, nb_yasc_module_imports, &parts, &nb_parts, 1);
+  yasc_header_parts(s1, yasc_module_imports, nb_yasc_module_imports, &hp, NULL, NULL, NULL);
+  parts = hp.m;
+  nb_parts = hp.nb;
   for (i = 0; i < nb_parts; i++)
     if (!parts[i]->c_text)
       tcc_error("-fmodule-header: the interface of '%s' has no C declarations, which the C header of '%s' holds: "
                 "compile '%s' with -fmodule-header= too",
                 parts[i]->name, s1->yasc_module, parts[i]->name);
+  /* a part re-exported by a name list: the pieces of those names, from both
+     of its blocks, and the words they and its c_header text it needs name
+     (the headers of its imports come only for those) */
+  sel_text = tcc_mallocz((nb_parts + 1) * sizeof(char *));
+  sel_words = tcc_mallocz((nb_parts + 1) * sizeof(char *));
+  for (i = 0; i < nb_parts; i++)
+  {
+    YascLoaded *pm = parts[i];
+    const char *list = hp.list[i];
+    CString sel, words;
+    if (!list)
+      continue;
+    cstr_new(&sel);
+    if (pm->c_text && pm->nb_pieces)
+      yasc_part_text_selected(&sel, pm, pm->c_text, pm->piece_names, pm->piece_end, pm->nb_pieces, list);
+    if (pm->c_text_priv && pm->nb_pieces_priv)
+      yasc_part_text_selected(&sel, pm, pm->c_text_priv, pm->piece_names_priv, pm->piece_end_priv,
+                              pm->nb_pieces_priv, list);
+    cstr_ccat(&sel, 0);
+    cstr_new(&words);
+    cstr_ccat(&words, 0);
+    words.size--;
+    yasc_ch_need_words(&words, sel.data, sel.size - 1);
+    if (pm->c_header[0])
+    {
+      CString ch;
+      cstr_new(&ch);
+      yasc_c_header_selected(&ch, pm, list, sel.data);
+      yasc_ch_need_words(&words, ch.data, ch.size);
+      cstr_free(&ch);
+    }
+    sel_text[i] = tcc_strdup(sel.data);
+    sel_words[i] = tcc_strdup(words.data);
+    cstr_free(&sel);
+    cstr_free(&words);
+  }
   cstr_new(&own);
   /* the parts' declarations this header holds, then its own */
   for (i = 0; i < nb_parts; i++)
   {
     YascLoaded *pm = parts[i];
-    const char *pt = pm->c_text, *pp = pm->c_text_priv, *list = yasc_reexp_list(pm->name);
-    const int here = kind == YASC_HDR_ONLY || (kind == YASC_HDR_PRIVATE) == yasc_priv_reexported(pm->name);
+    const char *pt = pm->c_text, *pp = pm->c_text_priv, *list = hp.list[i];
+    const int here = kind == YASC_HDR_ONLY || (kind == YASC_HDR_PRIVATE) == yasc_priv_reexported(hp.root[i]);
     if (list)
     {
-      /* re-exported by a name list: the pieces of those names, from both of
-         the part's blocks, where the umbrella's block puts them */
+      /* where the umbrella's block puts them */
       if (here)
-      {
-        if (pt && pm->nb_pieces)
-          yasc_part_text_selected(&own, pm, pt, pm->piece_names, pm->piece_end, pm->nb_pieces, list);
-        if (pp && pm->nb_pieces_priv)
-          yasc_part_text_selected(&own, pm, pp, pm->piece_names_priv, pm->piece_end_priv, pm->nb_pieces_priv,
-                                  list);
-      }
+        cstr_cat(&own, sel_text[i], -1);
       continue;
     }
     if (here)
@@ -5993,17 +6708,17 @@ static void yasc_header_write_kind(TCCState *s1, int kind)
     for (j = 0; j < parts[i]->nb_imports; j++)
     {
       const char *n = parts[i]->imports[j] + (parts[i]->imports[j][0] == '+');
-      if (parts[i]->imports[j][0] == '~')
+      if (parts[i]->imports[j][0] == '~' || (hp.list[i] && !yasc_module_declares_any(n, sel_words[i], 0)))
         continue;
-      if (!yasc_is_part(s1, n) && yasc_once(&mods, &nb_mods, n))
-        yasc_header_module_include(&cs, n, priv_file);
+      if (!yasc_is_part(s1, n) && !yasc_header_has(&hp, n) && yasc_once(&mods, &nb_mods, n))
+        yasc_header_module_include(&cs, n, priv_file, seen, nb_seen);
     }
   for (i = 0; i < nb_yasc_module_imports; i++)
   {
     const char *n = yasc_module_imports[i] + (yasc_module_imports[i][0] == '+');
     if (!yasc_is_part(s1, n) && !yasc_header_selects(s1, n) && yasc_header_wants_import(kind, n) &&
         yasc_once(&mods, &nb_mods, n))
-      yasc_header_module_include(&cs, n, priv_file);
+      yasc_header_module_include(&cs, n, priv_file, seen, nb_seen);
   }
   /* bool, true and false are yasc words; C before C23 has them from
      <stdbool.h>, so a header that uses them includes it */
@@ -6025,23 +6740,14 @@ static void yasc_header_write_kind(TCCState *s1, int kind)
     for (i = 0; i < nb_parts; i++)
     {
       YascLoaded *pm = parts[i];
-      const char *list = yasc_reexp_list(pm->name);
+      const char *list = hp.list[i];
       if (!pm->c_header[0])
         continue;
       cstr_cat(&blocks, "\n", -1);
       if (list)
       {
         /* a name list: what those names need of it */
-        CString sel;
-        cstr_new(&sel);
-        if (pm->c_text && pm->nb_pieces)
-          yasc_part_text_selected(&sel, pm, pm->c_text, pm->piece_names, pm->piece_end, pm->nb_pieces, list);
-        if (pm->c_text_priv && pm->nb_pieces_priv)
-          yasc_part_text_selected(&sel, pm, pm->c_text_priv, pm->piece_names_priv, pm->piece_end_priv,
-                                  pm->nb_pieces_priv, list);
-        cstr_ccat(&sel, 0);
-        yasc_c_header_selected(&blocks, pm, list, sel.data);
-        cstr_free(&sel);
+        yasc_c_header_selected(&blocks, pm, list, sel_text[i]);
       }
       else
         cstr_cat(&blocks, pm->c_header, -1);
@@ -6072,6 +6778,16 @@ static void yasc_header_write_kind(TCCState *s1, int kind)
   cstr_free(&own);
   tcc_free(seen);
   tcc_free(mods);
+  for (i = 0; i < hp.nb; i++)
+  {
+    tcc_free(hp.list[i]);
+    tcc_free(sel_text[i]);
+    tcc_free(sel_words[i]);
+  }
+  tcc_free(sel_text);
+  tcc_free(sel_words);
+  tcc_free(hp.list);
+  tcc_free(hp.root);
   tcc_free(parts);
   yasc_write_if_changed(path, &out, "module header");
   tcc_free(path);
@@ -6199,6 +6915,8 @@ static void yasc_module_reset_keep_ns(void)
   yasc_levels_used = yasc_blocks_seen = yasc_pending_level = yasc_check_pub = 0;
   dynarray_reset(&yasc_priv_reexports, &nb_yasc_priv_reexports);
   dynarray_reset(&yasc_reexp_lists, &nb_yasc_reexp_lists);
+  tcc_free(yasc_reexp_lines);
+  yasc_reexp_lines = NULL;
   dynarray_reset(&yasc_piece_names, &nb_yasc_piece_names);
   dynarray_reset(&yasc_piece_names_pub, &nb_yasc_piece_names_pub);
   /* the Syms belong to the symbol table: free only the array */

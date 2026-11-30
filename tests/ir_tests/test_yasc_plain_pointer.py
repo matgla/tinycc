@@ -2,11 +2,11 @@
 
 But a parameter's own pointer (the last '*' before its name) is a view unless
 it says owned or borrows(...); its inner levels still say it.  A local
-pointer variable likewise is a `?view` unless its function owns it
+pointer variable likewise is a view, never null unless it says `?`, unless its function owns it
 (gives it an owned value, frees it, stores or returns it as owned): then the
 error says owned.  A struct or union member's own pointer and its inner levels
 are views too (test_yasc_member_view_default.py).  An array of pointers, a
-local's inner level and a static local still say it.  `maybe`, `out`
+local's inner level and a static local still say it.  `?`, `out`
 and `drop` combine with either.  The rule covers every place
 a pointer type is written -- parameters, returns, members, globals, locals,
 typedefs, casts, compound literals, sizeof -- in yasc code only: a regular-C
@@ -82,7 +82,7 @@ ANNOTATED = {
     "array_decay_and_string": "int f(void) { char b[4] = undefined; char * p = b; const char * s = \"x\"; return p != s; }",
     "address_of": "int f(void) { int x = 1; int * p = &x; return *p; }",
     "local": "int f(char *s) { const char *p = s; char b[2] = undefined; char *q = b; q[0] = *p; return q[0]; }",
-    "local_maybe": "int f(void) { int *p = nullptr; return p != nullptr; }",
+    "local_maybe": "int f(void) { int *?p = nullptr; return p != nullptr; }",
 }
 
 
@@ -161,25 +161,28 @@ FOR_INIT = """\
 char *?borrows(s) next(char *?s);
 void free(drop void *?owned p);
 void *?owned(free) malloc(unsigned long n);
-int f(char *?s) { int n = 0; for (char *t = next(s); t; t = next(nullptr)) n += *t; return n; }
+int f(char *?s) { int n = 0; for (char *?t = next(s); t; t = next(nullptr)) n += *t; return n; }
 int g(void) { for (char *p = malloc(4); p; ) { free(p); break; } return 0; }
-int h(char *?s) { for (char *?view t = s; t; t = nullptr) return *t; return 0; }"""
+int h(char *s) { for (char *view t = s; *t; t++) return *t; return 0; }"""
 
 
 def test_for_init_local_is_a_local(tmp_path):
     """a pointer declared in a for-init is a local like any other: a view
-    maybe by default, owned when its function owns it, `?view` redundant"""
+    (never null unless it says `?`) by default, owned when its function owns
+    it, `view` redundant"""
     proc = _compile(tmp_path, FOR_INIT, "-std=yasc")
     assert proc.returncode != 0, proc.stderr
     assert "t.c:4:" not in proc.stderr, proc.stderr
     assert "t.c:5: error: plain pointer in yasc: 'p' owns what it points at, say owned" in proc.stderr, proc.stderr
-    assert "t.c:6: warning: a local's pointer is a view that may be null unless the function owns it: drop 'view'" in proc.stderr, proc.stderr
+    assert "t.c:6: warning: a local's pointer is a view unless the function owns it: drop 'view'" in proc.stderr, proc.stderr
 
 
 def test_local_view_is_redundant(tmp_path):
-    """`?view` on a local pointer's own '*' says what it is anyway
-    (-Wredundant-view, fix-it: `*?`); `view` alone says more (never
-    null), and an array of them, an inner level or a static say it"""
+    """`view` on a local pointer's own '*' says what it is anyway: a plain
+    local is a view, never null (-Wredundant-view, fix-it: drop it); `*?`
+    is what lets it hold null, and `*?view` says no more than `*?`.  An array
+    of them, an inner level and a static are views too: `view` there is
+    redundant as well"""
     body = """\
 int f(char *s) {
   const char *view p = s;
@@ -191,15 +194,18 @@ int f(char *s) {
 }"""
     proc = _compile(tmp_path, body, "-std=yasc", "-fdiagnostics-parseable-fixits")
     assert proc.returncode == 0, proc.stderr
-    msg = "warning: a local's pointer is a view that may be null unless the function owns it: drop 'view'"
+    msg = "warning: a local's pointer is a view unless the function owns it: drop 'view'"
     lines = [l for l in proc.stderr.splitlines() if msg in l]
-    assert lines == [f"{tmp_path / 't.c'}:3: {msg}"], proc.stderr
+    assert lines == [f"{tmp_path / 't.c'}:{n}: {msg}" for n in (2, 3, 5)], proc.stderr
+    assert 'fix-it:"' + str(tmp_path / "t.c") + '":{2:15-2:20}:""' in proc.stderr, proc.stderr
     assert 'fix-it:"' + str(tmp_path / "t.c") + '":{3:16-3:21}:""' in proc.stderr, proc.stderr
-    # never null: a maybe value stored there is an error
-    proc = _compile(tmp_path, "int f(const char *?s) { const char *view p = s; return *p; }", "-std=yasc",
+    assert f"t.c:4: warning: an element's pointer is a view unless it says owned: drop 'view'" in proc.stderr, proc.stderr
+    assert f"t.c:6: warning: a static's pointer is a view unless it says owned: drop 'view'" in proc.stderr, proc.stderr
+    # never null: a maybe value stored in a plain local is an error
+    proc = _compile(tmp_path, "int f(char *?s) { const char *p = s; return *p; }", "-std=yasc",
                     "-Wlifetime")
     assert proc.returncode != 0 and "may be null" in proc.stderr, proc.stderr
-    proc = _compile(tmp_path, "int f(const char *?s) { const char *p = s; return p ? *p : 0; }", "-std=yasc",
+    proc = _compile(tmp_path, "int f(char *?s) { const char *?p = s; return p ? *p : 0; }", "-std=yasc",
                     "-Wlifetime")
     assert proc.returncode == 0 and proc.stderr == "", proc.stderr
     proc = _compile(tmp_path, body, "-std=yasc", "-Wno-redundant-view")
@@ -280,7 +286,7 @@ def test_regular_c_macro_defines_functions(tmp_path, opt):
 #include "h.h"
 DEFINE(one) { (void)result; reg_one(); }
 DEFINE(two) { (void)result; reg_two(); }
-int first(const char *s) { return FIRST(s); }"""
+int first(char *s) { return FIRST(s); }"""
     proc = _compile_strict(tmp_path, body, FN_MACRO_HEADER, opt)
     assert proc.returncode == 0, proc.stderr
     assert [line for line in proc.stderr.splitlines() if "error" in line or "warning" in line] == []
@@ -354,7 +360,7 @@ def test_regular_c_pointer_is_unchecked(tmp_path):
 #include "h.h"
 int f(char *s)
 {
-  char *view a = unsafe(find(s, 'a'));
+  char *a = unsafe(find(s, 'a'));
   char *?b = unsafe(find(s, 'b'));
   cstr c = find(s, 'c');
   return *a + (b != nullptr) + unsafe(*c);

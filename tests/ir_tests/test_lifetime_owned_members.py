@@ -18,7 +18,7 @@ LEVELS = ["-O0", "-O1", "-O2", "-Os"]
 PRELUDE = """\
 void *?owned malloc(unsigned n);
 void free(drop void *?owned p);
-int use(char *p);
+@discard int use(char *p);
 struct box { char *owned buf; int n; };
 struct box *borrows(static) holder(void);
 """

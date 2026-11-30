@@ -4,7 +4,7 @@
 module shapes;
 import geom;
 
-export {
+export public { /* the installed C header: yasc_module_c_main.c includes it */
   typedef struct rect { geom.point_t lo, hi; } rect_t;
   int rect_area(rect_t r);
   rect_t rect_shift(rect_t r, geom.point_t d);

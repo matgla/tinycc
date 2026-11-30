@@ -60,6 +60,7 @@ it says so itself, which is why `<stdio.h>` keeps working. In regular C,
 
 ```c
 const char *greeting = "hello, yasc";
+@discard(printf("%s\n", greeting));
 ```
 
 In yasc a pointer either **owns** its target (`owned`: it must be freed or
@@ -73,12 +74,14 @@ name) is a view unless it says `owned`, since the least a function can do
 with it -- look -- is the default. `int len(char *s)` borrows `s`.
 A local pointer variable, like `greeting`, is a view too unless its
 function owns it (gives it a `malloc` result, frees it, hands it on as
-owned); then the compiler says "'p' owns what it points at, say owned". A
-local view may hold null: what it holds is what flows into it, and the
-checks follow that. `T *view p` on a local says more -- never null -- but
-`view` on a parameter, or `?view` on a local, says nothing new and
-draws a warning (-Wredundant-view). Inner levels still say it: `main`'s
-`const char *view *argv`.
+owned); then the compiler says "'p' owns what it points at, say owned".
+Like every pointer without `?`, a local view is never null: one that may
+hold null says so, `const char *?p`, and storing null or a pointer that
+may be null in a plain one is an error, "a pointer that may be null is
+stored in 'p', which is not '?'". `view` on a parameter or a local says
+nothing new and draws a warning (-Wredundant-view). Inner levels are views
+too unless they say `owned`: `main`'s `char **argv` is
+`char *view *view argv`.
 
 A view parameter is read-only, every level of it, unless it says `inout`
 or `out`: `main`'s `argv` can neither reassign `argv[i]` nor write the
@@ -86,6 +89,14 @@ strings, and needs no `const` for it (one written there draws a warning,
 -Wredundant-const). A local you only read through is `const T *p`.
 
 A string literal, an array decaying to a pointer, and `&x` are views.
+
+yasc wants every function's result used. A call whose value the statement
+drops is a warning, "ignoring return value of 'printf': use it or write
+@discard(...)". `@discard(f())` says dropping it is meant, as for
+`printf`'s character count above; a declaration that says `@discard`
+(`@discard int slot_close(...)`, chapter 10) lets every call drop it. An
+owned result is never dropped: `@discard(mem_strdup(s))` is still a leak
+(chapter 3).
 
 ## 2. Ownership
 
@@ -213,7 +224,8 @@ How to fix each:
   alone is not. Calling a function that may change `*q` (its parameter says
   `inout`) or assigning `q` again means testing `q->next` again.
 - **Owned result discarded:** keep what an owned function returns, or free
-  it.
+  it. `@discard(...)` says a plain result is not needed; it does not excuse
+  a lost allocation.
 - **A view into an owned parameter:** only an owner may free.
   `mem_free(borrowed)` would free someone else's memory.
 - **`out` read before written:** an `out` parameter is for the callee to
@@ -342,7 +354,7 @@ static !char *owned make_label(char *num)
   errdefer mem_free(buf);
   if (v == 0)
     return error.Empty;   /* buf is freed */
-  snprintf(borrow(buf), 32, "item-%d", v);
+  @discard(snprintf(borrow(buf), 32, "item-%d", v));
   return buf;             /* buf goes to the caller */
 }
 ```
@@ -364,7 +376,7 @@ it is. Three rules decide how its pointers behave.
 yasc does not guess. An unchecked pointer can be held, copied, compared
 and handed back to C freely; it becomes an `owned`, `view` or `borrows`
 pointer only where the code vouches for it, with `unsafe(...)`:
-`const char *view name = unsafe(counter_name(borrow(c)));`. Without it that
+`const char *name = unsafe(counter_name(borrow(c)));`. Without it that
 is an error, "a pointer from regular C becomes a view here: write
 unsafe(...)" (`-Wunchecked`). Null needs no vouching. Pointers written in
 a C macro (`COUNTER_NONE`, `NULL`) are unchecked too. yasc code itself
@@ -410,7 +422,7 @@ directly:
 
 ```c
 char *?owned s = strdup(name);   /* the yasc way */
-char *view t = strdup(name);          /* warns: never freed */
+char *t = strdup(name);          /* warns: never freed */
 char *owned u = malloc(n);            /* warns: may be null */
 ```
 
@@ -624,7 +636,7 @@ int i;
 for (i = 0; i < N; i++)
   copy[i] = mem_strdup(words[i]);   /* every element owns a string (or is null) */
 for (i = 0; i < N; i++)
-  if (copy[i])                      /* each one is maybe: test it */
+  if (copy[i])                      /* each one may be null: test it */
     ...
 for (i = 0; i < N; i++)
   mem_free(copy[i]);                /* every element is freed: no leak */
@@ -651,14 +663,16 @@ declares `slots.c`'s functions in yasc:
 
 ```c
 int ?owned(slot_close) slot_open(int which);  /* -1 when it fails */
-int slot_close(int drop ?owned(slot_close) h);
+@discard int slot_close(int drop ?owned(slot_close) h);  /* -1: was not open */
 int slot_read(int view h);
 ```
 
 `owned(slot_close)` names the function that releases the handle, and `?`
 means it may be invalid. For an int, invalid means `< 0`, so `h < 0`,
 `h == -1` and `h >= 0` are the tests (`if (h)` is not: 0 is a valid
-handle). The rules are the pointer rules: close it on every path (`defer
+handle). `@discard` on `slot_close` lets a call drop its result, as
+`defer slot_close(h);` does: the -1 it gives back for a handle that was not
+open says nothing the caller needs. The rules are the pointer rules: close it on every path (`defer
 slot_close(h);`), do not close it twice, test it before passing it to a
 `view` parameter. An array of handles follows the same loops as an array of
 pointers. YasOS's libc declares `open`, `close`, `read`, `write`, `socket`,
@@ -760,7 +774,7 @@ void set_int(inout struct value *v, long n)
 }
 ```
 
-A call that may write through `v` (an `inout struct value *view`
+A call that may write through `v` (an `inout struct value *`
 parameter) forgets what was known about `v->k`: test it again after it. A
 `switch` on the tag with no `default` must handle every variant. A copy of
 the tag works too (`enum vkind k = v->k; switch (k)`) while neither changes.
@@ -826,9 +840,11 @@ T *owned p          owns *p: free it or hand it on, once
 T *view p           borrows *p: never frees
 borrow(p)  move(p)   an owned p lent / handed over (also to a C function)
 T *?owned p    may be null: test it before *p
-inout T *view p     the callee may write *p (a view parameter's *p is read-only without it)
-out T *view p       the callee writes *p
+T *?p               a view that may be null: test it before *p
+inout T *p          the callee may write *p (a view parameter's *p is read-only without it)
+out T *p            the callee writes *p
 drop T *owned p     the callee consumes p
+@discard(f())        drop f's result on purpose (never an owned one)
 defer STMT;          run STMT when the scope is left
 !T f(void)           a T or an error
 return error.NAME;   fail

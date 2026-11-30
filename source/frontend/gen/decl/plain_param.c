@@ -349,14 +349,14 @@ void yasc_pp_local_end(int mark, int tok, int keep)
 
 /* the local declarator just read declares TYPE, an automatic variable when
    KEEP: `view` on its own pointer says what a plain one is
-   (-Wredundant-view).  `view maybe` says more (`* maybe` is enough), and so
-   does `restrict view`. */
+   (-Wredundant-view), and so does `*?view` (`*?` is that, may be null).
+   `restrict view` says more. */
 void yasc_pp_redundant_view(CType *type, int keep)
 {
   const int line = yasc_pp_view_line;
   yasc_pp_view_line = 0;
   if (!line || !keep || (type->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !tcc_warn_wanted(warn_redundant_view) ||
-      (type_yasc(type) & (YASC_VIEW | YASC_OWNED | YASC_UNCHECKED | YASC_MAYBE | YASC_RESTRICT)) != YASC_VIEW)
+      (type_yasc(type) & (YASC_VIEW | YASC_OWNED | YASC_UNCHECKED | YASC_RESTRICT)) != YASC_VIEW)
     return;
   tcc_warning_once_at(warn_redundant_view, line, "a local's pointer is a view unless the function owns it: drop 'view'");
   tcc_fixit_drop(line, "view");

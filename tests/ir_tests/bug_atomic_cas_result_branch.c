@@ -46,6 +46,22 @@ __attribute__((noinline)) int br_trylock(uint32_t *l, uint32_t token)
   return 1;
 }
 
+/* The failure path hands the written-back value to a call: `expected = 0`
+ * is never read, only compared as the constant (ir/dead_def.c follows the
+ * branches out of the CAS). */
+__attribute__((noinline)) void br_note(uint32_t v)
+{
+  sink = sink + v;
+}
+
+__attribute__((noinline)) void br_fail_call(uint32_t *l, uint32_t token)
+{
+  uint32_t expected = 0;
+  if (__atomic_compare_exchange_n(l, &expected, token, false, ACQUIRE, RELAXED))
+    return;
+  br_note(expected);
+}
+
 /* Expected in a register, both outcomes taken by the caller. */
 __attribute__((noinline)) int br_reg(uint32_t *p, uint32_t e, uint32_t d)
 {
@@ -181,6 +197,12 @@ int main(void)
   word = 0;
   r = br_trylock(&word, 6);
   printf("trylock free: %d word=%u\n", r, word);
+  sink = 0;
+  br_fail_call(&word, 7);
+  printf("fail call busy: word=%u sink=%u\n", word, sink);
+  word = 0;
+  br_fail_call(&word, 7);
+  printf("fail call free: word=%u sink=%u\n", word, sink);
   word = 40;
   r = br_reg(&word, 40, 41);
   printf("reg hit: %d word=%u\n", r, word);

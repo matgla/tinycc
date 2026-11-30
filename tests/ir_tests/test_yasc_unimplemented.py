@@ -145,3 +145,27 @@ def test_c_header_written(tmp_path):
     text = out.read_text()
     assert '__yl_unimplemented("no sockets") int sock_open(int d);' in text
     assert "#include <sys/_attrs.h>" in text
+
+
+@pytest.mark.parametrize("word", ['@unimplemented("no catalogs")', "@noreturn"])
+def test_c_header_keeps_words_before_c_api_result(tmp_path, word):
+    """c_api(...) on the result replaces the result's type only: the @words
+    before it stay (they were deleted along with the type)."""
+    result = "const char *@(borrows(s), c_api(char *))"
+    body = "{ return s; }" if "unimplemented" in word else "{ unused(s); for (;;) {} }"
+    src = tmp_path / "um.yc"
+    src.write_text(
+        f"module um;\nexport public {{\n  {word}\n  {result} get(char *s);\n}}\n"
+        f"{result} get(char *s) {body}\n"
+    )
+    proc = subprocess.run(
+        [str(TCC), f"-fmodule-dir={tmp_path / 'm'}", f"-fmodule-header={tmp_path / 'h'}",
+         "-fmodule-interface", "-c", str(src), "-o", str(tmp_path / "um.o")],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    text = (tmp_path / "h" / "um.h").read_text()
+    kept = "__yasc_unimplemented(" if "unimplemented" in word else "noreturn"
+    line = next(l for l in text.splitlines() if " get(" in l)
+    assert kept in line and "char * get(" in line, text

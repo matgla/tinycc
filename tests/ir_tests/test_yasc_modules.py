@@ -759,9 +759,12 @@ HEADER_TEXT = """\
 #pragma yasc import net.socket
 #else
 typedef struct sock sock_t;
+#ifndef __yasc_def_net_socket_color
+#define __yasc_def_net_socket_color
 enum color {
   RED, GREEN = 5
 };
+#endif
 sock_t * sock_open(int port);
 void sock_close(sock_t * s) __attribute__((__nonnull__(1)));
 size_t name_len(const char * s) __attribute__((__nonnull__(1)));
@@ -770,9 +773,12 @@ extern const double scale;
 float half(float f);
 unsigned long big(void);
 int twice(int v);
+#ifndef __yasc_def_net_socket_mask
+#define __yasc_def_net_socket_mask
 static inline long long mask(void) {
   return 1099511627775ull + 'a' + sizeof("q\\n");
 }
+#endif
 #endif
 
 #endif
@@ -951,10 +957,13 @@ int run(const char * p, char * const argv[]) __attribute__((__nonnull__(1, 2)));
 int sub(char * * optionp, char * const tokens[]) __attribute__((__nonnull__(1, 2)));
 long conv(const char * s, char * * endptr) __attribute__((__nonnull__(1)));
 char * err(void);
+#ifndef __yasc_def_capi_ent
+#define __yasc_def_capi_ent
 struct ent {
   char * name;
   int n;
 };
+#endif
 extern char * gname;
 """
 
@@ -977,6 +986,48 @@ def test_header_spells_c_api_as_its_type(tmp_path):
                             f"-I{tmp_path / 'inc'}", "-fsyntax-only", str(tmp_path / "user.c")],
                            capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+
+
+CAPI_CALLBACK_MODULE = """module cb export public {
+  struct dirent { int d; };
+  int scandir(char *path, int (*?sel)(struct dirent *),
+              int (*?compar)(struct dirent *@(c_api(const struct dirent *)) *a,
+                             struct dirent *@(c_api(const struct dirent *)) *b));
+  int alphasort(struct dirent *@(c_api(const struct dirent *)) *a,
+                struct dirent *@(c_api(const struct dirent *)) *b);
+}
+int scandir(char *path, int (*?sel)(struct dirent *),
+            int (*?compar)(struct dirent *@(c_api(const struct dirent *)) *a,
+                           struct dirent *@(c_api(const struct dirent *)) *b)) { return path && sel && compar; }
+int alphasort(struct dirent *@(c_api(const struct dirent *)) *a,
+              struct dirent *@(c_api(const struct dirent *)) *b) { return a == nullptr || b == nullptr; }
+int self(void) { return scandir(".", nullptr, alphasort); }
+"""
+
+
+def test_header_c_api_in_callback(tmp_path):
+    """c_api(T) in a callback's parameter list: T in the C header, so POSIX's
+    scandir/alphasort are what C sees, and alphasort fits the callback"""
+    proc = _module(tmp_path, CAPI_CALLBACK_MODULE, f"-fmodule-header={tmp_path / 'inc'}")
+    assert proc.returncode == 0, proc.stderr
+    text = " ".join((tmp_path / "inc" / "cb.h").read_text().split()).replace("* *", "**")
+    assert ("int scandir(char const * path, int(* sel) (struct dirent const *), "
+            "int(* compar) (const struct dirent ** a, const struct dirent ** b))") in text, text
+    assert "int alphasort(const struct dirent ** a, const struct dirent ** b)" in text, text
+    assert "c_api" not in text, text
+    (tmp_path / "user.c").write_text(
+        "#include <cb.h>\n"
+        "int use(void);\n"
+        "static int cmp(const struct dirent **a, const struct dirent **b) { return (*a)->d - (*b)->d; }\n"
+        "static int pick(const struct dirent *e) { return e->d; }\n"
+        "int use(void) { return scandir(\".\", pick, alphasort) + scandir(\".\", nullptr, cmp); }\n")
+    cc = [[str(TCC), "-std=c23", "-Werror"]]
+    if shutil.which("arm-none-eabi-gcc"):
+        cc.append(["arm-none-eabi-gcc", "-std=c2x", "-Wall", "-Wextra", "-pedantic", "-Werror"])
+    for c in cc:
+        r = subprocess.run([*c, f"-I{tmp_path / 'inc'}", "-fsyntax-only", str(tmp_path / "user.c")],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, (c[0], r.stderr)
 
 
 VOID_ARRAY_MODULE = """module va export public {

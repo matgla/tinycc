@@ -600,21 +600,6 @@ int redirect_call_to_tcc_helper(SValue *saved_args, int nargs, const char *helpe
  * This saves ~3000+ bytes per unary() stack frame. */
 /* Whether SYM's body is already being expanded further out: expanding it
  * again is recursion, which token replay would unroll without end. */
-/* SET_CHAIN for the call being emitted: R10 = the chain at `level`
- * (nested_chain_level); level < 0: no chain to set. */
-static void emit_set_chain(int level)
-{
-  if (level < 0 || !tcc_state->ir)
-    return;
-  SValue src;
-  svalue_init(&src);
-  src.type.t = VT_INT;
-  src.r = VT_CONST;
-  src.c.i = level;
-  src.vr = -1;
-  tcc_ir_put(tcc_state->ir, TCCIR_OP_SET_CHAIN, &src, NULL, NULL);
-}
-
 static int inline_expansion_in_progress(Sym *sym)
 {
   int depth = tcc_state->inline_expansion_depth < INLINE_NEST_MAX ? tcc_state->inline_expansion_depth : INLINE_NEST_MAX;
@@ -1577,31 +1562,15 @@ static void unary_funcall_body(void)
    * function that defines the callee (nested_chain_level).  SET_CHAIN is
    * emitted right before the FUNCCALL and takes effect at the branch, so the
    * argument code still sees our own chain.  Level 1 (a sibling, our own
-   * incoming chain) is already in R10. */
-  int set_chain_level = -1;
-  /* The nested function this call targets, if any.  Its nb_real_calls counts
+   * incoming chain) is already in R10.
+   * The nested function this call targets, if any.  Its nb_real_calls counts
    * the call sites that actually emitted a call: incremented here, decremented
    * again below wherever the body is inlined instead.  gen_function needs the
    * exact count — "the callee is marked auto_inline" is not the same thing as
    * "every call site inlined it", and clearing a capture's addrtaken on that
    * guess leaves the surviving call reading chain offset 0. */
   NestedFunc *call_nf = NULL;
-  if (tcc_state->ir && call_func_sym && call_func_sym->a.nested_func)
-  {
-    for (int ni = 0; ni < tcc_state->nb_nested_funcs; ni++)
-    {
-      if (tcc_state->nested_funcs[ni]->sym == call_func_sym)
-      {
-        call_nf = tcc_state->nested_funcs[ni];
-        break;
-      }
-    }
-    if (call_nf)
-      call_nf->nb_real_calls++;
-    set_chain_level = nested_chain_level(call_nf);
-    if (set_chain_level == 1)
-      set_chain_level = -1;
-  }
+  const int set_chain_level = nested_call_begin(call_func_sym, &call_nf);
 
   /* Each IR-level call gets a unique call_id so FUNCPARAM* can be bound
    * without fragile nested-depth scanning.
@@ -1855,14 +1824,28 @@ static void unary_funcall_body(void)
   /* The callee's name, as far as any library name it is screened against
    * reaches (the longest is 26 bytes): a longer one is cut, which keeps every
    * comparison's answer, and a spilled name is not read back for good. */
-  char func_name_buf[48];
   int inl_first_obj = 0; /* frame objects of an inline expansion start here (tcc_ir_frame_scope_end) */
 
-  /* Check if we have a named function that might be foldable */
+  /* The callee's name token for the by-name screens.  A declaration imported
+   * from a yasc module is spelled M.name inside the compiler, but its C symbol
+   * -- the library function a by-name rewrite stands for -- is `name`:
+   * `import string: strlen;` calls strlen as much as `#include` of a C
+   * header does. */
+  int call_name_tok = 0;
   if (call_func_sym && call_func_sym->v >= TOK_IDENT)
   {
-    pstrcpy(func_name_buf, sizeof func_name_buf, tok_name_tmp(call_func_sym->v));
-    func_name = func_name_buf;
+    call_name_tok = yasc_ns_plain_tok(call_func_sym->v);
+    if (!call_name_tok)
+      call_name_tok = call_func_sym->v;
+  }
+
+  /* Check if we have a named function that might be foldable */
+  if (call_name_tok)
+  {
+    /* in the heap scratch, not this frame: the frame recurses with inline
+       expansions (tests/selfhost/test_parser_stack_frames.py) */
+    pstrcpy(saved_scratch->func_name_buf, sizeof saved_scratch->func_name_buf, tok_name_tmp(call_name_tok));
+    func_name = saved_scratch->func_name_buf;
     if (func_name && strncmp(func_name, "__builtin_", 10) != 0 &&
         ((call_func_sym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL)))
       libcall_by_name_ok = 0;
@@ -1887,7 +1870,7 @@ static void unary_funcall_body(void)
           !strcmp(func_name, "__multi3"); /* try_inline_multi3 */
     }
 
-    can_optimize_string_builtin = resolve_str_builtin_id(call_func_sym->v, func_name) != STRBI_UNKNOWN;
+    can_optimize_string_builtin = resolve_str_builtin_id(call_name_tok, func_name) != STRBI_UNKNOWN;
 
     /* The fputs lowering below needs the arguments saved.  can_try_fold's
      * first-letter screen passes fputs and fputs_unlocked but not
@@ -2490,7 +2473,7 @@ static void unary_funcall_body(void)
       !fputs_family_optimized && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED)
   {
     string_builtin_optimized =
-        unary_funcall_opt_string_builtins(call_func_sym ? call_func_sym->v : 0, func_name, saved_args, nb_real_args,
+        unary_funcall_opt_string_builtins(call_name_tok, func_name, saved_args, nb_real_args,
                                           call_id, ir_idx_before_first_param, ir_idx_before_args, &ret.type);
   }
   if (folded)
@@ -3301,7 +3284,7 @@ static void unary_funcall_body(void)
         call_target = load_dest;
         call_target.r &= ~VT_LVAL; /* Clear VT_LVAL since we now have the value */
       }
-      emit_set_chain(set_chain_level);
+      nested_emit_set_chain(set_chain_level);
       tcc_state->regpair_direct_call = regpair_callee;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &call_target, &call_id_sv, NULL);
       tcc_state->regpair_direct_call = NULL;
@@ -3337,7 +3320,7 @@ static void unary_funcall_body(void)
         call_target = load_dest;
         call_target.r &= ~VT_LVAL; /* Clear VT_LVAL since we now have the value */
       }
-      emit_set_chain(set_chain_level);
+      nested_emit_set_chain(set_chain_level);
       tcc_state->regpair_direct_call = regpair_callee;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &call_target, &call_id_sv, &dest);
       tcc_state->regpair_direct_call = NULL;

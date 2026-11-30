@@ -729,6 +729,7 @@ def test_error_while_parameters_are_set_up(tmp_path):
     # an error there: the body is then parsed check-only (nope1)
     p = _same_at_every_level(tmp_path, SETUP_ERROR)
     assert [(l, m) for l, _, m in _diags(p)] == [
+        (2, "'struct T' declared inside parameter list will not be visible outside of this definition or declaration"),
         (2, "struct/union/enum already defined"),
         (2, "'nope1' undeclared"),
         (3, "'nope2' undeclared"),

@@ -109,6 +109,8 @@ ST_FUNC int type_size(const CType *type, int *a)
   if (bt == VT_STRUCT)
   {
     /* struct/union */
+    if (type->ref->c < 0) /* maybe another module's tag completes it */
+      yasc_tag_complete((CType *)type);
     s = type->ref;
     *a = s->r;
     return s->c;

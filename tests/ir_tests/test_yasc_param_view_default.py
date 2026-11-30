@@ -181,7 +181,7 @@ def test_handle_returned_as_a_plain_int(tmp_path):
 
 def test_handle_number_and_view_parameter(tmp_path):
     src = ("void f(void)\n{\n  int ?owned(close) fd = open(\"a\", 0);\n  if (fd < 0)\n    return;\n"
-           "  int n = cast<as(int)>(fd);\n  rd(fd);\n  num(n + cast<as(int)>(fd));\n  close(fd);\n}\n")
+           "  int n = cast<as(int)>(fd);\n  @discard(rd(fd));\n  @discard(num(n + cast<as(int)>(fd)));\n  @discard(close(fd));\n}\n")
     proc = _run(tmp_path, src)
     assert proc.returncode == 0 and _diags(proc) == [], proc.stderr
 
@@ -200,7 +200,7 @@ def test_regular_c_parameter_borrow_or_move(tmp_path):
     assert (7, "error", "'fd' is owned and goes to a regular-C parameter: write borrow(fd) or move(fd)") in _diags(proc), \
         proc.stderr
     good = head + ("void f(int view v)\n{\n  int ?owned(close) fd = open(\"a\", 0);\n  if (fd < 0)\n    return;\n"
-                   "  c_use(borrow(fd));\n  c_use(v);\n  c_take(move(fd));\n}\n")
+                   "  @discard(c_use(borrow(fd)));\n  @discard(c_use(v));\n  @discard(c_take(move(fd)));\n}\n")
     proc = _run(tmp_path, good)
     assert proc.returncode == 0 and _diags(proc) == [], proc.stderr
 

@@ -477,6 +477,10 @@ DEF(TOK_drop, "drop")
 /* `in`, the default, only where a parameter's declaration starts: a name
    everywhere else */
 DEF(TOK_in, "in")
+/* `literal T c`: a constexpr function's parameter whose argument is an
+   unsuffixed integer literal of T (decl/module.c), only where a parameter's
+   declaration starts: a name everywhere else */
+DEF(TOK_literal, "literal")
 /* not a yasc word (it was `const T * view`): only its error knows it */
 DEF(TOK_readonly, "readonly")
 /* not a yasc word (it was `T * maybe p`, now `T *? p`): only its error knows it */

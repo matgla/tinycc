@@ -30,6 +30,51 @@ int tok_is_static_assert(void)
   return tok == TOK_STATIC_ASSERT || (tok == TOK_static_assert && TCC_C23(tcc_state));
 }
 
+/* [p, end), a constexpr's spelling, reads as one operand wherever its macro
+   stands: prefix operators on a name, number or character constant, or on
+   text one pair of parentheses encloses.  Anything else gets a pair. */
+static int yasc_one_operand(const char *p, const char *end)
+{
+  int depth = 0;
+  while (p < end && *p && strchr("-+~! \t", *p))
+    p++;
+  if (p >= end)
+    return 0;
+  if (*p == '\'')
+  {
+    for (p++; p < end && *p != '\''; p++)
+      p += *p == '\\';
+    return p + 1 >= end;
+  }
+  if (*p == '(')
+  {
+    for (; p < end; p++)
+      if (*p == '(')
+        depth++;
+      else if (*p == ')' && !--depth)
+        break;
+    return p + 1 >= end;
+  }
+  /* a name or a pp-number (`1.5e-3`) */
+  for (; p < end; p++)
+    if (!(isid(*p) || isnum(*p) || *p == '.' || ((*p == '+' || *p == '-') && strchr("eEpP", p[-1]) && isnum(p[1]))))
+      return 0;
+  return 1;
+}
+
+/* a copy of [p, end), in parentheses when it is not one operand */
+static char *yasc_operand_text(const char *p, const char *end)
+{
+  const int paren = !yasc_one_operand(p, end);
+  const size_t n = end - p;
+  char *own = tcc_malloc(n + 3);
+  own[0] = '(';
+  memcpy(own + paren, p, n);
+  own[paren + n] = ')';
+  own[n + 2 * paren] = 0;
+  return own;
+}
+
 /* the name a constexpr makes a macro of: not one yet, not declared */
 static void yasc_const_name_free(int v)
 {
@@ -369,7 +414,7 @@ static void yasc_const_float_decl(CType *type, int v, int exported)
   TokenString body;
   CValue cv;
   CType et;
-  int line, pieces = 0;
+  int line, pieces = 0, paren = 0;
   char b1[96], b2[96];
 
   yasc_const_name_free(v);
@@ -419,6 +464,7 @@ static void yasc_const_float_decl(CType *type, int v, int exported)
   }
   if (!start)
     tcc_error("'constexpr' constant '%s': its spelling cannot be read from the source", n);
+again:
   for (p = start;;)
   {
     int blank = 0;
@@ -509,6 +555,23 @@ static void yasc_const_float_decl(CType *type, int v, int exported)
     }
     else
       goto bad;
+  }
+  if (!paren && !yasc_one_operand(text.data, (char *)text.data + text.size))
+  {
+    /* `1.0 / 3.0`: read again, between parentheses */
+    paren = 1;
+    pieces = 0;
+    tok_str_free_str(tok_str_ensure_heap(&body));
+    tok_str_new(&body);
+    tok_str_add(&body, '(');
+    cstr_reset(&text);
+    cstr_ccat(&text, '(');
+    goto again;
+  }
+  if (paren)
+  {
+    tok_str_add(&body, ')');
+    cstr_ccat(&text, ')');
   }
   cstr_free(&src);
   cstr_free(&path);
@@ -792,9 +855,7 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
     while (end > eq && (end[-1] == ' ' || end[-1] == '\t'))
       end--;
     {
-      char *own = tcc_malloc(end - eq + 1);
-      memcpy(own, eq, end - eq);
-      own[end - eq] = 0;
+      char *own = yasc_operand_text(eq, end);
       yasc_const_define_c(v, own, own, line, exported);
       tcc_free(own);
     }
@@ -872,9 +933,7 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
           end--;
         if (end > eq && ((same && yasc_int_spelling_ok(eq, end)) || yasc_one_char_constant(eq, end)))
         {
-          own = tcc_malloc(end - eq + 1);
-          memcpy(own, eq, end - eq);
-          own[end - eq] = 0;
+          own = yasc_operand_text(eq, end);
           c_text = own;
         }
       }
@@ -978,6 +1037,7 @@ static void save_function_body(TokenString **str, int **pack, int compiled_now, 
   const int saved_parse_flags = parse_flags, saved_subst = pp_subst_depth, saved_pp_expr = pp_expr;
   const int *const saved_macro_ptr = macro_ptr;
   TokenString *const saved_macro_stack = tok_macro_stack();
+  SValue *const saved_vtop = vtop;
   int stop;
   tcc_diag_queue_begin(s1); /* the body may speak away from its place */
   *pack = pp_pack_snapshot(tcc_state);
@@ -989,6 +1049,7 @@ static void save_function_body(TokenString **str, int **pack, int compiled_now, 
     parse_flags = saved_parse_flags;
     pp_subst_depth = saved_subst;
     pp_expr = saved_pp_expr;
+    vtop = saved_vtop; /* a `#if`'s expression cut short */
     tok_macro_restore(saved_macro_stack, saved_macro_ptr);
     /* the replay owns the tokens now: the function's record lets them go
        (the compile ends, its records are freed after the macro stack) */
@@ -2523,6 +2584,7 @@ int decl(int l)
       }
       if ((type.t & VT_BTYPE) == VT_FUNC)
       {
+        yasc_literal_params_check(&type);
         if ((type.t & VT_STATIC) && (l != VT_CONST))
           tcc_error("function without file scope cannot be static");
         /* if old style function prototype, we accept a
@@ -2946,7 +3008,10 @@ int decl(int l)
           /* save typedefed type  */
           /* XXX: test storage specifiers ? */
           sym = sym_find(v);
-          if (sym && sym->sym_scope == local_scope)
+          /* sym->v != v: another module's export, found by its plain name.  The
+             module that repeats it declares a name of its own (to export);
+             taking the import's Sym would leave it without one. */
+          if (sym && sym->sym_scope == local_scope && !(in_module && sym->v != v))
           {
             if (!is_compatible_types(&sym->type, &type) || !(sym->type.t & VT_TYPEDEF))
             {

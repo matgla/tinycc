@@ -121,7 +121,7 @@ YASC_CLEAN = {
     "literal": "char *borrows(static) g(void)\n{\n  return f(\"lit\");\n}\n",
     "parameter": "char *borrows(p) g(char *p)\n{\n  return f(p);\n}\n",
     "not_borrowed": "char *borrows(p) g(char *p)\n{\n  char buf[4] = \"ab\";\n  return two(p, buf);\n}\n",
-    "used_inside": "int g(void)\n{\n  char buf[4] = \"ab\";\n  char *view r = f(buf);\n  return *r;\n}\n",
+    "used_inside": "int g(void)\n{\n  char buf[4] = \"ab\";\n  char *r = f(buf);\n  return *r;\n}\n",
 }
 
 
@@ -154,7 +154,7 @@ def test_yasc_through_call(tmp_path, name, opt):
 
 @pytest.mark.parametrize("opt", LEVELS)
 def test_yasc_through_call_held(tmp_path, opt):
-    body = "char *borrows(static) g(void)\n{\n  char buf[4] = \"ab\";\n  char *view r = f(buf);\n  return r;\n}\n"
+    body = "char *borrows(static) g(void)\n{\n  char buf[4] = \"ab\";\n  char *r = f(buf);\n  return r;\n}\n"
     assert _yasc_diags(_run_yasc(tmp_path, body, "-Wall", opt)) == [
         (5, "'g' may return the address of a local variable (held in 'r')")
     ]

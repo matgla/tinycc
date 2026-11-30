@@ -2973,6 +2973,29 @@ def test_ptr_silent_store_drops_unchanged_word():
     assert len(stores("restore_call")) == 2, funcs["restore_call"]  # global_p, then *p
 
 
+def _masks_loads(fn):
+    return [o for m, o in fn if m.startswith("ldr") and o.endswith(", #4]")]
+
+
+def test_load_cse_keeps_pointer_load_across_nonpointer_store():
+    """kernel-bitmap-helpers-out-of-line-overhead: setRangeValue expanded with
+    value == true reloaded b->masks and the word after `masks[i] = w`.  A
+    uint32_t store cannot modify a uint32_t * object (C11 6.5p7): one masks
+    load, one word load, one store.  A union member, a char store and a
+    pointer-typed store keep the reload, and so does -fno-strict-aliasing."""
+    funcs = _disassemble(_compile("bug_load_cse_alias_class", src_dir=ASM_DIR.parent))
+    fill = funcs["fill"]
+    assert len(_masks_loads(fill)) == 1, fill
+    assert len([m for m, _ in fill if m.startswith("ldr")]) == 2, fill
+    assert len([m for m, _ in fill if m.startswith("str")]) == 1, fill
+    for name in ("via_union", "via_char", "via_ptr_store"):
+        assert len(_masks_loads(funcs[name])) == 2, (name, funcs[name])
+    word = funcs["word_reload"]  # masks once, the word it points at twice
+    assert len([m for m, _ in word if m.startswith("ldr")]) == 3, word
+    loose = _disassemble(_compile("bug_load_cse_alias_class", ("-fno-strict-aliasing",), src_dir=ASM_DIR.parent))
+    assert len(_masks_loads(loose["fill"])) == 2, loose["fill"]
+
+
 @pytest.mark.parametrize("opt", ["-O1", "-Os"])
 def test_kernel_slice_scan_retains_size_policy(opt):
     calls = _call_targets(opt, case="bug_kernel_slice_scan", src_dir=ASM_DIR.parent)

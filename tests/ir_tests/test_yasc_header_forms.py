@@ -131,6 +131,51 @@ def test_constexpr_after_a_plain_define(tmp_path, body):
     assert proc.returncode == 0, proc.stderr
 
 
+# an expression spelled without parentheses of its own: the macro adds them
+EXPRS = """module m;
+export public {
+  constexpr int SHIFT = 6;
+  constexpr int ALL = (1 << SHIFT) - 1;
+  constexpr int SUM = SHIFT + 1;
+  constexpr int TWO = (SHIFT) + (SUM);
+  constexpr int INV = ~SHIFT;
+  constexpr int NEGSUM = -SHIFT + 1;
+  constexpr double THIRD = 1.0 / 3.0;
+  constexpr int ARMS = 0;
+  constexpr if (__x86_64__) {
+    constexpr int ARCH = SHIFT + 2;
+  } else {
+    constexpr int ARCH = SHIFT + 3;
+  }
+  int m_use(void);
+}
+_Static_assert(~ALL == -64 && SUM * 2 == 14, "in the module");
+int m_use(void) { return ALL; }
+"""
+
+EXPR_CHECKS = ('_Static_assert(~ALL == -64, "ALL");\n'
+               '_Static_assert(SUM * 2 == 14, "SUM");\n'
+               '_Static_assert(TWO * 2 == 26, "TWO");\n'
+               '_Static_assert(INV == -7 && NEGSUM * 2 == -10, "unary");\n'
+               '_Static_assert(THIRD * 3.0 == 1.0 && 6.0 / THIRD == 18.0, "THIRD");\n')
+
+
+def test_constexpr_expression_is_one_operand(tmp_path):
+    text = _module(tmp_path, EXPRS)
+    for line in ("#define ALL ((1 << SHIFT) - 1)", "#define SUM (SHIFT + 1)",
+                 "#define TWO ((SHIFT) + (SUM))", "#define INV ~SHIFT", "#define NEGSUM (-SHIFT + 1)",
+                 "#define THIRD (1.0 / 3.0)", "#define ARCH (SHIFT + 2)", "#define ARCH (SHIFT + 3)"):
+        assert line + "\n" in text, line
+    proc = _cc(tmp_path, "u", "import m *;\n" + EXPR_CHECKS +
+               '_Static_assert(ARCH * 2 == 18, "ARCH");\n')
+    assert proc.returncode == 0, proc.stderr
+    use = tmp_path / "use.c"
+    use.write_text(f'#include "{tmp_path}/inc/m.h"\n' + EXPR_CHECKS)
+    proc = subprocess.run([str(TCC), *INCLUDE_FLAGS, "-ccompat", "-c", str(use), "-o", str(tmp_path / "use.o")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
 @pytest.mark.parametrize("body, message", [
     ("#define RN 1\nconstexpr int RN = (1 << 0);\n", "already a macro with another body"),
     ("#define RN (1 << 0)\nconstexpr int RN = (1 << 0);\n#define RN 2\n", "cannot be redefined"),
@@ -457,4 +502,98 @@ def test_constexpr_char_keeps_its_spelling(tmp_path):
     # the module's macro is the C header's text: both in one unit are one macro
     proc = _cc(tmp_path, "u", f'#include "{tmp_path}/inc/c.h"\nimport c;\nint f(void);\n'
                               "int f(void) { return REGTYPE + NL; }\n")
+    assert proc.returncode == 0, proc.stderr
+
+
+CIF_SAME_ARM = """module sa;
+export public {
+  constexpr if (__x86_64__) {
+    constexpr long WIDE = 1L;
+    constexpr long ALSO = WIDE;
+    constexpr long NEXT = (ALSO + 1L);
+  } else if (__arm__) {
+    constexpr int WIDE = 40;
+    constexpr int ALSO = WIDE;
+    constexpr int NEXT = (ALSO + 1);
+  } else {
+    constexpr int WIDE = 3;
+    constexpr int ALSO = WIDE;
+    constexpr int NEXT = (ALSO + 1);
+  }
+  constexpr int AFTER = NEXT + 1;
+}
+"""
+
+
+@pytest.mark.skipif(OBJDUMP is None, reason="needs arm-none-eabi-objdump")
+def test_constexpr_if_arm_names_its_own_constants(tmp_path):
+    """this target's arm may name a constant it declared above, in any arm's
+    place, and a later arm may declare the same names again"""
+    text = _module(tmp_path, CIF_SAME_ARM, name="sa")
+    assert "#define ALSO WIDE\n" in text, text
+    assert text.count("#define NEXT (ALSO + 1)\n") == 2, text
+    proc = _cc(tmp_path, "u", "import sa *;\nint f(void);\nint f(void) { return AFTER; }\n")
+    assert proc.returncode == 0, proc.stderr
+    assert _returns(tmp_path, "u") == 42
+    # the taken arm first: the arms after it declare the names again
+    first = CIF_SAME_ARM.replace("module sa;", "module fa;").replace("(__x86_64__)", "(__arm__)", 1).replace(
+        "else if (__arm__)", "else if (__x86_64__)")
+    _module(tmp_path, first, name="fa")
+
+
+CIF_BASE = """module cb;
+export public {
+  typedef unsigned int cb_u32;
+}
+"""
+
+CIF_ORDER = """module co;
+export public {
+  import cb: cb_u32;
+  typedef cb_u32 co_word;
+  constexpr if (__arm__) {
+    constexpr int CO_N = 4;
+    typedef co_word co_buf[CO_N];
+  } else {
+    constexpr int CO_N = 8;
+    typedef cb_u32 co_buf[CO_N];
+  }
+  int co_first(co_buf b);
+}
+int co_first(co_buf b) { return cast<int(cb_u32)>(b[0]); }
+"""
+
+CIF_REEXPORT = """module cr;
+export public {
+  import co: cb_u32, co_word, CO_N, co_buf;
+}
+"""
+
+
+@pytest.mark.skipif(GCC is None, reason="needs gcc")
+def test_constexpr_if_typedef_after_what_it_uses(tmp_path):
+    """a `constexpr if` typedef naming a type the module declares or re-exports
+    by a name list: its #if group goes with the declarations, after them, in
+    the C-only arm; its constants stay with the c_header blocks above"""
+    _module(tmp_path, CIF_BASE, name="cb")
+    h = _module(tmp_path, CIF_ORDER, name="co")
+    assert h.index("#ifdef __YASC__") < h.index("typedef unsigned int cb_u32;"), h
+    assert h.index("typedef unsigned int cb_u32;") < h.index("typedef cb_u32 co_word;"), h
+    # this target's arm is written as compiled (CO_N expanded), the others as written
+    assert "typedef cb_u32 co_word;\n#if __arm__\ntypedef co_word co_buf[4];\n#else\n" \
+           "typedef cb_u32 co_buf[CO_N];\n#endif\n" in h, h
+    assert h.index("typedef co_word co_buf[4];") < h.index("int co_first("), h
+    assert h.index("#define CO_N 4") < h.index("#ifdef __YASC__"), h
+    # a name list re-exports the group (it declares co_buf)
+    r = _module(tmp_path, CIF_REEXPORT, name="cr")
+    assert "typedef co_word co_buf[4];" in r and "typedef cb_u32 co_buf[CO_N];" in r, r
+    for name, wide in (("co", "co_word"), ("cr", "unsigned int")):
+        c = tmp_path / (name + "_use.c")
+        c.write_text(f"#include <{name}.h>\n_Static_assert(sizeof(co_buf) == sizeof({wide}) * CO_N, \"\");\n")
+        out = subprocess.run([GCC, "-std=c11", "-Wall", "-Werror", "-Wno-unknown-pragmas", f"-I{tmp_path / 'inc'}",
+                              "-fsyntax-only", str(c)], capture_output=True, text=True)
+        assert out.returncode == 0, (name, out.stderr)
+    # yasc importers get ARM's arm from the interface
+    proc = _cc(tmp_path, "u", "import co *;\n_Static_assert(sizeof(co_buf) == 16, \"\");\n"
+                              "int f(void);\nint f(void) { co_buf b = {1}; return co_first(b); }\n")
     assert proc.returncode == 0, proc.stderr

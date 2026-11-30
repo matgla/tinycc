@@ -1,4 +1,4 @@
-/* Chapter 2 -- ownership: owned, view, maybe, out, drop (README.md).
+/* Chapter 2 -- ownership: owned, view, ?, out, drop (README.md).
  *
  * A list of names.  The list owns its nodes and each node owns its text;
  * functions that only look at the list borrow it (view); a function that
@@ -30,7 +30,7 @@ static struct name *?owned push(struct name *?owned head, char *owned text)
   return n;
 }
 
-/* Only looks: the list is borrowed (view) and may be empty (maybe).  `out`
+/* Only looks: the list is borrowed (view) and may be empty (?).  `out`
    says the function writes *chars before it returns. */
 static int count(struct name *?list, out int *chars)
 {
@@ -69,10 +69,11 @@ int main(void)
       break;
     list = push(move(list), move(text));
   }
-  printf("%d names, %d chars\n", count(list, &chars), chars);
-  for (const struct name *p = list; p; p = p->next)
-    printf("  %s\n", p->text);
+  int n = count(list, &chars); /* count fills chars: read it after the call */
+  @discard(printf("%d names, %d chars\n", n, chars));
+  for (const struct name *?p = list; p; p = p->next)
+    @discard(printf("  %s\n", p->text));
   free_all(list);
-  printf("blocks left: %d\n", mem_live());
+  @discard(printf("blocks left: %d\n", mem_live()));
   return 0;
 }

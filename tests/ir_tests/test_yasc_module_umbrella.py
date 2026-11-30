@@ -342,6 +342,21 @@ def test_name_list_needs_what_a_listed_declaration_uses(tmp_path):
         _sel(tmp_path, "split"))
 
 
+@pytest.mark.parametrize("mode", [[], ["-fmodule-interface"]])
+def test_name_list_needs_error_names_the_import_line_only(tmp_path, mode):
+    # the header is written after the export block is read: the error names
+    # the name list's own line, and nothing else fails because of it (with
+    # -fmodule-interface the bodies are not read: no 'twice' undeclared)
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "math", PART, hdr))
+    proc = _cc(tmp_path, "sel", "module sel;\nexport public {\n  import sel.math: split;\n\n  int keep(int a);\n}\n\n"
+               "import sel.math: twice;\n\nint keep(int a) { return twice(a); }\n", hdr, *mode)
+    errors = [line for line in proc.stderr.splitlines() if "error: " in line]
+    assert proc.returncode != 0
+    assert len(errors) == 1, proc.stderr
+    assert "sel.yc:3: error: -fmodule-header: the name list re-exports 'split' of 'sel.math'" in errors[0]
+
+
 def test_name_list_names_must_exist(tmp_path):
     assert "module 'sel.math' has no export 'nope'" in _error(_sel(tmp_path, "twice, nope"))
 
@@ -350,27 +365,66 @@ PART_CX = """module sel.lim;
 export public {
   /* lim_get() */
   constexpr int LIM_MAX = 9;
+  constexpr int LIM_LEN = 4;
+  constexpr int LIM_OTHER = 7;
   int lim_get(void);
+  int lim_fill(char b[LIM_LEN]);
   int lim_other(void);
 }
 int lim_get(void) { return LIM_MAX; }
-int lim_other(void) { return 1; }
+int lim_fill(char b[LIM_LEN]) { return b[0]; }
+int lim_other(void) { return LIM_OTHER; }
 """
 
 
-def test_name_list_brings_the_parts_constants(tmp_path):
-    # a part's constants come with any name re-exported from it: in the C
-    # header and to yasc importers, by M.NAME and by a name list
+def test_name_list_takes_only_the_listed_constants(tmp_path):
+    # a name list is the whole of what comes, constants included: in the C
+    # header and to yasc importers (<langinfo.h> takes locale_t of <locale.h>,
+    # not its LC_* constants)
     hdr = f"-fmodule-header={tmp_path / 'inc'}"
     _ok(_cc(tmp_path, "lim", PART_CX, hdr))
     _ok(_cc(tmp_path, "sel", "module sel;\nexport public {\n  import sel.lim: lim_get;\n}\n", hdr))
-    assert "#define LIM_MAX 9" in (tmp_path / "inc" / "sel.h").read_text()
+    text = (tmp_path / "inc" / "sel.h").read_text()
+    assert "LIM_" not in text, text
+    assert "module 'sel' has no export 'LIM_MAX'" in _error(
+        _cc(tmp_path, "a", "import sel: LIM_MAX;\nint f(void) { return LIM_MAX; }\n"))
+    assert "module 'sel' has no export 'LIM_MAX'" in _error(
+        _cc(tmp_path, "b", "import sel;\nint f(void) { return sel.LIM_MAX; }\n"))
+    # (a constant is a macro to whoever loads its module: the plain LIM_MAX
+    # stays readable, as for any import -- docs "Constants")
+    assert "module 'sel' has no export 'lim_other'" in _error(
+        _cc(tmp_path, "d", "import sel;\nint f(void) { return sel.lim_other(); }\n"))
+
+
+def test_name_list_takes_a_listed_constant(tmp_path):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "lim", PART_CX, hdr))
+    _ok(_cc(tmp_path, "sel", "module sel;\nexport public {\n  import sel.lim: LIM_MAX, lim_get;\n}\n", hdr))
+    text = (tmp_path / "inc" / "sel.h").read_text()
+    assert "#define LIM_MAX 9" in text and "LIM_LEN" not in text and "LIM_OTHER" not in text, text
     _ok(_cc(tmp_path, "a", "import sel: LIM_MAX, lim_get;\nint f(void) { return LIM_MAX + lim_get(); }\n"))
     _ok(_cc(tmp_path, "b", "import sel;\nint f(void) { return sel.LIM_MAX + sel.lim_get(); }\n"))
     _ok(_cc(tmp_path, "c", "import sel *;\nint f(void) { return LIM_MAX + lim_get(); }\n"))
-    # the unlisted function still is not
-    assert "module 'sel' has no export 'lim_other'" in _error(
-        _cc(tmp_path, "d", "import sel;\nint f(void) { return sel.lim_other(); }\n"))
+    _ok(_cc(tmp_path, "e", '#include "sel.h"\nint f(void) { return LIM_MAX + lim_get(); }\n', ext=".c"))
+
+
+def test_name_list_c_header_takes_the_constants_a_declaration_uses(tmp_path):
+    # C needs LIM_LEN to read lim_fill's parameter; yasc importers do not
+    # name it, so they get only what is listed
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "lim", PART_CX, hdr))
+    _ok(_cc(tmp_path, "sel", "module sel;\nexport public {\n  import sel.lim: lim_fill;\n}\n", hdr))
+    text = (tmp_path / "inc" / "sel.h").read_text()
+    if "LIM_LEN" in text.split("#ifdef __YASC__")[1]:
+        assert "#define LIM_LEN 4" in text, text
+    assert "LIM_MAX" not in text and "LIM_OTHER" not in text, text
+    _ok(_cc(tmp_path, "e", '#include "sel.h"\nint f(char *b) { return lim_fill(b); }\n', ext=".c"))
+    if GCC:
+        r = subprocess.run([GCC, "-std=c11", "-Wall", "-Werror", "-fsyntax-only", f"-I{tmp_path / 'inc'}",
+                            str(tmp_path / "e.c")], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    assert "module 'sel' has no export 'LIM_LEN'" in _error(
+        _cc(tmp_path, "a", "import sel;\nint f(void) { return sel.LIM_LEN; }\n"))
 
 
 PART_BLOCKS = """module blk;
@@ -401,7 +455,7 @@ zz_t blk_get(x_t a) { return a + BLK_N; }
 
 def test_name_list_takes_only_the_listed_c_header_text(tmp_path):
     # `import M: x;`: M's c_header blocks and the typedefs of its `constexpr
-    # if` arms come only when listed or used by what is; its constants always
+    # if` arms and its constants come only when listed or used by what is
     hdr = f"-fmodule-header={tmp_path / 'inc'}"
     _ok(_cc(tmp_path, "blk", PART_BLOCKS, hdr))
     _ok(_cc(tmp_path, "top", "module top;\nexport public {\n  import blk: x_t, blk_get;\n  x_t own(void);\n}\n"
@@ -409,12 +463,12 @@ def test_name_list_takes_only_the_listed_c_header_text(tmp_path):
     text = (tmp_path / "inc" / "top.h").read_text()
     assert "BLK_MACRO" not in text, text
     assert "y_t" not in text and "never_t" not in text and "w_t" not in text, text
-    assert "#define BLK_N 4" in text, text
+    assert "BLK_N" not in text, text
     # blk_get's zz_t, and the z_t zz_t is, in each arm
     assert "typedef unsigned z_t;\ntypedef z_t zz_t;" in text, text
     assert "typedef unsigned long z_t;\ntypedef z_t zz_t;" in text, text
     assert "zz_t blk_get(x_t a);" in text and "x_t own(void);" in text, text
-    _ok(_cc(tmp_path, "c", '#include "top.h"\nunsigned f(void) { return blk_get(own()) + BLK_N; }\n', ext=".c"))
+    _ok(_cc(tmp_path, "c", '#include "top.h"\nunsigned f(void) { return blk_get(own()); }\n', ext=".c"))
     if GCC:
         r = subprocess.run([GCC, "-std=c11", "-Wall", "-Werror", "-fsyntax-only", f"-I{tmp_path / 'inc'}",
                             str(tmp_path / "c.c")], capture_output=True, text=True)
@@ -446,6 +500,41 @@ def test_name_list_of_another_module_header_declares_only_those(tmp_path):
     assert "#include <low.h>" not in text and "twice" not in text and "hidden" not in text
     _ok(_cc(tmp_path, "c", '#include "top.h"\nint f(void) { pair_t p = split(7, 2); return own(p.q); }\n',
             ext=".c"))
+
+
+UPART = "module u.p;\nexport public {\n  typedef struct { int x; } st;\n  int f(st *s);\n}\nint f(st *s) { return s->x; }\n"
+
+
+def test_name_list_of_an_umbrella_takes_the_names_from_its_parts(tmp_path):
+    # `import u: st;` where u re-exports st from its part u.p: a guarded copy
+    # of st, not #include <u/p.h> (and f with it)
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "p", UPART, hdr))
+    _ok(_cc(tmp_path, "u", "module u;\nexport public {\n  import u.p: st, f;\n}\n", hdr))
+    _ok(_cc(tmp_path, "v", "module v;\nexport public {\n  import u: st;\n  int g(st *s);\n}\n"
+            "int g(st *s) { return s->x; }\n", hdr))
+    text = (tmp_path / "inc" / "v.h").read_text()
+    assert "#ifndef __yasc_def_u_p_st\n" in text and "int x;" in text, text
+    assert "#include" not in text and "f(" not in text, text
+    # v.h and u.h together: st is defined once
+    _ok(_cc(tmp_path, "c", '#include "v.h"\n#include "u.h"\nint h(st *s) { return g(s) + f(s); }\n', ext=".c"))
+    # the umbrella's own header still holds both
+    utext = (tmp_path / "inc" / "u.h").read_text()
+    assert "int f(" in utext and "int x;" in utext, utext
+
+
+def test_name_list_in_a_parts_export_block_takes_only_those(tmp_path):
+    # part w.str re-exports st of another module by a name list: w.h holds
+    # a guarded copy of st, not #include <u/p.h> (and f with it)
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "p", UPART, hdr))
+    _ok(_cc(tmp_path, "wstr", "module w.str;\nexport public {\n  import u.p: st;\n  int g(st *s);\n}\n"
+            "int g(st *s) { return s->x; }\n", hdr))
+    _ok(_cc(tmp_path, "w", "module w;\nexport public {\n  import w.str *;\n}\n", hdr))
+    text = (tmp_path / "inc" / "w.h").read_text()
+    assert "#ifndef __yasc_def_u_p_st\n" in text and "int g(" in text, text
+    assert "#include <u" not in text and "f(" not in text, text
+    _ok(_cc(tmp_path, "c", '#include "w.h"\n#include "u/p.h"\nint h(st *s) { return g(s) + f(s); }\n', ext=".c"))
 
 
 def test_whole_reexport_keeps_a_parts_private_block_out(tmp_path):
@@ -691,3 +780,184 @@ def test_interface_loads_what_an_include_brought(tmp_path):
     # the C header of `uses` includes <ty.h>, and no "~ty"
     h = (tmp_path / "inc" / "uses.h").read_text()
     assert "#include <ty.h>" in h and "~" not in h, h
+
+
+# A name list that picks a struct of a module with its own C header copies the
+# definition into the importer's header: C reads both headers, so each copy is
+# guarded and the struct is defined once (<mqueue.h> + <time.h>: timespec).
+TS = "module lib.ts;\nexport public {\n  struct ts {\n    long sec;\n  };\n  int ts_zero(struct ts *t);\n}\n" \
+     "int ts_zero(struct ts *t) { return t->sec == 0; }\n"
+TS_USER = "module q;\nexport public {\n  import lib.ts: ts;\n  int q_wait(struct ts *t);\n}\n" \
+          "int q_wait(struct ts *t) { return t->sec > 0; }\n"
+TS_C = "#include <lib/ts.h>\n#include <q.h>\n#include <lib/ts.h>\nint f(struct ts *t) { return ts_zero(t) + q_wait(t); }\n"
+
+
+@pytest.mark.parametrize("order", ["ts_first", "q_first"])
+def test_name_list_struct_copy_is_defined_once_in_c(tmp_path, order):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "ts", TS, hdr))
+    _ok(_cc(tmp_path, "q", TS_USER, hdr))
+    text = (tmp_path / "inc" / "q.h").read_text()
+    assert "struct ts {" in text
+    body = TS_C if order == "ts_first" else TS_C.replace("<lib/ts.h>\n#include <q.h>", "<q.h>\n#include <lib/ts.h>", 1)
+    _ok(_cc(tmp_path, "user", body, "-ccompat", ext=".c"))
+    if GCC:
+        proc = subprocess.run([GCC, "-std=c17", "-fsyntax-only", f"-I{tmp_path / 'inc'}", "-x", "c", "-"],
+                              input=body, capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+
+
+# A constexpr function or word alias in a `constexpr if` has no C declaration
+# of its own: it must not cost the module its pieces, or a name-list
+# re-export of another name loses that declaration from the C header.
+CIF_BASE = """module lib.cif;
+export public {
+  typedef unsigned int cif_word;
+  constexpr if (__arm__) {
+    %s
+  } else {
+    %s
+  }
+}
+"""
+CIF_USER = """module cifuser;
+export public {
+  import lib.cif: cif_word;
+  typedef cif_word cif_buf[4];
+}
+"""
+
+
+@pytest.mark.parametrize("arm", [
+    ("constexpr int CIF_F(int c) { return c; }", "constexpr long CIF_F(long c) { return c; }"),
+    ("alias cif_const = const;", "alias cif_const = volatile;"),
+], ids=["constexpr_function", "word_alias"])
+def test_name_list_after_constexpr_if_keeps_the_declaration(tmp_path, arm):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "cif", CIF_BASE % arm, hdr))
+    _ok(_cc(tmp_path, "cifuser", CIF_USER, hdr))
+    text = (tmp_path / "inc" / "cifuser.h").read_text()
+    assert "typedef unsigned int cif_word;" in text, text
+    body = "#include <cifuser.h>\ncif_buf b;\n"
+    _ok(_cc(tmp_path, "user", body, "-ccompat", ext=".c"))
+
+
+@pytest.mark.parametrize("how", ["#include <lib/word.h>", "import lib.word *;"], ids=["header", "star"])
+def test_repeated_typedef_is_the_modules_own_export(tmp_path, how):
+    # C lets a typedef be repeated; the module that repeats an imported one in
+    # its export block exports it, so a name list finds it there
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "word", "module lib.word;\nexport public {\n  typedef long lib_pos;\n}\n", hdr))
+    word = tmp_path / "inc" / "lib" / "word.h"
+    if not word.exists():
+        word.parent.mkdir(parents=True, exist_ok=True)
+        word.write_text("#pragma yasc import lib.word\n")
+    block = f"export public {{\n{how}\n  typedef long lib_pos;\n}}\n"
+    if how.startswith("import"):
+        block = f"{how}\nexport public {{\n  typedef long lib_pos;\n}}\n"
+    _ok(_cc(tmp_path, "file", "module lib.file;\n" + block, hdr))
+    _ok(_cc(tmp_path, "top", "module libt;\nexport public {\n  import lib.file: lib_pos;\n}\n", hdr))
+    _ok(_cc(tmp_path, "user", "import libt: lib_pos;\nlib_pos p;\n"))
+
+
+FNPTR = """module lib.cb;
+export public {
+  typedef int (*lib_start)(inout void *?arg);
+  typedef void (*?lib_dtor)(inout void *?val);
+  typedef int lib_int;
+  typedef lib_int (*lib_get)(void);
+  int lib_run(lib_start start, lib_dtor dtor, lib_get get, lib_int n);
+}
+
+int lib_run(lib_start start, lib_dtor dtor, lib_get get, lib_int n) {
+  unused(start, dtor, get);
+  return n;
+}
+"""
+
+
+def test_name_list_declares_function_pointer_typedefs(tmp_path):
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "cb", FNPTR, hdr))
+    _ok(_cc(tmp_path, "cbu", "module cbu;\nexport public {\n  import lib.cb: lib_start, lib_dtor, lib_int,\n"
+            "                 lib_get, lib_run;\n}\n", hdr))
+    text = (tmp_path / "inc" / "cbu.h").read_text()
+    for name in ("lib_start", "lib_dtor", "lib_get"):
+        assert f"* {name})" in text, text
+    body = ("#include <cbu.h>\nlib_start s; lib_dtor d; lib_get g;\n"
+            "int f(void) { return lib_run(s, d, g, 1); }\n")
+    _ok(_cc(tmp_path, "user", body, "-ccompat", ext=".c"))
+
+
+OPAQUE_USE = """static struct T g;
+int f(ctx *c) {
+  if (c->p != nullptr) {
+    g = c->p[1];
+    g.s += c->p->s + (int)sizeof(*c->p);
+  }
+  return (int)g.s;
+}
+"""
+
+
+@pytest.mark.parametrize("head", [
+    "import ts *;\nimport fs *;\n",
+    "import fs *;\nimport ts *;\n",
+    "import fs *;\nstruct T { long s; };\n",
+    "struct T { long s; };\nimport fs *;\n",
+])
+def test_a_declared_only_tag_behind_a_pointer_is_completed(tmp_path, head):
+    """C 6.2.7: fs only points at `struct T`; where the unit has the complete
+    one, `p->s`, `p[1]` and `sizeof *p` through fs's pointer use it."""
+    _ok(_cc(tmp_path, "ts", "module ts;\nexport public {\n  struct T { long s; };\n}\n"))
+    _ok(_cc(tmp_path, "fs", "module fs;\nexport public {\n  struct T;\n"
+            "  typedef struct ctx { const struct T *?p; } ctx;\n}\n"))
+    _ok(_cc(tmp_path, "u", head + OPAQUE_USE.replace("(int)sizeof(*c->p)", "sizeof(*c->p)")
+            .replace("return (int)g.s;", "return cast<as(int)>(g.s);")))
+
+
+def test_two_complete_tags_do_not_complete_a_declared_one(tmp_path):
+    _ok(_cc(tmp_path, "ta", "module ta;\nexport public {\n  struct T { long s; };\n}\n"))
+    _ok(_cc(tmp_path, "tb", "module tb;\nexport public {\n  struct T { int s; };\n}\n"))
+    _ok(_cc(tmp_path, "fs", "module fs;\nexport public {\n  struct T;\n"
+            "  typedef struct ctx { const struct T *?p; } ctx;\n}\n"))
+    msg = _error(_cc(tmp_path, "u", "import ta;\nimport tb;\nimport fs *;\n"
+                     "long f(ctx *c) { return c->p != nullptr ? c->p->s : 0; }\n"))
+    assert "dereferencing incomplete type" in msg
+
+
+DEP = "module dep;\nexport public {\n  typedef int dep_t;\n  constexpr int DEPK = 1;\n}\n"
+MID_LIST = ("module mid;\nexport public {\n  import dep: dep_t;\n  typedef unsigned int len_t;\n"
+            "  struct s { dep_t d; };\n}\n")
+MID_HIDDEN = ("module mid;\nimport dep;\nexport public {\n  typedef unsigned int len_t;\n"
+              "  struct s { dep.dep_t d; };\n}\n")
+
+
+@pytest.mark.parametrize("mid", [MID_LIST, MID_HIDDEN], ids=["listed", "hidden"])
+def test_name_list_includes_only_the_headers_its_names_need(tmp_path, mid):
+    # `import mid: len_t;`: nothing len_t needs comes from dep, so the header
+    # leaves <dep.h> out (<arpa/inet.h> took five headers with socklen_t);
+    # `import mid: s;` needs dep_t and keeps it
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "dep", DEP, hdr))
+    _ok(_cc(tmp_path, "mid", mid, hdr))
+    _ok(_cc(tmp_path, "top", "module top;\nexport public {\n  import mid: len_t;\n}\n", hdr))
+    text = (tmp_path / "inc" / "top.h").read_text()
+    assert "#include <dep.h>" not in text and "dep_t" not in text, text
+    assert "typedef unsigned int len_t;" in text, text
+    # (tcc reads the header as yasc, `#pragma yasc import top`; C compilers
+    # read the declarations: without dep's names)
+    c = ('#include "top.h"\n#ifdef DEPK\n#error DEPK\n#endif\ntypedef long dep_t;\n'
+         "len_t f(dep_t a) { return a; }\n")
+    (tmp_path / "c.c").write_text(c)
+    _ok(_cc(tmp_path, "c2", '#include "top.h"\nlen_t f(len_t a) { return a; }\n', ext=".c"))
+    _ok(_cc(tmp_path, "both", "module both;\nexport public {\n  import mid: s;\n}\n", hdr))
+    text = (tmp_path / "inc" / "both.h").read_text()
+    assert "#include <dep.h>" in text or "typedef int dep_t;" in text, text
+    c = '#include "both.h"\nint g(struct s *p) { return p->d; }\n'
+    _ok(_cc(tmp_path, "d", c, ext=".c"))
+    if GCC:
+        for name in ("c", "d"):
+            r = subprocess.run([GCC, "-std=c11", "-Wall", "-Werror", "-fsyntax-only", f"-I{tmp_path / 'inc'}",
+                                str(tmp_path / f"{name}.c")], capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr

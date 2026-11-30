@@ -25,6 +25,11 @@ pytestmark = pytest.mark.skipif(not TCC.exists(), reason="needs armv8m-tcc")
 
 Y = "#pragma yasc\n"
 DL = "const char *?@(borrows(static), c_api(char *)) dlerror(void);\n"
+SCANDIR = ("struct dirent { int x; };\n"
+           "int scandir(char *path, int (*?compar)(struct dirent *@(c_api(const struct dirent *)) *a,\n"
+           "                                       struct dirent *@(c_api(const struct dirent *)) *b));\n")
+ALPHASORT = ("int alphasort(struct dirent *@(c_api(const struct dirent *)) *a,\n"
+             "              struct dirent *@(c_api(const struct dirent *)) *b);\n")
 
 
 def _cc(tmp_path, src, *flags, name="t.c"):
@@ -55,6 +60,17 @@ ACCEPTED = {
     # C may say more const of a result than yasc: it only reads it
     "result_more_const_in_c": Y + "char *@(borrows(static), c_api(const char *)) k(void);\n",
     "same_c_api_twice": Y + DL + DL,
+    # a callback's parameter: the C type of the callback, and so of the function
+    "nested_param_c_redecl": Y + SCANDIR +
+    "#pragma tcc c_begin\nint scandir(const char *, int (*)(const struct dirent **, const struct dirent **));\n"
+    "#pragma tcc c_end\n",
+    "nested_param_c_redecl_before": Y +
+    "#pragma tcc c_begin\nstruct dirent;\nint scandir(const char *, int (*)(const struct dirent **, const struct dirent **));\n"
+    "#pragma tcc c_end\n" + SCANDIR,
+    # a yasc function saying the same c_api(...) fits the callback
+    "nested_param_yasc_arg": Y + SCANDIR + ALPHASORT + "int u(void) { return scandir(\".\", alphasort); }\n",
+    "nested_param_definition": Y + SCANDIR + "int scandir(char *p, int (*?c)(struct dirent *@(c_api(const struct dirent *)) *a,\n"
+    "    struct dirent *@(c_api(const struct dirent *)) *b)) { return p && c ? 0 : 1; }\n",
 }
 
 
@@ -84,8 +100,15 @@ REJECTED = {
     "function_pointer_other_type": (Y + DL + "#pragma tcc c_begin\nstruct ops { int *(*err)(void); };\n"
                                     "struct ops o = { dlerror };\n#pragma tcc c_end\n",
                                     "assignment from incompatible pointer type"),
-    "nested_declarator": (Y + "char *@(borrows(static), c_api(char *)) (*fp)(void);\n",
+    # a function pointer's result may say it (test_yasc_c_api_callback_result.py), its own '*' not
+    "nested_declarator": (Y + "int (*c_api(int (*)(void)) fp)(void);\n",
                           "c_api(...) in a declarator in parentheses is not supported"),
+    "nested_param_other_type": (Y + "int f(int (*?c)(int *@(c_api(long *)) *p));\n",
+                                "different types (c_api(...) may differ in const and volatile only)"),
+    # the C type stands for the callback: a C declaration without it is another function
+    "nested_param_c_redecl_yasc_type": (Y + SCANDIR +
+                                        "#pragma tcc c_begin\nint scandir(const char *, int (*)(struct dirent **, struct dirent **));\n"
+                                        "#pragma tcc c_end\n", "incompatible types for redefinition of 'scandir'"),
 }
 
 
@@ -128,6 +151,27 @@ def test_c_header(tmp_path):
     assert "extern char *gname;" in out
     assert "char *pw_name __yl_view;" in out
     assert "c_api" not in out.replace("__yl_c_api", "")
+
+
+def test_c_header_nested_param(tmp_path):
+    """c_api(...) in a callback's parameter list: T in the C header, no __yl_c_api (C callers pass the
+    callback, they do not call it)"""
+    (tmp_path / "yasc").mkdir()
+    (tmp_path / "yasc" / "x.h").write_text("#pragma yasc\n" + SCANDIR + ALPHASORT)
+    proc = subprocess.run([str(TCC), "-yasc-c-header", str(tmp_path / "yasc" / "x.h"), "-o", str(tmp_path / "x.h")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    out = " ".join(tmp_path.joinpath("x.h").read_text().split())
+    assert ("int scandir(const char *path, int (*compar)(const struct dirent **a, const struct dirent **b))"
+            in out), out
+    assert "__yl_c_api" not in out.split("int scandir(")[1].split(";")[0], out
+    assert "c_api(const" not in out, out
+    # what the header says compiles as C, alphasort fitting the callback
+    (tmp_path / "u.c").write_text('#define __yl_c_api(...)\n#define __yl_nonnull(...)\n#include "x.h"\n'
+                                  'int u(void);\nint u(void) { return scandir(".", alphasort); }\n')
+    proc = subprocess.run([str(TCC), "-Werror", "-I", str(tmp_path), "-c", str(tmp_path / "u.c"), "-o",
+                           str(tmp_path / "u.o")], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_c_header_declarator_list(tmp_path):

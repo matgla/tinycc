@@ -119,9 +119,9 @@ void ok(inout struct S *s)
         ("void f(void) { char *view v = make(); (void)v; }", [LEAK]),
         ("void use(char *s);\nvoid f(void) { use(make()); }", [LEAK]),
         ("char *borrows(static) f(void) { return make(); }", [LEAK]),
-        ("void f(void) { make(); }", [DISCARD]),
-        ("void f(void) { alloc(8), make(); }", [DISCARD, DISCARD]),
-        ("void f(void) { for (make();; make()) break; }", [DISCARD, DISCARD]),
+        ("void f(void) { @discard(make()); }", [DISCARD]),
+        ("void f(void) { @discard(alloc(8)), @discard(make()); }", [DISCARD, DISCARD]),
+        ("void f(void) { for (@discard(make());; @discard(make())) break; }", [DISCARD, DISCARD]),
     ],
 )
 def test_ownership_warnings(tmp_path, body, expected):

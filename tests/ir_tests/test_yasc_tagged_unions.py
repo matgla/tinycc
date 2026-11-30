@@ -29,9 +29,9 @@ LEVELS = ["-O0", "-O1", "-O2", "-Os"]
 
 PRELUDE = """\
 enum vkind { V_INT, V_STR, V_ADDR, V_D, V_E };
-int use(char *p);
+@discard int use(char *p);
 struct value;
-int look(struct value *v);
+@discard int look(struct value *v);
 void poke(inout struct value *v);
 struct value {
   enum vkind k;

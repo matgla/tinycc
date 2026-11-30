@@ -545,6 +545,24 @@ def test_view_before_nested_declarator():
     assert _fmt_ok(src, name="v.yc") == want
 
 
+def test_word_group_before_nested_declarator():
+    """A qualifier's or attribute's parentheses (`@(view, c_api(void *))`,
+    `borrows(static)`) before a function pointer's nested declarator keep a
+    space there, and a long line never breaks inside `(*name)`."""
+    src = ("int f(const void *?@(view, c_api(void *))(*s)(void *?a));\n"
+           "int h(const char *borrows(static)(*q)(void));\n"
+           "int pthread_create(?out pthread_t *thread, pthread_attr_t *?attr, const void *?@(view, c_api(void *)) "
+           "(*start_routine)(inout void *?arg), inout void *?arg);\n")
+    want = ("int f(const void *?@(view, c_api(void *)) (*s)(void *?a));\n"
+            "int h(const char *borrows(static) (*q)(void));\n"
+            "int pthread_create(?out pthread_t *thread, pthread_attr_t *?attr,\n"
+            "                   const void *?@(view, c_api(void *)) (*start_routine)(\n"
+            "                       inout void *?arg), inout void *?arg);\n")
+    got = _fmt_ok(src, name="g.yc")
+    assert got == want
+    assert _fmt_ok(want, name="g.yc") == want
+
+
 def test_column_limit_breaks_after_assign_and_logical_ops():
     """A long alias breaks after its ` = `, a long condition after ` || ` / ` && `
     (under the condition's first operand), never inside defined(...)."""
@@ -574,3 +592,40 @@ def test_qconst_and_iso646_words():
             "long f(char *s, out const? char *view *?e, int b);\n"
             "int g(int a, int b) {\n  return (a and b) or not a;\n}\n")
     assert _fmt_ok(src, name="u.yc") == want
+
+
+def test_column_limit_never_breaks_inside_a_cast_type():
+    """No break inside cast<...>'s type list (its parentheses and commas); the
+    '(' of the value after it breaks as a call's does."""
+    src = ("void f(char *out, char *in) {\n"
+           "  {\n"
+           "    {\n"
+           "      *out++ = cast<int(char)>(((in[1] - '0') << 6) | ((in[2] - '0') << 3) | (in[3] - '0'));\n"
+           "      call_something(first_argument, cast<ptr(struct dirent *), align>(base + offset));\n"
+           "    }\n"
+           "  }\n"
+           "}\n")
+    want = ("void f(char *out, char *in) {\n"
+            "  {\n"
+            "    {\n"
+            "      *out++ = cast<int(char)>(\n"
+            "          ((in[1] - '0') << 6) | ((in[2] - '0') << 3) | (in[3] - '0'));\n"
+            "      call_something(first_argument,\n"
+            "                     cast<ptr(struct dirent *), align>(base + offset));\n"
+            "    }\n"
+            "  }\n"
+            "}\n")
+    assert _fmt_ok(src, name="c.yc") == want
+
+
+def test_column_limit_never_breaks_after_a_designator():
+    """No break after a designated initializer's ` = `: the line stays long
+    rather than part `.min =` or `[X] =` from its value."""
+    src = ("void f(struct node *n, int kind) {\n"
+           "  *n = (struct node){.kind = kind, .value = 0, .tag = 0, .min = 0, .max = 0, .child = -1};\n"
+           "  static const char *const names[] = {\n"
+           "      [CLASS_ALNUM] = \"alnum\", [CLASS_ALPHA] = \"alpha\", [CLASS_BLANK] = \"blank\", .x = 1,\n"
+           "      .a_rather_long_member_name = 100000, .another_long_member_name = 20000000,\n"
+           "  };\n"
+           "}\n")
+    assert _fmt_ok(src, name="d.yc") == src

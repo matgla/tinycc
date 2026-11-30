@@ -15,8 +15,8 @@ decl/plain_param.c).
    when the body frees it, passes it to an owned or drop parameter, keeps it
    where it outlives the call or returns it as owned, else `*view`; `maybe`
    as well when it is tested for null or passed to a maybe parameter.  A
-   prototype keeps `*view`.  A local pointer is a view (`?view`: what
-   it holds is what flows into it) unless the body owns it the same way, or
+   prototype keeps `*view`.  A local pointer is a view (never null:
+   `*?p` when it may hold null) unless the body owns it the same way, or
    gives it an owned result (`malloc(n)`): then the error says owned, with
    `*owned` (`maybe` as well when it is given null or a maybe value).  An
    alias (`q = p`) carries its uses to what it copies.
@@ -433,7 +433,7 @@ char *?owned make(void)
 }
 int found(char *s)
 {
-  char *hit = find(s);
+  char *?hit = find(s);
   return hit ? hit[0] : 0;
 }
 int tested(char *s)
@@ -545,14 +545,15 @@ void f(char *s, char *owned o)
 
 
 def test_plain_local_not_decided(tmp_path):
-    # an inner level, a static, a typedef: said at once, no note
+    # a typedef: said at once, no note; a local's inner level and a static's
+    # pointer are views (never null), nothing to say
     src = """\
 void f(inout char *view *v)
 {
   char **pp = v;
   static char *keep;
   typedef char *str;
-  str t = nullptr;
+  str t = *v;
   (void)pp;
   (void)keep;
   (void)t;
@@ -560,10 +561,7 @@ void f(inout char *view *v)
 """
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-fdiagnostics-parseable-fixits", "-c", "t.c", "-o", "t.o")
-    # (pp's own pointer, its outer '*', is a view: only its inner one is said)
     assert proc.stderr.splitlines() == [
-        "t.c:3: error: plain pointer in yasc: say owned or view for 'char *'",
-        "t.c:4: error: plain pointer in yasc: say owned or view for 'char *'",
         "t.c:5: error: plain pointer in yasc: say owned or view for 'char *'",
     ], proc.stderr
     # -ccompat: no yasc, nothing
@@ -599,17 +597,21 @@ def test_plain_local_same_at_every_level(tmp_path):
 
 
 def test_plain_local_const_target_in_a_list(tmp_path):
-    """given an `in` parameter's value, a local is a view of const memory:
-    a `char *` one is C's const error, and nothing about ownership"""
+    """given an `in` parameter's value, a local is a view of const memory: a
+    `char *` one takes it and what flows in is followed (written through, it
+    is an error, one per local), and nothing about ownership"""
     src = "#pragma yasc\nint f(char *s) { char *a = s, *b = s + 1; return a[0] + b[0]; }\n"
+    _write(tmp_path, "t.c", src)
+    proc = _tcc(tmp_path, "-fmax-errors=0", "-fdiagnostics-parseable-fixits", "-c", "t.c", "-o", "t.o")
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
+    src = "#pragma yasc\nint f(char *s) { char *a = s, *b = s + 1; a[0] = 0; b[0] = 1; return a[0] + b[0]; }\n"
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-fmax-errors=0", "-fdiagnostics-parseable-fixits", "-c", "t.c", "-o", "t.o")
     lines = proc.stderr.splitlines()
     assert "plain pointer" not in proc.stderr, lines
-    # (said once for the line)
-    assert [l for l in lines if "discards 'const' qualifier" in l] == [
-        "t.c:2: error: assignment to 'char *?view' from 'const char *view' discards 'const' qualifier from "
-        "pointer target type"], lines
+    assert [l for l in lines if "error:" in l] == [
+        f"t.c:2: error: writing through '{v}', which may hold a read-only value (a const one was stored in it)"
+        for v in "ab"], lines
     src = "#pragma yasc\nint f(char *s) { const char *a = s, *b = s + 1; return a[0] + b[0]; }\n"
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-c", "t.c", "-o", "t.o")

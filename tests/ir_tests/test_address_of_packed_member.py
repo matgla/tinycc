@@ -140,7 +140,7 @@ def test_safe_default(tmp_path):
     body = (
         "struct __attribute__((packed)) P { char c; int u; };\n"
         "int *view f(inout struct P *p) { return &p->u; }\n"
-        "int *view g(inout struct P *p) { int *view q = cast<align(4)>(&p->u); return q; }\n"
+        "int *view g(inout struct P *p) { int *q = cast<align(4)>(&p->u); return q; }\n"
         "void *view h(inout struct P *p) { return &p->u; }\n"
     )
     proc = _run(tmp_path, body, compat=False)

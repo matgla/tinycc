@@ -49,12 +49,13 @@ do with it is look -- so a parameter writes only what changes hands (`owned`,
 `char *argv[]` is `char *view argv[]` (`char *?argv[]` when an element may
 be null); one that holds what another parameter points into
 says `borrows` (`out const char *borrows(s) *end`), one that changes hands
-says `owned`. A local pointer variable likewise is a `view` (one that
-may hold null: what it holds is what flows into it) unless its function owns
-it -- gives it an owned result (`malloc(n)`), frees it, hands it to an
-`owned` / `drop` parameter, stores or returns it as owned -- and then it says
-`owned`. `T *view p` on a local says more (never null); `*?view` there
-is `-Wredundant-view`. A local's inner levels and a local array's elements
+says `owned`. A local pointer variable likewise is a `view`, never null,
+unless its function owns it -- gives it an owned result (`malloc(n)`), frees
+it, hands it to an `owned` / `drop` parameter, stores or returns it as owned
+-- and then it says `owned`. One that may hold null says `?`
+(`char *?p = getenv("HOME");`): null, or a pointer that may be null, stored
+in a plain local is an error. `view` there (`*view`, `*?view`) is
+`-Wredundant-view`. A local's inner levels and a local array's elements
 are views too, never null: `char **pp` is `char *view *pp`, and
 `const char *?dirs[2] = {getenv("TZDIR"), "/usr/share/zoneinfo"};` says
 its elements may be null. A struct or union member's own pointer, its inner
@@ -111,13 +112,13 @@ Results, typedefs, `sizeof(T *)` and C casts still say it.
 | Who frees it? | this pointer, once | `T *owned p` |
 | | someone else; it does not leave the function | `T *view p` (a parameter, local or member: `T *p`) |
 | | someone else; it lives as long as `x` | `T *borrows(x) p` (results, members) |
-| Can it be null? | no | (nothing; a local: `T *view p`) |
-| | yes: test it before use | `T *?view p` (a parameter: `T *?p`; a local: `T *p`) |
+| Can it be null? | no | (nothing: `T *p`) |
+| | yes: test it before use | `T *?p` |
 | Can others reach it meanwhile? | yes (shared) | `T *view p` |
 | | no: an exclusive borrow, until its last use | `T *@(restrict, view) p` (a local: `T *restrict p`) |
 | Can I write through it? | a parameter: no, unless it says so | `T *p` (in), `inout T *p`, `out T *p` |
-| | a local or member: yes | `T *p` (a member: `T *view p`) |
-| | a local or member: no | `const T *p` (a member: `const T *view p`) |
+| | a local or member: yes | `T *p` |
+| | a local or member: no | `const T *p` |
 
 `view` is about ownership only. A view *parameter's* target is read-only
 unless the parameter says `inout` (or `out`, written before it is read) --
@@ -187,6 +188,10 @@ nothing special where a variable `undefined` is in scope.
 | `drop T *owned p` | the callee consumes `p` (frees it or hands it on) |
 | `drop struct S *self` | the callee frees `self`'s owned fields, not `self`: `S` must own something its type shows (an owned pointer or handle member, by value in a member struct or array too); `drop FILE *f`, `drop int *p` or an incomplete `S` is an error that says `*owned` |
 | `unused T x` | the body leaves `x` alone on purpose (a callback's signature): no `-Wunused-parameter`, no `-Wparam-access` |
+
+An `out T p[n]` need not be written where `n` is 0, there being no element:
+`if (!n) return 0;` (`n == 0` or `!n` of the bound itself, a parameter the body
+never assigns).
 
 `inout` wider than the body is `-Wparam-access`: a definition that writes
 `*p` before any read on every path says `out`; one that never writes
@@ -305,8 +310,8 @@ the arguments the call passes for them, level by level (C23's `strchr`):
 `strchr(buf, ':')` of a `char buf[]` is a `char *`, of a `const char *` a
 `const char *`. A result that borrows static memory is as declared.
 
-A plain local takes a read-only value, and what flows into it is followed, as
-for a value that may be null (`char *e = strerror(n); puts(e);` is fine).
+A plain local takes a read-only value, and what flows into it is followed
+(`char *e = strerror(n); puts(e);` is fine).
 Written through, handed to a parameter that may write through it, stored where
 it may be written through, or returned as a writable result, it is an error
 (-Wlifetime). Only where what is stored goes to a place that holds a pointer:
@@ -348,6 +353,15 @@ Storing one in a plain `int` (a parameter, a local, a member, a global, a
 result) is an error; `cast<as(int)>(fd)` takes its number on purpose. A regular-C
 parameter cannot say it: an owned handle goes there as `borrow(fd)` or
 `move(fd)`, a view as it is.
+
+A result may point into what a handle stands for: `borrows(h)` on a parameter
+written as a handle (`int ?view h`).  It is then followed like a borrow of a
+pointer -- releasing or moving the owner ends it (`'t' is used after 'c',
+which it borrows from, was released`):
+
+```c
+const char *borrows(h, s) catalog_text(int ?view h, char *s);
+```
 
 ## Structs
 
@@ -679,8 +693,8 @@ sizeof b)`, `snprintf(b, sizeof b, ...)`).
 | free twice / use after free | `'s' is freed twice` / `is used after it was freed` |
 | `?` used untested | `'s' may be null where it is dereferenced` |
 | `?` into a non-`?` | `a pointer that may be null is passed as argument 1` |
-| owned result ignored (a statement, `(void)`, `@discard(...)`) | `an owned result is discarded` |
-| a result a parameter chooses, argument maybe null | `cannot prove argument 1 of 'getcwd' ('b') is not null` |
+| owned result ignored (a statement, `(void)`, `@discard(...)`) | `an owned result is discarded: it is never freed` (a bare statement also draws `ignoring return value of 'f'`) |
+| a result a parameter chooses, argument may be null | `cannot prove argument 1 of 'getcwd' ('b') is not null` |
 | ... a return that does not match what is known of it | `the result must borrow 'buf'` / `the result must be owned` / `test 'buf' first` |
 | pointer into a block's array used after the block | `'q' points into 'buf', whose scope has ended` |
 | a view kept | `'s' is a view: it cannot leave the function` |
@@ -698,7 +712,8 @@ sizeof b)`, `snprintf(b, sizeof b, ...)`).
 | `inout` the body only writes | `'p' is inout, but '*p' is written before it is read: say out` (-Wparam-access) |
 | `inout` the body never writes | `'p' is inout, but 'f' writes nothing through it: drop inout` (-Wparam-access) |
 | `inout` on a const target | `'p' is inout, but its target is const: drop inout` (-Wparam-access) |
-| `?view` on a local | `a local's pointer is a view that may be null unless the function owns it: drop 'view'` (-Wredundant-view) |
+| `view` on a local (`*view`, `*?view`) | `a local's pointer is a view unless the function owns it: drop 'view'` (-Wredundant-view) |
+| null into a plain local | `a null pointer is stored in 'p', which is not '?'` (note: `a local's pointer is never null unless it says '?': write '*?p'`) |
 | a plain local freed or given `malloc(n)` | `plain pointer in yasc: 'p' owns what it points at, say owned` (the note says why, fix-it `*owned`) |
 | a borrow outliving its owner | `'tail' is used after 's', which it borrows from, was freed` |
 | a global borrower read after its owner went | `'ztrans' may be used after 'zfile', which it borrows from, was freed or changed (line N)` |

@@ -699,6 +699,7 @@ TEST_FILES = [
     ("bug_regpair_return_pack64.c", 0),
     ("bug_sra_narrow_store_wide_value.c", 0),
     ("bug_ptr_silent_store.c", 0),
+    ("bug_load_cse_alias_class.c", 0),
     ("bug_loop_leaf_wrapper_inline.c", 0),
     ("bug_guard_head_partial_inline.c", 0),
     # a guard head's free names keep their file-scope meaning under an outer expansion's locals
@@ -1081,6 +1082,8 @@ TEST_FILES = [
     ("bug_nested_parent_frame_captured_slots.c", 0),
     # a variadic nested function keeps its chain slot
     ("bug_nested_variadic_chain_slot.c", 0),
+    # a nested cleanup handler is called with its static chain
+    ("bug_nested_fn_cleanup_static_chain.c", 0),
     # a nested function's address carries the activation that took it
     ("bug_nested_fnptr_per_activation.c", 0),
     ("sl_forward_load_redefines_var.c", 0),
@@ -1623,6 +1626,7 @@ TEST_FILES = [
     # __builtin_fabs / __builtin_fmax take a double parameter: an int / long
     # long argument reached the libm helper unconverted (garbage high word).
     ("bug_builtin_fabs_int_arg.c", 0),
+    ("bug_typed_overflow_operand_conversion.c", 0),
     ("95_ternary_array.c", 0),
     ("96_compound_array_init.c", 0),
     ("99_struct_init_inline.c", 0),
@@ -1861,6 +1865,8 @@ TEST_FILES = [
     ("541_param_home_fwd.c", 0),
     ("542_sret_nrvo.c", 0),
     ("543_dead_def_cbz_narrow_ext.c", 0),
+    # dead_def follows branches: read on one path, around a loop, on a switch arm
+    ("bug_dead_def_across_branches.c", 0),
     ("544_frame_word_pair_slot_copy.c", 0),
     ("545_cross_jump_alloc.c", 0),
     ("546_ssa_symref_store_def.c", 0),

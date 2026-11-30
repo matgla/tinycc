@@ -500,6 +500,110 @@ ST_FUNC void free_tentative_definitions(TCCState *s1)
   s1->nb_tentative_syms = 0;
 }
 
+/* A local array of more than 256 bytes with a brace initializer: probe the
+ * initializer into a throwaway template and, when it is constant and dense
+ * enough, copy the template from .rodata instead of storing per element.
+ * 1 when it did (the initializer has been read); 0 with the token stream
+ * rewound to the initializer.  Out of line: its init_params and memcpy
+ * arguments would otherwise sit in decl_initializer_alloc's frame, which the
+ * parser's recursion through initializers stacks (no frame growth on the
+ * recursive parse path, tests/selfhost/test_parser_stack_frames.py). */
+static __attribute__((noinline)) int decl_init_template(init_params *p, CType *type, TokenString **pinit_str, int addr,
+                                                        int size, int align)
+{
+  int templated = 0;
+  TokenString *saved = *pinit_str;
+  if (!saved)
+  {
+    skip_or_save_block(&saved);
+    unget_tok(0);
+    begin_macro(saved, 1);
+    next();
+    *pinit_str = saved; /* so the no_alloc cleanup pops the macro */
+  }
+  /* Probe the initializer into a host-side template buffer under
+   * nocode_wanted (so runtime initializer expressions emit no code and
+   * the fall-back reparse stays clean).  const_probe_failed is set if any
+   * element is not a plain load-time-constant integer/pointer. */
+  unsigned char *tmpl_buf = tcc_mallocz(size);
+  init_params pp = {0};
+  pp.const_probe = 1;
+  pp.const_probe_data = tmpl_buf;
+  pp.const_probe_base = addr;
+  pp.const_probe_size = size;
+  pp.flex_array_ref = p->flex_array_ref;
+  pp.flex_array_bounded = p->flex_array_bounded;
+  pp.flex_array_max = p->flex_array_max;
+  nocode_wanted++;
+  decl_initializer(&pp, type, addr, DIF_FIRST, -1);
+  nocode_wanted--;
+  /* the probe reported what the designators override: the per-element
+     pass below, if it runs, parses the same list again */
+  const int probe_checked = pp.ovr != NULL;
+  init_ovr_free(&pp);
+  /* Density gate: the per-element path costs ~memset + a store per
+   * non-zero element, while the template costs a fixed memcpy plus the
+   * full initializer in .rodata.  Only template when enough of the array
+   * is non-zero — otherwise a sparse initializer (e.g. `int t[1025] =
+   * { 1024 }`) would bloat code and defeat dead-store elimination. */
+  int nz = 0;
+  if (!pp.const_probe_failed)
+  {
+    for (int bi = 0; bi < size; bi++)
+      if (tmpl_buf[bi])
+        nz++;
+  }
+  if (!pp.const_probe_failed && nz >= 16 && nz * 4 >= size)
+  {
+    /* Commit the template to .rodata and emit memcpy(&local, &tmpl, size). */
+    int tmpl_off = section_add(rodata_section, size, align);
+    if (!NODATA_WANTED)
+      memcpy(rodata_section->data + tmpl_off, tmpl_buf, size);
+    Sym *tmpl_sym = get_sym_ref(&char_type, rodata_section, tmpl_off, size);
+    SValue cargs[3];
+
+    svalue_init(&cargs[0]);
+    cargs[0].type = char_pointer_type;
+    cargs[0].r = VT_LOCAL;
+    cargs[0].c.i = addr;
+    cargs[0].vr = -1;
+
+    svalue_init(&cargs[1]);
+    cargs[1].type = char_pointer_type;
+    cargs[1].r = VT_CONST | VT_SYM;
+    cargs[1].sym = tmpl_sym;
+    cargs[1].c.i = 0;
+    cargs[1].vr = -1;
+
+    svalue_init(&cargs[2]);
+    cargs[2].type.t = VT_INT;
+    cargs[2].type.ref = NULL;
+    cargs[2].r = VT_CONST;
+    cargs[2].c.i = size;
+    cargs[2].vr = -1;
+
+    int copy_tok = TOK_memcpy;
+#ifdef TCC_ARM_EABI
+    /* Local and template share the type's alignment: a word-aligned
+     * copy the backend expands inline (thumb_inline_aligned_copy_call). */
+    if (align >= 4 && !(size & 3))
+      copy_tok = TOK_memmove4;
+#endif
+    gen_ir_void_call_args(cargs, 3, copy_tok);
+    templated = 1;
+  }
+  else
+  {
+    /* Not all-constant: rewind the macro for a normal per-element pass. */
+    macro_ptr = tok_str_buf(saved);
+    next();
+    if (probe_checked)
+      init_ovr_quiet(p);
+  }
+  tcc_free(tmpl_buf);
+  return templated;
+}
+
 void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, int v, int global)
 {
   int size, align, addr;
@@ -1149,97 +1253,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
        * known-size path is reading the live stream.  Only divert brace
        * initializers (strings are already bulk-copied elsewhere). */
       if (tok == '{')
-      {
-        TokenString *saved = init_str;
-        if (!saved)
-        {
-          skip_or_save_block(&saved);
-          unget_tok(0);
-          begin_macro(saved, 1);
-          next();
-          init_str = saved; /* so the no_alloc cleanup pops the macro */
-        }
-        /* Probe the initializer into a host-side template buffer under
-         * nocode_wanted (so runtime initializer expressions emit no code and
-         * the fall-back reparse stays clean).  const_probe_failed is set if any
-         * element is not a plain load-time-constant integer/pointer. */
-        unsigned char *tmpl_buf = tcc_mallocz(size);
-        init_params pp = {0};
-        pp.const_probe = 1;
-        pp.const_probe_data = tmpl_buf;
-        pp.const_probe_base = addr;
-        pp.const_probe_size = size;
-        pp.flex_array_ref = p.flex_array_ref;
-        pp.flex_array_bounded = p.flex_array_bounded;
-        pp.flex_array_max = p.flex_array_max;
-        nocode_wanted++;
-        decl_initializer(&pp, type, addr, DIF_FIRST, -1);
-        nocode_wanted--;
-        /* the probe reported what the designators override: the per-element
-           pass below, if it runs, parses the same list again */
-        const int probe_checked = pp.ovr != NULL;
-        init_ovr_free(&pp);
-        /* Density gate: the per-element path costs ~memset + a store per
-         * non-zero element, while the template costs a fixed memcpy plus the
-         * full initializer in .rodata.  Only template when enough of the array
-         * is non-zero — otherwise a sparse initializer (e.g. `int t[1025] =
-         * { 1024 }`) would bloat code and defeat dead-store elimination. */
-        int nz = 0;
-        if (!pp.const_probe_failed)
-        {
-          for (int bi = 0; bi < size; bi++)
-            if (tmpl_buf[bi])
-              nz++;
-        }
-        if (!pp.const_probe_failed && nz >= 16 && nz * 4 >= size)
-        {
-          /* Commit the template to .rodata and emit memcpy(&local, &tmpl, size). */
-          int tmpl_off = section_add(rodata_section, size, align);
-          if (!NODATA_WANTED)
-            memcpy(rodata_section->data + tmpl_off, tmpl_buf, size);
-          Sym *tmpl_sym = get_sym_ref(&char_type, rodata_section, tmpl_off, size);
-          SValue cargs[3];
-
-          svalue_init(&cargs[0]);
-          cargs[0].type = char_pointer_type;
-          cargs[0].r = VT_LOCAL;
-          cargs[0].c.i = addr;
-          cargs[0].vr = -1;
-
-          svalue_init(&cargs[1]);
-          cargs[1].type = char_pointer_type;
-          cargs[1].r = VT_CONST | VT_SYM;
-          cargs[1].sym = tmpl_sym;
-          cargs[1].c.i = 0;
-          cargs[1].vr = -1;
-
-          svalue_init(&cargs[2]);
-          cargs[2].type.t = VT_INT;
-          cargs[2].type.ref = NULL;
-          cargs[2].r = VT_CONST;
-          cargs[2].c.i = size;
-          cargs[2].vr = -1;
-
-          int copy_tok = TOK_memcpy;
-#ifdef TCC_ARM_EABI
-          /* Local and template share the type's alignment: a word-aligned
-           * copy the backend expands inline (thumb_inline_aligned_copy_call). */
-          if (align >= 4 && !(size & 3))
-            copy_tok = TOK_memmove4;
-#endif
-          gen_ir_void_call_args(cargs, 3, copy_tok);
-          templated = 1;
-        }
-        else
-        {
-          /* Not all-constant: rewind the macro for a normal per-element pass. */
-          macro_ptr = tok_str_buf(saved);
-          next();
-          if (probe_checked)
-            init_ovr_quiet(&p);
-        }
-        tcc_free(tmpl_buf);
-      }
+        templated = decl_init_template(&p, type, &init_str, addr, size, align);
     }
 
     /* The const_init buffer only records a brace list (or string literal)

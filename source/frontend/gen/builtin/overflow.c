@@ -358,6 +358,48 @@ static int ovf_needs_exact(int res_bt, int res_unsigned, int arith_tok, int type
   return mism;
 }
 
+/* bool and enumerations included: what the generic builtins take as operands. */
+static int ovf_is_integer(const CType *type)
+{
+  int bt = type->t & VT_BTYPE;
+  return bt == VT_BOOL || bt == VT_BYTE || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG;
+}
+
+/* vtop[-1] and vtop[0] */
+static void ovf_check_operands(void)
+{
+  if (!ovf_is_integer(&vtop[-1].type) || !ovf_is_integer(&vtop[0].type))
+    tcc_error("operand of an overflow builtin must have an integer type");
+}
+
+static void ovf_check_result_pointer(const CType *type)
+{
+  const CType *res;
+
+  if ((type->t & VT_BTYPE) != VT_PTR)
+    tcc_error("third argument to overflow builtin must be a pointer");
+  res = pointed_type((CType *)type);
+  if (!ovf_is_integer(res) || (res->t & VT_BTYPE) == VT_BOOL || IS_ENUM(res->t))
+    tcc_error("third argument to overflow builtin must point to an integer type other than bool and enumerations");
+  if (res->t & VT_CONSTANT)
+    tcc_error("third argument to overflow builtin points to a const object");
+}
+
+/* a  b  res_ptr: the typed builtins' operands, converted to `type`. */
+static void ovf_convert_operands(const CType *type)
+{
+  CType t = *type;
+
+  t.t &= ~(VT_CONSTANT | VT_VOLATILE);
+  vrott(3); /* res_ptr  a  b */
+  gen_assign_cast(&t);
+  vswap();
+  gen_assign_cast(&t);
+  vswap();
+  vrott(3);
+  vrott(3); /* a  b  res_ptr */
+}
+
 /* Extracted from unary() to reduce stack frame size. */
 void __attribute__((noinline)) unary_builtin_overflow(void)
 {
@@ -370,6 +412,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
   case TOK_builtin_uadd_overflow:
   case TOK_builtin_ssub_overflow:
   case TOK_builtin_usub_overflow:
+  case TOK_builtin_smul_overflow:
   case TOK_builtin_umul_overflow:
   {
     /* __builtin_{add,sub,mul}_overflow(a, b, *res) — type-generic
@@ -396,8 +439,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
     /* Stack: a  b  res_ptr */
 
-    if (!(vtop->type.t & VT_PTR))
-      tcc_error("third argument to overflow builtin must be a pointer");
+    ovf_check_result_pointer(&vtop->type);
     res_type = *pointed_type(&vtop->type);
     int res_bt = res_type.t & VT_BTYPE;
     int is_unsigned;
@@ -408,13 +450,18 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     case TOK_builtin_usub_overflow:
     case TOK_builtin_umul_overflow:
       is_unsigned = 1;
+      ovf_convert_operands(&res_type);
       break;
     case TOK_builtin_sadd_overflow:
     case TOK_builtin_ssub_overflow:
     case TOK_builtin_smul_overflow:
       is_unsigned = 0;
+      ovf_convert_operands(&res_type);
       break;
     default:
+      vtop--;
+      ovf_check_operands();
+      vtop++;
       is_unsigned = (res_type.t & VT_UNSIGNED) != 0;
       break;
     }
@@ -939,6 +986,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     /* Pop the dummy value - we only need its type */
     vpop();
     /* Stack: a  b */
+    ovf_check_operands();
 
     int arith_tok;
     switch (op_tok)

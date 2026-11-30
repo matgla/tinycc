@@ -49,8 +49,8 @@ PL = PRELUDE.count("\n")
 
 PRELUDE_YASC = """\
 typedef unsigned int size_t;
-void *view memcpy(void *d, const void *s, size_t n);
-int sprintf(char *d, const char *f, ...);
+@discard void *view memcpy(out void *d, void *s, size_t n);
+@discard int sprintf(out char *d, char *f, ...);
 """
 
 

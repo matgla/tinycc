@@ -28,9 +28,14 @@
  * The fill's stores go through `p`, `p + 4`, ... one TEMP each, the fields
  * through `p` with 64-bit indexed stores, so equal-vreg matching sees nothing.
  *
+ * An indexed store with a runtime index is placed when the index is a
+ * single-definition TEMP: the same root, index vreg and scale name the same
+ * element (`p[i] = a; ... p[i] = b`, Zig's bit_set.setRangeValue once its
+ * word reload is forwarded).
+ *
  * TCC_DISABLE_PASS=ptr_store_dse_affine goes back to matching only 32-bit
  * stores through one and the same single-definition TEMP. */
-typedef struct PSDPend { int32_t root; int off; int size; int idx; } PSDPend;
+typedef struct PSDPend { int32_t root; int off; int size; int idx; int32_t idx_vr; int scale; } PSDPend;
 
 enum { PSD_CAP = 32, PSD_HOPS = 8 };
 
@@ -79,9 +84,11 @@ static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, i
  * does not place.  Without `affine`: a 32-bit deref store of a single-definition
  * TEMP only. */
 static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int affine, IRQuadCompact *q, int32_t *root,
-                           int *off, int *size)
+                           int *off, int *size, int32_t *idx_vr, int *scale)
 {
   TCCIRState *ir = ctx->ir;
+  *idx_vr = -1;
+  *scale = 0;
   IROperand dest = tcc_ir_op_get_dest(ir, q);
   if (irop_is_local(dest) || irop_is_llocal(dest) || irop_is_sym(dest))
     return 0;
@@ -98,13 +105,23 @@ static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int aff
     if (!affine || dest.is_lval)
       return 0;
     IROperand sc = tcc_ir_op_get_scale(ir, q);
-    if (irop_get_tag(sc) != IROP_TAG_IMM32 || !tcc_ir_op_src2_is_imm(ir, q) || tcc_ir_op_src2_is_lval(ir, q) ||
-        tcc_ir_op_src2_is_sym(ir, q))
+    if (irop_get_tag(sc) != IROP_TAG_IMM32 || tcc_ir_op_src2_is_lval(ir, q) || tcc_ir_op_src2_is_sym(ir, q))
       return 0;
     const int shift = irop_get_imm32(sc);
     if (shift < 0 || shift > 3)
       return 0;
-    base_off = (int)((uint32_t)tcc_ir_op_src2_imm(ir, q) << shift); /* a negative offset too */
+    if (tcc_ir_op_src2_is_imm(ir, q))
+      base_off = (int)((uint32_t)tcc_ir_op_src2_imm(ir, q) << shift); /* a negative offset too */
+    else {
+      IROperand ix = tcc_ir_op_get_src2(ir, q);
+      const int32_t iv = irop_get_vreg(ix);
+      IRSSAVregInfo *ivi = iv >= 0 ? ssa_opt_vinfo(ctx, iv) : NULL;
+      if (irop_get_tag(ix) != IROP_TAG_VREG || TCCIR_DECODE_VREG_TYPE(iv) != TCCIR_VREG_TYPE_TEMP || irop_is_local(ix) ||
+          irop_is_llocal(ix) || !ivi || ssa_opt_def_total(ivi) != 1)
+        return 0;
+      *idx_vr = iv;
+      *scale = shift;
+    }
     btype = irop_get_btype(tcc_ir_op_get_src1(ir, q));
   }
   if (!affine && btype != IROP_BTYPE_INT32 && btype != IROP_BTYPE_FLOAT32)
@@ -174,12 +191,13 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
         np = 0;
         continue;
       }
-      int32_t root;
-      int off, size;
-      if (psd_store_range(ctx, param_redef, affine, q, &root, &off, &size)) {
+      int32_t root, idx_vr;
+      int off, size, scale;
+      if (psd_store_range(ctx, param_redef, affine, q, &root, &off, &size, &idx_vr, &scale)) {
         /* Earlier stores this one covers entirely are dead. */
         for (int k = 0; k < np;) {
-          if (pend[k].root == root && off <= pend[k].off && pend[k].off + pend[k].size <= off + size) {
+          if (pend[k].root == root && pend[k].idx_vr == idx_vr && pend[k].scale == scale && off <= pend[k].off &&
+              pend[k].off + pend[k].size <= off + size) {
             ssa_opt_nop_instr(ctx, pend[k].idx);
             changes++;
             pend[k] = pend[--np];
@@ -192,6 +210,8 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
         pend[np].off = off;
         pend[np].size = size;
         pend[np].idx = i;
+        pend[np].idx_vr = idx_vr;
+        pend[np].scale = scale;
         np++;
       }
       continue;

@@ -322,6 +322,8 @@ void try_call_scope_cleanup(Sym *stop)
                 TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop->r, vtop->vr);
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, vtop, &src1, NULL);
     SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 1);
+    /* A nested handler needs its static chain, as at any other call. */
+    nested_emit_set_chain(nested_call_begin(fs, NULL));
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[-1], &call_id_sv, NULL);
     vtop -= 2;
   }

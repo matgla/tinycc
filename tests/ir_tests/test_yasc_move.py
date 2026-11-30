@@ -29,7 +29,7 @@ PRELUDE = """\
 void *owned malloc(unsigned n);
 void free(drop void *?owned p);
 void take(char *owned p);
-int use(char *p);
+void use(char *p);
 struct box { char *owned buf; char *peek; };
 char *owned g;
 #pragma tcc c_begin

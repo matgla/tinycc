@@ -37,8 +37,8 @@ PRELUDE = """\
 #pragma yasc
 void *?owned malloc(unsigned n);
 void free(drop void *?owned p);
-int use(char *p);
-int close(int drop ?owned(close) fd);
+@discard int use(char *p);
+@discard int close(int drop ?owned(close) fd);
 int ?owned(close) open(const char *p, int f);
 int pipe(out int ?owned(close) *fds);
 struct box { char *?owned buf; int n; };

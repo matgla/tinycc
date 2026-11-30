@@ -62,7 +62,10 @@ def _warnings(proc):
 
 
 def _disasm(tmp_path, body, *flags):
-    proc = _yasc(tmp_path, body, *flags)
+    # -fno-pic -mno-sb-relative-got: a YasOS-configured cross (build_rootfs.sh)
+    # marks calls with R_ARM_YASOS_LOCAL_CALL otherwise, which objdump cannot
+    # decode (it exits 1).  The code checked is the same either way.
+    proc = _yasc(tmp_path, body, "-fno-pic", "-mno-sb-relative-got", *flags)
     assert proc.returncode == 0, proc.stderr
     dis = subprocess.run(["arm-none-eabi-objdump", "-d", str(tmp_path / "t.o")], capture_output=True, text=True)
     assert dis.returncode == 0, dis.stderr

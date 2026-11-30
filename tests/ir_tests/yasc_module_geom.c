@@ -4,7 +4,7 @@
 module geom;
 #include <stddef.h>
 
-export {
+export public { /* the installed C header: yasc_module_c_main.c includes it */
   typedef struct point { int x, y; } point_t;
   typedef struct grid grid_t; /* opaque: its body stays here */
   enum dir { NORTH = 1, EAST = 2, SOUTH = 4 };
@@ -21,7 +21,7 @@ struct grid { int w, h; };
 
 int calls; /* private: internal linkage */
 
-int count(void) { return ++calls; } /* private too */
+@discard int count(void) { return ++calls; } /* private too; its result may be dropped */
 
 size_t point_size(void) { count(); return sizeof(point_t); }
 point_t point_add(point_t a, point_t b)

@@ -3013,6 +3013,10 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
 
     obj_type = tcc_object_type(fd, &ehdr);
     lseek(fd, 0, SEEK_SET);
+    /* A symbol clash is reported while the file loads, which goes on: the file
+       has to fail here, as the output pass and a later compile reset the
+       count. */
+    const int errors = s1->nb_errors;
 
     switch (obj_type)
     {
@@ -3048,6 +3052,8 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
       break;
     }
     close(fd);
+    if (ret >= 0 && s1->nb_errors != errors)
+      ret = -1;
   }
   else
   {
@@ -4140,6 +4146,7 @@ static int tcc_runtime_check_option(TCCState *s, const char *opt)
 static const FlagDef options_f[] = {{offsetof(TCCState, char_is_unsigned), 0, "unsigned-char"},
                                     {offsetof(TCCState, char_is_unsigned), FD_INVERT, "signed-char"},
                                     {offsetof(TCCState, nocommon), FD_INVERT, "common"},
+                                    {offsetof(TCCState, no_strict_aliasing), FD_INVERT, "strict-aliasing"},
                                     {offsetof(TCCState, leading_underscore), 0, "leading-underscore"},
                                     {offsetof(TCCState, ms_extensions), 0, "ms-extensions"},
                                     {offsetof(TCCState, dollars_in_identifiers), 0, "dollars-in-identifiers"},

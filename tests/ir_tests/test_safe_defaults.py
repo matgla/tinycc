@@ -93,19 +93,27 @@ def test_yasc_is_on_by_default(tmp_path):
     body = "#ifndef __YASC__\n#error no yasc\n#endif\nchar *owned f(void);"
     assert _compile(tmp_path, body).returncode == 0
     assert _compile(tmp_path, body, "-ccompat").returncode != 0
-    proc = _compile(tmp_path, "int out;")
-    assert proc.returncode != 0 and "'out' is a yasc keyword: rename it, or compile with -ccompat" in proc.stderr
-    assert _compile(tmp_path, "int out;", "-ccompat").returncode == 0
+    proc = _compile(tmp_path, "int view;")
+    assert proc.returncode != 0 and "'view' is a yasc keyword: rename it, or compile with -ccompat" in proc.stderr
+    assert _compile(tmp_path, "int view;", "-ccompat").returncode == 0
 
 
 def test_yasc_keyword_used_as_a_name(tmp_path):
     # after a '*' they qualify the pointer (`f(char *owned)` is a parameter
     # with no name), and after an int a handle (`f(int owned)` too), so the
     # misuse is a name where one is expected
-    for body, kw in [("int view = 1;", "view"), ("int f(int out);", "out"), ("int owned;", "owned"),
-                     ("struct S { int drop; };", "drop"), ("int maybe, x;", "maybe")]:
+    for body, kw in [("int view = 1;", "view"), ("int owned;", "owned"), ("struct S { int view; };", "view"),
+                     ("int owned, x;", "owned")]:
         proc = _compile(tmp_path, body)
         assert f"'{kw}' is a yasc keyword" in proc.stderr, (body, proc.stderr)
+
+
+def test_parameter_words_are_names_elsewhere(tmp_path):
+    # in/inout/out/drop are words only where a parameter's declaration starts
+    # (or before an int handle's words); anywhere else they are names
+    for body in ("int out;", "int f(int out);", "struct S { int drop; };", "int inout, x;"):
+        proc = _compile(tmp_path, body)
+        assert proc.returncode == 0 and "yasc keyword" not in proc.stderr, (body, proc.stderr)
 
 
 def test_safe_code_compiles_cleanly(tmp_path):

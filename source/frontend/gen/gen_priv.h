@@ -262,6 +262,7 @@ typedef struct FuncallScratch
   unsigned char **saved_args_cid;
   int *saved_args_cid_size;
   int saved_arg_count;
+  char func_name_buf[48]; /* the callee's name, for the by-name screens */
   struct FuncallScratch *next;
 } FuncallScratch;
 
@@ -548,6 +549,7 @@ void gen_bswap(int size);
 
 /* --- decl/decl_dump.c --- */
 void decl_dump_note(int v, int line, char kind); /* -fdump-decls: one declared name's place */
+void decl_dump_capture(int v);                   /* -fdump-decls: a declarator's name and its place */
 
 /* --- decl/default_arg.c --- */
 typedef struct YascDefaults YascDefaults;
@@ -626,7 +628,7 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td);
 /* --- decl/c_api.c --- */
 extern int yasc_capi_pending; /* a c_api(...) waits for the declarator, parameter or list that said it */
 int yasc_capi_levels(CType *type);
-void yasc_capi_word(int nstar);
+void yasc_capi_word(int nstar, int in_parens);
 void yasc_capi_star(int nstar, CType *type);
 void yasc_capi_in_c(void);
 void yasc_capi_param(Sym *s);
@@ -875,6 +877,8 @@ void nested_parent_tag_add(NestedFunc *nf, Sym *tag);
 void nested_names_free(void);
 void setup_nested_func_trampoline(Sym *s);
 int nested_chain_level(const NestedFunc *callee);
+int nested_call_begin(Sym *fs, NestedFunc **nf_out);
+void nested_emit_set_chain(int level);
 
 /* --- op/complex.c --- */
 void gen_complex_conjugate(void);
@@ -995,6 +999,7 @@ extern int yasc_nb_tok_aliases;
 int yasc_tok_alias_find(int t);
 int yasc_word_alias_target(int t);
 void yasc_const_fn_decl(CType *type, int v, int exported, int in_module);
+void yasc_literal_params_check(CType *type);
 void yasc_member_alias_decl(Sym *st);
 void yasc_member_alias_use(CType *t);
 extern int yasc_nb_member_aliases;

@@ -28,7 +28,7 @@ preprocessing), so macros never cross a module boundary in either direction.
 |---|---|
 | How imported names are seen | **Through the module's name** (2026-11-27, replacing the first version's flat names): `import net.socket;` names the exports `net.socket.sock_open`, `import net.socket as s;` `s.sock_open`, `import net.socket *;` plain `sock_open`. Object symbols keep their plain C names (no mangling), so C code links against a yasc module directly -- and two modules exporting one function name still clash at link time. |
 | What a module exports | **Explicit `export`.** Private by default: a declaration without `export` gets internal linkage (as if `static`), so private helpers of two modules never clash at link time. Types, typedefs and enums need `export` too. |
-| Which names an import may bring plainly | **`import M: x, y;`** (2026-11-29, spelled `import M only x, y;` until 2026-11-30): a narrower `*` — the listed names come plain, everything else stays `M.x`. An unknown name is an error at the import, not at some later use. Not with `as`, `*`, or in the export block (a re-export): a re-export is a module's whole interface, and the `.ymi` has no per-name form for it. |
+| Which names an import may bring plainly | **`import M: x, y;`** (2026-11-29, spelled `import M only x, y;` until 2026-11-30): a narrower `*` — the listed names come plain, everything else stays `M.x`. An unknown name is an error at the import, not at some later use. Not with `as` or `*`. In the export block it re-exports those names only (below, "Umbrella modules"). |
 | Which C header an export goes to | **Its export block says** (2026-11-30, replacing `module public/private NAME;` of the same day, now an error): `export public { ... }` holds the installed C header's declarations (`DIR/a/b.h`), `export private { ... }` -- or plain `export { ... }`, the default -- the internal one's. A module may have both blocks, one after the other: then it writes both headers, and the internal one includes the installed one and adds the private block. Without a public block the module's only header is internal: tcc writes that header into the `private/` subdirectory of the `-fmodule-header=DIR` tree, with `__` on the file name (`a.b` -> `DIR/private/a/__b.h`), and an importer's header says `<private/a/__b.h>` — one `-I DIR` reaches both kinds. `-fmodule-header-private=DIR2` only moves those files elsewhere. The levels place C declarations only: a yasc importer sees both blocks. A public export may not name a type, typedef or enum of the private block (the installed header could not say it). |
 | Where the interface comes from | **A binary interface file** (`.ymi`) written when the module is compiled and read by importers. A missing or out-of-date one is built by the importing compile itself from the module's source (2026-11-30, below "Interfaces built on demand"): no build order to keep. |
 | Where the exports are written | **One export section at the top** (2026-11-30): `export public { ... }` and/or `export private { ... }` (`export { ... }` = private) after the module's imports (`module M export public { ... }` when there are none), the two blocks next to each other, the functions defined below them. No forward declarations elsewhere and no extra pass: the section declares what the bodies below use. |
@@ -240,7 +240,8 @@ or from another compiler, ABI or format, or made from a source that changed sinc
 own, so two struct (or union) types with the same tag -- from different
 modules, or one of them plain C -- are one type when at least one was never
 completed.  A module that only points at `struct stat` declares it without a
-body; its importers see the type <sys/stat.h>'s module defines.  Two complete
+body; its importers see the type <sys/stat.h>'s module defines, also behind
+that module's pointers (`p->st_size`, `p[i]`, `sizeof *p`).  Two complete
 ones stay two types (`struct a.pt` is not `struct b.pt`).  Under `import *`
 a tag both modules export names the complete one (and a module that exports
 `stat()` and `struct stat` wins over one that only declares the tag).
@@ -712,7 +713,9 @@ constexpr int INTERNAL = 2;      /* private: stays in the module */
 - **The header keeps the source's spelling** (`0040000`, `(1 << 0)`,
   `200112L`, `SIGCLD = SIGCHLD` writes `SIGCHLD`) when it is numbers, operators
   and other constants' names (not `M.X`) and C gives it the declared type;
-  otherwise the value in decimal with the type's suffix. The module's own macro is the same tokens, so a C header that
+  otherwise the value in decimal with the type's suffix. An expression that is not one operand gets
+  parentheses, in the macro and in the header (`SHIFT + 1` writes
+  `(SHIFT + 1)`; `-1`, `~X` and `(1 << 0)` stay), floating ones too. The module's own macro is the same tokens, so a C header that
   `#define`s the same text (POSIX repeats `SEEK_SET`, `RENAME_NOREPLACE`) is the
   same macro.
 - **The same constant again** - another module's, a C header's (marked or a
@@ -832,6 +835,20 @@ export public {
   function, a member after `.` or `->`, a keyword such as `sizeof`.
 - In a `constexpr if` arm, a type that differs by target: stdint's
   `UINT64_C` (`unsigned long` on x86_64).
+- **`literal` parameters** (C23 7.22.4's integer-constant macros):
+  `constexpr unsigned long long UINT64_C(literal unsigned long long c) { return c; }`.
+  The argument is an unsuffixed integer literal, maybe after a sign, read as a
+  literal of the parameter's type: `UINT64_C(18446744073709551615)` fits
+  without a warning; a suffix (`UINT64_C(5u)`), a value the type cannot hold or
+  anything but a literal (`UINT64_C(x)`, `UINT64_C((5))`) is an error. The C
+  header pastes the suffix, as C's macro does: `#define UINT64_C(c) c ## ULL`
+  (`long` is `L` on every target; `int` pastes nothing). The type is int's
+  rank or more (`int`, `unsigned`, `long`, `long long`), and only a constexpr
+  function's parameter may say it; elsewhere `literal` is a name. The lexer
+  reads the literal (a body saved for later keeps its tokens as read).
+- **In `#if`:** yasc code's `#if` calls a constexpr function as code does
+  (`#if UINT64_C(1) << 40`), where C's `#if` expands its macro; a name that
+  is neither stays C's 0.
 
 libc: sys/wait.yc, sys/stat.yc, syslog.yc, elf.yc, linux/fb.yc, stdint.yc.
 Tests: `tests/ir_tests/test_yasc_constexpr_functions.py`.
@@ -1003,11 +1020,22 @@ importer of the module finds M's exports as the module's own -- `import U *;`
 by their plain names, `import U;` as `U.x`, transitively through an umbrella
 of umbrellas. The export block is the module's whole interface, its own
 declarations and the modules it passes on, so a re-export is written one way
-only: `export import M;` is an error that says where it goes, and a name list
-(`import M: x;`) in the block is one too. An import above the block (what the
+only: `export import M;` is an error that says where it goes. An import above the block (what the
 exports use) or below it (what the bodies use) stays private: above, its module
 is loaded for the importer but not named there; below, the importer never sees
 it. `-fmodule-deps` lists the block's imports like the others.
+
+**A name list re-exports those names only** (`import locale: locale_t;` in
+langinfo's block): importers find just them, as `U.x`, by `import U: x;` or
+`import U *;`, constants too (2026-12-01; until then a module's constants came
+with any name of it). The C header holds the listed declarations rather than
+including M's header, plus what C needs to read them: the constants, typedefs
+of `constexpr if` arms and hand-written c_header blocks a kept declaration
+names (`int f(char b[LEN]);` brings `LEN`). A constant is a macro to whoever
+loads its module, so the plain name stays readable as for any import (above,
+"Constants"); a name list does not hide it, `U.LEN` and `import U: LEN;` do.
+A listed declaration that names an unlisted type of M is an error: list it
+too. `.ymi` format 9 records the lists.
 
 The interface lists a re-exported module as `+M` among its imports (`.ymi`
 format 3). The C header includes the headers of all its imports, so C code

@@ -24,9 +24,9 @@ pytestmark = pytest.mark.skipif(not TCC.exists(), reason="needs armv8m-tcc")
 PRELUDE = """\
 #pragma yasc
 int ?owned(close) open(const char *p, int flags);
-int close(int drop owned(close) fd);
-int read(int view fd, char *?buf, int n);
-int keep_fd(int owned(close) fd);
+@discard int close(int drop owned(close) fd);
+@discard int read(int view fd, char *?buf, int n);
+@discard int keep_fd(int owned(close) fd);
 int g_fd;
 """
 PRELUDE_LINES = PRELUDE.count("\n")
@@ -105,9 +105,61 @@ def test_handle_declarations(tmp_path):
 def test_takes_a_handle(tmp_path):
     """fdopen-like: the stream takes the descriptor over; null: still the caller's."""
     body = (
-        "typedef struct F F;\nint fcl(drop F *owned(fcl) f);\n"
+        "typedef struct F F;\n@discard int fcl(drop F *owned(fcl) f);\n"
         "F *?@(owned(fcl), takes(fd)) wrap(int owned(close) fd);\n"
         "void f(void)\n{\n  auto fd = open(\"a\", 0);\n  if (fd < 0)\n    return;\n"
         "  F *?owned s = wrap(move(fd));\n  if (!s)\n  {\n    close(fd);\n    return;\n  }\n  fcl(s);\n}\n"
     )
     assert _diags(tmp_path, body) == []
+
+
+# borrows(h) on an int handle: what the result points into lives until the
+# handle is released
+BORROW = """\
+@discard int close_catalog(int drop ?owned(close_catalog) h);
+int ?owned(close_catalog) open_catalog(void);
+const char *borrows(h, s) get(int ?view h, char *s);
+void get_to(int view h, out const char *borrows(h) *p);
+const char *g_keep;
+"""
+BORROW_LINES = BORROW.count("\n")
+OPEN_CATALOG = "  int ?owned(close_catalog) c = open_catalog();\n  if (c < 0)\n    return 0;\n"
+
+
+def _compile_borrow(tmp_path, body, opt):
+    src = tmp_path / "t.yc"
+    src.write_text("#pragma yasc\n" + BORROW + body)
+    return subprocess.run([str(TCC), "-c", opt, str(src), "-o", str(tmp_path / "t.o")], capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_handle_borrow_used_before_release(tmp_path, opt):
+    body = (
+        "int f(char *d) {\n" + OPEN_CATALOG +
+        "  const char *t = get(c, d);\n  int r = t[0];\n  close_catalog(c);\n  return r;\n}\n"
+        "const char *borrows(h, d) forward(int view h, char *d) { return get(h, d); }\n"
+    )
+    proc = _compile_borrow(tmp_path, body, opt)
+    assert proc.returncode == 0 and "error" not in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+@pytest.mark.parametrize(
+    "use,message",
+    [
+        ("  const char *t = get(c, d);\n  close_catalog(c);\n  return t[0];\n",
+         "'t' is used after 'c', which it borrows from, was released"),
+        ("  const char *t;\n  get_to(c, &t);\n  close_catalog(c);\n  return t[0];\n",
+         "'t' is used after 'c', which it borrows from, was released"),
+        ("  g_keep = get(c, d);\n  close_catalog(c);\n  return 1;\n",
+         "a view of 'c' is stored in global 'g_keep', which outlives it"),
+    ],
+)
+def test_handle_borrow_outlives_handle(tmp_path, opt, use, message):
+    proc = _compile_borrow(tmp_path, "int f(char *d) {\n" + OPEN_CATALOG + use + "}\n", opt)
+    assert proc.returncode != 0 and message in proc.stderr, proc.stderr
+
+
+def test_borrows_plain_int_is_still_an_error(tmp_path):
+    proc = _compile_borrow(tmp_path, "const char *borrows(n) f(int n);\n", "-O0")
+    assert "borrows(n): 'n' is not a pointer" in proc.stderr, proc.stderr

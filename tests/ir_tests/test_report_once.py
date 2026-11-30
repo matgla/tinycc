@@ -159,7 +159,7 @@ def test_uncalled_static_inline(tmp_path, level):
 
 YASC = """\
 char *owned make(void);
-static inline void f(void) { make(); }
+static inline void f(void) { @discard(make()); }
 static inline void g(void) { char *view v = make(); (void)v; }
 void h(void) { f(); f(); g(); g(); }
 """

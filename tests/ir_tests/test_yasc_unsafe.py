@@ -254,7 +254,7 @@ FROM_C = "a pointer from regular C becomes %s here: write unsafe(...)"
 @pytest.mark.parametrize(
     "body,line,what",
     [
-        ("int f(char *s)\n{\n  char *view a = c_find(s);\n  return *a;\n}\n", 3, "a view"),
+        ("int f(char *s)\n{\n  char *a = c_find(s);\n  return *a;\n}\n", 3, "a view"),
         ("char *owned f(char *s)\n{\n  return c_find(s);\n}\n", 3, "owned"),
         ("int f(char *s)\n{\n  return use(c_find(s));\n}\n", 3, "a view"),
     ],
@@ -267,7 +267,7 @@ def test_regular_c_pointer_needs_unsafe(tmp_path, body, line, what):
 
 
 def test_unsafe_vouches_for_it(tmp_path):
-    body = "int f(char *s)\n{\n  char *view a = unsafe(c_find(s));\n  return *a;\n}\n"
+    body = "int f(char *s)\n{\n  char *a = unsafe(c_find(s));\n  return *a;\n}\n"
     proc = _compile(tmp_path, C_DECLS + body)
     assert proc.returncode == 0 and _diags(proc) == [], proc.stderr
 
@@ -285,7 +285,7 @@ def test_what_needs_no_unsafe(tmp_path):
 
 
 def test_ccompat_converts_silently(tmp_path):
-    body = "int f(char *s)\n{\n  char *view a = c_find(s);\n  return *a;\n}\n"
+    body = "int f(char *s)\n{\n  char *a = c_find(s);\n  return *a;\n}\n"
     proc = _compile(tmp_path, C_DECLS + body, "-ccompat", "-std=yasc")
     assert proc.returncode == 0 and _diags(proc) == [], proc.stderr
 

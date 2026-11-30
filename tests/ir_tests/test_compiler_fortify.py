@@ -68,9 +68,13 @@ def _compile(tmp_path, body, *flags, name="t", ccompat=True):
     src = tmp_path / f"{name}.c"
     src.write_text(body)
     obj = tmp_path / f"{name}.o"
-    # tcc's own <stddef.h>: a CI cross has no sysroot behind it
-    cmd = [str(TCC), *(["-ccompat"] if ccompat else []), "-nostdinc", f"-isystem{ROOT / 'include'}", "-c", *flags,
-           str(src), "-o", str(obj)]
+    # tcc's own <stddef.h>: a CI cross has no sysroot behind it.  -fno-pic
+    # -mno-sb-relative-got: a YasOS-configured cross (build_rootfs.sh) calls
+    # through R_ARM_YASOS_LOCAL_CALL otherwise, which objdump -dr cannot read
+    # -- it prints no relocations and no callee names, so _checked never sees
+    # __tcc_fortify_str.  The code checked is the same either way.
+    cmd = [str(TCC), *(["-ccompat"] if ccompat else []), "-nostdinc", f"-isystem{ROOT / 'include'}", "-fno-pic",
+           "-mno-sb-relative-got", "-c", *flags, str(src), "-o", str(obj)]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     return proc, obj
 
@@ -322,13 +326,13 @@ def test_chk_fail_is_libtcc1s(tmp_path):
 
 # --------------------------------------------------------------------------
 # yasc's syntax for the same: `char s[:0]`, `T p[n]` with n a parameter
-# (also one after p), `const void buf[n]` for bytes
+# (also one after p), `void buf[n]` for bytes (an in parameter: const already)
 
 SYNTAX = """\
 #include <stddef.h>
-char *borrows(path) pdir(char path[maybe :0]);
+char *borrows(path) pdir(char path[?:0]);
 void fill(char d[n], size_t n);
-void wr(const void buf[n], size_t n);
+void wr(void buf[n], size_t n);
 void rd(out void buf[n], size_t n);
 void fill_first(size_t n, char d[n]);
 void use(char *p);
@@ -346,7 +350,7 @@ ATTRS = """\
 #include <stddef.h>
 char *borrows(path) pdir(char *?path) __attribute__((null_terminated_string_arg(1)));
 void fill(char *d, size_t n) __attribute__((access(read_write, 1, 2)));
-void wr(const void *buf, size_t n) __attribute__((access(read_only, 1, 2)));
+void wr(void *buf, size_t n) __attribute__((access(read_only, 1, 2)));
 void rd(out void *buf, size_t n) __attribute__((access(write_only, 1, 2)));
 void fill_first(size_t n, char *d) __attribute__((access(read_write, 2, 1)));
 void use(char *p);

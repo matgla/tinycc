@@ -86,6 +86,7 @@ ST_DATA int pp_pack_captures;           /* see tcc.h */
 ST_DATA int tok_ident;
 ST_DATA TokenSym **table_ident;
 ST_DATA int pp_expr;
+ST_DATA int yasc_lit_watch, yasc_lit_on;
 
 /* ------------------------------------------------------------------------- */
 
@@ -3473,6 +3474,12 @@ ST_FUNC void define_undef(Sym *s)
   }
 }
 
+/* a macro define_undef hid, defined again */
+ST_FUNC void define_restore(Sym *s)
+{
+  define_set(table_ident[s->v - TOK_IDENT], s);
+}
+
 ST_INLN Sym *define_find(int v)
 {
   TokenSym *ts;
@@ -4258,6 +4265,8 @@ static int64_t expr_preprocess(TCCState *s1, int close_paren)
       tok = TOK_CINT;
       tokc.i = c;
     }
+    else if (s1->yasc && yasc_cfn_pp(str))
+      continue; /* a constexpr function's call, as C's #if expands its macro */
     else
     {
       /* if undefined macro, replace with zero */
@@ -6236,6 +6245,15 @@ static void parse_number(const char *p)
       {
         break;
       }
+    }
+
+    if (yasc_lit_on)
+    {
+      /* a constexpr function's `literal` argument: its parameter's type */
+      yasc_lit_read(n, ov, lcount || ucount);
+      if (ch)
+        NUM_ERROR("invalid number");
+      return;
     }
 
     /* Determine if it needs 64 bits and/or unsigned in order to fit */
@@ -8258,6 +8276,8 @@ check_pragma:
   /* yasc `import M;`: `M.name` is one name (decl/module.c) */
   if (yasc_ns_active)
     yasc_ns_next();
+  if (yasc_lit_watch)
+    yasc_lit_track();
   if (fe_tokfp_on)
     tokfp_add();
   return;
@@ -8280,6 +8300,8 @@ convert:
   }
   if (yasc_ns_active)
     yasc_ns_next(); /* sees the '.' and '->' before a name */
+  if (yasc_lit_watch)
+    yasc_lit_track();
   if (fe_tokfp_on)
     tokfp_add();
 }
@@ -8546,12 +8568,12 @@ ST_FUNC void yasc_const_define_body(int v, TokenString *body, const char *c_text
       tcc_error("'%s' is already a macro with another body: the 'constexpr' would make another one", name);
   }
   /* in a file-scope `constexpr if` (decl/module.c): another target's arm
-     only writes its text; this target's is defined when the group closes,
+     only writes its text; this target's is hidden from the arms after it,
      so a later arm's declaration of the name does not meet the macro */
   if (yasc_cif_skip)
     tok_str_free_str(str);
   else if (yasc_cif_open)
-    yasc_cif_defer(v, str);
+    yasc_cif_define(v, str);
   else
     define_push(v, MACRO_OBJ | MACRO_CONSTEXPR, str, NULL);
   if (replay)
@@ -8659,6 +8681,8 @@ ST_INLN void unget_tok(int last_tok)
   tok_str_add(str, 0);
   begin_macro(str, alloc);
   tok = last_tok;
+  if (yasc_lit_watch)
+    yasc_lit_unget(); /* the token next() reads again: tracked again */
 }
 
 /* yasc `M.NAME`, NAME the constexpr macro S (decl/module.c yasc_ns_qualify):

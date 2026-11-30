@@ -609,7 +609,7 @@ static void yh_capi(YhState *st, YhToks *v, int a, int b, int name, int lp, int 
   int i, k;
   for (i = a; i < b; i++) {
     YhTok *t = &v->data[i];
-    int g, c, start, depth, boundary = -1, slot = -1, slot_end = -1;
+    int g, c, start, depth, boundary = -1, slot = -1, slot_end = -1, open, nested;
     if (t->del || !yh_is(st, t, "c_api"))
       continue;
     g = yh_next(v, i + 1, b);
@@ -631,14 +631,27 @@ static void yh_capi(YhState *st, YhToks *v, int a, int b, int name, int lp, int 
         break;
       }
     }
-    if (boundary >= 0 && yh_is(st, &v->data[boundary], "(") && boundary != lp) {
-      yh_error(st, t->start, "c_api(...) in a nested parameter list has no C header form", NULL);
-      continue;
-    }
-    if (boundary >= 0 && yh_is(st, &v->data[boundary], ",") && !(lp >= 0 && boundary > lp && boundary < rp)) {
+    /* the list it is in: the '(' left open before it (-1: none) */
+    open = boundary;
+    if (boundary >= 0 && yh_is(st, &v->data[boundary], ","))
+      for (open = -1, k = boundary - 1, depth = 0; k >= a; k--) {
+        YhTok *u = &v->data[k];
+        if (yh_is(st, u, ")") || yh_is(st, u, "]") || yh_is(st, u, "}"))
+          depth++;
+        else if (yh_is(st, u, "(") || yh_is(st, u, "[") || yh_is(st, u, "{")) {
+          if (depth == 0) {
+            open = yh_is(st, u, "(") ? k : -1;
+            break;
+          }
+          depth--;
+        }
+      }
+    if (boundary >= 0 && yh_is(st, &v->data[boundary], ",") && open < 0) {
       yh_error(st, t->start, "c_api(...) in a declarator list: declare it on its own", NULL);
       continue;
     }
+    /* a callback's parameter: T in its place, no __yl_c_api (C callers pass the callback, never call it) */
+    nested = open >= 0 && open != lp;
     start = boundary + 1 > a ? boundary + 1 : a;
     /* storage classes, attributes and the parameter words stay where they are */
     for (start = yh_next(v, start, i); start < i;) {
@@ -650,7 +663,7 @@ static void yh_capi(YhState *st, YhToks *v, int a, int b, int name, int lp, int 
       else
         break;
     }
-    if (name >= 0 && attrs) {
+    if (name >= 0 && attrs && !nested) {
       if (i < name)
         slot = 0, slot_end = name;
       else if (i > lp && i < rp) {

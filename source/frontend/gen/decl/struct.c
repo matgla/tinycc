@@ -25,6 +25,8 @@
 
 Sym *find_field(CType *type, int v, int *cumofs)
 {
+  if (!(v & SYM_FIELD) && type->ref->c < 0)
+    yasc_tag_complete(type);
   Sym *s = type->ref;
   int v1 = v | SYM_FIELD;
   sym_first(s); /* the loop steps from the struct Sym to its members */
@@ -1233,6 +1235,9 @@ void struct_decl(CType *type, int u)
   /* we put an undefined size for struct/union */
   s = sym_push(v | SYM_STRUCT, &type1, 0, bt ? 0 : -1);
   s->r = 0; /* default alignment is zero as gcc */
+  if (func_param_decl_depth && v < SYM_FIRST_ANOM)
+    tcc_warning("'%s %s' declared inside parameter list will not be visible outside of this definition or declaration",
+                u == VT_ENUM ? "enum" : u == VT_UNION ? "union" : "struct", get_tok_str(v, NULL));
   decl_dump_note(v, tag_line, 's'); /* -fdump-decls: where this tag is */
   if (tcc_state->yasc_module && !local_stack && yasc_in_main_file())
     s->ymod |= YASC_MODULE_TAG; /* a module's tag, maybe only declared */

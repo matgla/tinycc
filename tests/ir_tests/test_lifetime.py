@@ -28,8 +28,8 @@ PRELUDE = """\
 #pragma yasc
 void *owned malloc(unsigned n);
 void free(drop void *?owned p);
-int use(char *p);
-int sink(int x);
+@discard int use(char *p);
+@discard int sink(int x);
 void take(char *owned p);
 void (*take_fp)(char *owned p);
 struct big { int a[8]; };
@@ -241,7 +241,7 @@ static char *owned make(int n)
   return p;
 }
 
-static int borrow(char *p)
+@discard static int borrow(char *p)
 {
   return use(p) + 1;
 }
@@ -296,6 +296,55 @@ def test_inline_only_static_is_checked(tmp_path, opt):
     )
     assert sorted(_check(tmp_path, body, opt)) == sorted(_check(tmp_path, body, "-O0"))
     assert len(_check(tmp_path, body, opt)) == 3
+
+
+# The utest shape: declared static, called, then defined.  Its body is only
+# check-parsed at -O1+ (every call inlined), and a `return` there has to leave
+# the function as it does in a compiled body; the clean twin stays clean.
+EARLY_RETURN = """\
+static void early(char *owned p, int c);
+void g(char *owned q, int c)
+{
+  early(move(q), c);
+}
+static void early(char *owned p, int c)
+{
+  if (c)
+    return;
+  free(p);
+}
+static void clean(char *owned p, int c);
+void h(char *owned q, int c)
+{
+  clean(move(q), c);
+}
+static void clean(char *owned p, int c)
+{
+  if (c)
+  {
+    free(p);
+    return;
+  }
+  free(p);
+}
+"""
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_check_only_parse_return_leaves(tmp_path, opt):
+    assert _check(tmp_path, EARLY_RETURN, opt) == [
+        (9, "warning", "'p' leaks: it still owns memory at return"),
+    ]
+
+
+def test_syntax_only_return_leaves(tmp_path):
+    src = tmp_path / "t.c"
+    src.write_text(PRELUDE + EARLY_RETURN)
+    proc = subprocess.run(
+        [str(TCC), "-ccompat", "-Wlifetime", "-fsyntax-only", str(src)], capture_output=True, text=True
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _diags(proc) == [(9, "warning", "'p' leaks: it still owns memory at return")]
 
 
 # --- switches --------------------------------------------------------------
@@ -870,12 +919,12 @@ void update(inout struct node *n);
 void show(const struct node *n);
 int both(inout struct node *n, int x);
 void set_next(inout struct node *?view *pp);
-int vsum(int n, ...);
+@discard int vsum(int n, ...);
 static inline void clear_next(inout struct node *n)
 {
   n->next = 0;
 }
-static inline int peek(const struct node *n)
+@discard static inline int peek(const struct node *n)
 {
   return n->v;
 }

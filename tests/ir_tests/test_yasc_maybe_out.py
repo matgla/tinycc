@@ -54,9 +54,9 @@ CLEAN = {
     "early_return": "void f(?out int *v, int c)\n{\n  if (!c)\n    return;\n  *v = 1;\n}\n",
     "defined_here": TRY_GET,
     "caller_initialised": TRY_GET + "int f(int c)\n{\n  int v = 0;\n  if (try_get(&v, c))\n    return v;\n  return v;\n}\n",
-    "caller_writes_after": TRY_GET + "int f(int c)\n{\n  int v = undefined;\n  try_get(&v, c);\n  v = 5;\n  return v;\n}\n",
-    "forward_maybe": TRY_GET + "void f(?out int *v, int c)\n{\n  try_get(v, c);\n}\n",
-    "forward_extern": "void f(?out int *v, int c)\n{\n  try_get(v, c);\n}\n",
+    "caller_writes_after": TRY_GET + "int f(int c)\n{\n  int v = undefined;\n  @discard(try_get(&v, c));\n  v = 5;\n  return v;\n}\n",
+    "forward_maybe": TRY_GET + "void f(?out int *v, int c)\n{\n  @discard(try_get(v, c));\n}\n",
+    "forward_extern": "void f(?out int *v, int c)\n{\n  @discard(try_get(v, c));\n}\n",
     # a variable named out in a conditional is no `?out`
     "conditional_out_name": "int f(int c, int out)\n{\n  return c ?out : 1;\n}\n",
 }
@@ -79,19 +79,19 @@ BAD = {
         [(4, "'*v' is not written when 'f' returns")],
     ),
     "out_forwarded_to_maybe": (
-        TRY_GET + "void f(out int *v, int c)\n{\n  try_get(v, c);\n}\n",
+        TRY_GET + "void f(out int *v, int c)\n{\n  @discard(try_get(v, c));\n}\n",
         [(13, "'*v' may not be written when 'f' returns")],
     ),
     "out_forwarded_to_extern_maybe": (
-        "void f(out int *v, int c)\n{\n  try_get(v, c);\n}\n",
+        "void f(out int *v, int c)\n{\n  @discard(try_get(v, c));\n}\n",
         [(4, "'*v' may not be written when 'f' returns")],
     ),
     "undefined_read_after": (
-        TRY_GET + "int f(int c)\n{\n  int v = undefined;\n  try_get(&v, c);\n  return v;\n}\n",
+        TRY_GET + "int f(int c)\n{\n  int v = undefined;\n  @discard(try_get(&v, c));\n  return v;\n}\n",
         [(14, "'v' may be used uninitialized: yasc wants a value on every path")],
     ),
     "uninitialised_address": (
-        TRY_GET + "int f(int c)\n{\n  int v;\n  try_get(&v, c);\n  return v;\n}\n",
+        TRY_GET + "int f(int c)\n{\n  int v;\n  @discard(try_get(&v, c));\n  return v;\n}\n",
         [
             (
                 13,

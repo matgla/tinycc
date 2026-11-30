@@ -224,7 +224,7 @@ FLOW_CLEAN = {
     "  return t.n;\n}\n",
     # a callee that may write the struct: it forgets what it borrowed
     "written_by_a_call": "int f(void)\n{\n  char *owned b = make();\n  struct tokenizer t = tok_init(b);\n"
-    "  tok_next(&t);\n  free(b);\n  return *t.pos;\n}\n",
+    "  @discard(tok_next(&t));\n  free(b);\n  return *t.pos;\n}\n",
     # its address kept: not followed
     "address_kept": "int f(void)\n{\n  char *owned b = make();\n  struct tokenizer t = tok_init(b);\n"
     "  struct tokenizer *view tp = &t;\n  free(b);\n  return *tp->pos;\n}\n",

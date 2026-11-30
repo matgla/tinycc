@@ -166,12 +166,17 @@ ST_FUNC void vstore(void)
   int field = ir && ir->lt_on ? type_borrows_field(&vtop[-1].type) : -1;
   int from = ir ? ir->next_instruction_index : 0;
   /* yasc: a read-only value into a plain local is followed, not refused; a
-     store into memory whose pointer is to const may take one */
-  int ro_kind = ir && ir->lt_on && tcc_state->yasc && !pp_in_c() ? vstore_ro_kind(vtop - 1) : 0;
+     store into memory whose pointer is to const may take one.  Decided by
+     the dialect of the body being read: a yasc body inlined into a C caller
+     (whose IR checks no lifetimes) takes it as in its own compile, where the
+     check followed it */
+  int ro_kind = !pp_in_c() && tcc_ir_lt_active() ? vstore_ro_kind(vtop - 1) : 0;
   const int saved_ro_ok = yasc_ro_local_ok, saved_ro_dropped = yasc_ro_dropped;
   yasc_ro_local_ok = ro_kind == LT_RO_LOCAL, yasc_ro_dropped = 0;
   vstore_value();
-  if (ro_kind == LT_RO_LOCAL && yasc_ro_dropped)
+  if (!ro_kind || !ir->lt_on)
+    ;
+  else if (ro_kind == LT_RO_LOCAL && yasc_ro_dropped)
     tcc_ir_lt_note_ro(ir, from, ir->next_instruction_index, LT_RO_LOCAL);
   else if (ro_kind == LT_RO_CONSTDEST)
     tcc_ir_lt_note_ro(ir, from, ir->next_instruction_index, LT_RO_CONSTDEST);

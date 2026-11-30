@@ -29,6 +29,17 @@
 /* XXX: add array and function pointers */
 int type_to_str_c_only;
 
+/* the typedef that names the anonymous struct / union / enum REF, if any:
+   the only name C has for it */
+static const char *anon_typedef_name(Sym *ref)
+{
+  for (Sym *s = global_stack; s; s = s->prev)
+    if ((s->type.t & VT_TYPEDEF) && s->type.ref == ref &&
+        ((s->type.t & VT_BTYPE) == VT_STRUCT || IS_ENUM(s->type.t)))
+      return get_tok_str(s->v, NULL);
+  return NULL;
+}
+
 void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
 {
   int bt, v, t;
@@ -139,8 +150,17 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
       if (IS_UNION(t))
         tstr = "union ";
     tstruct:
-      pstrcat(buf, buf_size, tstr);
       v = type->ref->v & ~SYM_STRUCT;
+      if (v >= SYM_FIRST_ANOM && type_to_str_c_only)
+      {
+        const char *name = anon_typedef_name(type->ref);
+        if (name)
+        {
+          pstrcat(buf, buf_size, name);
+          break;
+        }
+      }
+      pstrcat(buf, buf_size, tstr);
       if (v >= SYM_FIRST_ANOM)
         pstrcat(buf, buf_size, "<anonymous>");
       else

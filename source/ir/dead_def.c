@@ -20,9 +20,10 @@
  * A definition of a TEMP by a side-effect-free op is deleted when
  *   - no instruction names the TEMP any more (other than as this plain
  *     destination), or
- *   - the same TEMP is redefined, as a plain destination and without being
- *     read, later in the same straight run of code, before any instruction
- *     names it: every path from the first definition passes the second one.
+ *   - every path from it reaches a redefinition of the same TEMP, as a plain
+ *     destination and without being read, before any instruction names it
+ *     (an inline CAS's `expected = 0` constant, overwritten by the failure
+ *     path's write-back past the CAS's branch).
  * A TEMP's value is a whole register (a spilled TEMP's slot is written as a
  * word), so any definition of it replaces all of the old value.
  *
@@ -33,8 +34,9 @@
  */
 
 #include "ir.h"
+#include "memory/unique_ptr.h"
 
-#define DD_MAX_DIST 64
+#define DD_MAX_VISIT 256
 
 static int dd_has_slot3(int op)
 {
@@ -135,11 +137,31 @@ static int dd_may_read_memory(IROperand o)
   return !(tag == IROP_TAG_VREG && vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP);
 }
 
-/* Instructions that end a straight run: after them the next instruction in
- * the array is not the only continuation. */
-static int dd_ends_run(int op)
+/* Successors of i; -1 where the walk cannot follow (computed jump, asm goto, setjmp). */
+static int dd_succs(TCCIRState *ir, int i, int *out)
 {
-  return ir_op_has(op, IROP_ENDS_BLOCK) || op == TCCIR_OP_SWITCH_LOAD;
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  switch (q->op)
+  {
+  case TCCIR_OP_JUMP:
+    out[0] = (int)tcc_ir_op_dest_imm(ir, q);
+    return 1;
+  case TCCIR_OP_JUMPIF:
+    out[0] = (int)tcc_ir_op_dest_imm(ir, q);
+    out[1] = i + 1;
+    return 2;
+  case TCCIR_OP_RETURNVALUE:
+  case TCCIR_OP_RETURNVOID:
+  case TCCIR_OP_TRAP:
+    return 0;
+  case TCCIR_OP_SWITCH_LOAD:
+    return -1;
+  default:
+    if (ir_op_has(q->op, IROP_ENDS_BLOCK))
+      return -1;
+    out[0] = i + 1;
+    return 1;
+  }
 }
 
 static void dd_count(TCCIRState *ir, IRQuadCompact *q, int *occ, int nt, int delta)
@@ -155,32 +177,60 @@ static void dd_count(TCCIRState *ir, IRQuadCompact *q, int *occ, int nt, int del
   }
 }
 
-/* Is the definition at i overwritten before any read, on the straight run
- * that follows it? */
-static int dd_overwritten(TCCIRState *ir, int i, int32_t vr, int width)
+typedef struct DDWalk
+{
+  int *seen; /* instruction -> stamp of the walk that visited it */
+  int *stack;
+  int stamp;
+} DDWalk;
+
+/* Is the definition at i wholly redefined before any read, on every path from it? */
+static int dd_overwritten(TCCIRState *ir, DDWalk *w, int i, int32_t vr, int width)
 {
   const int n = ir->next_instruction_index;
-  IRQuadCompact *def = &ir->compact_instructions[i];
-  if (dd_ends_run(def->op))
-    return 0;
-  for (int j = i + 1, dist = 0; j < n && dist < DD_MAX_DIST; j++)
+  int sp = 0, visited = 0;
+  w->stamp++;
+  w->stack[sp++] = i + 1;
+  while (sp)
   {
-    IRQuadCompact *q = &ir->compact_instructions[j];
-    if (q->op == TCCIR_OP_NOP)
-      continue;
-    dist++;
-    int named = 0;
-    for (int s = 1; s < 4 && !named; s++)
-      named = irop_get_vreg(dd_slot(ir, q, s)) == vr;
-    if (named)
-      return 0;
-    if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == vr)
-      return dd_plain_temp_dest(ir, q) == vr && dd_full_def_op(q->op) && !dd_annotated(ir, q) &&
-             dd_width(tcc_ir_op_get_dest(ir, q)) >= width;
-    if (dd_ends_run(q->op))
-      return 0;
+    int j = w->stack[--sp];
+    for (;;)
+    {
+      if (j < 0 || j > n)
+        return 0;
+      if (j == n || w->seen[j] == w->stamp)
+        break; /* the epilogue reads no TEMP */
+      w->seen[j] = w->stamp;
+      IRQuadCompact *q = &ir->compact_instructions[j];
+      if (q->op == TCCIR_OP_NOP)
+      {
+        j++;
+        continue;
+      }
+      if (++visited > DD_MAX_VISIT)
+        return 0;
+      for (int s = 1; s < 4; s++)
+        if (irop_get_vreg(dd_slot(ir, q, s)) == vr)
+          return 0;
+      if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == vr)
+      {
+        if (!(dd_plain_temp_dest(ir, q) == vr && dd_full_def_op(q->op) && !dd_annotated(ir, q) &&
+              dd_width(tcc_ir_op_get_dest(ir, q)) >= width))
+          return 0;
+        break; /* overwritten on this path */
+      }
+      int succ[2];
+      int ns = dd_succs(ir, j, succ);
+      if (ns < 0)
+        return 0;
+      if (ns == 0)
+        break;
+      if (ns == 2)
+        w->stack[sp++] = succ[1];
+      j = succ[0];
+    }
   }
-  return 0;
+  return 1;
 }
 
 int tcc_ir_dead_def(TCCIRState *ir)
@@ -198,6 +248,9 @@ int tcc_ir_dead_def(TCCIRState *ir)
       dd_count(ir, q, occ, nt, 1);
   }
 
+  unique_ptr(int) seen = tcc_mallocz(sizeof(int) * (n + 1));
+  unique_ptr(int) stack = tcc_malloc(sizeof(int) * (n + 1));
+  DDWalk walk = {seen, stack, 0};
   int removed = 0, changed = 1;
   while (changed)
   {
@@ -224,7 +277,7 @@ int tcc_ir_dead_def(TCCIRState *ir)
         continue;
       /* Named only as this destination, or overwritten before a read.  A
        * TEMP the op itself also reads (`T <- T + 1`) counts more than once. */
-      if (occ[pos] != 1 && !dd_overwritten(ir, i, vr, dd_width(tcc_ir_op_get_dest(ir, q))))
+      if (occ[pos] != 1 && !dd_overwritten(ir, &walk, i, vr, dd_width(tcc_ir_op_get_dest(ir, q))))
         continue;
       dd_count(ir, q, occ, nt, -1);
       q->op = TCCIR_OP_NOP;

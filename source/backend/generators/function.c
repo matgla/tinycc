@@ -1944,6 +1944,8 @@ static void gen_function_check_only_1(Sym *sym)
      when nothing of it is generated -- unless it has an error (recover.c) */
   if (!errored)
   {
+    /* the returns' jumps leave the function, as gen_function_body links them */
+    tcc_ir_backpatch_to_here(ir, rsym);
     tcc_ir_settle(ir);
     tcc_ir_flow_checks(ir, sym);
   }

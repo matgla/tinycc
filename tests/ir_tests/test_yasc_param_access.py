@@ -60,7 +60,7 @@ CLEAN = {
     "words_as_members": "struct w { int out; int inout; int drop; };\nint f(struct w *p) { return p->out + p->drop; }\n",
     "words_as_globals": "int out;\nint drop[2];\nint f(void) { return out + drop[1]; }\n",
     "out_param_to_out": "void g(out char *p);\nvoid f(out char *out) { g(out); }\n",
-    "drop_handle": "int close(int drop ?owned(close) fd);\nvoid f(int owned(close) fd) { close(fd); }\n",
+    "drop_handle": "int close(int drop ?owned(close) fd);\nvoid f(int owned(close) fd) { @discard(close(fd)); }\n",
 }
 
 

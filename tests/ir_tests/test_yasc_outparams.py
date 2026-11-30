@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(not TCC.exists(), reason="needs armv8m-tcc")
 PRELUDE = """\
 #pragma yasc
 void free(drop void *?owned p);
-long getl(inout char *?owned *lineptr, inout unsigned long *n);
+@discard long getl(inout char *?owned *lineptr, inout unsigned long *n);
 int pma(out void *?owned *memptr, unsigned long sz);
 int aspr(out char *?owned *strp, const char *fmt);
 void g(inout char *?view *p);

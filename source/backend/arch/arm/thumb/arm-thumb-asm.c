@@ -3030,6 +3030,22 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
   return th_vmrs(rt);
 }
 
+/* VMSR fpscr, rt: an ARM register to the FP status register */
+static thumb_opcode thumb_vmsr_opcode(TCCState *s1)
+{
+  Operand op = {};
+  if (strcmp(get_tok_str(tok, NULL), "fpscr") != 0)
+    tcc_error("vmsr: first operand must be fpscr");
+  next();
+  if (tok != ',')
+    expect("comma");
+  next();
+  parse_operand(s1, &op);
+  if (!thumb_operand_is_register(op.type) || op.reg > 14 || op.reg == 13)
+    tcc_error("vmsr: second operand must be a general-purpose register (not sp or pc)");
+  return th_vmsr(op.reg);
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  *  Coprocessor access: cdp/cdp2, mcr/mcr2, mrc/mrc2, mcrr/mcrr2, mrrc/mrrc2
  *
@@ -4055,6 +4071,11 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   if (strncmp(token_str, "vmrs", 4) == 0)
   {
     thumb_emit_opcode(thumb_vmrs_opcode(s1, token));
+    return;
+  }
+  if (strncmp(token_str, "vmsr", 4) == 0)
+  {
+    thumb_emit_opcode(thumb_vmsr_opcode(s1));
     return;
   }
   if (strncmp(orig_token_str, "vcvt", 4) == 0)

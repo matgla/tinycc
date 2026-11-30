@@ -174,7 +174,8 @@ static int fortify_str_kind(Sym *fsym)
       fsym->type.ref->f.func_type != FUNC_NEW || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL) || !ptr_param(fsym, 0) ||
       !ptr_param(fsym, 1))
     return 0;
-  name = get_tok_str(fsym->v, NULL);
+  /* an import's M.strcpy is the C library's strcpy */
+  name = get_tok_str(yasc_ns_plain_tok(fsym->v) ? yasc_ns_plain_tok(fsym->v) : fsym->v, NULL);
   k = !strcmp(name, "strcpy") || !strcmp(name, "stpcpy") ? FORT_STRCPY : !strcmp(name, "strcat") ? FORT_STRCAT : 0;
   /* the program's own, defined here: not the library's */
   if (k && (fsym->r & VT_SYM) && (es = elfsym(fsym)) && es->st_shndx != SHN_UNDEF)

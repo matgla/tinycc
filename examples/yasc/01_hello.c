@@ -11,6 +11,6 @@
 int main(void)
 {
   const char *greeting = "hello, yasc";
-  printf("%s\n", greeting);
+  @discard(printf("%s\n", greeting));
   return 0;
 }

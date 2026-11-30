@@ -75,9 +75,10 @@ def test_a_name_in_regular_c(tmp_path):
 
 
 def test_the_long_spelling(tmp_path):
-    """what it said: `const T *view`, and `const` at each level that has it"""
+    """what it said: `const T *` (a local's pointer is a view: `view` there is
+    redundant), and `const` at each level that has it"""
     src = ("#pragma yasc\n"
            "int main(int argc, char *view *argv) { return argc > 1 && argv[1][0]; }\n"
-           "int n(char *s) { const char *view p = s; return *p; }\n")
+           "int n(char *s) { const char *p = s; return *p; }\n")
     proc = _compile(tmp_path, src, "-Werror")
     assert proc.returncode == 0 and not proc.stderr, proc.stderr

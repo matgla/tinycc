@@ -192,7 +192,7 @@ void free(drop void *?owned p);
 struct node { int v; };
 struct node *?borrows(static) find(int k);
 char *view first(char *s);
-int use(char *p);
+void use(char *p);
 """
 PRELUDE_LINES = PRELUDE.count("\n")
 

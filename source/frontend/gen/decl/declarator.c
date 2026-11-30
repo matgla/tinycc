@@ -229,6 +229,9 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
     int base_consts = yasc_btype_consts;
     YascParamConst pconst;
     memset(&pconst, 0, sizeof pconst);
+    /* the list's scope starts before its first parameter's base type: a tag
+       that type declares is popped with the rest, as a later parameter's is */
+    Sym *const list_mark = local_stack ? local_stack : global_stack;
     if (tok == ')')
       /* C23 and yasc: `()` is `(void)`, a prototype; before C23 it says
          nothing about the parameters */
@@ -360,6 +363,8 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
         s->yasc = pp_in_c() ? YASC_PARAM_C : 0;
         if (ad1.yasc & YASC_OUT_MAYBE)
           s->yasc |= YASC_PARAM_OUTMAYBE;
+        if (ad1.yasc & YASC_LITERAL)
+          s->yasc |= YASC_PARAM_LITERAL;
         if (ad1.yasc_qconst)
         {
           if ((pt.t & VT_BTYPE) != VT_PTR)
@@ -424,10 +429,11 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
        it is known to be one (decl()), against the declarations before it. */
     if (l == FUNC_OLD && !first && tok != '{' && tcc_warn_wanted(warn_strict_prototypes))
       tcc_warning_once(warn_strict_prototypes, "function declaration isn't a prototype");
-    /* remove parameter symbols from token table, keep on stack */
+    /* remove parameter symbols (and the tags the list declared) from token
+       table, keep on stack */
+    sym_pop(local_stack ? &local_stack : &global_stack, list_mark, 1);
     if (first)
     {
-      sym_pop(local_stack ? &local_stack : &global_stack, first->prev, 1);
       for (s = first; s; s = s->next)
         s->v |= SYM_FIELD;
     }
@@ -982,7 +988,9 @@ static void yasc_result_sources(Sym *f, const int *names, int nb, int st)
     }
     if (!pa)
       tcc_error("borrows(%s): no parameter is called '%s'", get_tok_str(names[i], NULL), get_tok_str(names[i], NULL));
-    if ((pa->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !type_is_slice(&pa->type))
+    /* an int handle (`int view h`) is a source too: what the result points
+       into lives until the handle is released */
+    if ((pa->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !type_is_slice(&pa->type) && !type_is_handle(&pa->type))
       tcc_error("borrows(%s): '%s' is not a pointer", get_tok_str(names[i], NULL), get_tok_str(names[i], NULL));
     if (type_yasc(&pa->type) & YASC_OWNED)
       tcc_error("borrows(%s): an owned parameter is consumed, it is never a source", get_tok_str(names[i], NULL));
@@ -1240,7 +1248,7 @@ static void yasc_param_target_sources(Sym *f)
         tcc_error("borrows(%s): no parameter is called '%s'", name, name);
       if (src == pa)
         tcc_error("borrows(%s): an out parameter's target does not borrow from the parameter itself", name);
-      if ((src->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !type_is_slice(&src->type))
+      if ((src->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !type_is_slice(&src->type) && !type_is_handle(&src->type))
         tcc_error("borrows(%s): '%s' is not a pointer", name, name);
       if (type_yasc(&src->type) & YASC_OWNED)
         tcc_error("borrows(%s): an owned parameter is consumed, it is never a source", name);
@@ -1503,7 +1511,7 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     if (tcc_state->yasc && tok == TOK_c_api)
     {
       /* the C type in place of what is left of it (decl/c_api.c) */
-      yasc_capi_word(nstar);
+      yasc_capi_word(nstar, td & TYPE_NESTDECL);
       unget_tok(0);
       goto redo;
     }

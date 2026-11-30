@@ -22,7 +22,7 @@ static int total_length(void)
   for (i = 0; i < N; i++)
     copy[i] = mem_strdup(words[i]);
   for (i = 0; i < N; i++)
-    if (copy[i]) /* each element is maybe: test it before use */
+    if (copy[i]) /* each element may be null: test it before use */
       for (int k = 0; copy[i][k]; k++)
         total++;
   for (i = 0; i < N; i++)
@@ -40,7 +40,7 @@ static int read_all(void)
   for (i = 0; i < N; i++)
     if (h[i] >= 0) /* a handle is valid when >= 0 */
       sum += slot_read(h[i]);
-  printf("open while reading: %d\n", slot_live());
+  @discard(printf("open while reading: %d\n", slot_live()));
   for (i = 0; i < N; i++)
     slot_close(h[i]); /* slot_close takes an invalid handle too */
   return sum;
@@ -81,10 +81,10 @@ static int count_lines(void)
 
 int main(void)
 {
-  printf("total length: %d\n", total_length());
-  printf("sum: %d\n", read_all());
-  printf("first value: %d\n", first_value(7));
-  printf("lines: %d\n", count_lines());
-  printf("blocks left: %d, handles left: %d\n", mem_live(), slot_live());
+  @discard(printf("total length: %d\n", total_length()));
+  @discard(printf("sum: %d\n", read_all()));
+  @discard(printf("first value: %d\n", first_value(7)));
+  @discard(printf("lines: %d\n", count_lines()));
+  @discard(printf("blocks left: %d, handles left: %d\n", mem_live(), slot_live()));
   return 0;
 }

@@ -498,6 +498,7 @@ DEF_ASM_BASE(vneg)
 DEF_ASM_BASE(vcmp)
 DEF_ASM_BASE(vmov)
 DEF_ASM_BASE(vmrs)
+DEF_ASM_BASE(vmsr)
 
 /* coprocessor access (ARMv7-M / ARMv8-M Mainline) */
 DEF_ASM_BASE(cdp)

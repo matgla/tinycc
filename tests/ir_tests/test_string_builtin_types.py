@@ -117,13 +117,12 @@ def test_c_result_in_the_safe_default(tmp_path):
     body = '#include "decls.h"\n'
     # (not f8: its memchr folds to a null constant, which -Wlifetime reports
     # stored in a pointer that is not '?')
-    # unsafe(...) takes its whole line: one statement per line; a parameter
-    # written through or handed back as `char *view` says inout; a parameter's
-    # own pointer is a view without saying it
-    uses = "".join(re.sub(r"(\(|, )((?:inout |const )*)(char|void) \*view ", r"\1\2\3 *",
-                          re.sub(r"char \*p = (.*?); return", r"char *p = unsafe(\1); return", line)
-                          .replace("(char *", "(inout char *")
-                          .replace("char *", "char *view ").replace("void *", "void *view "))
+    # unsafe(...) takes its whole line: one statement per line; a result
+    # says view; parameters (and locals) are views without saying it, an `in`
+    # one read-only at every level (no const), one written through says inout
+    uses = "".join(re.sub(r"^(char|void) \*", r"\1 *view ",
+                          re.sub(r"char \*p = (.*?); return", r"char *p = unsafe(\1); return", line))
+                   .replace("(char *d", "(inout char *d").replace("const char *s", "char *s")
                    .replace("{ ", "{\n  ").replace("; ", ";\n  ").replace(" }", "\n}") + "\n"
                    for line in C_USES.splitlines() if not line.startswith("char *f8"))
     proc = _compile(tmp_path, body + uses)

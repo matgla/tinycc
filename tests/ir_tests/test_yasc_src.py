@@ -151,7 +151,10 @@ def test_call_passes_two_words(tmp_path, opt):
         "#pragma yasc\nvoid log_warn(const char *msg, struct __yasc_src at = @src());\n"
         "void two(void) { log_warn(\"a\"); log_warn(\"b\"); }\n"
     )
-    proc, obj = _compile(tmp_path, body, opt)
+    # -fno-pic -mno-sb-relative-got: a YasOS-configured cross (build_rootfs.sh)
+    # marks the calls with R_ARM_YASOS_LOCAL_CALL otherwise, which objdump
+    # cannot decode (it exits 1).  The argument passing checked is the same.
+    proc, obj = _compile(tmp_path, body, opt, "-fno-pic", "-mno-sb-relative-got")
     assert proc.returncode == 0, proc.stderr
     dis = subprocess.run([OBJDUMP, "-d", str(obj)], capture_output=True, text=True, check=True).stdout
     insns = [line.split("\t")[2].split()[0] for line in dis.split("<two>:", 1)[1].splitlines()

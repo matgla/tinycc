@@ -118,7 +118,7 @@ CALLER_CLEAN = {
     "freed_after_view": "void f(void)\n{\n  struct box s = {nullptr, malloc(1), 0};\n  touch(&s);\n  free(s.buf);\n"
     "  free(s.aux);\n}\n",
     "defer_clear": "void f(void)\n{\n  struct box s = {nullptr, malloc(1), 0};\n  defer clear(&s);\n  touch(&s);\n"
-    "  peek(&s);\n}\n",
+    "  @discard(peek(&s));\n}\n",
     "clear_at_end": "void f(void)\n{\n  struct box s = {nullptr, malloc(1), 0};\n  s.buf = malloc(4);\n  touch(&s);\n"
     "  clear(&s);\n}\n",
 }

@@ -45,31 +45,31 @@ static !char *owned make_label(char *num)
   errdefer mem_free(buf);
   if (v == 0)
     return error.Empty;
-  snprintf(borrow(buf), 32, "item-%d", v);
+  @discard(snprintf(borrow(buf), 32, "item-%d", v));
   return buf;
 }
 
 int main(void)
 {
-  printf("%d %d\n", parse_int("42") catch -1, parse_int("4x") catch -1);
+  @discard(printf("%d %d\n", parse_int("42") catch -1, parse_int("4x") catch -1));
 
   int sum = add("12", "30") catch |e| {
-    printf("add failed: %s\n", error_name(e));
+    @discard(printf("add failed: %s\n", error_name(e)));
     return 1;
   };
-  printf("sum %d\n", sum);
-  add("1", "") catch |e| { printf("add failed: %s\n", error_name(e)); };
+  @discard(printf("sum %d\n", sum));
+  add("1", "") catch |e| { @discard(printf("add failed: %s\n", error_name(e))); };
 
   const char *inputs[] = {"7", "0", "x", "123456"};
   for (int i = 0; i < 4; i++)
   {
     char *owned label = make_label(inputs[i]) catch |e| {
-      printf("label %s: %s\n", inputs[i], error_name(e));
+      @discard(printf("label %s: %s\n", inputs[i], error_name(e)));
       continue;
     };
-    printf("label %s: %s\n", inputs[i], label);
+    @discard(printf("label %s: %s\n", inputs[i], label));
     mem_free(label);
   }
-  printf("blocks left: %d\n", mem_live());
+  @discard(printf("blocks left: %d\n", mem_live()));
   return 0;
 }

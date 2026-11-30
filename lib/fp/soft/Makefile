@@ -14,8 +14,13 @@ OBJS := $(OBJS:.S=.o)
 
 override FP_CFLAGS += -O2 -Wall -Wextra -I../.. -I../../../include
 
-# Architecture flags for ARM cross-compilation
-ARCH_FLAGS = -mcpu=cortex-m33 -mthumb
+# Architecture flags for ARM cross-compilation.  -mfloat-abi=soft is
+# load-bearing (divc3.c says why): this is the soft variant, so its C float
+# arithmetic must be calls into this archive even when the compiler's default
+# -mfpu is an FPU -- a cross configured for a board by build_rootfs.sh
+# (-DCONFIG_TCC_DEFAULT_FPU=ARM_FPU_RP2350) put VFP/DCP code in __divsc3 /
+# __divdc3 here, and a part without that unit faults on it (NOCP).
+ARCH_FLAGS = -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
 override FP_CFLAGS += $(ARCH_FLAGS)
 
 all: $(BUILD_DIR) $(OBJS)

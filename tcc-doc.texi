@@ -238,6 +238,11 @@ Let the @code{char} type be signed.
 @item -fno-common
 Do not generate common symbols for uninitialized data.
 
+@item -fno-strict-aliasing
+Do not assume the C11 6.5p7 aliasing rules: a store of a non-pointer
+object may then modify a pointer object, so the optimizer reloads it.
+Strict aliasing is the default.
+
 @item -fleading-underscore
 Add a leading underscore at the beginning of each C symbol.
 

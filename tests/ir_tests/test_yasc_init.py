@@ -45,10 +45,10 @@ PRELUDE = (
     "void sread(struct pt *p);\n"
     "int gr(char *b);\n"
     "int grw(inout char *b);\n"
-    "int gw(out char *b, unsigned long n);\n"
+    "@discard int gw(out char *b, unsigned long n);\n"
     "int gn(char b[n], unsigned long n);\n"
-    "int gwn(out char b[n], unsigned long n);\n"
-    "int vf(int n, ...);\n"
+    "@discard int gwn(out char b[n], unsigned long n);\n"
+    "@discard int vf(int n, ...);\n"
     "void afill(out int a[1]);\n"
     "void vfill(int n, out int a[n]);\n"
     "void bfill(out void buf[n], unsigned long n);\n"
@@ -114,11 +114,11 @@ BAD = {
         6,
         f"'s' {READ_MAY}",
     ),
-    "pointer": ("int f(void)\n{\n  int *view p;\n  return *p;\n}\n", 4, f"'p' {READ_IS}"),
+    "pointer": ("int f(void)\n{\n  int *p;\n  return *p;\n}\n", 4, f"'p' {READ_IS}"),
     "address_unset": ("int f(void)\n{\n  int m;\n  plain(&m);\n  return m;\n}\n", 4, f"the address of 'm' {ADDR}"),
     "address_to_const": ("int f(void)\n{\n  int m;\n  see(&m);\n  return m;\n}\n", 4, f"the address of 'm' {ADDR}"),
     "address_in_pointer": (
-        "int f(void)\n{\n  int m;\n  int *view p = &m;\n  *p = 1;\n  return m;\n}\n",
+        "int f(void)\n{\n  int m;\n  int *p = &m;\n  *p = 1;\n  return m;\n}\n",
         4,
         f"the address of 'm' {ADDR}",
     ),

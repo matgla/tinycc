@@ -876,6 +876,9 @@ struct Sym
    written) gets the declared result (owned), any other borrows p, and the
    caller must prove it is not null (getcwd, realpath, tmpnam) */
 #define YASC_PARAM_SEL 0x20
+/* on a function type's parameter Sym: `literal T c` -- a constexpr function's
+   argument is an unsuffixed integer literal, read as one of T (decl/module.c) */
+#define YASC_PARAM_LITERAL 0x80
 /* yasc modules (decl/module.c), in Sym.ymod of a file-scope identifier Sym or
    a struct/union/enum tag Sym: declared by the module itself, and exported */
 #define YASC_MODULE_OWN 0x01
@@ -968,6 +971,9 @@ ST_FUNC void yasc_errunion_misuse(void);
 /* yasc `?out` before a parameter's type: YASC_OUT with this, in
    AttributeDef.yasc only; the parameter's Sym keeps it (YASC_PARAM_OUTMAYBE) */
 #define YASC_OUT_MAYBE 0x800
+/* yasc `literal` before a constexpr function parameter's type: in
+   AttributeDef.yasc only; the parameter's Sym keeps it (YASC_PARAM_LITERAL) */
+#define YASC_LITERAL 0x1000
 #define YASC_PMOD_RESTRICT 0x80
 #define type_yasc(type)                                                                                                \
   ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref)                                                     \
@@ -1991,6 +1997,7 @@ struct TCCState
   unsigned char nostdlib;          /* if true, no standard libraries are added */
   unsigned char nodefaultlibs;     /* if true, no default libraries at all (incl. compiler-rt) */
   unsigned char nocommon;          /* if true, do not use common symbols for .bss data */
+  unsigned char no_strict_aliasing; /* -fno-strict-aliasing: no C11 6.5p7 alias-class marks */
   unsigned char default_visibility; /* -fvisibility=: STV_* for definitions with no
                                       visibility attribute or #pragma */
   unsigned char static_link;       /* if true, static linking is performed */
@@ -3719,6 +3726,13 @@ static inline int tok_is_ident(int t, const char *s, int len)
   return !memcmp(tok_name(ts), s, len);
 }
 ST_DATA int pp_expr;
+/* yasc `literal` parameters (decl/module.c): constexpr functions that have
+   one; the number next() reads now is such an argument (yasc_lit_read) */
+ST_DATA int yasc_lit_watch, yasc_lit_on;
+ST_FUNC void yasc_lit_track(void);
+ST_FUNC void yasc_lit_read(unsigned long long n, int ov, int suffixed);
+ST_FUNC void yasc_lit_unget(void);
+ST_FUNC int yasc_cfn_pp(TokenString *str);
 
 #define TOK_FLAG_BOL 0x0001   /* beginning of line before */
 #define TOK_FLAG_BOF 0x0002   /* beginning of file before */
@@ -3856,6 +3870,7 @@ ST_FUNC void pp_pack_enter(TCCState *s1, const int *snap, int *saved);
 ST_FUNC void pp_pack_leave(TCCState *s1, const int *saved);
 ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg);
 ST_FUNC void define_undef(Sym *s);
+ST_FUNC void define_restore(Sym *s);
 ST_INLN Sym *define_find(int v);
 ST_FUNC void free_defines(Sym *b);
 ST_FUNC void parse_define(void);
@@ -4139,6 +4154,7 @@ ST_FUNC Sym *yasc_star_sym(int v, int tag);
 /* C 6.2.7 between modules: struct/union S1 and S2 are one type (same plain
    tag, from different modules or plain C, one of them never completed) */
 ST_FUNC int yasc_tags_one_type(Sym *s1, Sym *s2);
+ST_FUNC void yasc_tag_complete(CType *type);
 ST_FUNC int yasc_ns_plain_tok(int v);
 ST_FUNC int yasc_dealloc_tok(int t);
 ST_FUNC Sym *sym_tag_head(int v);
@@ -4245,7 +4261,7 @@ ST_FUNC struct TokenString *yasc_expand_tokens(const int *raw);
 /* a file-scope yasc `constexpr if` (decl/module.c): a group is open, the arm
    being read is another target's, a constant of the group wrote header text */
 extern int yasc_cif_open, yasc_cif_skip, yasc_cif_any;
-ST_FUNC void yasc_cif_defer(int v, int *body);
+ST_FUNC void yasc_cif_define(int v, int *body);
 ST_FUNC void yasc_note_main_include(int i);
 /* get_sym_ref is used unconditionally by the IR optimization passes
    (ir/opt.c, ir/opt_switch_data.c) and for string/rodata literals in

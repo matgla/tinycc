@@ -639,6 +639,7 @@ typedef struct IRLtVar
   int arg_callee;     /* ... the callee's name (token), 0 when called through a pointer */
   int dealloc;        /* `owned(fclose)` as declared: the deallocator's name, 0 not said */
   uint8_t no_leak;    /* unsafe_suppress(leak, x): its leaks are not reported */
+  int32_t out_len;    /* `out T p[n]`: n's vreg, a parameter never assigned; 0 none */
 } IRLtVar;
 
 /* yasc: an array, struct or union declared `= undefined` -- followed in its

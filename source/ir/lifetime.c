@@ -156,6 +156,7 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   }
   v->outarg = ((q | (sym->type.ref ? type_yasc(&sym->type.ref->type) : 0)) & YASC_OUT) != 0;
   v->out_maybe = 0;
+  v->out_len = 0;
   /* out: *p must be written, and not read first -- `out T **p` too, whose
      out sits on the pointer p points at (the first '*' parsed) */
   v->kind = (q & YASC_OWNED ? LTV_OWNED : 0) | (q & YASC_MAYBE ? LTV_MAYBE : 0) |
@@ -3124,7 +3125,7 @@ static void lt_use(LtCtx *c, int v, int line)
     {
       tcc_warning_c(warn_lifetime)("%i:'%s' %s used after '%s', which it borrows from, was %s", line, lt_name(c, v),
                                    (st & (LT_OWN | LT_UNINIT)) ? "may be" : "is", lt_name(c, o),
-                                   c->move_drop[o] ? "freed" : "moved");
+                                   c->move_drop[o] ? lt_freed(c, o) : "moved");
       lt_note_move(c, o);
     }
     c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | LT_UNINIT;
@@ -5675,6 +5676,40 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
     }
   }
 
+  /* `out T p[n]`, n tested against 0: where it is 0, p has no element to
+     write */
+  if (lq->op == TCCIR_OP_JUMPIF && last > bb->start_idx)
+  {
+    IRQuadCompact *zq = &ir->compact_instructions[last - 1];
+    int cond = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_src1(ir, lq));
+    int zero = zq->op == TCCIR_OP_TEST_ZERO;
+    if (zq->op == TCCIR_OP_CMP)
+    {
+      IROperand k = tcc_ir_op_get_src2(ir, zq);
+      zero = irop_is_immediate(k) && !k.is_lval && !irop_get_imm64_ex(ir, k);
+    }
+    if (zero && (cond == TOK_EQ || cond == TOK_NE))
+    {
+      IROperand a = tcc_ir_op_get_src1(ir, zq);
+      int32_t zvr = irop_is_none(a) || !irop_is_vreg_value(a) || lt_is_addr(a) ? 0 : irop_get_vreg(a);
+      int target = (int)tcc_ir_op_dest_imm(ir, lq);
+      int taken_block = target >= 0 && target < c->n ? c->cfg->instr_to_block[target] : -1;
+      for (int v = 0; zvr > 0 && v < c->nvars; v++)
+      {
+        /* not a ?out one: what its returns write is -Wparam-access's */
+        if (ir->lt_vars[v].out_len != zvr || !lt_out(c, v) || ir->lt_vars[v].out_maybe)
+          continue;
+        for (int s = 0; s <= bb->num_succs; s++)
+        {
+          int taken = s < bb->num_succs ? bb->succs[s] == taken_block : target >= c->n;
+          uint8_t *st = &out[s * c->nv + v];
+          if (taken == (cond == TOK_EQ) && (*st & LT_WBITS))
+            *st = (*st & ~LT_WBITS) | LT_W_YES;
+        }
+      }
+    }
+  }
+
   /* Leaving the function.  A return checks what still owns memory; falling
      off the end, or a jump past the last instruction that is no return (the
      join of an if at the end), first ends the outermost scopes. */
@@ -5997,6 +6032,52 @@ static void lt_param_access_unwritten(TCCIRState *ir, Sym *func, int v)
                                      get_tok_str(lv->tok, NULL), funcname);
 }
 
+/* Does an instruction of IR assign the parameter VR (not store through it)? */
+static int lt_param_assigned(TCCIRState *ir, int32_t vr)
+{
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || q->op == TCCIR_OP_FUNCPARAMVAL ||
+        q->op == TCCIR_OP_FUNCPARAMVOID || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    if (!(q->op == TCCIR_OP_STORE && d.is_lval && !irop_is_local(d)) && irop_get_vreg(d) == vr)
+      return 1;
+  }
+  return 0;
+}
+
+/* The size parameter of the `T p[n]` parameter named TOK of FUNC, as fortify
+   keeps it (access(mode, p, n)): its vreg, when the body never assigns it and
+   takes no address of it; else 0. */
+static int32_t lt_out_len(TCCIRState *ir, Sym *func, int tok)
+{
+  const SymLocalFacts *f = func && func->a.attr_facts ? sym_facts_peek(func) : NULL;
+  if (!f || !func->type.ref)
+    return 0;
+  int ref = 1;
+  Sym *pa = sym_first(func->type.ref);
+  for (; pa && (pa->v & ~SYM_FIELD) != tok; pa = pa->next)
+    ref++;
+  for (int j = 0; pa && j < f->fort_n; j++)
+  {
+    if (f->fort_access[j][1] != ref || !f->fort_access[j][2])
+      continue;
+    Sym *size = sym_first(func->type.ref);
+    for (int k = 1; size && k < f->fort_access[j][2]; k++)
+      size = size->next;
+    for (int i = 0; size && i < ir->lt_nb_inames; i++)
+    {
+      int32_t vr = ir->lt_inames[2 * i];
+      if (ir->lt_inames[2 * i + 1] == (size->v & ~SYM_FIELD) &&
+          TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM)
+        return lt_vreg_addrtaken(ir, vr) || lt_param_assigned(ir, vr) ? 0 : vr;
+    }
+  }
+  return 0;
+}
+
 void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
 {
   int end_line = ir->lt_end_line;
@@ -6019,6 +6100,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
         if ((pa->v & ~SYM_FIELD) == lv->tok)
         {
           lv->out_maybe = (pa->yasc & YASC_PARAM_OUTMAYBE) != 0;
+          lv->out_len = lt_out_len(ir, func, lv->tok);
           break;
         }
   }
@@ -10610,8 +10692,11 @@ void tcc_ir_dealloc_check(TCCIRState *ir)
         if (call && call->known && !call->in_inline && (k -= call->implicit) >= 0 && k < 32 &&
             ((call->outown >> k) & 1) && ((call->outown_out >> k) & 1) && call->callee)
         {
+          /* held: declared owned(...) as a whole -- an owned member of it
+             (`regex_t`'s `__program`) is an item of its own, not that */
           for (int s2 = 0; s2 < ir->lt_nb_slots; s2++)
-            if (ir->lt_slots[s2].base <= off && off < ir->lt_slots[s2].base + ir->lt_slots[s2].base_size)
+            if ((ir->lt_slots[s2].kind & LTV_OBJECT) && ir->lt_slots[s2].base <= off &&
+                off < ir->lt_slots[s2].base + ir->lt_slots[s2].base_size)
               held = 1;
           if (!held && ((call->objout >> k) & 1))
             tcc_warning_c(warn_lifetime)("%i:what '%s' writes is owned, but the local it is written into is not "
@@ -11450,6 +11535,9 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
                                              get_tok_str(c->it[x].dealloc, NULL), get_tok_str(p, NULL));
               sc_move(c, x, 1, line);
             }
+            else if (!c->untracked[x] && !(c->it[x].kind & LTV_OBJECT) && c->it[x].base <= off &&
+                     off < c->it[x].base + c->it[x].base_size && (c->cur[x] & SC_OWN))
+              sc_move(c, x, 1, line); /* what an owned member of it holds goes with it */
         }
         else if (sc_addr(c, src1, &off) && (((call->vmem | call->dropmem) >> k) & 1))
           sc_self_arg(c, off, call, ((call->dropmem >> k) & 1) ? 3 : ((call->keep >> k) & 1) ? 2 : 1, line);

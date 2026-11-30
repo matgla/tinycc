@@ -22,9 +22,9 @@ pytestmark = pytest.mark.skipif(not TCC.exists(), reason="needs armv8m-tcc")
 LEVELS = ["-O0", "-O1", "-O2", "-Os"]
 
 PRELUDE = """\
-int close(drop int ?owned fd);
+@discard int close(drop int ?owned fd);
 int ?owned(close) open(char *p, int fl);
-long write(int view fd, void *b, unsigned n);
+@discard long write(int view fd, void *b, unsigned n);
 struct conn { int ?owned(close) fd; int n; };
 struct m { int ?owned(close) fd; int get(struct m *self); };
 """

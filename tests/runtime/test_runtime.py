@@ -270,7 +270,6 @@ def test_cross_builtin_bitops(runtime_compiler):
     # The builtins that have no single Thumb-2 encoding still lower to
     # libgcc-style symbols resolved by the armv8m-libtcc1.a runtime library.
     expected = {
-        "__bswapdi3",
         "__ctzdi2",
         "__popcountsi2",
         "__popcountdi2",
@@ -278,8 +277,9 @@ def test_cross_builtin_bitops(runtime_compiler):
     missing = expected - set(syms)
     assert not missing, f"missing expected bitop runtime symbols: {missing}"
 
-    # 32-bit bswap and ctz are emitted as rev/rev16 and rbit+clz instead.
-    native = {"__bswapsi2", "__ctzsi2"} & set(syms)
+    # bswap is emitted as rev/rev16 (64-bit: a rev per half, swapped) and 32-bit
+    # ctz as rbit+clz instead.
+    native = {"__bswapsi2", "__bswapdi2", "__bswapdi3", "__ctzsi2"} & set(syms)
     assert not native, f"expected native lowering, got runtime calls: {native}"
 
 

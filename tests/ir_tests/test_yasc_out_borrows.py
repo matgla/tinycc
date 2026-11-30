@@ -67,16 +67,16 @@ CLEAN = {
     "callee_names_later_param": "long sl2(out char *borrows(s) *end, inout char *s)\n{\n  *end = s;\n  return 0;\n}\n",
     "callee_static": "void name(int e, out const char *borrows(static) *msg)\n{\n  *msg = e ? \"a\" : \"b\";\n}\n",
     # the caller: the end used while its owner lives
-    "end_used_before_free": "int f(void)\n{\n" + OWNER + "  const char *view end;\n  sl(buf, &end, 10);\n"
+    "end_used_before_free": "int f(void)\n{\n" + OWNER + "  const char *view end;\n  @discard(sl(buf, &end, 10));\n"
     "  int c = *end;\n  free(buf);\n  return c;\n}\n",
     "no_end": "int f(void)\n{\n" + OWNER + "  long v = sl(buf, nullptr, 10);\n  free(buf);\n  return (int)v;\n}\n",
     # the source a view, not an owned variable: nothing to follow
-    "source_is_view": "int f(char *s)\n{\n  const char *view end;\n  sl(s, &end, 10);\n"
+    "source_is_view": "int f(char *s)\n{\n  const char *view end;\n  @discard(sl(s, &end, 10));\n"
     "  return *end;\n}\n",
     "static_end": "int f(void)\n{\n  const char *view m;\n  name(1, &m);\n  use(m);\n  return 0;\n}\n",
     # written again from another owner: borrows from that one
     "rebound": "int f(void)\n{\n" + OWNER + "  char *?owned b2 = dup(\"7\");\n  if (!b2) {\n"
-    "    free(buf);\n    return 0;\n  }\n  const char *view end;\n  sl(buf, &end, 10);\n  sl(b2, &end, 10);\n"
+    "    free(buf);\n    return 0;\n  }\n  const char *view end;\n  @discard(sl(buf, &end, 10));\n  @discard(sl(b2, &end, 10));\n"
     "  free(buf);\n  int c = *end;\n  free(b2);\n  return c;\n}\n",
 }
 
@@ -91,18 +91,18 @@ UAF = "'end' is used after 'buf', which it borrows from, was freed"
 
 BAD = {
     "end_used_after_free": (
-        "int f(void)\n{\n" + OWNER + "  const char *view end;\n  sl(buf, &end, 10);\n  free(buf);\n"
+        "int f(void)\n{\n" + OWNER + "  const char *view end;\n  @discard(sl(buf, &end, 10));\n  free(buf);\n"
         "  return *end;\n}\n",
         [(9, "warning", UAF), (8, "note", "'buf' was freed here")],
     ),
     "end_passed_after_free": (
-        "int f(void)\n{\n" + OWNER + "  char *view end;\n  sl2(&end, buf);\n  free(buf);\n  use(end);\n"
+        "int f(void)\n{\n" + OWNER + "  char *view end;\n  @discard(sl2(&end, buf));\n  free(buf);\n  use(end);\n"
         "  return 0;\n}\n",
         [(9, "warning", UAF), (8, "note", "'buf' was freed here")],
     ),
     # a copy of the end borrows what it borrows
     "copy_used_after_free": (
-        "int f(void)\n{\n" + OWNER + "  const char *view end;\n  sl(buf, &end, 10);\n"
+        "int f(void)\n{\n" + OWNER + "  const char *view end;\n  @discard(sl(buf, &end, 10));\n"
         "  const char *view p = end + 1;\n  free(buf);\n  return *p;\n}\n",
         [(10, "warning", "'p' is used after 'buf', which it borrows from, was freed"),
          (9, "note", "'buf' was freed here")],
