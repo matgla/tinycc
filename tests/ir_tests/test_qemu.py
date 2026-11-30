@@ -313,6 +313,9 @@ TEST_FILES = [
     # a _Complex argument read from a constant-initialised struct/union keeps
     # both halves when symref_prop moves its deref onto the .data copy
     ("bug_complex_arg_const_aggregate_member.c", 0),
+    # __builtin_infl/nanl/huge_vall and long double arithmetic keep the
+    # declared long double spelling (__builtin_complex, _Generic)
+    ("bug_ldouble_spelling_builtins_and_arith.c", 0),
 
     # struct field post-increment in for-loop (spilled lvalue address fix)
     ("bug_struct_field_postinc.c", 0),

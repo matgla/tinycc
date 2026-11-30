@@ -3154,6 +3154,19 @@ static inline SValue tcc_ir_svalue_call_id_argc(int call_id, int argc)
 #define VT_VOLATILE 0x0200 /* volatile modifier */
 #define VT_VLA 0x0400      /* VLA type (also has VT_PTR and VT_ARRAY) */
 #define VT_LONG 0x0800     /* long type (also has VT_INT rsp. VT_LLONG) */
+
+/* The type bits of a long double in this build: every producer of one uses
+   them, so two long doubles always compare equal. */
+#ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
+#define VT_LDOUBLE_T (VT_DOUBLE | VT_LONG)
+#else
+#define VT_LDOUBLE_T VT_LDOUBLE
+#endif
+
+static inline int is_long_double(int t)
+{
+  return (t & VT_BTYPE) == VT_LDOUBLE || (t & (VT_BTYPE | VT_LONG)) == (VT_DOUBLE | VT_LONG);
+}
 /* storage */
 #define VT_EXTERN 0x00001000  /* extern definition */
 #define VT_STATIC 0x00002000  /* static variable */

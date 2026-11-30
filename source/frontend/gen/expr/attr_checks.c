@@ -1048,11 +1048,6 @@ static void fmt_expected(FmtRun *fc, char *buf, int size)
   pstrcpy(buf, size, "?");
 }
 
-static int is_long_double(int t)
-{
-  return (t & VT_BTYPE) == VT_LDOUBLE || (t & (VT_BTYPE | VT_LONG)) == (VT_DOUBLE | VT_LONG);
-}
-
 /* An integer of the rank fmt_lm_int names; signedness is not checked (gcc
  * leaves it to -Wformat-signedness) */
 static int fmt_int_match(int t, int want)

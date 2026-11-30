@@ -281,8 +281,11 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
       double sgn = get_const_double(&vtop[0]);
       double res = copysign(mag, sgn);
       vtop--;
-      vtop->c.ld = res;
-      vtop->type.t = VT_LDOUBLE;
+      vtop->type.t = VT_LDOUBLE_T;
+      if (VT_LDOUBLE_T == VT_LDOUBLE)
+        vtop->c.ld = res;
+      else
+        vtop->c.d = res;
       vtop->r = VT_CONST;
       break;
     }
@@ -309,7 +312,7 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
       gen_cast(&dt);
     }
 
-    gen_builtin_libcall(TOK___copysign, 2, VT_LDOUBLE);
+    gen_builtin_libcall(TOK___copysign, 2, VT_LDOUBLE_T);
     break;
   }
 

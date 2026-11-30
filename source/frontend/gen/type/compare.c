@@ -724,9 +724,9 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
   }
   else if (is_float(bt1) || is_float(bt2))
   {
-    if (bt1 == VT_LDOUBLE || bt2 == VT_LDOUBLE)
+    if (is_long_double(t1) || is_long_double(t2))
     {
-      type.t = VT_LDOUBLE;
+      type.t = VT_LDOUBLE_T;
     }
     else if (bt1 == VT_DOUBLE || bt2 == VT_DOUBLE)
     {

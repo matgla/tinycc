@@ -138,11 +138,7 @@ tok_next:
     t = VT_DOUBLE;
     goto push_tokc;
   case TOK_CLDOUBLE:
-#ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
-    t = VT_DOUBLE | VT_LONG;
-#else
-    t = VT_LDOUBLE;
-#endif
+    t = VT_LDOUBLE_T;
     goto push_tokc;
   case TOK_CLONG:
     t = (LONG_SIZE == 8 ? VT_LLONG : VT_INT) | VT_LONG;

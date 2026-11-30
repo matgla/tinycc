@@ -606,12 +606,12 @@ void __attribute__((noinline)) unary_builtin_fp(void)
       } u;
       u.i = 0x7FF0000000000000ULL; /* +Inf double */
       CType dt;
-      dt.t = (tok1 == TOK_builtin_infl) ? VT_LDOUBLE : VT_DOUBLE;
+      dt.t = (tok1 == TOK_builtin_infl) ? VT_LDOUBLE_T : VT_DOUBLE;
       dt.ref = NULL;
       vpush(&dt);
       vtop->r = VT_CONST;
       vtop->c.d = u.d;
-      if (tok1 == TOK_builtin_infl)
+      if ((dt.t & VT_BTYPE) == VT_LDOUBLE)
         vtop->c.ld = (long double)u.d;
     }
     break;
@@ -669,12 +669,12 @@ void __attribute__((noinline)) unary_builtin_fp(void)
       /* Quiet NaN: exponent all 1s, mantissa MSB set */
       u.i = 0x7FF8000000000000ULL | (payload & 0x7FFFFFFFFFFFFULL);
       CType dt;
-      dt.t = (tok1 == TOK_builtin_nanl) ? VT_LDOUBLE : VT_DOUBLE;
+      dt.t = (tok1 == TOK_builtin_nanl) ? VT_LDOUBLE_T : VT_DOUBLE;
       dt.ref = NULL;
       vpush(&dt);
       vtop->r = VT_CONST;
       vtop->c.d = u.d;
-      if (tok1 == TOK_builtin_nanl)
+      if ((dt.t & VT_BTYPE) == VT_LDOUBLE)
         vtop->c.ld = (long double)u.d;
     }
     break;
@@ -714,12 +714,12 @@ void __attribute__((noinline)) unary_builtin_fp(void)
       } u;
       u.i = 0x7FF0000000000000ULL;
       CType dt;
-      dt.t = (tok1 == TOK_builtin_huge_vall) ? VT_LDOUBLE : VT_DOUBLE;
+      dt.t = (tok1 == TOK_builtin_huge_vall) ? VT_LDOUBLE_T : VT_DOUBLE;
       dt.ref = NULL;
       vpush(&dt);
       vtop->r = VT_CONST;
       vtop->c.d = u.d;
-      if (tok1 == TOK_builtin_huge_vall)
+      if ((dt.t & VT_BTYPE) == VT_LDOUBLE)
         vtop->c.ld = (long double)u.d;
     }
     break;
@@ -938,11 +938,17 @@ void __attribute__((noinline)) unary_builtin_modf(void)
       double val = get_const_double(&vtop[-1]);
       double ipart;
       double frac = modf(val, &ipart);
-      if (tok1 == TOK_builtin_modfl)
+      if (tok1 == TOK_builtin_modfl && VT_LDOUBLE_T == VT_LDOUBLE)
       {
         ipart_cv.ld = ipart;
         frac_cv.ld = frac;
         ret_bt = VT_LDOUBLE;
+      }
+      else if (tok1 == TOK_builtin_modfl)
+      {
+        ipart_cv.d = ipart;
+        frac_cv.d = frac;
+        ret_bt = VT_LDOUBLE_T;
       }
       else
       {
@@ -990,7 +996,7 @@ void __attribute__((noinline)) unary_builtin_modf(void)
     else
     {
       func_name = "modfl";
-      ret_type = VT_LDOUBLE;
+      ret_type = VT_LDOUBLE_T;
     }
     gen_builtin_libcall(tok_alloc_const(func_name), 2, ret_type);
   }
