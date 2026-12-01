@@ -250,6 +250,16 @@ typedef struct NestedProto
 } NestedProto;
 static vector(NestedProto) nested_protos;
 
+/* A block-scope `auto` prototype makes its nested function up front (the Sym,
+ * the NestedFunc), so a use before the definition passes the static chain;
+ * the definition in that block adopts it. */
+typedef struct NestedAuto
+{
+  NestedFunc *nf;
+  int level; /* local_scope of the block */
+} NestedAuto;
+static vector(NestedAuto) nested_autos;
+
 static void nested_link(Sym *s, int level)
 {
   TokenSym *ts = tok_ensure(s->v);
@@ -300,7 +310,8 @@ static NestedFunc *nested_func_index_of(Sym *s, int from)
 void nested_define(NestedFunc *nf)
 {
   Sym *s = nf->sym;
-  nested_link(s, local_scope);
+  if (!nested_linked_since(0, s)) /* an `auto` prototype linked it */
+    nested_link(s, local_scope);
   for (size_t i = 0; i < nested_protos.size; i++)
   {
     NestedProto p = nested_protos.data[i];
@@ -330,6 +341,41 @@ void nested_note_block_proto(int v)
   vector_push_back(&nested_protos, ((NestedProto){v, local_scope, tcc_state->nb_nested_funcs}));
 }
 
+void nested_auto_declare(NestedFunc *nf)
+{
+  nested_link(nf->sym, local_scope);
+  vector_push_back(&nested_autos, ((NestedAuto){nf, local_scope}));
+}
+
+/* The nested function an `auto` prototype of V in this block declared and
+ * nothing defined yet, or NULL. */
+NestedFunc *nested_auto_find(int v)
+{
+  for (size_t i = 0; i < nested_autos.size; i++)
+    if (nested_autos.data[i].level == local_scope && nested_autos.data[i].nf->sym->v == v)
+      return nested_autos.data[i].nf;
+  return NULL;
+}
+
+void nested_auto_defined(NestedFunc *nf)
+{
+  for (size_t i = 0; i < nested_autos.size; i++)
+    if (nested_autos.data[i].nf == nf)
+    {
+      memmove(&nested_autos.data[i], &nested_autos.data[i + 1], (nested_autos.size - i - 1) * sizeof(NestedAuto));
+      nested_autos.size--;
+      return;
+    }
+}
+
+/* The end of a block: each `auto` prototype in it has its definition. */
+void nested_auto_check(int level)
+{
+  for (size_t i = 0; i < nested_autos.size; i++)
+    if (nested_autos.data[i].level >= level)
+      tcc_error("nested function '%s' declared but never defined", get_tok_str(nested_autos.data[i].nf->sym->v, NULL));
+}
+
 void nested_scope_end(int level)
 {
   while (nested_links.size && nested_links.data[nested_links.size - 1].level >= level &&
@@ -337,6 +383,8 @@ void nested_scope_end(int level)
     nested_unlink(nested_links.data[--nested_links.size].s);
   while (nested_protos.size && nested_protos.data[nested_protos.size - 1].level >= level)
     nested_protos.size--;
+  while (nested_autos.size && nested_autos.data[nested_autos.size - 1].level >= level)
+    nested_autos.size--;
 }
 
 /* A function at file scope starts with no nested function bound. */
@@ -344,12 +392,14 @@ void nested_names_reset(void)
 {
   nested_unlink_to(0);
   nested_protos.size = 0;
+  nested_autos.size = 0;
 }
 
 void nested_names_free(void)
 {
   vector_cleanup(&nested_links);
   vector_cleanup(&nested_protos);
+  vector_cleanup(&nested_autos);
 }
 
 /* Room for one more entry in a NestedFunc table of n entries and capacity

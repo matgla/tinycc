@@ -1098,6 +1098,7 @@ TEST_FILES = [
     ("bug_nested_fn_parent_enum_constant.c", 0),
     # a nested function's name binds in its block; bodies see their definition's names
     ("bug_nested_fn_name_block_scope.c", 0),
+    ("bug_nested_fn_auto_proto_early_call.c", 0),  # an `auto` prototype binds calls before the nested definition
 
     # Complex number tests
     ("test_complex_fold.c", 0),

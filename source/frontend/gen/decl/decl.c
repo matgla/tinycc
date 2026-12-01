@@ -2142,6 +2142,89 @@ static __attribute__((noinline)) int nested_func_label(int v)
   return tok_alloc(mangled, strlen(mangled))->tok;
 }
 
+/* The next NestedFunc slot, emptied (nb_nested_funcs counts it once it is
+   made).  A slot is allocated once and reused by later parents: the pointer
+   never moves. */
+static __attribute__((noinline)) NestedFunc *nested_func_slot(void)
+{
+  if (tcc_state->nb_nested_funcs >= tcc_state->nested_funcs_capacity)
+  {
+    int old_capacity = tcc_state->nested_funcs_capacity;
+    tcc_state->nested_funcs_capacity = old_capacity ? old_capacity * 2 : 4;
+    tcc_state->nested_funcs =
+        tcc_realloc(tcc_state->nested_funcs, tcc_state->nested_funcs_capacity * sizeof(NestedFunc *));
+    memset(tcc_state->nested_funcs + old_capacity, 0,
+           (tcc_state->nested_funcs_capacity - old_capacity) * sizeof(NestedFunc *));
+  }
+  if (!tcc_state->nested_funcs[tcc_state->nb_nested_funcs])
+    tcc_state->nested_funcs[tcc_state->nb_nested_funcs] = tcc_mallocz(sizeof(NestedFunc));
+  NestedFunc *nf = tcc_state->nested_funcs[tcc_state->nb_nested_funcs];
+  nested_func_release(nf);
+  memset(nf, 0, sizeof(*nf));
+  pstrncpy(nf->filename, file->filename, sizeof(nf->filename));
+  return nf;
+}
+
+/* A nested function's Sym: it lives on global_stack, bypassing external_sym
+   (each parent may define a nested function of the same name), and its name
+   binds in the defining block (nested_define, nested_auto_declare).  It is
+   marked nested_func, which a use of the name in the parent body reads for
+   the static chain, and named "name.N" (nested_func_label). */
+static __attribute__((noinline)) Sym *nested_func_sym(int v, CType *type, AttributeDef *ad)
+{
+  type->t &= ~VT_EXTERN;
+  type->t |= VT_STATIC;
+  Sym *s = sym_push2(&global_stack, v, type->t, 0);
+  s->r = VT_CONST | VT_SYM;
+  s->a = ad->a;
+  s->type.ref = type->ref;
+  if (local_stack)
+    sym_copy_ref(s, &global_stack);
+  s->a.nested_func = 1;
+  s->asm_label = nested_func_label(v);
+  put_extern_sym(s, cur_text_section, 0, 0); /* placeholder address */
+  return s;
+}
+
+/* A block-scope `auto` prototype of V: the nested function defined later in
+   the block, made now so the uses before the definition reach it (GNU C). */
+static __attribute__((noinline)) Sym *nested_auto_proto(int v, CType *type, AttributeDef *ad)
+{
+  NestedFunc *nf = nested_auto_find(v);
+  if (nf)
+  {
+    if (!is_compatible_types(&nf->sym->type, type))
+      tcc_error("conflicting types for '%s'", get_tok_str(v, NULL));
+    return nf->sym;
+  }
+  nf = nested_func_slot();
+  nf->sym = nested_func_sym(v, type, ad);
+  nf->parent_nf = tcc_state->current_nested_func; /* nested_chain_level */
+  tcc_state->nb_nested_funcs++;
+  tcc_state->had_nested_funcs = 1;
+  nested_auto_declare(nf);
+  return nf->sym;
+}
+
+/* The definition of a nested function an `auto` prototype made: the
+   definition's type (its parameters have names) and attributes. */
+static __attribute__((noinline)) void nested_auto_adopt(NestedFunc *nf, CType *type, AttributeDef *ad)
+{
+  Sym *s = nf->sym;
+  type->t &= ~VT_EXTERN;
+  type->t |= VT_STATIC;
+  if (!is_compatible_types(&s->type, type))
+    tcc_error("conflicting types for '%s'", get_tok_str(s->v, NULL));
+  merge_funcattr(&type->ref->f, &s->type.ref->f);
+  merge_symattr(&ad->a, &s->a);
+  s->type = *type;
+  s->a = ad->a;
+  s->a.nested_func = 1;
+  if (local_stack)
+    sym_copy_ref(s, &global_stack);
+  nested_auto_defined(nf);
+}
+
 RecoverDeclList *recover_decl_list;
 RecoverDeclResume recover_decl_resume;
 
@@ -2561,51 +2644,17 @@ int decl(int l)
         {
           /* ── nested function definition ── */
 
-          /* Grow nested funcs array if needed */
-          if (tcc_state->nb_nested_funcs >= tcc_state->nested_funcs_capacity)
+          /* Defined in the block of an `auto` prototype: the function that
+           * prototype made, already counted in nb_nested_funcs. */
+          NestedFunc *nf = nested_auto_find(v);
+          const int adopted = nf != NULL;
+          if (adopted)
+            nested_auto_adopt(nf, &type, &ad);
+          else
           {
-            int old_capacity = tcc_state->nested_funcs_capacity;
-            tcc_state->nested_funcs_capacity = old_capacity ? old_capacity * 2 : 4;
-            tcc_state->nested_funcs =
-                tcc_realloc(tcc_state->nested_funcs, tcc_state->nested_funcs_capacity * sizeof(NestedFunc *));
-            memset(tcc_state->nested_funcs + old_capacity, 0,
-                   (tcc_state->nested_funcs_capacity - old_capacity) * sizeof(NestedFunc *));
+            nf = nested_func_slot();
+            nf->sym = nested_func_sym(v, &type, &ad);
           }
-
-          /* Get pointer to new nested func slot (allocated once, reused by
-           * later parents; the pointer never moves) */
-          if (!tcc_state->nested_funcs[tcc_state->nb_nested_funcs])
-            tcc_state->nested_funcs[tcc_state->nb_nested_funcs] = tcc_mallocz(sizeof(NestedFunc));
-          NestedFunc *nf = tcc_state->nested_funcs[tcc_state->nb_nested_funcs];
-          nested_func_release(nf);
-          memset(nf, 0, sizeof(*nf));
-
-          /* Store filename for later */
-          pstrncpy(nf->filename, file->filename, sizeof(nf->filename));
-
-          /* The function's Sym lives on global_stack, bypassing external_sym
-           * (each parent may define a nested function of the same name); its
-           * name binds in the defining block (nested_define, below). */
-          type.t &= ~VT_EXTERN;
-          type.t |= VT_STATIC; /* nested functions are always local */
-          nf->sym = sym_push2(&global_stack, v, type.t, 0);
-          nf->sym->r = VT_CONST | VT_SYM;
-          nf->sym->a = ad.a;
-          nf->sym->type.ref = type.ref;
-          if (local_stack)
-            sym_copy_ref(nf->sym, &global_stack);
-          /* Mark as nested function for static chain handling.
-           * Note: This flag MUST be set on the symbol so that sym_find
-           * will identify it as a nested function when looking up the
-           * function name in the parent body. */
-          nf->sym->a.nested_func = 1;
-          /* Name mangling: use "parent.nested.N" to ensure global uniqueness.
-           * Use a persistent counter so names don't collide across parent functions
-           * (nb_nested_funcs resets per parent, but this counter does not). */
-          nf->sym->asm_label = nested_func_label(v);
-
-          /* Create placeholder address for the function */
-          put_extern_sym(nf->sym, cur_text_section, 0, 0);
 
           /* Save the token stream (function body only, not parameters) */
           skip_or_save_block(&nf->func_str);
@@ -2825,8 +2874,8 @@ int decl(int l)
             }
           }
 
-          /* Increment count */
-          tcc_state->nb_nested_funcs++;
+          if (!adopted)
+            tcc_state->nb_nested_funcs++;
           tcc_state->had_nested_funcs = 1;
 
           /* Continue parsing parent body - nested func saved */
@@ -2991,6 +3040,11 @@ int decl(int l)
                   type_size(&type, &align) < 0))
           {
             /* external variable or function */
+            if (l == VT_LOCAL && (type.t & VT_BTYPE) == VT_FUNC && ad.auto_storage && !(type.t & VT_EXTERN))
+            {
+              nested_auto_proto(v, &type, &ad);
+              goto constexpr_done;
+            }
             int fresh = l == VT_CONST && (type.t & VT_BTYPE) == VT_FUNC && !ad.asm_label && !ad.alias_target &&
                         !sym_find(v);
             type.t |= VT_EXTERN;
@@ -3003,7 +3057,7 @@ int decl(int l)
             if (fresh && own_functype && !local_stack && sym->type.ref == type.ref)
               type.ref->a.proto_own = 1;
             if (l == VT_LOCAL && (type.t & VT_BTYPE) == VT_FUNC)
-              nested_note_block_proto(v); /* `auto`: a nested function defined later */
+              nested_note_block_proto(v); /* a nested function of that name defined later */
             if (ad.attr_unused && tcc_state->unused_on)
               sym->ymod |= SYM_UNUSED_OK;
             /* a first prototype: kept compactly until something names it */

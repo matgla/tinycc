@@ -316,6 +316,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
          (and before C23) the storage class, which changes nothing */
       if (tcc_state->cversion > 201710 || tcc_state->yasc)
         ad->auto_tok = TOK_AUTO;
+      ad->auto_storage = 1;
       next();
       break;
     case TOK_AUTO_TYPE:

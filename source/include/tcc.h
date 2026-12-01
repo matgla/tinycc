@@ -1619,6 +1619,7 @@ typedef struct AttributeDef
   int ytakes;           /* yasc takes(NAME) after a result's type with no '*' (`!void takes(p) f(...)`) */
   unsigned char ytakes_ok; /* ... `takes(p, ok: 0)` (1) or `ok: >= 0` (2): an int status result */
   unsigned char attr_unused; /* unused / maybe_unused: no -Wunused-* for it */
+  unsigned char auto_storage; /* `auto` written: a block-scope function prototype is a nested function's */
   int static_line;  /* the line of a `static` written in the source (not from a macro): -Wredundant-static */
   int vector_size;  /* __attribute__((vector_size(N))) — total bytes, 0 if not a vector */
   /* What GCC attributes say about pointers (applied by attr_apply_pointer_facts):

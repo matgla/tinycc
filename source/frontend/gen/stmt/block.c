@@ -114,6 +114,7 @@ static void prev_scope(struct scope *o, int is_expr)
   /* pop locally defined symbols */
   pop_local_syms(o->lstk, is_expr);
   /* and unbind the names of the nested functions the block defined */
+  nested_auto_check(local_scope);
   nested_scope_end(local_scope);
 
   /* The block's objects live only while it runs (C11 6.2.4p6), whatever their
