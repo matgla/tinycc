@@ -3430,6 +3430,17 @@ static void define_set(TokenSym *ts, Sym *s)
   ts->has_define = s != NULL;
 }
 
+/* Is the unit being compiled yasc?  Its main file, not the file at hand: an
+   import's exported constants arrive through an included buffer, and a C
+   header read by a yasc source is still part of a yasc unit. */
+static int pp_unit_is_yasc(void)
+{
+  BufferedFile *f = file;
+  while (f && f->prev)
+    f = f->prev;
+  return f ? f->yasc : tcc_state->yasc;
+}
+
 ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg)
 {
   Sym *s, *o;
@@ -3453,7 +3464,7 @@ ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg)
 
   if (o && !macro_is_equal(o->d, s->d))
   {
-    if (o->type.t & MACRO_CONSTEXPR)
+    if ((o->type.t & MACRO_CONSTEXPR) && pp_unit_is_yasc()) /* C: C's warning (see TOK_UNDEF) */
       tcc_error("'%s' is a 'constexpr' constant: it cannot be redefined with a different value (or spelling: "
                 "the macros must be the same, as C's #define rule says)",
                 get_tok_str(v, NULL));
@@ -5278,8 +5289,11 @@ redo:
     pp_debug_symv = tok;
     s = define_find(tok);
     /* a `constexpr` constant made this macro: taking it away would leave the
-       declaration and disagree with every reader (decl.c keeps no symbol) */
-    if (s && (s->type.t & MACRO_CONSTEXPR))
+       declaration and disagree with every reader (decl.c keeps no symbol).
+       A C unit keeps C's #undef: gnulib's regex.h takes <limits.h>'s
+       RE_DUP_MAX away to define its own, and the module-generated header
+       marks that one constexpr. */
+    if (s && (s->type.t & MACRO_CONSTEXPR) && pp_unit_is_yasc())
       tcc_error("'constexpr' constant '%s' cannot be undefined", get_tok_str(tok, NULL));
     /* undefine symbol by putting an invalid name */
     if (s)

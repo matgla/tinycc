@@ -136,6 +136,44 @@ def test_c_mode_unchanged(tmp_path):
     assert proc.returncode == 0, proc.stderr
 
 
+def _compile_c(tmp_path, body):
+    src = tmp_path / "c.c"
+    src.write_text(body)
+    return subprocess.run(
+        [str(TCC), *INCLUDE_FLAGS, "-Wno-missing-prototypes", "-ccompat", "-c", str(src),
+         "-o", str(tmp_path / "c.o")],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_c_may_undef_a_header_constexpr(tmp_path):
+    """A C unit keeps C's #undef: gnulib's regex.h takes <limits.h>'s
+    RE_DUP_MAX away to define its own, and the generated header marks it
+    constexpr.  Only a yasc unit holds the name to one meaning."""
+    body = (
+        "#define LIM 255\n"
+        "#pragma tcc yasc_constexpr LIM\n"
+        "#undef LIM\n"
+        "#define LIM (0x7fff)\n"
+        "int f(void) { return LIM; }\n"
+    )
+    proc = _compile_c(tmp_path, body)
+    assert proc.returncode == 0 and not proc.stderr, proc.stderr
+
+
+def test_c_redefining_a_header_constexpr_warns(tmp_path):
+    """Without the #undef, C's usual warning, not the yasc error."""
+    body = (
+        "#define LIM 255\n"
+        "#pragma tcc yasc_constexpr LIM\n"
+        "#define LIM 3\n"
+        "int f(void) { return LIM; }\n"
+    )
+    proc = _compile_c(tmp_path, body)
+    assert proc.returncode == 0 and "LIM redefined" in proc.stderr, proc.stderr
+
+
 # ---- the module boundary: an exported constant crosses as its `#define` ----
 
 MODULE = """module m export public {
