@@ -67,6 +67,8 @@ static int find_call_scratch_free(uint32_t extra_exclude, uint32_t arg_move_dst_
  * check is written out rather than assumed. */
 static bool struct_src_addr_aligned4(const ThumbArgMove *m)
 {
+  if (m->mop.underalign_hint)
+    return false; /* packed member: the type's alignment says nothing */
   if (m->struct_src_align >= 4)
     return true;
   if (m->mop.needs_deref)

@@ -656,6 +656,10 @@ done:
     else if (sv->underaligned || access_align < 4)
       result.aux |= IROP_AUX_UNDERALIGN;
   }
+  /* A complex lvalue gets the underalign mark only: a packed member's halves
+   * must never be read or written as one LDRD/STRD/LDM pair. */
+  else if (result.is_lval && sv->underaligned)
+    result.aux |= IROP_AUX_UNDERALIGN;
 
   /* Volatility, recorded in the same proven-or-clear polarity: an lvalue
    * operand is marked only when the SValue it came from is non-volatile.

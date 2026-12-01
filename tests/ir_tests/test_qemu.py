@@ -1643,6 +1643,8 @@ TEST_FILES = [
     # inc() reloads a pre-incremented variable from its own frame slot (test_sanitize.py adds -fsanitize)
     ("bug_predec_reload_var_slot.c", 0),
     ("bug_irop_packed_9byte.c", 0),
+    # a packed _Complex member was moved as one LDRD/STRD/LDM pair (unaligned fault)
+    ("bug_packed_complex_member_unaligned.c", 0),
     ("bug_local_var_printf_o1.c", 0),
     ("bug_macro_local_o1.c", 0),
     ("bug_postinc_struct.c", 0),
