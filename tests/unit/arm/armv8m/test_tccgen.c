@@ -447,6 +447,16 @@ int yasc_tags_one_type(Sym *s1, Sym *s2)
   (void)s2;
   return 0;
 }
+/* decl/module.c: no modules here, every tag is complete where declared */
+void yasc_tag_complete(CType *type)
+{
+  (void)type;
+}
+/* ir/codegen.c: no folded calls here, a constant condition drops its arm */
+int tcc_ir_codegen_cond_nonconst(void)
+{
+  return 0;
+}
 
 /* decl/c_api.c: no c_api(...) declarations here */
 Sym *yasc_capi_of(Sym *fref)
