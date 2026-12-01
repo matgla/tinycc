@@ -2534,12 +2534,14 @@ static void unary_funcall_body(void)
             *   which no longer reproduces nested (test 512), and it left
             *   every Zig CBE accessor (`header()`, `acquire()`) called from
             *   `view()`/`itemPtr()` expansions as a real call. */
+           /* A nested callee skips only the return-type list: l1 -> l2 -> l1
+            * is a cycle like any other. */
            (!tcc_state->in_inline_expansion ||
-            call_func_sym->a.nested_func ||
             (tcc_state->inline_expansion_depth < INLINE_NEST_MAX &&
              !inline_expansion_in_progress(call_func_sym) &&
              call_func_sym->type.ref &&
-             ((call_func_sym->type.ref->type.t & VT_BTYPE) == VT_VOID ||
+             (call_func_sym->a.nested_func ||
+              (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_VOID ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_STRUCT ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_PTR ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_BOOL ||

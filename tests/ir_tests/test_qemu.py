@@ -1099,6 +1099,7 @@ TEST_FILES = [
     # a nested function's name binds in its block; bodies see their definition's names
     ("bug_nested_fn_name_block_scope.c", 0),
     ("bug_nested_fn_auto_proto_early_call.c", 0),  # an `auto` prototype binds calls before the nested definition
+    ("bug_nested_inline_recursion_cycle.c", 0),  # nested callees obey the inliner's depth cap and cycle check
 
     # Complex number tests
     ("test_complex_fold.c", 0),
