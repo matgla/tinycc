@@ -5143,7 +5143,7 @@ static int lt_pred_test(LtCtx *c, int last, int *taken_val)
     return -1;
   int cond = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_src1(ir, lq));
   IROperand a = tcc_ir_op_get_src1(ir, tq);
-  int64_t k = 0, kl;
+  int64_t k = 0, kl = 0; /* kl is read only when lt is set; gcc -O2 cannot tell */
   int kind = cond == TOK_LT || cond == TOK_GE, taken = 0, lt = 0;
   if (tq->op == TCCIR_OP_CMP)
   {
