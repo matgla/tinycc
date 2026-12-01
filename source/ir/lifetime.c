@@ -4962,6 +4962,10 @@ static void lt_instr(LtCtx *c, int i)
   {
     /* owned = owned: the value moves */
     uint8_t from = c->cur[copy] & LT_OWNBITS;
+    /* a member not followed yet holds what its struct owned: v owns it, as
+       when moved out of a global (takes(v) and leaks need that) */
+    if (copy >= c->nvars && (from & LT_UNINIT))
+      from = (from & ~LT_UNINIT) | LT_OWN;
     c->cur[copy] = (c->cur[copy] & ~LT_OWNBITS) | LT_MOVED;
     c->move_line[copy] = line;
     c->move_drop[copy] = 0;

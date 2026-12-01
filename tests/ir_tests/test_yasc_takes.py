@@ -103,6 +103,53 @@ def test_caller_reported(tmp_path, name, opt):
     assert (line, msg) in _diags(tmp_path, body, opt)
 
 
+# p moved out of a member first: it owns what the member owned, as a local
+# or a global would (a member not followed yet must not leave it owning nothing)
+MEMBER = "void *?@(owned, takes(v)) regrow(void *?owned v, unsigned n);\nstruct s\n{\n  void *?owned line;\n};\n"
+MEMBER_CLEAN = {
+    "through_pointer_freed_on_failure": MEMBER + "int f(inout struct s *gf, unsigned n)\n{\n"
+    "  void *?owned p = move(gf->line);\n  gf->line = nullptr;\n  void *?owned q = regrow(move(p), n);\n"
+    "  if (!q)\n  {\n    free(p);\n    return 0;\n  }\n  free(q);\n  return 1;\n}\n",
+    "through_pointer_put_back_on_failure": MEMBER + "int f(inout struct s *gf, unsigned n)\n{\n"
+    "  void *?owned p = move(gf->line);\n  gf->line = nullptr;\n  void *?owned q = regrow(move(p), n);\n"
+    "  if (!q)\n  {\n    gf->line = move(p);\n    return 0;\n  }\n  gf->line = move(q);\n  return 1;\n}\n",
+    "global_struct": MEMBER + "static struct s gs;\nint f(unsigned n)\n{\n"
+    "  void *?owned p = move(gs.line);\n  gs.line = nullptr;\n  void *?owned q = regrow(move(p), n);\n"
+    "  if (!q)\n  {\n    free(p);\n    return 0;\n  }\n  free(q);\n  return 1;\n}\n",
+    "moved_on_unchanged": MEMBER + "void f(inout struct s *gf)\n{\n"
+    "  void *?owned p = move(gf->line);\n  gf->line = nullptr;\n  free(p);\n}\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(MEMBER_CLEAN))
+@pytest.mark.parametrize("opt", LEVELS)
+def test_member_origin_clean(tmp_path, name, opt):
+    assert _diags(tmp_path, MEMBER_CLEAN[name], opt) == []
+
+
+MEMBER_BAD = {
+    "moved_out_and_dropped": (
+        MEMBER + "void f(inout struct s *gf)\n{\n  void *?owned p = move(gf->line);\n  gf->line = nullptr;\n}\n",
+        10,
+        "'p' leaks: it still owns memory at the end of its scope",
+    ),
+    "failure_path_leaks": (
+        MEMBER + "int f(inout struct s *gf, unsigned n)\n{\n  void *?owned p = move(gf->line);\n"
+        "  gf->line = nullptr;\n  void *?owned q = regrow(move(p), n);\n  if (!q)\n    return 0;\n"
+        "  free(q);\n  return 1;\n}\n",
+        12,
+        "'p' leaks: it still owns memory at return",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MEMBER_BAD))
+@pytest.mark.parametrize("opt", LEVELS)
+def test_member_origin_reported(tmp_path, name, opt):
+    body, line, msg = MEMBER_BAD[name]
+    assert (line, msg) in _diags(tmp_path, body, opt)
+
+
 CALLEE = "void *?@(owned, takes(p)) g(void *owned p, unsigned n)\n{\n  void *?owned q = malloc(n);\n"
 
 
