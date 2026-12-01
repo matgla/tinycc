@@ -34,6 +34,24 @@ def test_kernel_validator_overwritten_zeroing():
     assert not scalar_stores, f"overwritten zero stores survived: {scalar_stores}"
 
 
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_regpair_return_pack64(opt):
+    """An 8-byte struct comes back in r0/r1 with its halves computed there, and
+    the low word of a widening multiply is a 32-bit `mul`."""
+    funcs = _disassemble(_compile("bug_regpair_return_pack64", [opt], ROOT / "tests/ir_tests"))
+    text = {n: " | ".join(f"{m} {a}" for m, a in funcs[n]) for n in funcs}
+    for name in ("umull_lo", "smull_lo"):
+        assert not _count_mnem_regex(funcs[name], r"^[us]mull"), text[name]
+        assert not _count_mnem_regex(funcs[name], r"^movs?(\.[nw])?$"), text[name]
+    assert _count_mnem_regex(funcs["umull_hi"], r"^umull"), text["umull_hi"]
+    assert not _count_mnem_regex(funcs["pack"], r"^movs?(\.[nw])?$"), text["pack"]
+    # nsec, a truncated u64 product, lands in r1 where the return reads it
+    ts = funcs["now_ts"]
+    muls = [k for k, (m, a) in enumerate(ts) if re.match(r"^muls?(\.w)?$", m) and a.startswith("r1,")]
+    assert muls, text["now_ts"]
+    assert not any(re.match(r"^movs?(\.[nw])?$", m) and a.startswith("r1,") for m, a in ts[muls[-1]:]), text["now_ts"]
+
+
 def _compile(name, extra_cflags=(), src_dir=None):
     """Cross-compile a case in asm/<name>.c (or <src_dir>/<name>.c) to an object file."""
     src = (src_dir or ASM_DIR) / f"{name}.c"

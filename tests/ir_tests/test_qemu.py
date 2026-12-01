@@ -696,6 +696,7 @@ TEST_FILES = [
     ("bug_regpair_static_aggregate_return.c", 0),
     ("bug_regpair_static_by_name.c", 0),
     ("bug_regpair_narrow_member_const.c", 0),
+    ("bug_regpair_return_pack64.c", 0),
     ("bug_sra_narrow_store_wide_value.c", 0),
     ("bug_ptr_silent_store.c", 0),
     ("bug_loop_leaf_wrapper_inline.c", 0),

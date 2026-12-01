@@ -1502,6 +1502,41 @@ void ra_build_bfi_hints(SSAInterval *intervals, int count,
  * loaded value goes into the arg at codegen time, not T itself) and
  * 64-bit args (need a register pair which single-reg affinity can't
  * express). */
+/* `D <- PACK64 lo, hi; RETURNVALUE D`: the return wants D in r0:r1, so lo
+ * prefers r0 and hi r1 -- the halves are computed where the return reads them
+ * instead of moved there (an 8-byte struct returned in registers). */
+static void ra_pack64_return_hint(SSAInterval *intervals, TCCIRState *ir, int i,
+                                  const int *vreg_to_iv, int table_size, int max_vreg_pos)
+{
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  int n = ir->next_instruction_index, j = i + 1;
+  while (j < n && ir->compact_instructions[j].op == TCCIR_OP_NOP)
+    j++;
+  if (j >= n || ir->compact_instructions[j].op != TCCIR_OP_RETURNVALUE)
+    return;
+  IROperand ret = tcc_ir_op_get_src1(ir, &ir->compact_instructions[j]);
+  IROperand dest = tcc_ir_op_get_dest(ir, q);
+  if (ret.is_lval || dest.is_lval || irop_get_vreg(ret) != irop_get_vreg(dest) ||
+      irop_get_btype(dest) != IROP_BTYPE_INT64)
+    return;
+  for (int half = 0; half < 2; half++) {
+    IROperand src = half ? tcc_ir_op_get_src2(ir, q) : tcc_ir_op_get_src1(ir, q);
+    int32_t vr = irop_get_vreg(src);
+    if (src.is_lval || src.tag != IROP_TAG_VREG || vr < 0 || irop_is_64bit(src))
+      continue;
+    int t = TCCIR_DECODE_VREG_TYPE(vr);
+    if (t != TCCIR_VREG_TYPE_TEMP && t != TCCIR_VREG_TYPE_VAR)
+      continue;
+    int idx = t * max_vreg_pos + TCCIR_DECODE_VREG_POSITION(vr);
+    if (idx < 0 || idx >= table_size || vreg_to_iv[idx] < 0)
+      continue;
+    SSAInterval *iv = &intervals[vreg_to_iv[idx]];
+    if (iv->reg_type != LS_REG_TYPE_INT || iv->precolored >= 0 || iv->crosses_call || iv->pref_reg >= 0)
+      continue;
+    iv->pref_reg = (int8_t)half;
+  }
+}
+
 void ra_build_outgoing_param_hints(SSAInterval *intervals, int count,
                                            TCCIRState *ir, int max_vreg_pos)
 {
@@ -1524,6 +1559,10 @@ void ra_build_outgoing_param_hints(SSAInterval *intervals, int count,
   int n = ir->next_instruction_index;
   for (int i = 0; i < n; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_PACK64) {
+      ra_pack64_return_hint(intervals, ir, i, vreg_to_iv, table_size, max_vreg_pos);
+      continue;
+    }
     if (q->op != TCCIR_OP_FUNCPARAMVAL) continue;
 
     IROperand src = tcc_ir_op_get_src1(ir, q);

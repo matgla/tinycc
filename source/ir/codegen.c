@@ -422,6 +422,11 @@ void tcc_ir_mark_return_value_incoming_regs(TCCIRState *ir)
         break;
       if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM)
         break;
+      /* every copy on the way too: an optimizer that folds the root away
+       * (a truncated UMULL narrowed to MUL) leaves the copy computing it */
+      IRLiveInterval *link = tcc_ir_vreg_live_interval(ir, vr);
+      if (link && link->incoming_reg0 < 0)
+        link->incoming_reg0 = 0;
       int found = 0;
       for (int j = i - 1; j >= 0; j--)
       {
