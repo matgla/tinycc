@@ -2952,6 +2952,7 @@ HARD_FLOAT_TEST_FILES = [
     ("fp_hard_hfa_ret_regs_exec.c", 1),
     ("fp_hard_complex_exec.c", 1),
     ("fp_hard_vfp_no_backfill_exec.c", 1),
+    ("bug_hardfloat_call_arg_float_staged.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

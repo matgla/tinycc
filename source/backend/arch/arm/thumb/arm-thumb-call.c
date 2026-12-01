@@ -1705,16 +1705,18 @@ static void emit_vfp_double_arg(CallGenContext *ctx, int i, uint32_t gpr_excl_al
  * two phases around the GPR argument moves.
  *
  * Phase 0 runs before them, while every source register is still intact: the
- * single-precision arguments that are VFP-resident form a permutation among
- * the s-registers, resolved as a parallel move with VFP_SCRATCH0 (s14)
- * breaking any cycle; then the composite arguments (HFA, _Complex) are loaded
- * -- after the permutation, which may still read the s-registers they fill,
- * and before the GPR moves, which may overwrite the address they load from.
+ * single-precision arguments that are VFP-resident or held in a core register
+ * (value or address, which the GPR moves may overwrite) are moved into the
+ * s-registers as a parallel move, VFP_SCRATCH0 (s14) breaking any cycle; then
+ * the composite arguments (HFA, _Complex) are loaded -- after that move, which
+ * may still read the s-registers they fill, and before the GPR moves, which
+ * may overwrite the address they load from; then the doubles held in a core
+ * pair or at an address in a core register.
  *
  * Phase 1 runs after them, so r0-r3 already hold their final values: the
  * single-precision arguments materialized through a GPR scratch (imm/memory)
- * that excludes the GPR argument registers, then the doubles, packed from GPR
- * pairs. */
+ * that excludes the GPR argument registers, then the other doubles, packed
+ * from GPR pairs. */
 static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
 {
   int dst[16], src[16];
@@ -1736,13 +1738,16 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
      * GPRs/memory, and float destinations never overlap a double's pair. */
     if (loc->reg_count == 2)
     {
-      if (phase == 1 && ndbl < 16)
+      const MachineOperand *dm = &ctx->mops[i];
+      const int in_core = dm->kind == MACH_OP_REG && (dm->needs_deref || dm->u.reg.r1 >= 0);
+      if (in_core == (phase == 0) && ndbl < 16)
         dbl_arg[ndbl++] = i;
       continue;
     }
     const MachineOperand *m = &ctx->mops[i];
     const int vfp_src = (m->kind == MACH_OP_VFP_REG) ? m->u.reg.r0 : -1; /* -1 = materialize */
-    if ((vfp_src >= 0) != (phase == 0))
+    const int gpr_src = (m->kind == MACH_OP_REG) ? m->u.reg.r0 : -1;
+    if ((vfp_src >= 0 || gpr_src >= 0) != (phase == 0))
       continue;
     dst[n] = loc->reg_base;
     src[n] = vfp_src;
@@ -1773,6 +1778,14 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
         if (src[i] != dst[i])
           ot_check(th_vmov_register((uint16_t)dst[i], (uint16_t)src[i], 0)); /* vmov.f32 sd, ss */
       }
+      else if (mop[i]->kind == MACH_OP_REG)
+      {
+        const uint32_t r = (uint32_t)mop[i]->u.reg.r0;
+        if (mop[i]->needs_deref)
+          ot_check(th_vldr((uint32_t)dst[i], r, 0, 0)); /* sd = [r] */
+        else
+          ot_check(th_vmov_gp_sp((uint16_t)r, (uint16_t)dst[i], 0)); /* sd = r */
+      }
       else
       {
         MachineCodegenContext mctx = {0};
@@ -1801,6 +1814,16 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
     for (int i = 0; i < ctx->argc; ++i)
       if (vfp_arg_is_composite(ctx, i))
         emit_vfp_composite_arg(ctx, i);
+    /* Doubles held in a core pair, or at an address in a core register. */
+    for (int k = 0; k < ndbl; ++k)
+    {
+      const MachineOperand *m = &ctx->mops[dbl_arg[k]];
+      const uint32_t d = (uint32_t)ctx->layout->locs[dbl_arg[k]].reg_base / 2;
+      if (m->needs_deref)
+        ot_check(th_vldr(d, (uint32_t)m->u.reg.r0, 0, 1)); /* dd = [r] */
+      else
+        ot_check(th_vmov_2gp_dp((uint16_t)m->u.reg.r0, (uint16_t)m->u.reg.r1, (uint16_t)d, 0));
+    }
     return;
   }
   for (int k = 0; k < ndbl; ++k)
