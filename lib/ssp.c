@@ -25,7 +25,8 @@
  * the headers of, and these signatures are the kernel's and the ABI's, not a
  * particular library's. */
 
-#include <stdint.h>
+/* <stdint.h> is the C library's too: the compiler's own type */
+typedef __UINTPTR_TYPE__ uintptr_t;
 
 /* <sys/time.h>'s struct and clock id (the kernel's ABI for both). */
 struct timespec {

@@ -32,7 +32,13 @@
  * included, as ssp.c does: libtcc1.a is compiled before there is a C library
  * to read the headers of. */
 
-#include <stdint.h>
+/* <stdint.h> is the C library's too (a cross without a sysroot finds the
+   host's): the widths from the compiler's own types */
+typedef __UINTPTR_TYPE__ uintptr_t;
+typedef unsigned short uint16_t;
+typedef unsigned int uint32_t;
+typedef long long int64_t;
+typedef unsigned long long uint64_t;
 
 extern long write(int fd, const void *buf, unsigned long n);
 extern void abort(void) __attribute__((noreturn));
