@@ -29,6 +29,7 @@ static void setup_armv7m(void)
           .cbz = 1,
           .sat = 1,
           .div = 1,
+          .b_wide = 1,
       },
       .is_secure_tz = false,
   };

@@ -1,13 +1,7 @@
-/* yasc.h - errno and syscall glue for the yasc dialect's error unions.
- *
- * In a function returning `!T`:
- *   int fd = try_errno(open(path, O_RDONLY));  -- negative: return errno
- *   void *p = try_null(malloc(n));              -- NULL: return errno
- *   int n = try_neg(raw_syscall(...));          -- negative: return -result
- * error_name(e) (a builtin) gives an error's name, strerror(e) the message
- * of an errno value.  See tinycc docs/plans/yasc_errors.md. */
-#ifndef _YASC_H
-#define _YASC_H
+/* C header of yasc module yasc (yasc.yc), written by tcc -fmodule-header.
+   Do not edit: it is written again when the module's interface changes. */
+#ifndef YASC_MODULE_YASC_H
+#define YASC_MODULE_YASC_H
 
 #ifndef __YASC__
 #error "yasc.h is for the yasc dialect: -std=yasc or #pragma yasc"
@@ -41,4 +35,9 @@
     __yasc_r;                                                                                                          \
   })
 
-#endif /* _YASC_H */
+#ifdef __YASC__
+#pragma yasc import yasc
+#else
+#endif
+
+#endif

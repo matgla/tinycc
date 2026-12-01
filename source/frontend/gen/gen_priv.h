@@ -248,6 +248,9 @@ typedef struct
    * init_putv writes its scalars byte-reversed.  Set per member by
    * decl_designator from the field's own mark. */
   int sso_be;
+  /* -Woverride-init: the bits each designator has initialized so far
+   * (decl_designator), allocated on first use; init_ovr_free releases it. */
+  struct InitOvr *ovr;
 } init_params;
 
 /* Stack of saved by-value call arguments for a funcall in progress
@@ -259,6 +262,7 @@ typedef struct FuncallScratch
   unsigned char **saved_args_cid;
   int *saved_args_cid_size;
   int saved_arg_count;
+  char func_name_buf[48]; /* the callee's name, for the by-name screens */
   struct FuncallScratch *next;
 } FuncallScratch;
 
@@ -318,6 +322,8 @@ extern FuncallScratch *funcall_scratch_stack;
  * needed the same treatment for a handful of others. Recursion-depth guard
  * against pathological parameter-list nesting. */
 extern int func_param_decl_depth;
+extern int yasc_alias_scope;
+extern int yasc_alias_params, yasc_alias_generic;
 
 /* Queued `__attribute__((alias(...)))` targets -- see PendingAliasDef
  * above.  Producer: sym/attr_merge.c's queue_alias_symbol(); consumed by
@@ -419,6 +425,9 @@ FortifyCall *fortify_call_begin(Sym *fsym);
 void fortify_arg_before(FortifyCall *fc, int i);
 void fortify_arg(FortifyCall *fc, int i);
 void fortify_arg_emit(FortifyCall *fc, int i);
+int fortify_call_warned(const FortifyCall *fc);
+int fortify_wanted(void);
+int chk_implicit_call(Sym *fsym);
 void fortify_call_end(FortifyCall *fc);
 void fortify_calls_unwind(void *mark);
 void *fortify_calls_mark(void);
@@ -499,6 +508,8 @@ void objsize_rhs_begin(ObjRec *saved);
 void objsize_rhs_end(const ObjRec *saved);
 void objsize_cond_result(const ObjHeap *t, const ObjHeap *f);
 void objsize_alloca_result(SValue *size);
+void objsize_call_overflow_said(ObjCall *oc);
+void objsize_call_dep(ObjCall *oc, Sym *fsym, int line);
 void objsize_chk_overflow(ObjCall *oc, const char *name, unsigned long long n, unsigned long long size);
 int objsize_bound_fixit(ObjCall *oc, int line);
 
@@ -536,8 +547,31 @@ void unary_builtin_fp2(void);
 void unary_at_builtin(void);
 void gen_bswap(int size);
 
+/* --- decl/decl_dump.c --- */
+void decl_dump_note(int v, int line, char kind); /* -fdump-decls: one declared name's place */
+void decl_dump_capture(int v);                   /* -fdump-decls: a declarator's name and its place */
+
+/* --- decl/default_arg.c --- */
+typedef struct YascDefaults YascDefaults;
+Sym *yasc_default_marker(void);
+void yasc_default_param(YascDefaults **pd, int idx, CType *pt);
+void yasc_default_attach(YascDefaults *d, Sym *fn, int nparams);
+void yasc_default_bind(int v, CType *type, int own_functype);
+int yasc_default_have(Sym *fsym, int idx);
+void yasc_default_push(Sym *fsym, int idx, int line);
+void yasc_default_reset(void);
+
 /* --- builtin/misc.c --- */
 int gcc_classify_type(CType *type);
+/* @src() */
+Sym *yasc_src_tag(void);
+void yasc_src_push(Sym *marker, int line);
+int yasc_src_object_type(CType *type);
+int yasc_src_header_member(int name);
+void yasc_src_object_check(CType *type, const char *what);
+void self_rel_rvalue(void);
+void self_rel_addr_error(void);
+void yasc_src_reset(void);
 void gen_bitop1(TccIrOp op);
 void gen_builtin_libcall(int func_tok, int argc, int ret_type);
 int gen_ir_call_args(SValue *args, int argc, int func_tok, CType *ret_ctype);
@@ -591,6 +625,24 @@ void convert_parameter_type(CType *pt);
 int post_type(CType *type, AttributeDef *ad, int storage, int td);
 CType *type_decl(CType *type, AttributeDef *ad, int *v, int td);
 
+/* --- decl/c_api.c --- */
+extern int yasc_capi_pending; /* a c_api(...) waits for the declarator, parameter or list that said it */
+int yasc_capi_levels(CType *type);
+void yasc_capi_word(int nstar, int in_parens);
+void yasc_capi_star(int nstar, CType *type);
+void yasc_capi_in_c(void);
+void yasc_capi_param(Sym *s);
+void yasc_capi_function(Sym *f);
+void yasc_capi_declarator(CType *type, int td, int nested);
+Sym *yasc_capi_of(Sym *fref);
+int yasc_capi_redecl(Sym *sym, CType *type);
+void yasc_capi_merge(Sym *sym, Sym *ca_old, Sym *ca_new, Sym *ya_old, Sym *ya_new);
+int yasc_capi_fnptr_ok(CType *dst, CType *src);
+void yasc_capi_attr_parse(AttributeDef *ad);
+void yasc_capi_attr_forget(AttributeDef *ad);
+void yasc_capi_attr_apply(CType *type, AttributeDef *ad);
+Sym *yasc_capi_yasc_type(Sym *f);
+
 /* --- decl/struct.c --- */
 Sym *find_field(CType *type, int v, int *cumofs);
 void struct_decl(CType *type, int u);
@@ -605,7 +657,7 @@ void expr_landor(int op);
 
 /* --- expr/indir.c --- */
 void expr_type(CType *type, void (*expr_fn)(void));
-void gfunc_param_typed(Sym *func, Sym *arg);
+void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee);
 void parse_builtin_params(int nc, const char *args);
 void parse_expr_type(CType *type);
 void btype_no_auto(AttributeDef *ad);
@@ -642,6 +694,16 @@ void init_assert(init_params *p, int offset);
 void init_putv(init_params *p, CType *type, unsigned long c, int vreg);
 void init_putz(init_params *p, unsigned long c, int size);
 void parse_init_elem(int expr_type);
+void init_ovr_free(init_params *p);
+void init_ovr_quiet(init_params *p);
+extern struct InitOvr *init_ovr_top;
+void init_ovr_unwind(struct InitOvr *to);
+/* -Wuninitialized: the local whose initializer is being parsed, [lo, hi) of
+ * the frame or its vreg (init_self_on in tcc.h: ir/gen/put.c reports an operand read
+ * from it while its initializer expression is parsed) */
+extern int init_self_lo, init_self_hi, init_self_tok, init_self_vreg, init_self_depth;
+void init_self_push(int addr, int size, int tok, int vreg);
+void init_self_pop(void);
 void skip_or_save_block(TokenString **str);
 extern int skip_save_stop_semicolon; /* skip_or_save_block: a ';' ends the block (a static's initializer) */
 
@@ -715,12 +777,25 @@ void decl_param_names(int set, int *nb, int *base);
 void yasc_plain_reset(void);
 /* decl/plain_param.c */
 extern int yasc_pp_live;
-int yasc_pp_hold(int line);
+int yasc_pp_hold(int line, CType *target);
+/* "T *", the plain pointer to TARGET, as its error names it (decl/declarator.c) */
+void yasc_plain_spell(char *buf, int size, CType *target);
 extern int yasc_pp_local_decl, yasc_pp_binding;
-int yasc_pp_hold_local(int line);
+/* decl() reads a global's or a static's declarator: 1 a global (file scope or
+   a local extern), 2 a local static (declarator.c: its pointers are views) */
+extern int yasc_global_decl;
+int yasc_pp_hold_local(int line, CType *target);
 int yasc_pp_local_begin(void);
 void yasc_pp_local_end(int mark, int tok, int keep);
 void yasc_pp_local_bind(Sym *sym);
+void yasc_pp_redundant_view(CType *type, int keep);
+/* -Wredundant-const: `const` tokens parse_btype() has read (a parameter's
+   base type says const itself, not through a typedef) */
+extern int yasc_btype_consts, yasc_btype_const_line, yasc_btype_const_col;
+/* vstore -> verify_assign_cast: a plain yasc local may take a read-only value
+   (the lifetime check follows it); whether it did */
+extern int yasc_ro_local_ok, yasc_ro_dropped;
+extern int yasc_pp_view_line;
 void yasc_pp_name(int mark, int tok, int idx);
 int yasc_pp_mark(void);
 void yasc_pp_declarator(Sym *def);
@@ -731,6 +806,7 @@ void yasc_pp_body_end(int mark);
 void yasc_pp_recover(int body);
 void yasc_pp_finish(void);
 void yasc_pp_arg(const SValue *sv, Sym *fsym, Sym *param, int idx);
+int yasc_pp_defer_addr(const SValue *sv, int line, const char *msg);
 void yasc_pp_store(const SValue *dst, const SValue *val);
 void yasc_pp_return(const SValue *sv);
 void yasc_pp_compare(void);
@@ -786,15 +862,27 @@ void prescan_vla_param_captured_vars(NestedFunc *nf, Sym *parent_local_stack);
 void nested_define(NestedFunc *nf);
 void nested_record_inherited(NestedFunc *nf);
 void nested_note_block_proto(int v);
+void nested_auto_declare(NestedFunc *nf);
+NestedFunc *nested_auto_find(int v);
+void nested_auto_defined(NestedFunc *nf);
+void nested_auto_check(int level);
 void nested_scope_end(int level);
 void nested_names_reset(void);
 void nested_func_release(NestedFunc *nf);
+int nested_capture_add(NestedFunc *nf);
+void nested_parent_typedef_add(NestedFunc *nf, int v, const CType *type);
+void nested_parent_enum_add(NestedFunc *nf, int v, const CType *type, long long val);
+void nested_parent_static_add(NestedFunc *nf, Sym *s);
+void nested_parent_tag_add(NestedFunc *nf, Sym *tag);
 void nested_names_free(void);
 void setup_nested_func_trampoline(Sym *s);
 int nested_chain_level(const NestedFunc *callee);
+int nested_call_begin(Sym *fs, NestedFunc **nf_out);
+void nested_emit_set_chain(int level);
 
 /* --- op/complex.c --- */
 void gen_complex_conjugate(void);
+void gen_complex_from_parts(void);
 void gen_complex_float_arith(int op);
 void gen_complex_float_cmp(int op);
 void gen_complex_float_mul(int op);
@@ -878,6 +966,7 @@ int attr_btype_begin(void);
 void attr_btype_end(int mark, AttributeDef *ad);
 void attr_call_result(Sym *fsym);
 void attr_check_discard(void);
+void attr_discard_result(void);
 void attr_format_capture(Sym *lit, int wide);
 int attr_format_capturing(void);
 FmtCheck *attr_format_begin(Sym *fsym);
@@ -893,14 +982,36 @@ void attr_checks_reset(void);
 extern int yasc_exporting;
 int yasc_in_main_file(void);
 int yasc_file_scope_decl(void);
-int yasc_module_linkage(CType *type, int v, int exported);
+int yasc_c_region_export(void);
+void yasc_function_body(int exported);
+void yasc_note_global(int v);
+int yasc_module_linkage(CType *type, int v, int exported, int static_line);
 void yasc_module_sym(Sym *s, int exported);
 void yasc_export_tag(Sym *s);
 extern int yasc_export_object;
 void yasc_ymi_compiler_id(char *buf, int size);
 void yasc_module_finish(TCCState *s1);
+void yasc_implicit_import_warnings(TCCState *s1);
 void yasc_module_reset(void);
+/* yasc `alias` (decl/module.c) */
+void yasc_alias_decl(CType *type, AttributeDef *ad, int v, int l, int exported);
+extern int yasc_nb_tok_aliases;
+int yasc_tok_alias_find(int t);
+int yasc_word_alias_target(int t);
+void yasc_const_fn_decl(CType *type, int v, int exported, int in_module);
+void yasc_literal_params_check(CType *type);
+void yasc_member_alias_decl(Sym *st);
+void yasc_member_alias_use(CType *t);
+extern int yasc_nb_member_aliases;
+extern int yasc_nb_tok_aliases;
+void yasc_tok_alias_use(int i);
+int yasc_tok_alias_is_assert(int t);
+/* yasc @assert (builtin/misc.c) */
+int yasc_assert_call(int t, int prev);
+void yasc_assert_save(TokenString *str);
 void yasc_check_export_members(Sym *s);
+void yasc_ns_undeclared(int v);
+void yasc_ns_check_symbol(int v);
 
 /* --- decl/method.c --- */
 extern int yasc_method_cur_kind, yasc_method_cur_tag, yasc_method_cur_name;
@@ -933,6 +1044,9 @@ typedef struct PackedMember
 } PackedMember;
 extern PackedMember packed_member_last, packed_member_addr;
 int packed_member_is_vtop(void);
+/* -Wcast-align (expr/unary.c): the array member accessed last and what its
+   place guarantees (`align`), for `(u32 *)s->buf` */
+extern PackedMember array_member_last;
 void packed_conversion_check(CType *dt);
 void explicit_cast_checks(CType *dt);
 
@@ -985,6 +1099,17 @@ extern int yasc_sentinel_live;  /* a [:0] slice's element is noted: vstore check
 void yasc_sentinel_store(void); /* vstore: no non-zero over the sentinel */
 void yasc_sentinel_reset(void); /* a function's start */
 void fe_trap_if(void); /* op/ubsan.c: vtop a condition -> popped, a trap on its true side */
+/* yasc cast<...> runtime checks (op/ubsan.c) */
+void yasc_cast_check_int(long long lo, unsigned long long hi);
+void yasc_cast_check_float(long double lo, int lo_strict, long double hi);
+void yasc_cast_check_enum(const long long *vals, int n);
+void yasc_cast_check_align(int n);
+/* type/yasc_cast.c */
+int yasc_cast_expr(void);
+extern int yasc_cast_type_plain; /* decl/declarator.c */
+void yasc_old_style_cast(CType *dt);
+/* type/assign_check.c */
+int cast_source_place_align(CType *st);
 void yasc_errunion_discarded(void);
 void yasc_verify_errors_assign(CType *dt);
 void yasc_try(void);
@@ -1029,10 +1154,12 @@ int ir_emit_small_padded_local_copy(const SValue *src, const SValue *dst, const 
 /* --- sym/attr_merge.c --- */
 void apply_alias_attribute(Sym *alias_sym, int target_tok);
 Sym *external_sym(int v, CType *type, int r, AttributeDef *ad);
+void decl_place_here(int v); /* where a file-scope declaration is */
 void merge_attr(AttributeDef *ad, AttributeDef *ad1);
 void merge_funcattr(struct FuncAttr *fa, struct FuncAttr *fa1);
 void merge_symattr(struct SymAttr *sa, struct SymAttr *sa1);
 void patch_storage(Sym *sym, AttributeDef *ad, CType *type);
+void decl_place_free(void); /* the last-declared places, at the unit's end */
 void resolve_pending_aliases(void);
 void mark_pending_alias_targets_used(void);
 int is_pending_alias_target(Sym *sym);
@@ -1057,9 +1184,20 @@ int is_compatible_unqualified_types(CType *type1, CType *type2);
 int mark_value_bytes(CType *type, int base, unsigned char *map, int map_size);
 void verify_assign_cast(CType *dt);
 extern int yasc_returning, yasc_argument;
+extern int yasc_argument_c;
+extern int yasc_argument_qconst;
+/* unary.c: how the lvalue the last unary() left was reached, and its first name */
+#define FE_LVAL_ELEM 2  /* a[i] */
+#define FE_LVAL_DEREF 3 /* *p */
+extern int fe_lval_kind, fe_lval_tok;
+int yasc_store_flow_wanted(CType *type);
+extern int fe_arg_index;    /* gfunc_param_typed: the argument converted (1-based), 0 = none */
+extern Sym *fe_arg_callee; /* ... and the function called, NULL through a pointer */
 extern int yasc_stmt_bol, yasc_unsafe_expr_line; /* the statement read now begins its line; unsafe(expr)'s line */
 extern int yasc_rbrace_line;                     /* the line of the last compound statement's '}' */
 void yasc_unsafe_line_check(int line);
+extern SValue yasc_unsafe_value;           /* what the last unsafe(expr) left on the stack ... */
+extern const SValue *yasc_unsafe_value_at; /* ... at this slot, NULL: none since the statement began */
 Sym *yasc_vtop_var(void);
 int yasc_move_borrow(void);
 int yasc_unsafe_expr(void);
@@ -1084,6 +1222,12 @@ int compare_types_structural(CType *type1, CType *type2);
 CType *find_assignable_transparent_union_member(CType *type);
 int is_null_pointer(SValue *p);
 void yasc_null_spelling(SValue *p);
+void yasc_init_null(CType *type, int is_static, int in_aggregate);
+int yasc_paren_type_begin(void);
+int yasc_pp_held_array(void);
+int yasc_init_flow_tok(CType *type);
+void yasc_paren_type_end(int mark, int literal);
+extern Sym *yasc_init_field;
 void yasc_null_pair(SValue *a, SValue *b);
 int is_transparent_union_type(CType *type);
 int pointed_size(CType *type);
@@ -1129,6 +1273,7 @@ void rodata_rel_init(Section *sec, unsigned long c);
 
 /* --- value/strlit_pool.c --- */
 void str_lit_pool_free(void);
+addr_t str_lit_pool_intern(const char *bytes, addr_t len);
 void str_lit_pool_merge(addr_t pre_off);
 void str_lit_pool_reset(void);
 

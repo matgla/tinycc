@@ -18,7 +18,7 @@ static !int parse_digit(char c)
   return c - '0';
 }
 
-static !int parse_u8(const char * view s)
+static !int parse_u8(const char *s)
 {
   int v = 0;
   if (!*s)
@@ -33,12 +33,12 @@ static !int parse_u8(const char * view s)
 }
 
 /* called from yasc_errors+abi.c */
-!int yasc_parse(const char * view s)
+!int yasc_parse(const char *s)
 {
   return parse_u8(s);
 }
 
-static const char * borrows(static) pname(error e)
+static const char *borrows(static) pname(error e)
 {
   if (e == error.BadDigit)
     return "BadDigit";
@@ -66,7 +66,7 @@ static void t_catch(void)
 }
 
 static char buf[4];
-static !char * borrows(static) make(int mode)
+static !char *borrows(static) make(int mode)
 {
   defer printf("make %d: leave\n", mode);
   errdefer printf("make %d: undo\n", mode);
@@ -87,7 +87,7 @@ static void t_errdefer(void)
 {
   for (int m = 0; m < 4; m++)
   {
-    char * view s = make(m) catch |e| {
+    char *view s = make(m) catch |e| {
       printf("make %d failed: %s\n", m, pname(e));
       continue;
     };
@@ -117,12 +117,12 @@ static void t_void(void)
   printf("counter %d\n", counter);
 }
 
-static !int forward(const char * view s)
+static !int forward(const char *s)
 {
   return parse_u8(s);
 }
 
-static !int with_cleanup(const char * view s)
+static !int with_cleanup(const char *s)
 {
   errdefer printf("forward failed\n");
   defer printf("forward done\n");
@@ -177,7 +177,7 @@ static void t_values(void)
   !int bad = error.Empty;
   printf("local %d %d %d %d\n", r catch 0, ok catch 0, bad catch -1, unwrap_or(parse_u8("x"), 9));
   printf("from %d %d\n", from_errno(EACCES) catch |e| e, from_errno(0) catch -1);
-  !int (*fp)(const char * view) = parse_u8;
+  !int (*fp)(const char *view) = parse_u8;
   printf("fp %d\n", fp("200") catch -1);
 }
 

@@ -57,7 +57,7 @@ VEC = """
 struct vec
 {
   int x, y;
-  int len2(const struct vec * view self) { return self->x * self->x + self->y * self->y; }
+  int len2(const struct vec *self) { return self->x * self->x + self->y * self->y; }
   struct vec make(int x, int y) { return (struct vec){x, y}; }
 };
 """
@@ -95,12 +95,12 @@ def test_unknown_member_is_still_a_field_error(tmp_path):
 
 
 def test_method_not_called(tmp_path):
-    proc = _yasc(tmp_path, VEC + "int f(void) { struct vec v = {1, 2}; int (*p)(const struct vec * view) = v.len2; return 0; }\n")
+    proc = _yasc(tmp_path, VEC + "int f(void) { struct vec v = {1, 2}; int (*p)(const struct vec *view) = v.len2; return 0; }\n")
     assert _error(proc) == "method 'len2' of struct vec is not called: write vec.len2 for the function itself"
 
 
 def test_field_and_method_share_a_name(tmp_path):
-    proc = _yasc(tmp_path, "struct v { int x; int x(const struct v * view s) { return 0; } };\n")
+    proc = _yasc(tmp_path, "struct v { int x; int x(const struct v *s) { return 0; } };\n")
     assert _error(proc) == "struct v: 'x' is both a field and a method"
 
 
@@ -136,7 +136,7 @@ def test_fields_are_unchanged(tmp_path):
         tmp_path,
         "int g(int a) { return a; }\n"
         "struct v { int x; int (*cb)(int); int arr[2]; unsigned b : 3; struct { int in; } s;"
-        " _Static_assert(1, \"ok\"); int m(const struct v * view self) { return self->cb(self->x); } };\n"
+        " _Static_assert(1, \"ok\"); int m(const struct v *self) { return self->cb(self->x); } };\n"
         "int f(void) { struct v a = { 1, g }; return a.cb(2) + a.m() + (int)sizeof a; }\n",
     )
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
@@ -158,15 +158,15 @@ def test_variable_shadows_the_tag(tmp_path):
 BUF = """#include "mem.h"
 struct buf
 {
-  char * owned data;
+  char *owned data;
   int len;
 
-  struct buf * owned maybe create(int n)
+  struct buf *?owned create(int n)
   {
-    struct buf * owned maybe b = mem_new(sizeof *b);
+    struct buf *?owned b = mem_new(sizeof *b);
     if (!b)
       return b;
-    char * owned maybe d = mem_new(n);
+    char *?owned d = mem_new(n);
     if (!d)
     {
       mem_free(b);
@@ -176,8 +176,8 @@ struct buf
     b->len = n;
     return b;
   }
-  int size(const struct buf * view self) { return self->len; }
-  void destroy(drop struct buf * owned self)
+  int size(const struct buf *self) { return self->len; }
+  void destroy(drop struct buf *owned self)
   {
     mem_free(self->data);
     mem_free(self);
@@ -185,7 +185,7 @@ struct buf
 };
 """
 
-OPEN = "  struct buf * owned maybe b = buf.create(8);\n  if (!b)\n    return -1;\n"
+OPEN = "  struct buf *?owned b = buf.create(8);\n  if (!b)\n    return -1;\n"
 
 
 def _lifetime(tmp_path, body):
@@ -218,8 +218,8 @@ def test_lifetime_use_after_drop(tmp_path):
 def test_lifetime_maybe_self(tmp_path):
     assert _lifetime(
         tmp_path,
-        "int f(void)\n{\n  struct buf * owned maybe b = buf.create(8);\n  int n = b->size();\n  mem_free(b);\n  return n;\n}\n",
-    ) == ["a pointer that may be null is passed as argument 1 of 'buf__size', which is not maybe"]
+        "int f(void)\n{\n  struct buf *?owned b = buf.create(8);\n  int n = b->size();\n  mem_free(b);\n  return n;\n}\n",
+    ) == ["a pointer that may be null is passed as argument 1 of 'buf__size', which is not '?'"]
 
 
 def test_lifetime_stack_object_cannot_drop(tmp_path):
@@ -231,21 +231,24 @@ def test_lifetime_stack_object_cannot_drop(tmp_path):
 
 # Modules: the exported struct's methods are exported with it.
 MODULE = """#pragma yasc
-module pts;
-export struct pt
-{
-  int x, y;
-  struct pt make(int x, int y) { return (struct pt){x, y}; }
-  int sum(const struct pt * view self) { return self->x + self->y; }
-  inline int neg(const struct pt * view self) { return -self->x; }
-  static inline int twice(const struct pt * view self) { return 2 * pt__sum(self); }
-};
+module pts export public {
+  struct pt
+  {
+    int x, y;
+    struct pt make(int x, int y) { return (struct pt){x, y}; }
+    int sum(const struct pt *self) { return self->x + self->y; }
+    inline int neg(const struct pt *self) { return -self->x; }
+    static inline int twice(const struct pt *self) { return 2 * pt__sum(self); }
+  };
+  int pts_hidden(int v);
+}
+
 struct hidden
 {
   int v;
-  int get(const struct hidden * view self) { return self->v; }
+  int get(const struct hidden *self) { return self->v; }
 };
-export int pts_hidden(int v) { struct hidden h = {v}; return h.get(); }
+int pts_hidden(int v) { struct hidden h = {v}; return h.get(); }
 """
 
 
@@ -256,8 +259,8 @@ def test_module_c_header(tmp_path):
     body = header.split("#define YASC_MODULE_PTS_H", 1)[1]
     # the struct without its methods, then each method's C declaration
     assert "struct pt {\n  int x, y;\n};" in body, header
-    for decl in ("struct pt pt__make(int x, int y);", "int pt__sum(const struct pt * self);",
-                 "int pt__neg(const struct pt * self);", "static inline int pt__twice(const struct pt * self) {"):
+    for decl in ("struct pt pt__make(int x, int y);", "int pt__sum(const struct pt * self) __attribute__((__nonnull__(1)));",
+                 "int pt__neg(const struct pt * self) __attribute__((__nonnull__(1)));", "static inline int pt__twice(const struct pt * self) {"):
         assert decl in body, header
     assert "hidden" not in body.replace("pts_hidden", ""), header
     # a C program uses them through the header
@@ -269,11 +272,11 @@ def test_module_c_header(tmp_path):
 def test_module_importer(tmp_path):
     proc = _compile(tmp_path, MODULE, "-ccompat", "-fmodule-dir=ifc", name="pts.c")
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
-    proc = _yasc(tmp_path, "import pts;\nint f(void) { struct pt p = pt.make(1, 2); return p.sum() + p.neg() + p.twice(); }\n",
+    proc = _yasc(tmp_path, "import pts;\nint f(void) { struct pts.pt p = pts.pt.make(1, 2); return p.sum() + p.neg() + p.twice(); }\n",
                  "-fmodule-dir=ifc", "-O1")
     assert proc.returncode == 0 and not proc.stderr, proc.stderr
     # a private struct's methods are not in the interface
-    proc = _yasc(tmp_path, "import pts;\nint f(void) { struct hidden h = {1}; return h.get(); }\n", "-fmodule-dir=ifc")
+    proc = _yasc(tmp_path, "import pts;\nint f(void) { struct pts.hidden h = {1}; return h.get(); }\n", "-fmodule-dir=ifc")
     assert proc.returncode != 0
 
 

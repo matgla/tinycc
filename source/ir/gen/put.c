@@ -89,7 +89,8 @@ static SValue *ir_put_sso_load(SValue *sv, SValue *tmp)
 int ir_put_soft_call_fpu_if_needed(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2, SValue *dest);
 
 /* C11 6.5p7 alias-class marking, consumed by LICM's invariant field-pointer
- * hoist (licm.c).  An lvalue operand whose access provably reads a POINTER
+ * hoist (licm.c) and ssa:load_cse (load_cse.c); -fno-strict-aliasing sets
+ * none.  An lvalue operand whose access provably reads a POINTER
  * object, or writes a NON-pointer scalar object, carries IROP_AUX_ALIAS_PTR so
  * the hoist can reason that such a write can never legally modify such a read
  * (an int store over a pointer-typed member is a strict-aliasing violation).
@@ -109,13 +110,13 @@ int ir_put_soft_call_fpu_if_needed(TCCIRState *ir, TccIrOp op, SValue *src1, SVa
  * declines the hoist. */
 static int ir_put_lvalue_reads_pointer(const SValue *sv)
 {
-  return (sv->r & VT_LVAL) && !sv->union_member && (sv->type.t & VT_BTYPE) == VT_PTR &&
+  return !tcc_state->no_strict_aliasing && (sv->r & VT_LVAL) && !sv->union_member && (sv->type.t & VT_BTYPE) == VT_PTR &&
          !(sv->type.t & (VT_BITFIELD | VT_ARRAY));
 }
 
 static int ir_put_lvalue_writes_nonpointer(const SValue *sv)
 {
-  if (!(sv->r & VT_LVAL) || sv->union_member)
+  if (tcc_state->no_strict_aliasing || !(sv->r & VT_LVAL) || sv->union_member)
     return 0;
   int bt = sv->type.t & VT_BTYPE;
   return (sv->type.t & VT_BITFIELD) == 0 &&
@@ -165,6 +166,11 @@ int tcc_ir_put(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2, SValue *d
     if (nocode_wanted & ~0x20000000)
       return -1;
   }
+  /* -Wuninitialized: an operand read from the local whose initializer is
+     being parsed (frontend/gen/init/initializer.c) */
+  if (init_self_on)
+    init_self_ir(op, irop_config[op].has_src1 ? src1 : NULL, irop_config[op].has_src2 ? src2 : NULL,
+                 irop_config[op].has_dest ? dest : NULL);
   /* yasc register fields: a call handed a pointer to volatile memory may
      read a register through it (ir/regaccess.c) -- only in a unit with
      register types (not gated on the warning: unsafe turns it off for a

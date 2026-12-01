@@ -52,6 +52,8 @@ int nb_sym_pools;
 Sym *all_cleanups, *pending_gotos;
 int local_scope;
 int func_param_decl_depth;
+int yasc_alias_scope; /* decl() reads file-scope specifiers: `alias` is a word */
+int yasc_alias_params, yasc_alias_generic; /* an alias's parameters are read; one said `auto` */
 ST_DATA char debug_modes;
 
 FuncallScratch *funcall_scratch_stack;
@@ -150,6 +152,8 @@ ST_FUNC void tccgen_init(TCCState *s1)
   tcc_ir_sym_canonicalizer = canonical_global_sym;
 
   str_lit_pool_reset();
+  yasc_src_reset();
+  yasc_default_reset();
 
   /* define some often used types */
   int_type.t = VT_INT;
@@ -212,6 +216,9 @@ ST_FUNC int tccgen_compile(TCCState *s1)
   tcc_free(s1->yasc_module);
   s1->yasc_module = NULL;
   s1->yasc_main_decl_seen = 0;
+  /* a module's C header is internal unless it says `module public NAME;`; a
+     previous TU's word is not this one's */
+  s1->yasc_module_private = 1;
   yasc_module_reset();
   yasc_methods_reset();
   s1->tu_first_sym = symtab_section ? symtab_section->data_offset / sizeof(ElfW(Sym)) : 1;
@@ -262,8 +269,18 @@ ST_FUNC int tccgen_compile(TCCState *s1)
   s1->diag_in_parse = 0;
   s1->diag_anchor = DIAG_ANCHOR_END; /* what follows speaks after every declaration */
   /* yasc modules: check the exports again and write the interface */
+  yasc_implicit_import_warnings(s1);
   if (s1->yasc_module)
     yasc_module_finish(s1);
+  else if (s1->yasc_c_header_text.size)
+    tcc_warning("'#pragma yasc c_header' outside a module: no C header is written from this file");
+  /* -fmodule-interface: the file had no function body after its exports */
+  if (s1->module_interface)
+  {
+    if (!s1->yasc_module)
+      tcc_error_noabort("-fmodule-interface: '%s' is not a module (no 'module NAME;')", file ? file->filename : "?");
+    return 0;
+  }
   /* Drop the statics nothing live refers to, and define the objects whose
    * initializers were saved (-fdrop-unused-statics). */
   prune_unused_statics(s1);
@@ -406,6 +423,7 @@ ST_FUNC void tccgen_finish(TCCState *s1)
   inline_release_hidden_label_bindings();
   free_deferred_functions(s1);
   yasc_tagged_free(); /* their tag Syms die with the unit */
+  yasc_gborrows_free(); /* keyed by the unit's global Syms */
   yasc_tb_pending_free();
   /* a body save an error cut (decl.c save_body_cut): its entry and message;
      the tokens went with the macro stack */
@@ -427,6 +445,8 @@ ST_FUNC void tccgen_finish(TCCState *s1)
   tcc_gen_machine_outline_reset();
 
   str_lit_pool_free();
+  yasc_src_reset();
+  yasc_default_reset();
   attr_checks_reset();
   call_arg_checks_unwind(NULL); /* an error out of a call's arguments */
   objsize_calls_unwind(NULL);
@@ -531,6 +551,7 @@ ST_FUNC void tccgen_finish(TCCState *s1)
   dynarray_reset(&sym_pools, &nb_sym_pools);
   sym_heads_free();
   sym_facts_free_all();
+  decl_place_free(); /* where names were last declared: the next unit numbers them again */
   shadow_free();
   /* by token number: the next unit numbers its tokens again */
   tcc_free(s1->sys_globals);

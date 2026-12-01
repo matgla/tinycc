@@ -72,7 +72,13 @@ static int sort_by_start(const void *a, const void *b)
  * from in the previous iteration via the back-edge ASSIGN).  Reads
  * *after* the def — except for the back-edge ASSIGN itself — are not
  * fine: they would see cur's value, not partner's. */
-static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterval *partner)
+static int ra_instr_touches_vreg(TCCIRState *ir, IRQuadCompact *q, int32_t vreg);
+
+/* allow_escape (float coalescing only): cur may outlive partner when the loop
+ * update is read after the loop exits (`s = s + x[i]*y[i]; return s;`), as long
+ * as nothing touches cur in partner's range before cur's def -- then cur is no
+ * second loop-carried value, only partner's continuation past the exit. */
+static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterval *partner, int allow_escape)
 {
   int n = ir->next_instruction_index;
   int cur_start = (int)cur->start;
@@ -92,7 +98,8 @@ static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterv
    * a register used as both index and pointer, which corrupted that pass's own
    * coalescing decisions on later compiles.  Legitimate loop-IV updates have
    * cur.end <= partner.end (the update is dead after the back-edge copy). */
-  if ((int)cur->end > partner_end)
+  const int escapes = (int)cur->end > partner_end;
+  if (escapes && !allow_escape)
     return 0;
 
   /* Locate cur's def: first instruction in [cur_start, partner_end] whose
@@ -122,6 +129,11 @@ static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterv
     break;
   }
   if (def_pos < 0) return 0;
+  if (escapes) {
+    for (int j = (int)partner->start; j < def_pos; j++)
+      if (j >= 0 && ra_instr_touches_vreg(ir, &ir->compact_instructions[j], cur_vreg))
+        return 0;
+  }
 
   int found_back_copy = 0;
   for (int j = def_pos + 1; j <= partner_end; j++) {
@@ -1700,7 +1712,64 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
        * float that is live across a REAL call cannot stay in a VFP register —
        * force it to a stack slot.  Native FP-op "implicit calls" (a single-
        * precision vadd.f32) clobber nothing, so they do not force a spill. */
-      if (!cur->crosses_real_call && fp_free) {
+      /* Coalescing, as for INT above: take a partner's register so the copy
+       * between the two becomes vmov sN, sN (dropped).  Partners: the
+       * accumulator of a fused multiply-add defining cur (VFMA accumulates in
+       * place: anything else costs a vmov in and, in a loop, a vmov back), then
+       * the phi hint.  The partner's register is free (it expired), or the
+       * partner ends at cur's def (VFP reads sources before writing), or cur
+       * is the loop update the partner's back-edge copy reads
+       * (ra_safe_loop_phi_coalesce / ra_safe_exit_phi_coalesce). */
+      if (!cur->crosses_real_call && max_vreg_pos > 0 && TCC_OPT(tcc_state, optimize) >= 1 &&
+          !tcc_ir_opt_pass_disabled("ra:fp_coalesce")) {
+        int32_t cand[2];
+        int nc = 0;
+        if ((int)cur->start < ir->next_instruction_index) {
+          IRQuadCompact *dq = &ir->compact_instructions[cur->start];
+          if (tcc_ir_op_is_fma(dq->op) && tcc_ir_op_dest_has_vreg(ir, dq) && tcc_ir_op_dest_vreg(ir, dq) == cur->vreg)
+            cand[nc++] = tcc_ir_op_accum_vreg(ir, dq);
+        }
+        if (cur->hint_vreg >= 0)
+          cand[nc++] = cur->hint_vreg;
+        for (int ci = 0; ci < nc && reg < 0; ci++) {
+          int hidx = cand[ci] >= 0 ? HINT_IDX(cand[ci]) : -1;
+          SSAInterval *partner = (hidx >= 0 && hidx < hint_tbl_size) ? vreg_to_iv[hidx] : NULL;
+          if (!partner || partner == cur || partner->co_member || partner->reg_type != LS_REG_TYPE_FLOAT ||
+              partner->r0 < 0 || !LS_IS_VFP_REG(partner->r0) || partner->stack_location != 0)
+            continue;
+          int hr = LS_VFP_REG_NUM(partner->r0);
+          uint64_t bit = 1ull << hr;
+          if (!(fp_allowed & bit))
+            continue;
+          if (fp_free & bit) {
+            reg = hr;
+            fp_free &= ~bit;
+            break;
+          }
+          int pidx = -1;
+          for (int k = 0; k < active_count; k++)
+            if (active[k] == partner) { pidx = k; break; }
+          if (pidx < 0 || ra_reg_has_other_holder(active, active_count, partner, partner->r0))
+            continue;
+          if (partner->end == cur->start) {
+            reg = hr; /* partner dies at cur's def: hand the register on */
+            active[pidx] = active[--active_count];
+            break;
+          }
+          if ((int)partner->end > (int)cur->start &&
+              (ra_safe_loop_phi_coalesce(ir, cur, partner, 1) || ra_safe_exit_phi_coalesce(ir, cur, partner))) {
+            reg = hr;
+            if (partner->end > cur->end)
+              cur->end = partner->end;
+            cur->loop_phi_locked = 1;
+            active[pidx] = active[--active_count];
+            break;
+          }
+        }
+        if (reg >= 0)
+          dirty_fp |= (1ull << reg);
+      }
+      if (reg < 0 && !cur->crosses_real_call && fp_free) {
         reg = __builtin_ctzll(fp_free);
         fp_free &= ~(1ull << reg);
         dirty_fp |= (1ull << reg);
@@ -2302,7 +2371,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
                 if (target->int_class.callee_saved[ci] == hr) { ok = 1; break; }
               }
             }
-            if (ok && (ra_safe_loop_phi_coalesce(ir, cur, partner) ||
+            if (ok && (ra_safe_loop_phi_coalesce(ir, cur, partner, 0) ||
                        ra_safe_exit_phi_coalesce(ir, cur, partner))) {
               reg = hr;
               coalesced_loop_phi = 1;

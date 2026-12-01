@@ -7,14 +7,14 @@
 #include <stdio.h>
 #include "mem.h"
 
-static void note(const char * view what)
+static void note(char *what)
 {
-  printf("  %s\n", what);
+  @discard(printf("  %s\n", what));
 }
 
 static int work(int fail_at)
 {
-  printf("work(%d)\n", fail_at);
+  @discard(printf("work(%d)\n", fail_at));
   defer note("cleanup 1");
   if (fail_at == 1)
     return -1;
@@ -26,34 +26,34 @@ static int work(int fail_at)
 }
 
 /* The buffer is freed on every way out, without repeating mem_free. */
-static int shout(const char * view s)
+static int shout(char *s)
 {
-  char * owned maybe buf = mem_strdup(s);
+  char *?owned buf = mem_strdup(s);
   if (!buf)
     return -1;
   defer mem_free(buf);
-  for (char * view p = buf; *p; p++)
+  for (char *p = buf; *p; p++)
     if (*p >= 'a' && *p <= 'z')
-      *p = (char)(*p - 'a' + 'A');
+      *p = cast<int(char)>(*p - 'a' + 'A');
   if (buf[0] == 'Q')
     return 1; /* still freed */
-  printf("%s\n", buf);
+  @discard(printf("%s\n", buf));
   return 0;
 }
 
 int main(void)
 {
   for (int i = 0; i < 3; i++)
-    work(i);
-  shout("hello");
-  shout("quiet");
+    @discard(work(i)); /* the status is not needed here */
+  @discard(shout("hello"));
+  @discard(shout("quiet"));
   for (int i = 0; i < 3; i++)
   {
     defer note("end of iteration");
     if (i == 1)
       continue;
-    printf("iteration %d\n", i);
+    @discard(printf("iteration %d\n", i));
   }
-  printf("blocks left: %d\n", mem_live());
+  @discard(printf("blocks left: %d\n", mem_live()));
   return 0;
 }

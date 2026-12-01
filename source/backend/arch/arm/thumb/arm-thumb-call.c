@@ -67,6 +67,8 @@ static int find_call_scratch_free(uint32_t extra_exclude, uint32_t arg_move_dst_
  * check is written out rather than assumed. */
 static bool struct_src_addr_aligned4(const ThumbArgMove *m)
 {
+  if (m->mop.underalign_hint)
+    return false; /* packed member: the type's alignment says nothing */
   if (m->struct_src_align >= 4)
     return true;
   if (m->mop.needs_deref)
@@ -1705,16 +1707,18 @@ static void emit_vfp_double_arg(CallGenContext *ctx, int i, uint32_t gpr_excl_al
  * two phases around the GPR argument moves.
  *
  * Phase 0 runs before them, while every source register is still intact: the
- * single-precision arguments that are VFP-resident form a permutation among
- * the s-registers, resolved as a parallel move with VFP_SCRATCH0 (s14)
- * breaking any cycle; then the composite arguments (HFA, _Complex) are loaded
- * -- after the permutation, which may still read the s-registers they fill,
- * and before the GPR moves, which may overwrite the address they load from.
+ * single-precision arguments that are VFP-resident or held in a core register
+ * (value or address, which the GPR moves may overwrite) are moved into the
+ * s-registers as a parallel move, VFP_SCRATCH0 (s14) breaking any cycle; then
+ * the composite arguments (HFA, _Complex) are loaded -- after that move, which
+ * may still read the s-registers they fill, and before the GPR moves, which
+ * may overwrite the address they load from; then the doubles held in a core
+ * pair or at an address in a core register.
  *
  * Phase 1 runs after them, so r0-r3 already hold their final values: the
  * single-precision arguments materialized through a GPR scratch (imm/memory)
- * that excludes the GPR argument registers, then the doubles, packed from GPR
- * pairs. */
+ * that excludes the GPR argument registers, then the other doubles, packed
+ * from GPR pairs. */
 static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
 {
   int dst[16], src[16];
@@ -1736,13 +1740,16 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
      * GPRs/memory, and float destinations never overlap a double's pair. */
     if (loc->reg_count == 2)
     {
-      if (phase == 1 && ndbl < 16)
+      const MachineOperand *dm = &ctx->mops[i];
+      const int in_core = dm->kind == MACH_OP_REG && (dm->needs_deref || dm->u.reg.r1 >= 0);
+      if (in_core == (phase == 0) && ndbl < 16)
         dbl_arg[ndbl++] = i;
       continue;
     }
     const MachineOperand *m = &ctx->mops[i];
     const int vfp_src = (m->kind == MACH_OP_VFP_REG) ? m->u.reg.r0 : -1; /* -1 = materialize */
-    if ((vfp_src >= 0) != (phase == 0))
+    const int gpr_src = (m->kind == MACH_OP_REG) ? m->u.reg.r0 : -1;
+    if ((vfp_src >= 0 || gpr_src >= 0) != (phase == 0))
       continue;
     dst[n] = loc->reg_base;
     src[n] = vfp_src;
@@ -1773,6 +1780,14 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
         if (src[i] != dst[i])
           ot_check(th_vmov_register((uint16_t)dst[i], (uint16_t)src[i], 0)); /* vmov.f32 sd, ss */
       }
+      else if (mop[i]->kind == MACH_OP_REG)
+      {
+        const uint32_t r = (uint32_t)mop[i]->u.reg.r0;
+        if (mop[i]->needs_deref)
+          ot_check(th_vldr((uint32_t)dst[i], r, 0, 0)); /* sd = [r] */
+        else
+          ot_check(th_vmov_gp_sp((uint16_t)r, (uint16_t)dst[i], 0)); /* sd = r */
+      }
       else
       {
         MachineCodegenContext mctx = {0};
@@ -1801,6 +1816,16 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
     for (int i = 0; i < ctx->argc; ++i)
       if (vfp_arg_is_composite(ctx, i))
         emit_vfp_composite_arg(ctx, i);
+    /* Doubles held in a core pair, or at an address in a core register. */
+    for (int k = 0; k < ndbl; ++k)
+    {
+      const MachineOperand *m = &ctx->mops[dbl_arg[k]];
+      const uint32_t d = (uint32_t)ctx->layout->locs[dbl_arg[k]].reg_base / 2;
+      if (m->needs_deref)
+        ot_check(th_vldr(d, (uint32_t)m->u.reg.r0, 0, 1)); /* dd = [r] */
+      else
+        ot_check(th_vmov_2gp_dp((uint16_t)m->u.reg.r0, (uint16_t)m->u.reg.r1, (uint16_t)d, 0));
+    }
     return;
   }
   for (int k = 0; k < ndbl; ++k)
@@ -4062,31 +4087,47 @@ ST_FUNC void tcc_gen_machine_restore_chain(void)
   }
 }
 
-/* Store this frame's top into chain slot in .data for nested function trampoline.
- * src1 carries the chain slot symbol via SYMREF so we can emit a relocation. */
-ST_FUNC void tcc_gen_machine_init_chain_slot(IROperand src1, int level)
+/* The trampoline a nested function's address names, written into a 16-byte
+ * block of the frame that takes the address (each activation has its own, so
+ * a recursive parent's pointers keep their frames):
+ *   +0:  ldr.w sl, [pc, #4]   ; the static chain, from +8
+ *   +4:  ldr.w pc, [pc, #4]   ; the nested function, from +12
+ *   +8:  .word chain          ; emit_chain_level(level)
+ *   +12: .word target         ; Thumb bit set
+ * dest = block | 1.  The block runs from the stack, so the stores complete
+ * (DSB) and the pipeline refetches (ISB) before it can be called.
+ * packed: the block's frame offset * 256 + the chain level. */
+ST_FUNC void tcc_gen_machine_init_trampoline_mop(MachineOperand dest, IROperand target, int64_t packed)
 {
-  /* Extract the chain slot Sym* from the IROperand */
-  Sym *chain_sym = irop_get_sym(src1);
-  if (!chain_sym)
-    tcc_error("internal error: INIT_CHAIN_SLOT without chain slot symbol");
+  Sym *func_sym = irop_get_sym(target);
+  if (!func_sym)
+    tcc_error("internal error: INIT_CHAIN_SLOT without a nested function symbol");
+  const int level = (int)(packed & 0xff);
+  const int frame_offset = (int)(packed >> 8);
+  const uint32_t chain_reg = (uint32_t)architecture_config.static_chain_reg;
+  /* ldr.w Rt, [pc, #4]: halfwords F8DF, (Rt << 12) | 4, stored little-endian */
+  const uint32_t ldr_chain = 0xF8DFu | ((chain_reg << 12 | 4u) << 16);
+  const uint32_t ldr_pc = 0xF8DFu | ((15u << 12 | 4u) << 16);
 
-  /* Get a scratch register to hold the chain slot address */
-  ScratchRegAlloc scratch = get_scratch_reg_with_save(0);
-
-  /* Load chain slot address into scratch register via literal pool. */
-  _lfc_sym = chain_sym;
-  load_full_const(scratch.reg, PREG_NONE, 0, 0);
-
-  /* STR chain, [scratch, #0] — store the static chain the trampoline hands
-   * the nested function (emit_chain_level) into the slot */
-  ScratchRegAlloc top = get_scratch_reg_with_save(1u << scratch.reg);
-  emit_chain_level(top.reg, level);
-  ot_check_str_imm(top.reg, scratch.reg, 0, 6, ENFORCE_ENCODING_NONE);
-
-  /* Restore scratch registers */
-  restore_scratch_reg(&top);
-  restore_scratch_reg(&scratch);
+  MachineCodegenContext ctx = {0};
+  const int block = mach_get_dest_reg(&ctx, &dest, 0);
+  tcc_machine_addr_of_stack_slot(block, frame_offset, 0 /* not param */);
+  ScratchRegAlloc word = get_scratch_reg_with_save(1u << block);
+  load_full_const(word.reg, PREG_NONE, LFC_SPLIT(ldr_chain));
+  ot_check_str_imm(word.reg, block, 0, 6, ENFORCE_ENCODING_NONE);
+  load_full_const(word.reg, PREG_NONE, LFC_SPLIT(ldr_pc));
+  ot_check_str_imm(word.reg, block, 4, 6, ENFORCE_ENCODING_NONE);
+  emit_chain_level(word.reg, level);
+  ot_check_str_imm(word.reg, block, 8, 6, ENFORCE_ENCODING_NONE);
+  _lfc_sym = func_sym;
+  load_full_const(word.reg, PREG_NONE, 0, 0);
+  ot_check_str_imm(word.reg, block, 12, 6, ENFORCE_ENCODING_NONE);
+  restore_scratch_reg(&word);
+  ot_check(th_dsb(0xf));
+  ot_check(th_isb(0xf));
+  ot_check(th_add_imm(block, block, 1, flags_safe(), ENFORCE_ENCODING_NONE));
+  mach_writeback_dest(&dest, block);
+  mach_release_all(&ctx);
 }
 
 /* Called at end of each IR instruction to clean up scratch register state.
@@ -5912,142 +5953,4 @@ ST_FUNC void tcc_gen_machine_func_parameter_mop(MachineOperand src1, MachineOper
 
   /* Store parameter information - for now just mark as present */
   call_site->function_argument_list[param_index] = 1; /* Mark parameter as present */
-}
-/* Emit a nested-function trampoline into the current text section.
- * chain_slot_sym: TCC symbol for the chain slot in .data
- * func_sym:       TCC symbol for the nested function in .text
- *
- * The trampoline loads the parent frame pointer from the chain slot
- * into R10 (the static-chain register) and tail-calls the nested function.
- *
- * Two variants:
- *  - GOT-indirect (text_and_data_separation): uses R9-relative GOT loads,
- *    relocations are R_ARM_GOT32 (linker-resolved, no absolute addresses
- *    in the code section).
- *  - Direct: inline literal pool with R_ARM_ABS32 relocations.
- */
-ST_FUNC addr_t gen_nested_func_trampoline(Sym *chain_slot_sym, Sym *func_sym)
-{
-  Section *text_sec = cur_text_section;
-  int use_got = tcc_state->text_and_data_separation;
-
-  section_prealloc(text_sec, use_got ? 36 : 24);
-
-  /* Align ind to 4-byte boundary */
-  while (ind & 3)
-    text_sec->data[ind++] = 0x00;
-
-  addr_t tramp_start = ind;
-
-  if (use_got)
-  {
-    /* GOT-indirect trampoline (32 bytes):
-     *   +0:  LDR  r12, [pc, #20]  ; GOT offset of chain_slot (from +24)
-     *   +4:  LDR  r10, [r9, r12]  ; chain_slot address via GOT
-     *   +8:  LDR  r10, [r10, #0]  ; *chain_slot = parent FP
-     *   +12: LDR  r12, [pc, #12]  ; GOT offset of function (from +28)
-     *   +16: LDR  r12, [r9, r12]  ; function address via GOT
-     *   +20: BX   r12             ; tail-call
-     *   +22: NOP
-     *   +24: .word 0              ; R_ARM_GOT32 chain_slot
-     *   +28: .word 0              ; R_ARM_GOT32 function
-     */
-
-    /* +0: LDR R12, [PC, #20] - F8DF C014 */
-    text_sec->data[ind++] = 0xDF;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x14;
-    text_sec->data[ind++] = 0xC0;
-
-    /* +4: LDR R10, [R9, R12] - F859 A00C */
-    text_sec->data[ind++] = 0x59;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x0C;
-    text_sec->data[ind++] = 0xA0;
-
-    /* +8: LDR R10, [R10, #0] - F8DA A000 */
-    text_sec->data[ind++] = 0xDA;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0xA0;
-
-    /* +12: LDR R12, [PC, #12] - F8DF C00C */
-    text_sec->data[ind++] = 0xDF;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x0C;
-    text_sec->data[ind++] = 0xC0;
-
-    /* +16: LDR R12, [R9, R12] - F859 C00C */
-    text_sec->data[ind++] = 0x59;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x0C;
-    text_sec->data[ind++] = 0xC0;
-
-    /* +20: BX R12 - 4760 */
-    text_sec->data[ind++] = 0x60;
-    text_sec->data[ind++] = 0x47;
-
-    /* +22: NOP - BF00 */
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0xBF;
-
-    /* +24: chain slot GOT offset */
-    greloc(text_sec, chain_slot_sym, ind, R_ARM_GOT32);
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-
-    /* +28: function GOT offset */
-    greloc(text_sec, func_sym, ind, R_ARM_GOT32);
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-  }
-  else
-  {
-    /* Direct trampoline (20 bytes):
-     *   +0:  LDR  r10, [pc, #8]   ; chain_slot address (from +12)
-     *   +4:  LDR  r10, [r10, #0]  ; *chain_slot = parent FP
-     *   +8:  LDR  pc, [pc, #4]    ; function address (from +16), tail call
-     *   +12: .word chain_slot     ; R_ARM_ABS32
-     *   +16: .word function        ; R_ARM_ABS32
-     */
-
-    /* LDR R10, [PC, #8] - F8DF A008 */
-    text_sec->data[ind++] = 0xDF;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x08;
-    text_sec->data[ind++] = 0xA0;
-
-    /* LDR R10, [R10, #0] - F8DA A000 */
-    text_sec->data[ind++] = 0xDA;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0xA0;
-
-    /* LDR PC, [PC, #4] - F8DF F004 */
-    text_sec->data[ind++] = 0xDF;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x04;
-    text_sec->data[ind++] = 0xF0;
-
-    /* chain slot address */
-    greloc(text_sec, chain_slot_sym, ind, R_ARM_ABS32);
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-
-    /* function address */
-    greloc(text_sec, func_sym, ind, R_ARM_ABS32);
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-  }
-
-  text_sec->data_offset = ind;
-  return tramp_start + 1; /* +1 for Thumb interworking bit */
 }

@@ -140,7 +140,12 @@ TCC_FLAGS += -fno-pic -mno-sb-relative-got
 # the shared archive: -L first so the explicit -larmv8m-libtcc1.a resolves
 # here, and -B LAST so the linker runtime's unconditional libtcc1 pull
 # (tcc_add_support; the last -B owns the {B} library paths) also lands here.
-LIBTCC1_BM_MEMBERS = libtcc1 alloca armeabi armeabi_divmod va_list builtin arm_string arm_mem arm_copystub armv8m_atomic yasc
+# -mfpu=none: a cross configured for a board (build_rootfs.sh passes
+# -DCONFIG_TCC_DEFAULT_FPU=ARM_FPU_RP2350) would otherwise put VFP code in
+# these helpers -- builtin.c's fmax compares doubles -- and an image whose boot
+# never enables the FPU takes a NOCP UsageFault in them.  The ABI stays the
+# base PCS (softfp), as it is with the unconfigured default.
+LIBTCC1_BM_MEMBERS = libtcc1 alloca armeabi armeabi_divmod va_list builtin arm_string arm_mem arm_copystub armv8m_atomic yasc fortify_printf
 LIBTCC1_BM_CC_SUM := $(shell sha256sum "$(CC)" 2>/dev/null | cut -c1-12)
 ifeq ($(strip $(LIBTCC1_BM_CC_SUM)),)
 LIBTCC1_BM_CC_SUM := unknowncc
@@ -150,13 +155,13 @@ LIBTCC1_BM_A := $(LIBTCC1_BM_DIR)armv8m-libtcc1.a
 # Every pytest-xdist worker runs this Makefile, so on a fresh tree several
 # build the archive at once: each builds in its own directory and renames the
 # finished archive into place, so no link ever sees a half-written one.
-$(LIBTCC1_BM_A): $(wildcard $(TCC_PATH)/lib/*.c) $(wildcard $(TCC_PATH)/lib/*.S) $(wildcard $(TCC_PATH)/lib/*.h)
+$(LIBTCC1_BM_A): $(wildcard $(TCC_PATH)/lib/*.c) $(wildcard $(TCC_PATH)/lib/*.S) $(wildcard $(TCC_PATH)/lib/*.h) $(MAKEFILE_DIR)Makefile
 	@mkdir -p $(LIBTCC1_BM_DIR)
 	@tmp=$$(mktemp -d $(LIBTCC1_BM_DIR)build.XXXXXX) || exit 1; \
 	for f in $(LIBTCC1_BM_MEMBERS); do \
 	  src=$(TCC_PATH)/lib/$$f.c; \
 	  [ -f "$$src" ] || src=$(TCC_PATH)/lib/$$f.S; \
-	  $(CC_WRAPPER) $(CC) $(if $(findstring tcc,$(notdir $(CC))),-ccompat) -fno-pic -mno-sb-relative-got \
+	  $(CC_WRAPPER) $(CC) $(if $(findstring tcc,$(notdir $(CC))),-ccompat) -fno-pic -mno-sb-relative-got -mfpu=none \
 	    -I$(TCC_PATH)/include -I$(TCC_PATH)/lib -c $$src -o $$tmp/$$f.o || { rm -rf $$tmp; exit 1; }; \
 	done; \
 	ar rcs $$tmp/armv8m-libtcc1.a $(addprefix $$tmp/,$(addsuffix .o,$(LIBTCC1_BM_MEMBERS))) && \
@@ -174,8 +179,30 @@ LDFLAGS_TAIL := -B$(LIBTCC1_BM_DIR)
 # library, and 524 conformance vectors' worth of bugs stayed invisible.
 # Name the static archive explicitly.  Defined outside the USE_NEWLIB_BUILD
 # split below because both branches reference it.
-SOFTFP_A := $(TCC_PATH)/lib/fp/libsoftfp.a
-SOFTFP_DEP :=
+#
+# Built here, bare-metal flavoured, for the reason the libtcc1-bm archive is:
+# the tree's lib/fp/libsoftfp.a comes from whatever cross the tree was
+# configured for, and a YasOS-configured one (build_rootfs.sh) builds it with
+# R9-relative globals and a rodata anchor -- __divdc3 loads its constants
+# through a base no bare-metal image sets up (912_complex_div_runtime:
+# UNALIGNED fault on `ldrd r2, r3, [ip]`).  Same sources and flags as
+# lib/fp/soft/Makefile, plus -fno-pic -mno-sb-relative-got.  It lands in
+# fp/ under the shadowing -B as well, so the linker runtime's implicit
+# fp/libsoftfp.a pull resolves to this copy too.
+SOFTFP_SRC_DIR := $(TCC_PATH)/lib/fp/soft
+# lib/fp/soft/Makefile's SRCS (that directory also holds host-only tests)
+SOFTFP_SRCS := $(addprefix $(SOFTFP_SRC_DIR)/,$(shell sed -n 's/^SRCS *= *//p' $(SOFTFP_SRC_DIR)/Makefile))
+SOFTFP_A := $(LIBTCC1_BM_DIR)fp/libsoftfp.a
+$(SOFTFP_A): $(SOFTFP_SRCS) $(SOFTFP_SRC_DIR)/Makefile $(wildcard $(TCC_PATH)/lib/fp/*.h) $(MAKEFILE_DIR)Makefile
+	@mkdir -p $(LIBTCC1_BM_DIR)fp
+	@tmp=$$(mktemp -d $(LIBTCC1_BM_DIR)fpbuild.XXXXXX) || exit 1; \
+	for src in $(SOFTFP_SRCS); do \
+	  o=$$tmp/$$(basename $${src%.*}).o; \
+	  $(CC_WRAPPER) $(CC) -ccompat -fno-pic -mno-sb-relative-got -O2 -mcpu=cortex-m33 -mthumb -mfloat-abi=soft \
+	    -I$(TCC_PATH)/lib -I$(TCC_PATH)/include -c $$src -o $$o || { rm -rf $$tmp; exit 1; }; \
+	done; \
+	ar rcs $$tmp/libsoftfp.a $$tmp/*.o && mv -f $$tmp/libsoftfp.a $@; rc=$$?; rm -rf $$tmp; exit $$rc
+SOFTFP_DEP := $(SOFTFP_A)
 # libsoftfp carries complex division (__divsc3/__divdc3, lib/fp/soft/divc3.c)
 # in the base PCS, and it comes before libgcc in the groups below: a hard-float
 # image would take it and read its operands from r0-r3 while the caller put

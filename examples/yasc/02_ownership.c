@@ -1,4 +1,4 @@
-/* Chapter 2 -- ownership: owned, view, maybe, out, drop (README.md).
+/* Chapter 2 -- ownership: owned, view, ?, out, drop (README.md).
  *
  * A list of names.  The list owns its nodes and each node owns its text;
  * functions that only look at the list borrow it (view); a function that
@@ -10,16 +10,16 @@
 
 struct name
 {
-  struct name * owned maybe next; /* the rest of the list, or null */
-  char * owned text;              /* never null once the node exists */
+  struct name *?owned next; /* the rest of the list, or null */
+  char *owned text;              /* never null once the node exists */
 };
 
 /* Takes ownership of `head` and `text` (owned parameters) and returns the new
    head: both end up in the new node -- or, out of memory, text is freed and
    the old head comes back. */
-static struct name * owned maybe push(struct name * owned maybe head, char * owned text)
+static struct name *?owned push(struct name *?owned head, char *owned text)
 {
-  struct name * owned maybe n = mem_new(sizeof *n);
+  struct name *?owned n = mem_new(sizeof *n);
   if (!n)
   {
     mem_free(text);
@@ -30,26 +30,26 @@ static struct name * owned maybe push(struct name * owned maybe head, char * own
   return n;
 }
 
-/* Only looks: the list is borrowed (view) and may be empty (maybe).  `out`
+/* Only looks: the list is borrowed (view) and may be empty (?).  `out`
    says the function writes *chars before it returns. */
-static int count(const struct name * view maybe list, out int * view chars)
+static int count(struct name *?list, out int *chars)
 {
   int n = 0;
   *chars = 0;
   for (; list; list = list->next)
   {
     n++;
-    *chars += (int)strlen(list->text);
+    *chars += cast<int(int)>(strlen(list->text));
   }
   return n;
 }
 
 /* drop: the list is consumed -- every node and every text is freed here. */
-static void free_all(drop struct name * owned maybe list)
+static void free_all(drop struct name *?owned list)
 {
   while (list)
   {
-    struct name * owned maybe next = move(list->next);
+    struct name *?owned next = move(list->next);
     mem_free(list->text);
     mem_free(list);
     list = move(next);
@@ -58,21 +58,22 @@ static void free_all(drop struct name * owned maybe list)
 
 int main(void)
 {
-  const char * view words[] = {"ada", "grace", "barbara"};
-  struct name * owned maybe list = nullptr;
+  const char *words[] = {"ada", "grace", "barbara"};
+  struct name *?owned list = nullptr;
   int chars;
 
   for (int i = 0; i < 3; i++)
   {
-    char * owned maybe text = mem_strdup(words[i]);
+    char *?owned text = mem_strdup(words[i]);
     if (!text)
       break;
     list = push(move(list), move(text));
   }
-  printf("%d names, %d chars\n", count(list, &chars), chars);
-  for (const struct name * view maybe p = list; p; p = p->next)
-    printf("  %s\n", p->text);
+  int n = count(list, &chars); /* count fills chars: read it after the call */
+  @discard(printf("%d names, %d chars\n", n, chars));
+  for (const struct name *?p = list; p; p = p->next)
+    @discard(printf("  %s\n", p->text));
   free_all(list);
-  printf("blocks left: %d\n", mem_live());
+  @discard(printf("blocks left: %d\n", mem_live()));
   return 0;
 }

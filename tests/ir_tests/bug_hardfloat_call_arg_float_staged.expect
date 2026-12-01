@@ -1,0 +1,8 @@
+struct+double: 8
+int+double+float: 16
+double deref: 17
+zero: 0x00000000 ok
+one5: 0x3fc00000 ok
+two: 7 9 ok ok
+deref: 0x3fc00000 ok
+plain: 0x3fc00000 ok

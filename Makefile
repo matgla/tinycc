@@ -241,6 +241,35 @@ cross: $(LIBTCC1_CROSS) $(PROGS_CROSS) $(FP_LIBS_CROSS)
 # build specific cross compiler & lib
 cross-%: %-tcc$(EXESUF) %-libtcc1.a ;
 
+# tcc's headers are yasc modules: include/X.yc writes include/X.h, which is
+# committed (`make headers` after editing one; docs/yasc_modules.md).  The
+# interfaces of those that need no libc header are built here, beside them,
+# by the first cross; a target that cannot read those (another ABI), and the
+# modules that include <stdint.h>, <errno.h> or <math.h>, have theirs built
+# where they are imported, from the source next to the header.
+INC_YC = $(wildcard $(TOPSRC)/include/*.yc)
+INC_YMI = $(patsubst %,$(TOPSRC)/include/%.ymi,stddef stdarg float stdnoreturn yasc_src)
+INC_CC = ./$(firstword $(PROGS_CROSS))
+INC_LIBC = -isystem $(TOPSRC)/tests/ir_tests/libc_includes -isystem $(TOPSRC)/tests/ir_tests/libc_includes/newlib
+INC_TMP = .include-headers
+
+cross: $(INC_YMI)
+
+$(TOPSRC)/include/%.ymi: $(TOPSRC)/include/%.yc $(firstword $(PROGS_CROSS))
+	$(INC_CC) -nostdinc -I$(TOPSRC)/include -fmodule-dir=$(TOPSRC)/include -fmodule-interface -c $< -o $@.o
+	@rm -f $@.o
+
+headers: $(firstword $(PROGS_CROSS))
+	@mkdir -p $(INC_TMP)/ifc && rm -f $(INC_TMP)/*.h $(INC_TMP)/ifc/*.ymi
+	@for s in $(INC_YC); do \
+	  $(INC_CC) -nostdinc -I$(TOPSRC)/include $(INC_LIBC) -fmodule-dir=$(INC_TMP)/ifc \
+	    -fmodule-header=$(INC_TMP) -fmodule-interface -c $$s -o $(INC_TMP)/unused.o || exit 1; \
+	done
+	@for h in $(INC_TMP)/*.h; do \
+	  cmp -s $$h $(TOPSRC)/include/$${h##*/} || { cp $$h $(TOPSRC)/include/ && echo "include/$${h##*/}"; }; \
+	done
+.PHONY: headers
+
 fp-libs: $(FP_LIBS_CROSS)
 
 # Backwards-compatible aliases (won't rebuild if stamp is up-to-date)
@@ -633,7 +662,7 @@ $(ARCH_LIB): FORCE
 
 # additional dependencies
 # tcctools.c is #included by tcc.c rather than compiled on its own.
-$(DRIVER_MAIN_OBJ) : source/driver/tcctools.c
+$(DRIVER_MAIN_OBJ) : source/driver/tcctools.c source/driver/yasc_cheader.c source/driver/tcc_format.c
 $(DRIVER_MAIN_OBJ) : DEFINES += $(DEF_GITHASH)
 
 # Host Tiny C Compiler
@@ -723,6 +752,7 @@ install-unx:
 	$(call IFw,$(TOPSRC)/lib/fp/libsoftfp.a $(TOPSRC)/lib/fp/libvfpv4sp.a $(TOPSRC)/lib/fp/libvfpv5dp.a $(TOPSRC)/lib/fp/librp2350fp.a,"$(libdir)")
 	$(call IFw,$(TOPSRC)/lib/fp/libsoftfp.so $(TOPSRC)/lib/fp/libvfpv4sp.so $(TOPSRC)/lib/fp/libvfpv5dp.so $(TOPSRC)/lib/fp/librp2350fp.so,"$(libdir)")
 	$(call IF,$(TOPSRC)/include/*.h,"$(tccdir)/include")
+	$(call IF,$(TOPSRC)/include/*.yc $(wildcard $(TOPSRC)/include/*.ymi),"$(tccdir)/include")
 	@if [ -d "$(TOPSRC)/pch" ]; then echo "-> $(tccdir)/pch : $(TOPSRC)/pch" ; mkdir -p "$(tccdir)/pch" && cp -r "$(TOPSRC)/pch"/. "$(tccdir)/pch" ; fi
 	$(call $(if $(findstring .so,$(LIBTCC)),IBw,IFw),$(LIBTCC),"$(libdir)")
 	$(call IF,$(TOPSRC)/source/driver/libtcc.h,"$(includedir)")

@@ -316,6 +316,20 @@ void tcc_gen_machine_smull_mop(MachineOperand src1, MachineOperand src2, Machine
   cgstub_record("smull_mop", (TccIrOp)-1, dest, src1, src2);
 }
 
+/* 0: the unit build never selects SMUL<x><y>, so its IR expectations stay put. */
+int tcc_machine_has_smulxy(void)
+{
+  return 0;
+}
+
+void tcc_gen_machine_smulxy_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                                int halves)
+{
+  (void)accum;
+  (void)halves;
+  cgstub_record("smulxy_mop", (TccIrOp)-1, dest, src1, src2);
+}
+
 /* 0: the unit build never fuses UMAAL, so its IR expectations stay put. */
 int tcc_machine_has_umaal(void)
 {
@@ -326,6 +340,19 @@ void tcc_gen_machine_umaal_mop(MachineOperand src1, MachineOperand src2, Machine
 {
   (void)accum;
   cgstub_record("umaal_mop", (TccIrOp)-1, dest, src1, src2);
+}
+
+/* 0: the unit build never fuses a float multiply-add (ra:fma). */
+int tcc_machine_has_ffma(void)
+{
+  return 0;
+}
+
+void tcc_gen_machine_fma_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                             TccIrOp op)
+{
+  (void)accum;
+  cgstub_record("fma_mop", op, dest, src1, src2);
 }
 
 int tcc_gen_machine_mlal_accum_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
@@ -994,11 +1021,10 @@ void tcc_gen_machine_restore_chain(void)
   cgstub_record("restore_chain", (TccIrOp)-1, CGSTUB_NO_OP, CGSTUB_NO_OP, CGSTUB_NO_OP);
 }
 
-void tcc_gen_machine_init_chain_slot(IROperand src1, int level)
+void tcc_gen_machine_init_trampoline_mop(MachineOperand dest, IROperand target, int64_t packed)
 {
-  (void)level;
-  cgstub_push("init_chain_slot", (TccIrOp)-1, MACH_OP_NONE, -1, MACH_OP_NONE, irop_get_vreg(src1), MACH_OP_NONE, -1,
-             0, 0);
+  cgstub_push("init_trampoline", (TccIrOp)-1, dest.kind, dest.vreg, MACH_OP_NONE, irop_get_vreg(target), MACH_OP_NONE,
+              -1, (int)(packed & 0xff), (int)(packed >> 8));
 }
 
 /* ============================================================================

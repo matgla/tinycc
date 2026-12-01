@@ -179,6 +179,9 @@ void tcc_ir_free(TCCIRState *ir)
   }
   tcc_free(ir->frame_pads);
   ir->frame_pads = NULL;
+  tcc_free(ir->captures);
+  ir->captures = NULL;
+  ir->captured_count = 0;
   tcc_free(ir->frame_pad_bits);
   ir->frame_pad_bits = NULL;
   tcc_free(ir->label_pos);
@@ -297,6 +300,12 @@ void tcc_ir_free(TCCIRState *ir)
     tcc_free(ir->bfi_params);
     ir->bfi_params = NULL;
     ir->bfi_params_len = 0;
+  }
+  if (ir->fp_contract_bits)
+  {
+    tcc_free(ir->fp_contract_bits);
+    ir->fp_contract_bits = NULL;
+    ir->fp_contract_len = 0;
   }
 
   tcc_free(ir->codegen_return_jump_addrs);

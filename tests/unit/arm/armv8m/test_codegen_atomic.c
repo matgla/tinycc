@@ -287,8 +287,10 @@ UT_TEST(test_dispatch_set_chain_routes_to_set_chain)
   return 0;
 }
 
-/* INIT_CHAIN_SLOT (ir/codegen.c ~4176-4178): src1 normally carries a SYMREF
- * (the chain slot symbol) rather than a vreg -- but neither the dispatch nor
+/* INIT_CHAIN_SLOT (ir/codegen.c): writes a nested function's trampoline into
+ * the frame and yields its address in dest.  src1 normally carries a SYMREF
+ * (the nested function) and src2 the packed frame offset * 256 + chain level
+ * -- but neither the dispatch nor
  * the stub inspects the operand's tag, only its vreg (irop_get_vreg), so a
  * plain vreg operand exercises the same dispatch line without needing a real
  * Sym* (which stubs.c's always-NULL sym_push2/external_global_sym block, the
@@ -309,21 +311,25 @@ UT_TEST(test_dispatch_init_chain_slot_and_asm_noops)
   SValue s_one = sv_const(1);
   tcc_ir_put(ir, TCCIR_OP_ASSIGN, &s_one, NULL, &s_v);
 
-  SValue s_level = sv_const(0);
-  tcc_ir_put(ir, TCCIR_OP_INIT_CHAIN_SLOT, &s_v, &s_level, NULL);
+  int t = tcc_ir_vreg_alloc_temp(ir);
+  SValue s_t = sv_var(t);
+  SValue s_packed = sv_const(-16 * 256 + 1); /* block at fp-16, chain level 1 */
+  tcc_ir_put(ir, TCCIR_OP_INIT_CHAIN_SLOT, &s_v, &s_packed, &s_t);
   tcc_ir_put(ir, TCCIR_OP_ASM_INPUT, &s_v, NULL, NULL);
   tcc_ir_put(ir, TCCIR_OP_ASM_OUTPUT, NULL, NULL, &s_v);
 
-  tcc_ir_put(ir, TCCIR_OP_RETURNVALUE, &s_v, NULL, NULL);
+  tcc_ir_put(ir, TCCIR_OP_RETURNVALUE, &s_t, NULL, NULL);
 
   tcc_ir_ssa_regalloc(ir, arm_get_regalloc_target(), 0);
   ir->leaffunc = 1;
   tcc_ir_codegen_generate(ir);
 
-  UT_ASSERT_EQ(cgstub_call_count("init_chain_slot"), 1);
-  const CgStubCall *c = cgstub_nth_call("init_chain_slot", 0);
+  UT_ASSERT_EQ(cgstub_call_count("init_trampoline"), 1);
+  const CgStubCall *c = cgstub_nth_call("init_trampoline", 0);
   UT_ASSERT(c != NULL);
   UT_ASSERT_EQ(c->src1_vreg, v);
+  UT_ASSERT_EQ(c->aux0, 1);
+  UT_ASSERT_EQ(c->aux1, -16);
 
   tcc_ir_free(ir);
   return 0;

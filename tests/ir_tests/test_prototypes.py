@@ -170,7 +170,7 @@ def test_safe_default(tmp_path):
 
 
 def test_module_export_is_its_declaration(tmp_path):
-    body = "module m;\nexport int get(void) { return 1; }\nint helper(void) { return 2; }\n"
+    body = "module m export {\n  int get(void);\n}\n\nint get(void) { return 1; }\nint helper(void) { return 2; }\n"
     proc = _run(tmp_path, body, "-Wmissing-prototypes", "-Wno-unused-function", compat=False, name="m.c")
     assert proc.returncode == 0, proc.stderr
     assert _diags(proc) == [], proc.stderr

@@ -1,0 +1,20 @@
+/* yasc modules whose bodies import each other (test_qemu.py
+ * test_yasc_module_cycle_run): cyc_a's bodies need cyc_b, and cyc_b's
+ * interface needs cyc_a's pair_t.  An import below the export block is the
+ * bodies' own, so the two interfaces build in order (cyc_a's first) and the
+ * objects in any order: each compile builds what it is missing. */
+module cyc_a export {
+  typedef struct pair { int q, r; } pair_t;
+  pair_t divmod(int a, int b);
+  int twice(int a);
+}
+
+import cyc_b *;
+
+pair_t divmod(int a, int b)
+{
+  pair_t p = {a / b, a % b};
+  return p;
+}
+
+int twice(int a) { return add(a, a); }

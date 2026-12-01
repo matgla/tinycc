@@ -54,12 +54,12 @@ int tcc_ir_capture_lookup(const TCCIRState *ir, int32_t off, int32_t *chain_off)
 {
   if (!ir->has_static_chain)
     return -1;
-  for (int ci = 0; ci < ir->captured_count && ci < 32; ci++)
+  for (int ci = 0; ci < ir->captured_count; ci++)
   {
-    const int32_t rel = off - ir->captured_vbase[ci];
-    if (rel >= 0 && rel <= ir->captured_size[ci])
+    const int32_t rel = off - ir->captures[ci].vbase;
+    if (rel >= 0 && rel <= ir->captures[ci].size)
     {
-      *chain_off = ir->captured_offsets_list[ci] + rel;
+      *chain_off = ir->captures[ci].chain_off + rel;
       return ci;
     }
   }

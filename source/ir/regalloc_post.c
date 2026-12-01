@@ -676,6 +676,17 @@ static int ra_cp_use_is_redirectable(int op)
   case TCCIR_OP_UMULL:
   case TCCIR_OP_MLA:
   case TCCIR_OP_UMAAL:
+  case TCCIR_OP_FMA:
+  case TCCIR_OP_FMS:
+  case TCCIR_OP_FNMS:
+  case TCCIR_OP_SMULBB:
+  case TCCIR_OP_SMULBT:
+  case TCCIR_OP_SMULTB:
+  case TCCIR_OP_SMULTT:
+  case TCCIR_OP_SMLABB:
+  case TCCIR_OP_SMLABT:
+  case TCCIR_OP_SMLATB:
+  case TCCIR_OP_SMLATT:
   case TCCIR_OP_VLA_ALLOC:
   case TCCIR_OP_VLA_SP_SAVE:
   case TCCIR_OP_VLA_SP_RESTORE:

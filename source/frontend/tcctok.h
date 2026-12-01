@@ -388,6 +388,7 @@ DEF(TOK_builtin_add_overflow_p, "__builtin_add_overflow_p")
 DEF(TOK_builtin_sub_overflow_p, "__builtin_sub_overflow_p")
 DEF(TOK_builtin_mul_overflow_p, "__builtin_mul_overflow_p")
 DEF(TOK_builtin_shuffle, "__builtin_shuffle")
+DEF(TOK_builtin_complex, "__builtin_complex")
 DEF(TOK_builtin_conjf, "__builtin_conjf")
 DEF(TOK_builtin_conj, "__builtin_conj")
 DEF(TOK_builtin_conjl, "__builtin_conjl")
@@ -456,12 +457,19 @@ DEF(TOK_push_macro, "push_macro")
 DEF(TOK_pop_macro, "pop_macro")
 DEF(TOK_once, "once")
 /* the yasc dialect: #pragma yasc, and its keywords (identifiers outside it);
-   owned..drop stay consecutive: the parser tests the range */
+   owned..drop stay consecutive: the parser tests the range (owned..maybe:
+   the pointer words, never names; out..drop: words only where a parameter's
+   declaration starts, names everywhere else) */
 DEF(TOK_yasc, "yasc")
 DEF(TOK_owned, "owned")
 DEF(TOK_view, "view")
-DEF(TOK_maybe, "maybe")
+/* `*?`, `[?4]`, `int ?owned(close) fd`: read in tccpp.c (yasc_glue), spelled
+   so no identifier is it */
+DEF(TOK_maybe, "?")
 DEF(TOK_out, "out")
+/* `?out T *p`: out, but some returns may leave *p unwritten (tccpp.c yasc_glue,
+   only where a parameter starts) */
+DEF(TOK_maybe_out, "?out")
 /* yasc `inout T * view p`: the callee may read and write *p (without it,
    a view parameter's target is read-only: `in`, which may be written) */
 DEF(TOK_inout, "inout")
@@ -469,8 +477,14 @@ DEF(TOK_drop, "drop")
 /* `in`, the default, only where a parameter's declaration starts: a name
    everywhere else */
 DEF(TOK_in, "in")
+/* `literal T c`: a constexpr function's parameter whose argument is an
+   unsuffixed integer literal of T (decl/module.c), only where a parameter's
+   declaration starts: a name everywhere else */
+DEF(TOK_literal, "literal")
 /* not a yasc word (it was `const T * view`): only its error knows it */
 DEF(TOK_readonly, "readonly")
+/* not a yasc word (it was `T * maybe p`, now `T *? p`): only its error knows it */
+DEF(TOK_maybe_gone, "maybe")
 DEF(TOK_option, "option")
 /* yasc move(p) / borrow(p), unless a name of that spelling is in scope */
 DEF(TOK_move, "move")
@@ -484,6 +498,9 @@ DEF(TOK_undefined, "undefined")
 DEF(TOK_borrows, "borrows")
 /* yasc `T * owned takes(p)`: on a function's result */
 DEF(TOK_takes, "takes")
+/* yasc `const char * c_api(char *) f(void)`: what C callers see in place of
+   the type to its left (decl/c_api.c) */
+DEF(TOK_c_api, "c_api")
 /* yasc `T m when(K, ...);` in a tagged union `union(k) { ... }` */
 DEF(TOK_when, "when")
 /* yasc register fields: `uint32_t irq:1 w1c;` after a member's declarator */
@@ -498,6 +515,11 @@ DEF(TOK_catch, "catch")
 /* yasc `unreachable`: a checked point control never reaches (op/ubsan.c gen_unreachable) */
 DEF(TOK_unreachable, "unreachable")
 DEF(TOK_error_from, "error_from")
+/* yasc cast<...>(x) / unsafe_cast<...>(x) (type/yasc_cast.c), unless a name
+   of that spelling is in scope */
+DEF(TOK_cast, "cast")
+DEF(TOK_unsafe_cast, "unsafe_cast")
+DEF(TOK_unsafe_suppress, "unsafe_suppress") /* unsafe_suppress(leak, x); */
 DEF(TOK_error_name, "error_name")
 DEF(TOK___yasc_error_name, "__yasc_error_name")
 /* yasc modules: keywords only where a file-scope declaration starts (decl/module.c) */
@@ -505,6 +527,8 @@ DEF(TOK_module, "module")
 DEF(TOK_import, "import")
 DEF(TOK_export, "export")
 DEF(TOK___yasc_import_end, "__yasc_import_end") /* ends an import's headers */
+DEF(TOK___yasc_alias_arg, "__yasc_alias_arg") /* an alias argument as its parameter type (decl/module.c) */
+DEF(TOK___yasc_pragma_import, "__yasc_pragma_import") /* `#pragma yasc import M`, for the parser */
 /* yasc methods: the replay of a struct's method (decl/method.c) */
 DEF(TOK___yasc_method, "__yasc_method")
 DEF(TOK___yasc_method_decl, "__yasc_method_decl")
@@ -533,6 +557,9 @@ DEF(TOK___fixunsdfdi, "__fixunsdfdi")
 /* the linker-defined start of .rodata a __rodata_relative pointer is an
    offset from (rodata_rel.c) */
 DEF(TOK___tcc_rodata_base, "__tcc_rodata_base")
+/* the struct tag of @src() (builtin/misc.c) */
+DEF(TOK___yasc_src, "__yasc_src")
+DEF(TOK___yasc_src_fn, "__yasc_src_fn")
 DEF(TOK___bswapdi3, "__bswapdi3")
 DEF(TOK___bswapsi2, "__bswapsi2")
 

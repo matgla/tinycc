@@ -258,7 +258,7 @@ int g_debug_current_op = -1;
 int resolve_chain_base(TCCIRState *ir, int ci, uint32_t exclude_regs, ScratchRegAlloc *out_scratch,
                               int *used_scratch)
 {
-  int depth = ir->captured_chain_depths[ci];
+  int depth = ir->captures[ci].chain_depth;
   if (depth <= 1)
   {
     *used_scratch = 0;
@@ -3427,7 +3427,7 @@ ST_FUNC void arm_get_eabi_attrs(struct TCCState *s, ArmEabiAttrs *out)
 ST_FUNC void arm_init(struct TCCState *s)
 {
   tcc_ir_ssa_opt_arm_register();
-  arm_target_init(s->march_str, arm_fpu_type_to_mfpu_str(s->fpu_type), NULL, 0);
+  arm_target_init(s->march_str, arm_fpu_type_to_mfpu_str(s->fpu_type), s->mcpu_str, 0);
 
   float_type.t = VT_FLOAT;
   double_type.t = VT_DOUBLE;

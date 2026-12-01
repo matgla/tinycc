@@ -73,6 +73,28 @@ def test_cas_shape_everywhere(v8, fn):
     _assert_cas_shape(v8[fn], fn)
 
 
+@pytest.mark.parametrize("fn", ("br_trylock", "br_fail_call"))
+def test_cas_expected_constant_not_moved(v8, fn):
+    """`expected = 0` is only the CAS's compare constant; the failure path
+    overwrites it with the old value before anything reads it, so nothing
+    writes the exclusive load's register before the load (ir/dead_def.c
+    follows the branches out of the CAS)."""
+    insns = v8[fn]
+    _assert_cas_shape(insns, fn)
+    for top, _ in _cas_loops(insns):
+        reg = re.match(r"^\s*(r\d+|ip|lr)", insns[top][2]).group(1)
+        for _, m, o in insns[:top]:
+            assert not (m.startswith(("mov", "ldr", "add", "sub")) and re.match(rf"^\s*{reg}\b", o)), \
+                f"{fn}: {reg} written before the exclusive load:\n{_text(insns)}"
+
+
+@pytest.mark.parametrize("fn", ("br_max", "br_big"))
+def test_cas_expected_read_kept(v8, fn):
+    """An expected value the loop reads (br_max's guess, br_big's constant
+    too wide for a CMP immediate) is still set up."""
+    _assert_cas_shape(v8[fn], fn)
+
+
 @pytest.mark.parametrize("opt", ["-O1", "-O2"])
 def test_v7m_keeps_the_trailing_dmb(opt):
     """ARMv7-M orders an acquire CAS with a DMB after the loop, on both of its

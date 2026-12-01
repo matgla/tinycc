@@ -1,19 +1,24 @@
-/* yasc modules: the module `shapes`, which imports `geom` (see yasc_module_geom.c). */
+/* yasc modules: the module `shapes`, which imports `geom` (see yasc_module_geom.c)
+ * and names its exports geom.NAME. */
 #pragma yasc
 module shapes;
 import geom;
 
-export typedef struct rect { point_t lo, hi; } rect_t;
+export public { /* the installed C header: yasc_module_c_main.c includes it */
+  typedef struct rect { geom.point_t lo, hi; } rect_t;
+  int rect_area(rect_t r);
+  rect_t rect_shift(rect_t r, geom.point_t d);
+  static inline enum geom.dir rect_side(void) { return geom.SOUTH; }
+}
 
-export int rect_area(rect_t r)
+int rect_area(rect_t r)
 {
-  moves++;
+  geom.moves++;
   return (r.hi.x - r.lo.x) * (r.hi.y - r.lo.y);
 }
-export rect_t rect_shift(rect_t r, point_t d)
+rect_t rect_shift(rect_t r, geom.point_t d)
 {
-  rect_t s = {point_add(r.lo, d), point_add(r.hi, d)};
-  moves++;
+  rect_t s = {geom.point_add(r.lo, d), geom.point_add(r.hi, d)};
+  geom.moves++;
   return s;
 }
-export static inline enum dir rect_side(void) { return SOUTH; }

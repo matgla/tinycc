@@ -10,7 +10,7 @@
  * allocator (in 0 = malloc, size 0 = free, otherwise realloc of `in`).
  * alloc_trace.py runs it twice: once for the peak, once to stop there.
  *
- * Built with -DMALLOC_C=path/to/yasos/libs/libc/malloc.c the replay runs
+ * Built with -DMALLOC_C=path/to/yasos/libs/libc/malloc.yc the replay runs
  * through the device's malloc over a port of the device's page allocator (as
  * libs/libc/tests/malloc_replay.c), and `mapped` (the default then) is the
  * peak of pages the process holds -- what /proc/mempeak reports, less the

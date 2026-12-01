@@ -42,7 +42,7 @@ c_main.o: c_main.c
 %.mdep: %.c
 	$(TCC) -fmodule-deps $< | awk -v o=$*.o '{ i = $$2; gsub(/\./, "/", i) } \
 	  $$1 == "module" { print i ".ymi include/" i ".h: " o " ;" } \
-	  $$1 == "import" { print o ": " i ".ymi" }' > $@
+	  $$1 == "import" || $$1 == "header-import" { print o ": " i ".ymi" }' > $@
 
 # plain C has no imports to scan: it needs the headers
 c_main.o: include/shapes.h include/lib/vec.h

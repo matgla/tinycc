@@ -238,6 +238,11 @@ Let the @code{char} type be signed.
 @item -fno-common
 Do not generate common symbols for uninitialized data.
 
+@item -fno-strict-aliasing
+Do not assume the C11 6.5p7 aliasing rules: a store of a non-pointer
+object may then modify a pointer object, so the optimizer reloads it.
+Strict aliasing is the default.
+
 @item -fleading-underscore
 Add a leading underscore at the beginning of each C symbol.
 
@@ -285,8 +290,24 @@ yasc module options (@pxref{yasc modules}):
 @item -fmodule-dir=@var{dir}
 Write a module's interface to @file{@var{dir}/a/b.ymi} for @code{module a.b;},
 and look for imported interfaces in @var{dir} first. Without it the interface
-goes next to the object, and imports are looked for there and in the
-@option{-I} directories. Can be given more than once (the first is written).
+goes next to the object, and imports are looked for there, in the
+@option{-I} directories, then in the system include directories (an
+installed library's interfaces sit next to its headers). Can be given more than once (the first is written).
+
+@item -fmodule-interface
+Write the yasc module's interface (and, with @option{-fmodule-header=}, its C
+header) and nothing else: the file is read only to the end of its export
+section. An import whose interface is missing or older than its module's source
+builds it this way by itself.
+
+@item -fmodule-src=@var{dir}
+Where an import looks for a module's source (@file{a/b.yc} for @code{a.b}) after
+the module root of the file being compiled, to build a missing or out-of-date
+interface.
+
+@item -fno-module-build
+A missing or out-of-date interface is an error instead of being built from its
+source.
 
 @item -fmodule-deps
 Print what each input file is and imports -- a @code{module @var{name}} line,
@@ -300,9 +321,27 @@ When compiling a module, also write @file{@var{dir}/a/b.h}: a C99 header of its
 interface for C callers (gcc, or tcc with @option{-ccompat}), without the yasc
 qualifiers. A module it imports is included as @code{<c/d.h>}.
 
-@end table
+@item -fdump-decls
+Print where every declared name in the input is, one per line, as
+@file{@var{path}}:@var{line}:@var{col}:KIND:@var{name}. KIND is @code{f} for a
+function with a body, @code{d} for a prototype or an extern declaration, @code{v}
+for a variable (at file scope or a block's), @code{t} for a typedef, @code{m} for
+a member, @code{s} for a struct/union/enum tag and @code{e} for an enumerator.
+@var{col} is 1-based and 0 when the name did not come straight from the file --
+a macro expansion or a replayed body. Parameters are not listed. An editor asks
+this of the compiler: its own plain-C parser drops yasc declarations, so it
+answers "where is this defined" for syntax it cannot read. The lines go to stdout
+beside whatever else the run writes; @option{-fno-dump-decls} turns them off
+(docs/yasc_editor.md).
 
-Warning options:
+@item -fmodule-header-private=@var{dir}
+Where a @code{module private @var{name};} unit's C header goes instead of
+@option{-fmodule-header=}@var{dir}: the build keeps that directory out of the
+installed tree (its headers stay reachable with @option{-I}), so the compiler,
+not the build system, decides from the source which module is internal. Without
+this option, @code{private} changes nothing here.
+
+@end table
 
 @table @option
 @item -w
@@ -777,7 +816,11 @@ are supported.
 @section yasc modules
 
 In the yasc dialect (the default without @option{-ccompat}, or
-@option{-std=yasc}, or @code{#pragma yasc}) a file can be a module:
+@option{-std=yasc}, or @code{#pragma yasc}, or a @file{.yc} file) a file can be a module.
+A @file{.yc} file is yasc even under @option{-ccompat} or @option{-std=c..}: it is
+compiled as without them, and the options come back for the files after it.
+@option{-x yc} says the same of the files after it (@code{tcc -x yc -} for stdin),
+@option{-x c} goes back to C. A module:
 
 @example
 module lib.vec;                 /* first declaration of the file */
@@ -788,13 +831,21 @@ static void count(void);        /* private */
 int helper(int v) @{ return v; @} /* private too: no export */
 @end example
 
-@noindent and another file uses it with @code{import lib.vec;}. @code{module},
+@noindent and another file uses it with @code{import lib.vec;}, naming its
+exports @code{lib.vec.vec_add}, with @code{import lib.vec as v;} (@code{v.vec_add})
+or with @code{import lib.vec *;} (plain @code{vec_add}). @code{module},
 @code{import} and @code{export} are keywords only where a file-scope declaration
 starts, in the main file of a yasc unit; elsewhere they stay names.
 
 @itemize
 @item A module's file-scope declarations are private (internal linkage) unless
-they say @code{export}. Exported names keep their C symbol names.
+its export block declares them: @code{export @{ ... @}} after its imports (or
+@code{module lib.vec export @{ ... @}}), every export once, at the top; functions
+are defined below it. Exported names keep their C symbol names, however the
+importer names them, so C code links against a module.
+@item An import below the export block serves the bodies only: it is not part
+of the interface, and modules may import each other that way. An interface that
+is missing or older than its module's source is built by the importing compile.
 @item An export may not use a private type by value; behind a pointer a struct
 can stay opaque (@code{export typedef struct h h_t;}). An exported inline
 function may only use exported names.

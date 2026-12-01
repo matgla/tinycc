@@ -775,6 +775,9 @@ void check_func_return(void)
 {
   if ((func_vt.t & VT_BTYPE) == VT_VOID)
     return;
+  /* a naked function returns in its assembly */
+  if (tcc_state->cur_func_sym && tcc_state->cur_func_sym->a.naked)
+    return;
   if (!strcmp(funcname, "main") && (func_vt.t & VT_BTYPE) == VT_INT)
   {
     /* main returns 0 by default */

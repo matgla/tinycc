@@ -113,6 +113,7 @@ enum Armv8mRegisters
 #include "source/backend/arch/arm/thumb/thop_mem_reg.h"
 #include "source/backend/arch/arm/thumb/thop_mov.h"
 #include "source/backend/arch/arm/thumb/thop_mul.h"
+#include "source/backend/arch/arm/thumb/thop_dsp.h"
 #include "source/backend/arch/arm/thumb/thop_mvn.h"
 #include "source/backend/arch/arm/thumb/thop_pld.h"
 #include "source/backend/arch/arm/thumb/thop_shift_imm.h"

@@ -619,6 +619,72 @@ static void complex_const_components(const SValue *sv, int is_complex, int bt, C
 /* Generate complex conjugate: negate the imaginary part.
  * Works for both float and integer complex types.
  * Expects vtop to hold a complex value. */
+/* __builtin_complex: vtop[-1] the real part, vtop the imaginary part, of
+   one real floating type (primary.c checked).  Leaves the complex value: a
+   constant when both parts are, else a temporary local. */
+void gen_complex_from_parts(void)
+{
+  CType elem = vtop->type, ct;
+  const int bt = elem.t & VT_BTYPE;
+  const int esize = bt == VT_FLOAT ? 4 : 8;
+  SValue dst;
+  int loc, vr, k;
+
+  elem.t &= VT_BTYPE | VT_LONG;
+  elem.ref = NULL;
+  ct = elem;
+  ct.t |= VT_COMPLEX;
+  if (bt == VT_LDOUBLE && LDOUBLE_SIZE != 8)
+    tcc_error("__builtin_complex of long double is not supported on this target");
+  if ((vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST &&
+      (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+  {
+    CValue cv;
+    memset(&cv, 0, sizeof cv);
+    if (bt == VT_FLOAT)
+    {
+      union
+      {
+        float f;
+        uint32_t u;
+      } re, im;
+      re.f = vtop[-1].c.f;
+      im.f = vtop->c.f;
+      cv.i = (uint64_t)re.u | ((uint64_t)im.u << 32);
+    }
+    else
+    {
+      /* long double is double here (LDOUBLE_SIZE 8): .d holds either */
+      cv.cplx[0] = bt == VT_LDOUBLE ? (double)vtop[-1].c.ld : vtop[-1].c.d;
+      cv.cplx[1] = bt == VT_LDOUBLE ? (double)vtop->c.ld : vtop->c.d;
+    }
+    vpop();
+    vpop();
+    vsetc(&ct, VT_CONST, &cv);
+    return;
+  }
+  loc = get_temp_local_var(2 * esize, esize, &vr);
+  /* the imaginary part (on top) first, then the real part */
+  for (k = 1; k >= 0; k--)
+  {
+    memset(&dst, 0, sizeof dst);
+    dst.type = elem;
+    dst.r = VT_LOCAL | VT_LVAL;
+    dst.vr = vr;
+    dst.c.i = loc + k * esize;
+    vpushv(&dst);
+    vswap();
+    vstore();
+    vpop();
+  }
+  memset(&dst, 0, sizeof dst);
+  dst.type = ct;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = vr;
+  dst.c.i = loc;
+  vpushv(&dst);
+}
+
 void gen_complex_conjugate(void)
 {
   int base_type = vtop->type.t & VT_BTYPE;

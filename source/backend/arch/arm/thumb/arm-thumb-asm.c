@@ -3030,6 +3030,22 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
   return th_vmrs(rt);
 }
 
+/* VMSR fpscr, rt: an ARM register to the FP status register */
+static thumb_opcode thumb_vmsr_opcode(TCCState *s1)
+{
+  Operand op = {};
+  if (strcmp(get_tok_str(tok, NULL), "fpscr") != 0)
+    tcc_error("vmsr: first operand must be fpscr");
+  next();
+  if (tok != ',')
+    expect("comma");
+  next();
+  parse_operand(s1, &op);
+  if (!thumb_operand_is_register(op.type) || op.reg > 14 || op.reg == 13)
+    tcc_error("vmsr: second operand must be a general-purpose register (not sp or pc)");
+  return th_vmsr(op.reg);
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  *  Coprocessor access: cdp/cdp2, mcr/mcr2, mrc/mrc2, mcrr/mcrr2, mrrc/mrrc2
  *
@@ -3319,9 +3335,11 @@ static thumb_opcode thumb_pkhbt_opcode(TCCState *s1, int token)
   case TOK_ASM_pkhtb:
     if (shift.type == THUMB_SHIFT_NONE)
     {
-      shift.type = THUMB_SHIFT_ASR;
+      /* PKHTB with no shift is PKHBT with the sources swapped (what GNU as
+       * emits): an ASR #0 field would mean ASR #32. */
+      shift.type = THUMB_SHIFT_LSL;
       shift.value = 0;
-      break;
+      return th_pkhbt(ops[0].reg, ops[2].reg, ops[1].reg, shift);
     }
     if (shift.type != THUMB_SHIFT_ASR)
     {
@@ -3908,6 +3926,82 @@ static void thumb_branch(TCCState *s1, int token)
   }
 }
 
+/* The DSP-extension instructions of thop_dsp_def.h (parallel add/subtract,
+ * Q arithmetic, halfword / dual / word multiplies, USAD8, SSAT16/USAT16,
+ * dual-byte extends), operands as GNU as takes them. */
+static thumb_opcode thumb_dsp_opcode(TCCState *s1, th_dsp_op op)
+{
+  Operand ops[4];
+  const th_dsp_form form = th_dsp_form_of(op);
+  int nb_ops = process_operands(s1, 4, ops);
+  thumb_opcode r = {0, 0};
+  int want = 3;
+
+  switch (form)
+  {
+  case TH_DSP_FORM_REG4:
+  case TH_DSP_FORM_LONG:
+    want = 4;
+    break;
+  case TH_DSP_FORM_EXTEND16:
+    want = 2;
+    break;
+  default:
+    break;
+  }
+  if (nb_ops != want)
+  {
+    tcc_error("'%s' takes %d operands", th_dsp_name(op), want);
+    return r;
+  }
+  for (int i = 0; i < nb_ops; i++)
+  {
+    if (form == TH_DSP_FORM_SAT16 && i == 1)
+    {
+      if (!thumb_operand_is_immediate(ops[i].type))
+        expect("saturation immediate");
+    }
+    else if (!thumb_operand_is_register(ops[i].type))
+      expect("register");
+  }
+
+  switch (form)
+  {
+  case TH_DSP_FORM_REG3:
+    r = th_dsp_reg3(op, ops[0].reg, ops[1].reg, ops[2].reg);
+    break;
+  case TH_DSP_FORM_QARITH:
+    /* QADD Rd, Rm, Rn: the first source goes in bits [3:0] */
+    r = th_dsp_reg3(op, ops[0].reg, ops[2].reg, ops[1].reg);
+    break;
+  case TH_DSP_FORM_REG4:
+    r = th_dsp_reg4(op, ops[0].reg, ops[1].reg, ops[2].reg, ops[3].reg);
+    break;
+  case TH_DSP_FORM_LONG:
+    r = th_dsp_long(op, ops[0].reg, ops[1].reg, ops[2].reg, ops[3].reg);
+    break;
+  case TH_DSP_FORM_SAT16:
+    r = th_dsp_sat16(op, ops[0].reg, ops[1].e.v, ops[2].reg);
+    break;
+  case TH_DSP_FORM_EXTEND16:
+  case TH_DSP_FORM_EXTADD16:
+  {
+    thumb_shift shift = asm_parse_optional_shift(s1);
+    if (shift.type != THUMB_SHIFT_NONE &&
+        (shift.type != THUMB_SHIFT_ROR || shift.mode == THUMB_SHIFT_REGISTER))
+      expect("ROR #0, #8, #16 or #24");
+    if (form == TH_DSP_FORM_EXTEND16)
+      r = th_dsp_extend16(op, ops[0].reg, 15, ops[1].reg, shift.value);
+    else
+      r = th_dsp_extend16(op, ops[0].reg, ops[1].reg, ops[2].reg, shift.value);
+    break;
+  }
+  }
+  if (r.size == 0)
+    tcc_error("invalid operands for '%s'", th_dsp_name(op));
+  return r;
+}
+
 ST_FUNC void asm_opcode(TCCState *s1, int token)
 {
   while (token == TOK_LINEFEED)
@@ -3977,6 +4071,11 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   if (strncmp(token_str, "vmrs", 4) == 0)
   {
     thumb_emit_opcode(thumb_vmrs_opcode(s1, token));
+    return;
+  }
+  if (strncmp(token_str, "vmsr", 4) == 0)
+  {
+    thumb_emit_opcode(thumb_vmsr_opcode(s1));
     return;
   }
   if (strncmp(orig_token_str, "vcvt", 4) == 0)
@@ -4188,8 +4287,13 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   case TOK_ASM_mrrc2:
     return thumb_emit_opcode(thumb_coproc_opcode(s1, token));
   default:
+  {
+    const int dsp = th_dsp_lookup(get_tok_str(token, NULL));
+    if (dsp >= 0)
+      return thumb_emit_opcode(thumb_dsp_opcode(s1, (th_dsp_op)dsp));
     printf("asm_opcode: unknown token %s\n", get_tok_str(token, NULL));
     expect("known instruction");
+  }
   }
 }
 

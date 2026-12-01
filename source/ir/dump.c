@@ -61,6 +61,8 @@ const char *tcc_ir_get_op_name(TccIrOp op)
     return "REV";
   case TCCIR_OP_REV16:
     return "REV16";
+  case TCCIR_OP_REV64:
+    return "REV64";
   case TCCIR_OP_RETURN_ADDRESS:
     return "RETURN_ADDRESS";
   case TCCIR_OP_PDIV:
@@ -124,6 +126,22 @@ const char *tcc_ir_get_op_name(TccIrOp op)
     return "FMIN";
   case TCCIR_OP_FMAX:
     return "FMAX";
+  case TCCIR_OP_SMULBB:
+    return "SMULBB";
+  case TCCIR_OP_SMULBT:
+    return "SMULBT";
+  case TCCIR_OP_SMULTB:
+    return "SMULTB";
+  case TCCIR_OP_SMULTT:
+    return "SMULTT";
+  case TCCIR_OP_SMLABB:
+    return "SMLABB";
+  case TCCIR_OP_SMLABT:
+    return "SMLABT";
+  case TCCIR_OP_SMLATB:
+    return "SMLATB";
+  case TCCIR_OP_SMLATT:
+    return "SMLATT";
   case TCCIR_OP_FNEG:
     return "FNEG";
   case TCCIR_OP_FCMP:
@@ -176,6 +194,12 @@ const char *tcc_ir_get_op_name(TccIrOp op)
     return "MLA";
   case TCCIR_OP_UMAAL:
     return "UMAAL";
+  case TCCIR_OP_FMA:
+    return "FMA";
+  case TCCIR_OP_FMS:
+    return "FMS";
+  case TCCIR_OP_FNMS:
+    return "FNMS";
   case TCCIR_OP_SWITCH_TABLE:
     return "SWITCH_TABLE";
   case TCCIR_OP_SWITCH_LOAD:
@@ -619,6 +643,27 @@ void tcc_ir_dump_compact(TCCIRState *ir, IRQuadCompact *q, int pc, FILE *out)
     tcc_ir_dump_op(ir, src2, out);
     fprintf(out, op == TCCIR_OP_MLA ? " + " : " + lo+hi ");
     break;
+  case TCCIR_OP_FMA:
+  case TCCIR_OP_FMS:
+  case TCCIR_OP_FNMS:
+    tcc_ir_dump_op(ir, dest, out);
+    fprintf(out, op == TCCIR_OP_FNMS ? " <-- FNMS " : op == TCCIR_OP_FMS ? " <-- FMS " : " <-- FMA ");
+    tcc_ir_dump_op(ir, src1, out);
+    fprintf(out, " * ");
+    tcc_ir_dump_op(ir, src2, out);
+    fprintf(out, op == TCCIR_OP_FNMS ? " - " : op == TCCIR_OP_FMS ? " from " : " + ");
+    break;
+  case TCCIR_OP_SMLABB:
+  case TCCIR_OP_SMLABT:
+  case TCCIR_OP_SMLATB:
+  case TCCIR_OP_SMLATT:
+    tcc_ir_dump_op(ir, dest, out);
+    fprintf(out, " <-- ");
+    tcc_ir_dump_op(ir, src1, out);
+    fprintf(out, " %s ", tcc_ir_get_op_name((TccIrOp)op));
+    tcc_ir_dump_op(ir, src2, out);
+    fprintf(out, " + ");
+    break;
   default:
     tcc_ir_dump_op(ir, dest, out);
     fprintf(out, " <-- ");
@@ -648,6 +693,13 @@ void tcc_ir_dump_compact(TCCIRState *ir, IRQuadCompact *q, int pc, FILE *out)
     case TCCIR_OP_FUNCCALLVAL:
     case TCCIR_OP_MLA:
     case TCCIR_OP_UMAAL:
+    case TCCIR_OP_FMA:
+    case TCCIR_OP_FMS:
+    case TCCIR_OP_FNMS:
+    case TCCIR_OP_SMLABB:
+    case TCCIR_OP_SMLABT:
+    case TCCIR_OP_SMLATB:
+    case TCCIR_OP_SMLATT:
       break;
     default:
       fprintf(out, " %s ", tcc_ir_get_op_name((TccIrOp)op));

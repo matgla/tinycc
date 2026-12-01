@@ -207,6 +207,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/ir/cfg.c \
 	$(TOP)/source/ir/lifetime.c \
 	$(TOP)/source/ir/bounds.c \
+	$(TOP)/source/ir/capi_check.c \
 	$(TOP)/source/ir/taint.c \
 	$(TOP)/source/ir/regaccess.c \
 	$(TOP)/source/opt/flat/loop/loop_ir_mutate.c \
@@ -303,7 +304,9 @@ UT_MODULE_SRCS := \
 		$(TOP)/source/opt/ra/load_sink.c \
 		$(TOP)/source/opt/ra/phi_const_chain.c \
 		$(TOP)/source/opt/ra/return_sink.c \
+		$(TOP)/source/opt/ra/smulxy_fusion.c \
 		$(TOP)/source/opt/ra/umaal_fusion.c \
+		$(TOP)/source/opt/ra/fma_fusion.c \
 		$(TOP)/source/ir/codegen.c \
 		$(TOP)/source/ir/machine_op.c \
 		$(TOP)/source/machine/tccls.c \
@@ -410,8 +413,10 @@ UT_COVERAGE_ONLY_SRCS := \
 	$(TOP)/source/frontend/gen/core/unused.c \
 	$(TOP)/source/frontend/gen/decl/attribute.c \
 	$(TOP)/source/frontend/gen/decl/btype.c \
+	$(TOP)/source/frontend/gen/decl/c_api.c \
 	$(TOP)/source/frontend/gen/decl/decl.c \
 	$(TOP)/source/frontend/gen/decl/declarator.c \
+	$(TOP)/source/frontend/gen/decl/default_arg.c \
 	$(TOP)/source/frontend/gen/decl/method.c \
 	$(TOP)/source/frontend/gen/decl/module.c \
 	$(TOP)/source/frontend/gen/decl/plain_param.c \

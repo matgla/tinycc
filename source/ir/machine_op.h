@@ -112,7 +112,7 @@ typedef struct MachineOperand
     struct
     {
       int32_t offset;      /* Parent-frame byte offset of the captured variable */
-      int32_t chain_index; /* Index into ir->captured_offsets_list */
+      int32_t chain_index; /* Index into ir->captures */
     } chain;               /* MACH_OP_CHAIN_REL */
   } u;
 } MachineOperand;

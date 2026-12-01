@@ -4,8 +4,8 @@ Trap mode (the default): every check is a test in the generated code and a
 `udf #254` (HardFault on the QEMU board, a UDF stop under ptrace on YasOS).
 Handler mode (-fno-sanitize-trap, -fsanitize-recover, -fno-sanitize-recover):
 the failing side calls __ubsan_handle_* with clang's data record; the runtime
-is yasos libc's ubsan.c, here its copy ubsan_runtime.c (compiled without the
-sanitizer and linked in).  sanitize_cases.c takes the case to run as argv[1];
+is libtcc1's lib/ubsan.c, built here bare-metal without the sanitizer and
+linked in as an object.  sanitize_cases.c takes the case to run as argv[1];
 a case either reaches its "ok" line or traps (or reports).  Off by default,
 and objects without the options are the compiler's ordinary ones.
 """
@@ -41,11 +41,11 @@ RUNS += ["param_bounds_down_ok", "param_bounds_inline_ok", "param_bounds_ok", "p
 
 
 def _runtime(tmp_path):
-    """the handlers (ubsan_runtime.c), built bare-metal without -fsanitize"""
+    """the handlers (lib/ubsan.c), built bare-metal without -fsanitize"""
     out = tmp_path / "ubsan_runtime.o"
     if not out.exists():
         proc = subprocess.run([str(TCC), "-ccompat", "-Wall", "-Werror", "-nostdlib", "-fno-pic", "-mno-sb-relative-got",
-                               "-O1", "-c", *INCLUDE_FLAGS, str(CURRENT_DIR / "ubsan_runtime.c"), "-o", str(out)],
+                               "-O1", "-c", *INCLUDE_FLAGS, str(CURRENT_DIR.parent.parent / "lib" / "ubsan.c"), "-o", str(out)],
                               capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr
     return out

@@ -22,6 +22,7 @@ at runtime via the `FLAG()` macro in `opt_pipeline.c`.
 | `opt_disp_fusion` | `-fdisp-fusion` / `-fno-disp-fusion` | O1+ | Legacy | ADD+LOAD/STORE → displacement addressing |
 | `opt_lea_fold` | `-flea-fold` / `-fno-lea-fold` | O1+ | Legacy | LEA Addr[StackLoc]+deref → direct stack slot |
 | `opt_mla_fusion` | `-fmla-fusion` / `-fno-mla-fusion` | O1+ | Legacy | Multiply-accumulate fusion |
+| `fp_contract` | `-ffp-contract=off\|on\|fast` (default `on`), `#pragma STDC FP_CONTRACT` | O1+ | RA (`ra:fma`) | Float product + add/sub -> `vfma`/`vfms`/`vfnms.f32`, one rounding; `on`: within one expression only; FPv4/FPv5 FPU, not `-mfloat-abi=soft`; defines `__ARM_FEATURE_FMA` |
 | `opt_stack_addr_cse` | `-fstack-addr-cse` / `-fno-stack-addr-cse` | O1+ | Legacy | Stack address CSE |
 | `opt_licm` | `-flicm` / `-fno-licm` | O2 | Legacy + Flat-IR | Loop-invariant code motion |
 | `opt_strength_red` | `-fstrength-reduce` / `-fno-strength-reduce` | O1+ | Legacy | Strength reduction for multiply |

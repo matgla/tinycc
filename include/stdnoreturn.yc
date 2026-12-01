@@ -1,0 +1,14 @@
+module stdnoreturn;
+
+/* C11 7.23 <stdnoreturn.h>, obsolescent in C23.  For C only: yasc writes
+   @noreturn, and a yasc-wide `noreturn` would also rewrite
+   __attribute__((noreturn)). */
+
+#pragma yasc c_header begin
+#ifndef __YASC__
+#define noreturn _Noreturn
+#endif
+#pragma yasc c_header end
+
+export public {
+}

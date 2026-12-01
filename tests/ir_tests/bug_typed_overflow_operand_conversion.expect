@@ -1,0 +1,8 @@
+sadd 0 1
+ssub 0 -1
+smul 0 1
+uadd 0 4294967295
+usub 1 4294967097
+umul 0 3
+add 1 1
+addu 1 4294967295

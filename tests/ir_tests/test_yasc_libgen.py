@@ -1,4 +1,4 @@
-"""YasOS libc's libgen.c, written with yasc slices, on QEMU (yasc_libgen_cases.c).
+"""YasOS libc's libgen.yc, written with yasc slices, on QEMU (yasc_libgen_cases.c).
 
 The host unit tests of libs/libc build with gcc, which cannot compile yasc, so
 libgen is tested here: compiled by this tcc with libc's own headers (as the
@@ -30,9 +30,9 @@ def _libgen(tmp_path, opt):
     libc = _libc_dir()
     sysinc = libc.parent.parent / "source" / "sys" / "include"
     obj = tmp_path / f"libgen{opt}.o"
-    proc = subprocess.run([str(TCC), "-Wall", "-Werror", "-nostdinc", f"-I{libc}", f"-I{sysinc}",
+    proc = subprocess.run([str(TCC), "-Wall", "-Werror", "-nostdinc", f"-I{libc / 'include'}", f"-I{sysinc}",
                            f"-I{ROOT / 'include'}", "-U_FORTIFY_SOURCE", *BASE_FLAGS, opt, "-c",
-                           str(libc / "libgen.c"), "-o", str(obj)], capture_output=True, text=True)
+                           str(libc / "libgen.yc"), "-o", str(obj)], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     dis = subprocess.run(["arm-none-eabi-objdump", "-d", str(obj)], capture_output=True, text=True).stdout
     return obj, dis

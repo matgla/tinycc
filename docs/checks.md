@@ -41,7 +41,7 @@ Quick reference:
 ## 1. The safe default, and `-ccompat`
 
 Without options, tcc compiles **yasc**: C23 plus ownership qualifiers
-(`owned`, `view`, `maybe`, ...) for the main file, with `-Wall`, the safe
+(`owned`, `view`, `?`, ...) for the main file, with `-Wall`, the safe
 default's extra checks (the table in section 2) and the unsafe C errors on.
 Headers stay regular C unless they say `#pragma yasc`, so libc's headers
 keep working. The yasc tutorial explains the dialect.
@@ -63,7 +63,7 @@ int main(int argc, char **argv)
 $ tcc -c plain.c
 plain.c:6: error: implicit declaration of function 'count'
 plain.c:3: error: plain pointer in yasc: say owned or view for 'argv'
-plain.c:3: note: the function only borrows 'argv': write '* view'
+plain.c:3: note: the function only borrows 'argv': write '*view'
 ```
 
 **`-ccompat`** compiles regular C, as tcc always did: no yasc, no extra
@@ -128,7 +128,7 @@ stringop-overflow, format-overflow, format-truncation,
 alloc-size-larger-than, free-nonheap-object, mismatched-dealloc.
 
 **`-Wextra`**: sign-compare, type-limits, implicit-fallthrough, empty-body,
-and with `-Wall` or `-Wunused` also unused-parameter and
+override-init, and with `-Wall` or `-Wunused` also unused-parameter and
 unused-but-set-parameter.
 
 **`-Wunused`**: the unused-* checks of `-Wall`.
@@ -137,7 +137,7 @@ unused-but-set-parameter.
 
 | Check | What | |
 |---|---|---|
-| `lifetime` | yasc ownership, `maybe`, `out`, borrows (section 5) | warning |
+| `lifetime` | yasc ownership, `?`, `out`, borrows (section 5) | warning |
 | `uninitialized`, `maybe-uninitialized` | a variable read before it is set: yasc enforces initialization (section 5) | **error** |
 | `dangling-pointer` | a local's address that outlives the function | warning |
 | `null-dereference` | a load or store the optimizer proves is at address 0 | warning |
@@ -150,6 +150,7 @@ unused-but-set-parameter.
 | `conversion`, `sign-conversion` | an implicit conversion that may change the value or its sign | warning |
 | `shadow` | a declaration hiding another of the same name | warning |
 | `missing-prototypes` | a global function defined with no declaration before it | warning |
+| `override-init` | an initializer element replacing an earlier one (a union's other member) | warning |
 | `pointer-arith`, `cast-qual`, `cast-align` | `void *` arithmetic, a cast dropping `const`, a cast to a stricter alignment | warning |
 | `write-strings` | a string literal is `const char[]`: `char *p = "x"` is a discarded-qualifiers error | warning |
 | `alloc-mul-overflow` | an allocation size that is a multiplication which may overflow | warning |
@@ -710,8 +711,9 @@ void fill(char *d, size_t n) __attribute__((access(write_only, 1, 2)));
 
 - `null_terminated_string_arg(n)`: argument n's NUL has to be inside its
   buffer (the closest member). Before the call, `__tcc_fortify_str(p, size)`
-  ends the program through `__chk_fail` when there is none; a null pointer
-  passes. A literal or a `const` array is not checked, and a local buffer
+  ends the program through `__chk_fail` when there is none (libtcc1's, weak:
+  "*** buffer overflow detected ***: terminated" through write(2), then
+  abort; a program's or a C library's own wins); a null pointer passes. A literal or a `const` array is not checked, and a local buffer
   whose bytes the function wrote is dropped from `-O1`.
 - `access(mode, ref, size)`: argument `size` elements of argument ref's
   pointed-to type fit its buffer (the whole object): `cmp` + `udf #254`
@@ -728,6 +730,33 @@ or with `-ffortify`; `-fno-fortify` turns it off (a check per call: 2
 instructions for a size, a call for a string).  YasOS libc's `libgen.h`
 declares `dirname` and `basename` this way.
 
+### strcpy, strcat, sprintf: checked by name
+
+No argument gives their destination's size, so no attribute can say it:
+with fortify on, tcc knows the C library's `strcpy`, `stpcpy`, `strcat`,
+`sprintf` and `vsprintf` by name (gcc's builtin knowledge; not a `static`
+one, not one this unit defines, not under `-fno-builtin`).  Where the
+caller names the destination (its object's size, the closest member):
+
+- `strcpy` / `stpcpy` / `strcat`: before the call (whose arguments, checks
+  and yasc contract stay those of the plain call) libtcc1's
+  `__tcc_fortify_strcpy(src, size)` / `__tcc_fortify_strcat(dst, src,
+  size)` end the program through `__chk_fail` when the string (and, for
+  strcat, what is there already) does not fit.  A literal known to fit, or
+  `""` appended, costs nothing.
+- `sprintf` / `vsprintf`: the call becomes `__builtin___sprintf_chk` with
+  that size -- the plain function when the output provably fits, else
+  libtcc1's `__tcc_sprintf_chk` / `__tcc_vsprintf_chk`, which format into the
+  size and end the program when the output needed more (nothing past the
+  destination is written).  The arguments are converted as the plain
+  call's.
+
+A constant size that does not fit gets one warning: the check's (`... the
+call ends the program`), not the plain function's `-Wstringop-overflow` as
+well.  yasos libc also marks these functions `yasc_unsafe`: yasc code calls
+them inside `unsafe` only (`-Wyasc-unsafe-call`, with the fix-it to
+`strlcpy(d, s, sizeof d)` / `snprintf(d, sizeof d, ...)`).
+
 ## 5. Flow checks
 
 These follow every path through a function (`if`, loops, `goto`, early
@@ -737,7 +766,7 @@ depend on `-O`.
 ### yasc ownership: `-Wlifetime`
 
 In yasc, each pointer says whether it owns its target, and the checks hold
-the code to it: leaks, double frees, use after free, a `maybe` pointer
+the code to it: leaks, double frees, use after free, a `?` pointer
 dereferenced untested, a borrow outliving its owner, a handle never closed.
 With YasOS libc's headers, whose allocators carry the attributes:
 
@@ -745,16 +774,16 @@ With YasOS libc's headers, whose allocators carry the attributes:
 #include <stdlib.h>
 #include <string.h>
 
-char * owned maybe dup_upper(const char * view s)
+char *?owned dup_upper(const char *s)
 {
-  char * owned maybe d = malloc(strlen(s) + 1);
+  char *?owned d = malloc(strlen(s) + 1);
   strcpy(d, s);
   return d;
 }
 
 void twice(void)
 {
-  char * owned maybe p = malloc(4);
+  char *?owned p = malloc(4);
   free(p);
   free(p);
 }
@@ -762,7 +791,7 @@ void twice(void)
 
 ```
 $ tcc -c own2.c
-own2.c:7: warning: a pointer that may be null is passed as argument 1 of 'strcpy', which is not maybe
+own2.c:7: warning: a pointer that may be null is passed as argument 1 of 'strcpy', which is not '?'
 own2.c:15: warning: 'p' is freed twice
 own2.c:14: note: 'p' was freed here
 ```
@@ -772,11 +801,11 @@ dialect). [The yasc tutorial](../examples/yasc/README.md) teaches it
 chapter by chapter: chapter 3 lists every mistake it catches, chapter 10
 covers arrays of owned pointers and file-descriptor handles. Converting C
 code is helped by the plain-pointer error's note, which says whether the
-body frees the pointer (`* owned`), only borrows it (`* view`) or tests it
-for null (`maybe`), with a fix-it (section 8).
+body frees the pointer (`*owned`), only borrows it (`*view`) or tests it
+for null (`?`), with a fix-it (section 8).
 
 A parameter says what it does with what it points to, before its type:
-nothing (or `in`) reads it -- the target of a `T * view` parameter is
+nothing (or `in`) reads it -- the target of a `T *view` parameter is
 const -- `inout` reads and writes it, `out` writes it before it reads it.
 Writing a read-only target is an error in yasc, so is handing it to a
 pointer that may write it.  `out` is checked in the body: `'*p' is read
@@ -786,10 +815,10 @@ view / maybe / drop / borrows) are an error: `'f' is declared again with
 another yasc contract: parameter 1 ('p') differs in ...`.
 
 A pointer handed back through an out parameter says where it points the
-same way a result does: `long strtol(const char * view s, out char *
-borrows(s) * view maybe end, int base)`.  The callee may store a pointer
+same way a result does: `long strtol(const char *s, out char *
+borrows(s) *?end, int base)`.  The callee may store a pointer
 into `s` through `end` (any other view parameter stored there still
-escapes), and the caller's `char * view e` whose address it passed borrows,
+escapes), and the caller's `char *view e` whose address it passed borrows,
 after the call, from the owned variable passed for `s` -- `free(buf)` then
 `*e` is reported as a use after free.  Only an `out` parameter's target
 says it (an in/out one may hand back what it read).  A callee in the same
@@ -813,8 +842,8 @@ In yasc (under `-Wlifetime`: the safe default, where only `unsafe { }`
 lowers it) every local has a value before anything can see it:
 
 ```c
-void fill(out int * view p);
-void keep(int * view p);
+void fill(out int *p);
+void keep(int *p);
 
 int f(int c)
 {
@@ -845,6 +874,11 @@ init.c:14: error: 'x' may be used uninitialized: yasc wants a value on every pat
   is only stored through (`ckd_add(&r, a, b)`), which writes it.
 - An array, a struct, a union or a complex value, whose later stores the
   check does not follow, needs an initializer.
+- An initializer may not read the variable it initializes: `int x = x + 1;`
+  and `u = { .value = v, .parts = { .imag = -u.parts.imag } }` are errors
+  (the member is not set yet, and the elements are evaluated in no set
+  order). Its address (`void *p = &p;`), `sizeof`, and a call whose result
+  the callee writes straight into it are not reads.
 - `T x = undefined;` declares an automatic local with no value on purpose
   and emits no code: the array or struct is filled later, or the scalar's
   address may go somewhere before it has a value (`sscanf(s, "%d", &n)`).
@@ -902,19 +936,42 @@ flow.c:27: warning: a null pointer is dereferenced
 certain one; a local whose address is taken is not followed. The safe
 default is yasc, which enforces initialization (above): there both are
 errors. A variable declared in a loop body
-is uninitialised again at each iteration.
+is uninitialised again at each iteration. A local read in its own initializer
+(`int n = n + 1;`, `struct pt p = { .x = 1, .y = p.x };`) is reported by
+`-Wuninitialized` too.
+
+**`-Woverride-init`** (in `-Wextra` and the safe default): an initializer
+element naming bits an earlier one already set loses the earlier value:
+`{ .x = 1, .x = 2 }`, `{ [2] = 1, [1] = 2, 3 }` (the `3` lands on `[2]`). A
+union holds only the member initialized last, so `{ .i = v, .p.hi = 3 }`
+drops `.i` although the two share no byte, and in
+`{ .value = v, .parts = { .imag = 1 } }` `.parts.real` is zero, not
+`v`'s real part. Bit-fields count bits: `{ .a = 1, .b = 2 }` in one storage
+unit is fine.
 
 **`-Wreturn-local-addr`, `-Wdangling-pointer`:** `return &local;` (line 15, `-Wall`) and `saved = &local;` with `saved` a
 global (line 21, the safe default). A store through a parameter
 (`*slot = &local`) is reported too; a global cleared again before the
 function returns is not. In yasc the address is followed through a call
 whose result borrows from the argument it went to: `return f(buf);` with
-`char * borrows(p) f(char * view p)` (or the elision) is reported.
+`char *borrows(p) f(char *p)` (or the elision) is reported.
+
+**borrows(frame):** `alloca(n)` / `__builtin_alloca(n)` is an address in the
+caller's frame, as `&local` is, in C and in yasc: returning it, returning a
+variable holding it, storing it in a global or through a parameter are the
+reports above. A yasc view result declared `borrows(frame)` is the same:
+`void *borrows(frame) alloca(size_t size)` (libc's, an alias of
+`__builtin_alloca`). It names no parameter and no static memory; alone it is
+writable, as a local array is (other view results are read-only unless
+`inout`). No function with a body has such a result -- it would point into
+its own frame, gone at the return -- so it is a builtin's, through an alias.
+A parameter called `frame` is still `borrows(frame)`'s source. Tests:
+`tests/ir_tests/test_yasc_borrows_frame.py`.
 
 **`-Wnull-dereference`:** `*p` with `p` null (line 27). This check runs after optimisation, so it
 finds more at `-O1` and up (a callee returning null, once inlined), and its
 results may differ by level. In yasc, `-Wlifetime` reports a dereference of
-anything declared `maybe`, at every level.
+anything declared `?`, at every level.
 
 ### Released pointers: `-Wuse-after-free`
 
@@ -1094,7 +1151,7 @@ fix-it:"fix.c":{6:14-6:14}:", sizeof buf"
 Fix-its are given for `sprintf`/`vsprintf`/`strcpy`/`strcat` into an
 object of known size (bounded call), for deprecated libc functions with a
 replacement, for yasc's "write move(p)", and for a plain pointer in yasc
-(the `* owned` / `* view` / `maybe` the body implies).
+(the `*owned` / `*view` / `*?` the body implies).
 
 ## 9. Stack budgets
 
@@ -1193,8 +1250,8 @@ executes `udf #254`. On the board that is a fault; under a debugger
 tcc -fsanitize=undefined prog.c -o prog
 ```
 
-**Handler mode** calls libc's `__ubsan_handle_*` (clang's ABI, in YasOS
-libc's `ubsan.c`), which prints the place and the values on stderr:
+**Handler mode** calls `__ubsan_handle_*` (clang's ABI, tinycc's
+`lib/ubsan.c` in libtcc1.a), which prints the place and the values on stderr:
 
 | Option | After a report |
 |---|---|
@@ -1243,9 +1300,9 @@ traps.
 ### Stack smashing: `-fstack-protector`, `-strong`, `-all`, `-explicit`
 
 A canary below the saved registers, checked on return; a mismatch calls
-`__stack_chk_fail` (libc's, which aborts). Which functions get one follows
-gcc's rules: `-fstack-protector` covers functions with character buffers
-or `alloca`, `-strong` also any local array or local whose address is
+`__stack_chk_fail` (libtcc1's `lib/ssp.c`, which aborts). Which functions get
+one follows gcc's rules: `-fstack-protector` covers functions with character
+buffers or `alloca`, `-strong` also any local array or local whose address is
 taken, `-all` every function, and `-explicit` only the functions marked
 `__attribute__((stack_protect))`. A protected function makes no tail call.
 `__attribute__((no_stack_protector))` exempts one function from any of

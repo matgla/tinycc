@@ -26,6 +26,7 @@
 #undef V_CMP_REG_T2
 #include "../backend/arch/arm/thumb/thop_coproc.c"
 #include "../backend/arch/arm/thumb/thop_dsp.c"
+#undef TH_DSP_DEF
 #include "../backend/arch/arm/thumb/thop_extend.c"
 #undef THOP_EXTEND_FN
 #undef V_EXTEND_T16

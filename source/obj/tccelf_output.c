@@ -235,7 +235,13 @@ static int tcc_write_elf_file(TCCState *s1, const char *filename, int phnum, Elf
     ret = tcc_output_elf(s1, f, phnum, phdr);
   else
     ret = tcc_output_binary(s1, f);
-  fclose(f);
+  /* The writers ignore fwrite's result; the stream's error flag is sticky,
+     so a short write (full disk, file size limit) shows up here. */
+  if (fflush(f) || ferror(f)) {
+    ret = tcc_error_noabort("could not write '%s': %s", filename, strerror(errno));
+    fclose(f);
+  } else if (fclose(f))
+    ret = tcc_error_noabort("could not write '%s': %s", filename, strerror(errno));
   /* A writer that reported errors left a half-valid image; never leave it
      where a build would install it. */
   if (ret < 0 || (ret && s1->nb_errors))

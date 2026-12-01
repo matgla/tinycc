@@ -162,6 +162,7 @@ typedef struct {
   uint8_t base_is_stack;
   uint8_t scale;
   uint8_t sx;        /* sign-extending narrow read */
+  uint8_t ptr_obj;   /* the read carried IROP_AUX_ALIAS_PTR: a pointer object */
 } ILoadEntry;
 
 typedef struct {
@@ -635,7 +636,7 @@ static int iload_find(const GLoadState *st, int32_t base_vr, int32_t idx_imm,
 
 static void iload_track_ex(GLoadState *st, int32_t base_vr, int base_is_stack,
                            int32_t base_off, int32_t idx_imm, int32_t idx_vr,
-                           int scale, int btype, int sx, int32_t result_vr)
+                           int scale, int btype, int sx, int32_t result_vr, int ptr_obj)
 {
   if (st->ilcount >= ILOAD_MAX)
     return;
@@ -649,12 +650,33 @@ static void iload_track_ex(GLoadState *st, int32_t base_vr, int base_is_stack,
   e->base_off = base_off;
   e->base_is_stack = (uint8_t)base_is_stack;
   e->scale = (uint8_t)scale;
+  e->ptr_obj = (uint8_t)ptr_obj;
 }
 
 static void iload_track(GLoadState *st, int32_t base_vr, int32_t idx_imm, int32_t idx_vr,
-                        int scale, int btype, int sx, int32_t result_vr)
+                        int scale, int btype, int sx, int32_t result_vr, int ptr_obj)
 {
-  iload_track_ex(st, base_vr, 0, 0, idx_imm, idx_vr, scale, btype, sx, result_vr);
+  iload_track_ex(st, base_vr, 0, 0, idx_imm, idx_vr, scale, btype, sx, result_vr, ptr_obj);
+}
+
+/* A store of a non-pointer scalar object cannot legally modify a pointer
+ * object (C11 6.5p7): tracked reads of pointer objects survive a store whose
+ * lvalue carries IROP_AUX_ALIAS_PTR (tcc_ir_put; -fno-strict-aliasing and
+ * union members never mark), as in LICM's field-pointer hoist. */
+static int iload_spared(const ILoadEntry *e, int store_nonptr)
+{
+  return store_nonptr && e->ptr_obj;
+}
+
+/* a write to unknown memory: only the reads the store's class keeps apart stay */
+static void iload_kill_unplaced(GLoadState *st, int store_nonptr)
+{
+  for (int k = 0; k < st->ilcount; k++) {
+    if (iload_spared(&st->iloads[k], store_nonptr))
+      continue;
+    st->iloads[k] = st->iloads[--st->ilcount];
+    k--;
+  }
 }
 
 static void iload_remove_vr(GLoadState *st, int32_t vr)
@@ -742,10 +764,12 @@ static void ptr_state_kill_for_addrtaken_def(TCCIRState *ir, GLoadState *st, int
 
 /* -fyasc-facts: a store through STORE_BASE (a parameter, a variable): the
    tracked loads an exclusive parameter keeps apart from it stay, the rest go */
-static void iload_keep_apart(GLoadState *st, int32_t store_base, LcseDefCounts *dc)
+static void iload_keep_apart(GLoadState *st, int32_t store_base, LcseDefCounts *dc, int store_nonptr)
 {
   for (int k = 0; k < st->ilcount; k++)
   {
+    if (iload_spared(&st->iloads[k], store_nonptr))
+      continue;
     if (store_base >= 0 && st->iloads[k].base_vr != store_base && tcc_ir_yf_alias_apart(dc->yf, st->iloads[k].base_vr, store_base))
     {
       dc->yf_hits++;
@@ -759,11 +783,13 @@ static void iload_keep_apart(GLoadState *st, int32_t store_base, LcseDefCounts *
 /* different base_vr killed conservatively: distinct TEMPs may alias the same memory
    (unless -fyasc-facts says one is an exclusive parameter's and the other not) */
 static void iload_kill_for_store(GLoadState *st, int32_t store_base_vr, int store_lo, int store_hi,
-                                 LcseDefCounts *dc)
+                                 LcseDefCounts *dc, int store_nonptr)
 {
   for (int k = 0; k < st->ilcount; k++) {
     const ILoadEntry *e = &st->iloads[k];
     int kill = 0;
+    if (iload_spared(e, store_nonptr))
+      continue;
     if (e->base_vr != store_base_vr && dc && dc->yf && tcc_ir_yf_alias_apart(dc->yf, e->base_vr, store_base_vr)) {
       dc->yf_hits++;
       continue;
@@ -781,6 +807,47 @@ static void iload_kill_for_store(GLoadState *st, int32_t store_base_vr, int stor
       k--;
     }
   }
+}
+
+/* `B <- v STORE_INDEXED idx` makes v the value a later LOAD_INDEXED of the same
+ * (B, idx, scale, width) reads: track it as that load's result.  The base and
+ * index follow the LOAD_INDEXED rules (single-def index TEMP, a PARAM base
+ * with no defs); the value is a plain TEMP at a full-register width, so the
+ * reload has nothing to truncate or extend. */
+static void iload_track_stored(IRSSAOptCtx *ctx, GLoadState *st, IRQuadCompact *q, const LcseDefCounts *dc)
+{
+  TCCIRState *ir = ctx->ir;
+  IROperand base = tcc_ir_op_get_dest(ir, q);
+  IROperand src = tcc_ir_op_get_src1(ir, q);
+  IROperand idx = tcc_ir_op_get_src2(ir, q);
+  IROperand sc = tcc_ir_op_get_scale(ir, q);
+  int32_t base_vr = irop_get_vreg(base);
+  int32_t svr = irop_get_vreg(src);
+  int btype = irop_get_btype(base);
+  if (base.tag != IROP_TAG_VREG || base.is_lval || irop_is_local(base) || base_vr < 0 ||
+      tcc_ir_access_is_volatile(ir, base))
+    return;
+  int bt = TCCIR_DECODE_VREG_TYPE(base_vr);
+  if (bt == TCCIR_VREG_TYPE_PARAM ? !lcse_base_stable(dc, base_vr)
+                                  : (bt != TCCIR_VREG_TYPE_TEMP && bt != TCCIR_VREG_TYPE_VAR))
+    return;
+  if (btype != IROP_BTYPE_INT32 && btype != IROP_BTYPE_FLOAT32)
+    return;
+  if (src.tag != IROP_TAG_VREG || src.is_lval || svr < 0 || TCCIR_DECODE_VREG_TYPE(svr) != TCCIR_VREG_TYPE_TEMP ||
+      irop_get_btype(src) != btype)
+    return;
+  if (!irop_is_immediate(sc))
+    return;
+  int32_t idx_vr = -1;
+  if (!irop_is_immediate(idx)) {
+    idx_vr = irop_get_vreg(idx);
+    if (idx_vr < 0 || TCCIR_DECODE_VREG_TYPE(idx_vr) != TCCIR_VREG_TYPE_TEMP || idx.is_lval ||
+        irop_is_local(idx) || irop_is_llocal(idx))
+      return;
+    if (ssa_opt_def_total(ssa_opt_vinfo(ctx, idx_vr)) != 1)
+      return;
+  }
+  iload_track(st, base_vr, idx_vr < 0 ? irop_get_imm32(idx) : 0, idx_vr, irop_get_imm32(sc), btype, 0, svr, 0);
 }
 
 /* Stack provenance of an ILoadEntry base, for the case
@@ -1350,15 +1417,16 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
               store_to_stack = 1;
           }
 
+          int store_nonptr = irop_access_alias_ptr(dest);
           if (store_to_stack)
             iload_kill_for_stack_store(ctx, st, store_base_vr, store_lo, store_hi);
           else if (can_check)
-            iload_kill_for_store(st, store_base_vr, store_lo, store_hi, (LcseDefCounts *)dc);
+            iload_kill_for_store(st, store_base_vr, store_lo, store_hi, (LcseDefCounts *)dc, store_nonptr);
           else if (dc->yf && dest.tag == IROP_TAG_VREG && store_base_vr >= 0 &&
                    (dest.is_lval || q->op == TCCIR_OP_STORE_INDEXED))
-            iload_keep_apart(st, store_base_vr, (LcseDefCounts *)dc); /* -fyasc-facts */
+            iload_keep_apart(st, store_base_vr, (LcseDefCounts *)dc, store_nonptr); /* -fyasc-facts */
           else
-            st->ilcount = 0;
+            iload_kill_unplaced(st, store_nonptr);
         }
       }
 
@@ -1608,9 +1676,11 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         /* -fyasc-facts: a store through a parameter or variable keeps the
            loads an exclusive parameter keeps apart from it */
         if (dc->yf && dest.tag == IROP_TAG_VREG && (dest.is_lval || q->op == TCCIR_OP_STORE_INDEXED))
-          iload_keep_apart(st, irop_get_vreg(dest), (LcseDefCounts *)dc);
+          iload_keep_apart(st, irop_get_vreg(dest), (LcseDefCounts *)dc, irop_access_alias_ptr(dest));
         else
-          st->ilcount = 0;
+          iload_kill_unplaced(st, irop_access_alias_ptr(dest));
+        if (q->op == TCCIR_OP_STORE_INDEXED)
+          iload_track_stored(ctx, st, q, dc);
       }
       continue;
     }
@@ -1627,7 +1697,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
           st->scount = 0;
           st->gscount = 0;
           st->tvcount = 0;
-          st->ilcount = 0;
+          iload_kill_unplaced(st, irop_access_alias_ptr(qdest));
           /* vslot survives: a non-address-taken local can't be the pointee of an arbitrary `*T` write */
           continue;
         }
@@ -1732,6 +1802,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
       int il_scale = irop_get_imm32(idx_sc);
       int il_btype = irop_get_btype(idx_dest);
       int il_sx = lcse_sx(idx_dest);
+      int il_ptr_obj = irop_access_alias_ptr(idx_base);
 
       /* forward a tracked stack store into a LOAD_INDEXED whose base resolves to LEA(StackLoc[N]) (scale-0 byte-offset form; helper enforces scale==0, const idx) */
       if (!ctx->no_stack_fwd) {
@@ -1788,12 +1859,13 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         tcc_ir_set_src1(ir, i, new_src);
         tcc_ir_set_src2_none(ir, i);
         iload_track_ex(st, il_base_vr, il_base_is_stack, il_base_off, il_idx,
-                       il_idx_vr, il_scale, il_btype, il_sx, il_dest_vr);
+                       il_idx_vr, il_scale, il_btype, il_sx, il_dest_vr,
+                       il_ptr_obj && st->iloads[found].ptr_obj);
         changes++;
         continue;
       }
       iload_track_ex(st, il_base_vr, il_base_is_stack, il_base_off, il_idx,
-                     il_idx_vr, il_scale, il_btype, il_sx, il_dest_vr);
+                     il_idx_vr, il_scale, il_btype, il_sx, il_dest_vr, il_ptr_obj);
       continue;
     }
 
@@ -1881,11 +1953,13 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
             q->op = TCCIR_OP_ASSIGN;
             tcc_ir_set_src1(ir, i, new_src);
             tcc_ir_set_src2_none(ir, i);
-            iload_track(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx, dest_vr);
+            iload_track(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx, dest_vr,
+                        irop_access_alias_ptr(src1) && st->iloads[found].ptr_obj);
             changes++;
             continue;
           }
-          iload_track(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx, dest_vr);
+          iload_track(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx, dest_vr,
+                      irop_access_alias_ptr(src1));
         }
       }
     }

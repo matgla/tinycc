@@ -34,6 +34,24 @@ def test_kernel_validator_overwritten_zeroing():
     assert not scalar_stores, f"overwritten zero stores survived: {scalar_stores}"
 
 
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_regpair_return_pack64(opt):
+    """An 8-byte struct comes back in r0/r1 with its halves computed there, and
+    the low word of a widening multiply is a 32-bit `mul`."""
+    funcs = _disassemble(_compile("bug_regpair_return_pack64", [opt], ROOT / "tests/ir_tests"))
+    text = {n: " | ".join(f"{m} {a}" for m, a in funcs[n]) for n in funcs}
+    for name in ("umull_lo", "smull_lo"):
+        assert not _count_mnem_regex(funcs[name], r"^[us]mull"), text[name]
+        assert not _count_mnem_regex(funcs[name], r"^movs?(\.[nw])?$"), text[name]
+    assert _count_mnem_regex(funcs["umull_hi"], r"^umull"), text["umull_hi"]
+    assert not _count_mnem_regex(funcs["pack"], r"^movs?(\.[nw])?$"), text["pack"]
+    # nsec, a truncated u64 product, lands in r1 where the return reads it
+    ts = funcs["now_ts"]
+    muls = [k for k, (m, a) in enumerate(ts) if re.match(r"^muls?(\.w)?$", m) and a.startswith("r1,")]
+    assert muls, text["now_ts"]
+    assert not any(re.match(r"^movs?(\.[nw])?$", m) and a.startswith("r1,") for m, a in ts[muls[-1]:]), text["now_ts"]
+
+
 def _compile(name, extra_cflags=(), src_dir=None):
     """Cross-compile a case in asm/<name>.c (or <src_dir>/<name>.c) to an object file."""
     src = (src_dir or ASM_DIR) / f"{name}.c"
@@ -617,7 +635,8 @@ def test_has_builtin():
     answer into a name to choose a libm import.
     """
     funcs = _disassemble(_compile("has_builtin"))
-    assert _count_mnem_regex(funcs["swap16"], r"^rev16") == 1, f"swap16: {funcs['swap16']}"
+    # one byte reverse, inline (bswap16 is rev + lsr #16 since 2026-11-30)
+    assert _count_mnem_regex(funcs["swap16"], r"^rev(16)?\b") == 1, f"swap16: {funcs['swap16']}"
     assert _count_mnem_regex(funcs["swap32"], r"^rev ") == 1, f"swap32: {funcs['swap32']}"
     assert ("movs", "r0, #10") in funcs["answers"], f"answers: {funcs['answers']}"
 
@@ -2952,6 +2971,29 @@ def test_ptr_silent_store_drops_unchanged_word():
     assert len([m for m, _ in funcs["clear_range"] if m.startswith("ldr")]) == 2, funcs["clear_range"]
     assert len(stores("restore_after")) == 2, funcs["restore_after"]
     assert len(stores("restore_call")) == 2, funcs["restore_call"]  # global_p, then *p
+
+
+def _masks_loads(fn):
+    return [o for m, o in fn if m.startswith("ldr") and o.endswith(", #4]")]
+
+
+def test_load_cse_keeps_pointer_load_across_nonpointer_store():
+    """kernel-bitmap-helpers-out-of-line-overhead: setRangeValue expanded with
+    value == true reloaded b->masks and the word after `masks[i] = w`.  A
+    uint32_t store cannot modify a uint32_t * object (C11 6.5p7): one masks
+    load, one word load, one store.  A union member, a char store and a
+    pointer-typed store keep the reload, and so does -fno-strict-aliasing."""
+    funcs = _disassemble(_compile("bug_load_cse_alias_class", src_dir=ASM_DIR.parent))
+    fill = funcs["fill"]
+    assert len(_masks_loads(fill)) == 1, fill
+    assert len([m for m, _ in fill if m.startswith("ldr")]) == 2, fill
+    assert len([m for m, _ in fill if m.startswith("str")]) == 1, fill
+    for name in ("via_union", "via_char", "via_ptr_store"):
+        assert len(_masks_loads(funcs[name])) == 2, (name, funcs[name])
+    word = funcs["word_reload"]  # masks once, the word it points at twice
+    assert len([m for m, _ in word if m.startswith("ldr")]) == 3, word
+    loose = _disassemble(_compile("bug_load_cse_alias_class", ("-fno-strict-aliasing",), src_dir=ASM_DIR.parent))
+    assert len(_masks_loads(loose["fill"])) == 2, loose["fill"]
 
 
 @pytest.mark.parametrize("opt", ["-O1", "-Os"])

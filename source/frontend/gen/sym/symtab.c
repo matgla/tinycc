@@ -802,6 +802,12 @@ static int sym_is_pointer_node(Sym *s)
  * kept on global_stack to the end of the TU and pointer nodes live as long. */
 #define PARK_VOLATILE 0x80000000 /* in ParkedParam.v: a.param_volatile */
 #define PARK_SCOPED 0x40000000   /* in ParkedParam.v: sym_scope is 1 */
+#define PARK_C 0x20000000        /* in ParkedParam.v: yasc YASC_PARAM_C (SYM_FIELD's bit, never kept) */
+#define PARK_OUTMAYBE 0x08000000 /* in ParkedParam.v: yasc YASC_PARAM_OUTMAYBE (above any name) */
+#define PARK_OK0 0x04000000      /* ... YASC_PARAM_OK0: takes(p, ok: 0) */
+#define PARK_OKGE 0x02000000     /* ... YASC_PARAM_OKGE: takes(p, ok: >= 0) */
+#define PARK_SEL 0x01000000      /* ... YASC_PARAM_SEL: p ? borrows(p) : ... chooses the result */
+#define PARK_QCONST 0x10000000   /* ... YASC_PARAM_QCONST: const? */
 
 typedef struct ParkedParam
 {
@@ -895,7 +901,7 @@ ST_FUNC void sym_park_proto(Sym *s, Sym *stack_before)
       (s->type.t & (VT_STATIC | VT_INLINE | VT_TYPEDEF)) || s->r != (VT_CONST | VT_SYM) || s->c || s->sym_scope ||
       s->vreg || s->asm_label || s->a.attr_facts)
     return;
-  if (f->v != SYM_FIELD || f->r || f->c || f->vreg != -1 || f->prev_tok || !park_type_ok(&f->type))
+  if (f->v != SYM_FIELD || f->r || f->c || f->vreg != -1 || f->prev_tok || f->a.attr_facts || !park_type_ok(&f->type))
     return;
   for (p = f->next; p; p = p->next, n++)
     if (!(p->v & SYM_FIELD) || p->r != (VT_LOCAL | VT_LVAL) || p->c || (unsigned)p->sym_scope > 1 ||
@@ -954,7 +960,10 @@ ST_FUNC void sym_park_proto(Sym *s, Sym *stack_before)
   rec->nb_params = n;
   for (p = f->next, i = 0; p; p = p->next, i++)
   {
-    rec->params[i].v = (p->v & ~SYM_FIELD) | (p->a.param_volatile ? PARK_VOLATILE : 0) | (p->sym_scope ? PARK_SCOPED : 0);
+    rec->params[i].v = (p->v & ~SYM_FIELD) | (p->a.param_volatile ? PARK_VOLATILE : 0) | (p->sym_scope ? PARK_SCOPED : 0) |
+                       ((p->yasc & YASC_PARAM_C) ? PARK_C : 0) | ((p->yasc & YASC_PARAM_OUTMAYBE) ? PARK_OUTMAYBE : 0) |
+                       ((p->yasc & YASC_PARAM_OK0) ? PARK_OK0 : 0) | ((p->yasc & YASC_PARAM_OKGE) ? PARK_OKGE : 0) |
+                       ((p->yasc & YASC_PARAM_SEL) ? PARK_SEL : 0) | ((p->yasc & YASC_PARAM_QCONST) ? PARK_QCONST : 0);
     rec->params[i].type = p->type;
   }
 
@@ -1036,7 +1045,12 @@ ST_FUNC Sym *sym_unpark(TokenSym *ts)
     ParkedParam *pr = &rec->params[i];
     p = sym_malloc();
     memset(p, 0, sizeof *p);
-    p->v = (pr->v & ~(PARK_VOLATILE | PARK_SCOPED)) | SYM_FIELD;
+    p->v = (pr->v & ~(PARK_VOLATILE | PARK_SCOPED | PARK_C | PARK_OUTMAYBE | PARK_OK0 | PARK_OKGE | PARK_SEL |
+                      PARK_QCONST)) |
+           SYM_FIELD;
+    p->yasc = ((pr->v & PARK_C) ? YASC_PARAM_C : 0) | ((pr->v & PARK_OUTMAYBE) ? YASC_PARAM_OUTMAYBE : 0) |
+              ((pr->v & PARK_OK0) ? YASC_PARAM_OK0 : 0) | ((pr->v & PARK_OKGE) ? YASC_PARAM_OKGE : 0) |
+              ((pr->v & PARK_SEL) ? YASC_PARAM_SEL : 0) | ((pr->v & PARK_QCONST) ? YASC_PARAM_QCONST : 0);
     p->type = pr->type;
     p->r = VT_LOCAL | VT_LVAL;
     p->vreg = -1;
@@ -1085,6 +1099,33 @@ ST_FUNC Sym *sym_unpark(TokenSym *ts)
   return s;
 }
 
+/* The Syms pushed on global_stack since its top was ABOVE go under
+ * everything else on it, as if declared at the start of the unit: a type
+ * the compiler makes in the middle of a parameter list (@src()'s,
+ * builtin/misc.c) must not be popped with the list's parameters. */
+ST_FUNC void sym_sink_to_bottom(Sym *above)
+{
+  Sym *top = global_stack, *low;
+  if (top == above)
+    return;
+  for (low = top; low->prev != above; low = low->prev)
+    ;
+  global_stack = above;
+  low->prev = NULL;
+  if (!global_stack)
+  {
+    global_stack = top;
+    gs_bottom = low;
+    return;
+  }
+  if (!gs_bottom)
+    gs_bottom = global_stack;
+  while (gs_bottom->prev)
+    gs_bottom = gs_bottom->prev;
+  gs_bottom->prev = top;
+  gs_bottom = low;
+}
+
 /* End of TU: drop the records of the prototypes nothing named. */
 ST_FUNC void sym_parked_free_all(void)
 {
@@ -1110,7 +1151,10 @@ ST_FUNC void sym_heads_free(void)
 /* structure lookup */
 ST_INLN Sym *struct_find(int v)
 {
-  return sym_tag_head(v);
+  Sym *s = sym_tag_head(v);
+  if (!s && (yasc_star_len | yasc_self_ns))
+    s = yasc_star_sym(v, 1);
+  return s;
 }
 
 /* find an identifier */
@@ -1128,6 +1172,9 @@ ST_INLN Sym *sym_find(int v)
     return tcc_predef_protos_armed ? tccgen_predef_proto_find_unseen(v + TOK_IDENT) : NULL;
   if (SYM_IS_PARKED(ts->sym_identifier))
     return sym_unpark(ts);
+  /* a name a yasc `import M *;` brought in: M's export (decl/module.c) */
+  if (!ts->sym_identifier && (yasc_star_len | yasc_self_ns))
+    return yasc_star_sym(v + TOK_IDENT, 0);
   return ts->sym_identifier;
 }
 
@@ -1452,6 +1499,11 @@ ST_FUNC Sym *sym_push(int v, CType *type, int r, int c)
   /* -Wdangling-pointer names the pointer variables it follows */
   if (vreg >= 0 && (type->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && tcc_state->ir && tcc_ir_dp_wanted())
     tcc_ir_dp_add_name(tcc_state->ir, vreg, s);
+  /* ... and the arrays and structs a pointer may still point into after
+     their block */
+  else if (vreg < 0 && local_stack && (r & VT_VALMASK) == VT_LOCAL &&
+           ((type->t & VT_ARRAY) || (type->t & VT_BTYPE) == VT_STRUCT) && tcc_state->ir && tcc_ir_dp_wanted())
+    tcc_ir_dp_add_frame_name(tcc_state->ir, s);
   /* don't record fields or anonymous symbols */
   /* XXX: simplify */
   if (!(v & SYM_FIELD) && (v & ~SYM_STRUCT) < SYM_FIRST_ANOM)
@@ -1473,6 +1525,9 @@ ST_FUNC Sym *sym_push(int v, CType *type, int r, int c)
     s->prev_tok = *ps;
     *ps = s;
     s->sym_scope = local_scope;
+    /* yasc modules: which #include of the main file declared it (module.c) */
+    if (tcc_state->yasc_module && !local_stack && !local_scope)
+      yasc_note_global(v);
     if (s->prev_tok && sym_scope(s->prev_tok) == s->sym_scope)
       tcc_error("redeclaration of '%s'", get_tok_str(v & ~SYM_STRUCT, NULL));
     if (tcc_state->warn_shadow & WARN_ON)
@@ -1501,6 +1556,8 @@ ST_FUNC Sym *global_identifier_push(int v, int t, int c)
       ps = &(*ps)->prev_tok;
     s->prev_tok = *ps;
     *ps = s;
+    if (tcc_state->yasc_module)
+      yasc_note_global(v);
     if (tcc_state->warn_shadow & WARN_ON)
       shadow_record(s);
   }
@@ -1549,7 +1606,9 @@ ST_FUNC void sym_pop(Sym **ptop, Sym *b, int keep)
        * a block-scope struct or function type.  Freed here, a later scope of
        * the same function got the Sym back with another type (ASan with
        * SYM_DEBUG: 41 IR tests).  It goes with the function's outlived
-       * locals instead. */
+       * locals instead -- also what keeps the types a nested function's
+       * captures copied (captured_types) alive until compile_nested_functions
+       * (bug_nested_captured_fnptr_type). */
       sym_free_facts(s);
       dynarray_add(&outlived_locals, &nb_outlived_locals, s);
     }

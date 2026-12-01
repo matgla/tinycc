@@ -9,7 +9,7 @@
  *       no runtime library is needed
  *   tcc -ccompat -fsanitize=undefined -fsanitize-recover=undefined \
  *       03_sanitizers.c -o ub
- *       handler mode: libc's __ubsan_handle_* say what and where on
+ *       handler mode: libtcc1's __ubsan_handle_* say what and where on
  *       stderr, and the program goes on (03_sanitizers.expect)
  *
  * The inputs come from a volatile so that nothing is folded at compile

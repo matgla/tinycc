@@ -12,16 +12,16 @@
 
 struct stack
 {
-  int * owned items;
+  int *owned items;
   int len, cap;
 
   /* no self: stack.create(...) */
-  struct stack * owned maybe create(int cap)
+  struct stack *?owned create(int cap)
   {
-    struct stack * owned maybe s = mem_new(sizeof *s);
+    struct stack *?owned s = mem_new(sizeof *s);
     if (!s)
       return s;
-    int * owned maybe items = mem_new(cap * sizeof(int));
+    int *?owned items = mem_new(cap * sizeof(int));
     if (!items)
     {
       mem_free(s);
@@ -34,7 +34,7 @@ struct stack
   }
 
   /* a view self: it looks, or changes the fields, and never frees */
-  int push(inout struct stack * view self, int v)
+  int push(inout struct stack *self, int v)
   {
     if (self->full())   /* a body may call any method of the struct */
       return -1;
@@ -42,14 +42,14 @@ struct stack
     return 0;
   }
 
-  int pop(inout struct stack * view self) { return self->items[--self->len]; }
+  int pop(inout struct stack *self) { return self->items[--self->len]; }
 
-  int full(const struct stack * view self) { return self->len == self->cap; }
+  int full(struct stack *self) { return self->len == self->cap; }
 
-  int empty(const struct stack * view self) { return self->len == 0; }
+  int empty(struct stack *self) { return self->len == 0; }
 
   /* a drop self: the call consumes the object, as mem_free would */
-  void destroy(drop struct stack * owned self)
+  void destroy(drop struct stack *owned self)
   {
     mem_free(self->items);
     mem_free(self);
@@ -61,24 +61,24 @@ struct range
 {
   int from, to;
   int length(struct range self) { return self.to - self.from; }
-  int contains(const struct range * view self, int v) { return v >= self->from && v < self->to; }
+  int contains(struct range *self, int v) { return v >= self->from && v < self->to; }
 };
 
 int main(void)
 {
-  struct stack * owned maybe s = stack.create(3);
+  struct stack *?owned s = stack.create(3);
   if (!s)
     return 1;
   for (int i = 1; i <= 4; i++)
     if (s->push(i * 10) != 0)
-      printf("full at %d\n", i * 10);
+      @discard(printf("full at %d\n", i * 10));
   while (!s->empty())
-    printf("pop %d\n", s->pop());
+    @discard(printf("pop %d\n", s->pop()));
   s->destroy();   /* s owns nothing now: using it again would be caught */
 
   struct range r = {5, 9};
-  printf("range %d, has 7: %d, has 9: %d\n", r.length(), r.contains(7), r.contains(9));
-  printf("by name: %d\n", range__length(r));
-  printf("blocks left: %d\n", mem_live());
+  @discard(printf("range %d, has 7: %d, has 9: %d\n", r.length(), r.contains(7), r.contains(9)));
+  @discard(printf("by name: %d\n", range__length(r)));
+  @discard(printf("blocks left: %d\n", mem_live()));
   return 0;
 }

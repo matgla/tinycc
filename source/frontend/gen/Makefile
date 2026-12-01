@@ -29,8 +29,11 @@ GEN_SRC = \
 	source/frontend/gen/core/unused.c \
 	source/frontend/gen/decl/attribute.c \
 	source/frontend/gen/decl/btype.c \
+	source/frontend/gen/decl/c_api.c \
 	source/frontend/gen/decl/decl.c \
+	source/frontend/gen/decl/decl_dump.c \
 	source/frontend/gen/decl/declarator.c \
+	source/frontend/gen/decl/default_arg.c \
 	source/frontend/gen/decl/method.c \
 	source/frontend/gen/decl/module.c \
 	source/frontend/gen/decl/plain_param.c \
@@ -74,6 +77,7 @@ GEN_SRC = \
 	source/frontend/gen/type/cast.c \
 	source/frontend/gen/type/compare.c \
 	source/frontend/gen/type/size.c \
+	source/frontend/gen/type/yasc_cast.c \
 	source/frontend/gen/value/load.c \
 	source/frontend/gen/value/longlong.c \
 	source/frontend/gen/value/rodata_rel.c \

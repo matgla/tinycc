@@ -422,6 +422,11 @@ void tcc_ir_mark_return_value_incoming_regs(TCCIRState *ir)
         break;
       if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM)
         break;
+      /* every copy on the way too: an optimizer that folds the root away
+       * (a truncated UMULL narrowed to MUL) leaves the copy computing it */
+      IRLiveInterval *link = tcc_ir_vreg_live_interval(ir, vr);
+      if (link && link->incoming_reg0 < 0)
+        link->incoming_reg0 = 0;
       int found = 0;
       for (int j = i - 1; j >= 0; j--)
       {
@@ -955,6 +960,17 @@ int tcc_ir_codegen_jump_append(TCCIRState *ir, int chain, int jump)
   return tcc_ir_gjmp_append(ir, chain, jump);
 }
 
+/* `x * 0`, a call try_inline_const_eval folded: dropping an arm on it would
+ * hide that arm from the raw-IR checks (lifetime.c) at the levels that fold,
+ * and the passes drop it anyway. */
+int tcc_ir_codegen_cond_nonconst(void)
+{
+  const int bt = vtop->type.t & VT_BTYPE;
+  return (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM | VT_NONCONST)) == (VT_CONST | VT_NONCONST) &&
+         (bt == VT_BYTE || bt == VT_BOOL || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG || bt == VT_PTR) &&
+         !(vtop->type.t & VT_BITFIELD);
+}
+
 int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
 {
   int v;
@@ -1039,7 +1055,7 @@ int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
   }
   else
   {
-    if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+    if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !tcc_ir_codegen_cond_nonconst())
     {
       if ((vtop->c.i != 0) != invert)
       {
@@ -1067,7 +1083,7 @@ int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
       /* Bit-fields must be extracted (shift/mask) before testing;
        * TEST_ZERO on the raw word would test all 32 bits, not just
        * the bit-field slice (e.g. a 1-bit field at position 0). */
-      if (vtop->type.t & VT_BITFIELD)
+      if ((vtop->type.t & VT_BITFIELD) || tcc_ir_codegen_cond_nonconst())
         gv(RC_INT);
       tcc_ir_put(ir, TCCIR_OP_TEST_ZERO, &vtop[0], NULL, NULL);
       vtop->r = VT_CMP;
@@ -5194,10 +5210,38 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         }
         break;
       }
+      case TCCIR_OP_FMA:
+      case TCCIR_OP_FMS:
+      case TCCIR_OP_FNMS:
+      {
+        MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1, .accum = 1);
+        tcc_gen_machine_fma_mop(a.src1, a.src2, a.accum, a.dest, cq->op);
+        break;
+      }
       case TCCIR_OP_UMAAL:
       {
         MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1, .accum = 1);
         SCRATCH_WRAP(tcc_gen_machine_umaal_mop(a.src1, a.src2, a.accum, a.dest));
+        break;
+      }
+      case TCCIR_OP_SMULBB:
+      case TCCIR_OP_SMULBT:
+      case TCCIR_OP_SMULTB:
+      case TCCIR_OP_SMULTT:
+      {
+        MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1);
+        MachineOperand none = {0};
+        none.kind = MACH_OP_NONE;
+        SCRATCH_WRAP(tcc_gen_machine_smulxy_mop(a.src1, a.src2, none, a.dest, tcc_ir_smulxy_halves(cq->op)));
+        break;
+      }
+      case TCCIR_OP_SMLABB:
+      case TCCIR_OP_SMLABT:
+      case TCCIR_OP_SMLATB:
+      case TCCIR_OP_SMLATT:
+      {
+        MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1, .accum = 1);
+        SCRATCH_WRAP(tcc_gen_machine_smulxy_mop(a.src1, a.src2, a.accum, a.dest, tcc_ir_smulxy_halves(cq->op)));
         break;
       }
       case TCCIR_OP_UMULL:
@@ -5603,6 +5647,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       case TCCIR_OP_RBIT:
       case TCCIR_OP_REV:
       case TCCIR_OP_REV16:
+      case TCCIR_OP_REV64:
       {
         MopArgs a = DECODE(.dest = 1, .src1 = 1);
         SCRATCH_WRAP(tcc_gen_machine_bitop1_mop(a.src1, a.dest, cq->op));
@@ -6962,8 +7007,11 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         tcc_gen_machine_set_chain((int)irop_get_imm64_ex(ir, src1_ir));
         break;
       case TCCIR_OP_INIT_CHAIN_SLOT:
-        tcc_gen_machine_init_chain_slot(src1_ir, (int)irop_get_imm64_ex(ir, src2_ir));
+      {
+        MopArgs a = DECODE(.dest = 1);
+        SCRATCH_WRAP(tcc_gen_machine_init_trampoline_mop(a.dest, src1_ir, irop_get_imm64_ex(ir, src2_ir)));
         break;
+      }
       case TCCIR_OP_ASM_INPUT:
       case TCCIR_OP_ASM_OUTPUT:
         break;

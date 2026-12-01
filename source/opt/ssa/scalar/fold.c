@@ -1390,6 +1390,19 @@ OPT_GEN_SSA(fold_bitop1, -1) {
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(result, irop_get_btype(dest)));
 }
 
+/* rev64 of a 64-bit constant: the constant swapped (the frontend folds a
+ * literal operand; this is the one cprop turns into a constant). */
+OPT_GEN_SSA(fold_rev64, TCCIR_OP_REV64) {
+  MATCH();
+  BIND(dest);
+  BIND(src1);
+  GUARD(when(!src1.is_lval && (src1.tag == IROP_TAG_I64 || src1.tag == IROP_TAG_IMM32)));
+  const uint64_t v = src1.tag == IROP_TAG_I64 ? (uint64_t)irop_get_imm64_ex(ir, src1) : (uint64_t)(uint32_t)src1.u.imm32;
+  const uint64_t r = __builtin_bswap64(v);
+  IROperand c = irop_make_i64(-1, tcc_ir_pool_add_i64(ir, (int64_t)r), irop_get_btype(dest));
+  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(c));
+}
+
 /* ---- A 64-bit value taken apart and put back together ----------------------
  *
  * A 64-bit value the frontend or SRA keeps as two words is joined by PACK64
@@ -1804,6 +1817,7 @@ static const IRSSAOptGen fold_gens[] = {
   { TCCIR_OP_RBIT,  opt_dsl_dispatch_fold_bitop1, "fold_rbit" },
   { TCCIR_OP_REV,   opt_dsl_dispatch_fold_bitop1, "fold_rev" },
   { TCCIR_OP_REV16, opt_dsl_dispatch_fold_bitop1, "fold_rev16" },
+  OPT_GEN_ENTRY(fold_rev64, TCCIR_OP_REV64),
 };
 
 int ssa_opt_fold(IRSSAOptCtx *ctx)

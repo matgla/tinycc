@@ -1008,24 +1008,25 @@ UT_TEST(test_spill_block_copy_two_words_emits_code)
   return 0;
 }
 
-/* ------------------------------------------------------------------ chain slot init */
+/* ------------------------------------------------------------------ nested trampoline init */
 
-UT_TEST(test_init_chain_slot_emits_store_to_chain)
+UT_TEST(test_init_trampoline_writes_block_in_frame)
 {
   setup_gen();
-  /* init_chain_slot uses the literal pool; arm_init() initializes it,
-   * whereas arm_target_init() (used by setup_gen) does not. */
+  /* the trampoline words come from the literal pool; arm_init() initializes
+   * it, whereas arm_target_init() (used by setup_gen) does not. */
   arm_init(tcc_state);
   tcc_state->need_frame_pointer = 1;
 
   TCCIRState *ir = tcc_ir_alloc();
   tcc_state->ir = ir;
 
-  Sym *chain_sym = get_sym_ref(NULL, cur_text_section, 0, 0);
-  UT_ASSERT(chain_sym != NULL);
+  Sym *func_sym = get_sym_ref(NULL, cur_text_section, 0, 0);
+  UT_ASSERT(func_sym != NULL);
 
-  IROperand src = utb_symref(ir, chain_sym, 0, 0, 0, IROP_BTYPE_INT32);
-  tcc_gen_machine_init_chain_slot(src, 0);
+  IROperand target = utb_symref(ir, func_sym, 0, 0, 0, IROP_BTYPE_INT32);
+  /* block at fp-16, chain level 0 */
+  tcc_gen_machine_init_trampoline_mop(mop_reg(R0, IROP_BTYPE_INT32), target, (int64_t)-16 * 256);
 
   UT_ASSERT(ind > 0);
 

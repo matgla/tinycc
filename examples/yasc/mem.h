@@ -2,7 +2,7 @@
  *
  * It is plain C: no yasc keyword, no qualifier.  The GCC attributes are what
  * tell a yasc caller who owns what (chapter 6 of README.md):
- *   malloc(mem_free, 1)  the result is a fresh block, `owned maybe` to yasc,
+ *   malloc(mem_free, 1)  the result is a fresh block, `?owned` to yasc,
  *                        and mem_free's argument takes it back (`drop`);
  *   nonnull(1)           a null constant there is a -Wnonnull warning.
  * On YasOS, libc's malloc, free and strdup carry the same attributes, so yasc

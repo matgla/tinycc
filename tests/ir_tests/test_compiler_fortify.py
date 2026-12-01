@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from cross_includes import INCLUDE_FLAGS
 from qemu_run import CompileConfig, build_qemu_command, compile_testcase
 
 CURRENT_DIR = Path(__file__).parent
@@ -68,9 +69,13 @@ def _compile(tmp_path, body, *flags, name="t", ccompat=True):
     src = tmp_path / f"{name}.c"
     src.write_text(body)
     obj = tmp_path / f"{name}.o"
-    # tcc's own <stddef.h>: a CI cross has no sysroot behind it
-    cmd = [str(TCC), *(["-ccompat"] if ccompat else []), "-nostdinc", f"-isystem{ROOT / 'include'}", "-c", *flags,
-           str(src), "-o", str(obj)]
+    # tcc's own <stddef.h>: a CI cross has no sysroot behind it.  -fno-pic
+    # -mno-sb-relative-got: a YasOS-configured cross (build_rootfs.sh) calls
+    # through R_ARM_YASOS_LOCAL_CALL otherwise, which objdump -dr cannot read
+    # -- it prints no relocations and no callee names, so _checked never sees
+    # __tcc_fortify_str.  The code checked is the same either way.
+    cmd = [str(TCC), *(["-ccompat"] if ccompat else []), "-nostdinc", f"-isystem{ROOT / 'include'}", "-fno-pic",
+           "-mno-sb-relative-got", "-c", *flags, str(src), "-o", str(obj)]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     return proc, obj
 
@@ -148,7 +153,7 @@ def test_off_is_the_unchecked_code(tmp_path):
 
 def test_on_by_default_in_the_safe_mode(tmp_path):
     body = ("#include <stddef.h>\n"
-            "void fill(char * view d, size_t n) __attribute__((access(write_only, 1, 2)));\n"
+            "void fill(char *d, size_t n) __attribute__((access(write_only, 1, 2)));\n"
             "void chk_rt(size_t n) { char b[8] = undefined; fill(b, n); }\n")
     proc, obj = _compile(tmp_path, body, "-O1", ccompat=False)
     assert proc.returncode == 0, proc.stderr
@@ -207,37 +212,150 @@ def test_run(tmp_path, opt):
         assert _run(res.elf_file, c) == "ok", c
 
 
+@pytest.mark.parametrize("case", ["str", "strcpy", "plain_strcpy", "plain_strcat", "plain_sprintf", "plain_vsprintf"])
+def test_default_chk_fail(tmp_path, case):
+    """A program with no __chk_fail of its own gets libtcc1's: the message, then abort."""
+    cfg = CompileConfig(extra_cflags="-O1 -ffortify", output_dir=tmp_path)
+    res = compile_testcase([CURRENT_DIR / "chk_fail_default.c"], MACHINE, config=cfg)
+    assert res.success, res.error
+    proc = subprocess.run(build_qemu_command(MACHINE, res.elf_file, [case]), shell=True, capture_output=True,
+                          text=True, timeout=60)
+    out = proc.stdout + proc.stderr
+    assert f"go {case}" in out, out
+    assert "*** buffer overflow detected ***: terminated" in out, out
+    assert f"ok {case}" not in out, out
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_plain_calls_that_fit(tmp_path, opt):
+    """strcpy / strcat / sprintf checked by name (-ffortify): what fits runs as written."""
+    cfg = CompileConfig(extra_cflags=f"{opt} -ffortify", output_dir=tmp_path, output_suffix=opt[1:])
+    res = compile_testcase([CURRENT_DIR / "chk_fail_default.c"], MACHINE, config=cfg)
+    assert res.success, res.error
+    proc = subprocess.run(build_qemu_command(MACHINE, res.elf_file, ["fits"]), shell=True, capture_output=True,
+                          text=True, timeout=60)
+    out = proc.stdout + proc.stderr
+    assert "ok fits abcd ababcd 4-abcd" in out, out
+
+
+NAMED = """\
+#include <stdarg.h>
+char *strcpy(char *d, const char *s);
+char *strcat(char *d, const char *s);
+int sprintf(char *d, const char *fmt, ...);
+int vsprintf(char *d, const char *fmt, va_list ap);
+void use(char *);
+void cpy(const char *s) { char b[8]; strcpy(b, s); use(b); }
+void cat(const char *s) { char b[8] = "ab"; strcat(b, s); use(b); }
+void fmt(const char *s) { char b[8]; sprintf(b, "%s", s); use(b); }
+void vfmt(const char *f, va_list ap) { char b[8]; vsprintf(b, f, ap); use(b); }
+void lit(void) { char b[8]; strcpy(b, "1234567"); use(b); }
+void param(char *d, const char *s) { strcpy(d, s); sprintf(d, "%s", s); }
+"""
+
+
+def _undefined(tmp_path, src, *flags):
+    c = tmp_path / "t.c"
+    c.write_text(src)
+    o = tmp_path / "t.o"
+    proc = subprocess.run([str(TCC), "-ccompat", "-O1", "-w", *INCLUDE_FLAGS, *flags, "-c", str(c), "-o", str(o)],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    nm = subprocess.run(["arm-none-eabi-nm", str(o)], capture_output=True, text=True).stdout
+    return {line.split()[-1] for line in nm.splitlines() if " U " in line}
+
+
+@pytest.mark.parametrize("name, want", [
+    ("cpy", "__tcc_fortify_strcpy"), ("cat", "__tcc_fortify_strcat"), ("fmt", "__tcc_sprintf_chk"),
+    ("vfmt", "__tcc_vsprintf_chk")])
+def test_checked_by_name(tmp_path, name, want):
+    """-ffortify knows strcpy / strcat / sprintf / vsprintf by name: no macro, no size argument"""
+    head, body = NAMED.split("void use(char *);\n")
+    fn = next(l for l in body.splitlines() if l.startswith(f"void {name}("))
+    assert want in _undefined(tmp_path, head + "void use(char *);\n" + fn + "\n", "-ffortify")
+    assert want not in _undefined(tmp_path, head + "void use(char *);\n" + fn + "\n", "-fno-fortify")
+
+
+def test_not_checked_when_nothing_is_known(tmp_path):
+    """a literal that fits, a destination through a parameter, the program's own strcpy"""
+    head, body = NAMED.split("void use(char *);\n")
+    keep = [l for l in body.splitlines() if l.startswith(("void lit(", "void param("))]
+    syms = _undefined(tmp_path, head + "void use(char *);\n" + "\n".join(keep) + "\n", "-ffortify")
+    assert not syms & {"__tcc_fortify_strcpy", "__tcc_sprintf_chk"}, syms
+    own = ("static char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)) ; return r; }\n"
+           "void use(char *);\nvoid cpy(const char *s) { char b[8]; strcpy(b, s); use(b); }\n")
+    assert "__tcc_fortify_strcpy" not in _undefined(tmp_path, own, "-ffortify")
+
+
+def test_one_warning_for_a_constant_overflow(tmp_path):
+    """the -ffortify check's warning (it says the call traps), not the plain one's as well"""
+    c = tmp_path / "t.c"
+    c.write_text("void *memcpy(void *d, const void *s, unsigned long n) __attribute__((access(write_only, 1, 3)));\n"
+                 "void f(const char *s) { char d[4]; memcpy(d, s, 8); }\n")
+    proc = subprocess.run([str(TCC), "-ccompat", "-ffortify", "-Wstringop-overflow", "-c", str(c), "-o",
+                           str(tmp_path / "t.o")], capture_output=True, text=True)
+    warnings = [l for l in proc.stderr.splitlines() if "warning:" in l]
+    assert warnings == [f"{c}:2: warning: 'memcpy' accesses 8 bytes of an object of 4: the call ends the program"], \
+        proc.stderr
+    proc = subprocess.run([str(TCC), "-ccompat", "-fno-fortify", "-Wstringop-overflow", "-c", str(c), "-o",
+                           str(tmp_path / "t.o")], capture_output=True, text=True)
+    assert "writing 8 bytes into a region of size 4" in proc.stderr, proc.stderr
+
+
+def test_chk_fail_is_libtcc1s(tmp_path):
+    """libtcc1 defines __chk_fail (newlib, linked in the QEMU runs, has one too): a program with only
+    libtcc1 and the write / abort it calls links; its own definition still wins (weak)."""
+    src = tmp_path / "t.c"
+    src.write_text("long write(int fd, const void *b, unsigned long n) { (void)fd; (void)b; return (long)n; }\n"
+                   "void abort(void) { for (;;) ; }\n"
+                   "void __chk_fail(void);\n"
+                   "void _start(void) { __chk_fail(); }\n")
+    lib = TCC.parent / "armv8m-libtcc1.a"
+    top = TCC.parent
+    # -nostdlib keeps libtcc1 and the FP runtime: found in the build tree, not a sysroot (CI's cross has none)
+    flags = [f"-B{top}", f"-L{top}/lib", f"-L{top}/lib/fp", f"-L{top}", "-nostdlib", "-fno-pic", "-mno-sb-relative-got",
+             "-Wl,-oformat=elf32-littlearm", "-Wl,-Ttext=0x0"]
+    proc = subprocess.run([str(TCC), "-ccompat", *flags, str(src), str(lib), "-o", str(tmp_path / "t.elf")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    own = tmp_path / "own.c"
+    own.write_text(src.read_text().replace("void __chk_fail(void);", "void __chk_fail(void) { for (;;) ; }"))
+    proc = subprocess.run([str(TCC), "-ccompat", *flags, str(own), str(lib), "-o", str(tmp_path / "own.elf")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
 # --------------------------------------------------------------------------
 # yasc's syntax for the same: `char s[:0]`, `T p[n]` with n a parameter
-# (also one after p), `const void buf[n]` for bytes
+# (also one after p), `void buf[n]` for bytes (an in parameter: const already)
 
 SYNTAX = """\
 #include <stddef.h>
-char * borrows(path) pdir(char path[maybe :0]);
+char *borrows(path) pdir(char path[?:0]);
 void fill(char d[n], size_t n);
-void wr(const void buf[n], size_t n);
+void wr(void buf[n], size_t n);
 void rd(out void buf[n], size_t n);
 void fill_first(size_t n, char d[n]);
-void use(char * view p);
-char * borrows(static) chk_str(void) { static char g[16]; return pdir(g); }
-void chk_rt(size_t n) { char b[8] = undefined; fill(b, n); use(b); }
-void chk_wr(size_t n) { int b[4] = undefined; wr(b, n); }
+void use(char *p);
+char *borrows(static) chk_str(void) { static char g[16]; return pdir(g); }
+void chk_rt(size_t n) { char b[8] = {}; fill(b, n); use(b); }
+void chk_wr(size_t n) { int b[4] = {}; wr(b, n); }
 void chk_rd(size_t n) { int b[4] = undefined; rd(b, n); }
-void chk_first(size_t n) { char b[8] = undefined; fill_first(n, b); use(b); }
-void ok_const(void) { char b[8] = undefined; fill(b, 8); use(b); }
-void ok_bytes(void) { int b[4] = undefined; wr(b, sizeof b); }
-void ok_first(void) { char b[8] = undefined; fill_first(8, b); use(b); }
+void chk_first(size_t n) { char b[8] = {}; fill_first(n, b); use(b); }
+void ok_const(void) { char b[8] = {}; fill(b, 8); use(b); }
+void ok_bytes(void) { int b[4] = {}; wr(b, sizeof b); }
+void ok_first(void) { char b[8] = {}; fill_first(8, b); use(b); }
 """
 
 ATTRS = """\
 #include <stddef.h>
-char * borrows(path) pdir(char * view maybe path) __attribute__((null_terminated_string_arg(1)));
-void fill(char * view d, size_t n) __attribute__((access(read_write, 1, 2)));
-void wr(const void * view buf, size_t n) __attribute__((access(read_only, 1, 2)));
-void rd(out void * view buf, size_t n) __attribute__((access(write_only, 1, 2)));
-void fill_first(size_t n, char * view d) __attribute__((access(read_write, 2, 1)));
-void use(char * view p);
-""" + SYNTAX.split("void use(char * view p);\n", 1)[1]
+char *borrows(path) pdir(char *?path) __attribute__((null_terminated_string_arg(1)));
+void fill(char *d, size_t n) __attribute__((access(read_write, 1, 2)));
+void wr(void *buf, size_t n) __attribute__((access(read_only, 1, 2)));
+void rd(out void *buf, size_t n) __attribute__((access(write_only, 1, 2)));
+void fill_first(size_t n, char *d) __attribute__((access(read_write, 2, 1)));
+void use(char *p);
+""" + SYNTAX.split("void use(char *p);\n", 1)[1]
 
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
@@ -266,7 +384,7 @@ def test_bound_after_the_array_checks_the_body(tmp_path):
 @pytest.mark.parametrize("decl,msg", [
     ("void f(char s[:1]);", "0: a parameter array's sentinel"),
     ("void f(char d[m], unsigned n);", "'m' undeclared"),
-    ("void f(char d[p], char * view p);", "a parameter's bound is an integer parameter"),
+    ("void f(char d[p], char *p);", "a parameter's bound is an integer parameter"),
     ("void f(char d[d]);", "a parameter's bound is an integer parameter"),
 ])
 def test_syntax_errors(tmp_path, decl, msg):

@@ -447,8 +447,9 @@ void tcc_ir_backend_analyze_leaf_and_tail_calls(TCCIRState *ir, int func_var)
 /*  Compute min stack offset from instruction operands                */
 /* ================================================================== */
 /* Frame bytes the frontend reserved that no IR operand names, so the
- * min-offset scans below cannot see them: the variadic save area and the
- * __builtin_apply_args block.  The block is written by the prologue and only
+ * min-offset scans below cannot see them: the variadic save area, the
+ * __builtin_apply_args block and the nested-function trampolines (written by
+ * INIT_CHAIN_SLOT, executed through the pointer it returns).  The block is written by the prologue and only
  * read through the pointer __builtin_apply_args returns; raising loc past it
  * left it below SP, where an exception frame stacked on the process stack
  * overwrote it (821_hazard_sandwich_apply -O2: r12/lr replayed as set_pv's
@@ -459,6 +460,8 @@ static int ra_reserved_frame_floor(int loc, int func_var)
     loc = -28;
   if (tcc_state->func_save_apply_args && loc > tcc_state->apply_args_offset)
     loc = tcc_state->apply_args_offset;
+  if (loc > tcc_state->nested_tramp_floor)
+    loc = tcc_state->nested_tramp_floor;
   return loc;
 }
 

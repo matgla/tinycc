@@ -63,6 +63,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/ir/ssa.c",
     "source/ir/lifetime.c",
     "source/ir/bounds.c",
+    "source/ir/capi_check.c",
     "source/ir/taint.c",
     "source/ir/regaccess.c",
     "source/ir/stack.c",
@@ -158,8 +159,11 @@ SELFHOST_COMPILE_SOURCES = [
     # source/frontend/gen/decl/
     "source/frontend/gen/decl/attribute.c",
     "source/frontend/gen/decl/btype.c",
+    "source/frontend/gen/decl/c_api.c",
     "source/frontend/gen/decl/decl.c",
+    "source/frontend/gen/decl/decl_dump.c",
     "source/frontend/gen/decl/declarator.c",
+    "source/frontend/gen/decl/default_arg.c",
     "source/frontend/gen/decl/method.c",
     "source/frontend/gen/decl/module.c",
     "source/frontend/gen/decl/plain_param.c",
@@ -212,6 +216,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/frontend/gen/type/cast.c",
     "source/frontend/gen/type/compare.c",
     "source/frontend/gen/type/size.c",
+    "source/frontend/gen/type/yasc_cast.c",
     # source/frontend/gen/value/
     "source/frontend/gen/value/load.c",
     "source/frontend/gen/value/longlong.c",
@@ -388,7 +393,9 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/ra/load_sink.c",
     "source/opt/ra/phi_const_chain.c",
     "source/opt/ra/return_sink.c",
+    "source/opt/ra/smulxy_fusion.c",
     "source/opt/ra/umaal_fusion.c",
+    "source/opt/ra/fma_fusion.c",
     # source/opt/ssa/cfg/
     "source/opt/ssa/cfg/branch.c",
     "source/opt/ssa/cfg/switch_fold.c",

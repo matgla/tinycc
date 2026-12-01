@@ -138,11 +138,7 @@ tok_next:
     t = VT_DOUBLE;
     goto push_tokc;
   case TOK_CLDOUBLE:
-#ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
-    t = VT_DOUBLE | VT_LONG;
-#else
-    t = VT_LDOUBLE;
-#endif
+    t = VT_LDOUBLE_T;
     goto push_tokc;
   case TOK_CLONG:
     t = (LONG_SIZE == 8 ? VT_LLONG : VT_INT) | VT_LONG;
@@ -937,6 +933,7 @@ tok_next:
   case TOK_builtin_uadd_overflow:
   case TOK_builtin_ssub_overflow:
   case TOK_builtin_usub_overflow:
+  case TOK_builtin_smul_overflow:
   case TOK_builtin_umul_overflow:
   case TOK_builtin_add_overflow_p:
   case TOK_builtin_sub_overflow_p:
@@ -950,6 +947,48 @@ tok_next:
   case TOK_builtin_convertvector:
     unary_builtin_convertvector();
     break;
+  case TOK___yasc_alias_arg:
+  {
+    /* `__yasc_alias_arg(T, e)` (decl/module.c yasc_tok_alias_use): an
+       alias's argument as its parameter type T, converted as a call's */
+    Sym *ts;
+    CType pt;
+    next();
+    skip('(');
+    ts = sym_find(tok);
+    if (!ts || !(ts->type.t & VT_TYPEDEF))
+      expect("an alias parameter's type");
+    pt = ts->type;
+    pt.t &= ~VT_STORAGE;
+    next();
+    skip(',');
+    expr_eq();
+    skip(')');
+    gen_assign_cast(&pt);
+    break;
+  }
+  case TOK_builtin_complex:
+  {
+    /* __builtin_complex(re, im) (gcc): the complex number of those parts,
+       both of one real floating type; a constant when both are, so C's
+       CMPLX works in a static initializer.  An infinite or NaN im stays in
+       the imaginary part, which re + im * I would not keep. */
+    next();
+    skip('(');
+    expr_eq();
+    skip(',');
+    expr_eq();
+    skip(')');
+    {
+      const int t1 = vtop[-1].type.t, t2 = vtop->type.t;
+      if (!is_float(t1 & VT_BTYPE) || !is_float(t2 & VT_BTYPE) || ((t1 | t2) & VT_COMPLEX))
+        tcc_error("__builtin_complex takes two real floating operands");
+      if ((t1 & (VT_BTYPE | VT_LONG)) != (t2 & (VT_BTYPE | VT_LONG)))
+        tcc_error("__builtin_complex: both operands have one type (float, double or long double)");
+    }
+    gen_complex_from_parts();
+    break;
+  }
   case TOK_builtin_conjf:
   case TOK_builtin_conj:
   case TOK_builtin_conjl:
@@ -1894,7 +1933,7 @@ tok_next:
             s->r = VT_LOCAL | VT_LVAL;       /* LOCAL + LVAL so it works as both value and assignment target */
             /* The capture's own offset range in this frame (gen_function);
              * codegen maps it onto the parent's offset through the chain. */
-            s->c = tcc_state->ir && i < 32 ? tcc_state->ir->captured_vbase[i] : nf->captured_offsets[i];
+            s->c = tcc_state->ir && i < tcc_state->ir->captured_count ? tcc_state->ir->captures[i].vbase : nf->captured_offsets[i];
             s->vreg = -1;                    /* No vreg in nested function's IR — pure stack offset via chain */
             s->sym_scope = 0;
             nested_track_captured_sym(s);
@@ -1904,6 +1943,7 @@ tok_next:
       }
 
       const char *name = get_tok_str(t, NULL);
+      yasc_ns_undeclared(t); /* a module's export, not named by its module */
       if (tok != '(')
         tcc_undeclared(t, name); /* once per function (core/recover.c) */
       /* for simple function calls, we tolerate undeclared

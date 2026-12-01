@@ -46,6 +46,7 @@ const FloatingPointConfig arm_fpv5_sp_d16_fpu_config = {
     .has_fsub = 1,
     .has_fmul = 1,
     .has_fdiv = 1,
+    .has_ffma = 1, /* VFPv4 and later: vfma/vfms/vfnms.f32, made by ra:fma */
     .has_fminmax = 1, /* FPv5: vminnm/vmaxnm.f32 */
     .has_fcmp = 0,
     .has_ftof = 0,
@@ -77,4 +78,5 @@ const FloatingPointConfig arm_fpv4_sp_d16_fpu_config = {
     .has_fsub = 1,
     .has_fmul = 1,
     .has_fdiv = 1,
+    .has_ffma = 1, /* VFPv4 and later: vfma/vfms/vfnms.f32, made by ra:fma */
 };

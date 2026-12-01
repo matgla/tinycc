@@ -8,8 +8,8 @@ Two modules and two programs that use them:
 | File | What it is |
 |---|---|
 | `vec.c` | module `lib.vec`: a vector type, an enum, an exported object, functions, a private helper, an `export inline` |
-| `shapes.c` | module `shapes`: imports `lib.vec`, adds rectangles and an `export static inline` |
-| `main.c` | a yasc program: `import shapes;` (which brings `lib.vec` too) |
+| `shapes.c` | module `shapes`: `import lib.vec as v;`, adds rectangles and an `export static inline` |
+| `main.c` | a yasc program: `import shapes;` (names `shapes.rect_make`...) and `import lib.vec *;` |
 | `c_main.c` | a plain C program using the same modules through generated C headers |
 | `Makefile` | builds it all, in the right order, from what the sources say |
 
@@ -44,8 +44,11 @@ tcc -c main.c -o main.o      # reads shapes.ymi, and lib/vec.ymi through it
 tcc main.o shapes.o vec.o -o demo
 ```
 
-So a module is compiled before the files that import it. `tcc -fmodule-deps FILE`
-prints what a file is and imports, without compiling anything:
+These sources are `.c` files (yasc by the compiler's default), so a module is
+compiled before the files that import it. With `.yc` sources the order would not
+matter: an import whose interface is missing builds it from `NAME.yc` first,
+reading the module only up to the end of its export block. `tcc -fmodule-deps
+FILE` prints what a file is and imports, without compiling anything:
 
 ```sh
 $ tcc -fmodule-deps shapes.c
@@ -61,18 +64,42 @@ leaves the `.ymi` untouched, and only that module's object is rebuilt.
 
 ### Exports
 
-Everything at file scope in a module is private unless it says `export`:
+A module declares everything it exports in one block at the top --
+`module lib.vec export { ... }`, or `export { ... }` after its imports -- and
+defines the functions below it. Everything else at file scope is private:
 
 - `vec_add`, `vec_ops`, `vec2_t`, `enum axis` are exported; `count` is not, so
   it gets internal linkage and no other module's `count` clashes with it.
 - Symbols keep their C names: `vec_add` is `vec_add` in the object file.
-- `export inline int vec_dot(...)` gives importers the body to inline, and the
-  module also defines it for C callers.
-- `export static inline int rect_width(...)` has no symbol at all: its body
-  goes to importers and into the C header.
+- `inline int vec_dot(...) { ... }` in the block gives importers the body to
+  inline, and the module also defines it for C callers.
+- `static inline int rect_width(...) { ... }` in the block has no symbol at
+  all: its body goes to importers and into the C header.
+- An import above the block (shapes' `import lib.vec as v;`) is part of the
+  interface; one below it serves the function bodies only, which is how two
+  modules may call each other.
 - An export cannot use a private type by value, but a struct can stay opaque
   behind a pointer: `export typedef struct handle handle_t;` with the body
   private.
+
+### Names: `shapes.rect_make`
+
+An import names the module's exports through the module:
+
+- `import shapes;` -- `shapes.rect_make(...)`, `shapes.rect_t`; a dotted module
+  the same way: `import lib.vec;` gives `lib.vec.vec2_t`.
+- `import lib.vec as v;` -- a shorter name: `v.vec2_t`, `v.vec_add(...)`
+  (`shapes.c`).
+- `import lib.vec *;` -- the plain names, as C would see them: `vec2_t`,
+  `vec_get`, `AXIS_X` (`main.c`).
+
+So a module's names never collide with the importer's own: `main.c` could have
+its own `rect_t`. The symbols in the object files are still the plain C names
+(`rect_make`), which is why C callers can link against a module; two modules
+that export the same function name still clash at link time.
+
+Importing `shapes` loads `lib.vec` too (shapes' declarations need it), but
+`main.c` names `lib.vec`'s exports only because it imports `lib.vec` itself.
 
 ### Macros do not cross an import
 
@@ -84,6 +111,9 @@ the module `#include`d are included for the importer too, macros and all.
 ### C callers
 
 `-fmodule-header=include` (in the Makefile's module rule) also writes
-`include/lib/vec.h` and `include/shapes.h`, plain C99 headers of the interfaces.
+`include/lib/vec.h` and `include/shapes.h`, plain C99 headers of the interfaces:
+both export in `export public { ... }`. What `export private { ... }` (or plain
+`export { ... }`) holds goes to an internal header, `include/private/__NAME.h`,
+which includes the installed one when a module has both blocks.
 `c_main.c` includes them, compiled with `-ccompat` (regular C) and `-Iinclude`.
 gcc takes them too.

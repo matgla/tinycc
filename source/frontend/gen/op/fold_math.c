@@ -754,11 +754,10 @@ int try_fold_complex_call(const char *func_name, SValue *args, int nb_args)
   }
 
 #ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
-  /* On ARM target, long double == double. Normalize so that the folded
-   * result type matches what the parser produces for 1.0L literals
-   * (VT_DOUBLE rather than VT_LDOUBLE). */
+  /* long double == double here: the folded result takes the long double
+   * spelling every other long double has. */
   if ((result_type.t & VT_BTYPE) == VT_LDOUBLE)
-    result_type.t = (result_type.t & ~VT_BTYPE) | VT_DOUBLE;
+    result_type.t = (result_type.t & ~VT_BTYPE) | VT_LDOUBLE_T;
 #endif
 
   vsetc(&result_type, VT_CONST, &result);

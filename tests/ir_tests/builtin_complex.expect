@@ -1,0 +1,6 @@
+static 1 2
+static float 3 inf
+runtime 5 inf
+runtime float -1.5 nan
+expr 14 -16
+has 1

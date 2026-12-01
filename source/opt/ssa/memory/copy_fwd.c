@@ -613,6 +613,7 @@ static int cfw_clobbers(Cfw *c, int j, int dlo, int dhi, const CfwSrc *src, int 
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
   case TCCIR_OP_REV16:
+  case TCCIR_OP_REV64:
   case TCCIR_OP_FADD:
   case TCCIR_OP_FSUB:
   case TCCIR_OP_FMUL:
@@ -1587,6 +1588,7 @@ static int cfw_touches_unknown(Cfw *c, int i)
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
   case TCCIR_OP_REV16:
+  case TCCIR_OP_REV64:
   case TCCIR_OP_FADD:
   case TCCIR_OP_FSUB:
   case TCCIR_OP_FMUL:

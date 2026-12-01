@@ -11,13 +11,15 @@ decl/plain_param.c).
    arguments up to the one the size follows on the call's line; otherwise only
    the note.
 2. yasc's "plain pointer in yasc: say owned or view for 'p'" on a
-   definition's parameter is given at the end of the body, with `* owned`
+   definition's parameter is given at the end of the body, with `*owned`
    when the body frees it, passes it to an owned or drop parameter, keeps it
-   where it outlives the call or returns it as owned, else `* view`; `maybe`
+   where it outlives the call or returns it as owned, else `*view`; `maybe`
    as well when it is tested for null or passed to a maybe parameter.  A
-   prototype keeps `* view`.  A local's own pointer the same way (owned also
-   when it is given an owned value; maybe also when it is given null or a
-   maybe value), and an alias (`q = p`) carries its uses to what it copies.
+   prototype keeps `*view`.  A local pointer is a view (never null:
+   `*?p` when it may hold null) unless the body owns it the same way, or
+   gives it an owned result (`malloc(n)`): then the error says owned, with
+   `*owned` (`maybe` as well when it is given null or a maybe value).  An
+   alias (`q = p`) carries its uses to what it copies.
 
 Each fix-it is applied (test_diag_format._apply) and the result compiled.
 """
@@ -282,16 +284,16 @@ void f(void) { strcpy(buf + 10, "abcdefg"); }
 # --------------------------------------------- owned or view, from the body
 
 YASC_SRC = """\
-void free(drop void * owned maybe p);
-struct box { char * owned p; };
-void take(char * owned p);
-void peek(char * view maybe p);
+void free(drop void *?owned p);
+struct box { char *owned p; };
+void take(char *owned p);
+void peek(char *?p);
 int borrow(char *s) { return s[0]; }
 void freeit(char *s)
 {
   free(s);
 }
-void put(inout struct box * view b, char *s)
+void put(inout struct box *b, char *s)
 {
   b->p = s;
 }
@@ -299,7 +301,7 @@ void pass(char *s)
 {
   take(s);
 }
-char * owned ret(char *s)
+char *owned ret(char *s)
 {
   return s;
 }
@@ -321,86 +323,51 @@ void both(char *s)
 int proto(char *s);
 """
 
-YASC_NOTES = {
-    "int borrow(": ("the function only borrows 's': write '* view'", "* view s"),
-    "void freeit(": ("the function frees 's' (line 8): write '* owned'", "* owned s"),
-    # two '*' on the line: the fix-it rewrites `*s`
-    "void put(": ("the function keeps 's' where it outlives the call (line 12): write '* owned'", "* owned s"),
-    "void pass(": ("the function passes 's' on to an owned parameter (line 16): write '* owned'", "* owned s"),
-    "char * owned ret(": ("the function returns 's' as owned (line 20): write '* owned'", "* owned s"),
-    "int test(": (
-        "the function only borrows 's' and tests it for null (line 24): write '* view maybe'",
-        "* view maybe s",
-    ),
-    "void mb(": (
-        "the function only borrows 's' and passes it to a maybe parameter (line 30): write '* view maybe'",
-        "* view maybe s",
-    ),
-    "void both(": (
-        "the function frees 's' (line 35) and tests it for null (line 34): write '* owned maybe'",
-        "* owned maybe s",
-    ),
-    "int proto(": (
-        "a parameter the function does not free only borrows: write '* view' ('* owned' when it frees it)",
-        "* view s",
-    ),
-}
+# a parameter is a view unless it says owned: what needs it owned is an error
+# at the use, with a note naming the parameter
+YASC_OWN_LINES = [8, 12, 16, 20, 35]
+YASC_PARAM_ERR = ("the parameter 's' owns nothing (a view unless it says owned): write '*owned s' when the "
+                  "function takes it over, 'drop' before the type too when it frees it")
 
 
-def test_plain_param_decided_by_body(tmp_path):
+def test_default_view_param_body_says_owned(tmp_path):
     proc, diags = _json(tmp_path, YASC_SRC)
-    # only the plain-pointer errors: in safe mode -Wlifetime and
-    # -Wimplicit-move are errors too (strict lifetimes); the moves' fix-its
-    # come in the second round
-    errs = [d for d in diags if d["kind"] == "error" and d["message"].startswith("plain pointer in yasc")]
-    assert all(d["message"] == "plain pointer in yasc: say owned or view for 's'" for d in errs), errs
-    assert len(errs) == len(YASC_NOTES)
-    by_line = {d["locations"][0]["caret"]["line"]: d for d in errs}
-    fixed = YASC_SRC
-    for head, (note, written) in YASC_NOTES.items():
-        ln = _line(YASC_SRC, head)
-        d = by_line[ln]
-        assert d["children"][0]["message"] == note, (head, d)
-        assert len(d["fixits"]) == 1
-        one = _apply(YASC_SRC, d["fixits"]).splitlines()[ln - 1]
-        assert written in one, (head, one)
-    fixed = _apply(YASC_SRC, _all_fixits(errs))
-    # an owned parameter stored or handed on is a move: -Wimplicit-move says
-    # so with its own fix-its, applied in turn
-    proc, diags = _json(tmp_path, fixed, "-Wall", name="fixed.c")
-    assert proc.returncode != 0, proc.stderr
-    assert [(d.get("option"), d["kind"]) for d in diags] == [("-Wimplicit-move", "error")] * 2, diags
-    fixed = _apply(fixed, _all_fixits(diags))
-    assert "  b->p = move(s);\n" in fixed and "  take(move(s));\n" in fixed
-    _write(tmp_path, "fixed2.c", fixed)
-    proc = _tcc(tmp_path, "-Wall", "-c", "fixed2.c", "-o", "f.o")
-    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
+    assert not [d for d in diags if d["message"].startswith("plain pointer in yasc")], diags
+    errs = [d for d in diags if d["message"] == YASC_PARAM_ERR]
+    assert [d["locations"][0]["caret"]["line"] for d in errs] == YASC_OWN_LINES, errs
+    # borrow, test (a null test of a view), mb (a view for a maybe parameter), proto: fine
+    lines = {d["locations"][0]["caret"]["line"] for d in diags if d["kind"] == "error"}
+    assert lines <= set(YASC_OWN_LINES), diags
 
 
 def test_plain_param_error_order(tmp_path):
     # the parameter's error comes after the body's own diagnostics, before
     # the function's flow checks; each note and fix-it stays with its error
-    # (a cast's plain pointer is said at once); the body's parameters and
+    # (a sizeof's plain pointer is said at once); the body's parameters and
     # locals in line order
     src = """\
+void free(drop void *?owned p);
+void *?owned malloc(unsigned long n);
 int f(char *s)
 {
-  int z = (char *)nullptr == nullptr;
-  char *loc = s;
-  return loc[0] + z;
+  int z = sizeof(char *) == 4;
+  char *loc = malloc(4);
+  free(loc);
+  return s[0] + z;
 }
 """
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-fdiagnostics-parseable-fixits", "-c", "t.c", "-o", "t.o")
+    # (s is a view: a parameter's own pointer says nothing; loc, a local the
+    # body owns, is said after the body's own errors about it)
     assert proc.stderr.splitlines() == [
-        "t.c:3: error: plain pointer in yasc: say owned or view",
-        "t.c:1: error: plain pointer in yasc: say owned or view for 's'",
-        "t.c:1: note: the function only borrows 's': write '* view'",
-        'fix-it:"t.c":{1:13-1:13}:" view "',
-        "t.c:4: error: plain pointer in yasc: say owned or view for 'loc'",
-        "t.c:4: note: the function only borrows through 'loc': write 'const * view'",
-        'fix-it:"t.c":{4:8-4:9}:"const * view "',
-    ]
+        "t.c:5: error: plain pointer in yasc: say owned or view for 'char *'",
+        "t.c:6: error: an owned result is stored in a pointer that owns nothing: it is never freed",
+        "t.c:7: error: a pointer that owns nothing is stored in an owned pointer",
+        "t.c:6: error: plain pointer in yasc: 'loc' owns what it points at, say owned",
+        "t.c:6: note: the function gives 'loc' an owned value that may be null (line 6): write '*?owned'",
+        'fix-it:"t.c":{6:9-6:9}:"?owned "',
+    ], proc.stderr
     assert proc.returncode == 1
 
 
@@ -413,46 +380,45 @@ def test_plain_param_same_at_every_level(tmp_path):
     assert outs[0] == outs[1] == outs[2]
     # a static function's body may be compiled at the end of the unit (as its
     # other diagnostics are): the same reports, in another order
-    src = "void free(drop void * owned maybe p);\nstatic void s1(char *p) { free(p); }\nvoid g(char * owned p) { s1(p); }\n"
+    src = "void free(drop void *?owned p);\nstatic void s1(char *p) { free(p); }\nvoid g(char *p) { s1(p); }\n"
     _write(tmp_path, "s.c", src)
     outs = [
         sorted(_tcc(tmp_path, o, "-fdiagnostics-parseable-fixits", "-c", "s.c", "-o", "s.o").stderr.splitlines())
         for o in ("-O0", "-O2")
     ]
     assert outs[0] == outs[1]
-    assert "s.c:2: note: the function frees 'p' (line 2): write '* owned'" in outs[0]
+    assert ("s.c:2: error: the parameter 'p' owns nothing (a view unless it says owned): write '*owned p' when "
+            "the function takes it over, 'drop' before the type too when it frees it") in outs[0]
 
 
-def test_plain_param_static_inline_once(tmp_path):
-    src = "static inline int si(char *p) { return p[0]; }\nint g(char * view p) { return si(p) + si(p); }\n"
+def test_default_view_param_static_inline(tmp_path):
+    src = "static inline int si(char *p) { return p[0]; }\nint g(char *p) { return si(p) + si(p); }\n"
     _write(tmp_path, "t.c", src)
     for o in ("-O0", "-O2"):
         proc = _tcc(tmp_path, o, "-c", "t.c", "-o", "t.o")
-        assert proc.stderr.count("plain pointer") == 1, proc.stderr
-        assert "t.c:1: note: the function only borrows 'p': write '* view'" in proc.stderr
+        assert proc.returncode == 0 and proc.stderr == "", proc.stderr
 
 
-def test_plain_param_nested_declarator_and_local(tmp_path):
-    # a parameter of a function pointer parameter: said at once, view
-    src = "int f(int (*cb)(char *x), char * view s) { return cb(s); }\n"
+def test_default_view_param_of_a_function_pointer(tmp_path):
+    # a parameter of a function pointer parameter is a view too
+    src = "int f(int (*cb)(char *x), char *s) { return cb(s); }\n"
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-c", "t.c", "-o", "t.o")
-    assert proc.stderr.splitlines()[1].startswith("t.c:1: note: a parameter the function does not free")
-    # -ccompat: no yasc, nothing
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
     proc = _tcc(tmp_path, "-ccompat", "-c", "t.c", "-o", "t.o")
-    assert "plain pointer" not in proc.stderr
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
 
 
 # ------------------------------------------------- locals, aliases, two on a line
 
 LOCAL_SRC = """\
-void * owned maybe malloc(unsigned long n);
-void free(drop void * owned maybe p);
-void take(char * owned p);
-char * view maybe find(char * view s);
-int sum(char * view s)
+void *?owned malloc(unsigned long n);
+void free(drop void *?owned p);
+void take(char *owned p);
+char *?view find(char *s);
+int sum(char *s)
 {
-  char *p = s;
+  const char *p = s;
   return p[0];
 }
 void freeit(void)
@@ -460,29 +426,29 @@ void freeit(void)
   char *p = malloc(4);
   free(p);
 }
-char * owned maybe make(void)
+char *?owned make(void)
 {
   char *p = malloc(8);
   return p;
 }
-int found(char * view s)
+int found(char *s)
 {
-  char *hit = find(s);
+  char *?hit = find(s);
   return hit ? hit[0] : 0;
 }
-int tested(char * view s)
+int tested(char *s)
 {
-  char *p = s;
+  const char *p = s;
   if (p == nullptr)
     return 0;
   return p[1];
 }
-void hand(char * owned s)
+void hand(char *owned s)
 {
   char *p = s;
   take(p);
 }
-void alias(char *s)
+void alias(char *owned s)
 {
   char *q;
   q = s;
@@ -490,43 +456,31 @@ void alias(char *s)
 }
 int alias_maybe(char *s)
 {
-  char *q = s;
+  const char *q = s;
   if (!q)
     return 0;
   return q[0];
 }
 int two(char *a, char *b) { return a[0] + b[0]; }
-int twoloc(inout char * view s) { char *a = s, *b = s + 1; return a[0] + b[0]; }
+int twoloc(inout char *s) { char *a = s, *b = s + 1; return a[0] + b[0]; }
 """
+
+# the locals the body does not own (sum, found, tested, alias_maybe, twoloc):
+# views, nothing said
+LOCAL_VIEW_LINES = [7, 22, 27, 45, 52]
 
 LOCAL_NOTES = [
     # (line of, name, note, the line once fixed)
-    # given an `in` parameter's value (a const target): const * view, not * view
-    ("  char *p = s;\n", 7, "p", "the function only borrows through 'p': write 'const * view'",
-     "  char const * view p = s;"),
     ("  char *p = malloc(4);", 12, "p",
-     "the function gives 'p' an owned value that may be null (line 12): write '* owned maybe'",
-     "  char * owned maybe p = malloc(4);"),
+     "the function gives 'p' an owned value that may be null (line 12): write '*?owned'",
+     "  char *?owned p = malloc(4);"),
     ("  char *p = malloc(8);", 17, "p",
-     "the function gives 'p' an owned value that may be null (line 17): write '* owned maybe'",
-     "  char * owned maybe p = malloc(8);"),
-    ("  char *hit", 22, "hit",
-     "the function only borrows through 'hit' and gives it null or a maybe value (line 22): write '* view maybe'",
-     "  char * view maybe hit = find(s);"),
-    ("  char *p = s;\n  if", 27, "p",
-     "the function only borrows through 'p' and tests it for null (line 28): write 'const * view maybe'",
-     "  char const * view maybe p = s;"),
-    ("void hand", 34, "p", "the function gives 'p' an owned value (line 34): write '* owned'", "  char * owned p = s;"),
-    # an alias carries its uses to what it copies
-    ("void alias(", 37, "s", "the function frees 's' through 'q' (line 41): write '* owned'",
-     "void alias(char * owned s)"),
-    ("  char *q;", 39, "q", "the function frees 'q' (line 41): write '* owned'", "  char * owned q;"),
-    ("int alias_maybe", 43, "s",
-     "the function only borrows 's' and tests it for null through 'q' (line 46): write '* view maybe'",
-     "int alias_maybe(char * view maybe s)"),
-    ("  char *q = s;\n  if (!q)", 45, "q",
-     "the function only borrows through 'q' and tests it for null (line 46): write 'const * view maybe'",
-     "  char const * view maybe q = s;"),
+     "the function gives 'p' an owned value that may be null (line 17): write '*?owned'",
+     "  char *?owned p = malloc(8);"),
+    # given an owned variable: a borrow, until it is passed on or freed
+    ("void hand", 34, "p", "the function passes 'p' on to an owned parameter (line 35): write '*owned'",
+     "  char *owned p = s;"),
+    ("  char *q;", 39, "q", "the function frees 'q' (line 41): write '*owned'", "  char *owned q;"),
 ]
 
 
@@ -534,15 +488,17 @@ def test_plain_local_and_alias_decided(tmp_path):
     proc, diags = _json(tmp_path, LOCAL_SRC)
     errs = [d for d in diags if d["kind"] == "error" and d["message"].startswith("plain pointer in yasc")]
     by = {(d["locations"][0]["caret"]["line"], d["message"]): d for d in errs}
+    assert not [ln for ln, _ in by if ln in LOCAL_VIEW_LINES], errs
+    assert len(errs) == len(LOCAL_NOTES), errs
     for _, ln, name, note, written in LOCAL_NOTES:
-        d = by[(ln, f"plain pointer in yasc: say owned or view for '{name}'")]
+        d = by[(ln, f"plain pointer in yasc: '{name}' owns what it points at, say owned")]
         assert d["children"][0]["message"] == note, (ln, d)
         assert len(d["fixits"]) == 1, d
         assert _apply(LOCAL_SRC, d["fixits"]).splitlines()[ln - 1] == written, (ln, d["fixits"])
     fixed = _apply(LOCAL_SRC, _all_fixits(errs))
-    # two parameters, two locals on one line: each said, with its own fix-it
-    assert "int two(char * view a, char * view b) {" in fixed
-    assert "{ char * view a = s, * view b = s + 1;" in fixed
+    # two parameters and two locals on one line: views, nothing to fix
+    assert "int two(char *a, char *b) {" in fixed
+    assert "{ char *a = s, *b = s + 1;" in fixed
     proc, diags = _json(tmp_path, fixed, "-Wall", name="fixed.c")
     assert proc.returncode != 0, proc.stderr
     assert {d.get("option") for d in diags} == {"-Wimplicit-move"}, diags
@@ -554,24 +510,26 @@ def test_plain_local_and_alias_decided(tmp_path):
 
 def test_plain_two_on_one_line_text(tmp_path):
     # the same place, two pointers: both errors and both notes are said
-    src = "int two(char *a, char *b) { return a[0] + b[0]; }\n"
+    src = ("void free(drop void *?owned p);\nint g;\n"
+           "void f(char *owned o, char *owned u) { int *a = &g, *b = &g; char *c = o, *d = u; free(c); free(d); }\n")
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-fdiagnostics-parseable-fixits", "-c", "t.c", "-o", "t.o")
-    assert proc.stderr.splitlines() == [
-        "t.c:1: error: plain pointer in yasc: say owned or view for 'a'",
-        "t.c:1: note: the function only borrows 'a': write '* view'",
-        'fix-it:"t.c":{1:14-1:16}:"* view a"',
-        "t.c:1: error: plain pointer in yasc: say owned or view for 'b'",
-        "t.c:1: note: the function only borrows 'b': write '* view'",
-        'fix-it:"t.c":{1:23-1:25}:"* view b"',
-    ]
+    # a and b only borrow: views
+    assert [l for l in proc.stderr.splitlines() if "plain pointer" in l or "note:" in l or "fix-it" in l] == [
+        "t.c:3: error: plain pointer in yasc: 'c' owns what it points at, say owned",
+        "t.c:3: note: the function frees 'c' (line 3): write '*owned'",
+        'fix-it:"t.c":{3:67-3:69}:"*owned c"',
+        "t.c:3: error: plain pointer in yasc: 'd' owns what it points at, say owned",
+        "t.c:3: note: the function frees 'd' (line 3): write '*owned'",
+        'fix-it:"t.c":{3:75-3:77}:"*owned d"',
+    ], proc.stderr
 
 
 def test_plain_alias_given_something_else(tmp_path):
     # q copies s, then o: freeing q says nothing of s
     src = """\
-void free(drop void * owned maybe p);
-void f(char *s, char * owned o)
+void free(drop void *?owned p);
+void f(char *s, char *owned o)
 {
   char *q = s;
   int c = q[0];
@@ -582,19 +540,20 @@ void f(char *s, char * owned o)
 """
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-c", "t.c", "-o", "t.o")
-    assert "t.c:2: note: the function only borrows 's': write '* view'" in proc.stderr, proc.stderr
-    assert "t.c:4: note: the function gives 'q' an owned value (line 6): write '* owned'" in proc.stderr
+    assert "for 's'" not in proc.stderr, proc.stderr  # a view parameter
+    assert "t.c:4: note: the function frees 'q' (line 7): write '*owned'" in proc.stderr
 
 
 def test_plain_local_not_decided(tmp_path):
-    # an inner level, a static, a typedef: said at once, no note
+    # a typedef: said at once, no note; a local's inner level and a static's
+    # pointer are views (never null), nothing to say
     src = """\
-void f(inout char * view * view v)
+void f(inout char *view *v)
 {
   char **pp = v;
   static char *keep;
   typedef char *str;
-  str t = nullptr;
+  str t = *v;
   (void)pp;
   (void)keep;
   (void)t;
@@ -603,13 +562,8 @@ void f(inout char * view * view v)
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-fdiagnostics-parseable-fixits", "-c", "t.c", "-o", "t.o")
     assert proc.stderr.splitlines() == [
-        "t.c:3: error: plain pointer in yasc: say owned or view",
-        "t.c:4: error: plain pointer in yasc: say owned or view",
-        "t.c:5: error: plain pointer in yasc: say owned or view",
-        "t.c:3: error: plain pointer in yasc: say owned or view for 'pp'",
-        "t.c:3: note: the function only borrows through 'pp': write '* view'",
-        'fix-it:"t.c":{3:9-3:12}:"* view pp"',
-    ]
+        "t.c:5: error: plain pointer in yasc: say owned or view for 'char *'",
+    ], proc.stderr
     # -ccompat: no yasc, nothing
     proc = _tcc(tmp_path, "-ccompat", "-c", "t.c", "-o", "t.o")
     assert "plain pointer" not in proc.stderr
@@ -625,24 +579,40 @@ def test_plain_local_same_at_every_level(tmp_path):
         for o in ("-O0", "-O1", "-O2", "-Os", "-fsyntax-only")
     ]
     assert all(o == outs[0] for o in outs), outs
-    src = "static inline int si(char * view p) { char *q = p; return q[0]; }\nint g(char * view p) { return si(p) + si(p); }\n"
+    src = ("void free(drop void *?owned p);\n"
+           "static inline int si(char *owned p) { char *q = p; int c = q[0]; free(q); return c; }\n"
+           "void *?owned mk(void);\n"
+           "int g(void) { char *?owned p = mk(); return p ? si(p) : 0; }\n")
     _write(tmp_path, "s.c", src)
     for o in ("-O0", "-O2"):
         proc = _tcc(tmp_path, o, "-c", "s.c", "-o", "s.o")
         assert proc.stderr.count("plain pointer") == 1, proc.stderr
-        assert "s.c:1: note: the function only borrows through 'q': write 'const * view'" in proc.stderr
+        assert "s.c:2: note: the function frees 'q' (line 2): write '*owned'" in proc.stderr, proc.stderr
+    # a local that only borrows: nothing, at every level
+    src = "static inline int sv(char *p) { const char *q = p; return q[0]; }\nint h(char *p) { return sv(p) + sv(p); }\n"
+    _write(tmp_path, "v.c", src)
+    for o in ("-O0", "-O2"):
+        proc = _tcc(tmp_path, o, "-c", "v.c", "-o", "v.o")
+        assert proc.returncode == 0 and proc.stderr == "", proc.stderr
 
 
 def test_plain_local_const_target_in_a_list(tmp_path):
-    """given an `in` parameter's value, a local is `char const * view`: the
-    const goes before its '*', which only the declaration's first declarator
-    can take (`char *a = s, const * view b` is no C) -- the second one is
-    said without a fix-it"""
-    src = "#pragma yasc\nint f(char * view s) { char *a = s, *b = s + 1; return a[0] + b[0]; }\n"
+    """given an `in` parameter's value, a local is a view of const memory: a
+    `char *` one takes it and what flows in is followed (written through, it
+    is an error, one per local), and nothing about ownership"""
+    src = "#pragma yasc\nint f(char *s) { char *a = s, *b = s + 1; return a[0] + b[0]; }\n"
+    _write(tmp_path, "t.c", src)
+    proc = _tcc(tmp_path, "-fmax-errors=0", "-fdiagnostics-parseable-fixits", "-c", "t.c", "-o", "t.o")
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
+    src = "#pragma yasc\nint f(char *s) { char *a = s, *b = s + 1; a[0] = 0; b[0] = 1; return a[0] + b[0]; }\n"
     _write(tmp_path, "t.c", src)
     proc = _tcc(tmp_path, "-fmax-errors=0", "-fdiagnostics-parseable-fixits", "-c", "t.c", "-o", "t.o")
     lines = proc.stderr.splitlines()
-    assert "t.c:2: note: the function only borrows through 'a': write 'const * view'" in lines, lines
-    assert "t.c:2: note: the function only borrows through 'b': write 'const * view'" in lines, lines
-    fixits = [line for line in lines if line.startswith("fix-it:")]
-    assert fixits == ['fix-it:"t.c":{2:29-2:31}:"const * view a"'], lines
+    assert "plain pointer" not in proc.stderr, lines
+    assert [l for l in lines if "error:" in l] == [
+        f"t.c:2: error: writing through '{v}', which may hold a read-only value (a const one was stored in it)"
+        for v in "ab"], lines
+    src = "#pragma yasc\nint f(char *s) { const char *a = s, *b = s + 1; return a[0] + b[0]; }\n"
+    _write(tmp_path, "t.c", src)
+    proc = _tcc(tmp_path, "-c", "t.c", "-o", "t.o")
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr

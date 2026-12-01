@@ -390,6 +390,193 @@ int __attribute__((noinline)) try_inline_multi3(const char *func_name, Sym *call
   return 1;
 }
 
+/* yasc: a view result whose sources are parameters only (borrows(s), or the
+   elision) is as writable as the arguments passed for them, level by level
+   -- C23's strchr: `strchr(buf, c)` of a char buf is a char *, of a const
+   one a const char *.  The parameters it borrows (a mask), 0 when the
+   declared result stands (static memory among its sources, not a view). */
+static uint32_t yasc_result_arg_mask(CType *rt)
+{
+  int q = type_yasc(rt), code;
+  if ((rt->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !rt->ref || !(q & YASC_VIEW) || (q & (YASC_OWNED | YASC_UNCHECKED)))
+    return 0;
+  code = rt->ref->vreg;
+  if (code & YASC_BORROWS_STATIC)
+    return 0;
+  return (uint32_t)(code & YASC_BORROWS_ARGS);
+}
+
+/* level T of the result and the same level of each source argument
+   (SRC[i], NULL: the argument's chain ended there): const if any says so */
+static void yasc_result_level(CType *t, CType **src, int nsrc)
+{
+  CType *next[YASC_BORROWS_MAX_PARAMS];
+  int cst = 0;
+  for (int i = 0; i < nsrc; i++)
+  {
+    next[i] = NULL;
+    if (!src[i])
+    {
+      cst = 1;
+      continue;
+    }
+    cst |= (src[i]->t & VT_CONSTANT) != 0;
+    if (((src[i]->t & VT_BTYPE) == VT_PTR) && src[i]->ref)
+      next[i] = &src[i]->ref->type;
+  }
+  if ((t->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && t->ref && (t->ref->type.t & VT_BTYPE) != VT_FUNC)
+  {
+    CType target = t->ref->type;
+    yasc_result_level(&target, next, nsrc);
+    if (target.t != t->ref->type.t || target.ref != t->ref->type.ref)
+      t->ref = sym_pointer_node_b(&target, t->ref->yasc | ((t->ref->ymod & YASC_PMOD_RESTRICT) ? YASC_RESTRICT : 0),
+                                  t->ref->vreg);
+  }
+  if (cst)
+    t->t |= VT_CONSTANT;
+  else
+    t->t &= ~VT_CONSTANT;
+}
+
+/* the call's result type RT from the arguments ARGS[k] of the parameters in
+   MASK (SEEN: those the call passed; one missing, or not a pointer: the
+   declared result stands) */
+static void yasc_call_result_access(CType *rt, const CType *args, uint32_t mask, uint32_t seen)
+{
+  CType *src[YASC_BORROWS_MAX_PARAMS];
+  int n = 0;
+  if ((seen & mask) != mask)
+    return;
+  for (int k = 0; k < YASC_BORROWS_MAX_PARAMS; k++)
+    if ((mask >> k) & 1)
+    {
+      /* a pointer or an array: its level 1; anything else (a slice, a
+         nullptr constant's int) leaves the declared result */
+      if (!(args[k].t & VT_ARRAY) && (args[k].t & VT_BTYPE) != VT_PTR)
+        return;
+      if (!args[k].ref || type_is_slice((CType *)&args[k]))
+        return;
+      src[n++] = &args[k].ref->type;
+    }
+  if (!n)
+    return;
+  CType target = rt->ref->type;
+  yasc_result_level(&target, src, n);
+  if (target.t != rt->ref->type.t || target.ref != rt->ref->type.ref)
+    rt->ref = sym_pointer_node_b(&target, rt->ref->yasc | ((rt->ref->ymod & YASC_PMOD_RESTRICT) ? YASC_RESTRICT : 0),
+                                 rt->ref->vreg);
+}
+
+/* yasc: a parameter that chooses the result (YASC_PARAM_SEL, `getcwd(char
+   buf[?n], ...)` with `buf ? borrows(buf) : owned(free)`).  The call keeps
+   its argument's type in ra_args[k] and what that argument is in
+   ra_args[YASC_BORROWS_MAX_PARAMS] (.t: YASC_SEL_*, .ref: its variable). */
+#define YASC_RA_SEL 0x80000000u
+#define YASC_SEL_NULL 1     /* nullptr written: the declared (owned) result */
+#define YASC_SEL_PROVEN 2   /* never null by its type: an array, &x, a pointer without '?' */
+#define YASC_SEL_FLOW 3     /* a '?' pointer: -Wlifetime proves it tested (selnn) */
+#define YASC_SEL_UNPROVEN 4 /* nothing says it: regular C, a value that is no yasc pointer */
+#define YASC_SEL_FWD 5      /* the calling function's own choosing parameter: handed on, returned as it is */
+
+/* VAR is the parameter that chooses the result of the function being compiled */
+static int yasc_sel_own_param(Sym *var)
+{
+  Sym *f = tcc_state->cur_func_sym;
+  if (!var || !(var->yasc & YASC_BODY_PARAM) || tcc_state->in_inline_expansion || !f || !f->type.ref)
+    return 0;
+  for (Sym *pa = sym_first(f->type.ref); pa; pa = pa->next)
+    if (pa->yasc & YASC_PARAM_SEL)
+      return (pa->v & ~SYM_FIELD) == var->v;
+  return 0;
+}
+
+static uint32_t yasc_sel_mask(Sym *f)
+{
+  int k = 0;
+  for (Sym *pa = sym_first(f); pa && k < YASC_BORROWS_MAX_PARAMS; pa = pa->next, k++)
+    if (pa->yasc & YASC_PARAM_SEL)
+      return YASC_RA_SEL | (1u << k);
+  return 0;
+}
+
+/* the argument at vtop, for the parameter that chooses the result */
+static void yasc_sel_arg(CType *slot)
+{
+  int q, cls;
+  Sym *var = NULL;
+  if (is_null_pointer(vtop))
+    cls = YASC_SEL_NULL;
+  else if (vtop->type.t & VT_ARRAY)
+    cls = YASC_SEL_PROVEN;
+  else if ((vtop->type.t & VT_BTYPE) != VT_PTR)
+    cls = YASC_SEL_UNPROVEN;
+  else if (!(vtop->r & VT_LVAL) && ((vtop->r & VT_VALMASK) == VT_LOCAL || (vtop->r & (VT_VALMASK | VT_SYM)) == (VT_CONST | VT_SYM)))
+    cls = YASC_SEL_PROVEN; /* &x, a global array's address */
+  else
+  {
+    q = type_yasc(&vtop->type);
+    if (vtop->r & VT_LVAL)
+      var = yasc_vtop_var();
+    if ((q & YASC_UNCHECKED) || !(q & (YASC_OWNED | YASC_VIEW)))
+      cls = YASC_SEL_UNPROVEN;
+    else if ((q & YASC_MAYBE) && yasc_sel_own_param(var))
+      cls = YASC_SEL_FWD;
+    else
+      cls = (q & YASC_MAYBE) ? YASC_SEL_FLOW : YASC_SEL_PROVEN;
+  }
+  slot->t = cls;
+  slot->ref = var;
+}
+
+/* the call's result RT: the declared one for nullptr, a borrow of argument k
+   for anything else (as writable as it, yasc_call_result_access); -Wlifetime
+   follows that borrow and proves a '?' argument tested */
+static void yasc_call_select(CType *rt, const CType *args, uint32_t mask, uint32_t seen, int call_id, Sym *callee)
+{
+  int k = 0, cls = args[YASC_BORROWS_MAX_PARAMS].t;
+  while (k < YASC_BORROWS_MAX_PARAMS && !((mask >> k) & 1))
+    k++;
+  if (k >= YASC_BORROWS_MAX_PARAMS || !((seen >> k) & 1) || cls == YASC_SEL_NULL || !rt->ref)
+    return;
+  if (cls == YASC_SEL_FWD)
+  {
+    /* the same choice as the caller's: the same answer for a null one */
+    if ((type_yasc(rt) & YASC_OWNED) != (type_yasc(&func_vt) & YASC_OWNED) ||
+        ((type_yasc(rt) & YASC_OWNED) && type_dealloc(rt) && type_dealloc(&func_vt) &&
+         type_dealloc(rt) != type_dealloc(&func_vt)))
+      tcc_yasc_rule("'%s' hands on '%s', which chooses its own result, but '%s' answers a null one with another "
+                    "result: test '%s' first",
+                    funcname, get_tok_str(args[YASC_BORROWS_MAX_PARAMS].ref->v, NULL),
+                    callee ? get_tok_str(callee->v, NULL) : "the function",
+                    get_tok_str(args[YASC_BORROWS_MAX_PARAMS].ref->v, NULL));
+    else if (tcc_state->ir && tcc_state->ir->lt_on && call_id >= 0)
+      tcc_ir_lt_call_select(tcc_state->ir, call_id, k, 2);
+    return;
+  }
+  if (cls == YASC_SEL_UNPROVEN)
+  {
+    Sym *v = args[YASC_BORROWS_MAX_PARAMS].ref;
+    const char *fn = callee ? get_tok_str(callee->v, NULL) : "the function";
+    if (v)
+      tcc_yasc_rule("cannot prove argument %d of '%s' ('%s') is not null: '%s' allocates its result for a null one and "
+                    "borrows any other; pass a buffer the compiler proves non-null (an array, a tested yasc pointer), "
+                    "or write nullptr for argument %d to get an owned result to free",
+                    k + 1, fn, get_tok_str(v->v, NULL), fn, k + 1);
+    else
+      tcc_yasc_rule("cannot prove argument %d of '%s' is not null: '%s' allocates its result for a null one and borrows "
+                    "any other; pass a buffer the compiler proves non-null (an array, a tested yasc pointer), or write "
+                    "nullptr for argument %d to get an owned result to free",
+                    k + 1, fn, fn, k + 1);
+  }
+  rt->ref = sym_pointer_node_b(&rt->ref->type,
+                               (rt->ref->yasc & ~(YASC_OWNED | YASC_FRESH | YASC_DROP | YASC_TAKEN)) | YASC_VIEW |
+                                   ((rt->ref->ymod & YASC_PMOD_RESTRICT) ? YASC_RESTRICT : 0),
+                               1 << k);
+  yasc_call_result_access(rt, args, 1u << k, seen);
+  if (tcc_state->ir && tcc_state->ir->lt_on && call_id >= 0)
+    tcc_ir_lt_call_select(tcc_state->ir, call_id, k, cls == YASC_SEL_FLOW);
+}
+
 /* Redirect a call to a __tcc_* helper: NOP old params, emit new call via
  * gen_ir_call_args.  RESULT_TYPE is the declared one, yasc qualifiers and all,
  * and -Wlifetime reads the helper call as the declared function's. */
@@ -413,21 +600,6 @@ int redirect_call_to_tcc_helper(SValue *saved_args, int nargs, const char *helpe
  * This saves ~3000+ bytes per unary() stack frame. */
 /* Whether SYM's body is already being expanded further out: expanding it
  * again is recursion, which token replay would unroll without end. */
-/* SET_CHAIN for the call being emitted: R10 = the chain at `level`
- * (nested_chain_level); level < 0: no chain to set. */
-static void emit_set_chain(int level)
-{
-  if (level < 0 || !tcc_state->ir)
-    return;
-  SValue src;
-  svalue_init(&src);
-  src.type.t = VT_INT;
-  src.r = VT_CONST;
-  src.c.i = level;
-  src.vr = -1;
-  tcc_ir_put(tcc_state->ir, TCCIR_OP_SET_CHAIN, &src, NULL, NULL);
-}
-
 static int inline_expansion_in_progress(Sym *sym)
 {
   int depth = tcc_state->inline_expansion_depth < INLINE_NEST_MAX ? tcc_state->inline_expansion_depth : INLINE_NEST_MAX;
@@ -1378,37 +1550,27 @@ static void unary_funcall_body(void)
               (call_func_sym->type.t & VT_BTYPE) == VT_FUNC && call_func_sym->type.ref == s
           ? call_func_sym
           : NULL;
+  /* yasc default arguments: a direct call only (decl/default_arg.c) */
+  Sym *dflt_fn = (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM) && vtop->c.i == 0 &&
+                         call_func_sym && (call_func_sym->type.t & VT_BTYPE) == VT_FUNC
+                     ? call_func_sym
+                     : NULL;
+  const int call_line = file->line_num; /* &@src() in a default: this call */
   next();
 
   /* A call of a nested function passes its static chain, the frame of the
    * function that defines the callee (nested_chain_level).  SET_CHAIN is
    * emitted right before the FUNCCALL and takes effect at the branch, so the
    * argument code still sees our own chain.  Level 1 (a sibling, our own
-   * incoming chain) is already in R10. */
-  int set_chain_level = -1;
-  /* The nested function this call targets, if any.  Its nb_real_calls counts
+   * incoming chain) is already in R10.
+   * The nested function this call targets, if any.  Its nb_real_calls counts
    * the call sites that actually emitted a call: incremented here, decremented
    * again below wherever the body is inlined instead.  gen_function needs the
    * exact count — "the callee is marked auto_inline" is not the same thing as
    * "every call site inlined it", and clearing a capture's addrtaken on that
    * guess leaves the surviving call reading chain offset 0. */
   NestedFunc *call_nf = NULL;
-  if (tcc_state->ir && call_func_sym && call_func_sym->a.nested_func)
-  {
-    for (int ni = 0; ni < tcc_state->nb_nested_funcs; ni++)
-    {
-      if (tcc_state->nested_funcs[ni]->sym == call_func_sym)
-      {
-        call_nf = tcc_state->nested_funcs[ni];
-        break;
-      }
-    }
-    if (call_nf)
-      call_nf->nb_real_calls++;
-    set_chain_level = nested_chain_level(call_nf);
-    if (set_chain_level == 1)
-      set_chain_level = -1;
-  }
+  const int set_chain_level = nested_call_begin(call_func_sym, &call_nf);
 
   /* Each IR-level call gets a unique call_id so FUNCPARAM* can be bound
    * without fragile nested-depth scanning.
@@ -1435,6 +1597,10 @@ static void unary_funcall_body(void)
     if (tcc_state->ir->taint_on)
       tcc_ir_taint_note_call(tcc_state->ir, call_id, call_func_sym && call_func_sym->type.ref == s ? call_func_sym : NULL,
                              s);
+    /* -Wyasc-c-api: what a yasc function hands back read-only, who may write */
+    if (tcc_state->ir->capi_on)
+      tcc_ir_capi_note_call(tcc_state->ir, call_id, call_func_sym && call_func_sym->type.ref == s ? call_func_sym->v : 0,
+                            s);
     /* -fcallgraph-info: the type an indirect call is resolved by */
     if (tcc_state->callgraph_info)
       tcc_stack_usage_note_call(tcc_state, call_id, s);
@@ -1518,6 +1684,9 @@ static void unary_funcall_body(void)
           nrvo_vreg = tcc_state->nrvo_target_vreg;
         }
         nrvo_claimed = 1;
+        /* the result is the variable being initialized, written by the
+           callee: the initializer (this call, nothing else) reads nothing */
+        init_self_on = 0;
       }
       else
       {
@@ -1617,6 +1786,10 @@ static void unary_funcall_body(void)
     ret.c.i = 0;
     PUT_R_RET(&ret, ret.type.t);
   }
+  /* yasc: a view result borrowing parameters only is as writable as the
+     arguments passed for them (yasc_call_result_access) */
+  uint32_t ra_mask = yasc_result_arg_mask(&s->type) | (tcc_state->yasc && !pp_in_c() ? yasc_sel_mask(s) : 0), ra_seen = 0;
+  CType *ra_args = ra_mask ? tcc_mallocz((YASC_BORROWS_MAX_PARAMS + 1) * sizeof(CType)) : NULL;
 
   /* Storage for arguments in case we need to constant-fold.
    * Heap-allocated to reduce unary()'s stack frame.
@@ -1651,14 +1824,28 @@ static void unary_funcall_body(void)
   /* The callee's name, as far as any library name it is screened against
    * reaches (the longest is 26 bytes): a longer one is cut, which keeps every
    * comparison's answer, and a spilled name is not read back for good. */
-  char func_name_buf[48];
   int inl_first_obj = 0; /* frame objects of an inline expansion start here (tcc_ir_frame_scope_end) */
 
-  /* Check if we have a named function that might be foldable */
+  /* The callee's name token for the by-name screens.  A declaration imported
+   * from a yasc module is spelled M.name inside the compiler, but its C symbol
+   * -- the library function a by-name rewrite stands for -- is `name`:
+   * `import string: strlen;` calls strlen as much as `#include` of a C
+   * header does. */
+  int call_name_tok = 0;
   if (call_func_sym && call_func_sym->v >= TOK_IDENT)
   {
-    pstrcpy(func_name_buf, sizeof func_name_buf, tok_name_tmp(call_func_sym->v));
-    func_name = func_name_buf;
+    call_name_tok = yasc_ns_plain_tok(call_func_sym->v);
+    if (!call_name_tok)
+      call_name_tok = call_func_sym->v;
+  }
+
+  /* Check if we have a named function that might be foldable */
+  if (call_name_tok)
+  {
+    /* in the heap scratch, not this frame: the frame recurses with inline
+       expansions (tests/selfhost/test_parser_stack_frames.py) */
+    pstrcpy(saved_scratch->func_name_buf, sizeof saved_scratch->func_name_buf, tok_name_tmp(call_name_tok));
+    func_name = saved_scratch->func_name_buf;
     if (func_name && strncmp(func_name, "__builtin_", 10) != 0 &&
         ((call_func_sym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL)))
       libcall_by_name_ok = 0;
@@ -1683,7 +1870,7 @@ static void unary_funcall_body(void)
           !strcmp(func_name, "__multi3"); /* try_inline_multi3 */
     }
 
-    can_optimize_string_builtin = resolve_str_builtin_id(call_func_sym->v, func_name) != STRBI_UNKNOWN;
+    can_optimize_string_builtin = resolve_str_builtin_id(call_name_tok, func_name) != STRBI_UNKNOWN;
 
     /* The fputs lowering below needs the arguments saved.  can_try_fold's
      * first-letter screen passes fputs and fputs_unlocked but not
@@ -1777,7 +1964,10 @@ static void unary_funcall_body(void)
   CallArgChecks *ck = call_arg_checks_begin(
       call_func_sym,
       call_func_sym && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM) ? call_func_sym : NULL);
-  if (tok != ')' || self_pending)
+  /* the arguments written are all there: the rest are defaults */
+#define DFLT_NEXT() (sa && !tcc_state->reverse_funcargs && yasc_default_have(dflt_fn, nb_args - nb_implicit_args))
+  int dflt_fill = tok == ')' && !self_pending && DFLT_NEXT();
+  if (tok != ')' || self_pending || dflt_fill)
   {
     r = tcc_state->reverse_funcargs;
     SValue num;
@@ -1802,10 +1992,18 @@ static void unary_funcall_body(void)
           fortify_arg_before(fc, nb_args);
         if (self_pending)
           vpushv(&funcall_self_arg);
+        else if (dflt_fill)
+          yasc_default_push(dflt_fn, nb_args - nb_implicit_args, call_line);
         else if (ck && ck->ma.fn)
           call_arg_memaccess(ck, nb_args);
         else
           expr_eq();
+        if (ra_mask && nb_args < YASC_BORROWS_MAX_PARAMS && ((ra_mask >> nb_args) & 1))
+        {
+          ra_args[nb_args] = vtop->type, ra_seen |= 1u << nb_args;
+          if (ra_mask & YASC_RA_SEL)
+            yasc_sel_arg(&ra_args[YASC_BORROWS_MAX_PARAMS]);
+        }
         if (yasc_pp_live)
           yasc_pp_arg(vtop, call_func_sym, sa, nb_args); /* plain_param.c */
         if (fc)
@@ -1817,7 +2015,7 @@ static void unary_funcall_body(void)
         /* Materialize comparisons before applying the parameter conversion. */
         if (!NOEVAL_WANTED)
           tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-        gfunc_param_typed(s, sa);
+        gfunc_param_typed(s, sa, call_func_sym);
         /* Conversion to _Bool can leave a new VT_CMP on the value stack. */
         if (!NOEVAL_WANTED)
           tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
@@ -1919,22 +2117,39 @@ static void unary_funcall_body(void)
       nb_args++;
       if (sa)
         sa = sa->next;
+      if (dflt_fill)
+      {
+        if (DFLT_NEXT())
+          continue;
+        break;
+      }
       if (self_pending)
       {
         self_pending = 0;
         if (tok == ')')
+        {
+          if ((dflt_fill = DFLT_NEXT()))
+            continue;
           break;
+        }
         continue;
       }
       if (tok == ')')
+      {
+        if ((dflt_fill = DFLT_NEXT()))
+          continue;
         break;
+      }
       skip(',');
     }
   }
+#undef DFLT_NEXT
   if (sa && s->f.func_type != FUNC_OLD)
     tcc_error("too few arguments to function");
   if (ck)
     call_arg_checks_end(ck, nb_args);
+  if (oc && fc && fortify_call_warned(fc))
+    objsize_call_overflow_said(oc); /* one warning, the one that says it traps */
   if (oc)
     objsize_call_args_end(oc);
 
@@ -1950,7 +2165,13 @@ static void unary_funcall_body(void)
       p2 = p->prev;
       begin_macro(p, 1), next();
       expr_eq();
-      gfunc_param_typed(s, sa);
+      if (ra_mask && nb_args - 1 - n < YASC_BORROWS_MAX_PARAMS && ((ra_mask >> (nb_args - 1 - n)) & 1))
+      {
+        ra_args[nb_args - 1 - n] = vtop->type, ra_seen |= 1u << (nb_args - 1 - n);
+        if (ra_mask & YASC_RA_SEL)
+          yasc_sel_arg(&ra_args[YASC_BORROWS_MAX_PARAMS]);
+      }
+      gfunc_param_typed(s, sa, call_func_sym);
       if (!NOEVAL_WANTED)
         tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
 
@@ -1993,6 +2214,15 @@ static void unary_funcall_body(void)
 
   next();
   // gfunc_call(nb_args);
+  if (ra_mask)
+  {
+    if (ra_mask & YASC_RA_SEL)
+      yasc_call_select(&ret.type, ra_args, ra_mask & ~YASC_RA_SEL, ra_seen, NOEVAL_WANTED ? -1 : call_id,
+                       call_func_sym);
+    else
+      yasc_call_result_access(&ret.type, ra_args, ra_mask, ra_seen);
+    tcc_free(ra_args);
+  }
 
   /* Try constant folding for math functions */
   int folded = 0;
@@ -2243,7 +2473,7 @@ static void unary_funcall_body(void)
       !fputs_family_optimized && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED)
   {
     string_builtin_optimized =
-        unary_funcall_opt_string_builtins(call_func_sym ? call_func_sym->v : 0, func_name, saved_args, nb_real_args,
+        unary_funcall_opt_string_builtins(call_name_tok, func_name, saved_args, nb_real_args,
                                           call_id, ir_idx_before_first_param, ir_idx_before_args, &ret.type);
   }
   if (folded)
@@ -2287,12 +2517,14 @@ static void unary_funcall_body(void)
             *   which no longer reproduces nested (test 512), and it left
             *   every Zig CBE accessor (`header()`, `acquire()`) called from
             *   `view()`/`itemPtr()` expansions as a real call. */
+           /* A nested callee skips only the return-type list: l1 -> l2 -> l1
+            * is a cycle like any other. */
            (!tcc_state->in_inline_expansion ||
-            call_func_sym->a.nested_func ||
             (tcc_state->inline_expansion_depth < INLINE_NEST_MAX &&
              !inline_expansion_in_progress(call_func_sym) &&
              call_func_sym->type.ref &&
-             ((call_func_sym->type.ref->type.t & VT_BTYPE) == VT_VOID ||
+             (call_func_sym->a.nested_func ||
+              (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_VOID ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_STRUCT ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_PTR ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_BOOL ||
@@ -2682,6 +2914,7 @@ static void unary_funcall_body(void)
           pv = anon_sym++;
         Sym *psym = sym_push(pv, &param_sym->type, VT_LOCAL | VT_LVAL, loc);
         psym->a.param_array = param_sym->a.param_array; /* -Wsizeof-array-argument */
+        psym->yasc = YASC_BODY_PARAM;
         /* -Wlifetime: the callee's parameter, its compile reports what the
            body does with it; binding the argument is the call's */
         if (tcc_state->ir->lt_on)
@@ -2900,7 +3133,11 @@ static void unary_funcall_body(void)
       tcc_state->inline_return_redirected = 0;
       tcc_state->inline_return_copied = 0;
       if (tcc_state->inline_expansion_depth < INLINE_NEST_MAX)
+      {
         tcc_state->inline_expansion_syms[tcc_state->inline_expansion_depth] = call_func_sym;
+        tcc_state->inline_src_funcs[tcc_state->inline_expansion_depth] = call_func_sym->v & ~SYM_FIELD;
+        tcc_state->inline_src_files[tcc_state->inline_expansion_depth] = inline_fn->filename;
+      }
       tcc_state->inline_expansion_depth++;
       root_scope = cur_scope;
 
@@ -2986,8 +3223,10 @@ static void unary_funcall_body(void)
          * Clear sym: the original entry had sym=call_func_sym (the inlined
          * function).  If left non-NULL it would be visible to downstream
          * call processing (e.g. (*foo())->bar(0) would see sym=foo when
-         * processing the bar call), triggering a spurious second inline. */
-        vtop->type = s->type;
+         * processing the bar call), triggering a spurious second inline.
+         * A view result borrowing parameters: as writable as the arguments
+         * (yasc_call_result_access), as a real call's. */
+        vtop->type = ra_mask ? ret.type : s->type;
         vtop->r = VT_LOCAL | VT_LVAL;
         vtop->vr = inline_ret_vr;
         vtop->c.i = inline_ret_loc;
@@ -3045,7 +3284,7 @@ static void unary_funcall_body(void)
         call_target = load_dest;
         call_target.r &= ~VT_LVAL; /* Clear VT_LVAL since we now have the value */
       }
-      emit_set_chain(set_chain_level);
+      nested_emit_set_chain(set_chain_level);
       tcc_state->regpair_direct_call = regpair_callee;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &call_target, &call_id_sv, NULL);
       tcc_state->regpair_direct_call = NULL;
@@ -3081,7 +3320,7 @@ static void unary_funcall_body(void)
         call_target = load_dest;
         call_target.r &= ~VT_LVAL; /* Clear VT_LVAL since we now have the value */
       }
-      emit_set_chain(set_chain_level);
+      nested_emit_set_chain(set_chain_level);
       tcc_state->regpair_direct_call = regpair_callee;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &call_target, &call_id_sv, &dest);
       tcc_state->regpair_direct_call = NULL;
@@ -3179,18 +3418,16 @@ static void unary_funcall_body(void)
         vset(&s->type, VT_LOCAL | VT_LVAL, addr);
       }
 
-      /* Promote char/short return values. This is matters only
-         for calling function that were not compiled by TCC and
-         only on some architectures.  For those where it doesn't
-         matter we expect things to be already promoted to int,
-         but not larger.  */
+      /* A char/short/_Bool call has the function's return type.  Where the
+         callee may leave the register's upper bits dirty (PROMOTE_RET) the
+         value is also cast again before use; elsewhere it arrives extended. */
       t = s->type.t & VT_BTYPE;
       if (t == VT_BYTE || t == VT_SHORT || t == VT_BOOL)
       {
+        vtop->type = s->type;
+        vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
 #ifdef PROMOTE_RET
         vtop->r |= BFVAL(VT_MUSTCAST, 1);
-#else
-        vtop->type.t = VT_INT;
 #endif
       }
 
@@ -3226,6 +3463,14 @@ void unary_funcall(void)
   Sym *fsym = vtop->sym; /* the function, or the pointer variable called through */
   const int direct = (vtop->type.t & VT_BTYPE) == VT_FUNC &&
                      (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM);
+  /* -ffortify: sprintf / vsprintf, checked against the destination's size
+     (builtin/chk.c) */
+  if (direct && chk_implicit_call(fsym))
+  {
+    pending_call_temp_slots = saved_pending;
+    attr_call_result(fsym);
+    return;
+  }
   /* object sizes: allocations, and the checks at memcpy, free, ... */
   ObjCall *oc = direct ? objsize_call_begin(fsym) : NULL;
   /* -ffortify: the checks its declaration's attributes ask for */

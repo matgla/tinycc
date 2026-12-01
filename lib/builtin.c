@@ -290,10 +290,17 @@ unsigned long __tcc_ulabsu(long x)
 /* Soft-float FP classification and manipulation functions.
  * Override newlib/libm versions that have ABI issues with TCC soft-float.
  * Uses pure integer bit manipulation — no FP instructions needed.
+ *
+ * These are C library names (tcc lowers __builtin_isinf, __builtin_fmax and
+ * @min/@max on floats to calls of them), kept here for a link that has no C
+ * library of its own.  weak: where there is one -- the YasOS libc defines
+ * fmax/fmin (math_runtime), libm fabs/floor/copysign -- its definitions win,
+ * instead of a "defined twice" clash when this object comes in for the
+ * __tcc_* helpers beside them.
  */
 #if defined(__TINYC__) && defined(__arm__)
 
-int isnan(double x)
+__attribute__((weak)) int isnan(double x)
 {
   union
   {
@@ -306,7 +313,7 @@ int isnan(double x)
   return (exp == 0x7FF && mant != 0);
 }
 
-int isnanf(float x)
+__attribute__((weak)) int isnanf(float x)
 {
   union
   {
@@ -319,7 +326,7 @@ int isnanf(float x)
   return (exp == 0xFF && mant != 0);
 }
 
-int isinf(double x)
+__attribute__((weak)) int isinf(double x)
 {
   union
   {
@@ -332,7 +339,7 @@ int isinf(double x)
   return (exp == 0x7FF && mant == 0);
 }
 
-int isinff(float x)
+__attribute__((weak)) int isinff(float x)
 {
   union
   {
@@ -345,7 +352,7 @@ int isinff(float x)
   return (exp == 0xFF && mant == 0);
 }
 
-int finite(double x)
+__attribute__((weak)) int finite(double x)
 {
   union
   {
@@ -357,7 +364,7 @@ int finite(double x)
   return (exp != 0x7FF);
 }
 
-int finitef(float x)
+__attribute__((weak)) int finitef(float x)
 {
   union
   {
@@ -369,7 +376,7 @@ int finitef(float x)
   return (exp != 0xFF);
 }
 
-double copysign(double x, double y)
+__attribute__((weak)) double copysign(double x, double y)
 {
   union
   {
@@ -382,7 +389,7 @@ double copysign(double x, double y)
   return vx.d;
 }
 
-float copysignf(float x, float y)
+__attribute__((weak)) float copysignf(float x, float y)
 {
   union
   {
@@ -395,7 +402,7 @@ float copysignf(float x, float y)
   return vx.f;
 }
 
-double fabs(double x)
+__attribute__((weak)) double fabs(double x)
 {
   union
   {
@@ -407,7 +414,7 @@ double fabs(double x)
   return v.d;
 }
 
-float fabsf(float x)
+__attribute__((weak)) float fabsf(float x)
 {
   union
   {
@@ -419,7 +426,7 @@ float fabsf(float x)
   return v.f;
 }
 
-double fmax(double x, double y)
+__attribute__((weak)) double fmax(double x, double y)
 {
   if (isnan(x))
   {
@@ -436,7 +443,7 @@ double fmax(double x, double y)
   return y;
 }
 
-double fmin(double x, double y)
+__attribute__((weak)) double fmin(double x, double y)
 {
   if (isnan(x))
     return y;
@@ -447,7 +454,7 @@ double fmin(double x, double y)
   return y;
 }
 
-float fmaxf(float x, float y)
+__attribute__((weak)) float fmaxf(float x, float y)
 {
   if (isnanf(x))
     return y;
@@ -458,7 +465,7 @@ float fmaxf(float x, float y)
   return y;
 }
 
-float fminf(float x, float y)
+__attribute__((weak)) float fminf(float x, float y)
 {
   if (isnanf(x))
     return y;
@@ -469,7 +476,7 @@ float fminf(float x, float y)
   return y;
 }
 
-double floor(double x)
+__attribute__((weak)) double floor(double x)
 {
   union
   {
@@ -508,7 +515,7 @@ double floor(double x)
   return v.d;
 }
 
-float floorf(float x)
+__attribute__((weak)) float floorf(float x)
 {
   union
   {
@@ -783,8 +790,23 @@ unsigned long __tcc_strlen(const char *s)
 /* How many __tcc_*_chk calls ran (gcc's builtins chk tests read it).  Weak, so
    a program's own definition -- gcc's builtins/lib/chk.c has one -- wins. */
 volatile int chk_calls __attribute__((weak)) = 0;
-extern void __chk_fail(void) __attribute__((weak));
 extern void abort(void);
+extern long write(int fd, const void *buf, unsigned long n);
+
+/* What a failed check runs: -ffortify's string check, the __tcc_*_chk
+   functions below, and a C library's __memcpy_chk ... (glibc's name, so
+   objects from gcc or clang call it too).  The message goes out through
+   write(2), not stdio: the overflow may have been into stdio's own state.
+   Weak: a program's or a C library's own definition wins (gcc's
+   builtins/lib/chk.c has one). */
+__attribute__((weak, noreturn)) void __chk_fail(void)
+{
+  static const char msg[] = "*** buffer overflow detected ***: terminated\n";
+  write(2, msg, sizeof msg - 1);
+  abort();
+  for (;;)
+    ;
+}
 
 static void __tcc_chk_record_call(void)
 {
@@ -793,9 +815,7 @@ static void __tcc_chk_record_call(void)
 
 static void __tcc_chk_fail_or_abort(void)
 {
-  if (__chk_fail)
-    __chk_fail();
-  abort();
+  __chk_fail();
 }
 
 unsigned long __tcc_strnlen(const char *s, unsigned long n)
@@ -814,6 +834,23 @@ unsigned long __tcc_strnlen(const char *s, unsigned long n)
 void __tcc_fortify_str(const char *s, unsigned long n)
 {
   if (s && __tcc_strnlen(s, n) == n)
+    __tcc_chk_fail_or_abort();
+}
+
+/* -ffortify's strcpy / stpcpy (builtin/fortify.c): the source's string and
+   its NUL fit the destination's N bytes */
+void __tcc_fortify_strcpy(const char *s, unsigned long n)
+{
+  if (__tcc_strnlen(s, n) == n)
+    __tcc_chk_fail_or_abort();
+}
+
+/* ... strcat: the destination's string, the source's and the NUL fit its N
+   bytes (a destination with no NUL in them fails too) */
+void __tcc_fortify_strcat(const char *d, const char *s, unsigned long n)
+{
+  unsigned long dl = __tcc_strnlen(d, n);
+  if (dl == n || __tcc_strnlen(s, n - dl) == n - dl)
     __tcc_chk_fail_or_abort();
 }
 

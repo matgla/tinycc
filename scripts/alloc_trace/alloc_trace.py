@@ -8,7 +8,7 @@
 The cross is built -m32 -malign-double -mlong-double-64, so its structures
 have the device compiler's sizes (its kernel.c object is byte-identical to
 the release cross's).  `report` replays the trace through the device's
-malloc (libs/libc/malloc.c, with a port of the page allocator), finds the
+malloc (libs/libc/malloc.yc, with a port of the page allocator), finds the
 peak of mapped pages (`--at live`: of requested bytes), and prints what is
 live there by allocation site (the first caller past the allocator helpers),
 by function inclusive of callees (every function on a block's stack), and
@@ -28,7 +28,7 @@ from pathlib import Path
 
 TINYCC = Path(__file__).resolve().parents[2]
 YASOS = TINYCC.parents[1]
-LIBC_MALLOC = YASOS / "libs" / "libc" / "malloc.c"
+LIBC_MALLOC = YASOS / "libs" / "libc" / "malloc.yc"
 DEFAULT_OUT = YASOS / ".cache" / "alloc_trace"
 
 # Frames that only pass an allocation on.  The site is the first frame past them.
@@ -65,7 +65,7 @@ def cmd_build(a):
     shutil.copy(src / "config.h", src / "config.h.cross")
     log = out / "build.log"
     with open(log, "w") as f:
-        r = subprocess.run(["make", f"-j{os.cpu_count()}", "AR=ar", f"CROSS_FLAGS=-I{YASOS}/libs/libc",
+        r = subprocess.run(["make", f"-j{os.cpu_count()}", "AR=ar", f"CROSS_FLAGS=-I{YASOS}/libs/libc/include",
                             f"INC-armv8m={sysroot}/usr/include:{{B}}/include", "armv8m-tcc"],
                            cwd=src, stdout=f, stderr=subprocess.STDOUT)
     if r.returncode:

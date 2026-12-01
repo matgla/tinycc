@@ -224,7 +224,39 @@ OPT_GEN_SSA(narrow_ubfx, TCCIR_OP_UBFX) {
   REWRITE(set_op(TCCIR_OP_UBFX), set_src1_ref(psrc1), set_src2(irop_make_imm32(-1, (lsb + n) | (width << 5), IROP_BTYPE_INT32)));
 }
 
+/* T(i32) <- (a UMULL b) truncated, the product read nowhere else -> T <- a MUL b:
+ * the low word of a widening multiply is the 32-bit product.  Without it the
+ * pair dest pins `umull` to a register pair and the low word moves out of it. */
+OPT_GEN_SSA(narrow_mull_lo, TCCIR_OP_ASSIGN) {
+  MATCH();
+  BIND(dest);
+  BIND(src1);
+  GUARD(
+    when(!dest.is_lval && !src1.is_lval);
+    and(irop_get_btype(dest) == IROP_BTYPE_INT32 && irop_get_btype(src1) == IROP_BTYPE_INT64));
+  PAIR(.link = IR_PAIR_DEF_OF_SRC1, .op = -1, .single_use = 1);
+  PBIND(dest);
+  PBIND(src1);
+  PBIND(src2);
+  GUARD(
+    when(pop == TCCIR_OP_UMULL || pop == TCCIR_OP_SMULL);
+    and(!pdest.is_lval && !psrc1.is_lval && !psrc2.is_lval);
+    and_not(irop_is_64bit(psrc1) || irop_is_64bit(psrc2) || tcc_ir_barrel_shift_at(ir, _opt_dsl_pq)));
+
+  /* an ASSIGN owns no src2 slot: the MUL gets operands of its own */
+  int nb = tcc_ir_pool_add(ir, dest);
+  tcc_ir_pool_add(ir, psrc1);
+  tcc_ir_pool_add(ir, psrc2);
+  psrc1.btype = IROP_BTYPE_INT32;
+  psrc2.btype = IROP_BTYPE_INT32;
+  RETIRE_PAIR(psrc1, 1);
+  opt_dsl_add_use(ctx, &psrc2, i);
+  q->operand_base = nb;
+  REWRITE(set_op(TCCIR_OP_MUL), set_src1_ref(psrc1), set_src2_ref(psrc2));
+}
+
 static const IRSSAOptGen narrow_gens[] = {
+  OPT_GEN_ENTRY(narrow_mull_lo, TCCIR_OP_ASSIGN),
   OPT_GEN_ENTRY(narrow_shr,  TCCIR_OP_SHR),
   OPT_GEN_ENTRY(narrow_and,  TCCIR_OP_AND),
   OPT_GEN_ENTRY(narrow_ubfx_noop, TCCIR_OP_UBFX),

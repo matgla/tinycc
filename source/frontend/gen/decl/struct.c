@@ -25,6 +25,8 @@
 
 Sym *find_field(CType *type, int v, int *cumofs)
 {
+  if (!(v & SYM_FIELD) && type->ref->c < 0)
+    yasc_tag_complete(type);
   Sym *s = type->ref;
   int v1 = v | SYM_FIELD;
   sym_first(s); /* the loop steps from the struct Sym to its members */
@@ -568,6 +570,18 @@ ST_FUNC YascFieldBorrows *yasc_field_borrows(int i)
   return i >= 0 && i < nb_field_borrows ? &field_borrows[i] : NULL;
 }
 
+ST_FUNC void yasc_note_field_sources(Sym *st, int mtok, int vreg)
+{
+  for (int i = 0; i < nb_field_borrows; i++)
+    if (field_borrows[i].st == st)
+      for (int k = 0; k < field_borrows[i].nsrc; k++)
+        if (field_borrows[i].src_tok[k] == mtok && field_borrows[i].src_off[k] >= 0)
+        {
+          tcc_ir_lt_note_field_src(tcc_state->ir, vreg, i);
+          break;
+        }
+}
+
 /* borrowing structs: the tag and its borrows(...) names */
 static struct
 {
@@ -889,6 +903,7 @@ static void yasc_resolve_field_borrows(Sym *ref, PendingFieldBorrows *fb, int nf
     e.self_tok = m->v & ~SYM_FIELD;
     e.self_off = m->c;
     e.is_static = fb[i].st != 0;
+    e.st = ref;
     for (int k = 0; k < fb[i].nb; k++)
     {
       int name = fb[i].names[k];
@@ -950,6 +965,12 @@ static void struct_member(void *arg)
   /* yasc: a function member is a method (decl/method.c) */
   if (sb->with_methods && yasc_method_member(sb->s))
     return;
+  /* yasc `alias st_atime = st_atim.tv_sec;`: a member's other name (decl/module.c) */
+  if (tcc_state->yasc && !pp_in_c() && tok == TOK_ALIAS1 && !sym_find(TOK_ALIAS1))
+  {
+    yasc_member_alias_decl(sb->s);
+    return;
+  }
   if (!parse_btype(&btype, &ad1, 0))
   {
     if (tok_is_static_assert())
@@ -986,6 +1007,7 @@ static void struct_member(void *arg)
         type_decl(&type1, &ad1, &v, TYPE_DIRECT);
         yasc_borrows_field_ok = saved_ok;
       }
+      yasc_src_object_check(&type1, "a member");
       if (v == 0)
       {
         if ((type1.t & VT_BTYPE) != VT_STRUCT)
@@ -1074,6 +1096,7 @@ static void struct_member(void *arg)
     {
       ss = sym_push(v | SYM_FIELD, &type1, 0, 0);
       ss->a = ad1.a;
+      decl_dump_note(v, file ? file->line_num : 0, 'm'); /* -fdump-decls: the member's name is in the type_decl's place */
       if (ad1.attr_deprecated) /* -Wdeprecated-declarations at each use */
         attr_apply_decl_facts(ss, &ad1);
       *sb->ps = ss;
@@ -1185,6 +1208,12 @@ void struct_decl(CType *type, int u)
   {
     /* struct already defined ? return it */
     s = struct_find(v);
+    /* a tag of this name defined (or declared alone) here hides one an
+       `import M *` brought */
+    if (s && (s->v & ~SYM_STRUCT) != v && (tok == '{' || tok == ';'))
+      s = NULL;
+    if (!s && (v == TOK___yasc_src || v == TOK___yasc_src_fn) && u == VT_STRUCT)
+      s = (yasc_src_tag(), struct_find(v)); /* @src()'s types, made when first named (builtin/misc.c) */
     if (s && (s->sym_scope == local_scope || (tok != '{' && tok != ';')))
     {
       if (u == s->type.t)
@@ -1206,6 +1235,12 @@ void struct_decl(CType *type, int u)
   /* we put an undefined size for struct/union */
   s = sym_push(v | SYM_STRUCT, &type1, 0, bt ? 0 : -1);
   s->r = 0; /* default alignment is zero as gcc */
+  if (func_param_decl_depth && v < SYM_FIRST_ANOM)
+    tcc_warning("'%s %s' declared inside parameter list will not be visible outside of this definition or declaration",
+                u == VT_ENUM ? "enum" : u == VT_UNION ? "union" : "struct", get_tok_str(v, NULL));
+  decl_dump_note(v, tag_line, 's'); /* -fdump-decls: where this tag is */
+  if (tcc_state->yasc_module && !local_stack && yasc_in_main_file())
+    s->ymod |= YASC_MODULE_TAG; /* a module's tag, maybe only declared */
 do_decl:
   type->t = s->type.t;
   type->ref = s;
@@ -1252,6 +1287,7 @@ do_decl:
       for (;;)
       {
         v = tok;
+        const int enum_line = file ? file->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr) : 0;
         if (v < TOK_UIDENT)
           expect("identifier");
         ss = sym_find(v);
@@ -1272,6 +1308,7 @@ do_decl:
           ll = expr_const64();
         }
         ss = sym_push(v, &t, VT_CONST, 0);
+        decl_dump_note(v, enum_line, 'e'); /* -fdump-decls: the enumerator's name */
         if (ead_set)
           attr_apply_decl_facts(ss, &ead);
         sym_set_enum_val(ss, ll);

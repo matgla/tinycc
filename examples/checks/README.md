@@ -125,7 +125,7 @@ that is a fault; under a debugger (`ptrace`) it is a stop at the check.
 tcc -ccompat -fsanitize=undefined -fsanitize-recover=undefined 03_sanitizers.c -o ub_report
 ```
 
-This is handler mode: a failed check calls libc's `__ubsan_handle_*`, which
+This is handler mode: a failed check calls `__ubsan_handle_*` (libtcc1's), which
 prints the file, the line and what went wrong on stderr, then lets the
 program go on (`03_sanitizers.expect`):
 

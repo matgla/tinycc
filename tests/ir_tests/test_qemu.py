@@ -125,9 +125,16 @@ TEST_FILES = [
     # YasOS libc's); 912 under softfp too, in test_complex_div_runtime_abi
     ("911_libgcc_bit_helpers.c", 0),
     ("912_complex_div_runtime.c", 0),
+    # include/arm_acle.h: every ACLE DSP / SIMD32 / saturation intrinsic, checked
+    # against arm-none-eabi-gcc's arm_acle.h on the same program
+    ("913_arm_acle_dsp.c", 0),
+    # 16x16 multiplies of sign-extended halfwords -> SMUL<x><y> / SMLA<x><y>
+    # (opt/ra/smulxy_fusion.c); expected output from arm-none-eabi-gcc
+    ("914_smulxy_select.c", 0),
     ("bug_const_local_table_direct_frame_reads.c", 0),
     ("bug_const_local_table_var_dest.c", 0),
     ("bug_const_local_table_join_store.c", 0),
+    ("bug_nonconst_folded_call_narrow.c", 0),  # a folded call is VT_NONCONST, never VT_MUSTCAST
     ("bug_guarded_field_reuse.c", 0),
     ("897_shifted_address_shared_use.c", 0),
     ("896_licm_promoted.c", 0),
@@ -206,6 +213,10 @@ TEST_FILES = [
     # A far (>4 KB) SP-relative spill access whose offset scratch had to be
     # PUSHed read the slot 4 bytes low (gcc pr28982b under the YasOS ABI).
     ("bug_far_spill_scratch_push_sp_bias.c", 0),
+    # A char/short/_Bool call was typed int (sizeof, _Generic, typeof).
+    ("bug_call_narrow_return_type.c", 0),
+    # The STORE-source ADD fusion lost the dereference's signedness.
+    ("bug_ssa_inline_narrow_load_sign.c", 0),
     # ("bug_ternary_string.c", 0),  # Nested ternary with string literals
     # ("bug_return_else_string.c", 0),  # Return string from else block
     ("test_cleanup_double.c", 0),
@@ -300,6 +311,12 @@ TEST_FILES = [
     # a folded stack address keeps a _Complex operand's two halves (lea_fold,
     # stack_addr_fold, the indexed-load fusions)
     ("bug_lea_fold_complex_operand.c", 0),
+    # a _Complex argument read from a constant-initialised struct/union keeps
+    # both halves when symref_prop moves its deref onto the .data copy
+    ("bug_complex_arg_const_aggregate_member.c", 0),
+    # __builtin_infl/nanl/huge_vall and long double arithmetic keep the
+    # declared long double spelling (__builtin_complex, _Generic)
+    ("bug_ldouble_spelling_builtins_and_arith.c", 0),
 
     # struct field post-increment in for-loop (spilled lvalue address fix)
     ("bug_struct_field_postinc.c", 0),
@@ -623,6 +640,12 @@ TEST_FILES = [
     # parameter width before constant folding, just like runtime arguments.
     ("bug_bswap_signed_const.c", 0),
 
+    # __builtin_bswap64 inline on Thumb-2 (two REVs, words swapped)
+    ("bswap64_rev.c", 0),
+
+    # @bswap: sized and typed by its operand, evaluated once
+    ("913_at_bswap.c", 0),
+
     # __builtin_add_overflow, __builtin_sub_overflow, __builtin_mul_overflow tests
     ("165_builtin_add_overflow.c", 0),
 
@@ -673,8 +696,10 @@ TEST_FILES = [
     ("bug_regpair_static_aggregate_return.c", 0),
     ("bug_regpair_static_by_name.c", 0),
     ("bug_regpair_narrow_member_const.c", 0),
+    ("bug_regpair_return_pack64.c", 0),
     ("bug_sra_narrow_store_wide_value.c", 0),
     ("bug_ptr_silent_store.c", 0),
+    ("bug_load_cse_alias_class.c", 0),
     ("bug_loop_leaf_wrapper_inline.c", 0),
     ("bug_guard_head_partial_inline.c", 0),
     # a guard head's free names keep their file-scope meaning under an outer expansion's locals
@@ -1039,6 +1064,8 @@ TEST_FILES = [
     ("nested_capture_param_mixed.c", 0),
     ("nested_capture_64bit.c", 0),
     ("nested_capture_two_level.c", 0),
+    # more than 32 captured locals/statics/typedefs/enum constants/tags
+    ("bug_nested_capture_over_32.c", 0),
     ("bug_nested_capture_prescan_shadow_scope.c", 0),
     # a nested function keeps sl (the static chain) out of RA and scratch use
     ("bug_nested_static_chain_scratch_reg.c", 0),
@@ -1055,6 +1082,10 @@ TEST_FILES = [
     ("bug_nested_parent_frame_captured_slots.c", 0),
     # a variadic nested function keeps its chain slot
     ("bug_nested_variadic_chain_slot.c", 0),
+    # a nested cleanup handler is called with its static chain
+    ("bug_nested_fn_cleanup_static_chain.c", 0),
+    # a nested function's address carries the activation that took it
+    ("bug_nested_fnptr_per_activation.c", 0),
     ("sl_forward_load_redefines_var.c", 0),
     ("bug_sl_fwd_widened_frame_address.c", 0),
     ("466_alive_share_boundary_coholder.c", 0),
@@ -1074,6 +1105,8 @@ TEST_FILES = [
     ("bug_nested_fn_parent_enum_constant.c", 0),
     # a nested function's name binds in its block; bodies see their definition's names
     ("bug_nested_fn_name_block_scope.c", 0),
+    ("bug_nested_fn_auto_proto_early_call.c", 0),  # an `auto` prototype binds calls before the nested definition
+    ("bug_nested_inline_recursion_cycle.c", 0),  # nested callees obey the inliner's depth cap and cycle check
 
     # Complex number tests
     ("test_complex_fold.c", 0),
@@ -1593,6 +1626,7 @@ TEST_FILES = [
     # __builtin_fabs / __builtin_fmax take a double parameter: an int / long
     # long argument reached the libm helper unconverted (garbage high word).
     ("bug_builtin_fabs_int_arg.c", 0),
+    ("bug_typed_overflow_operand_conversion.c", 0),
     ("95_ternary_array.c", 0),
     ("96_compound_array_init.c", 0),
     ("99_struct_init_inline.c", 0),
@@ -1615,6 +1649,8 @@ TEST_FILES = [
     # inc() reloads a pre-incremented variable from its own frame slot (test_sanitize.py adds -fsanitize)
     ("bug_predec_reload_var_slot.c", 0),
     ("bug_irop_packed_9byte.c", 0),
+    # a packed _Complex member was moved as one LDRD/STRD/LDM pair (unaligned fault)
+    ("bug_packed_complex_member_unaligned.c", 0),
     ("bug_local_var_printf_o1.c", 0),
     ("bug_macro_local_o1.c", 0),
     ("bug_postinc_struct.c", 0),
@@ -1829,6 +1865,8 @@ TEST_FILES = [
     ("541_param_home_fwd.c", 0),
     ("542_sret_nrvo.c", 0),
     ("543_dead_def_cbz_narrow_ext.c", 0),
+    # dead_def follows branches: read on one path, around a loop, on a switch arm
+    ("bug_dead_def_across_branches.c", 0),
     ("544_frame_word_pair_slot_copy.c", 0),
     ("545_cross_jump_alloc.c", 0),
     ("546_ssa_symref_store_def.c", 0),
@@ -2027,6 +2065,7 @@ TEST_FILES = [
     # nothing set; a pure-forward wrapper left 0 bytes once its call was dropped
     ("711_nested_funcs_grow_while_compiling.c", 0),
     ("712_nested_sibling_captured_offsets.c", 0),
+    ("bug_nested_captured_fnptr_type.c", 0),
     ("713_pure_forward_dropped_call.c", 0),
     ("714_nested_captured_slots_whole_function.c", 0),
 
@@ -2424,6 +2463,12 @@ TEST_FILES = [
     ("c23_auto.c", 0),
     # yasc move(p) / borrow(p)
     ("yasc_move.c", 0),
+    # @src() and yasc default arguments (docs/yasc_default_args.md)
+    ("yasc_src.c", 0),
+    # @assert and an alias of it: the text unexpanded, NDEBUG checks without evaluating
+    ("yasc_assert.c", 0),
+    # __builtin_complex: constants, static data, runtime parts (inf/NaN imag)
+    ("builtin_complex.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -2924,6 +2969,7 @@ HARD_FLOAT_TEST_FILES = [
     ("fp_hard_hfa_ret_regs_exec.c", 1),
     ("fp_hard_complex_exec.c", 1),
     ("fp_hard_vfp_no_backfill_exec.c", 1),
+    ("bug_hardfloat_call_arg_float_staged.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 
@@ -2947,6 +2993,26 @@ def test_hard_float_execution(test_file, expected_exit_code, opt_level, tmp_path
     # float_abi="hard" links the hard-float libgcc/libc too: tests that reach a
     # libgcc routine (complex division) need the VFP-convention variant.
     _run_qemu_test(test_file, expected_exit_code, opt_level=cflags, output_dir=tmp_path, float_abi="hard")
+
+
+# Float multiply-add contraction (opt/ra/fma_fusion.c, -ffp-contract): which
+# results come out fused, by the bits of a sum that only a fused product makes
+# non-zero.  EXPECT_FUSED: the source allows it and the compile fuses (-O1 and
+# up, an FPU, not -ffp-contract=off); EXPECT_FAST: across statements too.
+_FMA_CASES = (
+    [(f"{o}", abi, 1, 0) for o in ("-O1", "-O2", "-Os") for abi in ("softfp", "hard")]
+    + [("-O0", abi, 0, 0) for abi in ("softfp", "hard")]
+    + [("-O2 -ffp-contract=off", "hard", 0, 0), ("-O2 -ffp-contract=on", "softfp", 1, 0),
+       ("-O2 -ffp-contract=fast", "hard", 1, 1), ("-O1 -ffp-contract=fast", "softfp", 1, 1),
+       ("-O2", "soft", 0, 0)]
+)
+
+
+@pytest.mark.parametrize("opt_level,float_abi,fused,fast", _FMA_CASES,
+                         ids=[f"{o.replace(' ', '')}_{abi}" for o, abi, _, _ in _FMA_CASES])
+def test_fp_contract_fma(opt_level, float_abi, fused, fast, tmp_path):
+    _run_qemu_test("911_fp_contract_fma.c", 0, defines=[f"EXPECT_FUSED={fused}", f"EXPECT_FAST={fast}"],
+                   opt_level=opt_level, output_dir=tmp_path, float_abi=float_abi)
 
 
 # ra:struct_arg_split under the hard-float ABI: the pass changes how by-value
@@ -3070,6 +3136,22 @@ def test_abi_gcc_interop(float_abi, opt_level, tmp_path):
                    float_abi=float_abi, extra_objs=[gcc_obj])
 
 
+# yasc_src across compilers: yasc_src_gcc.c is built by arm-none-eabi-gcc
+# with <yasc_src.h>'s fallback (self-relative words as integers, YASC_SRC
+# filled in at the call), yasc_src_gcc_main.c by tcc; each reads the other's.
+@pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_src_gcc_interop{o}" for o in OPT_LEVELS])
+def test_yasc_src_gcc_interop(opt_level, tmp_path):
+    import subprocess
+    (tmp_path / "gcc").mkdir()
+    gcc_obj = tmp_path / "gcc" / "yasc_src_gcc.o"
+    r = subprocess.run(["arm-none-eabi-gcc", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-O2", "-ffunction-sections",
+                        f"-I{CURRENT_DIR.parent.parent / 'include'}", "-c", str(CURRENT_DIR / "yasc_src_gcc.c"),
+                        "-o", str(gcc_obj)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    _run_qemu_test("yasc_src_gcc_main.c", 0, opt_level=opt_level, output_dir=tmp_path / "build", extra_objs=[gcc_obj])
+
+
 # Hard-float HFAs against gcc: abi_hfa_b.c is built by arm-none-eabi-gcc
 # (-mfloat-abi=hard), main and abi_hfa_a.c by tcc.  HFAs that are not flat
 # structs of scalars (arrays, nested structs) must come back in s0/s1/d0 like
@@ -3113,6 +3195,42 @@ def test_yasc_modules_run(opt_level, tmp_path):
         objs.append(obj)
     assert (ifc / "geom.ymi").is_file() and (ifc / "shapes.ymi").is_file()
     test_file = "yasc_module_main.c"
+    expected_lines, _ = load_expect_file(test_file)
+    config = CompileConfig(extra_cflags=f"{opt_level} -fmodule-dir={ifc}", output_suffix=f"_{opt_level[1:]}",
+                           output_dir=tmp_path / "build", extra_objs=objs)
+    sut, loglines = run_test(test_file, MACHINE, config=config)
+    expected_lines = _strip_compiler_output(expected_lines, loglines)
+    try:
+        for line in expected_lines:
+            _expect_line(sut, line, timeout=10)
+        sut.wait()
+        assert sut.exitstatus == 0, f"exit code {sut.exitstatus}"
+    finally:
+        sut.close()
+        sut.logfile.close()
+
+
+# yasc modules whose bodies import each other (docs/yasc_modules.md "Cycles"):
+# yasc_cycle/cyc_a.yc imports cyc_b below its export block, cyc_b's interface
+# imports cyc_a.  No interface exists beforehand: each compile builds the ones
+# it is missing (cyc_a's object needs cyc_b's interface, which needs cyc_a's).
+@pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_module_cycle{o}" for o in OPT_LEVELS])
+def test_yasc_module_cycle_run(opt_level, tmp_path):
+    import subprocess
+    tcc = CURRENT_DIR.parent.parent / "armv8m-tcc"
+    ifc = tmp_path / "ifc"
+    (tmp_path / "mods").mkdir()
+    objs = []
+    for name in ("cyc_a", "cyc_b"):
+        obj = tmp_path / "mods" / f"{name}.o"
+        r = subprocess.run([str(tcc), "-ccompat", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-nostdlib",
+                            "-fvisibility=hidden", "-ffunction-sections", *BARE_METAL_FLAGS, opt_level, f"-fmodule-dir={ifc}",
+                            "-c", str(CURRENT_DIR / "yasc_cycle" / f"{name}.yc"), "-o", str(obj)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and not r.stderr, r.stderr
+        objs.append(obj)
+    assert (ifc / "cyc_a.ymi").is_file() and (ifc / "cyc_b.ymi").is_file()
+    test_file = "yasc_module_cycle_main.c"
     expected_lines, _ = load_expect_file(test_file)
     config = CompileConfig(extra_cflags=f"{opt_level} -fmodule-dir={ifc}", output_suffix=f"_{opt_level[1:]}",
                            output_dir=tmp_path / "build", extra_objs=objs)

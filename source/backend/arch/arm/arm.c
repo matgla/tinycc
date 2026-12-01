@@ -38,6 +38,18 @@ ArchitectureConfig architecture_config;
 
 void arm_target_init(const char *march, const char *mfpu, const char *mcpu, uint64_t extra_feat_bits)
 {
+  /* -mcpu names the core: its architecture is the -march default, an explicit
+     -march wins (gcc's rule), with a warning when the two disagree */
+  static char mcpu_march[64];
+  if (mcpu)
+  {
+    const char *cpu_arch = thumb_march_for_mcpu(mcpu, mcpu_march, sizeof(mcpu_march));
+    if (!march)
+      march = cpu_arch;
+    else if (strncmp(march, cpu_arch, strcspn(cpu_arch, "+")) || (march[strcspn(cpu_arch, "+")] &&
+                                                                   march[strcspn(cpu_arch, "+")] != '+'))
+      tcc_warning("-mcpu=%s conflicts with -march=%s: using -march", mcpu, march);
+  }
   thop_feat feat = thumb_resolve_features(march, mfpu, extra_feat_bits);
 
   arm_target_dependent = (struct target_dependent_config){

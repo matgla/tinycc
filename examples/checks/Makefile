@@ -43,7 +43,7 @@ stack_budget: 02_stack_budget.o
 ub: 03_sanitizers.c
 	$(TCC) $(CFLAGS) -ccompat -fsanitize=undefined 03_sanitizers.c -o $@
 
-# handler mode: libc's __ubsan_handle_* report each step and go on
+# handler mode: libtcc1's __ubsan_handle_* report each step and go on
 ub_report: 03_sanitizers.c
 	$(TCC) $(CFLAGS) -ccompat -fsanitize=undefined -fsanitize-recover=undefined \
 	    03_sanitizers.c -o $@

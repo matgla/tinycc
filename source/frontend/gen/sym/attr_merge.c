@@ -106,6 +106,117 @@ void merge_attr(AttributeDef *ad, AttributeDef *ad1)
  * around external_sym): no typedef or other declaration holds it. */
 Sym *patch_own_functype;
 
+/* Where a file-scope name was last declared: so a redefinition error can
+ * name the declaration it conflicts with, as gcc does ("previous declaration
+ * of 'f' was here" at the earlier place).  Keyed by token, as a file-scope
+ * name is one symbol (typesig.c keeps places the same way), and kept apart
+ * from sym_facts: this is reached for every global, most of which say
+ * nothing else, and a SymLocalFacts is a hundred bytes. */
+typedef struct DeclPlace
+{
+  int v;            /* 0: a free slot */
+  const char *file; /* interned (tcc_diag_file) */
+  int line;
+} DeclPlace;
+
+static DeclPlace *dp_locs;
+static int dp_n, dp_cap; /* dp_cap a power of 2 */
+
+static DeclPlace *dp_loc(int v, int add)
+{
+  unsigned h;
+  if (!dp_cap)
+  {
+    if (!add)
+      return NULL;
+    dp_cap = 64;
+    dp_locs = tcc_mallocz(dp_cap * sizeof *dp_locs);
+  }
+  for (h = (unsigned)v * 2654435761u;; h++)
+  {
+    DeclPlace *l = &dp_locs[h & (dp_cap - 1)];
+    if (l->v == v)
+      return l;
+    if (!l->v)
+    {
+      if (!add)
+        return NULL;
+      if (2 * (dp_n + 1) > dp_cap)
+      {
+        DeclPlace *old = dp_locs;
+        int i, n = dp_cap;
+        dp_cap *= 2;
+        dp_locs = tcc_mallocz(dp_cap * sizeof *dp_locs);
+        for (i = 0; i < n; i++)
+          if (old[i].v)
+          {
+            unsigned g = (unsigned)old[i].v * 2654435761u;
+            while (dp_locs[g & (dp_cap - 1)].v)
+              g++;
+            dp_locs[g & (dp_cap - 1)] = old[i];
+          }
+        tcc_free(old);
+        return dp_loc(v, add);
+      }
+      dp_n++;
+      l->v = v;
+      return l;
+    }
+  }
+}
+
+/* The place of the declaration before this one of V, and this one's place:
+ * external_sym() is called for the declaration being parsed, so what was
+ * recorded there is the one a redefinition error conflicts with. */
+static int dp_prev_v, dp_prev_line;
+static const char *dp_prev_file;
+
+void decl_place_here(int v)
+{
+  BufferedFile *f = file;
+  DeclPlace *l;
+  int line;
+  const char *fn;
+  while (f && f->filename[0] == ':' && f->prev)
+    f = f->prev;
+  if (!f || local_scope || v <= 0 || (v & (SYM_STRUCT | SYM_FIELD)) || v >= SYM_FIRST_ANOM)
+    return;
+  line = f->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr);
+  fn = tcc_diag_file(NULL);
+  if (line <= 0 || !fn)
+    return;
+  l = dp_loc(v, 1);
+  if (l->line == line && l->file == fn)
+    return; /* the same declaration, met again: keep what we captured */
+  if (l->line > 0)
+    dp_prev_v = v, dp_prev_line = l->line, dp_prev_file = l->file;
+  l->file = fn;
+  l->line = line;
+}
+
+void decl_place_free(void)
+{
+  tcc_free(dp_locs);
+  dp_locs = NULL;
+  dp_prev_file = NULL;
+  dp_prev_v = dp_prev_line = 0;
+  dp_n = dp_cap = 0;
+}
+
+/* The note that follows a redefinition error: where the declaration it
+ * conflicts with was.  error1 emits what tcc_fixit_next() leaves after the
+ * diagnostic it prints (the error raises before any note of ours could run)
+ * and names the file tcc_fixit_next_at() gives for that note. */
+static void tcc_note_prev_decl(int v)
+{
+  static char prev_note[128]; /* read while error1 still runs */
+  if (dp_prev_v != v || dp_prev_line <= 0 || !dp_prev_file)
+    return; /* nothing was recorded before this declaration */
+  snprintf(prev_note, sizeof prev_note, "previous declaration of '%s' was here", get_tok_str(v, NULL));
+  tcc_fixit_next(dp_prev_line, NULL, 0, NULL, prev_note);
+  tcc_fixit_next_at(dp_prev_file); /* its note names that file, not this one */
+}
+
 /* Whether SRC marks a parameter nonnull that DST does not. */
 static int param_nonnull_missing(Sym *dst, Sym *src)
 {
@@ -151,7 +262,7 @@ static const char *yasc_level_diff(CType *a, CType *b)
   if (d & (YASC_OWNED | YASC_VIEW))
     return "owned / view";
   if (d & YASC_MAYBE)
-    return "maybe";
+    return "? (may be null)";
   if (d & YASC_OUT)
     return "out";
   /* in (the default: a const target) or inout */
@@ -198,7 +309,12 @@ static void yasc_redecl_check(Sym *sym, CType *type)
   if ((w = yasc_contract_diff(&o->type, &n->type)))
     tcc_error("'%s' is declared again with another yasc contract: the result differs in %s", name, w);
   for (po = sym_first(o), pn = sym_first(n); po && pn; po = po->next, pn = pn->next, i++)
-    if ((w = yasc_contract_diff(&po->type, &pn->type)))
+    if ((w = yasc_contract_diff(&po->type, &pn->type)) ||
+        (!((po->yasc | pn->yasc) & YASC_PARAM_C) && ((po->yasc ^ pn->yasc) & YASC_PARAM_OUTMAYBE) &&
+         (type_yasc(&po->type) & YASC_OUT) && (w = "?out / out (whether every return writes it)")) ||
+        (((po->yasc ^ pn->yasc) & (YASC_PARAM_OK0 | YASC_PARAM_OKGE)) &&
+         (w = "takes(..., ok: ...) (which status means it was taken)")) ||
+        (((po->yasc ^ pn->yasc) & YASC_PARAM_SEL) && (w = "whether it chooses the result ('? borrows(...) :')")))
     {
       int v = pn->v & ~SYM_FIELD;
       if (v >= TOK_UIDENT)
@@ -206,6 +322,46 @@ static void yasc_redecl_check(Sym *sym, CType *type)
                   get_tok_str(v, NULL), w);
       tcc_error("'%s' is declared again with another yasc contract: parameter %d differs in %s", name, i, w);
     }
+}
+
+/* A yasc definition against a declaration written in regular C (a header's
+   prototype): their parameters have the same C type, so the error says only
+   "incompatible", which reads as though the two lines were the same.  They
+   are not: a bare pointer in yasc is `in`, its target is read, while a C
+   parameter is written through.  Says which parameter has to say inout, and
+   how it would be written. */
+static void yasc_c_param_note(Sym *sym, CType *type)
+{
+  static char note[256]; /* read while error1 still runs */
+  Sym *o = sym->type.ref, *n = type->ref, *po, *pn;
+  int i = 1;
+  if (!o || !n)
+    return;
+  for (po = sym_first(o), pn = sym_first(n); po && pn; po = po->next, pn = pn->next, i++)
+  {
+    CType *a = &po->type, *b = &pn->type;
+    if ((a->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || (b->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !a->ref || !b->ref)
+      continue;
+    if ((a->ref->type.t & VT_BTYPE) != (b->ref->type.t & VT_BTYPE) ||
+        ((a->ref->type.t & VT_BTYPE) == VT_STRUCT && a->ref->type.ref != b->ref->type.ref))
+      continue; /* the C types really differ: the plain error says that well */
+    if ((type_yasc(a) & (YASC_OWNED | YASC_VIEW)) || !(type_yasc(b) & YASC_VIEW))
+      continue; /* only a yasc pointer against a regular-C one says this */
+    if (!((b->ref->type.t & VT_CONSTANT) && !(a->ref->type.t & VT_CONSTANT)))
+      continue; /* `in` (its target is read) against C, which writes it */
+    {
+      int v = pn->v & ~SYM_FIELD;
+      if (v >= TOK_UIDENT)
+      {
+        snprintf(note, sizeof note,
+                 "the yasc definition does not match the regular-C declaration: parameter %d ('%s') reads what it"
+                 " points at, the C one writes it: write 'inout' for its type",
+                 i, get_tok_str(v, NULL));
+        tcc_note_next(0, NULL, note);
+        return;
+      }
+    }
+  }
 }
 
 /* Merge some type attributes.  */
@@ -230,7 +386,10 @@ static void patch_type(Sym *sym, CType *type)
       if (old_rewritten_extern_inline && !new_rewritten_extern_inline)
         sym->type.t &= ~(VT_STATIC | VT_INLINE);
       else
+      {
+        tcc_note_prev_decl(sym->v);
         tcc_error("redefinition of '%s'", get_tok_str(sym->v, NULL));
+      }
     }
     sym->type.t &= ~VT_EXTERN;
   }
@@ -248,11 +407,24 @@ static void patch_type(Sym *sym, CType *type)
       sym->r |= VT_LVAL;
   }
 
+  Sym *capi_old = NULL, *capi_new = NULL, *yapi_old = NULL, *yapi_new = NULL;
   /* first: a yasc difference also makes the C types differ (in / out) */
   if ((sym->type.t & VT_BTYPE) == VT_FUNC && (type->t & VT_BTYPE) == VT_FUNC)
+  {
     yasc_redecl_check(sym, type);
+    capi_old = yasc_capi_of(sym->type.ref);
+    capi_new = yasc_capi_of(type->ref);
+    yapi_old = yasc_capi_yasc_type(sym->type.ref);
+    yapi_new = yasc_capi_yasc_type(type->ref);
+  }
   if (!is_compatible_types(&sym->type, type))
   {
+    /* a regular-C declaration of a function whose yasc one says c_api(...):
+       the C type it says (decl/c_api.c) */
+    if ((capi_old || capi_new) && (type->t & VT_BTYPE) == VT_FUNC && yasc_capi_redecl(sym, type))
+      return;
+    tcc_note_prev_decl(sym->v); /* first: it clears a note not yet asked for */
+    yasc_c_param_note(sym, type);
     tcc_error("incompatible types for redefinition of '%s'", get_tok_str(sym->v, NULL));
   }
   else if ((sym->type.t & VT_BTYPE) == VT_FUNC)
@@ -331,6 +503,8 @@ static void patch_type(Sym *sym, CType *type)
       else
         sym->type.ref = type->ref;
     }
+    if (capi_old || capi_new || yapi_old || yapi_new)
+      yasc_capi_merge(sym, capi_old, capi_new, yapi_old, yapi_new);
   }
   else
   {
@@ -460,6 +634,9 @@ Sym *external_sym(int v, CType *type, int r, AttributeDef *ad)
       s1->sys_globals[v >> 3] |= 1 << (v & 7);
     }
   }
+  /* remember where this declaration of a file-scope name is: a later one
+     that does not match says which one it conflicts with */
+  decl_place_here(v);
   if (!s)
   {
     /* push forward reference */

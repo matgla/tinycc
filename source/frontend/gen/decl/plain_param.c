@@ -31,8 +31,9 @@
  * the declarator itself) waits the same way, for the end of the body it is
  * declared in: owned when it is given an owned value (`char *p =
  * malloc(n)`), freed, passed to an owned parameter, stored into an owned
- * pointer or returned as owned; else view; maybe as well when it is tested
- * for null, passed to a maybe parameter, or given null or a maybe value.
+ * pointer or returned as owned; else a view, never null unless it says
+ * `maybe` (null or a maybe value stored into it is the flow checks' error,
+ * with the `* maybe` fix-it).
  * Inner levels (`char **pp`'s first '*'), statics, typedefs, function
  * pointers' parameters and the pointers of nested declarators are reported at
  * once, as before.
@@ -101,10 +102,17 @@ typedef struct PlainParam
   int local_vr, local_c; /* its vreg, else frame offset (a popped Sym may be reused) */
   int alias_of; /* the id of the entry it copies, 0: none */
   unsigned char state, is_local;
+  unsigned char ptr_local;   /* a local pointer (not an array of them) */
   unsigned short flags;
   unsigned char own_why, maybe_why; /* the first PP_OWN / PP_MAYBE seen */
   int own_line, maybe_line;
   int own_via, maybe_via; /* through this alias (a token), 0: itself */
+  char spell[64];         /* "char *": the pointer, for an error with no name */
+  /* a diagnostic about the local's own pointer that waits for the body:
+     said when the local stays a view, dropped when its own error comes
+     (yasc_pp_defer_addr) */
+  char *defer_msg;
+  int defer_line;
 } PlainParam;
 static PlainParam *pp;
 static int pp_nb, pp_cap, pp_ids;
@@ -112,7 +120,9 @@ static Sym *pp_last_def; /* yasc_pp_declarator's, for yasc_pp_rekey */
 static int pp_bodies;    /* bodies being parsed */
 int yasc_pp_live;        /* PPS_BODY / PPS_ALIAS entries: the hooks look */
 int yasc_pp_local_decl;  /* a local declarator is being read (decl()) */
+int yasc_global_decl;    /* a global's / static's declarator is (gen_priv.h) */
 int yasc_pp_binding;     /* PPS_LHELD entries named: yasc_pp_local_bind looks */
+int yasc_pp_view_line;   /* the local declarator's own pointer says view, at this line */
 
 static void pp_count(void)
 {
@@ -136,9 +146,15 @@ static int pp_new(int line, int state)
   return pp_nb++;
 }
 
+/* the error of entry I, which names no variable: the pointer's type */
+static void pp_unnamed_error(int i)
+{
+  tcc_error_noabort("%i:plain pointer in yasc: say owned or view for '%s'", pp[i].line, pp[i].spell);
+}
+
 /* the note's text: literals for the immediate path, this for the decided */
 static char pp_note[256];
-/* the second place for the fix-it: `*name` replaced by `* kw name` */
+/* the second place for the fix-it: `*name` replaced by `*kw name` */
 static char pp_alt_word[80], pp_alt_text[96];
 
 /* the fix-its of the pointer of entry I: after its '*', else `*name`
@@ -147,42 +163,62 @@ static char pp_alt_word[80], pp_alt_text[96];
    const stand right before the '*') */
 static void pp_fixits(int i, const char *name, const char *kw, const char *note, int cnst)
 {
-  static char fix[32], before[32];
-  snprintf(fix, sizeof fix, cnst ? "const * %s " : " %s ", kw);
-  snprintf(before, sizeof before, "%s ", kw);
+  static char fix[32];
+  snprintf(fix, sizeof fix, cnst ? "const *%s " : "%s ", kw);
   tcc_fixit_next(pp[i].line, "*", cnst ? FIXIT_REPLACE_FIRST : FIXIT_AFTER, fix, note);
   if (!name)
     return;
   snprintf(pp_alt_word, sizeof pp_alt_word, "*%s", name);
-  snprintf(pp_alt_text, sizeof pp_alt_text, cnst ? "const * %s %s" : "* %s %s", kw, name);
+  snprintf(pp_alt_text, sizeof pp_alt_text, cnst ? "const *%s %s" : "*%s %s", kw, name);
   tcc_fixit_next_alt(pp_alt_word, cnst ? FIXIT_REPLACE_FIRST : FIXIT_REPLACE, pp_alt_text);
-  if (!cnst)
-    tcc_fixit_next_alt(name, FIXIT_BEFORE, before);
+}
+
+static void pp_report_deferred(int i, int say)
+{
+  if (say && pp[i].defer_msg)
+    tcc_warning_c(warn_lifetime)("%i:%s", pp[i].defer_line, pp[i].defer_msg);
+  tcc_free(pp[i].defer_msg);
+  pp[i].defer_msg = NULL;
 }
 
 static void pp_report(int i)
 {
   const char *name = pp[i].tok ? get_tok_str(pp[i].tok, NULL) : NULL;
   int f = pp[i].flags, n;
-  const char *kw;
   if (pp[i].state == PPS_ALIAS)
+  {
+    pp_report_deferred(i, 1);
     return;
+  }
+  /* a local pointer the body does not own is the `view` it was while the
+     body was parsed (declarator.c): no error.  The checks followed it as a
+     written one (null stored into it: lifetime.c says `* maybe`). */
+  if (pp[i].state == PPS_BODY && pp[i].is_local && pp[i].ptr_local && name && !(f & PP_OWN))
+  {
+    pp_report_deferred(i, 1);
+    return;
+  }
+  /* its own error comes: the fix-it settles what waited */
+  pp_report_deferred(i, 0);
+  /* an error: the flow checks say nothing more of it */
+  if (pp[i].state == PPS_BODY && pp[i].is_local)
+    tcc_ir_lt_silence(tcc_state->ir, pp[i].local_vr);
   if (pp[i].state == PPS_LHELD)
     ; /* a local never made: no decision, no fix-it */
   else if (pp[i].state == PPS_HELD || !name)
   {
     pp_fixits(i, name, "view",
-              "a parameter the function does not free only borrows: write '* view' ('* owned' when it frees it)", 0);
+              "a parameter the function does not free only borrows: write '*view' ('*owned' when it frees it)", 0);
   }
   else
   {
     static const char *const own_what[] = {"frees '%s'", "passes '%s' on to an owned parameter",
                                            "keeps '%s' where it outlives the call", "returns '%s' as owned",
                                            "gives '%s' an owned value"};
-    static const char *const kws[] = {"view", "view maybe", "owned", "owned maybe"};
+    static const char *const kws[] = {"view", "?view", "owned", "?owned"};
     int k = ((f & PP_OWN) ? 2 : 0) | ((f & PP_MAYBE) ? 1 : 0);
     const int cnst = !(k & 2) && (f & PP_CONSTSRC);
-    kw = k & 2 ? "owned" : "view";
+
     if (f & PP_OWN)
     {
       int w = pp[i].own_why == PP_FREED      ? 0
@@ -209,8 +245,8 @@ static void pp_report(int i)
     else if (f & PP_MAYBE && n < (int)sizeof pp_note)
     {
       const char *what = pp[i].maybe_why == PP_NULLTEST    ? "tests it for null"
-                         : pp[i].maybe_why == PP_MAYBEARG  ? "passes it to a maybe parameter"
-                                                           : "gives it null or a maybe value";
+                         : pp[i].maybe_why == PP_MAYBEARG  ? "passes it to a '?' parameter"
+                                                           : "gives it null or a '?' value";
       n += snprintf(pp_note + n, sizeof pp_note - n, " and %s", what);
       if (pp[i].maybe_via && n < (int)sizeof pp_note)
         n += snprintf(pp_note + n, sizeof pp_note - n, " through '%s'", get_tok_str(pp[i].maybe_via, NULL));
@@ -218,13 +254,15 @@ static void pp_report(int i)
         n += snprintf(pp_note + n, sizeof pp_note - n, " (line %d)", pp[i].maybe_line);
     }
     if (n < (int)sizeof pp_note)
-      snprintf(pp_note + n, sizeof pp_note - n, ": write '%s* %s%s'", cnst ? "const " : "", kw, k & 1 ? " maybe" : "");
+      snprintf(pp_note + n, sizeof pp_note - n, ": write '%s*%s'", cnst ? "const " : "", kws[k]);
     pp_fixits(i, name, kws[k], pp_note, cnst);
   }
-  if (name)
+  if (name && pp[i].state == PPS_BODY && pp[i].is_local && pp[i].ptr_local)
+    tcc_error_noabort("%i:plain pointer in yasc: '%s' owns what it points at, say owned", pp[i].line, name);
+  else if (name)
     tcc_error_noabort("%i:plain pointer in yasc: say owned or view for '%s'", pp[i].line, name);
   else
-    tcc_error_noabort("%i:plain pointer in yasc: say owned or view", pp[i].line);
+    pp_unnamed_error(i);
 }
 
 /* entries FROM.. in state STATE (-1: any) are reported and dropped */
@@ -251,27 +289,28 @@ static void pp_flush(int from, int state)
 
 /* A function's own parameter at LINE is a plain pointer: 1 when it waits
    here (its name follows: yasc_pp_name) */
-int yasc_pp_hold(int line)
+int yasc_pp_hold(int line, CType *target)
 {
-  pp_new(line, PPS_HELD);
+  const int i = pp_new(line, PPS_HELD);
+  yasc_plain_spell(pp[i].spell, sizeof pp[i].spell, target);
   return 1;
 }
 
 /* A local declarator's own pointer at LINE is a plain pointer: 1 when it
    waits here (its name follows: yasc_pp_local_end).  An inner level of the
    same declarator (`char **pp`) waited first: it is said now. */
-int yasc_pp_hold_local(int line)
+int yasc_pp_hold_local(int line, CType *target)
 {
   if (!pp_bodies || tcc_state->in_inline_expansion)
     return 0;
   if (pp_nb && pp[pp_nb - 1].state == PPS_LHELD && !pp[pp_nb - 1].tok)
   {
-    pp_nb--;
-    tcc_error_noabort("%i:plain pointer in yasc: say owned or view", pp[pp_nb].line);
+    pp_unnamed_error(--pp_nb);
   }
   {
     int i = pp_new(line, PPS_LHELD); /* (pp may move) */
     pp[i].is_local = 1;
+    yasc_plain_spell(pp[i].spell, sizeof pp[i].spell, target);
   }
   return 1;
 }
@@ -280,6 +319,7 @@ int yasc_pp_hold_local(int line)
 int yasc_pp_local_begin(void)
 {
   yasc_pp_local_decl = 1;
+  yasc_pp_view_line = 0;
   return pp_nb;
 }
 
@@ -296,7 +336,7 @@ void yasc_pp_local_end(int mark, int tok, int keep)
     {
       if (!keep || tok < TOK_UIDENT || (tok & SYM_FIELD))
       {
-        tcc_error_noabort("%i:plain pointer in yasc: say owned or view", pp[i].line);
+        pp_unnamed_error(i);
         continue;
       }
       pp[i].tok = tok;
@@ -305,6 +345,21 @@ void yasc_pp_local_end(int mark, int tok, int keep)
   }
   pp_nb = j;
   pp_count();
+}
+
+/* the local declarator just read declares TYPE, an automatic variable when
+   KEEP: `view` on its own pointer says what a plain one is
+   (-Wredundant-view), and so does `*?view` (`*?` is that, may be null).
+   `restrict view` says more. */
+void yasc_pp_redundant_view(CType *type, int keep)
+{
+  const int line = yasc_pp_view_line;
+  yasc_pp_view_line = 0;
+  if (!line || !keep || (type->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !tcc_warn_wanted(warn_redundant_view) ||
+      (type_yasc(type) & (YASC_VIEW | YASC_OWNED | YASC_UNCHECKED | YASC_RESTRICT)) != YASC_VIEW)
+    return;
+  tcc_warning_once_at(warn_redundant_view, line, "a local's pointer is a view unless the function owns it: drop 'view'");
+  tcc_fixit_drop(line, "view");
 }
 
 /* the local SYM is made: the pointer that waits for it is followed */
@@ -317,9 +372,24 @@ void yasc_pp_local_bind(Sym *sym)
       pp[i].local = sym;
       pp[i].local_vr = sym->vreg;
       pp[i].local_c = sym->c;
+      pp[i].ptr_local = (sym->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR;
+      /* its view is implicit: null stored into it says `* maybe` */
+      if (pp[i].ptr_local)
+        tcc_ir_lt_implicit_view(tcc_state->ir, sym->vreg);
       break;
     }
   pp_count();
+}
+
+/* the local just made is an array of plain pointers, said at the end of the
+   body: its initializer's null elements are not said too (yasc_init_null) */
+int yasc_pp_held_array(void)
+{
+  /* (bound to its variable, or not yet: -fsyntax-only makes none; an
+     aggregate's held pointer is an array's element either way) */
+  return pp_nb && pp[pp_nb - 1].is_local &&
+         ((pp[pp_nb - 1].state == PPS_BODY && !pp[pp_nb - 1].ptr_local) ||
+          (pp[pp_nb - 1].state == PPS_LHELD && pp[pp_nb - 1].tok));
 }
 
 /* the parameter IDX (from 0) whose declarator began at entry MARK is TOK */
@@ -392,6 +462,13 @@ int yasc_pp_body_begin(Sym *sym)
 {
   int i, j;
   pp_bodies++;
+  if (tcc_state->yasc)
+    for (Sym *p = sym->type.ref->next; p; p = p->next)
+    {
+      Sym *l = (p->v & ~SYM_FIELD) ? sym_find(p->v & ~SYM_FIELD) : NULL;
+      if (l)
+        l->yasc |= YASC_BODY_PARAM;
+    }
   if (!pp_nb)
     return 0;
   for (i = 0; i < pp_nb; i++)
@@ -430,12 +507,13 @@ void yasc_pp_recover(int body)
 {
   int i, j = 0;
   yasc_pp_local_decl = 0;
+  yasc_global_decl = 0;
   if (body)
   {
     /* a local declarator the error left: said now */
     for (i = 0; i < pp_nb; i++)
       if (pp[i].state == PPS_LHELD && !pp[i].tok)
-        tcc_error_noabort("%i:plain pointer in yasc: say owned or view", pp[i].line);
+        pp_unnamed_error(i);
       else
         pp[j++] = pp[i];
     pp_nb = j;
@@ -462,6 +540,7 @@ void yasc_pp_finish(void)
   pp_cap = 0;
   pp_bodies = 0;
   yasc_pp_local_decl = 0;
+  yasc_global_decl = 0;
 }
 
 /* entry I is the local of vreg VR, frame offset C (a register candidate's
@@ -471,12 +550,20 @@ static int pp_same_local(int i, int vr, int c)
   return pp[i].local_vr >= 0 ? pp[i].local_vr == vr : pp[i].local_c == c;
 }
 
+/* SV is the value of an unsafe(expr) of this statement: what it does says
+   nothing of what a variable in it owns (a view returned as owned) */
+static int pp_unsafe(const SValue *sv)
+{
+  return sv == yasc_unsafe_value_at && sv->sym == yasc_unsafe_value.sym && sv->r == yasc_unsafe_value.r &&
+         sv->c.i == yasc_unsafe_value.c.i && sv->type.ref == yasc_unsafe_value.type.ref;
+}
+
 /* the entry of the followed variable SV is the value of, or -1 (the newest:
    a popped local's Sym may be reused, its vreg not) */
 static int pp_find(const SValue *sv)
 {
   if (!(sv->r & VT_LVAL) || !sv->sym || (sv->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR ||
-      tcc_state->in_inline_expansion || sv->type.ref != sv->sym->type.ref)
+      tcc_state->in_inline_expansion || sv->type.ref != sv->sym->type.ref || pp_unsafe(sv))
     return -1;
   for (int i = pp_nb; i-- > 0;)
     if ((pp[i].state == PPS_BODY || pp[i].state == PPS_ALIAS) && pp[i].local == sv->sym &&
@@ -531,6 +618,33 @@ static void pp_set(int i, int how)
   pp_set_via(i, how, 0, 0);
 }
 
+/* SV is the address of a followed local (`&line`) and MSG at LINE is about
+   that local's own pointer (assign_check.c: null may be stored into it, and
+   it does not say '?').  Its type is the body's to decide: when the body
+   owns it, its own error and fix-it (`*?owned`: the address handed there
+   says it may be null) say it all; when it stays a view, MSG is said at the
+   end of the body.  1: it waits here. */
+int yasc_pp_defer_addr(const SValue *sv, int line, const char *msg)
+{
+  /* the address, maybe in a register by now: its target is the local's type */
+  if (!sv->sym || (sv->r & VT_LVAL) || (sv->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !sv->type.ref ||
+      pointed_type((CType *)&sv->type)->ref != sv->sym->type.ref || tcc_state->in_inline_expansion)
+    return 0;
+  for (int i = pp_nb; i-- > 0;)
+    if (pp[i].state == PPS_BODY && pp[i].is_local && pp[i].ptr_local && pp[i].local == sv->sym &&
+        pp_same_local(i, sv->sym->vreg, sv->sym->c))
+    {
+      pp_set(i, PP_MAYBESRC);
+      if (!pp[i].defer_msg)
+      {
+        pp[i].defer_msg = tcc_strdup(msg);
+        pp[i].defer_line = line;
+      }
+      return 1;
+    }
+  return 0;
+}
+
 /* SV, argument IDX (from 0) of a call of FSYM (NULL: through a pointer),
    goes to the parameter PARAM (NULL: variadic or unprototyped) */
 void yasc_pp_arg(const SValue *sv, Sym *fsym, Sym *param, int idx)
@@ -573,7 +687,9 @@ void yasc_pp_store(const SValue *dst, const SValue *val)
     /* a copy of a parameter that becomes a view: an `in` one, a const target */
     if (i >= 0 && i != d && pp[d].is_local && !pp[i].is_local)
       pp[d].flags |= PP_CONSTSRC;
-    if (i < 0 && pp[d].is_local && (type_yasc(&val->type) & YASC_OWNED))
+    /* an owned result (`malloc(n)`), not an owned variable or member, which
+       a view borrows */
+    if (i < 0 && pp[d].is_local && (type_yasc(&val->type) & YASC_OWNED) && !(val->r & VT_LVAL) && !pp_unsafe(val))
       pp_set(d, PP_OWNSRC);
     if (i < 0 && pp[d].is_local && ((type_yasc(&val->type) & YASC_MAYBE) || pp_null(val)))
       pp_set(d, PP_MAYBESRC);

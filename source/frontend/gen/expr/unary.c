@@ -276,11 +276,15 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
   if (!parse_btype(type, &ad, 0))
     return PAREN_NOT_TYPE;
   btype_no_auto(&ad);
+  /* yasc: its plain pointers are views in a compound literal only */
+  const int plain_mark = yasc_paren_type_begin();
   type_decl(type, &ad, &n, TYPE_ABSTRACT);
   skip(')');
+  yasc_paren_type_end(plain_mark, tok == '{');
   /* check ISOC99 compound literal */
   if (tok == '{')
   {
+    yasc_src_object_check(type, "a compound literal");
     /* data is allocated locally by default */
     if (global_expr)
       r = VT_CONST;
@@ -335,13 +339,23 @@ __attribute__((noinline)) int unary_paren(void)
     {
       /* GCC extension: (union_type) expr */
       unary();
+      if (tcc_state->yasc && tcc_warn_wanted(warn_old_style_cast))
+        tcc_warning_once(warn_old_style_cast, "C cast to a union: write a compound literal");
       unary_union_cast(&type);
     }
     else if (k == PAREN_CAST)
     {
       unary();
-      if ((type.t & VT_BTYPE) == VT_PTR)
+      /* yasc: cast<...>(x) says what may change; (void)x stays.  Said, it
+         is the C cast's diagnostic: the older cast checks would repeat it */
+      if (tcc_state->yasc && (type.t & VT_BTYPE) != VT_VOID && tcc_warn_wanted(warn_old_style_cast))
+        yasc_old_style_cast(&type);
+      else if ((type.t & VT_BTYPE) == VT_PTR)
         explicit_cast_checks(&type);
+      /* yasc: (void) drops the value as a statement does: an owned result
+         is leaked either way (@discard(...) is no way out either) */
+      if (tcc_state->yasc && (type.t & VT_BTYPE) == VT_VOID)
+        yasc_verify_discard_owned();
       gen_cast(&type);
     }
     if ((type.t & VT_BTYPE) == VT_VOID)
@@ -491,6 +505,25 @@ static void packed_member_note(CType *struct_type, Sym *field, int cumofs, int b
   packed_member_last.st = *named;
   packed_member_last.align = align;
   packed_member_last.set = 1;
+}
+
+PackedMember array_member_last;
+
+/* After an array member access, for -Wcast-align: the alignment its place
+   guarantees -- the struct's (1 when the base is under-aligned already),
+   less where the offset is not a multiple of it.  A member's own _Alignas
+   raised the struct's. */
+static __attribute__((noinline)) void array_member_note(CType *struct_type, int cumofs, int base_underaligned)
+{
+  int align;
+  type_size(struct_type, &align);
+  if (base_underaligned)
+    align = 1;
+  if (cumofs & (align - 1))
+    align = cumofs & -cumofs;
+  array_member_last.sv = *vtop;
+  array_member_last.align = align;
+  array_member_last.set = 1;
 }
 
 /* Set by '&' for the unary() that parses its operand (see unary()). */
@@ -721,6 +754,8 @@ static void yasc_note_tagged(int tu, int m)
     tcc_ir_note_tagged(tcc_state->ir, 0, -1, 0, NULL, tu, m, line); /* not followed: said */
 }
 
+static int unary_member_tok; /* the member unary_member named last */
+
 static __attribute__((noinline)) int unary_member(int addr_operand)
 {
   Sym *s;
@@ -767,7 +802,14 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* expect pointer on structure */
   if (!name_read)
     next();
+  /* a yasc_src's file / func / module are its header's (builtin/misc.c) */
+  if (yasc_src_header_member(tok))
+    qualifiers = vtop->type.t & (VT_CONSTANT | VT_VOLATILE);
+  /* yasc `alias st_atime = st_atim.tv_sec;` in the struct: the path */
+  if (yasc_nb_member_aliases)
+    yasc_member_alias_use(&vtop->type);
   CType struct_type = vtop->type; /* save before find_field/type changes */
+  unary_member_tok = tok;          /* `p->arr[i] = v` names arr (unary) */
   s = find_field(&vtop->type, tok, &cumofs);
   if (s && s->a.attr_facts)
     attr_deprecated_use(s); /* a deprecated member */
@@ -778,6 +820,7 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
    * mark is consumed by svalue_to_iroperand to keep 64-bit accesses off
    * the LDRD/STRD path, which faults on unaligned addresses. */
   int member_underaligned;
+  const int base_underaligned = vtop->underaligned;
   {
     int salign;
     type_size(&struct_type, &salign);
@@ -940,11 +983,13 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* ... and so is an `int owned(close) maybe fd` handle member: maybe
      there is "may be < 0", refined by the handle tests (LT_MEMBER_HANDLE) */
   /* ... and an owned member that is never null, for ownership only
-     (LT_MEMBER_NOTMAYBE: no null checks) */
+     (LT_MEMBER_NOTMAYBE: no null checks), and a view pointer member that is
+     never null (a plain one: `struct s { char *p; }`), so that null stored
+     in either is said */
   const int lt_q = type_yasc(&s->type);
-  const int lt_followed = !yasc_union &&
-                          ((s->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR || type_is_handle(&s->type)) &&
-                          !(lt_q & YASC_UNCHECKED) && (lt_q & (YASC_MAYBE | YASC_OWNED));
+  const int lt_ptr = (s->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR;
+  const int lt_followed = !yasc_union && (lt_ptr || type_is_handle(&s->type)) && !(lt_q & YASC_UNCHECKED) &&
+                          ((lt_q & (YASC_MAYBE | YASC_OWNED)) || (lt_ptr && (lt_q & YASC_VIEW)));
   const int lt_kind = ((lt_q & YASC_OWNED) ? LT_MEMBER_OWNED : 0) | (type_is_handle(&s->type) ? LT_MEMBER_HANDLE : 0) |
                       (!(lt_q & YASC_MAYBE) ? LT_MEMBER_NOTMAYBE : 0);
   if (tcc_state->ir && tcc_state->ir->lt_on && (struct_type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT)
@@ -965,6 +1010,11 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && !yasc_union && type_borrows_field(&s->type) >= 0 &&
       (vtop->r & VT_VALMASK) < VT_CONST && TCCIR_DECODE_VREG_TYPE(vtop->vr) == TCCIR_VREG_TYPE_TEMP)
     tcc_ir_lt_note_field_load(tcc_state->ir, vtop->vr, type_borrows_field(&s->type));
+  /* ... and a member others borrow from: their entries are this function's */
+  if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && tcc_state->yasc && yasc_field_borrows(0) &&
+      (struct_type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT && struct_type.ref &&
+      (vtop->r & VT_VALMASK) < VT_CONST && TCCIR_DECODE_VREG_TYPE(vtop->vr) == TCCIR_VREG_TYPE_TEMP)
+    yasc_note_field_sources(struct_type.ref, s->v & ~SYM_FIELD, vtop->vr);
   uv_last = UV_VALUE;
   /* an array (or VLA) is never an lvalue */
   if (!(vtop->type.t & (VT_ARRAY | VT_VLA)))
@@ -1004,6 +1054,8 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
       }
   if (member_underaligned && tcc_warn_wanted(warn_address_of_packed_member))
     packed_member_note(&struct_type, s, cumofs, pm_base_align, &pm_base_st);
+  if (s && (s->type.t & VT_ARRAY) && !(s->type.t & VT_VLA) && tcc_warn_wanted(warn_cast_align))
+    array_member_note(&struct_type, cumofs, base_underaligned);
   if (member_flex && tcc_state->warn_array_bounds)
     fe_note_flex_member(); /* `s.tail + 4` is not checked either */
   if (uu_base)
@@ -1032,6 +1084,8 @@ typedef struct SubscriptState
   int pm_align;      /* struct and what its place guarantees, when pm_set */
   unsigned char flex, addr_operand, uu_nr, pm_set;
   unsigned char via_union; /* yasc: an array member reached through a union */
+  unsigned lval_tok : 24;  /* fe_lval_tok of the base, which the index's parse moves (in
+                              the padding: unary_subscript is on the parser's recursion) */
 } SubscriptState;
 
 /* The index of base[index] while __builtin_object_size follows a pointer:
@@ -1156,6 +1210,7 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
     ss.pm_st = packed_member_last.st, ss.pm_align = packed_member_last.align;
   ss.uu_nr = 0;
   ss.uu_base = tcc_state->unused_on ? unused_part_begin(&ss.uu_nr, 1) : NULL; /* `a[i] = 0` */
+  ss.lval_tok = fe_lval_tok;
   next();
   /* yasc: s[i] of a slice, and slicing x[a:b]; the index is not the
      pointer __builtin_object_size follows (subscript_index_objsize) */
@@ -1169,6 +1224,7 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
     objsize_rec = os_saved;
     if (done)
     {
+      fe_lval_tok = ss.lval_tok;
       if (ss.uu_base)
         unused_part_end(ss.uu_base, ss.uu_nr, 1);
       return;
@@ -1178,6 +1234,7 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
     subscript_index_objsize();
   else
     gexpr();
+  fe_lval_tok = ss.lval_tok;
   unary_subscript_end(&ss);
   /* `v->u.arr[i].p`: the chain goes on through the element */
   if (tcc_state->yasc)
@@ -1189,8 +1246,24 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
   }
 }
 
+/* yasc: how the lvalue the last unary() left was reached -- FE_LVAL_ELEM
+   (`a[i]`), FE_LVAL_DEREF (`*p`), else 0 -- and the name it starts from:
+   `= ...` asks the lifetime check about a null stored there (infix.c).
+   Set as each part of it is parsed, after what nests in it: no local of
+   unary()'s on the parser's recursion (tests/selfhost/test_parser_stack_frames.py) */
+int fe_lval_kind, fe_lval_tok;
+
 ST_FUNC HOT void unary(void)
 {
+  /* yasc `alias f = __builtin_x`: a use of F reads as the builtin, a call of
+     `alias f(a, b) = g(b, a)` as `g((b), (a))` (decl/module.c) */
+  if (yasc_nb_tok_aliases && tok >= TOK_IDENT)
+  {
+    const int i = yasc_tok_alias_find(tok);
+    if (i >= 0)
+      yasc_tok_alias_use(i);
+  }
+  fe_lval_kind = 0, fe_lval_tok = tok >= TOK_UIDENT ? tok : 0;
   /* This is the operand of '&': it stays the lvalue it names -- indir()
      folds no load into a constant, a __rodata_relative pointer stays a word.
      The flag is the caller's: the expressions nested in this one get 0. */
@@ -1200,6 +1273,7 @@ ST_FUNC HOT void unary(void)
   indir_keep_lvalue = addr_operand;
   /* a new operand: the last packed member access is not what it will leave */
   packed_member_last.set = 0;
+  array_member_last.set = 0;
 
   /* generate line number info */
   if (debug_modes)
@@ -1211,6 +1285,12 @@ ST_FUNC HOT void unary(void)
       yasc_unary())
   {
     uv_effects++, uv_last = UV_EFFECT;
+    goto postfix;
+  }
+  /* yasc: cast<...>(x), unsafe_cast<...>(x) (type/yasc_cast.c) */
+  if (tcc_state->yasc && (tok == TOK_cast || tok == TOK_unsafe_cast) && yasc_cast_expr())
+  {
+    uv_last = UV_VALUE;
     goto postfix;
   }
   /* yasc: move(p), borrow(p) */
@@ -1232,6 +1312,7 @@ ST_FUNC HOT void unary(void)
       fe_check_deref_bounds(addr_operand); /* `*(a + 4)` */
     indir();
     uv_last = UV_VALUE;
+    fe_lval_kind = FE_LVAL_DEREF; /* the operand's name stays */
     goto postfix;
   case '!':
     next();
@@ -1303,6 +1384,8 @@ ST_FUNC HOT void unary(void)
     next();
     unary_addr_operand = 1;
     unary();
+    if ((vtop->type.t & VT_SELF_REL) && (vtop->r & VT_LVAL))
+      self_rel_addr_error();
     packed = packed_member_last.set && tcc_warn_wanted(warn_address_of_packed_member) && packed_member_is_vtop();
     unary_take_address();
     vtop->packed_addr = packed;
@@ -1315,7 +1398,7 @@ ST_FUNC HOT void unary(void)
   case '(':
     if (unary_paren())
       goto done;
-    goto postfix;
+    goto postfix; /* `(*p)`: what the expression inside left */
   default:
     break;
   }
@@ -1352,6 +1435,9 @@ postfix:
       if (tok == TOK_ARROW || tok == '[' || tok == '(')
         rodata_rel_rvalue();
     }
+    /* a yasc_src name (@src(), builtin/misc.c): const, only ever read */
+    if ((vtop->type.t & VT_SELF_REL) && (vtop->r & VT_LVAL) && (tok == TOK_ARROW || tok == '[' || tok == '('))
+      self_rel_rvalue();
     if (tok == TOK_INC || tok == TOK_DEC)
     {
       Sym *lhs = unused_lhs();
@@ -1364,10 +1450,12 @@ postfix:
     {
       next();
       yasc_slice_member(); /* s.ptr, s.len */
+      fe_lval_kind = 0;
     }
     else if (tok == '.' || tok == TOK_ARROW)
     {
       const int mf = unary_member(addr_operand);
+      fe_lval_kind = 0, fe_lval_tok = unary_member_tok;
       if (mf < 0)
         continue;
       member_flex = mf;
@@ -1375,10 +1463,12 @@ postfix:
     else if (tok == '[')
     {
       unary_subscript(flex, addr_operand);
+      fe_lval_kind = FE_LVAL_ELEM;
     }
     else if (tok == '(')
     {
       unary_funcall();
+      fe_lval_kind = 0;
       uv_effects++, uv_last = UV_EFFECT;
     }
     else
@@ -1395,4 +1485,6 @@ done:
       rodata_rel_store_error();
     rodata_rel_rvalue();
   }
+  if (!addr_operand && (vtop->type.t & VT_SELF_REL) && (vtop->r & VT_LVAL))
+    self_rel_rvalue();
 }

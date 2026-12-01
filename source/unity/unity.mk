@@ -92,7 +92,10 @@ UNITY_MEMBERS_frontend_gen_core = \
 UNITY_MEMBERS_frontend_gen_decl = \
 	source/frontend/gen/decl/attribute.c \
 	source/frontend/gen/decl/btype.c \
+	source/frontend/gen/decl/c_api.c \
+	source/frontend/gen/decl/decl_dump.c \
 	source/frontend/gen/decl/declarator.c \
+	source/frontend/gen/decl/default_arg.c \
 	source/frontend/gen/decl/method.c \
 	source/frontend/gen/decl/module.c \
 	source/frontend/gen/decl/plain_param.c \
@@ -138,7 +141,8 @@ UNITY_MEMBERS_frontend_gen_sym = \
 UNITY_MEMBERS_frontend_gen_type = \
 	source/frontend/gen/type/assign_check.c \
 	source/frontend/gen/type/cast.c \
-	source/frontend/gen/type/size.c
+	source/frontend/gen/type/size.c \
+	source/frontend/gen/type/yasc_cast.c
 UNITY_MEMBERS_frontend_gen_value = \
 	source/frontend/gen/value/load.c \
 	source/frontend/gen/value/longlong.c \
@@ -149,6 +153,7 @@ UNITY_MEMBERS_frontend_gen_value = \
 UNITY_GROUPS_ir = ir ir_frame ir_gen ir_regalloc ir_regalloc_ssa
 UNITY_MEMBERS_ir = \
 	source/ir/bounds.c \
+	source/ir/capi_check.c \
 	source/ir/cfg.c \
 	source/ir/dead_def.c \
 	source/ir/dump.c \
@@ -380,10 +385,12 @@ UNITY_MEMBERS_opt_ra = \
 	source/opt/ra/branch_thread.c \
 	source/opt/ra/const_branch_fold.c \
 	source/opt/ra/exit_sink.c \
+	source/opt/ra/fma_fusion.c \
 	source/opt/ra/incomplete_calls.c \
 	source/opt/ra/load_sink.c \
 	source/opt/ra/phi_const_chain.c \
 	source/opt/ra/return_sink.c \
+	source/opt/ra/smulxy_fusion.c \
 	source/opt/ra/umaal_fusion.c
 UNITY_MEMBERS_opt_ssa_cfg = \
 	source/opt/ssa/cfg/branch.c \

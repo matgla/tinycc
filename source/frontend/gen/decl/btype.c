@@ -49,6 +49,14 @@ void parse_btype_qualify(CType *type, int qualifiers)
    error. */
 void btype_no_auto(AttributeDef *ad)
 {
+  /* yasc `alias T f(auto a, auto *p) = ...`: a parameter of any type, the
+     target's to check (decl/module.c) */
+  if (ad->auto_tok == TOK_AUTO && yasc_alias_params && func_param_decl_depth == 1)
+  {
+    ad->auto_tok = 0;
+    yasc_alias_generic = 1;
+    return;
+  }
   if (ad->auto_tok)
     tcc_error("'%s' takes the type of an initializer: it cannot be used here", get_tok_str(ad->auto_tok, NULL));
 }
@@ -62,7 +70,11 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
   Sym *s;
   CType type1;
 
+  /* decl()'s file-scope specifiers (yasc `alias`): not those nested in them */
+  const int alias_ok = yasc_alias_scope;
+  yasc_alias_scope = 0;
   memset(ad, 0, sizeof(AttributeDef));
+  yasc_capi_attr_forget(ad);
   type_found = 0;
   typespec_found = 0;
   t = VT_INT;
@@ -71,6 +83,14 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
 
   while (1)
   {
+    /* yasc `alias complex = _Complex;`: the word reads as its keyword (not
+       the name an alias declaration is declaring) */
+    if (yasc_nb_tok_aliases && tok >= TOK_UIDENT && !(ad->yasc_alias && !typespec_found))
+    {
+      const int w = yasc_word_alias_target(tok);
+      if (w)
+        tok = w;
+    }
     switch (tok)
     {
     case TOK_EXTENSION:
@@ -238,13 +258,38 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
         goto basic_type2;
       }
       break;
+    case TOK_constexpr:
+      /* yasc `constexpr` (kept as its own token in yasc mode, tccpp.c): this
+         declaration is a compile-time constant — no storage, and its name
+         becomes a macro (decl.c). The type must be arithmetic: checked where
+         the initializer is folded. */
+      /* no const of its own: it has no storage to write, and on a pointer
+         the base type's const would be the pointee's (`constexpr void *X`
+         is no `const void *`) */
+      ad->yasc_constexpr = 1;
+      yasc_constexpr_name = tcc_state->yasc; /* the name, already a constexpr's macro, is read as it is */
+      next();
+      break;
     case TOK_CONST1:
     case TOK_CONST2:
     case TOK_CONST3:
       type->t = t;
       parse_btype_qualify(type, VT_CONSTANT);
       t = type->t;
+      /* -Wredundant-const: written, not a typedef's; where */
+      yasc_btype_consts++;
+      if (tcc_state->yasc && func_param_decl_depth)
+        yasc_btype_const_line = file ? file->line_num : 0, yasc_btype_const_col = tcc_stack_usage_name_column(tok);
       next();
+      /* yasc `const?`: the caller's const (YASC_PARAM_QCONST), a parameter's */
+      if (tok == '?' && tcc_state->yasc && !pp_in_c())
+      {
+        if (func_param_decl_depth != 1)
+          tcc_error("'const?' (the caller's const) is a parameter's: in a function's parameter list");
+        ad->yasc_qconst = 1;
+        yasc_btype_consts--; /* not a const written for its own sake */
+        next();
+      }
       break;
     case TOK_VOLATILE1:
     case TOK_VOLATILE2:
@@ -271,6 +316,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
          (and before C23) the storage class, which changes nothing */
       if (tcc_state->cversion > 201710 || tcc_state->yasc)
         ad->auto_tok = TOK_AUTO;
+      ad->auto_storage = 1;
       next();
       break;
     case TOK_AUTO_TYPE:
@@ -297,6 +343,8 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       goto storage;
     case TOK_STATIC:
       g = VT_STATIC;
+      /* where it was written, for -Wredundant-static (a macro's says nothing) */
+      ad->static_line = macro_ptr || !file ? 0 : file->line_num;
       goto storage;
     case TOK_TYPEDEF:
       g = VT_TYPEDEF;
@@ -385,6 +433,90 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       if (type1.ref)
         sym_to_attr(ad, type1.ref);
       goto basic_type2;
+    case '@':
+      /* yasc declaration words spelled with @: @unimplemented("why"),
+         @deprecated("msg") and @noreturn, sugar for the checked attributes
+         of those names (@noreturn is _Noreturn).
+         In C they stay __attribute__ ((yasc_unimplemented ("..."))). */
+      if (tcc_state->yasc && !pp_in_c())
+      {
+        const char *name;
+        next();
+        name = tok >= TOK_IDENT ? get_tok_str(tok, NULL) : NULL;
+        if (name && !strcmp(name, "unimplemented"))
+        {
+          next();
+          ad->attr_unimplemented = 1;
+          if (tok == '(')
+          {
+            int m;
+            next();
+            m = tok_alloc_const(parse_mult_str("string literal")->data);
+            if (m)
+              ad->attr_unimplemented_msg = m;
+            skip(')');
+          }
+          break;
+        }
+        /* @discard before the type: the result may be dropped (printf's
+           count); @discard( is the expression, put back for it below */
+        if (name && !strcmp(name, "discard"))
+        {
+          int w = tok;
+          next();
+          if (tok != '(')
+          {
+            ad->attr_discardable = 1;
+            break;
+          }
+          unget_tok(w);
+          unget_tok('@');
+          goto the_end;
+        }
+        /* @noreturn: _Noreturn spelled as a yasc word */
+        if (name && !strcmp(name, "noreturn"))
+        {
+          next();
+          ad->f.func_noreturn = 1;
+          break;
+        }
+        if (name && !strcmp(name, "deprecated"))
+        {
+          next();
+          ad->attr_deprecated = 1;
+          if (tok == '(')
+          {
+            int m;
+            next();
+            m = tok_alloc_const(parse_mult_str("string literal")->data);
+            if (m)
+              ad->attr_deprecated_msg = m;
+            skip(')');
+          }
+          break;
+        }
+        /* @min, @max, @bswap, @src, @assert and @discard are expressions: put '@' back (the
+           word is already pushed after it) and end the type: a statement's
+           expression path (builtin/misc.c's unary_at_builtin) takes them.
+           Going back to the loop would see '@' again and never stop. */
+        if (!name || !strcmp(name, "min") || !strcmp(name, "max") || !strcmp(name, "src") || !strcmp(name, "discard") ||
+            !strcmp(name, "bswap") || !strcmp(name, "assert"))
+        {
+          unget_tok('@');
+          goto the_end;
+        }
+        tcc_error("expected a declaration word after '@' (there are @unimplemented, @deprecated, @noreturn and @discard)");
+      }
+      else
+      {
+        /* C: '@' is no declaration word.  End the type with it still in front
+           so block()'s expression path takes it: primary's unary_at_builtin is
+           not dialect-gated, so @min, @max, @src and @discard parse there (or
+           an unknown one is said).  Breaking instead would re-read '@' here and
+           never stop. */
+        goto the_end;
+      }
+      break;
     case TOK_THREAD_LOCAL:
       tcc_error("_Thread_local is not implemented");
     default:
@@ -394,7 +526,72 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
         break;
       }
 
-      if (tcc_state->yasc && tok >= TOK_owned && tok <= TOK_drop)
+      /* yasc `!void takes(item) push(...)`: takes(NAME) after a result's type
+         that has no '*' to carry it (`T *@(owned, takes(p))` does).  A name
+         in the parentheses, not a type: `int takes(int v)` declares a function
+         called takes. */
+      if (tcc_state->yasc && tok == TOK_takes && typespec_found && func_param_decl_depth == 0 && !pp_in_c())
+      {
+        next();
+        if (tok == '(')
+        {
+          next();
+          if (tok >= TOK_UIDENT && !(sym_find(tok) && (sym_find(tok)->type.t & VT_TYPEDEF)))
+          {
+            if (ad->ytakes)
+              tcc_error("takes(...) is written once");
+            ad->ytakes = tok;
+            next();
+            /* `takes(p, ok: 0)` / `takes(p, ok: >= 0)`: an int status says it */
+            if (tok == ',')
+            {
+              next();
+              if (!tok_is_ident(tok, "ok", 2))
+                expect("'ok:' and the status that means p was taken (0, or >= 0)");
+              next();
+              skip(':');
+              ad->ytakes_ok = 1;
+              if (tok == TOK_GE)
+                ad->ytakes_ok = 2, next();
+              if (tok != TOK_CINT || tokc.i != 0)
+                expect("0 (takes(p, ok: 0)) or >= 0 (takes(p, ok: >= 0))");
+              next();
+            }
+            skip(')');
+            break;
+          }
+          unget_tok('(');
+        }
+        unget_tok(TOK_takes);
+        goto the_end;
+      }
+
+      /* yasc out / inout / drop: words only where a parameter's declaration
+         starts, as `in`, or after its type before a handle's words (`int drop
+         owned(close) fd`); names everywhere else (`out char *out`, `int drop;`).
+         After the type, before a declarator, they are misplaced. */
+      int pword = 0;
+      if (tcc_state->yasc && tok >= TOK_out && tok <= TOK_drop && func_param_decl_depth > 0 && !pp_in_c())
+      {
+        pword = !typespec_found;
+        if (typespec_found)
+        {
+          n = tok;
+          next();
+          pword = tok >= TOK_owned && tok <= TOK_drop;
+          if (!pword && (tok == '*' || tok >= TOK_UIDENT))
+            tcc_error("'%s' qualifies the object: write it before the type", get_tok_str(n, NULL));
+          unget_tok(n);
+        }
+      }
+      if (tcc_state->yasc && tok == TOK_maybe_gone && typespec_found && !pp_in_c() && !sym_find(tok))
+      {
+        next();
+        if (tok >= TOK_UIDENT || tok == '*')
+          yasc_maybe_gone("against a pointer's '*' ('*?owned') or before a handle's word ('int ?owned(close) fd')");
+        unget_tok(TOK_maybe_gone);
+      }
+      if (tcc_state->yasc && tok >= TOK_owned && tok <= TOK_drop && (tok <= TOK_maybe || pword))
       {
         n = tok;
         /* `int owned(close) maybe fd`, `int view fd`: an int handle */
@@ -413,7 +610,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
             next();
             if (tok < TOK_UIDENT)
               expect("the deallocator's name");
-            ad->yhandle_dealloc = tok;
+            ad->yhandle_dealloc = yasc_dealloc_tok(tok);
             next();
             skip(')');
           }
@@ -428,7 +625,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
           next();
           if (tok < TOK_UIDENT)
             expect("the deallocator's name");
-          ad->yobj_dealloc = tok;
+          ad->yobj_dealloc = yasc_dealloc_tok(tok);
           next();
           skip(')');
           break;
@@ -441,14 +638,26 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
           tcc_error("'%s' qualifies a pointer: write it after the '*'", get_tok_str(n, NULL));
         }
         {
-          int w = tok == TOK_out ? YASC_OUT : tok == TOK_inout ? YASC_INOUT : YASC_DROP;
+          int w = tok == TOK_out         ? YASC_OUT
+                  : tok == TOK_maybe_out ? YASC_OUT | YASC_OUT_MAYBE
+                  : tok == TOK_inout     ? YASC_INOUT
+                                         : YASC_DROP;
           if ((w & (YASC_OUT | YASC_INOUT)) && (ad->yasc & (YASC_OUT | YASC_INOUT | YASC_IN)))
             tcc_error("a parameter is in, inout or out: one of them");
           ad->yasc |= w;
         }
         next();
-        if (typespec_found && YASC_NAME_FOLLOWS(tok))
-          yasc_keyword_as_name(n);
+        break;
+      }
+
+      /* yasc `inout` before a function's type: its view result may be
+         written through (else it is read-only on every level when it
+         points into static memory; a result from parameters is as
+         writable as what the call passed for them) */
+      if (tcc_state->yasc && tok == TOK_inout && !typespec_found && func_param_decl_depth == 0 && !pp_in_c())
+      {
+        ad->yasc |= YASC_INOUT;
+        next();
         break;
       }
 
@@ -459,6 +668,46 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
         if (ad->yasc & (YASC_OUT | YASC_INOUT))
           tcc_error("a parameter is in, inout or out: one of them");
         ad->yasc |= YASC_IN;
+        next();
+        break;
+      }
+
+      /* yasc `literal T c`: a constexpr function's parameter (decl/module.c);
+         only where a parameter's declaration starts, unless it names a type */
+      if (tcc_state->yasc && tok == TOK_literal && !typespec_found && func_param_decl_depth > 0 && !pp_in_c())
+      {
+        Sym *u = sym_find(TOK_literal);
+        if (!u || !(u->type.t & VT_TYPEDEF))
+        {
+          ad->yasc |= YASC_LITERAL;
+          next();
+          break;
+        }
+      }
+
+      /* yasc `unused int x`: a parameter the body may leave alone, as
+         __attribute__((unused)) does; only where a parameter's declaration
+         starts (a name everywhere else), unless `unused` names a type */
+      if (tcc_state->yasc && tok == TOK_UNUSED1 && !typespec_found && func_param_decl_depth > 0 && !pp_in_c())
+      {
+        Sym *u = sym_find(TOK_UNUSED1);
+        if (!u || !(u->type.t & VT_TYPEDEF))
+        {
+          ad->attr_unused = 1;
+          next();
+          break;
+        }
+      }
+
+      /* yasc `alias T f(params) = target;`: a declaration word at file scope
+         only (a name everywhere else), unless something is named alias */
+      if (tcc_state->yasc && tok == TOK_ALIAS1 && !typespec_found && alias_ok && func_param_decl_depth == 0 &&
+          !pp_in_c() && !sym_find(TOK_ALIAS1))
+      {
+        if (ad->yasc_alias)
+          tcc_error("'alias' twice");
+        ad->yasc_alias = 1;
+        yasc_alias_params = 1, yasc_alias_generic = 0;
         next();
         break;
       }
@@ -492,6 +741,9 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
         if (type1.t & VT_STORAGE)
           tcc_error("a storage class after '!'");
         ad->yasc |= YASC_ERRUNION;
+        /* `!void takes(p) f(...)`: read with the payload's type */
+        if (ad1.ytakes)
+          ad->ytakes = ad1.ytakes, ad->ytakes_ok = ad1.ytakes_ok;
         /* the storage class before the '!' stays: `static !int f(void)` */
         type->t = type1.t | (t & VT_STORAGE);
         type->ref = type1.ref;
@@ -501,12 +753,12 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
         break;
       }
 
+      /* C23's bool keyword: _Bool (through basic_type, which sets the type:
+         a bare `break` left it int, so a value was not made 0 or 1) */
       if ((tcc_state->cversion > 201710 || tcc_state->yasc) && tok_is_ident(tok, "bool", 4))
       {
         u = VT_BOOL;
-        next();
-        typespec_found = 1;
-        break;
+        goto basic_type;
       }
 
       s = sym_find(tok);
@@ -550,6 +802,8 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
     type_found = 1;
   }
 the_end:
+  if (ad->yasc_alias && !typespec_found)
+    ad->yasc_alias = 2; /* `alias NAME = keyword;` */
   if (ad->auto_tok && typespec_found)
   {
     if (ad->auto_tok == TOK_AUTO_TYPE)

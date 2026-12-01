@@ -27,6 +27,19 @@
    printed in the type */
 /* XXX: union */
 /* XXX: add array and function pointers */
+int type_to_str_c_only;
+
+/* the typedef that names the anonymous struct / union / enum REF, if any:
+   the only name C has for it */
+static const char *anon_typedef_name(Sym *ref)
+{
+  for (Sym *s = global_stack; s; s = s->prev)
+    if ((s->type.t & VT_TYPEDEF) && s->type.ref == ref &&
+        ((s->type.t & VT_BTYPE) == VT_STRUCT || IS_ENUM(s->type.t)))
+      return get_tok_str(s->v, NULL);
+  return NULL;
+}
+
 void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
 {
   int bt, v, t;
@@ -137,8 +150,17 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
       if (IS_UNION(t))
         tstr = "union ";
     tstruct:
-      pstrcat(buf, buf_size, tstr);
       v = type->ref->v & ~SYM_STRUCT;
+      if (v >= SYM_FIRST_ANOM && type_to_str_c_only)
+      {
+        const char *name = anon_typedef_name(type->ref);
+        if (name)
+        {
+          pstrcat(buf, buf_size, name);
+          break;
+        }
+      }
+      pstrcat(buf, buf_size, tstr);
       if (v >= SYM_FIRST_ANOM)
         pstrcat(buf, buf_size, "<anonymous>");
       else
@@ -187,42 +209,64 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
         pstrcat(buf1, buf_size, "volatile ");
       if (t & VT_RODATA_REL)
         pstrcat(buf1, buf_size, "__rodata_relative ");
-      /* yasc: as written, `char * owned(fclose) maybe`, `T * view` */
-      if ((s->yasc & (YASC_OWNED | YASC_VIEW | YASC_MAYBE)) && !(s->yasc & YASC_UNCHECKED))
+      /* yasc: as written, `char *?owned(fclose)`, `T *view`, `T *@(const, view)` */
+      if ((s->yasc & (YASC_OWNED | YASC_VIEW | YASC_MAYBE)) && !(s->yasc & YASC_UNCHECKED) && !type_to_str_c_only)
       {
-        if (!buf1[1])
-          pstrcat(buf1, sizeof(buf1), " ");
+        char words[200];
+        int nw = 0;
+        words[0] = 0;
+#define YW_ADD(w)                                                                                                      \
+  do                                                                                                                   \
+  {                                                                                                                    \
+    if (nw++)                                                                                                          \
+      pstrcat(words, sizeof(words), ", ");                                                                             \
+    pstrcat(words, sizeof(words), (w));                                                                                \
+  } while (0)
+        if (t & VT_CONSTANT)
+          YW_ADD("const");
+        if (t & VT_VOLATILE)
+          YW_ADD("volatile");
+        if (t & VT_RODATA_REL)
+          YW_ADD("__rodata_relative");
         if (s->yasc & YASC_OWNED)
         {
-          pstrcat(buf1, sizeof(buf1), "owned");
+          char w[80];
           if (s->vreg > 0 && s->vreg < YASC_OBJ_MARK)
-          {
-            pstrcat(buf1, sizeof(buf1), "(");
-            pstrcat(buf1, sizeof(buf1), get_tok_str(s->vreg, NULL));
-            pstrcat(buf1, sizeof(buf1), ")");
-          }
+            snprintf(w, sizeof w, "owned(%s)", get_tok_str(s->vreg, NULL));
+          else
+            pstrcpy(w, sizeof w, "owned");
+          YW_ADD(w);
         }
         else if ((s->yasc & YASC_VIEW) && s->vreg == YASC_BORROWS_STATIC)
-          pstrcat(buf1, sizeof(buf1), "borrows(static)");
+          YW_ADD("borrows(static)");
+        else if ((s->yasc & YASC_VIEW) && s->vreg == YASC_BORROWS_FRAME)
+          YW_ADD("borrows(frame)");
         else if ((s->yasc & YASC_VIEW) && s->vreg <= -2 && yasc_field_borrows(-2 - s->vreg))
         {
           /* a member's `borrows(buf)` */
           YascFieldBorrows *e = yasc_field_borrows(-2 - s->vreg);
-          pstrcat(buf1, sizeof(buf1), "borrows(");
+          char w[160];
+          pstrcpy(w, sizeof w, "borrows(");
           for (int k = 0; k < e->nsrc; k++)
           {
             if (k)
-              pstrcat(buf1, sizeof(buf1), ", ");
-            pstrcat(buf1, sizeof(buf1), get_tok_str(e->src_tok[k], NULL));
+              pstrcat(w, sizeof w, ", ");
+            pstrcat(w, sizeof w, get_tok_str(e->src_tok[k], NULL));
           }
           if (e->is_static)
-            pstrcat(buf1, sizeof(buf1), e->nsrc ? ", static" : "static");
-          pstrcat(buf1, sizeof(buf1), ")");
+            pstrcat(w, sizeof w, e->nsrc ? ", static" : "static");
+          pstrcat(w, sizeof w, ")");
+          YW_ADD(w);
         }
         else if (s->yasc & YASC_VIEW)
-          pstrcat(buf1, sizeof(buf1), "view"); /* or borrows(params): their names are not here */
-        if (s->yasc & YASC_MAYBE)
-          pstrcat(buf1, sizeof(buf1), (s->yasc & (YASC_OWNED | YASC_VIEW)) ? " maybe" : "maybe");
+          YW_ADD("view"); /* or borrows(params): their names are not here */
+#undef YW_ADD
+        pstrcpy(buf1, sizeof(buf1), (s->yasc & YASC_MAYBE) ? "*?" : "*");
+        if (nw > 1)
+          pstrcat(buf1, sizeof(buf1), "@(");
+        pstrcat(buf1, sizeof(buf1), words);
+        if (nw > 1)
+          pstrcat(buf1, sizeof(buf1), ")");
         if (varstr)
           pstrcat(buf1, sizeof(buf1), " ");
       }
@@ -531,6 +575,8 @@ int compare_types(CType *type1, CType *type2, int unqualified)
   {
     if (type1->ref == type2->ref)
       return 1;
+    if (yasc_tags_one_type(type1->ref, type2->ref))
+      return 1;
     /* Two vector types with different Sym*: compare structurally.
        (t1 already verified equal to t2, so both have VT_VECTOR.) */
     if (t1 & VT_VECTOR)
@@ -698,9 +744,9 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
   }
   else if (is_float(bt1) || is_float(bt2))
   {
-    if (bt1 == VT_LDOUBLE || bt2 == VT_LDOUBLE)
+    if (is_long_double(t1) || is_long_double(t2))
     {
-      type.t = VT_LDOUBLE;
+      type.t = VT_LDOUBLE_T;
     }
     else if (bt1 == VT_DOUBLE || bt2 == VT_DOUBLE)
     {

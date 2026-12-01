@@ -109,17 +109,17 @@ def test_pragma_operator(tmp_path):
 
 LIFETIME = """\
 #pragma yasc
-void free(drop void * owned maybe p);
+void free(drop void *?owned p);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wlifetime"
-void quiet(char * owned p) { free(p); free(p); }
+void quiet(char *owned p) { free(p); free(p); }
 #pragma GCC diagnostic pop
-void loud(char * owned p) { free(p); free(p); }
+void loud(char *owned p) { free(p); free(p); }
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wlifetime"
-static void quiet_static(char * owned p) { free(p); free(p); }
+static void quiet_static(char *owned p) { free(p); free(p); }
 #pragma GCC diagnostic pop
-void caller(char * owned p) { quiet_static(move(p)); }
+void caller(char *owned p) { quiet_static(move(p)); }
 """
 
 
@@ -129,6 +129,21 @@ def test_flow_check_sees_its_lines_options(tmp_path, opt):
     is compiled at the end of the unit at -O1+."""
     proc = _run(tmp_path, LIFETIME, "-Wlifetime", opt)
     assert _diags(proc) == [(7, "warning", "'p' is freed twice"), (7, "note", "'p' was freed here")], proc.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_state_goes_into_and_out_of_includes(tmp_path, opt):
+    """-Wmissing-prototypes is reported by file and line: an included file
+    starts with the includer's options, which get back what it changed."""
+    (tmp_path / "in.h").write_text("int in_header(void) { return 0; }\n")
+    (tmp_path / "off.h").write_text('#pragma GCC diagnostic ignored "-Wmissing-prototypes"\n')
+    body = (
+        '#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored "-Wmissing-prototypes"\n'
+        '#include "in.h"\n#pragma GCC diagnostic pop\nint loud(void) { return 0; }\n'
+        '#include "off.h"\nint quiet(void) { return 0; }\n'
+    )
+    proc = _run(tmp_path, body, "-Wmissing-prototypes", opt)
+    assert [d[0] for d in _diags(proc)] == [5], proc.stderr
 
 
 def test_unknown_option_and_unbalanced_pop(tmp_path):

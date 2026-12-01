@@ -355,3 +355,56 @@ def test_dump_defines_lists_lazy_predefines(flag, frontend_compiler, tmp_path):
     for name in ("__SIZE_TYPE__", "__INT_MAX__", "__CHAR_BIT__", "__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__",
                  "__UINT64_MAX__", "__USER_LABEL_PREFIX__", "__TINYC__"):
         assert name in defined, f"{name} missing from {flag} output"
+
+
+@pytest.mark.frontend
+def test_fdump_decls_reports_declaration_sites(frontend_compiler, tmp_path):
+    """-fdump-decls prints `file:line:col:kind:name` for every declared name:
+    an editor reads yasc's own syntax through the compiler, not through a plain-C
+    IntelliSense engine that drops such declarations.  The column is 1-based and
+    0 only when the name did not come straight from the file."""
+    src = tmp_path / "sites.yc"
+    src.write_text(
+        "struct Point { int x; int y; };\n"
+        "enum Colour { RED = 1, GREEN };\n"
+        "typedef int myint;\n"
+        "int glob;\n"
+        "int proto(int a);\n"
+        "static int helper(char *s) { return cast<trunc(int)>(*s); }\n"
+    )
+    result = subprocess.run(
+        [str(frontend_compiler), "-fsyntax-only", "-fdump-decls", str(src)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    printed = {}
+    for line in result.stdout.splitlines():
+        parts = line.rsplit(":", 4)
+        if len(parts) == 5:
+            printed[(parts[3], parts[4])] = (int(parts[1]), int(parts[2]))
+
+    lines = src.read_text().splitlines()
+
+    def site(kind, name, line):
+        """Where the test source writes NAME on LINE (1-based), as printed."""
+        assert name in lines[line - 1], f"{name} is not on line {line} of the test source"
+        got = printed.get((kind, name))
+        assert got and got[0] == line, f"{kind}:{name} missing on line {line}: {printed}"
+        want = lines[line - 1].index(name) + 1
+        assert got[1] == want or got[1] == 0, f"{name} column {got[1]}, expected {want}"
+
+    for kind, name, line in (
+        ("s", "Point", 1), ("m", "x", 1), ("m", "y", 1),
+        ("s", "Colour", 2), ("e", "RED", 2), ("e", "GREEN", 2),
+        ("t", "myint", 3), ("v", "glob", 4),
+        ("d", "proto", 5), ("f", "helper", 6),
+    ):
+        site(kind, name, line)
+
+    quiet = subprocess.run(
+        [str(frontend_compiler), "-fsyntax-only", "-fno-dump-decls", str(src)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    assert result.returncode == 0 and quiet.stdout == "", "the dump must follow the flag"
