@@ -473,7 +473,14 @@ static struct sym_attr *put_got_entry(TCCState *s1, int dyn_reloc_type, int sym_
 
 /* build GOT and PLT entries */
 /* Two passes because R_JMP_SLOT should become first. Some targets
-   (arm, arm64) do not allow mixing R_JMP_SLOT and R_GLOB_DAT. */
+   (arm, arm64) do not allow mixing R_JMP_SLOT and R_GLOB_DAT.
+   With text/data separation the order is the other way round: the code
+   reads a global's slot with `ldr.w Rt, [r9, #imm12]` (-msb-relative-got),
+   so those slots must lie in the GOT's first 4096 bytes, while a PLT stub
+   (and a --hot-text import veneer) holds its slot's offset in a literal and
+   reaches any slot.  The YAFF loader binds imports by GOT index, in any
+   order.  PLT slots first put the native tcc's ~440 globals behind ~90
+   imports, past the reach of the ldr. */
 ST_FUNC void build_got_entries(TCCState *s1, int got_sym)
 {
   Section *s;
@@ -482,6 +489,7 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym)
   int i, type, gotplt_entry, reloc_type, sym_index;
   struct sym_attr *attr;
   int pass = 0;
+  const int jmp_slot_pass = s1->text_and_data_separation ? 1 : 0;
 redo:
   for (i = 1; i < s1->nb_sections; i++)
   {
@@ -585,13 +593,13 @@ redo:
       if (reloc_type != 0)
       {
       jmp_slot:
-        if (pass != 0)
+        if (pass != jmp_slot_pass)
           continue;
         reloc_type = R_JMP_SLOT;
       }
       else
       {
-        if (pass != 1)
+        if (pass == jmp_slot_pass)
           continue;
         reloc_type = R_GLOB_DAT;
       }
