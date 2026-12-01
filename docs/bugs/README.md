@@ -32,8 +32,6 @@ Correctness:
   — one static chain slot per nested function; a recursive parent overwrites it (every level).
 - [A call to a nested function before its `auto`-declared definition binds to a global](nested-fn-auto-forward-decl-call-binds-global.md)
   — the `auto` prototype is an `external_sym`; the definition makes a new Sym (every level).
-- [A nested function naming more than 32 parent locals/statics/typedefs/enum constants loses the rest](nested-fn-capture-limit-silently-drops.md)
-  — fixed `MAX_CAPTURED_VARS` arrays drop entries silently; `'v40' undeclared` (every level).
 
 Performance (several partly fixed 2026-10-13; each report lists only what is
 left):

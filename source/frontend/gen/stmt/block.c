@@ -1416,9 +1416,9 @@ again:
              * The jmp_buf is accessed as a captured variable via the static chain. */
             int buf_off = cur_nf->nlgoto_buf_offsets[ngi];
             /* The buffer is a capture: address it by its range in this frame. */
-            for (int ci = 0; ci < cur_nf->nb_captured && ci < 32; ci++)
+            for (int ci = 0; ci < cur_nf->nb_captured && ci < tcc_state->ir->captured_count; ci++)
               if (cur_nf->captured_tokens[ci] == -tok)
-                buf_off = tcc_state->ir->captured_vbase[ci];
+                buf_off = tcc_state->ir->captures[ci].vbase;
 
             block_nonlocal_goto(buf_off);
             /* longjmp doesn't return - mark code as dead */

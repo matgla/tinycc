@@ -804,6 +804,18 @@ typedef struct IRLtCall
   uint32_t dropmem;
 } IRLtCall;
 
+/* A capture of the nested function being compiled.  Its operands address
+ * [vbase, vbase + size] of this frame's offset space, a range no local and no
+ * other capture uses (gen_function); that is what makes them chain-relative
+ * (tcc_ir_capture_lookup). */
+typedef struct IRCapture
+{
+  int32_t chain_off;   /* its offset in the frame the chain reaches */
+  int32_t chain_depth; /* 1 = direct R10, 2+ = multi-hop */
+  int32_t vbase;
+  int32_t size;
+} IRCapture;
+
 typedef struct TCCIRState
 {
   // number of function parameters
@@ -852,15 +864,11 @@ typedef struct TCCIRState
    * hidden parameter. */
   int32_t vfp_ret_buf;
   uint8_t vfp_ret_words;
-  int32_t captured_offsets_list[32]; /* offsets of captured vars (for chain-relative access) */
-  int32_t captured_chain_depths[32]; /* 1 = direct R10, 2+ = multi-hop */
-  /* A capture's operands address [vbase, vbase + size] of this frame's offset
-   * space, a range no local and no other capture uses (gen_function); that
-   * is what makes them chain-relative (tcc_ir_capture_lookup). */
-  int32_t captured_vbase[32];
-  int32_t captured_size[32];
+  /* The nested function's captures, captured_count of them (owned, freed
+   * with the IR state). */
+  IRCapture *captures;
   int32_t captured_space_end; /* one past the highest capture range */
-  int32_t captured_count;            /* number of captured variables */
+  int32_t captured_count;     /* number of captured variables */
   int32_t loc;
   int32_t parent_loc; /* parent's loc value (for nested function offset validation) */
   /* Frontend stack objects as FRAME_OBJ_WORDS-word records (frame offset,

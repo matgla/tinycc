@@ -1932,7 +1932,7 @@ tok_next:
             s->r = VT_LOCAL | VT_LVAL;       /* LOCAL + LVAL so it works as both value and assignment target */
             /* The capture's own offset range in this frame (gen_function);
              * codegen maps it onto the parent's offset through the chain. */
-            s->c = tcc_state->ir && i < 32 ? tcc_state->ir->captured_vbase[i] : nf->captured_offsets[i];
+            s->c = tcc_state->ir && i < tcc_state->ir->captured_count ? tcc_state->ir->captures[i].vbase : nf->captured_offsets[i];
             s->vreg = -1;                    /* No vreg in nested function's IR — pure stack offset via chain */
             s->sym_scope = 0;
             nested_track_captured_sym(s);

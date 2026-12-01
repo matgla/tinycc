@@ -2671,10 +2671,6 @@ int decl(int l)
            * them.  Walk the local_stack which is still live at this point
            * (before pop_local_syms); only a name's innermost binding is
            * visible here, so a shadowed one is not recorded. */
-          nf->nb_parent_typedefs = 0;
-          nf->nb_parent_enums = 0;
-          nf->nb_parent_statics = 0;
-          nf->nb_parent_struct_tags = 0;
           for (Sym *ts = local_stack; ts; ts = ts->prev)
           {
             int named = !(ts->v & SYM_FIELD) && (ts->v & ~SYM_STRUCT) < SYM_FIRST_ANOM;
@@ -2684,37 +2680,23 @@ int decl(int l)
               continue;
             if (IS_ENUM_VAL(ts->type.t) && !(ts->v & SYM_STRUCT) && (ts->r & VT_VALMASK) == VT_CONST)
             {
-              if (nf->nb_parent_enums >= MAX_CAPTURED_VARS)
-                continue;
-              nf->parent_enum_tokens[nf->nb_parent_enums] = ts->v;
-              nf->parent_enum_types[nf->nb_parent_enums] = ts->type;
-              nf->parent_enum_vals[nf->nb_parent_enums] = sym_enum_val(ts);
-              nf->nb_parent_enums++;
+              nested_parent_enum_add(nf, ts->v, &ts->type, sym_enum_val(ts));
             }
             else if (named && !(ts->v & SYM_STRUCT) && (ts->r & (VT_VALMASK | VT_SYM)) == (VT_CONST | VT_SYM) &&
                      !(ts->type.t & VT_TYPEDEF) && ts->c > 0)
             {
               /* a static local or block-scope extern variable */
-              if (nf->nb_parent_statics < MAX_CAPTURED_VARS)
-                nf->parent_static_syms[nf->nb_parent_statics++] = ts;
+              nested_parent_static_add(nf, ts);
             }
             else if (ts->type.t & VT_TYPEDEF)
             {
-              if (nf->nb_parent_typedefs >= MAX_CAPTURED_VARS)
-                continue;
-              /* Save typedef: token id + full type */
-              nf->parent_typedef_tokens[nf->nb_parent_typedefs] = ts->v;
-              nf->parent_typedef_types[nf->nb_parent_typedefs] = ts->type;
-              nf->nb_parent_typedefs++;
+              nested_parent_typedef_add(nf, ts->v, &ts->type);
             }
             else if ((ts->v & SYM_STRUCT) && ts->c != 0)
             {
-              if (nf->nb_parent_struct_tags >= MAX_CAPTURED_VARS)
-                continue;
-              /* Save pointer to original struct tag sym (survives pop_local_syms
+              /* the original struct tag sym (survives pop_local_syms
                * because completed struct tags have c != 0 so sym_pop won't free them) */
-              nf->parent_struct_tag_syms[nf->nb_parent_struct_tags] = ts;
-              nf->nb_parent_struct_tags++;
+              nested_parent_tag_add(nf, ts);
             }
           }
           /* ...and those an enclosing nested function's body sees from its

@@ -258,7 +258,7 @@ int g_debug_current_op = -1;
 int resolve_chain_base(TCCIRState *ir, int ci, uint32_t exclude_regs, ScratchRegAlloc *out_scratch,
                               int *used_scratch)
 {
-  int depth = ir->captured_chain_depths[ci];
+  int depth = ir->captures[ci].chain_depth;
   if (depth <= 1)
   {
     *used_scratch = 0;

@@ -1061,6 +1061,8 @@ TEST_FILES = [
     ("nested_capture_param_mixed.c", 0),
     ("nested_capture_64bit.c", 0),
     ("nested_capture_two_level.c", 0),
+    # more than 32 captured locals/statics/typedefs/enum constants/tags
+    ("bug_nested_capture_over_32.c", 0),
     ("bug_nested_capture_prescan_shadow_scope.c", 0),
     # a nested function keeps sl (the static chain) out of RA and scratch use
     ("bug_nested_static_chain_scratch_reg.c", 0),

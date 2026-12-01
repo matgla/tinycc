@@ -1070,10 +1070,12 @@ static void gen_function_body(Sym *sym)
     NestedFunc *nf = tcc_state->current_nested_func;
     ir->has_static_chain = 1;
     ir->captured_count = nf->nb_captured;
-    for (int j = 0; j < nf->nb_captured && j < 32; j++)
+    if (nf->nb_captured)
+      ir->captures = tcc_mallocz((size_t)nf->nb_captured * sizeof(IRCapture));
+    for (int j = 0; j < nf->nb_captured; j++)
     {
-      ir->captured_offsets_list[j] = nf->captured_offsets[j];
-      ir->captured_chain_depths[j] = nf->captured_chain_depth[j];
+      ir->captures[j].chain_off = nf->captured_offsets[j];
+      ir->captures[j].chain_depth = nf->captured_chain_depth[j];
     }
     ir->static_chain_vreg = tcc_ir_get_vreg_static_chain(ir);
     ir->needs_chain_save = nf->needs_chain_save;
@@ -1100,15 +1102,15 @@ static void gen_function_body(Sym *sym)
    * the neighbouring range; vbase has the parent offset's alignment mod 8. */
   {
     int cursor = TCC_CAPTURE_SPACE;
-    for (int j = 0; j < ir->captured_count && j < 32; j++)
+    for (int j = 0; j < ir->captured_count; j++)
     {
       int align;
       int size = type_size(&tcc_state->current_nested_func->captured_types[j], &align);
       if (size < 4)
         size = 4;
-      cursor += (ir->captured_offsets_list[j] - cursor) & 7;
-      ir->captured_vbase[j] = cursor;
-      ir->captured_size[j] = size;
+      cursor += (ir->captures[j].chain_off - cursor) & 7;
+      ir->captures[j].vbase = cursor;
+      ir->captures[j].size = size;
       cursor += size + 8;
     }
     ir->captured_space_end = cursor;

@@ -352,6 +352,77 @@ void nested_names_free(void)
   vector_cleanup(&nested_protos);
 }
 
+/* Room for one more entry in a NestedFunc table of n entries and capacity
+ * *cap: the new capacity for its arrays, or 0 when they have room. */
+static int nested_table_grow(int n, int *cap)
+{
+  if (n < *cap)
+    return 0;
+  *cap = *cap ? *cap * 2 : 8;
+  return *cap;
+}
+
+#define NESTED_TABLE_RESIZE(arr, cap) ((arr) = tcc_realloc((arr), (size_t)(cap) * sizeof(*(arr))))
+
+/* A new capture entry of nf, its fields to be filled: its index. */
+int nested_capture_add(NestedFunc *nf)
+{
+  int cap = nested_table_grow(nf->nb_captured, &nf->cap_captured);
+  if (cap)
+  {
+    NESTED_TABLE_RESIZE(nf->captured_offsets, cap);
+    NESTED_TABLE_RESIZE(nf->captured_tokens, cap);
+    NESTED_TABLE_RESIZE(nf->captured_vregs, cap);
+    NESTED_TABLE_RESIZE(nf->captured_types, cap);
+    NESTED_TABLE_RESIZE(nf->captured_chain_depth, cap);
+  }
+  return nf->nb_captured++;
+}
+
+void nested_parent_typedef_add(NestedFunc *nf, int v, const CType *type)
+{
+  int cap = nested_table_grow(nf->nb_parent_typedefs, &nf->cap_parent_typedefs);
+  if (cap)
+  {
+    NESTED_TABLE_RESIZE(nf->parent_typedef_tokens, cap);
+    NESTED_TABLE_RESIZE(nf->parent_typedef_types, cap);
+  }
+  nf->parent_typedef_tokens[nf->nb_parent_typedefs] = v;
+  nf->parent_typedef_types[nf->nb_parent_typedefs] = *type;
+  nf->nb_parent_typedefs++;
+}
+
+void nested_parent_enum_add(NestedFunc *nf, int v, const CType *type, long long val)
+{
+  int cap = nested_table_grow(nf->nb_parent_enums, &nf->cap_parent_enums);
+  if (cap)
+  {
+    NESTED_TABLE_RESIZE(nf->parent_enum_tokens, cap);
+    NESTED_TABLE_RESIZE(nf->parent_enum_types, cap);
+    NESTED_TABLE_RESIZE(nf->parent_enum_vals, cap);
+  }
+  nf->parent_enum_tokens[nf->nb_parent_enums] = v;
+  nf->parent_enum_types[nf->nb_parent_enums] = *type;
+  nf->parent_enum_vals[nf->nb_parent_enums] = val;
+  nf->nb_parent_enums++;
+}
+
+void nested_parent_static_add(NestedFunc *nf, Sym *s)
+{
+  int cap = nested_table_grow(nf->nb_parent_statics, &nf->cap_parent_statics);
+  if (cap)
+    NESTED_TABLE_RESIZE(nf->parent_static_syms, cap);
+  nf->parent_static_syms[nf->nb_parent_statics++] = s;
+}
+
+void nested_parent_tag_add(NestedFunc *nf, Sym *tag)
+{
+  int cap = nested_table_grow(nf->nb_parent_struct_tags, &nf->cap_parent_struct_tags);
+  if (cap)
+    NESTED_TABLE_RESIZE(nf->parent_struct_tag_syms, cap);
+  nf->parent_struct_tag_syms[nf->nb_parent_struct_tags++] = tag;
+}
+
 void nested_func_release(NestedFunc *nf)
 {
   /* the parent's compile frees the body and clears it (gen_function); one
@@ -362,6 +433,32 @@ void nested_func_release(NestedFunc *nf)
   tcc_free(nf->def_vis);
   nf->def_vis = NULL;
   nf->nb_def_vis = 0;
+  tcc_free(nf->captured_offsets);
+  tcc_free(nf->captured_tokens);
+  tcc_free(nf->captured_vregs);
+  tcc_free(nf->captured_types);
+  tcc_free(nf->captured_chain_depth);
+  nf->captured_offsets = nf->captured_tokens = nf->captured_vregs = nf->captured_chain_depth = NULL;
+  nf->captured_types = NULL;
+  nf->nb_captured = nf->cap_captured = 0;
+  tcc_free(nf->parent_typedef_tokens);
+  tcc_free(nf->parent_typedef_types);
+  nf->parent_typedef_tokens = NULL;
+  nf->parent_typedef_types = NULL;
+  nf->nb_parent_typedefs = nf->cap_parent_typedefs = 0;
+  tcc_free(nf->parent_enum_tokens);
+  tcc_free(nf->parent_enum_types);
+  tcc_free(nf->parent_enum_vals);
+  nf->parent_enum_tokens = NULL;
+  nf->parent_enum_types = NULL;
+  nf->parent_enum_vals = NULL;
+  nf->nb_parent_enums = nf->cap_parent_enums = 0;
+  tcc_free(nf->parent_static_syms);
+  nf->parent_static_syms = NULL;
+  nf->nb_parent_statics = nf->cap_parent_statics = 0;
+  tcc_free(nf->parent_struct_tag_syms);
+  nf->parent_struct_tag_syms = NULL;
+  nf->nb_parent_struct_tags = nf->cap_parent_struct_tags = 0;
 }
 
 /* What compile_nested_functions binds for one body: the parent's labels,
@@ -373,10 +470,10 @@ typedef struct NestedEnv
   int live;
   size_t link_mark;
   Sym *storage; /* the typedef and enumeration constant copies */
-  Sym *idents[2 * MAX_CAPTURED_VARS];
+  Sym **idents; /* owned, like static_prev and tag_prev (nested_env_leave) */
   int nb_idents;
-  Sym *static_prev[MAX_CAPTURED_VARS];
-  Sym *tag_prev[MAX_CAPTURED_VARS];
+  Sym **static_prev;
+  Sym **tag_prev;
 } NestedEnv;
 static NestedEnv *nested_env; /* the body being compiled */
 
@@ -394,6 +491,12 @@ static void nested_env_enter(NestedEnv *e, NestedFunc *nf)
   memset(e, 0, sizeof(*e));
   e->nf = nf;
   e->live = 1;
+  if (nf->nb_parent_typedefs + nf->nb_parent_enums)
+    e->idents = tcc_malloc((size_t)(nf->nb_parent_typedefs + nf->nb_parent_enums) * sizeof(Sym *));
+  if (nf->nb_parent_statics)
+    e->static_prev = tcc_malloc((size_t)nf->nb_parent_statics * sizeof(Sym *));
+  if (nf->nb_parent_struct_tags)
+    e->tag_prev = tcc_malloc((size_t)nf->nb_parent_struct_tags * sizeof(Sym *));
 
   /* parent addr-taken labels, so &&label in the body finds them */
   for (int j = 0; j < nf->nb_addr_labels; j++)
@@ -509,6 +612,11 @@ static void nested_env_leave(NestedEnv *e)
     s = next;
   }
   e->storage = NULL;
+  tcc_free(e->idents);
+  tcc_free(e->static_prev);
+  tcc_free(e->tag_prev);
+  e->idents = e->static_prev = e->tag_prev = NULL;
+  e->nb_idents = 0;
 }
 
 /* A nested function defined in the body being compiled sees, besides the
@@ -525,35 +633,22 @@ void nested_record_inherited(NestedFunc *nf)
     if (sym_find(s->v) != s)
       continue;
     if (IS_ENUM_VAL(s->type.t))
-    {
-      if (nf->nb_parent_enums < MAX_CAPTURED_VARS)
-      {
-        nf->parent_enum_tokens[nf->nb_parent_enums] = s->v;
-        nf->parent_enum_types[nf->nb_parent_enums] = s->type;
-        nf->parent_enum_vals[nf->nb_parent_enums] = sym_enum_val(s);
-        nf->nb_parent_enums++;
-      }
-    }
-    else if (nf->nb_parent_typedefs < MAX_CAPTURED_VARS)
-    {
-      nf->parent_typedef_tokens[nf->nb_parent_typedefs] = s->v;
-      nf->parent_typedef_types[nf->nb_parent_typedefs] = s->type;
-      nf->nb_parent_typedefs++;
-    }
+      nested_parent_enum_add(nf, s->v, &s->type, sym_enum_val(s));
+    else
+      nested_parent_typedef_add(nf, s->v, &s->type);
   }
   for (int j = 0; j < e->nf->nb_parent_statics; j++)
   {
     Sym *s = e->nf->parent_static_syms[j];
-    if (sym_find(s->v) == s && nf->nb_parent_statics < MAX_CAPTURED_VARS)
-      nf->parent_static_syms[nf->nb_parent_statics++] = s;
+    if (sym_find(s->v) == s)
+      nested_parent_static_add(nf, s);
   }
   for (int j = 0; j < e->nf->nb_parent_struct_tags; j++)
   {
     Sym *tag = e->nf->parent_struct_tag_syms[j];
     int tv = tag->v & ~SYM_STRUCT;
-    if ((unsigned)(tv - TOK_IDENT) < (unsigned)(tok_ident - TOK_IDENT) && sym_tag_head(tv) == tag &&
-        nf->nb_parent_struct_tags < MAX_CAPTURED_VARS)
-      nf->parent_struct_tag_syms[nf->nb_parent_struct_tags++] = tag;
+    if ((unsigned)(tv - TOK_IDENT) < (unsigned)(tok_ident - TOK_IDENT) && sym_tag_head(tv) == tag)
+      nested_parent_tag_add(nf, tag);
   }
 }
 
@@ -760,8 +855,7 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
    * not: they are scoped, so a token is captured whenever it resolves in the
    * parent and the nested function's own scope rules pick its local where one
    * is visible (unary() tries sym_find before captured_tokens). */
-  int shadowed_toks[MAX_CAPTURED_VARS];
-  int nb_shadowed = 0;
+  scoped_vector(int) shadowed_toks = {0};
   /* Parameter names shadow parent variables of the same name */
   {
     Sym *ref = nf->sym ? nf->sym->type.ref : NULL;
@@ -770,8 +864,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
       for (Sym *param = sym_first(ref); param; param = param->next)
       {
         int pv = param->v & ~SYM_FIELD;
-        if (pv >= TOK_IDENT && nb_shadowed < MAX_CAPTURED_VARS)
-          shadowed_toks[nb_shadowed++] = pv;
+        if (pv >= TOK_IDENT)
+          vector_push_back(&shadowed_toks, pv);
       }
     }
   }
@@ -838,8 +932,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
       /* Skip tokens that are shadowed by parameters or local declarations —
        * these are NOT genuine captures of parent variables. */
       int is_shadowed = 0;
-      for (int si = 0; si < nb_shadowed; si++)
-        if (shadowed_toks[si] == t) { is_shadowed = 1; break; }
+      for (int si = 0; si < (int)shadowed_toks.size; si++)
+        if (shadowed_toks.data[si] == t) { is_shadowed = 1; break; }
 
       /* Look up this identifier in parent's local stack */
       Sym *s = !is_shadowed ? sym_find2(parent_local_stack, t) : NULL;
@@ -863,14 +957,14 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
             break;
           }
         }
-        if (!already_captured && nf->nb_captured < MAX_CAPTURED_VARS)
+        if (!already_captured)
         {
-          nf->captured_vregs[nf->nb_captured] = s->vreg;
-          nf->captured_offsets[nf->nb_captured] = s->c;
-          nf->captured_tokens[nf->nb_captured] = t;
-          nf->captured_types[nf->nb_captured] = s->type;
-          nf->captured_chain_depth[nf->nb_captured] = 1; /* direct parent */
-          nf->nb_captured++;
+          int c = nested_capture_add(nf);
+          nf->captured_vregs[c] = s->vreg;
+          nf->captured_offsets[c] = s->c;
+          nf->captured_tokens[c] = t;
+          nf->captured_types[c] = s->type;
+          nf->captured_chain_depth[c] = 1; /* direct parent */
         }
       }
       /* Not found in parent locals — search parent's own captured vars.
@@ -894,20 +988,20 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
             if (dup)
               break;
 
-            nf->captured_offsets[nf->nb_captured] = parent_nf->captured_offsets[j];
-            nf->captured_tokens[nf->nb_captured] = t;
-            nf->captured_types[nf->nb_captured] = parent_nf->captured_types[j];
-            nf->captured_vregs[nf->nb_captured] = parent_nf->captured_vregs[j];
-            nf->captured_chain_depth[nf->nb_captured] = parent_nf->captured_chain_depth[j] + 1;
+            int c = nested_capture_add(nf);
+            nf->captured_offsets[c] = parent_nf->captured_offsets[j];
+            nf->captured_tokens[c] = t;
+            nf->captured_types[c] = parent_nf->captured_types[j];
+            nf->captured_vregs[c] = parent_nf->captured_vregs[j];
+            nf->captured_chain_depth[c] = parent_nf->captured_chain_depth[j] + 1;
             /* Child needs multi-hop → parent must save chain at FP-4 */
-            if (nf->captured_chain_depth[nf->nb_captured] > 1)
+            if (nf->captured_chain_depth[c] > 1)
             {
               parent_nf->needs_chain_save = 1;
               /* Also update parent's IR if it's currently being compiled */
               if (tcc_state->ir && tcc_state->ir->has_static_chain)
                 tcc_state->ir->needs_chain_save = 1;
             }
-            nf->nb_captured++;
             break;
           }
         }
@@ -945,19 +1039,18 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
                 /* Also add the jmp_buf as a captured variable so the nested function
                  * can access it via the static chain. Use a synthetic token that won't
                  * collide with real variables. We use negative token values. */
-                if (nf->nb_captured < MAX_CAPTURED_VARS)
                 {
-                  nf->captured_vregs[nf->nb_captured] = -1;
-                  nf->captured_offsets[nf->nb_captured] = lbl->c;
+                  int c = nested_capture_add(nf);
+                  nf->captured_vregs[c] = -1;
+                  nf->captured_offsets[c] = lbl->c;
                   /* Use the label token itself as captured token - it won't collide with
                    * variables because labels and variables are in different namespaces */
-                  nf->captured_tokens[nf->nb_captured] = -t; /* negative = non-local goto buf */
+                  nf->captured_tokens[c] = -t; /* negative = non-local goto buf */
                   CType buf_type;
                   buf_type.t = VT_INT; /* placeholder type for the buffer */
                   buf_type.ref = NULL;
-                  nf->captured_types[nf->nb_captured] = buf_type;
-                  nf->captured_chain_depth[nf->nb_captured] = 1; /* direct parent */
-                  nf->nb_captured++;
+                  nf->captured_types[c] = buf_type;
+                  nf->captured_chain_depth[c] = 1; /* direct parent */
                 }
               }
             }
@@ -1078,14 +1171,14 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
             already = 1;
             break;
           }
-        if (!already && nf->nb_captured < MAX_CAPTURED_VARS)
+        if (!already)
         {
-          nf->captured_vregs[nf->nb_captured] = s->vreg;
-          nf->captured_offsets[nf->nb_captured] = s->c;
-          nf->captured_tokens[nf->nb_captured] = t;
-          nf->captured_types[nf->nb_captured] = s->type;
-          nf->captured_chain_depth[nf->nb_captured] = 1;
-          nf->nb_captured++;
+          int c = nested_capture_add(nf);
+          nf->captured_vregs[c] = s->vreg;
+          nf->captured_offsets[c] = s->c;
+          nf->captured_tokens[c] = t;
+          nf->captured_types[c] = s->type;
+          nf->captured_chain_depth[c] = 1;
         }
       }
     }

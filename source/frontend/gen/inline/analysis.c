@@ -1330,8 +1330,7 @@ int nested_capture_is_read_only(NestedFunc *nf)
 
   /* Collect the set of genuinely captured tokens (same logic as
    * nested_has_genuine_capture, but we store the tokens). */
-  int genuine[MAX_CAPTURED_VARS];
-  int ng = 0;
+  scoped_vector(int) genuine = {0};
   for (int ci = 0; ci < nf->nb_captured; ci++) {
     int ctok = nf->captured_tokens[ci];
     int shadowed = 0;
@@ -1345,11 +1344,10 @@ int nested_capture_is_read_only(NestedFunc *nf)
       }
     }
     if (!shadowed) {
-      if (ng >= MAX_CAPTURED_VARS)
-        return 0;
-      genuine[ng++] = ctok;
+      vector_push_back(&genuine, ctok);
     }
   }
+  int ng = (int)genuine.size;
   if (ng == 0)
     return 1;
 
@@ -1367,7 +1365,7 @@ int nested_capture_is_read_only(NestedFunc *nf)
       break;
 
     for (int g = 0; g < ng; g++) {
-      if (tv != genuine[g])
+      if (tv != genuine.data[g])
         continue;
       /* This token is a genuine capture.  Peek at the next token. */
       const int *peek = tp;

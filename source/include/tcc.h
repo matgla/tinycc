@@ -1803,7 +1803,6 @@ typedef struct DeferredData
 } DeferredData;
 
 /* nested functions */
-#define MAX_CAPTURED_VARS 32
 #define MAX_NONLOCAL_GOTOS 8
 
 typedef struct NestedFunc
@@ -1814,13 +1813,17 @@ typedef struct NestedFunc
   AttributeDef ad;                             /* function attributes */
   int v;                                       /* token id (function name) */
   char filename[256];                          /* source filename for error messages */
-  int captured_offsets[MAX_CAPTURED_VARS];     /* FP offsets of captured parent vars (resolved after regalloc) */
-  int captured_tokens[MAX_CAPTURED_VARS];      /* token IDs of captured parent vars */
-  int captured_vregs[MAX_CAPTURED_VARS];       /* vreg IDs of captured parent vars (for offset resolution) */
-  CType captured_types[MAX_CAPTURED_VARS];     /* full type of captured vars */
-  int captured_chain_depth[MAX_CAPTURED_VARS]; /* 1 = parent, 2 = grandparent, ... */
-  struct NestedFunc *parent_nf;                /* parent nested function (for multi-level nesting) */
-  int nb_captured;                             /* number of captured parent variables */
+  /* The captured parent variables: parallel arrays of nb_captured entries
+   * (room for cap_captured), grown by nested_capture_add and owned (freed by
+   * nested_func_release); likewise the parent_* tables below. */
+  int *captured_offsets;        /* FP offsets of captured parent vars (resolved after regalloc) */
+  int *captured_tokens;         /* token IDs of captured parent vars */
+  int *captured_vregs;          /* vreg IDs of captured parent vars (for offset resolution) */
+  CType *captured_types;        /* full type of captured vars */
+  int *captured_chain_depth;    /* 1 = parent, 2 = grandparent, ... */
+  struct NestedFunc *parent_nf; /* parent nested function (for multi-level nesting) */
+  int nb_captured;              /* number of captured parent variables */
+  int cap_captured;
   int needs_chain_save;                        /* 1 if a child func needs multi-hop chain (depth>1) */
   int compiled;                                /* number of captured parent variables */
   int trampoline_needed;                       /* address of this nested function was taken */
@@ -1835,20 +1838,23 @@ typedef struct NestedFunc
   Sym *addr_label_syms[MAX_NONLOCAL_GOTOS]; /* parent label syms referenced via &&label */
   int nb_addr_labels;                       /* number of addr-taken parent labels */
   /* Parent scope typedefs visible to nested function body */
-  int parent_typedef_tokens[MAX_CAPTURED_VARS];  /* token IDs */
-  CType parent_typedef_types[MAX_CAPTURED_VARS]; /* saved types */
-  int nb_parent_typedefs;                        /* count of saved typedefs */
+  int *parent_typedef_tokens;  /* token IDs */
+  CType *parent_typedef_types; /* saved types */
+  int nb_parent_typedefs;      /* count of saved typedefs */
+  int cap_parent_typedefs;
   /* Parent scope enumeration constants visible to the nested function body
    * (copied: a constant's own Sym is freed with its scope when its value is 0) */
-  int parent_enum_tokens[MAX_CAPTURED_VARS];
-  CType parent_enum_types[MAX_CAPTURED_VARS];
-  long long parent_enum_vals[MAX_CAPTURED_VARS];
+  int *parent_enum_tokens;
+  CType *parent_enum_types;
+  long long *parent_enum_vals;
   int nb_parent_enums;
+  int cap_parent_enums;
   /* Parent scope static locals and block-scope extern variables visible to
    * the nested function body: their Syms outlive the scope (c is the ELF
    * symbol), relinked like the struct tags while the body is compiled. */
-  Sym *parent_static_syms[MAX_CAPTURED_VARS];
+  Sym **parent_static_syms;
   int nb_parent_statics;
+  int cap_parent_statics;
   /* The GNU nested functions whose names were bound at the definition, itself
    * included (nested_define); compile_nested_functions binds them for the
    * body.  Owned, freed by nested_func_release. */
@@ -1857,8 +1863,9 @@ typedef struct NestedFunc
   /* Parent scope struct/union/enum tags visible to nested function body.
    * We store pointers to the original Sym (which survives pop_local_syms
    * because completed struct tags have c != 0). */
-  Sym *parent_struct_tag_syms[MAX_CAPTURED_VARS]; /* original struct tag syms */
-  int nb_parent_struct_tags;                      /* count of saved struct tags */
+  Sym **parent_struct_tag_syms; /* original struct tag syms */
+  int nb_parent_struct_tags;     /* count of saved struct tags */
+  int cap_parent_struct_tags;
 } NestedFunc;
 
 /* captured_vregs[j] of `nf` names a vreg of the function captured_chain_depth[j]
