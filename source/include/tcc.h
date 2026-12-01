@@ -1829,8 +1829,6 @@ typedef struct NestedFunc
   int compiled;                                /* number of captured parent variables */
   int trampoline_needed;                       /* address of this nested function was taken */
   int nb_real_calls;                           /* call sites that emitted a real call (were not inlined) */
-  Sym *trampoline_tcc_sym;                     /* TCC symbol for trampoline code (.text) */
-  Sym *chain_slot_tcc_sym;                     /* TCC symbol for chain slot (.data) */
   /* Non-local goto support: nested function does 'goto label' targeting parent __label__ */
   int nlgoto_label_tokens[MAX_NONLOCAL_GOTOS]; /* token IDs of parent labels targeted by goto */
   int nlgoto_buf_offsets[MAX_NONLOCAL_GOTOS];  /* FP-relative offset of 12-byte jmp_buf in parent frame */
@@ -2913,6 +2911,7 @@ struct TCCState
   uint8_t force_lr_save;        /* __builtin_return_address needs LR saved even in leaf */
   uint8_t func_save_apply_args; /* __builtin_apply_args: save r0-r3 in prologue */
   int apply_args_offset;        /* stack offset of saved r0-r3 block for apply_args */
+  int nested_tramp_floor;       /* lowest frame offset of a nested function's trampoline block */
   int stack_location;
 
   /* Inline expansion state: when replaying an inline function's token
@@ -4474,7 +4473,6 @@ ST_FUNC void o(unsigned int c);
 ST_FUNC void gen_vla_sp_save(int addr);
 ST_FUNC void gen_vla_sp_restore(int addr);
 ST_FUNC void gen_vla_alloc(CType *type, int align);
-ST_FUNC addr_t gen_nested_func_trampoline(Sym *chain_slot_sym, Sym *func_sym);
 
 ST_FUNC uint16_t read16le(unsigned char *p);
 ST_FUNC void write16le(unsigned char *p, uint16_t x);
@@ -4890,7 +4888,7 @@ ST_FUNC void tcc_gen_machine_chain_reset(void);
 ST_FUNC void tcc_gen_machine_flush_chain(void);
 ST_FUNC int tcc_gen_machine_frame_top_offset(void);
 ST_FUNC void tcc_gen_machine_restore_chain(void);
-ST_FUNC void tcc_gen_machine_init_chain_slot(IROperand src1, int level);
+ST_FUNC void tcc_gen_machine_init_trampoline_mop(MachineOperand dest, IROperand target, int64_t packed);
 ST_FUNC void tcc_gen_machine_backpatch_jump(int address, int offset);
 ST_FUNC void tcc_gen_machine_end_instruction(void);
 

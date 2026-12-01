@@ -977,6 +977,7 @@ static void gen_function_body(Sym *sym)
   tcc_state->force_lr_save = 0;
   tcc_state->func_save_apply_args = 0;
   tcc_state->apply_args_offset = 0;
+  tcc_state->nested_tramp_floor = 0;
   tcc_state->ir_post_float_narrow = 0;
 
   global_label_stack_start = global_label_stack;

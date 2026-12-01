@@ -98,8 +98,10 @@ const IRRegistersConfig irop_config[] = {
     [TCCIR_OP_CALLSEQ_BEGIN] = {0, 1, 1}, [TCCIR_OP_CALLARG_REG] = {0, 1, 1}, [TCCIR_OP_CALLARG_STACK] = {0, 1, 1},
     [TCCIR_OP_CALLSEQ_END] = {0, 1, 1},
 
-    /* Init chain slot: src1 carries the chain slot symbol (SYMREF), no vreg */
-    [TCCIR_OP_INIT_CHAIN_SLOT] = {0, 1, 1}, /* src2: IMM chain level (nested_chain_level) */
+    /* A nested function's trampoline, written into this frame: dest = its
+     * address, src1 = the nested function (SYMREF), src2 = IMM block frame
+     * offset * 256 + chain level (nested_chain_level) */
+    [TCCIR_OP_INIT_CHAIN_SLOT] = {1, 1, 1},
     [TCCIR_OP_SET_CHAIN] = {0, 1, 0},       /* src1: IMM chain level (nested_chain_level) */
     /* No-operation */
     [TCCIR_OP_NOP] = {0, 0, 0},

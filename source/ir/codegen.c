@@ -6991,8 +6991,11 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         tcc_gen_machine_set_chain((int)irop_get_imm64_ex(ir, src1_ir));
         break;
       case TCCIR_OP_INIT_CHAIN_SLOT:
-        tcc_gen_machine_init_chain_slot(src1_ir, (int)irop_get_imm64_ex(ir, src2_ir));
+      {
+        MopArgs a = DECODE(.dest = 1);
+        SCRATCH_WRAP(tcc_gen_machine_init_trampoline_mop(a.dest, src1_ir, irop_get_imm64_ex(ir, src2_ir)));
         break;
+      }
       case TCCIR_OP_ASM_INPUT:
       case TCCIR_OP_ASM_OUTPUT:
         break;

@@ -1079,6 +1079,8 @@ TEST_FILES = [
     ("bug_nested_parent_frame_captured_slots.c", 0),
     # a variadic nested function keeps its chain slot
     ("bug_nested_variadic_chain_slot.c", 0),
+    # a nested function's address carries the activation that took it
+    ("bug_nested_fnptr_per_activation.c", 0),
     ("sl_forward_load_redefines_var.c", 0),
     ("bug_sl_fwd_widened_frame_address.c", 0),
     ("466_alive_share_boundary_coholder.c", 0),

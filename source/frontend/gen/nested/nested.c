@@ -54,125 +54,46 @@ int nested_chain_level(const NestedFunc *callee)
   return cur_level >= callee_level ? cur_level - callee_level + 1 : 0;
 }
 
-/* Set up trampoline for a nested function whose address is being taken.
- * Creates chain slot and trampoline symbols if not yet created,
- * emits INIT_CHAIN_SLOT IR to store the callee's chain into the chain slot,
- * and replaces vtop->sym with the trampoline symbol. */
+/* The address of a nested function: a trampoline that loads the static chain
+ * and branches to it, written into a 16-byte block of this frame when the
+ * address is taken (TCCIR_OP_INIT_CHAIN_SLOT), so each activation of a
+ * recursive or re-entered parent hands out its own frame.  vtop, the nested
+ * function's symbol, becomes the trampoline's address, which lives as long as
+ * this activation. */
 void setup_nested_func_trampoline(Sym *s)
 {
   NestedFunc *nf = find_nested_func_by_sym(s);
-  /* A body parsed for its diagnostics only (check_only) has no code to need
-   * a trampoline, and the chain slot and trampoline symbols would outlive it. */
+  /* A body parsed for its diagnostics only (check_only) has no code. */
   if (!nf || tcc_state->check_only)
     return;
 
   nf->trampoline_needed = 1;
+  if (!tcc_state->ir || NOEVAL_WANTED)
+    return;
 
-  /* Get the nested function's ELF name for symbol naming */
-  const char *func_name = get_tok_str(nf->sym->asm_label ? nf->sym->asm_label : nf->sym->v, NULL);
+  loc = (loc - 16) & -4;
+  tcc_state->nested_tramp_floor = loc;
+  SValue target, packed, dest;
+  svalue_init(&target);
+  svalue_init(&packed);
+  svalue_init(&dest);
+  target.type.t = VT_FUNC;
+  target.r = VT_CONST | VT_SYM;
+  target.sym = nf->sym;
+  target.vr = -1;
+  packed.type.t = VT_LLONG;
+  packed.r = VT_CONST;
+  packed.c.i = (int64_t)loc * 256 + nested_chain_level(nf);
+  packed.vr = -1;
+  dest.type.t = VT_PTR;
+  dest.r = 0;
+  dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_INIT_CHAIN_SLOT, &target, &packed, &dest);
 
-  /* Create chain slot TCC symbol + ELF symbol in .data (if not already created) */
-  if (!nf->chain_slot_tcc_sym)
-  {
-    Section *data_sec = data_section;
-    addr_t offset = section_add(data_sec, 4, 4);
-
-    char chain_name[256];
-    snprintf(chain_name, sizeof(chain_name), "__chain_%s", func_name);
-    int elf_idx =
-        put_elf_sym(symtab_section, offset, 4, ELFW(ST_INFO)(STB_LOCAL, STT_OBJECT), 0, data_sec->sh_num, chain_name);
-
-    /* Initialize to 0 */
-    memset(data_sec->data + offset, 0, 4);
-
-    /* Create a TCC Sym so greloc/load_full_const can work with it */
-    Sym *cs_sym = sym_malloc();
-    memset(cs_sym, 0, sizeof(*cs_sym));
-    cs_sym->v = anon_sym++;
-    cs_sym->type.t = VT_INT;
-    cs_sym->r = VT_CONST | VT_SYM;
-    cs_sym->c = elf_idx;
-    nf->chain_slot_tcc_sym = cs_sym;
-  }
-
-  /* Create trampoline TCC symbol + ELF symbol in .text (if not already created) */
-  if (!nf->trampoline_tcc_sym)
-  {
-    Section *text_sec = cur_text_section;
-    char tramp_name[256];
-    snprintf(tramp_name, sizeof(tramp_name), "__tramp_%s", func_name);
-
-    /* Placeholder: offset and size will be updated when trampoline code is emitted */
-    int elf_idx =
-        put_elf_sym(symtab_section, 0, 0, ELFW(ST_INFO)(STB_LOCAL, STT_FUNC), 0, text_sec->sh_num, tramp_name);
-
-    Sym *tr_sym = sym_malloc();
-    memset(tr_sym, 0, sizeof(*tr_sym));
-    tr_sym->v = anon_sym++;
-    tr_sym->type.t = VT_FUNC;
-    tr_sym->r = VT_CONST | VT_SYM;
-    tr_sym->c = elf_idx;
-    nf->trampoline_tcc_sym = tr_sym;
-  }
-
-  /* Emit INIT_CHAIN_SLOT IR: store parent FP to chain slot at runtime */
-  if (tcc_state->ir && !NOEVAL_WANTED)
-  {
-    SValue src, dest;
-    svalue_init(&src);
-    svalue_init(&dest);
-    /* src carries the chain slot symbol so the codegen can emit a
-     * LDR + STR sequence with the correct relocation */
-    src.type.t = VT_INT;
-    src.r = VT_CONST | VT_SYM;
-    src.sym = nf->chain_slot_tcc_sym;
-    src.c.i = 0;
-    src.vr = -1;
-    dest.type.t = VT_INT;
-    dest.r = 0;
-    dest.vr = -1;
-    SValue level;
-    svalue_init(&level);
-    level.type.t = VT_INT;
-    level.r = VT_CONST;
-    level.c.i = nested_chain_level(nf);
-    level.vr = -1;
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_INIT_CHAIN_SLOT, &src, &level, &dest);
-  }
-
-  /* Replace the function symbol with the trampoline symbol */
-  vtop->sym = nf->trampoline_tcc_sym;
-}
-
-/* Emit trampoline code for a nested function that needs it */
-static void emit_trampoline_for_nested_func(NestedFunc *nf)
-{
-  /* Arch-specific: emit trampoline machine code + relocations.
-   * Returns the entry address (may include arch-specific bits, e.g. Thumb). */
-  addr_t entry_addr = gen_nested_func_trampoline(nf->chain_slot_tcc_sym, nf->sym);
-
-  /* Update the ELF symbol for the trampoline to point to actual code location */
-  {
-    ElfSym *esym = elfsym(nf->trampoline_tcc_sym);
-    if (esym)
-    {
-      esym->st_value = entry_addr;
-      esym->st_size = ind - (entry_addr & ~1u);
-    }
-  }
-}
-
-/* Emit all trampolines needed for nested functions in this parent */
-static void emit_all_trampolines(void)
-{
-  for (int i = 0; i < tcc_state->nb_nested_funcs; i++)
-  {
-    NestedFunc *nf = tcc_state->nested_funcs[i];
-    if (nf->trampoline_needed)
-    {
-      emit_trampoline_for_nested_func(nf);
-    }
-  }
+  vtop->r = 0;
+  vtop->vr = dest.vr;
+  vtop->sym = NULL;
+  vtop->c.i = 0;
 }
 
 /* Saved state for parent function when compiling nested functions */
@@ -728,6 +649,7 @@ void compile_nested_functions(Sym *parent_sym)
   saved.ir = tcc_state->ir;
   NestedFunc *saved_current_nf = tcc_state->current_nested_func;
   saved.loc = loc;
+  const int saved_tramp_floor = tcc_state->nested_tramp_floor;
   saved.ind = ind;
   saved.rsym = rsym;
   saved.func_ind = func_ind;
@@ -828,6 +750,7 @@ void compile_nested_functions(Sym *parent_sym)
   tcc_state->ir = saved.ir;
   tcc_state->current_nested_func = saved_current_nf;
   loc = saved.loc;
+  tcc_state->nested_tramp_floor = saved_tramp_floor;
   /* NOTE: do NOT restore ind - nested func code is in .text and
      the parent's codegen will emit at the CURRENT ind (after nested funcs) */
   rsym = saved.rsym;
@@ -852,10 +775,6 @@ void compile_nested_functions(Sym *parent_sym)
 
   /* Restore debug state for parent function */
   tcc_debug_restore_state(tcc_state, saved_debug_info, saved_debug_root);
-
-  /* Emit trampolines for nested functions whose address was taken.
-   * Must be done before clearing the nested funcs list. */
-  emit_all_trampolines();
 
   /* Clear nested funcs list after compiling */
   tcc_state->nb_nested_funcs = 0;
