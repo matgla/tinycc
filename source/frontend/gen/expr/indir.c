@@ -225,8 +225,9 @@ void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee)
       type.ref = vtop->type.ref;
       gen_cast(&type);
     }
-    else if (vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1)))
+    else if ((vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1))) && (vtop->r & VT_VALMASK) != VT_CONST)
     {
+      /* never a constant's: there bit 0x200 is VT_NONCONST (type/cast.c) */
       force_charshort_cast();
     }
   }

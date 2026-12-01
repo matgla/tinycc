@@ -29,7 +29,9 @@
 static int condition_3way(void)
 {
   int c = -1;
-  if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && (!(vtop->r & VT_SYM) || !vtop->sym->a.weak))
+  if (tcc_ir_codegen_cond_nonconst())
+    gv(RC_INT);
+  else if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && (!(vtop->r & VT_SYM) || !vtop->sym->a.weak))
   {
     vdup();
     gen_cast_s(VT_BOOL);

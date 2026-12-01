@@ -955,6 +955,17 @@ int tcc_ir_codegen_jump_append(TCCIRState *ir, int chain, int jump)
   return tcc_ir_gjmp_append(ir, chain, jump);
 }
 
+/* `x * 0`, a call try_inline_const_eval folded: dropping an arm on it would
+ * hide that arm from the raw-IR checks (lifetime.c) at the levels that fold,
+ * and the passes drop it anyway. */
+int tcc_ir_codegen_cond_nonconst(void)
+{
+  const int bt = vtop->type.t & VT_BTYPE;
+  return (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM | VT_NONCONST)) == (VT_CONST | VT_NONCONST) &&
+         (bt == VT_BYTE || bt == VT_BOOL || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG || bt == VT_PTR) &&
+         !(vtop->type.t & VT_BITFIELD);
+}
+
 int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
 {
   int v;
@@ -1039,7 +1050,7 @@ int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
   }
   else
   {
-    if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+    if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !tcc_ir_codegen_cond_nonconst())
     {
       if ((vtop->c.i != 0) != invert)
       {
@@ -1067,7 +1078,7 @@ int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
       /* Bit-fields must be extracted (shift/mask) before testing;
        * TEST_ZERO on the raw word would test all 32 bits, not just
        * the bit-field slice (e.g. a 1-bit field at position 0). */
-      if (vtop->type.t & VT_BITFIELD)
+      if ((vtop->type.t & VT_BITFIELD) || tcc_ir_codegen_cond_nonconst())
         gv(RC_INT);
       tcc_ir_put(ir, TCCIR_OP_TEST_ZERO, &vtop[0], NULL, NULL);
       vtop->r = VT_CMP;

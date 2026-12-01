@@ -134,6 +134,7 @@ TEST_FILES = [
     ("bug_const_local_table_direct_frame_reads.c", 0),
     ("bug_const_local_table_var_dest.c", 0),
     ("bug_const_local_table_join_store.c", 0),
+    ("bug_nonconst_folded_call_narrow.c", 0),  # a folded call is VT_NONCONST, never VT_MUSTCAST
     ("bug_guarded_field_reuse.c", 0),
     ("897_shifted_address_shared_use.c", 0),
     ("896_licm_promoted.c", 0),
