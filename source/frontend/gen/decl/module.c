@@ -174,6 +174,8 @@ typedef struct YascLoaded
   char **imports;
   int nb_imports;
   char *c_header;
+  int *c_header_end; /* the offset each of its blocks ends at */
+  int nb_c_header;
   char *c_text;
   char **c_includes; /* the headers c_text needs */
   int nb_c_includes;
@@ -3302,6 +3304,7 @@ static void yasc_ns_reset(void)
     dynarray_reset(&yasc_loaded[i]->imports, &yasc_loaded[i]->nb_imports);
     dynarray_reset(&yasc_loaded[i]->c_includes, &yasc_loaded[i]->nb_c_includes);
     tcc_free(yasc_loaded[i]->c_header);
+    tcc_free(yasc_loaded[i]->c_header_end);
     tcc_free(yasc_loaded[i]->c_text);
     tcc_free(yasc_loaded[i]->c_text_priv);
     dynarray_reset(&yasc_loaded[i]->piece_names, &yasc_loaded[i]->nb_pieces);
@@ -5572,6 +5575,254 @@ static void yasc_part_text_selected(CString *own, YascLoaded *m, const char *tex
   }
 }
 
+/* The c_header text of a part re-exported by a name list: what a line of a
+   block is.  The compiler writes a constant as `#define N V` + `#pragma tcc
+   yasc_constexpr N`, a `constexpr if` as `#if`/`#elif`/`#else`/`#endif`
+   around one-line typedefs and `#define`s (a word alias in `#ifndef
+   __YASC__`); anything else is a block written by hand. */
+enum
+{
+  YCH_COND,  /* #if, #elif, #else, #endif */
+  YCH_CONST, /* a constant: comes with any name of the part */
+  YCH_NAMED, /* declares NAME: comes when needed */
+  YCH_OTHER  /* not the compiler's: the block is hand-written */
+};
+
+typedef struct YascChUnit
+{
+  const char *at; /* its lines */
+  int len;
+  int kind;
+  char name[64];
+  int keep;
+} YascChUnit;
+
+static int yasc_line_is(const char *p, const char *e, const char *word)
+{
+  const size_t n = strlen(word);
+  return (size_t)(e - p) >= n && !memcmp(p, word, n) && (p + n == e || !isid(p[n]));
+}
+
+/* the identifier at P (up to E) into NAME, its end; NULL: none */
+static const char *yasc_ch_ident(const char *p, const char *e, char *name, int size)
+{
+  const char *w;
+  while (p < e && (*p == ' ' || *p == '\t'))
+    p++;
+  if (p >= e || !isid(*p))
+    return NULL;
+  for (w = p; p < e && (isid(*p) || isnum(*p)); p++)
+    ;
+  snprintf(name, size, "%.*s", (int)(p - w), w);
+  return p;
+}
+
+/* the name a one-line `typedef ...;` (P to E) declares: after `(*` for a
+   function pointer, else its last identifier outside brackets */
+static int yasc_ch_typedef_name(const char *p, const char *e, char *name, int size)
+{
+  const char *q;
+  int depth = 0;
+  name[0] = 0;
+  if (memchr(p, '{', e - p))
+    return 0;
+  for (q = p; q < e; q++)
+  {
+    if (*q == '(')
+    {
+      const char *s = q + 1;
+      while (s < e && *s == ' ')
+        s++;
+      if (s < e && *s == '*' && yasc_ch_ident(s + 1, e, name, size))
+        return 1;
+    }
+    if (*q == '[')
+      depth++;
+    else if (*q == ']')
+      depth--;
+    else if (!depth && isid(*q) && (q == p || !(isid(q[-1]) || isnum(q[-1]))))
+      yasc_ch_ident(q, e, name, size);
+  }
+  return name[0] != 0;
+}
+
+/* BLOCK (LEN bytes) as units into U (NB): 0 when it is hand-written */
+static int yasc_ch_units(const char *block, int len, YascChUnit **u, int *nb)
+{
+  const char *p = block, *end = block + len;
+  *nb = 0;
+  while (p < end)
+  {
+    const char *nl = memchr(p, '\n', end - p), *e = nl ? nl : end, *next = nl ? nl + 1 : end;
+    YascChUnit one = {p, 0, YCH_OTHER, "", 0};
+    if (yasc_line_is(p, e, "#ifndef") && strncmp(p, "#ifndef __YASC__\n", 17) == 0)
+    {
+      /* a word alias: #ifndef __YASC__ / #define N V / #endif */
+      const char *d = next, *dn = memchr(d, '\n', end - d), *en;
+      if (dn && yasc_line_is(d, dn, "#define") && (en = memchr(dn + 1, '\n', end - dn - 1)) &&
+          yasc_line_is(dn + 1, en, "#endif") && yasc_ch_ident(d + 7, dn, one.name, sizeof one.name))
+      {
+        one.kind = YCH_NAMED;
+        next = en + 1;
+      }
+    }
+    else if (yasc_line_is(p, e, "#if") || yasc_line_is(p, e, "#elif") || yasc_line_is(p, e, "#else") ||
+             yasc_line_is(p, e, "#endif"))
+      one.kind = YCH_COND;
+    else if (yasc_line_is(p, e, "#define") && yasc_ch_ident(p + 7, e, one.name, sizeof one.name))
+    {
+      static const char mark[] = "#pragma tcc yasc_constexpr ";
+      const size_t n = strlen(one.name);
+      one.kind = YCH_NAMED;
+      if ((size_t)(end - next) >= sizeof mark - 1 + n && !memcmp(next, mark, sizeof mark - 1) &&
+          !memcmp(next + sizeof mark - 1, one.name, n) &&
+          (next + sizeof mark - 1 + n == end || next[sizeof mark - 1 + n] == '\n'))
+      {
+        one.kind = YCH_CONST;
+        next += sizeof mark - 1 + n;
+        if (next < end)
+          next++;
+      }
+    }
+    else if (yasc_line_is(p, e, "typedef") && e > p && e[-1] == ';' &&
+             yasc_ch_typedef_name(p + 7, e, one.name, sizeof one.name))
+      one.kind = YCH_NAMED;
+    if (one.kind == YCH_OTHER)
+      return 0;
+    one.len = next - p;
+    *u = tcc_realloc(*u, (*nb + 1) * sizeof **u);
+    (*u)[(*nb)++] = one;
+    p = next;
+  }
+  /* a constant alone, or a `constexpr if` group */
+  return *nb && ((*u)[0].kind == YCH_CONST ? *nb == 1 : !strncmp(block, "#if ", 4));
+}
+
+/* the identifiers of TEXT (LEN bytes) added to NEEDED (",a,b,") */
+static void yasc_ch_need_words(CString *needed, const char *text, int len)
+{
+  const char *p = text, *e = text + len;
+  while (p < e)
+  {
+    const char *w = p;
+    if (!isid(*p))
+    {
+      p++;
+      continue;
+    }
+    while (p < e && (isid(*p) || isnum(*p)))
+      p++;
+    if (!yasc_in_list(needed->data, w, p - w))
+    {
+      cstr_cat(needed, w, p - w);
+      cstr_ccat(needed, ',');
+      cstr_ccat(needed, 0);
+      needed->size--;
+    }
+  }
+}
+
+/* The c_header text of part M re-exported by LIST into CS: its constants
+   (they come with any name of it), the typedefs and macros of its `constexpr
+   if` groups that a listed name or a declaration kept (SELECTED, the part's
+   declarations already chosen) needs, and a hand-written block only when it
+   defines such a name.  An importer of the umbrella gets the names it lists. */
+static void yasc_c_header_selected(CString *cs, YascLoaded *m, const char *list, const char *selected)
+{
+  CString needed;
+  YascChUnit **units;
+  int *nb_units, *hand, i, j, changed = 1;
+  const int nb = m->nb_c_header;
+  if (!nb)
+    return;
+  units = tcc_mallocz(nb * sizeof *units);
+  nb_units = tcc_mallocz(nb * sizeof *nb_units);
+  hand = tcc_mallocz(nb * sizeof *hand);
+  cstr_new(&needed);
+  cstr_ccat(&needed, 0);
+  needed.size--;
+  yasc_ch_need_words(&needed, list, strlen(list));
+  yasc_ch_need_words(&needed, selected, strlen(selected));
+  for (i = 0; i < nb; i++)
+  {
+    const int at = i ? m->c_header_end[i - 1] : 0, len = m->c_header_end[i] - at;
+    hand[i] = !yasc_ch_units(m->c_header + at, len, &units[i], &nb_units[i]);
+    if (hand[i])
+    {
+      /* what it names: its #defines and one-line typedefs, the rest unknown */
+      const char *p = m->c_header + at, *end = p + len;
+      nb_units[i] = 0;
+      for (; p < end;)
+      {
+        const char *nl = memchr(p, '\n', end - p), *e = nl ? nl : end;
+        YascChUnit one = {p, 0, YCH_NAMED, "", 0};
+        const char *s = p;
+        while (s < e && (*s == ' ' || *s == '\t'))
+          s++;
+        if ((yasc_line_is(s, e, "#define") && yasc_ch_ident(s + 7, e, one.name, sizeof one.name)) ||
+            (yasc_line_is(s, e, "typedef") && e[-1] == ';' &&
+             yasc_ch_typedef_name(s + 7, e, one.name, sizeof one.name)))
+        {
+          units[i] = tcc_realloc(units[i], (nb_units[i] + 1) * sizeof **units);
+          units[i][nb_units[i]++] = one;
+        }
+        p = nl ? nl + 1 : end;
+      }
+    }
+    else
+      for (j = 0; j < nb_units[i]; j++)
+        if (units[i][j].kind == YCH_CONST)
+        {
+          units[i][j].keep = 1;
+          yasc_ch_need_words(&needed, units[i][j].at, units[i][j].len);
+        }
+  }
+  /* what is kept needs more of it, until nothing changes */
+  while (changed)
+  {
+    changed = 0;
+    for (i = 0; i < nb; i++)
+    {
+      const int at = i ? m->c_header_end[i - 1] : 0;
+      for (j = 0; j < nb_units[i]; j++)
+      {
+        YascChUnit *u = &units[i][j];
+        if (u->keep || u->kind != YCH_NAMED || !yasc_in_list(needed.data, u->name, strlen(u->name)))
+          continue;
+        changed = 1;
+        if (!hand[i])
+        {
+          u->keep = 1;
+          yasc_ch_need_words(&needed, u->at, u->len);
+          continue;
+        }
+        /* a hand-written block comes whole */
+        for (int k = 0; k < nb_units[i]; k++)
+          units[i][k].keep = 1;
+        yasc_ch_need_words(&needed, m->c_header + at, m->c_header_end[i] - at);
+      }
+    }
+  }
+  for (i = 0; i < nb; i++)
+  {
+    const int at = i ? m->c_header_end[i - 1] : 0;
+    int any = 0;
+    for (j = 0; j < nb_units[i]; j++)
+      any |= units[i][j].keep;
+    if (any && hand[i])
+      cstr_cat(cs, m->c_header + at, m->c_header_end[i] - at);
+    else if (any)
+      for (j = 0; j < nb_units[i]; j++)
+        if (units[i][j].keep || units[i][j].kind == YCH_COND)
+          cstr_cat(cs, units[i][j].at, units[i][j].len);
+    tcc_free(units[i]);
+  }
+  tcc_free(units);
+  tcc_free(nb_units);
+  tcc_free(hand);
+  cstr_free(&needed);
+}
+
 /* A C header of the module (KIND YASC_HDR_*).  An umbrella's holds its parts
    (`U.x`, reached through its imports): their headers, #pragma yasc c_header
    text and declarations come in it, so a part needs no C header of its own.
@@ -5772,11 +6023,29 @@ static void yasc_header_write_kind(TCCState *s1, int kind)
     CString blocks;
     cstr_new(&blocks);
     for (i = 0; i < nb_parts; i++)
-      if (parts[i]->c_header[0])
+    {
+      YascLoaded *pm = parts[i];
+      const char *list = yasc_reexp_list(pm->name);
+      if (!pm->c_header[0])
+        continue;
+      cstr_cat(&blocks, "\n", -1);
+      if (list)
       {
-        cstr_cat(&blocks, "\n", -1);
-        cstr_cat(&blocks, parts[i]->c_header, -1);
+        /* a name list: what those names need of it */
+        CString sel;
+        cstr_new(&sel);
+        if (pm->c_text && pm->nb_pieces)
+          yasc_part_text_selected(&sel, pm, pm->c_text, pm->piece_names, pm->piece_end, pm->nb_pieces, list);
+        if (pm->c_text_priv && pm->nb_pieces_priv)
+          yasc_part_text_selected(&sel, pm, pm->c_text_priv, pm->piece_names_priv, pm->piece_end_priv,
+                                  pm->nb_pieces_priv, list);
+        cstr_ccat(&sel, 0);
+        yasc_c_header_selected(&blocks, pm, list, sel.data);
+        cstr_free(&sel);
       }
+      else
+        cstr_cat(&blocks, pm->c_header, -1);
+    }
     yasc_own_blocks(s1, &blocks, YASC_CH_BEFORE, "\n");
     yasc_header_blocks(&cs, blocks.data, blocks.size);
     cstr_free(&blocks);
@@ -6676,6 +6945,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   YascLoaded **reexp = NULL;
   int nb_reexp = 0, reexp_edge = yasc_import_reexp_edge;
   char **includes = NULL, **imports = NULL, **c_includes = NULL, *c_header, *c_text, *c_text_priv;
+  int *c_header_end = NULL, nb_c_header;
   char **piece_names = NULL, **piece_names_priv = NULL;
   int *piece_end = NULL, *piece_end_priv = NULL, nb_pieces = 0, nb_pieces_priv = 0, j;
   int **reexp_only = NULL, *nb_reexp_only = NULL;
@@ -6859,6 +7129,8 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
       uint32_t at = yr_u32(&r);
       char *block = yr_strdup(&r);
       cstr_cat(&blocks, block, -1);
+      c_header_end = tcc_realloc(c_header_end, (i + 1) * sizeof(int));
+      c_header_end[i] = blocks.size;
       if (yasc_import_quiet)
       {
         tcc_free(block);
@@ -6880,6 +7152,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
     if (opened)
       cstr_cat(&text, "\n#pragma tcc c_end\n", -1);
   }
+  nb_c_header = n;
   c_header = tcc_mallocz(blocks.size + 1); /* CString data has no NUL of its own */
   if (blocks.size)
     memcpy(c_header, blocks.data, blocks.size);
@@ -6924,6 +7197,8 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   loaded->imports = imports;
   loaded->nb_imports = nb_imports;
   loaded->c_header = c_header;
+  loaded->c_header_end = c_header_end;
+  loaded->nb_c_header = nb_c_header;
   loaded->c_text = c_text;
   loaded->c_includes = c_includes;
   loaded->nb_c_includes = nb_c_includes;

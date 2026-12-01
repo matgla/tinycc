@@ -373,6 +373,67 @@ def test_name_list_brings_the_parts_constants(tmp_path):
         _cc(tmp_path, "d", "import sel;\nint f(void) { return sel.lim_other(); }\n"))
 
 
+PART_BLOCKS = """module blk;
+#pragma yasc c_header begin
+#define BLK_MACRO 1
+#pragma yasc c_header end
+export public {
+  constexpr int BLK_N = 4;
+  typedef int x_t;
+  typedef long w_t;
+  constexpr if (defined(__STDC_VERSION__)) {
+    typedef int y_t;
+    typedef unsigned z_t;
+    typedef z_t zz_t;
+  } else {
+    typedef long y_t;
+    typedef unsigned long z_t;
+    typedef z_t zz_t;
+  }
+  constexpr if (defined(__BLK_NEVER__)) {
+    typedef int never_t;
+  }
+  zz_t blk_get(x_t a);
+}
+zz_t blk_get(x_t a) { return a + BLK_N; }
+"""
+
+
+def test_name_list_takes_only_the_listed_c_header_text(tmp_path):
+    # `import M: x;`: M's c_header blocks and the typedefs of its `constexpr
+    # if` arms come only when listed or used by what is; its constants always
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "blk", PART_BLOCKS, hdr))
+    _ok(_cc(tmp_path, "top", "module top;\nexport public {\n  import blk: x_t, blk_get;\n  x_t own(void);\n}\n"
+            "x_t own(void) { return 0; }\n", hdr))
+    text = (tmp_path / "inc" / "top.h").read_text()
+    assert "BLK_MACRO" not in text, text
+    assert "y_t" not in text and "never_t" not in text and "w_t" not in text, text
+    assert "#define BLK_N 4" in text, text
+    # blk_get's zz_t, and the z_t zz_t is, in each arm
+    assert "typedef unsigned z_t;\ntypedef z_t zz_t;" in text, text
+    assert "typedef unsigned long z_t;\ntypedef z_t zz_t;" in text, text
+    assert "zz_t blk_get(x_t a);" in text and "x_t own(void);" in text, text
+    _ok(_cc(tmp_path, "c", '#include "top.h"\nunsigned f(void) { return blk_get(own()) + BLK_N; }\n', ext=".c"))
+    if GCC:
+        r = subprocess.run([GCC, "-std=c11", "-Wall", "-Werror", "-fsyntax-only", f"-I{tmp_path / 'inc'}",
+                            str(tmp_path / "c.c")], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    # the whole module still brings it all: its header
+    _ok(_cc(tmp_path, "all", "module all;\nexport public {\n  import blk *;\n}\n", hdr))
+    assert "#include <blk.h>" in (tmp_path / "inc" / "all.h").read_text()
+
+
+def test_name_list_takes_a_listed_arm_typedef(tmp_path):
+    # a listed typedef of a `constexpr if`: its arms, nothing else of them
+    hdr = f"-fmodule-header={tmp_path / 'inc'}"
+    _ok(_cc(tmp_path, "blk", PART_BLOCKS, hdr))
+    _ok(_cc(tmp_path, "top", "module top;\nexport public {\n  import blk: y_t;\n}\n", hdr))
+    text = (tmp_path / "inc" / "top.h").read_text()
+    assert "typedef int y_t;" in text and "typedef long y_t;" in text, text
+    assert "z_t" not in text and "BLK_MACRO" not in text and "never_t" not in text, text
+
+
 def test_name_list_of_another_module_header_declares_only_those(tmp_path):
     # unistd re-exports close/write of syscalls: not a part, but its header
     # still holds only the listed declarations, not #include <syscalls.h>
