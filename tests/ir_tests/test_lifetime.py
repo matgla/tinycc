@@ -570,6 +570,12 @@ OUT_BAD = {
         5,
         "'*o' is not written when 'f' returns",
     ),
+    # an offset of another pointer writes nothing of it
+    "offset_of_other_pointer": (
+        "void f(out char o[n], inout char *s, int n)\n{\n  char *q = s + 2;\n  q[0] = 1;\n}\n",
+        5,
+        "'*o' is not written when 'f' returns",
+    ),
 }
 
 
@@ -594,6 +600,13 @@ OUT_CLEAN = {
     "    o[7 - i] = v & 15;\n    v >>= 4;\n  }\n}\n",
     "loop_counting_down": "void f(out char o[8])\n{\n  for (int i = 7; i >= 0; i--)\n    o[i] = 1;\n}\n",
     "loop_counting_down_gt": "void f(out char o[8])\n{\n  for (int i = 8; i > 0; i--)\n    o[i - 1] = 1;\n}\n",
+    # written through a pointer made from it: a copy, an offset, an offset
+    # assigned later, one counted back from the end
+    "through_copy": "void f(out char o[n], int n)\n{\n  char *p = o;\n  p[0] = 1;\n}\n",
+    "through_offset": "void f(out char o[n], int n)\n{\n  char *q = o + 2;\n  q[0] = 1;\n}\n",
+    "through_variable_offset": "void f(out char o[n], int n, int k)\n{\n  char *q = o + k;\n  q[0] = 1;\n}\n",
+    "through_offset_assigned": "void f(out char o[n], int n)\n{\n  char *q;\n  q = o + 2;\n  q[0] = 1;\n}\n",
+    "through_offset_from_end": "void f(out char o[n], int n)\n{\n  char *q = o + n;\n  q = q - 1;\n  *q = 0;\n}\n",
 }
 
 

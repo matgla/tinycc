@@ -4120,14 +4120,30 @@ static void lt_instr(LtCtx *c, int i)
   if (!defines)
     lt_deref_value(c, dest, line);
   /* an out parameter's pointer passed on, stored or returned: whoever gets it
-     may write the target (an `out` parameter of the callee certainly does) */
-  if (q->op == TCCIR_OP_FUNCPARAMVAL || q->op == TCCIR_OP_RETURNVALUE ||
-      ((q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD) && !irop_is_none(dest) &&
-       TCCIR_DECODE_VREG_TYPE(irop_get_vreg(dest)) != TCCIR_VREG_TYPE_TEMP))
-    if (irop_is_vreg_value(src1) || irop_get_tag(src1) == IROP_TAG_VREG)
-      if (!src1.is_lval)
+     may write the target (an `out` parameter of the callee certainly does);
+     so may a variable given an offset of an out one (`q = buf + 2`; an
+     inout one's offsets -Wparam-access follows itself) */
+  IROperand hand = src1;
+  if ((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && defines &&
+      TCCIR_DECODE_VREG_TYPE(irop_get_vreg(dest)) != TCCIR_VREG_TYPE_TEMP)
+  {
+    int p1 = irop_is_vreg_value(src1) && !src1.is_lval ? lt_pointer_var(c, src1) : -1;
+    int p2 = irop_is_vreg_value(src2) && !src2.is_lval ? lt_pointer_var(c, src2) : -1;
+    if (q->op == TCCIR_OP_ADD && p1 < 0 && p2 >= 0)
+      hand = src2, p1 = p2, p2 = -1;
+    /* no pointer, or two subtracted (an integer), or not an out parameter's */
+    if (p1 < 0 || p2 >= 0 || lt_inout(c, p1) || !lt_out(c, p1))
+      hand = irop_make_none();
+  }
+  else if (!(q->op == TCCIR_OP_FUNCPARAMVAL || q->op == TCCIR_OP_RETURNVALUE ||
+             ((q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD) && !irop_is_none(dest) &&
+              TCCIR_DECODE_VREG_TYPE(irop_get_vreg(dest)) != TCCIR_VREG_TYPE_TEMP)))
+    hand = irop_make_none();
+  if (!irop_is_none(hand))
+    if (irop_is_vreg_value(hand) || irop_get_tag(hand) == IROP_TAG_VREG)
+      if (!hand.is_lval)
       {
-        int pv = lt_pointer_var(c, src1);
+        int pv = lt_pointer_var(c, hand);
         /* `s = s + 1`: an inout or out parameter's own pointer moved, not
            handed on */
         if (pv >= 0 && defines && q->op != TCCIR_OP_LOAD &&
