@@ -2052,6 +2052,7 @@ TEST_FILES = [
     # nothing set; a pure-forward wrapper left 0 bytes once its call was dropped
     ("711_nested_funcs_grow_while_compiling.c", 0),
     ("712_nested_sibling_captured_offsets.c", 0),
+    ("bug_nested_captured_fnptr_type.c", 0),
     ("713_pure_forward_dropped_call.c", 0),
     ("714_nested_captured_slots_whole_function.c", 0),
 

@@ -1606,7 +1606,9 @@ ST_FUNC void sym_pop(Sym **ptop, Sym *b, int keep)
        * a block-scope struct or function type.  Freed here, a later scope of
        * the same function got the Sym back with another type (ASan with
        * SYM_DEBUG: 41 IR tests).  It goes with the function's outlived
-       * locals instead. */
+       * locals instead -- also what keeps the types a nested function's
+       * captures copied (captured_types) alive until compile_nested_functions
+       * (bug_nested_captured_fnptr_type). */
       sym_free_facts(s);
       dynarray_add(&outlived_locals, &nb_outlived_locals, s);
     }
