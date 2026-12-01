@@ -35,7 +35,7 @@ OBJ_FLAGS = ["-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb", 
 def _cases_obj(tmp_path, opt, facts, name):
     (tmp_path / "objs").mkdir(exist_ok=True)  # the harness cleans its own output directory
     obj = tmp_path / "objs" / f"{name}.o"
-    flags = [opt] + (["-fyasc-facts"] if facts else [])
+    flags = [opt] + (["-fyasc-facts"] if facts else ["-fno-yasc-facts"])  # on by default
     proc = subprocess.run([str(TCC), "-Wno-missing-prototypes", "-Wno-cross-tu", "-Wno-tainted-format", *OBJ_FLAGS, *flags, "-c", str(CURRENT_DIR / "yasc_facts_cases.c"), "-o",
                            str(obj)], capture_output=True, text=True, env=dict(os.environ, TCC_YF_STATS="1"))
     assert proc.returncode == 0, proc.stderr

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from cross_includes import INCLUDE_FLAGS
 from qemu_run import CompileConfig, build_qemu_command, compile_testcase
 
 CURRENT_DIR = Path(__file__).parent
@@ -257,7 +258,7 @@ def _undefined(tmp_path, src, *flags):
     c = tmp_path / "t.c"
     c.write_text(src)
     o = tmp_path / "t.o"
-    proc = subprocess.run([str(TCC), "-ccompat", "-O1", "-w", *flags, "-c", str(c), "-o", str(o)],
+    proc = subprocess.run([str(TCC), "-ccompat", "-O1", "-w", *INCLUDE_FLAGS, *flags, "-c", str(c), "-o", str(o)],
                           capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     nm = subprocess.run(["arm-none-eabi-nm", str(o)], capture_output=True, text=True).stdout

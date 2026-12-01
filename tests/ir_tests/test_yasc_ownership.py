@@ -18,6 +18,8 @@ import re
 
 import pytest
 
+from cross_includes import INCLUDE_FLAGS
+
 CURRENT_DIR = Path(__file__).parent
 TCC = CURRENT_DIR.parent.parent / "armv8m-tcc"
 
@@ -42,7 +44,7 @@ def _compile(tmp_path, body, *flags, name="t.c", obj="t.o"):
     src = tmp_path / name
     src.write_text(body)
     return subprocess.run(
-        [str(TCC), "-Wno-missing-prototypes", "-Wno-cross-tu", "-Wno-tainted-format", "-c", *flags, str(src), "-o", str(tmp_path / obj)],
+        [str(TCC), "-Wno-missing-prototypes", "-Wno-cross-tu", "-Wno-tainted-format", *INCLUDE_FLAGS, "-c", *flags, str(src), "-o", str(tmp_path / obj)],
         capture_output=True, text=True,
     )
 
@@ -154,7 +156,8 @@ def test_type_names_show_pointer_qualifiers(tmp_path):
 
 
 DROP_TYPES = """\
-#include <regex.h>
+typedef struct { unsigned re_nsub; void *re_g; } regex_t;  /* <regex.h>'s, without a libc */
+void regfree(regex_t *preg);
 struct box { char *owned data; };
 struct inner { struct box b[2]; };
 struct plain { int x; char *peek; };

@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from cross_includes import INCLUDE_FLAGS
+
 from qemu_run import CompileConfig, build_qemu_command, compile_testcase
 
 CURRENT_DIR = Path(__file__).parent
@@ -81,7 +83,7 @@ def _compile(tmp_path, body, *flags, name="t", pragma=True):
     src = tmp_path / f"{name}.c"
     src.write_text(("#pragma yasc\n" if pragma else "") + "#include <stdint.h>\n" + body)
     obj = tmp_path / f"{name}.o"
-    proc = subprocess.run([str(TCC), "-c", "-Wno-missing-prototypes", *flags, str(src), "-o", str(obj)],
+    proc = subprocess.run([str(TCC), "-c", "-Wno-missing-prototypes", *INCLUDE_FLAGS, *flags, str(src), "-o", str(obj)],
                           capture_output=True, text=True)
     return proc, obj
 

@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from cross_includes import INCLUDE_FLAGS
+
 CURRENT_DIR = Path(__file__).parent
 TCC = CURRENT_DIR.parent.parent / "armv8m-tcc"
 OBJDUMP = "arm-none-eabi-objdump"
@@ -28,7 +30,7 @@ def _compile(tmp_path, body, *flags, name="t.c"):
     src = tmp_path / name
     src.write_text(body)
     obj = tmp_path / "t.o"
-    cmd = [str(TCC), "-ccompat", "-c", *flags, str(src), "-o", str(obj)]
+    cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, "-c", *flags, str(src), "-o", str(obj)]
     return subprocess.run(cmd, capture_output=True, text=True), obj
 
 

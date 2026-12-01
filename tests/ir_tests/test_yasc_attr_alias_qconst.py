@@ -200,7 +200,7 @@ def test_qconst_header(tmp_path):
 
 
 @pytest.mark.skipif(not GCC, reason="needs gcc")
-@pytest.mark.parametrize("std, ok", [("c23", True), ("c11", False)])
+@pytest.mark.parametrize("std, ok", [("c2x", True), ("c11", False)])
 def test_qconst_header_serves_c(tmp_path, std, ok):
     """C23 C gets the const twin; C11 keeps the standard prototype (a const
     end is then the error C11 says it is)."""
@@ -262,7 +262,7 @@ def test_qconst_twin_typedefs_serve_another_target(tmp_path):
                    "qt_max a(const qt_wc *s) { const qt_wc *p; return qt_strto(s, &p, 10) + *p; }\n"
                    "static_assert(_Generic(qt_strto((const qt_wc *)0, (const qt_wc **)0, 0), qt_max: 1, "
                    "default: 0));\n")
-    proc = subprocess.run([GCC, "-std=c23", "-Wall", "-Werror", "-Wno-deprecated-declarations", "-fsyntax-only",
+    proc = subprocess.run([GCC, "-std=c2x", "-Wall", "-Werror", "-Wno-deprecated-declarations", "-fsyntax-only",
                            f"-I{tmp_path / 'inc'}", str(src)], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
 
