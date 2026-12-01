@@ -21,7 +21,7 @@
 #include "../ir/cfg.c"
 #undef USING_GLOBALS
 #include "../ir/dead_def.c"
-#undef DD_MAX_DIST
+#undef DD_MAX_VISIT
 #include "../ir/dump.c"
 #undef SPILL_MARK_BEGIN
 #undef SPILL_MARK_END

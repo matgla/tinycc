@@ -5,6 +5,12 @@
 #undef INLINE_GIANT_CALLER_CALLEE_TOKENS
 #undef INLINE_GIANT_CALLER_TOKENS
 #undef INLINE_WRAPPER_PER_CALLER
+#undef YASC_RA_SEL
+#undef YASC_SEL_FLOW
+#undef YASC_SEL_FWD
+#undef YASC_SEL_NULL
+#undef YASC_SEL_PROVEN
+#undef YASC_SEL_UNPROVEN
 #include "../frontend/gen/builtin/chk.c"
 #include "../frontend/gen/builtin/fortify.c"
 #include "../frontend/gen/builtin/fp.c"
