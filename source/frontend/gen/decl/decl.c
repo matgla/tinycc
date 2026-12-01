@@ -1062,8 +1062,9 @@ static void save_function_body(TokenString **str, int **pack, int compiled_now, 
      came before the '{', and a replay starts in the file's dialect */
   const int dialect = s1->yasc;
   /* the body's file as it starts: the token read after its '}' may already
-     be another file's (an #include right after it) */
-  const char *const body_file = file ? file->filename : NULL;
+     be another file's (an #include right after it), and a header that ends
+     with the body is closed by then, its name freed with it */
+  const char *const body_file = file ? tcc_filename_intern(file->filename) : NULL;
   const int file_dialect = file ? file->yasc : dialect;
   skip_or_save_block(str);
   s1->save_body_jmp = saved_jmp;

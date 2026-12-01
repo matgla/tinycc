@@ -416,6 +416,7 @@ static int ft_lex(FmtState *st, const char *s, int end, FmtTok **ptoks, int *pn,
     }
     t.len = i - t.start;
     ft_grow((void **)&toks, pcap, n + 1, sizeof(FmtTok));
+    *ptoks = toks; /* the caller's to free, on an error too */
     toks[n++] = t;
     /* where the token ends */
     {

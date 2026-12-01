@@ -229,8 +229,10 @@ void f(struct d *view s, char *view str, char *view *view argv, uint8_t *view ra
 
 def test_yasc_qualifiers_come_from_the_operand(tmp_path):
     """an unspelled target pointer takes owned/view/maybe/borrows from the operand"""
+    # its own allocator: <stdlib.h> without -I is the host's, which says nothing of ownership
     proc, _ = _compile(tmp_path, """
-#include <stdlib.h>
+void *?owned malloc(unsigned n);
+void free(drop void *?owned p);
 struct node { int v; };
 void use(struct node *view n);
 void f(void)

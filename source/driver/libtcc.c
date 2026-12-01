@@ -2648,6 +2648,7 @@ LIBTCCAPI TCCState *tcc_new(void)
   s->tcc_ext = 1;
   s->nocommon = 1;
   s->fortify = 2;
+  s->yasc_facts = 1; /* used only in the safe default (strict lifetimes) at -O1+; -fno-yasc-facts */
   s->dollars_in_identifiers = 1; /*on by default like in gcc/clang*/
   s->cversion = 201112;          /* default to C11 */
   s->warn_implicit_function_declaration = 1;
@@ -2798,6 +2799,7 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_free(s1->yasc_need_src);
   tcc_free(s1->yasc_need_by);
   tcc_free(s1->module_header_dir);
+  tcc_free(s1->module_header_private_dir);
   cstr_free(&s1->yasc_c_header_text);
   tcc_free(s1->yasc_c_header_lines);
   tcc_free(s1->yasc_c_header_sizes);

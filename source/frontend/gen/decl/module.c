@@ -378,6 +378,55 @@ static void yasc_module_decl(void)
 }
 
 static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via);
+
+/* What an import holds while it reads another module: an import can leave by
+ * a longjmp (an error, or the stop that has the driver build a missing
+ * interface first, yasc_need_build), past every tcc_free of the frames it
+ * leaves.  They hold their memory here instead, and the next unit's reset
+ * (yasc_module_reset) frees what was left. */
+typedef struct YascHeld
+{
+  void *p;
+  void (*drop)(void *);
+} YascHeld;
+static YascHeld *yasc_held;
+static int nb_yasc_held, yasc_held_alloc;
+
+static void yasc_hold(void *p, void (*drop)(void *))
+{
+  if (!p)
+    return;
+  if (nb_yasc_held == yasc_held_alloc)
+  {
+    yasc_held_alloc = yasc_held_alloc ? 2 * yasc_held_alloc : 8;
+    yasc_held = tcc_realloc(yasc_held, yasc_held_alloc * sizeof *yasc_held);
+  }
+  yasc_held[nb_yasc_held].p = p;
+  yasc_held[nb_yasc_held++].drop = drop;
+}
+
+/* P is its owner's again (the newest one is the usual one) */
+static void yasc_unhold(void *p)
+{
+  for (int i = nb_yasc_held; p && i-- > 0;)
+    if (yasc_held[i].p == p)
+    {
+      memmove(yasc_held + i, yasc_held + i + 1, (--nb_yasc_held - i) * sizeof *yasc_held);
+      return;
+    }
+}
+
+static void yasc_held_reset(void)
+{
+  while (nb_yasc_held)
+  {
+    YascHeld *h = &yasc_held[--nb_yasc_held];
+    h->drop(h->p);
+  }
+  tcc_free(yasc_held);
+  yasc_held = NULL;
+  yasc_held_alloc = 0;
+}
 static void yasc_alias_add(const char *path, YascLoaded *m, int restricted);
 static void yasc_star_add(YascLoaded *m);
 static void yasc_only_add(YascLoaded *m, const char *name);
@@ -466,7 +515,13 @@ static void yasc_import_decl(int reexport)
     /* no C header asked for this one, whatever an import before it left */
     const char *saved = yasc_pragma_header;
     yasc_pragma_header = NULL;
+    yasc_hold(name, tcc_free);
+    yasc_hold(alias, tcc_free);
+    yasc_hold(names, tcc_free);
     m = yasc_import(tcc_state, name, NULL);
+    yasc_unhold(names);
+    yasc_unhold(alias);
+    yasc_unhold(name);
     yasc_pragma_header = saved;
   }
   dynarray_add(&yasc_explicit_imports, &nb_yasc_explicit_imports, tcc_strdup(name));
@@ -544,7 +599,9 @@ static void yasc_pragma_import_decl(void)
     dynarray_add(&yasc_implicit_imports, &nb_yasc_implicit_imports, e);
   }
   next();
+  yasc_hold(name, tcc_free);
   m = yasc_import(s1, name, "");
+  yasc_unhold(name);
   yasc_pragma_header = saved;
   yasc_star_add(m);
   /* below the export section an #include is the bodies' own */
@@ -2434,6 +2491,8 @@ void yasc_const_fn_decl(CType *type, int v, int exported, int in_module)
     tok_str_free(body);
     tok_str_add(x, 0);
     c->body = tok_str_ensure_heap(x);
+    x->allocated_len = 0; /* the buffer is the function's */
+    tok_str_free(x);
   }
   for (q = c->body;;)
   {
@@ -6964,6 +7023,7 @@ void yasc_module_reset(void)
   dynarray_reset(&yasc_explicit_imports, &nb_yasc_explicit_imports);
   yasc_pragma_header = NULL;
   dynarray_reset(&yasc_pragma_names, &nb_yasc_pragma_names);
+  yasc_held_reset();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -7271,8 +7331,9 @@ done:
   return fresh;
 }
 
-/* Stop: module NAME's interface is to be built from SRC first (tcc.c) */
-static NORETURN void yasc_need_build(TCCState *s1, const char *name, const char *src)
+/* Module NAME's interface is to be built from SRC first (tcc.c); the caller
+   frees what it holds and stops the compile (tcc_compile_stop) */
+static void yasc_need_build(TCCState *s1, const char *name, const char *src)
 {
   char by[1100];
   BufferedFile *bf = file;
@@ -7286,7 +7347,6 @@ static NORETURN void yasc_need_build(TCCState *s1, const char *name, const char 
   s1->yasc_need_module = tcc_strdup(name);
   s1->yasc_need_src = tcc_strdup(src);
   s1->yasc_need_by = tcc_strdup(by);
-  tcc_compile_stop(s1, 1);
 }
 
 /* Before reading module NAME's interface PATH (NULL: none found): build it
@@ -7295,7 +7355,11 @@ static void yasc_ensure_interface(TCCState *s1, const char *name, const char *pa
 {
   char *src = yasc_module_source(s1, name);
   if (src && !yasc_ymi_fresh(s1, path, name, src))
+  {
     yasc_need_build(s1, name, src);
+    tcc_free(src);
+    tcc_compile_stop(s1, 1);
+  }
   tcc_free(src);
 }
 
@@ -7345,7 +7409,12 @@ int yasc_header_module(TCCState *s1, const char *header, int angle)
   fresh = yasc_ymi_fresh(s1, path, name, src);
   tcc_free(path);
   if (!fresh)
+  {
     yasc_need_build(s1, name, src);
+    tcc_free(src);
+    tcc_free(name);
+    tcc_compile_stop(s1, 1);
+  }
   tcc_free(src);
   /* regular C: the build wrote the header where -fmodule-header= says, and
      the include path does not reach it (an error, as any missing header) */
@@ -7657,19 +7726,44 @@ static void yasc_replay_c_header(TCCState *s1, YascLoaded *m)
   }
 }
 
+/* One import's own memory while it reads its interface (see yasc_hold) */
+typedef struct YascImportFrame
+{
+  char *path, *src, *dep;
+  unsigned char *buf;
+  CString text;
+  char **includes, **imports;
+  int nb_includes, nb_imports;
+  YascLoaded **reexp;
+  int nb_reexp;
+} YascImportFrame;
+
+static void yasc_import_frame_drop(void *p)
+{
+  YascImportFrame *fr = p;
+  tcc_free(fr->path);
+  tcc_free(fr->src);
+  tcc_free(fr->dep);
+  tcc_free(fr->buf);
+  cstr_free(&fr->text);
+  dynarray_reset(&fr->includes, &fr->nb_includes);
+  dynarray_reset(&fr->imports, &fr->nb_imports);
+  tcc_free(fr->reexp);
+  tcc_free(fr);
+}
+
 static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
 {
-  char id[128], *path, *src, *mod, *got_id, note[512];
-  YascLoaded **reexp = NULL;
-  int nb_reexp = 0, reexp_edge = yasc_import_reexp_edge;
-  char **includes = NULL, **imports = NULL, **c_includes = NULL, *c_header, *c_text, *c_text_priv;
+  char id[128], *mod, *got_id, note[512];
+  YascImportFrame *fr;
+  int reexp_edge = yasc_import_reexp_edge;
+  char **c_includes = NULL, *c_header, *c_text, *c_text_priv;
   int *c_header_end = NULL, nb_c_header;
   char **piece_names = NULL, **piece_names_priv = NULL;
   int *piece_end = NULL, *piece_end_priv = NULL, nb_pieces = 0, nb_pieces_priv = 0, j;
   int **reexp_only = NULL, *nb_reexp_only = NULL;
   char *notice = NULL;
-  int nb_includes = 0, nb_imports = 0, nb_c_includes = 0, is_private = 0, has_private = 0;
-  unsigned char *buf;
+  int nb_c_includes = 0, is_private = 0, has_private = 0;
   size_t size;
   YRead r;
   uint32_t i, n, nb_ids;
@@ -7677,7 +7771,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   YascLoaded *loaded;
   size_t name_len;
   CValue saved_tokc;
-  CString text, blocks;
+  CString blocks;
   TokenString *body;
 
   yasc_import_reexp_edge = 0;
@@ -7734,12 +7828,14 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
      it are for the bodies, which importers never read */
   if (!via && s1->yasc_module && !yasc_section_closed)
     yasc_module_import_add(name, 0);
-  path = yasc_ymi_find(s1, name);
-  yasc_ensure_interface(s1, name, path);
+  fr = tcc_mallocz(sizeof *fr);
+  yasc_hold(fr, yasc_import_frame_drop);
+  fr->path = yasc_ymi_find(s1, name);
+  yasc_ensure_interface(s1, name, fr->path);
   yasc_import_mark(name, 'L');
   yasc_chain_push(name, via);
 
-  if (!path)
+  if (!fr->path)
   {
     const size_t n = strlen(name);
     /* stdlib.mkstemp needs stdlib: if stdlib re-exports it, that is a cycle */
@@ -7751,46 +7847,46 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
               "object's directory, -I and the system include directories)",
               name, yasc_pragma_note(note, sizeof note));
   }
-  buf = yasc_read_file(path, &size);
-  if (!buf)
-    tcc_error("cannot read the module interface '%s'", path);
+  fr->buf = yasc_read_file(fr->path, &size);
+  if (!fr->buf)
+    tcc_error("cannot read the module interface '%s'", fr->path);
   if (s1->gen_deps)
-    dynarray_add(&s1->target_deps, &s1->nb_target_deps, tcc_strdup(path));
-  r.p = buf;
-  r.end = buf + size;
-  r.path = path;
+    dynarray_add(&s1->target_deps, &s1->nb_target_deps, tcc_strdup(fr->path));
+  r.p = fr->buf;
+  r.end = fr->buf + size;
+  r.path = fr->path;
 
-  if (size < 8 || memcmp(buf, "YMI1", 4))
+  if (size < 8 || memcmp(fr->buf, "YMI1", 4))
     yr_bad(&r);
   r.p += 4;
   if (yr_u32(&r) != YASC_YMI_VERSION)
-    tcc_error("'%s' has another interface format version: rebuild module '%s'", path, name);
+    tcc_error("'%s' has another interface format version: rebuild module '%s'", fr->path, name);
   yasc_ymi_compiler_id(id, sizeof id);
   got_id = yr_strdup(&r);
   if (strcmp(got_id, id))
-    tcc_error("'%s' was built by another compiler or for another ABI (%s, here %s): rebuild module '%s'", path,
+    tcc_error("'%s' was built by another compiler or for another ABI (%s, here %s): rebuild module '%s'", fr->path,
               got_id, id, name);
   tcc_free(got_id);
   mod = yr_strdup(&r);
   if (strcmp(mod, name))
-    tcc_error("'%s' is the interface of module '%s', not '%s'", path, mod, name);
+    tcc_error("'%s' is the interface of module '%s', not '%s'", fr->path, mod, name);
   tcc_free(mod);
-  src = yr_strdup(&r);
+  fr->src = yr_strdup(&r);
   for (i = 0; i < YASC_STAMP_WORDS + 1; i++) /* the source stamp, has-C-text */
     yr_u32(&r);
 
   /* the headers, as #include lines, then its c_header text and the end
      marker */
-  cstr_new(&text);
+  cstr_new(&fr->text);
   n = yr_u32(&r);
   for (i = 0; i < n; i++)
   {
     char *h = yr_strdup(&r);
     if (h[0] == '<')
-      cstr_printf(&text, "#include %s\n", h);
+      cstr_printf(&fr->text, "#include %s\n", h);
     else
-      cstr_printf(&text, "#include \"%s\"\n", h);
-    dynarray_add(&includes, &nb_includes, h);
+      cstr_printf(&fr->text, "#include \"%s\"\n", h);
+    dynarray_add(&fr->includes, &fr->nb_includes, h);
   }
 
   /* the modules it imports come first; "+NAME": it re-exports NAME */
@@ -7803,24 +7899,26 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
     const char *saved_header = yasc_pragma_header;
     yasc_import_reexp_edge = re;
     yasc_import_quiet += quiet;
+    fr->dep = dep;
     d = yasc_import(s1, dep + re + quiet, name);
+    fr->dep = NULL;
     yasc_import_quiet -= quiet;
     yasc_pragma_header = saved_header;
     if (re)
-      dynarray_add(&reexp, &nb_reexp, d);
-    dynarray_add(&imports, &nb_imports, dep);
+      dynarray_add(&fr->reexp, &fr->nb_reexp, d);
+    dynarray_add(&fr->imports, &fr->nb_imports, dep);
   }
   /* the ones re-exported by a name list */
-  reexp_only = nb_reexp ? tcc_mallocz(nb_reexp * sizeof(int *)) : NULL;
-  nb_reexp_only = nb_reexp ? tcc_mallocz(nb_reexp * sizeof(int)) : NULL;
+  reexp_only = fr->nb_reexp ? tcc_mallocz(fr->nb_reexp * sizeof(int *)) : NULL;
+  nb_reexp_only = fr->nb_reexp ? tcc_mallocz(fr->nb_reexp * sizeof(int)) : NULL;
   n = yr_u32(&r);
   for (i = 0; i < n; i++)
   {
     char *mod = yr_strdup(&r), *list = yr_strdup(&r), *w, *e;
     int k;
-    for (k = 0; k < nb_reexp && strcmp(reexp[k]->name, mod); k++)
+    for (k = 0; k < fr->nb_reexp && strcmp(fr->reexp[k]->name, mod); k++)
       ;
-    for (w = list; k < nb_reexp && *w; w = *e ? e + 1 : e)
+    for (w = list; k < fr->nb_reexp && *w; w = *e ? e + 1 : e)
     {
       e = strchr(w, ',');
       if (!e)
@@ -7861,21 +7959,21 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
         continue;
       }
       if (!opened++)
-        cstr_cat(&text, "#pragma tcc c_begin\n", -1);
-      if (src[0])
-        cstr_printf(&text, "#line %u \"%s\"\n", at, src);
-      cstr_cat(&text, block, -1);
+        cstr_cat(&fr->text, "#pragma tcc c_begin\n", -1);
+      if (fr->src[0])
+        cstr_printf(&fr->text, "#line %u \"%s\"\n", at, fr->src);
+      cstr_cat(&fr->text, block, -1);
       tcc_free(block);
     }
     if (opened)
-      cstr_cat(&text, "\n#pragma tcc c_end\n", -1);
+      cstr_cat(&fr->text, "\n#pragma tcc c_end\n", -1);
   }
   nb_c_header = n;
   c_header = tcc_mallocz(blocks.size + 1); /* CString data has no NUL of its own */
   if (blocks.size)
     memcpy(c_header, blocks.data, blocks.size);
   cstr_free(&blocks);
-  cstr_cat(&text, "__yasc_import_end\n", -1);
+  cstr_cat(&fr->text, "__yasc_import_end\n", -1);
   c_text = c_text_priv = NULL;
   if (yr_u32(&r))
   {
@@ -7908,12 +8006,15 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   ids = tcc_malloc((nb_ids ? nb_ids : 1) * sizeof(int));
   loaded = tcc_mallocz(sizeof *loaded);
   loaded->name = tcc_strdup(name);
-  loaded->reexp = reexp;
-  loaded->nb_reexp = nb_reexp;
-  loaded->includes = includes;
-  loaded->nb_includes = nb_includes;
-  loaded->imports = imports;
-  loaded->nb_imports = nb_imports;
+  loaded->reexp = fr->reexp;
+  loaded->nb_reexp = fr->nb_reexp;
+  loaded->includes = fr->includes;
+  loaded->nb_includes = fr->nb_includes;
+  loaded->imports = fr->imports;
+  loaded->nb_imports = fr->nb_imports;
+  fr->reexp = NULL;
+  fr->includes = fr->imports = NULL;
+  fr->nb_includes = fr->nb_imports = 0;
   loaded->c_header = c_header;
   loaded->c_header_end = c_header_end;
   loaded->nb_c_header = nb_c_header;
@@ -7961,7 +8062,8 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   tcc_free(ids);
   if (r.p != r.end)
     yr_bad(&r);
-  tcc_free(buf);
+  tcc_free(fr->buf);
+  fr->buf = NULL;
 
   saved_tok = tok;
   saved_tokc = tokc;
@@ -7974,11 +8076,13 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   /* the interface is yasc -- and so is every body saved from it and compiled
      later (an `export inline`), which tcc_yasc_file finds by this name; the
      headers it includes are what they are */
-  tcc_yasc_mark_file(s1, src[0] ? src : path);
-  tcc_open_bf(s1, src[0] ? src : path, text.size);
-  memcpy(file->buffer, text.data, text.size);
-  cstr_free(&text);
-  tcc_free(src);
+  tcc_yasc_mark_file(s1, fr->src[0] ? fr->src : fr->path);
+  tcc_open_bf(s1, fr->src[0] ? fr->src : fr->path, fr->text.size);
+  memcpy(file->buffer, fr->text.data, fr->text.size);
+  cstr_free(&fr->text);
+  cstr_new(&fr->text);
+  tcc_free(fr->src);
+  fr->src = NULL;
   yasc_import_depth++;
   next();
   decl(VT_CONST); /* the headers, up to __yasc_import_end */
@@ -7994,7 +8098,8 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   tokc = saved_tokc;
   yasc_import_mark(name, 'D');
   yasc_chain_pop();
-  tcc_free(path);
+  yasc_unhold(fr);
+  yasc_import_frame_drop(fr);
   return loaded;
 }
 

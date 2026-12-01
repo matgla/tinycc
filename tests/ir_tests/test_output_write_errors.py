@@ -31,7 +31,9 @@ def _limit(nbytes):
 def _run(tmp_path, *flags, out="big.o", limit=None):
     src = tmp_path / "big.c"
     src.write_text(BIG)
-    cmd = [str(TCC), *flags, str(src), "-o", str(tmp_path / out)]
+    # -B, -L: a link finds libtcc1 and the FP library in the build tree
+    top = TCC.parent
+    cmd = [str(TCC), f"-B{top}", f"-L{top}/lib", *flags, str(src), "-o", str(tmp_path / out)]
     return subprocess.run(
         cmd,
         capture_output=True,
