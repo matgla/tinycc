@@ -91,3 +91,55 @@ Where the value's home is already `(op->reg, op->reg+1)` nothing new is emitted:
 works today, and the fix is what happens when it is not.
 
 **Fix complexity:** L
+
+## Second way: 64-bit constant input through a matching constraint narrows the output write-back
+program from the local review pipeline (qwen3.8-flash-next + qwen4-35b-a3b), 2026-12-09
+
+```c
+#include <stdio.h>
+
+__attribute__((noinline))
+long long pair_out(long long v)
+{
+    long long r;
+    __asm__ volatile ("mov %0, %1" : "=&r" (r) : "0" (0x100000002LL));
+    return r + v;
+}
+
+__attribute__((noinline))
+long long pair_out2(long long v)
+{
+    long long r, s;
+    __asm__ volatile ("mov %0, %1\n\tmov %2, %3"
+                      : "=&r" (r), "=&r" (s)
+                      : "0" (v), "r" (0x300000004LL));
+    return r + s;
+}
+
+int main(void)
+{
+    long long vals[4];
+    int i;
+    vals[0] = 1;
+    vals[1] = 0x400000000LL + 2;
+    vals[2] = 0x500000000LL;
+    vals[3] = -0x600000000LL;
+    for (i = 0; i < 4; i++) {
+        long long a = pair_out(vals[i]);
+        long long b = pair_out2(vals[i]);
+        printf("%lld %lld\n", a, b);
+    }
+    return 0;
+}
+```
+
+| level | output |
+| --- | --- |
+| hosts, expected | `4294967299 2\n21474836484 34359738372\n25769803778 42949672960\n-21474836478 -51539607552\n` (exit 0) |
+| tcc -O0 | `4294967299 12884901892\n21474836484 30064771080\n25769803778 34359738377\n-21474836478 -8589934594\n` (exit 0) |
+
+The judge stops at -O0; -O1/-O2/-Os were not compared. `TCC_DISABLE_PASS=arm-thumb-asm`, `ra:arm-thumb-asm`, `ssa:arm-thumb-asm`, `flat:arm-thumb-asm`, and every gated pass disabled all still give the same wrong -O0 output.
+
+The front-end IR for `pair_out2` contains `VReg? <-- #12884901892` and adds the asm results; there is no IR after the suspect pass (`(none)`), `-dump-ir-passes=all` shows no visible change, and `irexec` blames no pass.
+
+Missing condition here: the output write-back must use the 64-bit output operand's width; a matching 64-bit constant input that has been narrowed for code generation (arm-thumb-asm.c line 1026) must not reduce the store-back to one word.

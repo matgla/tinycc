@@ -133,7 +133,7 @@ def scan(f, kimi):
                         i = c.get("input") or {}; s["ev"].append((t, "does", c.get("name", "") + " " + str(i.get("command") or i.get("file_path") or i.get("pattern") or i)))
             elif d.get("type") == "user":
                 for c in m.get("content") if isinstance(m.get("content"), list) else []:
-                    o = c.get("content") if isinstance(c, dict) else ""
+                    o = (c.get("content") or "") if isinstance(c, dict) else ""
                     o = o if isinstance(o, str) else " ".join(x.get("text", "") for x in o if isinstance(x, dict))
                     if re.search(r"^(%s) +[\w.-]+\.c" % "|".join(V), o, re.M): s["ev"].append((t, "judge", o))
             continue
@@ -223,8 +223,29 @@ def fsec_live():
     for s in sl if isinstance(sl, list) else []:
         if s.get("is_processing"):
             nt = s.get("next_token"); nt = nt[0] if isinstance(nt, list) and nt else nt if isinstance(nt, dict) else {}
+            if not nt.get("n_decoded") and s.get("n_prompt_tokens"):
+                return "prefill %s/%s tok" % (hm(s.get("n_prompt_tokens_processed") or 0), hm(s["n_prompt_tokens"]))
             return "decoding %s tok" % nt.get("n_decoded", "?")
     return "idle"
+_SLOT = {"t": 0, "v": None}
+
+
+def fsec_slot():
+    """USER 2026-12-07: the request the review's llama-server (:8199) works on: {prompt, done (prompt tokens read),
+    decoded, ctx}, None when idle or not up; read at most every 2 s"""
+    if time.time() - _SLOT["t"] < 2: return _SLOT["v"]
+    v = None
+    try:
+        import urllib.request
+        for sl in json.load(urllib.request.urlopen("http://127.0.0.1:8199/slots", timeout=0.5)) or []:
+            if sl.get("is_processing"):
+                nt = sl.get("next_token"); nt = nt[0] if isinstance(nt, list) and nt else nt if isinstance(nt, dict) else {}
+                v = dict(prompt=sl.get("n_prompt_tokens") or 0, done=sl.get("n_prompt_tokens_processed") or 0,
+                         decoded=nt.get("n_decoded") or 0, ctx=sl.get("n_ctx") or 0)
+    except Exception: pass
+    _SLOT.update(t=time.time(), v=v); return v
+
+
 # unit -> its stage log in fsec/: the experiments of 2026-12-05 and the review tool made of them
 FSEC_UNITS = {**{"fsec-" + u: u + ".log" for u in ("nemo", "exp2", "exp2r3", "exp3", "exp4", "exp5", "exp6", "exp7", "exp8",
                                                      "exp9", "report", "tooling")}, "bugdesk-review": "bugdesk-review.log",
@@ -259,6 +280,154 @@ def fsec_loops(maxage=43200):
     return [d for _, d in sorted(out)]
 
 
+def loop_state(d, act):
+    """one review loop fsec/<setup>/<task>: st (its state), col, done, early (no coder log yet), v (verdict counts),
+    e (minutes), tok (per-round tokens), rep (report / evidence links)"""
+    variant = d.split("/")[-2]; lg = d + ".log"
+    R = open(lg, errors="replace").read().split("\n") if os.path.exists(lg) else []
+    if os.path.exists(d + ".r3.log"): R += open(d + ".r3.log", errors="replace").read().split("\n")   # exp2 round 3
+    t0 = os.path.getmtime(d + "/code.md") if os.path.exists(d + "/code.md") else time.time()
+    rep = ""
+    if os.path.exists(d + "/report.md"): rep = "  " + C["g"] + link(d + "/report.md", "report.md %dB" % os.path.getsize(d + "/report.md")) + C["x"]
+    elif os.path.exists(d + "/report.evidence.md"): rep = "  " + C["d"] + link(d + "/report.evidence.md", "evidence") + C["x"]
+    x = dict(done=False, early=True, v={k: 0 for k in V}, e=(time.time() - t0) / 60, tok="", rep=rep)
+    # 2026-12-06: a loop of a stopped run kept "analyst writes the paths" and a growing clock; with no review unit
+    # active nothing writes it, so it is stopped
+    if not R and variant not in ("bolt", "super", "muse") and not os.path.exists(d + "/paths.md"):
+        return dict(x, st="stopped before the paths" if not act else "analyst writes the paths", col=C["r"] if not act else C["y"])
+    if not R:
+        return dict(x, st="paths ready, stopped before the coder" if not act else "paths ready, coder queued", col=C["r"] if not act else C["d"])
+    rounds = [l for l in R if re.match(r"r\d+: \d+ s", l)]
+    v = {k: sum(1 for l in R if l.startswith(k + " ") or l.startswith(k + "\t")) for k in V}
+    last = next((l for l in reversed(R) if l.strip()), "")
+    jm = re.match(r"judge r(\d+):", last)
+    done = bool(jm and int(jm.group(1)) >= 2)
+    if done: st = "done"
+    elif not act: st = "stopped in r%d" % (len(rounds) + 1)
+    elif last.startswith("# the coder wrote no program: the loop starts again"):
+        st = "restarted"
+    elif last.startswith("# the coder wrote no program twice"):
+        st = "no programs"
+    elif re.match(r"round \d+: 0 programs", last):   # 2026-12-07: the coder wrote nothing and stopped; not judging
+        st = "r%d: no programs" % (len(rounds) or 1)
+    elif re.match(r"round \d+: no programs, asking again", last):
+        st = "r%d asked again" % (len(rounds) or 1)
+    elif re.match(r"round \d+: \d+ programs", last):
+        st = "judging r%d %.0fs" % (len(rounds), time.time() - os.path.getmtime(lg))   # nothing is written while the judge runs
+    elif not rounds: st = "r1 thinking"
+    else: st = "r%d thinking" % (len(rounds) + 1)
+    stopped = done or st.endswith("no programs") or st.startswith("stopped")   # the clock stops with the loop
+    e = ((os.path.getmtime(lg) if stopped else time.time()) - t0) / 60
+    tok = "  ".join("%s %ss out %s %st/s" % (m[0], m[1], hm(int(m[3])), m[4])
+                    for m in (mm.groups() for mm in (re.match(r"(r\d+): (\d+) s, prompt (\d+) out (\d+) \((\d+) tok/s\), finish (\w+)", l) for l in rounds) if mm))
+    col = C["g"] if done else C["r"] if st.endswith("no programs") else C["y"]
+    rs = [mm for mm in (re.match(r"r\d+: (\d+) s, prompt (\d+) out (\d+)", l) for l in rounds) if mm]
+    sums = dict(rounds=len(rs), secs=sum(int(m[1]) for m in rs), prompt=sum(int(m[2]) for m in rs),
+                out=sum(int(m[3]) for m in rs), last_prompt=int(rs[-1][2]) if rs else 0)
+    return dict(x, early=False, st=st, col=col, done=done, v=v, e=e, tok=tok, sums=sums)
+
+
+_TS = re.compile(r"(\d\d:\d\d:\d\d) ")
+
+
+def lr_run(L, act, log):
+    """USER 2026-12-07: the last run of a bugdesk_review.py log (from its "pack 1/N" line): setup, batch, its packs
+    with their state, the verify phase.  None when the log has no run."""
+    s = max((i for i, l in enumerate(L) if re.match(r"\d\d:\d\d:\d\d pack 1/\d+: ", l)), default=None)
+    if s is None: return None
+    b = s
+    for i in range(s - 1, max(-1, s - 60), -1):   # the batch lines just before: setup, how much of the batch is left
+        if re.match(r"\d\d:\d\d:\d\d (batch \S+:? |skipped|review )", L[i]) or L[i].startswith("  "): b = i
+        elif re.match(r"\d\d:\d\d:\d\d ", L[i]): break
+    R = L[b:]
+    run = dict(log=log, act=act, setup="?", batch="", left=None, total=None, packs=[], vstart=None, done=False,
+               t0=_TS.match(L[s])[1], tend=_TS.match(R[-1])[1] if _TS.match(R[-1]) else None)
+    summ = {}
+    for l in R:
+        m = re.search(r"batch (\S+): (\d+) of (\d+) packs left with ([\w.-]+)", l)
+        if m: run.update(batch=m[1], left=int(m[2]), total=int(m[3]), setup=m[4])
+        m = re.search(r"batch (\S+) with ([\w.-]+): \d+ packs", l)
+        if m: run.update(batch=m[1], setup=m[2])
+        m = re.match(r"\s+(\d+)\. (group \S+|\S+)\s+(\S+)\s+\d+ fn", l)
+        if m: summ[int(m[1])] = m[2] if m[2].startswith("group ") else m[3] + ":" + m[2]
+        m = re.search(r" review \S+ with ([\w.-]+)$", l)
+        if m and run["setup"] == "?": run["setup"] = m[1]
+    n = int(re.search(r"pack 1/(\d+)", L[s])[1])
+    for i in range(1, n + 1):
+        lab = summ.get(i, "?")
+        run["packs"].append(dict(i=i, label=lab, t0=None, t1=None, hits=0, ver=[], rework=False))
+    for l in R:
+        t = _TS.match(l); t = t[1] if t else None
+        m = re.search(r" pack (\d+)/\d+: (.*)$", l)
+        if m and int(m[1]) <= n:
+            p = run["packs"][int(m[1]) - 1]; p.update(label=m[2], t0=t)
+            if int(m[1]) > 1 and not run["packs"][int(m[1]) - 2]["t1"]: run["packs"][int(m[1]) - 2]["t1"] = t
+        if " verify: start" in l:
+            run["vstart"] = t
+            for p in run["packs"]:
+                if p["t0"] and not p["t1"]: p["t1"] = t
+        m = re.search(r" verify (\d+)/\d+ \S+: (.*)$", l)
+        if m and int(m[1]) <= n: run["packs"][int(m[1]) - 1]["ver"].append((t, m[2]))
+        if re.search(r" all done$", l): run["done"] = True
+    for p in run["packs"]:
+        lab = p["label"]
+        p["name"] = "grp_" + lab.split(" ", 1)[1] if lab.startswith("group ") else \
+            os.path.splitext(os.path.basename(lab.split(":")[0]))[0].replace("-", "_") + "__" + lab.split(":")[-1]
+        for l in R:
+            m = re.search(r" [\w.-]+/%s: (\d+) hits?$" % re.escape(p["name"]), l)
+            if m: p["hits"] += int(m[1])
+            if re.search(r" rework %s: " % re.escape(p["name"]), l): p["rework"] = True
+        p["loops"] = [d for d in ("%s/%s/%s" % (FSEC, run["setup"], p["name"]), "%s/%s-l2/%s" % (FSEC, run["setup"], p["name"]))
+                      if os.path.isdir(d)]
+        p["state"], p["col"], p["note"] = lr_state(run, p)
+    return run
+
+
+def lr_state(run, p):
+    """(short state, colour, what it does now) of one pack of a local review run"""
+    if p["ver"]:
+        last = p["ver"][-1][1]
+        if last.startswith("complete"): return "verified", C["g"], "verified: complete"
+        if last.startswith("INCOMPLETE"): return "incompl.", C["r"], "verified: INCOMPLETE"
+        if last.startswith("rework"):
+            cur = [d for d in p["loops"] if os.path.exists(d + ".log")]
+            live = max(cur, key=lambda d: os.path.getmtime(d + ".log")) if cur else None
+            st = loop_state(live, run["act"])["st"] if live and run["act"] and not run["done"] else ""
+            return ("rework", C["y"], "rework: " + last[len("rework"):].strip(" ()")[:80] + ("  [%s: %s]" % (live.split("/fsec/")[-1].split("/")[0], st) if st else ""))
+        if not run["act"] and not run["done"]: return "stopped", C["r"], "stopped while verifying"
+        return "verify", C["y"], "verifier: " + last
+    if run["vstart"]: return ("waits", C["d"], "waits for the verifier") if run["act"] and not run["done"] else ("unverif.", C["r"], "not verified")
+    if not p["t0"]: return ("queued", C["d"], "queued") if run["act"] and not run["done"] else ("skipped", C["r"], "never started")
+    if p["t1"]: return "reviewed", C["g"], "reviewed, waits for the verify step"
+    # the pack under review: its newest loop
+    cur = [d for d in p["loops"] if os.path.exists(d + "/code.md")]
+    if not cur: return ("review", C["y"], "making the pack") if run["act"] else ("stopped", C["r"], "stopped")
+    live = max(cur, key=lambda d: max(os.path.getmtime(f) for f in (d + "/code.md", d + ".log", d + "/paths.md") if os.path.exists(f)))
+    x = loop_state(live, run["act"])
+    if not run["act"]: return "stopped", C["r"], "%s: %s" % (live.split("/fsec/")[-1].split("/")[0], x["st"])
+    return "review", C["y"], "%s: %s" % (live.split("/fsec/")[-1].split("/")[0], x["st"])
+
+
+def lr_secs(a, b=None):
+    """seconds from log time a to b (now when None), over midnight too"""
+    if not a: return 0
+    return ((secs(b) if b else secs(time.strftime("%T"))) - secs(a)) % 86400
+
+
+def lr_progress(run, W):
+    n = len(run["packs"]); rv = sum(1 for p in run["packs"] if p["t1"] or p["ver"])
+    vd = sum(1 for p in run["packs"] if p["ver"] and p["ver"][-1][1].startswith(("complete", "INCOMPLETE")))
+    bar = lambda k: C["g"] + "■" * k + C["x"] + C["d"] + "□" * (n - k) + C["x"]
+    end = run["tend"] if run["done"] or not run["act"] else None
+    el = lr_secs(run["t0"], end) / 60
+    hits = sum(p["hits"] for p in run["packs"]); inc = sum(1 for p in run["packs"] if p["state"] == "incompl.")
+    left = " (%d/%d left)" % (run["left"], run["total"]) if run["left"] is not None else ""
+    return ("run     %s %s %s%s   reviewed %s %d/%d   verified %s %d/%d   %shits %d%s%s" % (
+        "took" if end else "running", "%dh%02dm" % (el // 60, el % 60) if el >= 60 else "%.0f min" % el,
+        run["setup"] + " " + (run["batch"] or "(command line)"), left, bar(rv), rv, n, bar(vd), vd, n,
+        C["r"] + C["b"] if hits else "", hits, C["x"], ("   " + C["r"] + "incomplete %d" % inc + C["x"]) if inc else ""))
+
+
 def son55_verify_rows(W=150):
     """USER 2026-12-07: the verification of the Claude Code (Sonnet) packs (bugdesk_sonnet.py, unit bugdesk-sonnet):
     queued / pack N of M and its step / done, from fsec/bugdesk-sonnet.log"""
@@ -283,6 +452,60 @@ def son55_verify_rows(W=150):
     return ["%-22s %s%-12s%s %s  %s" % ("verify (sonnet)", col, st, C["x"], el, txt)]
 
 
+def lr_task_rows():
+    """USER 2026-12-07: the packs of the current local review runs as rows of "reviews and fixes": (running, end, line)"""
+    out = []
+    actd = fsec_active()
+    for unit, lg in (("bugdesk-review", FSEC + "/bugdesk-review.log"), ("bugdesk-review-grp", FSEC + "/grp-review.log")):
+        if not os.path.exists(lg): continue
+        act = unit in actd
+        if not act and time.time() - os.path.getmtime(lg) > GONE: continue
+        L = [l for l in open(lg, errors="replace").read().split("\n") if l.strip()]
+        run = lr_run(L, act, lg)
+        if not run: continue
+        live = act and not run["done"]
+        for p in run["packs"]:
+            fn = p["label"].split(":")[-1] if ":" in p["label"] else p["label"]
+            fn = fn if len(fn) <= 31 else fn[:30] + "…"
+            tgt = next((f for d in p["loops"] for f in (d + "/report.md", d + "/report.evidence.md") if os.path.exists(f)), None) or \
+                next((f for d in p["loops"] for f in (d + "/paths.md", d + ".log") if os.path.exists(f)), None)
+            fnl = (link(tgt, fn) or fn) + " " * (31 - len(fn))
+            e = lr_secs(p["t0"], p["t1"] if p["t1"] else None if live else run["tend"]) if p["t0"] else 0
+            if p["ver"]: e += lr_secs(p["ver"][0][0], p["ver"][-1][0] if not live or p["state"] in ("verified", "incompl.") else None)
+            v = {k: 0 for k in V}; sm = dict(rounds=0, secs=0, prompt=0, out=0, last_prompt=0)
+            for d in p["loops"]:
+                x = loop_state(d, act)
+                for k, c in x["v"].items(): v[k] += c
+                for k, c in (x.get("sums") or {}).items(): sm[k] = c if k == "last_prompt" else sm[k] + c
+            # USER 2026-12-07: the pack at work (review or rework) also counts the request the coder runs now
+            sl = fsec_slot() if live and p["state"] in ("review", "rework") else None
+            steps = "%d%s" % (sm["rounds"], "+1" if sl else "")
+            outn = sm["out"] + (sl["decoded"] if sl else 0)
+            ctxn = (sl["prompt"] + sl["decoded"]) if sl else sm["last_prompt"]
+            ctxs = ("%5s %3.0f%%" % (hm(ctxn), 100 * ctxn / sl["ctx"]) if sl and sl["ctx"] else "%5s" % hm(ctxn)) if ctxn else "-"
+            tps = "%5.0f" % (sm["out"] / sm["secs"]) if sm["secs"] else "-"
+            now = ""
+            if sl: now = "  " + C["y"] + ("decoding %s tok" % hm(sl["decoded"]) if sl["decoded"] else
+                                           "prefill %s/%s tok" % (hm(sl["done"]), hm(sl["prompt"]))) + C["x"]
+            # USER 2026-12-08: a run that waits for RAM (Strata needs it free) or for the card says so
+            elif live and p["state"] in ("review", "rework", "verify") and L and re.search(r"waiting for (RAM|the card)", L[-1]):
+                now = "  " + C["r"] + C["b"] + "⚠ " + re.sub(r"^\S+ ", "", L[-1]).strip() + C["x"]
+            vs = " ".join("%s %d" % (k, v[k]) for k in V if v[k]) or "-"; vs = vs if len(vs) <= 26 else vs[:25] + "…"
+            reps = []
+            for d in p["loops"]:
+                k = d.split("/fsec/")[-1].split("/")[0]
+                for f, lab in (("report.md", "report"), ("report.rejected.md", "rejected"), ("report.evidence.md", "evidence")):
+                    if os.path.exists(d + "/" + f): reps.append(link(d + "/" + f, "%s (%s)" % (lab, k)) or lab); break
+            hit = (C["r"] + C["b"] + "hits %d" % p["hits"] + C["x"] + "  ") if p["hits"] else ""
+            line = "%-14s %-6s %s %s%-8s%s %6.1f %5s %6s %6s %5s %6s %5s  %-15s %s%-26s%s %s%s  %s%s" % (
+                ("local " + run["setup"])[:14], "-", fnl, p["col"], p["state"][:8], C["x"], e / 60, steps,
+                hm(sm["prompt"]) if sm["prompt"] else "-", "-", "-", hm(outn) if outn else "-", tps, ctxs,
+                C["r"] + C["b"] if v["hit"] or v["irexec"] else "", vs, C["x"], hit, ", ".join(reps) or "-", now.strip() + "  " if now else "", C["d"] + p["note"] + C["x"])
+            busy = live   # a running run keeps all its packs on (queued, done and verified too)
+            out.append((busy, os.path.getmtime(lg), line))
+    return out
+
+
 def fsec_rows(W=150, N=12):
     """USER 2026-12-05: the local review trial and the experiments after it (exp2-exp9, stage 3 reports). The rows are
     found, not listed: every loop dir fsec/<variant>/<task> of the last 12 h, the newest N."""
@@ -294,7 +517,7 @@ def fsec_rows(W=150, N=12):
     if act: stage = C["y"] + (L[-1][:W - 30] if L else "starting") + C["x"]
     else: stage = C["g"] + "finished" + C["x"] if any("finished" in l or "all done" in l or "released" in l for l in L) else C["r"] + "stopped" + C["x"]
     units = " ".join(act) or "nothing active"
-    out = [sep("local review experiments  (%s)" % units, W), "stage   " + stage]
+    out = [sep("local review  (%s)" % units, W), "stage   " + stage]
     if act and act[-1] != act[0]:
         out.append(C["d"] + "queued  " + C["x"] + " ".join(act[:-1]))
     live = fsec_live()
@@ -322,56 +545,31 @@ def fsec_rows(W=150, N=12):
                 vrow = "%-22s %s%-12s%s %s" % ("verify (flash-next)", C["y"] if warn_ else C["g"], "done", C["x"],
                                                 fin.split("verify: ", 1)[-1])
         elif act:
-            vrow = "%-22s %s%-12s%s %s  %s  %s" % ("verify (flash-next)", C["y"], "verifying", C["x"], el, lastv, live)
+            rw = re.search(r"verify \d+/\d+ \S+: rework", lastv)   # 2026-12-07: then the coder (Qwen) works, not Flash-Next
+            vrow = "%-22s %s%-12s%s %s  %s  %s" % ("verify (flash-next)", C["y"], "rework (coder)" if rw else "verifying", C["x"], el, lastv,
+                                                  live if rw else "")
         else:
             vrow = "%-22s %s%-12s%s %s" % ("verify (flash-next)", C["r"], "stopped", C["x"], lastv)
-    loops = fsec_loops()[-(N - 1 if vrow else N):]
+    # USER 2026-12-07: the packs of the current run are rows of "reviews and fixes" (lr_task_rows); here only the
+    # run's progress, and the loops of the last 12 h that belong to no run the log shows
+    run = lr_run(L, bool(act), log) if L else None
+    if run: out.append(lr_progress(run, W))
+    mine = {n for p in (run or {}).get("packs", []) for n in [p["name"]]}
+    # USER 2026-12-08: old loops leave this window GONE seconds after their last write (--all keeps them)
+    fresh = lambda d: ALL or (os.path.exists(d + ".log") and time.time() - os.path.getmtime(d + ".log") < GONE)
+    loops = [d for d in fsec_loops() if d.split("/")[-1] not in mine and fresh(d)][-(N - 2 if vrow else N - 1):]
     for d in loops:
         variant, task = d.split("/")[-2:]
         label = "%s/%s" % (variant, task)
-        lg = "%s/%s/%s.log" % (FSEC, variant, task)
-        R = open(lg, errors="replace").read().split("\n") if os.path.exists(lg) else []
-        if os.path.exists(lg[:-4] + ".r3.log"): R += open(lg[:-4] + ".r3.log", errors="replace").read().split("\n")   # exp2 round 3
-        t0 = os.path.getmtime(d + "/code.md")
-        rep = ""
-        if os.path.exists(d + "/report.md"): rep = "  " + C["g"] + "report.md %dB" % os.path.getsize(d + "/report.md") + C["x"]
-        elif os.path.exists(d + "/report.evidence.md"): rep = "  " + C["d"] + "evidence" + C["x"]
-        # 2026-12-06: a loop of a stopped run kept "analyst writes the paths" and a growing clock; with no review unit
-        # active nothing writes it, so it is stopped
-        if not R and variant not in ("bolt", "super", "muse") and not os.path.exists(d + "/paths.md"):
-            if not act:
-                out.append("%-22s %sstopped before the paths%s" % (label[:22], C["r"], C["x"])); continue
-            out.append("%-22s %sanalyst writes the paths%s %5.1f min  %s" % (label[:22], C["y"], C["x"], (time.time() - t0) / 60, live)); continue
-        if not R:
-            out.append("%-22s %s%s" % (label[:22], (C["r"] + "paths ready, stopped before the coder" if not act else
-                                                     C["d"] + "paths ready, coder queued") + C["x"], rep)); continue
-        rounds = [l for l in R if re.match(r"r\d+: \d+ s", l)]
-        v = {k: sum(1 for l in R if l.startswith(k + " ") or l.startswith(k + "\t")) for k in V}
-        last = next((l for l in reversed(R) if l.strip()), "")
-        jm = re.match(r"judge r(\d+):", last)
-        done = bool(jm and int(jm.group(1)) >= 2)
-        if done: st = "done"
-        elif not act: st = "stopped in r%d" % (len(rounds) + 1)
-        elif last.startswith("# the coder wrote no program: the loop starts again"):
-            st = "restarted"
-        elif last.startswith("# the coder wrote no program twice"):
-            st = "no programs"
-        elif re.match(r"round \d+: 0 programs", last):   # 2026-12-07: the coder wrote nothing and stopped; not judging
-            st = "r%d: no programs" % (len(rounds) or 1)
-        elif re.match(r"round \d+: no programs, asking again", last):
-            st = "r%d asked again" % (len(rounds) or 1)
-        elif re.match(r"round \d+: \d+ programs", last):
-            st = "judging r%d %.0fs" % (len(rounds), time.time() - os.path.getmtime(lg))   # nothing is written while the judge runs
-        elif not rounds: st = "r1 thinking"
-        else: st = "r%d thinking" % (len(rounds) + 1)
-        stopped = done or st.endswith("no programs") or st.startswith("stopped")   # the clock stops with the loop
-        e = ((os.path.getmtime(lg) if stopped else time.time()) - t0) / 60
-        tok = "  ".join("%s %ss out %s %st/s" % (m[0], m[1], hm(int(m[3])), m[4])
-                        for m in (mm.groups() for mm in (re.match(r"(r\d+): (\d+) s, prompt (\d+) out (\d+) \((\d+) tok/s\), finish (\w+)", l) for l in rounds) if mm))
-        vs = " ".join("%s %d" % (k, v[k]) for k in V if v[k]) or "-"
-        col = C["g"] if done else C["r"] if st.endswith("no programs") else C["y"]; hitc = C["r"] + C["b"] if v.get("hit") or v.get("irexec") else ""
-        extra = "" if done else "  " + live
-        out.append("%-22s %s%-12s%s %5.1f min  %s%s%s%s  %s%s" % (label[:22], col, st, C["x"], e, hitc, vs, C["x"], rep, tok, extra))
+        x = loop_state(d, bool(act))
+        tgt = next((f for f in (d + "/report.md", d + "/report.evidence.md", d + "/paths.md", d + ".log") if os.path.exists(f)), None)
+        lab = (link(tgt, label[:22]) or label[:22]) + " " * (22 - len(label[:22]))   # USER 2026-12-07: click: the loop's files
+        if x["early"]:
+            out.append("%s %s%s%s %s" % (lab, x["col"], x["st"], C["x"], x["rep"])); continue
+        vs = " ".join("%s %d" % (k, x["v"][k]) for k in V if x["v"][k]) or "-"
+        hitc = C["r"] + C["b"] if x["v"].get("hit") or x["v"].get("irexec") else ""
+        extra = "" if x["done"] else "  " + live
+        out.append("%s %s%-12s%s %5.1f min  %s%s%s%s  %s%s" % (lab, x["col"], x["st"], C["x"], x["e"], hitc, vs, C["x"], x["rep"], x["tok"], extra))
     if vrow: out.append(vrow)
     return [_cut(x, W) for x in out]
 def run_engine(r):
@@ -457,8 +655,66 @@ def llama_stats():
             "   total: prefill %s @ %.0f t/s, decode %s @ %.1f t/s, drafts %d/%d (%.0f%%)" % (hm(pp[0]), pp[0] / max(1e-9, pp[1] / 1000), hm(tg[0]),
             tg[0] / max(1e-9, tg[1] / 1000), acc[0], acc[1], 100 * acc[0] / max(1, acc[1]))] + (
             [C["y"] + "  generating now: %d tok @ %.1f t/s (the run's row moves when this request ends)" % live + C["x"]] if live else [])
+# USER 2026-12-06: how many source files still have no review, and how many have a weak one (a card section the
+# verifier marked INCOMPLETE).  From scripts/review_list.py, in a thread every RC_EVERY s (ctags over the tree takes ~1 s);
+# each change is appended to RC_LOG, so the line also shows the change over the last 24 hours.
+RC = {"t": 0, "busy": False, "v": None}
+RC_EVERY = 120
+RC_LOG = os.path.expanduser("~/.cache/tinycc-review/review-coverage.jsonl")
+
+
+def rc_compute():
+    import review_list as R
+    f = R.functions(); R.state(f)
+    files = {}
+    for (p, _), r in f.items(): files.setdefault(p, []).append(r["status"])
+    inc = {(src, name) for _, src, name, _, text in R.cards() if "INCOMPLETE:" in text and (src, name) in f}
+    v = {"t": int(time.time()), "files": len(files), "funcs": len(f),
+         "none": sum(all(s == "todo" for s in st) for st in files.values()),
+         "part": sum(any(s == "todo" for s in st) and not all(s == "todo" for s in st) for st in files.values()),
+         "todo": sum(r["status"] == "todo" for r in f.values()),
+         "inc_files": len({p for p, _ in inc}), "inc_funcs": len(inc)}
+    try:
+        last = json.loads(open(RC_LOG).read().strip().split("\n")[-1])
+    except Exception: last = None
+    keys = ("files", "funcs", "none", "part", "todo", "inc_files", "inc_funcs")
+    if not last or any(last.get(k) != v[k] for k in keys):
+        with open(RC_LOG, "a") as fh: fh.write(json.dumps(v) + "\n")
+    return v
+
+
+def rc_ago(secs_ago=86400):
+    """the logged counts as they were secs_ago seconds ago (the oldest entry if the log is younger)"""
+    try: L = [json.loads(x) for x in open(RC_LOG).read().split("\n") if x.strip()]
+    except Exception: return None
+    old = [x for x in L if x["t"] <= time.time() - secs_ago]
+    return old[-1] if old else (L[0] if L else None)
+
+
+def review_coverage_line():
+    if time.time() - RC["t"] > RC_EVERY and not RC["busy"]:
+        import threading
+        def go():
+            try: RC["v"] = rc_compute()
+            except Exception as e: RC["v"] = {"err": str(e)[:100]}
+            RC["busy"] = False
+        RC["busy"] = True; RC["t"] = time.time(); threading.Thread(target=go, daemon=True).start()
+    v = RC["v"]
+    if not v: return C["d"] + "review coverage: counting..." + C["x"]
+    if "err" in v: return C["r"] + "review coverage: " + v["err"] + C["x"]
+    a = rc_ago()
+    def d(k):
+        if not a or a["t"] == v["t"] or a.get(k) == v[k]: return ""
+        x = v[k] - a[k]; good = x < 0   # every counter here is work left
+        return " " + (C["g"] if good else C["r"]) + "%+d" % x + C["x"]
+    return ("review: files %d   %sno review %d%s%s   partly %d%s   %sincomplete %d%s%s (%d functions%s)   functions todo %d/%d%s" % (
+        v["files"], C["r"], v["none"], C["x"], d("none"), v["part"], d("part"), C["y"], v["inc_files"], C["x"], d("inc_files"),
+        v["inc_funcs"], d("inc_funcs"), v["todo"], v["funcs"], d("todo"))
+        + C["d"] + ("   (change since %s)" % time.strftime("%m-%d %H:%M", time.localtime(a["t"])) if a and a["t"] != v["t"] else "") + C["x"])
+
+
 def screen():
-    W, H = shutil.get_terminal_size((150, 45)); o = [C["b"] + "Bug desk  " + time.strftime("%T") + C["x"] + "   " + gpu(), ""]
+    W, H = shutil.get_terminal_size((150, 45)); o = [C["b"] + "Bug desk  " + time.strftime("%T") + C["x"] + "   " + gpu(), review_coverage_line()]
     o.append(C["d"] + "%-14s %-6s %-31s %-8s %6s %5s %6s %6s %5s %6s %5s  %-15s %-26s %s" % ("model", "effort", "function", "state", "min", "steps", "fresh", "cache", "hit%", "output", "t/s", "  ctx  win cmp", "programs judged", "reports") + C["x"])
     ev = []; now = secs(time.strftime("%T"))
     rows = []  # (running, end, line); --all shows every run
@@ -476,9 +732,10 @@ def screen():
             st = "running" if run else "done" if t.get("rc") == "0" else "limit" if t.get("rc") == "124" else "failed"
             v = {k: list(s["v"].values()).count(k) for k in V}; vs = " ".join("%s %d" % (k, v[k]) for k in V if v[k]) or "-"; vs = vs if len(vs) <= 26 else vs[:25] + "…"
             fn = fn.split("__", 1)[-1]; fn = fn if len(fn) <= 31 else fn[:30] + "…"
-            rp = [os.path.basename(x)[:-3] for x in glob.glob("%s/%s/%s/*.md" % (B, d, n)) if os.path.basename(x) not in ("card.md", "code.md", "candidates.md", "findings.md", "TASK.md")]
+            rp = [link(x, os.path.basename(x)[:-3]) or os.path.basename(x)[:-3] for x in sorted(glob.glob("%s/%s/%s/*.md" % (B, d, n))) if os.path.basename(x) not in ("card.md", "code.md", "candidates.md", "findings.md", "TASK.md")]
+            fnl = (link("%s/%s/%s/card.md" % (B, d, n), fn) or fn) + " " * (31 - len(fn))   # USER 2026-12-07: click: the card
             col = C["y"] if run else C["g"] if st == "done" else C["r"]
-            rows.append((run, os.path.getmtime("%s/%s/%s.jsonl" % (B, d, n)), "%-14s %-6s %-31s %s%-8s%s %6.1f %5d %6s %6s %4.0f%% %6s %5.0f  %s %-26s %s" % (name, effort(d, n, run, "%s/%s/%s/card.md" % (B, d, n)), fn, col, st, C["x"], e / 60, s["steps"], hm(s["fresh"]), hm(s["cache"]),
+            rows.append((run, os.path.getmtime("%s/%s/%s.jsonl" % (B, d, n)), "%-14s %-6s %s %s%-8s%s %6.1f %5d %6s %6s %4.0f%% %6s %5.0f  %s %-26s %s" % (name, effort(d, n, run, "%s/%s/%s/card.md" % (B, d, n)), fnl, col, st, C["x"], e / 60, s["steps"], hm(s["fresh"]), hm(s["cache"]),
                 100 * s["cache"] / max(1, s["cache"] + s["fresh"]), hm(s["out"]), s["out"] / max(1, e), ctxcol(s, run, d == "local"), vs, ", ".join(rp) or "-")))
             if run: ev += [(x[0], name, x[1], x[2]) for x in s["ev"][-60:]]
     # bug-fix runs of ~/repos/llm_runner/bench/tinycc_agent of the last 12 hours
@@ -500,6 +757,8 @@ def screen():
         rows.append((run, x, "%-14s %-6s %-31s %s%-8s%s %6.1f %5d %6s %6s %4.0f%% %6s %5.0f  %s %s" % (nm, "", "FIX " + r.split("/")[-3], col, st, C["x"], e / 60, s["steps"],
             hm(s["fresh"]), hm(s["cache"]), 100 * s["cache"] / max(1, s["cache"] + s["fresh"]), hm(s["out"]), s["out"] / max(1, e), ctxcol(s, run, True), note)))
         if run: ev += [(z[0], nm, z[1], z[2]) for z in s["ev"][-60:]]
+    try: rows += lr_task_rows()
+    except Exception as e: rows.append((1, time.time(), C["r"] + "local review rows: %s" % str(e)[:120] + C["x"]))
     if not ALL:   # running rows first, then the finished ones of the last GONE seconds, newest first
         rows = [x for x in rows if x[0]] + sorted([x for x in rows if not x[0] and time.time() - x[1] < GONE], key=lambda x: -x[1])
     # USER 2026-12-04: every window has a fixed height (a share of the terminal), padded when it has less, so nothing jumps
@@ -515,7 +774,7 @@ def screen():
         line = (C["y"] + "schedule> " + SC["buf"] + "_" + C["x"] + C["d"] + "   PROVIDER N [risk] [family]  e.g. glm 3, glm 2 mid, minimax 4 low ssa-loop;  Enter queues, Esc cancels" + C["x"]) if SC["on"] else (C["d"] + SC["msg"] + C["x"] if SC["msg"] else "")
         o += [sep("cloud reviews (s schedules; packs end as 'for review': Opus re-judges, then docs/review/cloud.md)", W)] + cl + ([line] if line else [])
     fr = fsec_rows(W)
-    if fr: o += fit([""] + fr, 16)   # fixed height: blank, header, stage, queued, 12 loop rows
+    if fr: o += fit([""] + fr, min(16, max(6, len(fr) + 1)))   # blank, header, stage, run, verify, other loops
     # Claude (Sonnet) agents: progress from their card.md; fix queue: the stage from the series logs
     import os as _os
     mid = []
@@ -529,7 +788,7 @@ def screen():
     mid += son55_verify_rows(W)
     mid += qwen_rows(W)
     if not any(sep("batches", W) == x for x in mid): mid += ["", sep("batches", W)]
-    o += fit(mid, max(10, len(mid)))   # a whole batch (header + 5 tasks + merges) without a jump
+    o += fit(mid, max(6, len(mid)))   # a whole batch (header + 5 tasks + merges) without a jump
     o += fit(["", sep("llama-server" if unit_active("llama-bench") or not unit_active("strata-bench") else "strata", W)] + llama_stats(), 4)
     o += [C["d"] + "fresh = input not from cache (MiniMax: tokens only when it ends); t/s = output over the whole run, tools included; judge says hit = miscompile candidate" + C["x"]]
     if any(r[0] for r in rows): ev += llama_events()
@@ -775,7 +1034,10 @@ def qwen_rows(W=150):
                 el = " %.0f min" % ((time.time() - _os.path.getmtime(prev)) / 60) if prev and _os.path.exists(prev) else ""
                 txt = ("%s%-7s%s%s" % (C["y"], st, C["x"], el)) if st != "queued" else "queued"
             out.append("%-14s %-16s %s" % ("qwen " + sh, t, txt))
-    br = batch_rows(W)
+    try: br = triage_rows(W)
+    except Exception as e: br = [C["r"] + "triage batches: %s" % str(e)[:120] + C["x"]]
+    br += queue_rows()    # USER 2026-12-10: the bugfix queue on the monitor too (it was on the bugfix screen only)
+    br += batch_rows(W)   # a fix batch of batch.py, while it runs or waits
     if br: out += ["", sep("batches", W)] + br
     return out
 
@@ -801,6 +1063,8 @@ def task_links(T, bd, t, rd):
     pr = next((p for p in (rd + "/prompt.md", bd + "/fallback/%s/prompt.md" % t,
                            _os.path.expanduser("~/repos/llm_runner/bench/tinycc_agent/tasks/%s/prompt.md" % t)) if _os.path.exists(p)), None)
     fi = next((p for p in (bd + "/review/finding-%s.md" % t, bd + "/findings/finding-%s.md" % t) if _os.path.exists(p)), None)
+    grp = [(n, p) for n, p in (("report", r), ("prompt", pr), ("finding", fi)) if p]
+    for _, p in grp: LINKGROUP[_os.path.realpath(p)] = grp
     parts = [x for x in (link(r, "report"), link(pr, "prompt"), link(fi, "finding")) if x]
     return (C["b"] + " ".join(parts) + C["x"] + "  ") if parts else ""
 
@@ -894,6 +1158,72 @@ def ctx_info(rd, live):
     t += ", %s%d compaction%s%s" % (C["y"] if cuts else "", len(cuts), "" if len(cuts) == 1 else "s", C["x"] if cuts else "")
     if cuts: t += " at " + "/".join(hm(c) for c in cuts)
     return t
+_TB = {}   # list path -> (mtime, items)
+
+
+def batch_map(items, run, log_lines, W):
+    """USER 2026-12-08: which packs of the batch the running review has: one mark per pack in list order, then a row
+    per pack of the run with its number in the list"""
+    import bugdesk_review as BR
+    names = [BR.item_name(it) for it in items]
+    skipped = set()
+    for l in log_lines:
+        m = re.search(r" skipped (\S+): reviewed elsewhere", l)
+        if m: skipped.add(m[1])
+        m = re.search(r" skipped, out of the judge's reach [^:]*: (.*)$", l)
+        if m: skipped |= set(m[1].split(", "))
+    mine = {}   # list index -> pack of the run (a queued group is known only without its _N, maybe cut short)
+    for p in run["packs"]:
+        i = next((i for i, n in enumerate(names) if n == p["name"]), None)
+        if i is None and p["label"] != "?":
+            i = next((i for i, n in enumerate(names) if i not in mine and n.startswith(p["name"])), None)
+        if i is not None: mine[i] = p
+    marks = []
+    for i, it in enumerate(items):
+        p = mine.get(i)
+        if p: m = (C["d"] + "○") if p["state"] == "queued" else (C["y"] + C["b"] + "▶") if p["col"] == C["y"] else (p["col"] + "■")
+        elif BR.item_done(run["setup"], it): m = C["g"] + "■"
+        else: m = C["d"] + ("-" if names[i] in skipped else "□")
+        marks.append(m + C["x"])
+    out = ["   " + "".join(marks) + C["d"] + "   ■ done  ▶ now  ○ next in this run  - skipped  □ left" + C["x"]]
+    for i, p in sorted(mine.items()):
+        out.append("   #%-3d %-60s %s%s%s" % (i + 1, names[i][:60], p["col"], p["note"][:max(20, W - 70)], C["x"]))
+    return out
+
+
+def triage_rows(W=150):
+    """USER 2026-12-08: the batches section shows the new batch, not the old ones: the newest /triage list, and an older
+    one only while the running review takes it.  A finished list disappears GONE seconds after its last write; --all
+    shows every list.  No file is deleted."""
+    import bugdesk_review as BR
+    out = []
+    run, L = None, []   # the running local review and its batch list
+    if unit_active(BR.UNIT) and os.path.exists(BR.LOG):
+        L = [l for l in open(BR.LOG, errors="replace").read().split("\n") if l.strip()]
+        run = lr_run(L, True, BR.LOG)
+        if run:   # the log lines of this run only, from the previous run's end
+            end = max((i for i, l in enumerate(L) if l.endswith(" all done")), default=-1)
+            L = L[end + 1:] if end + 1 < len(L) else []
+    running = run["batch"] if run and not run["done"] else ""
+    lists = sorted(glob.glob(BR.TRI + "/*.list"), key=os.path.getmtime, reverse=True)
+    for k, lst in enumerate(lists):
+        mt = os.path.getmtime(lst)
+        if _TB.get(lst, (0,))[0] != mt: _TB[lst] = (mt, BR.batch_items(lst))
+        items = _TB[lst][1]
+        done = {s: sum(BR.item_done(s, it) for it in items) for s in BR.SETUPS}
+        done = {s: n for s, n in done.items() if n}
+        md = re.sub(r"\.list$", ".done.md", lst)
+        finished = items and max(done.values(), default=0) == len(items)
+        last = max(mt, os.path.getmtime(md) if os.path.exists(md) else 0)
+        name = os.path.basename(lst)
+        if not ALL and name != running and (k or (finished and time.time() - last > GONE)): continue
+        txt = ", ".join("%s %d/%d done" % (s, n, len(items)) for s, n in sorted(done.items())) or "not started"
+        links = " ".join(x for x in (link(lst, "list"), link(re.sub(r"\.list$", ".md", lst), "scores"), link(md, "done")) if x)
+        out.append("%-22s %3d packs   %s%s%s   %s" % (name, len(items), C["g"] if finished else C["y"], txt, C["x"], links))
+        if name == running: out += batch_map(items, run, L, W)
+    return out
+
+
 def batch_rows(W=150):
     # batch.py pipeline: one line per batch (stage = last line of batch.out), then the tasks as compact cells,
     # as many per line as the window is wide (merge tasks included)
@@ -916,7 +1246,9 @@ def batch_rows(W=150):
             _os.path.exists(bd + "/batch.out") and time.time() - _os.path.getmtime(bd + "/batch.out") < 2700)
         if not (done or ready or run): continue   # a stopped batch is not shown
         if done and not ALL and time.time() - max(_os.path.getmtime(bd + "/" + x) for x in ("ACCEPTED", "DELIVERED") if _os.path.exists(bd + "/" + x)) > GONE: continue
-        st = (C["g"] + "%-9s" % "DELIVERED" if done else C["y"] + "%-9s" % "REVIEW" if ready else C["y"] + "%-9s" % "running") + C["x"]
+        oc = q_outcome(b["name"])   # USER 2026-12-11: a deliver that stopped shows as such, not as REVIEW
+        st = (C["g"] + "%-9s" % "DELIVERED" if done else C["r"] + "%-9s" % "NOT DELIV" if oc.get("ok") is False
+              else C["y"] + "%-9s" % "REVIEW" if ready else C["y"] + "%-9s" % "running") + C["x"]
         cells, npass, nfail = [], 0, 0
         # work trees an opencode is running in now (a fixing row without one is a stopped run, not 11 h of work)
         oc_cwd = set()
@@ -1007,6 +1339,14 @@ import fcntl
 BENCH = os.path.expanduser("~/repos/llm_runner/bench/tinycc_agent")
 BW = os.path.expanduser("~/bench-work/tinycc-agent")
 QUEUE = BW + "/bugfix-queue.json"
+
+
+def q_outcome(batch):
+    """batches/B/OUTCOME (batch.py outcome()): {"ok": true | false | null, "text"}, or {} when there is none."""
+    try:
+        return json.load(open("%s/batches/%s/OUTCOME" % (BW, (batch or "").split(",")[-1])))
+    except (OSError, ValueError):
+        return {}
 RUNNER_UNIT = "bugdesk-queue"
 
 
@@ -1151,9 +1491,13 @@ def bugfix_screen():
     for x in q["queue"]:
         ql.append("queued  #%d (%d): %s" % (x["id"], len(x["reports"]), ", ".join(x["reports"])))
         for s in x["reports"]: inq.setdefault(s, "Q")
-    for x in q["done"][-2:]:
-        ql.append(C["d"] + "done    #%d %s rc=%s batch %s: %s" % (x["id"], x.get("ended", "")[5:16], x.get("rc"), x.get("batch") or "-",
-                                                               ", ".join(x["reports"])) + C["x"])
+    for x in q["done"][-3:]:
+        # USER 2026-12-11: whether the batch was delivered (batch.py writes batches/B/OUTCOME)
+        oc = q_outcome(x.get("batch"))
+        col, what = (C["g"], "DELIVERED") if oc.get("ok") else (C["r"], "NOT DELIVERED") if oc.get("ok") is False else \
+            (C["d"], "nothing") if oc else (C["d"], "rc=%s" % x.get("rc"))
+        ql.append(C["d"] + "done    #%d %s batch %s: " % (x["id"], x.get("ended", "")[5:16], x.get("batch") or "-") + col + what
+                  + C["x"] + C["d"] + " " + (oc.get("text") or ", ".join(x["reports"])) + C["x"])
     o += [""] + [(l if len(re.sub(r"\033\[[0-9;]*m", "", l)) <= W else l[:W - 1] + "…") for l in ql][:6]
     o += [""] + batch_rows(W)[:9]
     rows = bf_rows(); n = len(rows)
@@ -1219,7 +1563,7 @@ def ch_suggest(buf):
     import bugdesk_review as RV
     cmd, last = w[0], w[-1]
     opts = {"/review": list(RV.SETUPS) + list(CL.PROVIDERS) + ["--list", "-n", "--all", "--no-commit", "--with"],
-            "/triage": ["--family", "--path", "--risk", "-n", "--groups"],
+            "/continue": [], "/triage": ["--family", "--path", "--risk", "-n", "--groups"],
             "/model": ["plan", "impl"] if len(w) == 2 else list(AI.MODELS)}.get(cmd, [])
     if cmd == "/triage" and len(w) > 2 and w[-2] == "--family":
         opts = ["regalloc", "thumb-codegen", "frontend-gen", "opt-engine", "x86_64", "asm", "preprocessor", "obj", "driver", "runtime"]
@@ -1322,11 +1666,13 @@ FKEYS = {"\033OP": 0, "\033OQ": 1, "\033OR": 2, "\033OS": 3,              # xter
 
 
 def tab():
+    if VW["on"]: return "view"
     return "help" if HELP_ON["on"] else "chat" if CH["on"] else "verify" if VF["on"] else "bugfix" if BF["on"] else "monitor"
 
 
 def goto(name):
     HELP_ON["on"], CH["on"], VF["on"] = name == "help", name == "chat", name == "verify"
+    VW["on"] = False
     if VF["on"]: VF["t"] = 0
     if (name == "bugfix") != BF["on"]:
         BF["on"] = name == "bugfix"; BF["msg"] = ""
@@ -1362,7 +1708,10 @@ def mouse(k):
     m = re.match(r"\033\[<(\d+);(\d+);(\d+)([Mm])$", k)
     if not m or m[4] != "M": return
     b, x, y = int(m[1]), int(m[2]), int(m[3])
+    if b in (64, 65) and VW["on"]: VW["scroll"] = max(0, VW["scroll"] + (-3 if b == 64 else 3)); return
     if b in (64, 65): return handle("\033[5~" if b == 64 else "\033[6~")
+    hit = next((f for yy, a, z, f in LINKS if b == 0 and yy == y and a <= x <= z), None)
+    if hit: open_view(hit); return   # USER 2026-12-07: a file link opens in the desk's viewer
     if b == 0 and y > 1 and notice_bar(200) and y <= 1 + len(notice_bar(200)):
         # USER 2026-12-06: a click opens the notice's packs in the verify tab (it used to only vanish)
         import bugdesk_verify as BV
@@ -1382,7 +1731,8 @@ def tab_bar(W):
     for i, (k, label) in enumerate(TABS):
         t = " F%d %s " % (i + 1, label)
         parts.append(("\033[7;1m" + t + C["x"]) if (k == cur and C["x"]) else ("[" + t.strip() + "]" if k == cur else C["d"] + t + C["x"]))
-    return _cut(" ".join(parts) + "   " + C["d"] + "q quit (the runs go on)" + C["x"], W)
+    if cur == "view": parts.append(("\033[7;1m view \033[0m") if C["x"] else "[view]")
+    return _cut(" ".join(parts) + "   " + C["d"] + ("Esc/q closes the view" if cur == "view" else "q quit (the runs go on)") + C["x"], W)
 
 
 # ---------------------------------------------------------------- verify tab
@@ -1502,6 +1852,144 @@ def verify_key(k):
         json.dump(sorted(h), open(VF_HANDLED, "w")); VF["msg"] = "set aside: %s (u shows it)" % r["name"]; vf_rows(force=True)
 
 
+# ---------------------------------------------------------------- file viewer
+# USER 2026-12-07: a click on a file link (OSC 8: reports, cards, batch links, chat files) opens it in the desk itself,
+# with the files that go with it: the report, how it was verified (evidence, rejection, rework, the judge's log, the
+# programs it names, the run report), the card, the filed docs/bugs copy.  Esc / q goes back.
+LINKS = []        # (row, first column, last column, path) of the links on the screen just drawn, 1-based
+LINKGROUP = {}    # realpath -> [(label, path)]: files a link belongs with (a batch task's report, prompt, finding)
+VW = {"on": False, "files": [], "view": 0, "scroll": 0, "title": "", "cache": None}
+_OSC = re.compile(r"(\033\[[0-9;]*m|\033\]8;[^;\033]*;[^\033]*\033\\)")
+TREE = os.path.expanduser("~/repos/yasos.zig/libs/tinycc")
+
+
+def scan_links(lines):
+    """where the OSC 8 links of the drawn lines are, so that a click finds its file"""
+    import urllib.parse
+    LINKS.clear()
+    for y, l in enumerate(lines, 1):
+        col, cur = 0, None
+        for tok in _OSC.split(l):
+            if tok.startswith("\033]8;"):
+                if cur and col >= cur[0]: LINKS.append((y, cur[0], col, cur[1]))
+                url = tok[4:-2].split(";", 1)[1]
+                cur = (col + 1, urllib.parse.unquote(url[7:])) if url.startswith("file://") else None
+            elif not tok.startswith("\033"):
+                col += len(tok)
+        if cur and col >= cur[0]: LINKS.append((y, cur[0], col, cur[1]))
+
+
+def related(p):
+    """[(label, path)]: the file clicked first, then what goes with it"""
+    p = os.path.realpath(p); d, base = os.path.dirname(p), os.path.basename(p)
+    out, seen = [], set()
+    def add(lab, f):
+        if f and os.path.isfile(f) and os.path.realpath(f) not in seen and len(out) < 24:
+            seen.add(os.path.realpath(f)); out.append((lab, f))
+    add(base, p)
+    for lab, f in LINKGROUP.get(p, []): add(lab, f)
+    # a local review loop (fsec/<setup>/<task>): the report and its verification
+    for f, lab in (("report.md", "report"), ("report.evidence.md", "evidence"), ("report.rejected.md", "rejected"),
+                   ("rework.report.md", "rework report"), ("rework.md", "rework"), ("paths.md", "paths"), ("dedup.md", "dedup")):
+        add(lab, os.path.join(d, f))
+    if "/fsec/" in d:
+        add("judge log", d + ".log"); add("judge log r3", d + ".r3.log")
+        task = os.path.basename(d)
+        for f in sorted(glob.glob(TREE + "/docs/review/local/*.md"), reverse=True)[:12]:
+            try:
+                if task in open(f, errors="replace").read(): add("run report", f); break
+            except OSError: pass
+    if p.endswith(".md"):   # the programs the report names, and its filed copy in docs/bugs
+        try: t = open(p, errors="replace").read()
+        except OSError: t = ""
+        for n in list(dict.fromkeys(re.findall(r"([\w.-]+\.(?:c|tir))\b", t)))[:6]:
+            add("out/" + n, os.path.join(d, "out", n)); add(n, os.path.join(d, n))
+        add("docs/bugs", os.path.join(TREE, "docs/bugs", base))
+    add("card", os.path.join(d, "card.md"))
+    for f in sorted(glob.glob(d + "/*.md")) if not d.endswith("/docs/bugs") else []:   # the other reports of the same review
+        if os.path.basename(f) not in ("code.md", "TASK.md", "candidates.md"): add(os.path.basename(f)[:-3], f)
+    return out
+
+
+def open_view(path):
+    if VW["on"] and any(os.path.realpath(f) == os.path.realpath(path) for _, f in VW["files"]):
+        VW["view"] = next(i for i, (_, f) in enumerate(VW["files"]) if os.path.realpath(f) == os.path.realpath(path))
+        VW["scroll"] = 0; return
+    files = related(path)
+    if not files: return
+    d = os.path.dirname(os.path.realpath(path))
+    VW.update(on=True, files=files, view=0, scroll=0, title="/".join(d.split("/")[-2:]), cache=None)
+
+
+def view_lines(path, W):
+    """the file as coloured rows of at most W columns: markdown rendered, code highlighted, blank lines kept"""
+    try: st = os.stat(path); key = (path, st.st_mtime, st.st_size, W)
+    except OSError: return [C["r"] + "cannot read " + path + C["x"]]
+    if VW["cache"] and VW["cache"][0] == key: return VW["cache"][1]
+    try: text = open(path, errors="replace").read()
+    except OSError as e: return [C["r"] + str(e) + C["x"]]
+    rows = []
+    if path.endswith(".md"):
+        chunks, cur, fence = [], [], False   # paragraphs, a ``` block whole: md() drops blank lines
+        for ln in text.split("\n"):
+            if re.match(r"\s*```", ln): fence = not fence
+            if not ln.strip() and not fence:
+                if cur: chunks.append(cur); cur = []
+                continue
+            cur.append(ln)
+        if cur: chunks.append(cur)
+        for i, ch in enumerate(chunks):
+            if i: rows.append("")
+            for segs, code in md("\n".join(ch), ""):
+                rows += wrap(segs, W, code)
+    else:
+        for segs in hl(text, fname=path if path.endswith((".c", ".h", ".py", ".sh", ".json", ".tir")) else "x.txt"):
+            rows += wrap(segs, W, True) or [""]
+    VW["cache"] = (key, rows)
+    return rows
+
+
+def viewer_screen():
+    W, Hh = shutil.get_terminal_size((150, 45))
+    files = VW["files"]; VW["view"] %= max(1, len(files))
+    lab, path = files[VW["view"]]
+    bar = []
+    for j, (l, f) in enumerate(files):
+        t = "%d %s" % (j + 1, l)
+        bar.append(("\033[7m" + (link(f, t) or t) + C["x"]) if j == VW["view"] and C["x"] else (link(f, t) or t))
+    o = [sep("view: %s" % VW["title"], W)]
+    # the file bar may take more than one row: break it between entries
+    row, n = "", 0
+    for b, (j, (l, _)) in zip(bar, enumerate(files)):
+        w = len("%d %s" % (j + 1, l)) + 2
+        if n and n + w > W: o.append(row); row, n = "", 0
+        row += b + "  "; n += w
+    o.append(row)
+    body = view_lines(path, W)
+    h = max(3, Hh - len(o) - 6)
+    VW["scroll"] = max(0, min(VW["scroll"], max(0, len(body) - h)))
+    VW["page"] = h
+    o.append(sep("%s  %s%s" % (lab, path, "  (lines %d-%d of %d)" % (VW["scroll"] + 1, min(len(body), VW["scroll"] + h), len(body))
+                                         if len(body) > h else ""), W))
+    o += (body[VW["scroll"]:VW["scroll"] + h] + [""] * h)[:h]
+    o.append(C["d"] + "j/k line   space/PgDn PgUp/b page   g/G top/end   Tab/l/h or 1-9 or a click: file   Esc/q back" + C["x"])
+    return [_cut(x, W) for x in o[:Hh - 2]]
+
+
+def viewer_key(k):
+    n = len(VW["files"]); page = max(1, VW.get("page", 20) - 2)
+    if k in ("\033", "q"): VW["on"] = False
+    elif k in ("j", "\033[B", "\r", "\n"): VW["scroll"] += 1
+    elif k in ("k", "\033[A"): VW["scroll"] = max(0, VW["scroll"] - 1)
+    elif k in (" ", "\033[6~"): VW["scroll"] += page
+    elif k in ("b", "\033[5~"): VW["scroll"] = max(0, VW["scroll"] - page)
+    elif k == "g": VW["scroll"] = 0
+    elif k == "G": VW["scroll"] = 10 ** 9
+    elif k in ("\t", "l", "\033[C"): VW["view"] = (VW["view"] + 1) % n; VW["scroll"] = 0
+    elif k in ("h", "\033[D", "\033[Z"): VW["view"] = (VW["view"] - 1) % n; VW["scroll"] = 0
+    elif k.isdigit() and k != "0" and int(k) <= n: VW["view"] = int(k) - 1; VW["scroll"] = 0
+
+
 import bugdesk_cloud as CL
 SC = {"on": False, "buf": "", "msg": ""}
 
@@ -1533,11 +2021,17 @@ def help_screen():
          "  b bugfix   c AI chat   h help   q quit (the runs go on);  a click on the tab bar picks a tab, the wheel scrolls",
          "  (the mouse belongs to the desk: Shift+drag selects text in most terminals)",
          "  notices (red: an incomplete pack, a rejected report, no commit; green: a run verified and committed) stay",
-         "  under the tabs until seen: n (outside the chat) marks them seen, a click opens their packs in F5 verify", "",
+         "  under the tabs until seen: n (outside the chat) marks them seen, a click opens their packs in F5 verify",
+         "  a click on a file link (a report, a function's card, a loop's name, report.md, batch report/prompt/finding)",
+         "  opens it here with the files that go with it: evidence, rejection, rework, judge log, its programs, run report,",
+         "  card, the filed docs/bugs copy; Tab/1-9/click picks a file, j/k space/b scroll, Esc/q back", "",
          C["b"] + "verify" + C["x"] + " (F5: the packs the verifier did not accept, from docs/review/local/*.md)",
          "  j/k a pack, 1-9 or v its files (each loop's report, the rejected one, the verifier's reason, evidence, card),",
          "  r rework it (2 more coder rounds with the verifier's reasons, then verified again), R once more, x set aside", "",
          C["b"] + "monitor" + C["x"] + " (batches, the fix queue, local reviews and their live streams)",
+         "  local review: the run's progress (packs reviewed / verified, hits, time); each pack of the run is a row of",
+         "     'reviews and fixes' (model 'local SETUP'): queued, review (its loop and round), reviewed, waits, verify,",
+         "     rework, verified, incompl.; a click on the function opens its report / paths with the verification",
          "  s  schedule cloud reviews: PROVIDER N [risk] [family] (glm, minimax) makes N group packs and queues them;",
          "     runner unit bugdesk-cloud, usage limits wait for the reset; finished packs wait for Opus review",
          "     (docs/review/cloud.md); CLI: bugdesk_cloud.py; a triage batch: /triage, then /review glm|minimax", "",
@@ -1561,6 +2055,7 @@ def help_screen():
 def handle(k):
     if k.startswith("\033[<"): return mouse(k)
     if k in FKEYS: goto(TABS[FKEYS[k]][0]); return
+    if VW["on"]: return viewer_key(k)
     if CH["on"]: return chat_key(k)
     if VF["on"] and k not in ("q", "h", "?", "c", "b", "n"): return verify_key(k)
     if SC["on"]:
@@ -1618,12 +2113,14 @@ def keys(timeout):
 
 
 def draw(o):
+    scan_links(o)
     sys.stdout.write("\033[H" + "\033[K\n".join(o) + "\033[K\033[J"); sys.stdout.flush()
 
 
 if "--runner" in sys.argv:
     sys.exit(runner())
 if "--once" in sys.argv:
+    RC.update(v=rc_compute(), t=time.time())
     print("\n".join(help_screen() if "--help-screen" in sys.argv else chat_screen() if "--chat" in sys.argv else bugfix_screen() if "--bugfix" in sys.argv else verify_screen() if "--verify" in sys.argv else screen())); sys.exit(0)
 tty_in = sys.stdin.isatty()
 if tty_in:
@@ -1632,9 +2129,9 @@ if tty_in:
 try:
     while True:
         W, Hh = shutil.get_terminal_size((150, 45))
-        o = {"help": help_screen, "chat": chat_screen, "bugfix": bugfix_screen, "verify": verify_screen, "monitor": screen}[tab()]()
+        o = {"help": help_screen, "chat": chat_screen, "bugfix": bugfix_screen, "verify": verify_screen, "monitor": screen, "view": viewer_screen}[tab()]()
         nb = notice_bar(W)   # USER 2026-12-06: the verifier's notices, on every tab until seen
-        if not CH["on"]: o = o[:Hh - 2 - len(nb)]   # the chat leaves the bar its line itself (its input line is the last)
+        if tab() != "chat": o = o[:Hh - 2 - len(nb)]   # the chat leaves the bar its line itself (its input line is the last)
         else: o = o[len(nb):]
         draw([tab_bar(W)] + nb + o)
         if not tty_in: time.sleep(2); continue

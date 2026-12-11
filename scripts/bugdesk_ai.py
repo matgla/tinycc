@@ -379,13 +379,15 @@ HELP = """modes: plan (talk, analyse, plan) and implement (an opencode agent car
                  sums it up) or glm | minimax (the packs go to that sandbox's cloud queue, unit bugdesk-cloud)
 /review FILE:FUNC... [SETUP] [--with FILE]
                  one function; --with adds a file to the pack (the code that writes what the function reads)
+/continue        start the last /review or /triage again when it was interrupted (a stop, a crash, a reboot): the
+                 packs done stay done, a pack under way goes on from its loop logs; --fresh is dropped
 /reviews         what the review unit is doing (the end of its log)
 /models          the models; /model plan NAME, /model impl NAME
 /clear           start the talk again (the history stays in history.jsonl)
 A path, a docs/bugs slug or a loop name in a message attaches it."""
 
 
-INSTANT = {"help", "models", "model", "clear", "loops", "setups", "reviews", "review", "triage"}
+INSTANT = {"help", "models", "model", "clear", "loops", "setups", "reviews", "review", "triage", "continue"}
 
 
 def handle(eng, req, release=None):
@@ -410,8 +412,16 @@ def handle(eng, req, release=None):
             rows = br.loops_with_hits()
             post("system", "\n".join("%-28s %2d hits  %s" % (d.split("/fsec/")[-1], n, "report.md" if r else "-") for d, n, r in rows)
                  or "no loop with a hit in the last week"); return
-        if cmd in ("setups", "review", "triage", "reviews"):
+        if cmd in ("setups", "review", "triage", "reviews", "continue"):
             import bugdesk_review as rv
+            if cmd == "continue":
+                if unit_active(rv.UNIT): post("system", "a review runs: nothing to continue (/reviews)"); return
+                argv, why = rv.interrupted()
+                if not argv: post("system", "nothing interrupted: " + why); return
+                argv = [x for x in argv if x != "--fresh"]
+                release()
+                why = rv.start(argv)
+                post("system", why or "continued: bugdesk_review.py %s\nlog %s" % (" ".join(argv), rv.LOG)); return
             if cmd == "setups": post("system", rv.setups_text()); return
             if cmd == "reviews":
                 try: tail = open(rv.LOG).read().splitlines()[-25:]

@@ -89,46 +89,73 @@ member type, qualifiers and access marks (underaligned, union_member, sso_revers
 - 7 and 8 not run: clang rejects VLA members and ignores scalar_storage_order.
 - Weak: lines 841-847 and the yasc / lifetime / warning paths (roughly 860, 917-918, 1027-1053, 1069-1116) never ran.
 
-## `unary_subscript`
+## `union_cast_member_type`
 
-- hash: 8ecdf234c9
+- hash: 7dfa5a290c
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: reports
+
+**Says.**  Returns the unqualified type of the first union member whose type matches the lvalue-converted type of vtop, or reports an error if no member matches.
+
+**Needs.**  1. union_type is a union with at least one member.
+2. vtop's type (after array/function decay) matches one member's type.
+3. The matching member is not a bitfield.
+
+**Checked by.**  1. `unary_union_cast` calls this only when the operand is not already the union type (L201–208).
+2. NOTHING.
+3. L44 tests `!(f->type.t & VT_BITFIELD)`.
+
+**Tried.**  For 2: r1_3.c ran 9/13 lines (not 36–37, 40, 51), r2_4.c ran 9/13 (not 36–37, 40, 51), r1_6.c ran 10/13 (not 36–37, 51), r1_8.c ran 11/13 (not 40, 51); the array/function decay path (34–40) and the no-match error (51) were never reached.
+
+**Open.**  The array/function decay path (lines 34–40) and the error path (line 51) were not exercised by any program.
+
+## `fe_subscript_bounds`
+
+- hash: 9d401b02c8
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
 - kind: fact
 
-**Says.**  Parses the postfix `[index]` of unary(): runs the index expression, then gen_op('+') and indir() to leave the element lvalue, around the lifetime, bounds, packed-member, unused-variable and yasc union/slice bookkeeping.
+**Says.**  Returns the element count of a constant-index subscript into an array of known size, writing the index and type string, or -1 if the shape does not apply.
 
-**Needs.**
-1. A global array/pointer reached by `[`, whose pointee is not const, is marked possibly_written, whichever operand is the base (`i[g]`).
-2. lt_sub_n/lt_sub stack stay balanced on every path (yasc early return, depth over 8) and lt_chain is restored for the element only if the base was the chain end.
-3. fe_lval_tok, objsize_rec/objsize_ctx and the unused-part state are restored after the index expression.
-4. -Warray-bounds: index and element count are of the same base; one-past-end is allowed only for a plain `&a[n]`; unevaluated operands warn nothing.
-5. The packed-member alignment of the element is computed from the index and element size, so an underaligned element is not accessed with LDRD/STRD.
-6. The lifetime constant index lt_idx is the value of the index, and no chain is kept when the base is a vector.
-7. via_union / yasc tchain flags are taken before the index parse and applied to the element.
-8. The ab_site (-Warray-bounds=2) range [start,end] covers exactly the IR of base+index.
+**Needs.**  1. The base is a non-VLA array of known positive size.
+2. The index is an integer constant.
+3. The base is not a union member.
 
-**Checked by.**
-1. 1177-1185 looks only at vtop[-1]: for `i[g]` the sym is vtop, so the mark is NOT set here (fe_subscript has no swap); in the programs the write was still seen, so vstore/indir poisoning covers it (not proven in this function).
-2. 1261 / 1275 / 1197 (lt_sub_end decrements on both paths); 599-608 sets on=0 first, 622 checks depth.
-3. 1260, 1286, 1267-1272, 1198-1199 (unused_part_end).
-4. fe_subscript_bounds 62-90, 1158, 1224-1229; the `a+k` pointer case rests on fe_aptr matching (op.c fe_array_ptr_bounds), not on this function.
-5. 1252-1257, 1200-1214; only the constant-index case is exact, a variable index uses esize (1203).
-6. 1155-1157.
-7. 1246-1248 before the index, 1289-1295 after.
-8. NOTHING in this function for a rolled-back IR (tcc_ir_ab_site 169); 1189-1194 only.
+**Checked by.**  1. L78 tests `!(base->type.t & VT_ARRAY) || (base->type.t & VT_VLA) || !base->type.ref || base->type.ref->c < 0`.
+2. L79 tests `!fe_int_const(ix)`.
+3. L79 tests `base->union_member`.
 
-**Tried.**
-1. a1.c, a2.c: `i[g] = v`, `(i+0)[g] = v`, `&i[g]` on a static initialised array with a reader folded elsewhere: same.
-2. c2.c: 12-deep a[a[...]] and 3-D index with swapped and comma indices: same.
-3. c3.c: side effects in the index (`k++`, `i = 1, i`, `+=`) on struct members: same.
-4. b1.c: stale fe_aptr from `a+2` in an earlier scope against `((int*)w)[6]`: no false warning.
-5. b2.c, b3.c: zero-length and [1] trailing arrays, "abc"[3], &a[2][3], (a+k)[-k], sizeof(a[4]): no false or missing warning.
-6. c1.c: -fsanitize=bounds with packed array members, `i[p->a]`, vector subscript: same.
-7. d1.c: -Waddress-of-packed-member on `&p->a[i]`, nested packed element: same.
+**Tried.**  Did not run in any program.
 
-**Open.**  Lines 1242-1243, 1267-1279, 1290, 1293-1294 (the yasc paths) never ran: no yasc program was written, so the union/slice/tchain conditions (7) are untested. The -Wlifetime chain (2, 6) was not run with a diag program. Needs 8 only through plain loops, none with -Warray-bounds=2 under inline expansion. Weak: the function mostly feeds warnings, and no miscompile was found.
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `fe_ab_site_begin`
+
+- hash: 8f094a1ffe
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns the IR bounds-check site id for a subscript whose index is a non-constant local or temp on an array of known size, or -1.
+
+**Needs.**  1. The base is a non-VLA array of known positive size, not a union member.
+2. The index is not a constant.
+3. The index is a local variable or temp vreg (not a member or param of a different type).
+4. IR is enabled with ab_on set.
+
+**Checked by.**  1. L103–104 tests array/VLA/size/union_member.
+2. L104 tests `fe_int_const(ix)`.
+3. L106–120 tests index btype, bitfield/vector flags, and vreg type.
+4. `unary_subscript_end` L1189–1191 tests `tcc_state->ir && tcc_state->ir->ab_on && !flex && !nocode_wanted && !tcc_state->in_inline_expansion && fe_eval_checks_wanted()`.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
 
 ## `unary_take_address`
 
@@ -170,6 +197,26 @@ member type, qualifiers and access marks (underaligned, union_member, sso_revers
 - nested function address (c1): correct output (my first expectation was wrong).
 
 **Open.**  Lines 136-137, 150, 155 (partly), 169 (ssp / nested trampoline written only in the tinycc-nested case: stated-output run did not reach it, a nested function in GNU C requires gcc), 180 (-b bounds not buildable) never ran valid. Objsize (7) could not be judged: hosts disagree on __builtin_object_size under ASan. 40 programs not used; weak review of the objsize and bcheck parts.
+
+## `is_init_constant`
+
+- hash: 0c46a30892
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns whether sv is a load-time constant acceptable in a static initializer (a plain constant, or an anonymous-object symbol reference).
+
+**Needs.**  1. sv->r indicates VT_CONST.
+2. For the anonymous-object path: sv->r also has VT_SYM|VT_LVAL and sv->sym->v >= SYM_FIRST_ANOM.
+
+**Checked by.**  1. L192 tests `(sv->r & (VT_VALMASK | VT_LVAL)) == VT_CONST`.
+2. L194–195 tests the combined mask and symbol number.
+
+**Tried.**  r1_3.c ran 3/5 lines (not 194–195), r1_6.c ran 3/5 (not 194–195); the anonymous-object path was never reached.
+
+**Open.**  The anonymous-object recognition path (lines 194–195) was not exercised.
 
 ## `unary_union_cast`
 
@@ -257,6 +304,419 @@ literal (local or constant storage), for sizeof/alignof pushes the type, otherwi
 **Open.**  yasc paths (yasc_paren_type_*, yasc_src_object_check) were not run: no yasc program written. Lines 314-319
 (sizeof/cast returns) got only incidental coverage. a2.c's `o0` (`al`: hosts agree on 1, tcc 0) is the same
 known over-aligned slot report. The earlier local-model card was not read.
+
+## `packed_member_is_vtop`
+
+- hash: c4b834f4c9
+- status: draft
+- report: unary-union-cast-temp-slot-reuse-overwrites-live-result.md
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns whether vtop is still the same lvalue left by the last packed struct member access.
+
+**Needs.**  1. packed_member_last.set is true.
+2. vtop matches the stored SValue in r, vr, type, c, and sym.
+
+**Checked by.**  1. L480 tests `packed_member_last.set`.
+2. L480–481 tests all fields.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `packed_member_note`
+
+- hash: e22be4b646
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Records alignment and struct info when a packed struct member's guaranteed alignment at its place is below its natural alignment.
+
+**Needs.**  1. The member is not a bitfield.
+2. The computed place-alignment is strictly below the member's natural alignment.
+
+**Checked by.**  1. L492 tests `field->type.t & VT_BITFIELD`.
+2. L502 tests `align >= malign`.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `array_member_note`
+
+- hash: 16137a3a60
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Records the guaranteed alignment of an array member's place for -Wcast-align diagnostics.
+
+**Needs.**  1. (No guard; the function always records when called.)
+
+**Checked by.**  NOTHING.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_tchain_is`
+
+- hash: 9782d613ed
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns whether sv matches the stored tagged-union chain SValue.
+
+**Needs.**  1. yasc_tchain.set is true.
+2. sv matches in vr, r, and c.
+
+**Checked by.**  1. L553 tests `yasc_tchain.set`.
+2. L553–554 tests vr, r, c.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_tchain_set`
+
+- hash: d34e1f86e9
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Stores or clears the tagged-union chain SValue from vtop.
+
+**Needs.**  1. (No guard beyond the on parameter.)
+
+**Checked by.**  NOTHING.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_chain_untagged`
+
+- hash: 94931b1e36
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns whether the union chain before this access crossed an untagged union.
+
+**Needs.**  1. (No guard; delegates to yasc_tchain_is or sv->union_member.)
+
+**Checked by.**  NOTHING.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `lt_sub_begin`
+
+- hash: 8c378e4650
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Records the start of a lifetime subscript chain entry for -Wlifetime checking.
+
+**Needs.**  1. IR is enabled and lt_on is set.
+2. A chain is already set with a valid name.
+3. vtop is an array (not VLA) matching the chain's vr/r/c.
+4. The element size is positive.
+
+**Checked by.**  1. L605 tests `!tcc_state->ir || !tcc_state->ir->lt_on || nocode_wanted`.
+2. L605–606 tests `!lt_chain.set || lt_chain.ixsize || !lt_chain.name[0]`.
+3. L606–607 tests array/VLA and vr/r/c match.
+4. L610–611 tests `elsize <= 0`.
+
+**Tried.**  r1_2.c ran 7/14 lines (not 606–613), r2_1.c ran 7/14, r1_3.c ran 7/14, r1_4.c ran 7/14, r1_5.c ran 7/14, r1_6.c ran 7/14, r1_7.c ran 7/14, r2_2.c ran 7/14, r2_3.c ran 7/14, r2_5.c ran 7/14, r2_6.c ran 7/14; the recording block (612–613) never ran because the chain-match condition (606–607) was always false.
+
+**Open.**  The chain-match recording path (lines 606–613) was not exercised because no program set up a valid lt_chain before a subscript.
+
+## `lt_sub_end`
+
+- hash: fc4b9970fa
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Completes a lifetime subscript, updating the chain with the element's cumulative offset and index notation.
+
+**Needs.**  1. The matching lt_sub_begin set .on.
+2. For constant indices: the index is in range [0, 0xffff].
+3. IR is enabled and lt_on is set.
+
+**Checked by.**  1. L622 tests `!lt_sub[n].on`.
+2. L624 tests `k < 0 || k > 0xffff`.
+3. L622 tests `!tcc_state->ir || !tcc_state->ir->lt_on`.
+
+**Tried.**  r1_2.c ran 5/16 lines (not 624–636), same partial coverage in r1_3.c, r1_4.c, r1_5.c, r1_6.c, r1_7.c, r2_2.c, r2_3.c, r2_5.c, r2_6.c; the recording block (631–636) never ran because lt_sub[n].on was always 0.
+
+**Open.**  The recording path (631–636) was not exercised.
+
+## `lt_chain_ntok`
+
+- hash: abeea1be1c
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Builds a dotted member-name token for -Wlifetime diagnostic messages.
+
+**Needs.**  1. in_chain is true and lt_chain.name is non-empty.
+
+**Checked by.**  1. L644 tests `!in_chain || !lt_chain.name[0]`.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_w1c_member_of`
+
+- hash: 0ae60d2f5e
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns the w1c bits and field tokens for a store destination that was a previously noted w1c member.
+
+**Needs.**  1. dst matches a recorded w1c member entry in vr, r, and c.
+
+**Checked by.**  1. L677–678 tests vr, r, c match.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_w1c_member_note`
+
+- hash: 43d19ec9ed
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Records w1c bit annotations for a struct member whose object has w1c bits at its place.
+
+**Needs.**  1. The member has positive size and is not a bitfield.
+2. yasc_reg_w1c_mask returns nonzero bits for the member's place.
+
+**Checked by.**  1. L694 tests `!(vtop->type.t & VT_BITFIELD) && sz > 0`.
+2. L695–699 tests bits != 0 after masking.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_reg_member_check`
+
+- hash: d9d00a2481
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: reports
+
+**Says.**  Warns when a read-only register field is written or a write-only register field is read.
+
+**Needs.**  1. The member is a register field with RO or WO access.
+2. The current token indicates a write (for RO) or read (for WO).
+3. The warning is enabled.
+
+**Checked by.**  1. L713 calls `yasc_reg_access(st, s->v & ~SYM_FIELD)`.
+2. L714–715 determine reads/writes from tok.
+3. L716 tests `!tcc_warn_wanted(warn_register_access)`.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_last_tag_is`
+
+- hash: 7b88156fde
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns whether sv matches the last-read tagged union tag SValue.
+
+**Needs.**  1. yasc_last_tag.set is true.
+2. sv matches in vr, r, and c.
+
+**Checked by.**  1. L748 tests `yasc_last_tag.set`.
+2. L748–749 tests vr, r, c.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_local_of`
+
+- hash: 3d4c5f04c7
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns the vreg of a local integer variable named by sv, or -1.
+
+**Needs.**  1. sv->vr is a valid local-variable vreg.
+2. sv's type is an integer btype.
+
+**Checked by.**  1. L755 tests `sv->vr < 0 || TCCIR_DECODE_VREG_TYPE(sv->vr) != TCCIR_VREG_TYPE_VAR`.
+2. L755 tests `!is_integer_btype(sv->type.t & VT_BTYPE)`.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_stmt_forget`
+
+- hash: 8bc3fb1379
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Clears the last-read tag record and the w1c member list at statement or declaration boundaries.
+
+**Needs.**  1. (No guard.)
+
+**Checked by.**  NOTHING.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_tag_store_note`
+
+- hash: f521a8f38a
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Records or clears the tag-identity of a local variable when a value is stored into it.
+
+**Needs.**  1. dst is a local integer variable.
+2. src is or is not a tag value (determines whether the store preserves or clears tag identity).
+
+**Checked by.**  1. L773–774 calls `yasc_local_of(dst)`.
+2. L777 calls `yasc_last_tag_is(src)`.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_tag_switch_of`
+
+- hash: de6ef52a43
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Returns the tagged-union index+1 if sv is a tag value (directly or via a recorded tag-identity local), else 0.
+
+**Needs.**  1. sv matches the last tag or a recorded tag-identity local.
+
+**Checked by.**  1. L802 calls `yasc_last_tag_is(sv)`.
+2. L804–806 searches `yasc_tag_locals`.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `yasc_note_tagged`
+
+- hash: 20dd4fdfcc
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Notifies the IR about a tagged-union member usage for the tag-check pass.
+
+**Needs.**  1. vtop is a temp, local, or symbol reference (or m >= 0 for the "said" path).
+
+**Checked by.**  1. L816–823 dispatches on vtop's representation.
+
+**Tried.**  Did not run in any program.
+
+**Open.**  INCOMPLETE: no program reached this function.
+
+## `subscript_index_objsize`
+
+- hash: 78187b2488
+- status: draft
+- report: none
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- kind: fact
+
+**Says.**  Parses the index expression of a subscript while suppressing objsize tracking on it.
+
+**Needs.**  1. objsize_ctx is set (guaranteed by the caller).
+
+**Checked by.**  1. `unary_subscript` L1282 tests `objsize_ctx`.
+
+**Tried.**  r1_2.c ran 8/8 lines, r1_4.c ran 8/8, r2_1.c ran 8/8, r2_5.c ran 8/8; all lines ran.
+
+**Open.**  nothing.
+
+## `unary_subscript`
+
+- hash: 8ecdf234c9
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- kind: fact
+
+**Says.**  Parses the postfix `[index]` of unary(): runs the index expression, then gen_op('+') and indir() to leave the element lvalue, around the lifetime, bounds, packed-member, unused-variable and yasc union/slice bookkeeping.
+
+**Needs.**
+1. A global array/pointer reached by `[`, whose pointee is not const, is marked possibly_written, whichever operand is the base (`i[g]`).
+2. lt_sub_n/lt_sub stack stay balanced on every path (yasc early return, depth over 8) and lt_chain is restored for the element only if the base was the chain end.
+3. fe_lval_tok, objsize_rec/objsize_ctx and the unused-part state are restored after the index expression.
+4. -Warray-bounds: index and element count are of the same base; one-past-end is allowed only for a plain `&a[n]`; unevaluated operands warn nothing.
+5. The packed-member alignment of the element is computed from the index and element size, so an underaligned element is not accessed with LDRD/STRD.
+6. The lifetime constant index lt_idx is the value of the index, and no chain is kept when the base is a vector.
+7. via_union / yasc tchain flags are taken before the index parse and applied to the element.
+8. The ab_site (-Warray-bounds=2) range [start,end] covers exactly the IR of base+index.
+
+**Checked by.**
+1. 1177-1185 looks only at vtop[-1]: for `i[g]` the sym is vtop, so the mark is NOT set here (fe_subscript has no swap); in the programs the write was still seen, so vstore/indir poisoning covers it (not proven in this function).
+2. 1261 / 1275 / 1197 (lt_sub_end decrements on both paths); 599-608 sets on=0 first, 622 checks depth.
+3. 1260, 1286, 1267-1272, 1198-1199 (unused_part_end).
+4. fe_subscript_bounds 62-90, 1158, 1224-1229; the `a+k` pointer case rests on fe_aptr matching (op.c fe_array_ptr_bounds), not on this function.
+5. 1252-1257, 1200-1214; only the constant-index case is exact, a variable index uses esize (1203).
+6. 1155-1157.
+7. 1246-1248 before the index, 1289-1295 after.
+8. NOTHING in this function for a rolled-back IR (tcc_ir_ab_site 169); 1189-1194 only.
+
+**Tried.**
+1. a1.c, a2.c: `i[g] = v`, `(i+0)[g] = v`, `&i[g]` on a static initialised array with a reader folded elsewhere: same.
+2. c2.c: 12-deep a[a[...]] and 3-D index with swapped and comma indices: same.
+3. c3.c: side effects in the index (`k++`, `i = 1, i`, `+=`) on struct members: same.
+4. b1.c: stale fe_aptr from `a+2` in an earlier scope against `((int*)w)[6]`: no false warning.
+5. b2.c, b3.c: zero-length and [1] trailing arrays, "abc"[3], &a[2][3], (a+k)[-k], sizeof(a[4]): no false or missing warning.
+6. c1.c: -fsanitize=bounds with packed array members, `i[p->a]`, vector subscript: same.
+7. d1.c: -Waddress-of-packed-member on `&p->a[i]`, nested packed element: same.
+
+**Open.**  Lines 1242-1243, 1267-1279, 1290, 1293-1294 (the yasc paths) never ran: no yasc program was written, so the union/slice/tchain conditions (7) are untested. The -Wlifetime chain (2, 6) was not run with a diag program. Needs 8 only through plain loops, none with -Warray-bounds=2 under inline expansion. Weak: the function mostly feeds warnings, and no miscompile was found.
+
 ## `unary_generic`
 
 - hash: 50c040c1a4

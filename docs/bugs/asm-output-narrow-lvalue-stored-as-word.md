@@ -57,3 +57,70 @@ Have the front end store outputs itself: give the asm a temporary of the operand
 and bit-field info into the epilog store.
 
 **Fix complexity:** M
+
+## Second way: an in-out `"+r"` operand bound to a struct's `char`/`short` member is written back as a word, filling the neighbour with the sign-extended operand
+
+program from the local review pipeline (qwen3.8-flash-next + qwen4-35b-a3b), 2026-12-09
+
+```c
+// target: asm_gen_code - condition 9 - an output bound to a narrow lvalue must not store over its neighbour
+#include <stdio.h>
+
+struct pair8 { signed char a; signed char b; };
+struct pair16 { short a; short b; };
+
+__attribute__((noinline))
+static int narrow_char_store(signed char v)
+{
+    struct pair8 p;
+    p.a = v;
+    p.b = 0x7f;
+
+    __asm__ volatile("" : "+r"(p.a) : : );
+
+    return (unsigned char)p.a + 256u * (unsigned char)p.b;
+}
+
+__attribute__((noinline))
+static int narrow_short_store(short v)
+{
+    struct pair16 p;
+    p.a = v;
+    p.b = (short)0x1234;
+
+    __asm__ volatile("" : "+r"(p.a) : : );
+
+    return (unsigned short)p.a + 65536u * (unsigned short)p.b;
+}
+
+int main(void)
+{
+    printf("%d %d\n", narrow_char_store(0x02), narrow_char_store(0x80));
+    printf("%d %d\n", narrow_short_store(0x0102), narrow_short_store(0x7f7f));
+    return 0;
+}
+```
+
+| | output |
+|---|---|
+| gcc, clang (ASan, UBSan) | `32514 32640` / `305398018 305430399` |
+| tcc -O0 (judge verdict `o0`; -O1/-O2/-Os not compared) | `2 65408` / `258 32639` |
+
+No pass is isolated: `arm-thumb-asm`, `ra`, `ssa`, `flat` disabled individually and all gated passes disabled together still print `2 65408` / `258 32639` at -O0, and irexec blames no pass (`irexec: None`); `-dump-ir-passes=all` shows the suspect pass "changed nothing visible, or it has no dump", and there is no "IR after the pass" dump.
+
+Front-end IR (`-dump-ir`, before optimizations, `narrow_char_store`) shows the neighbour field being initialized at the right byte offset and the asm operand emitted against the struct base with no width in the dump:
+
+```
+0002: T0***DEREF*** <-- T1 [STORE]          ; p.a = v
+0004: T3 <-- T2 ADD #1
+0005: T3***DEREF*** <-- #127 [STORE]        ; p.b = 0x7f, byte offset 1
+0006: T4 <-- Addr[StackLoc[-2]]
+0007: VReg? <-- T4***DEREF***               ; asm operand read
+0008: VReg? <-- #0
+0009: T4***DEREF*** <--                     ; asm write-back, no width visible
+0011: T6 <-- T5***DEREF*** [LOAD]           ; the read-back
+```
+
+The `struct pair16` function is the same shape with `T2 ADD #2` / `#4660` for the neighbour and `T9 ADD #2` for the read-back. The dump carries no btype, so the 8/16-bit width is lost exactly where the report infers ("Which step loses the 8/16-bit width (the SValue saved for the operand or its IR rebuild) is inferred, not traced"). The wrong values are consistent with a 4-byte store of the operand value: 2 → neighbour byte `0x00`, -128 (0xFFFFFF80) → neighbour byte `0xFF`, 258 and 32639 → neighbour halfword `0x0000`.
+
+Missing condition here: the same one the report states — "the output store must use the lvalue's own width" — reached through a `"+r"` in-out operand bound to an aggregate member rather than a `"=r"` output through a pointer, with no bit-field involved.

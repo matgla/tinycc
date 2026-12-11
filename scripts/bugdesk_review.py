@@ -695,9 +695,27 @@ def newest_list():
 
 # ---------------------------------------------------------------- cli
 
-def start(args):
+LAST = F + "/bugdesk-review.last"
+
+
+def interrupted():
+    """(argv, why) of the last started command when it did not end ('all done' or a triage list is its last word), else (None, why)"""
+    try: argv = json.load(open(LAST))
+    except (OSError, ValueError): return None, "no earlier run to continue"
+    try: tail = open(LOG).read().rstrip().splitlines()[-1:]
+    except OSError: tail = []
+    if argv[0] == "triage":   # a triage is done when it has written a list newer than the start
+        if os.path.exists(LAST) and newest_list() and os.path.getmtime(newest_list()) >= os.path.getmtime(LAST):
+            return None, "the last /triage finished"
+    elif tail and "all done" in tail[0]: return None, "the last run finished (all done)"
+    return argv, ""
+
+
+def start(args, remember=True):
     """the command as the bugdesk-review user unit; '' or why it did not start"""
     if ai.unit_active(UNIT): return "a review runs already (journalctl --user -u %s, %s)" % (UNIT, LOG)
+    if remember:
+        os.makedirs(F, exist_ok=True); json.dump(list(args), open(LAST, "w"))
     subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True)
     subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit=" + UNIT, "-p", "TimeoutStopSec=150",
                     "-p", "StandardOutput=append:" + LOG, "-p", "StandardError=inherit",

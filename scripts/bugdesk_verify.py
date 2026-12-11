@@ -288,6 +288,12 @@ def git(*a, **k):
     return subprocess.run(["git", "-C", TREE] + list(a), capture_output=True, text=True, **k)
 
 
+class EngineDown(Exception):
+    """the verifier's model did not answer (its server gone: OOM kill, crash) even after one restart.  Not a judgement
+    of the pack: it must not count as incomplete, nor spend the pack's one rework (2026-12-07: an OOM-killed Strata
+    turned into 'card: Connection refused' and a rework)"""
+
+
 def assess(ask, setup, it, err, run_new):
     """the verifier's judgement of one pack, nothing written yet: {bad, outcome, rejected: [(loop dir, why)],
     writes: [(path, mode, text)], new: [(slug.md, text)], readme: [line], filed: [slug], card: text or None}"""
@@ -298,6 +304,7 @@ def assess(ask, setup, it, err, run_new):
         if not os.path.exists(d + "/report.md"): continue
         k = d.split("/fsec/")[-1]
         try: kind, v = verify_report(ask, d)
+        except EngineDown: raise
         except Exception as e: bad.append("%s: verifying the report failed: %s" % (k, e)); continue
         if v["verdict"] != "accept":
             outcome.append("report of %s REJECTED: %s" % (k, v["why"])); a["rejected"].append((d, v["why"])); continue
@@ -321,6 +328,7 @@ def assess(ask, setup, it, err, run_new):
     if not err and not any("did not reach" in b or "no paths" in b for b in bad):
         try:
             card, why = write_card(ask, setup, it, reports)
+        except EngineDown: raise
         except Exception as e:
             card, why = None, "card: %s" % e
         if card and why: bad.append(why)   # the card is fine, but the verifier calls the review incomplete
@@ -342,8 +350,19 @@ def reworked(setup, it):
 def finish(eng, setup, done, lst, say=print, rework=None):
     """done: [(item, results or None, error)] of this run, in order.  rework(item, why, rejected) -> results: called once
     for a pack the verifier does not accept (incomplete, or a report rejected); the pack is then judged again"""
-    ask = lambda p, label: eng.chat([{"role": "user", "content": p}], label)
     use = lambda: (eng.use(VERIFIER), setattr(eng, "stream", rv.F + "/stream/verify/stream.txt"), setattr(eng, "effort", EFFORT))
+
+    def ask(p, label):
+        """a dead engine (refused connection, a stream cut off) is loaded again once; then EngineDown"""
+        import http.client
+        for k in (0, 1):
+            try: return eng.chat([{"role": "user", "content": p}], label)
+            except (OSError, http.client.HTTPException) as e:
+                if k: raise EngineDown("the verifier's engine failed twice: %s" % e)
+                say("verify: the verifier's engine does not answer (%s): loading it again" % e)
+                try: eng.stop()
+                except Exception: pass
+                eng.name = None; use()
     use()
     stamp = time.strftime("%Y%m%d-%H%M")
     rows, files, filed, warn = [], set(), [], []
@@ -355,7 +374,12 @@ def finish(eng, setup, done, lst, say=print, rework=None):
     for i, (it, res, err) in enumerate(done, 1):
         name = rv.item_name(it)
         say("verify %d/%d %s: reports and card" % (i, len(done), name))
-        a = assess(ask, setup, it, err, run_new)
+        try: a = assess(ask, setup, it, err, run_new)
+        except EngineDown as e:   # no verdict, no rework: the pack waits for the next verify (bugdesk_verify.py finish)
+            say("verify %d/%d %s: NOT VERIFIED (%s)" % (i, len(done), name, e))
+            warn.append("%s: not verified: %s" % (name, e))
+            rows.append("| %s | %d | - | - | not verified: %s |" % (name, len(functions_of(it)), e))
+            continue
         # USER 2026-12-06: a rework, once.  Not for what more rounds cannot mend: a failed pack, no paths, a target the
         # build does not have
         if rework and not err and (a["bad"] or a["rejected"]) and not reworked(setup, it) \
@@ -369,6 +393,11 @@ def finish(eng, setup, done, lst, say=print, rework=None):
                 res = rework(it, why.strip(), a["rejected"]) or res
                 say("verify %d/%d %s: reports and card again" % (i, len(done), name))
                 use(); a = assess(ask, setup, it, err, run_new); a["outcome"].insert(0, "reworked once")
+            except EngineDown as e:
+                say("verify %d/%d %s: NOT VERIFIED (%s)" % (i, len(done), name, e))
+                warn.append("%s: not verified after its rework: %s" % (name, e))
+                rows.append("| %s | %d | - | reworked once | not verified: %s |" % (name, len(functions_of(it)), e))
+                continue
             except Exception as e:
                 import traceback; traceback.print_exc(); use(); a["bad"].append("rework failed: %s" % e)
         bad, outcome = a["bad"], a["outcome"]
