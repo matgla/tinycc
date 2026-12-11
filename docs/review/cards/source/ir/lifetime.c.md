@@ -5054,3 +5054,42 @@ Every program also gets "'f' defined but not used" (unused static functions), wh
 The a1-a4 programs cited by the first version of this card are not in out/.
 
 **Open.**  Not tried: reassigned owned source (c3.c did not parse), a loop with the write before and after r's use, two definitions of r from different offsets, r borrowed from a pointer param's loaded member, the depth limit 6 in rs_source, a ternary source (documented as not checked), a copy of r kept after r's last use (documented as not followed). 12 programs; -O1 and up were run by the judge but the lines were only compared with the diagnostics.
+
+## `lt_dangling_check`
+
+- hash: 08febc38f2
+- status: draft
+- report: dp-var-copy-not-followed.md, dp-ternary-merge-into-var-not-followed.md, dp-frame-address-in-local-memory-not-followed.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Warns when a local's address is returned through a pointer variable, or stored through a parameter or into a global that outlives the frame.
+
+**Needs.**
+1. Every VAR that can hold a frame address is in c.vars (pre-pass).
+2. A copy, cast or offset of a followed VAR is itself followed.
+3. A temp's frame state survives into the blocks that read it (`?:` joins).
+4. A frame address stored in memory (local struct member, array element) is followed when loaded back.
+5. A store of a non-frame value clears the item; a compare clears only the compared address.
+6. The dataflow reaches a fixpoint over the loop/back edges and every 32-item chunk.
+7. A global is reported once, only if it still holds the address at a real function exit (not main, not noreturn).
+
+**Checked by.**
+1. lifetime.c:8756 only for dest of an instruction with `frame`.
+2. NOTHING (8726 follows TEMP sources only): dp-var-copy-not-followed.md
+3. NOTHING (dp_value 8458 tgen==gen): dp-ternary-merge-into-var-not-followed.md
+4. NOTHING (dp_loc 8511 follows SYMREF globals only; a LOAD through a vreg lvalue gets no state, 8614): dp-frame-address-in-local-memory-not-followed.md (`s.p = &x; return s.p;`, out/a3.c f4; a3.c f5 `a[k&1]` is silent in gcc too).
+5. 8642-8645 for vars; compare clear: NOTHING (8659-8673 clear p on a compare with any frame address, not only the one p holds: open docs/bugs/dp-compare-clears-on-any-frame-address.md).
+6. 8783-8802 fixpoint loop; chunk loop 8777.
+7. 8680-8695, 8764.
+
+**Tried.**
+- if/else assignment of two addresses, loop assignment, p=p in loop: reported (c2.c, a4.c f7).
+- 60 pointer variables, chunk 2 (d2.c): reported.
+- `p += k&1`, `x + (k&1)`, `&x[k&3]`: reported (b1.c g3-g5).
+- store of a copy to a global after the copy: missed (d1.c s1, same cause as 2); direct `g = p`: reported at line 13 (d1.c s2; its expect comment sits on line 14, the program's slip, gcc warns at 13 too).
+- casts/offsets of a followed VAR (a2.c f2, b1.c g1/g2, c1.c h1-h3): missed, cause 2. `?:` (a4.c f6, e1.c w2): missed, cause 3.
+- `q = p; *q = 5; return p;`: reported (e1.c w1).
+- `(unsigned long)p | 0` round trip: reported (e1.c w3).
+
+**Open.**  Inlined callees at -O1+ (call result borrow) and the yasc `borrows` annotations were not attacked; ASSIGN of struct values holding pointers not tried. 12 of 40 programs used. The root causes of the three reports were read from the code and the -O0 IR, not confirmed by a patch. (Verified 2026-12-11 by claude-opus-5-5: verdicts in fsec/r1.verdicts.)

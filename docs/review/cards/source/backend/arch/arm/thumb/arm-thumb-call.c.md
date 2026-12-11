@@ -1825,3 +1825,49 @@ A user definition of `fmin`/`fminf` next to `@min` is untested. Hardware-FPU con
 - No program found where dest allocation pushes a scratch (condition 4) or where the buf scratch is r12 (condition 1).
 - The long long result (c3 f) was fine at all levels but the 64-bit dest kind was not tried further.
 - The new bug is wrong at every level (verified: -O1/-O2/-Os print 696262678 / 0 for d1.c).
+
+## `tcc_gen_machine_block_copy_mop`
+
+- hash: 6569585f20
+- status: draft
+- report: strcpy-block-copy-unaligned-source-symbol.md, cprop-load-redundant-over-block-copy.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Emits the copy of `size` bytes from a rodata symbol (+addend) into a frame slot: LDM/STM or LDR/STR in scratch registers below 64 bytes, above that r0/r1 plus the stub, unrolled LDM/STM or a loop, with a byte tail.
+
+**Needs.**
+1. `size > 0`, and the source is a valid symref.
+2. The source address (symbol + addend) is a multiple of 4 when LDM/LDRD/word copy is used.
+3. The destination frame offset is a multiple of 4 when LDM/STM is used.
+4. Small path: the pointer and data scratch registers are distinct, and are saved and restored whatever PUSH does to SP.
+5. Small path: after the LDM/STM chunks and the single-word loop, the byte tail starts at the right offset (pointers advanced by writeback or by the loop, which stops on its last word).
+6. Large path: r0-r3, IP and LR hold nothing live (the allocator treats the op like a call); LR is saved in a leaf function.
+7. Large path: the loop and stub forms copy exactly `size` bytes, tail by bytes, with the loop branch in range and the literal pool not flushed inside the loop.
+8. No byte past `size` of the destination is written (strcpy fold).
+9. The STR/LDR cache must not elide an LDR/STR of the single-word loop, and must be told that the copied slot changed.
+10. Callers' IR facts: the op writes memory, so passes must treat it as a store into the slot.
+
+**Checked by.**
+1. 4558-4564.
+2. Large path: 4582 (`frame_offset`, `addend` only, not the symbol address; falls back to memcpy, 4587-4596). Small path: NOTHING (strcpy-block-copy-unaligned-source-symbol.md covers the symbol address). str_strcpy.c: strcpy_prepare checks the addend; bci_image_sym aligns images to 4.
+3. Small path: NOTHING in this function; str_strcpy.c: strcpy_prepare and block_copy_init.c check `offset & 3`.
+4. 4608-4611, 4629-4634 (exclude masks), 4687-4690 (restore order).
+5. 4678 (`tail_off`), traced for nwords 0-6 by hand.
+6. ssa_opt_arm.c / ra_build_call_prefix (not read); 4579-4581 for LR. Ran in a leaf function at sizes 63-513 (e1.c): same.
+7. 936-945 (range check 943), 937 (pool reserve), 963-967. Loop form (over 128 bytes with a stub, or above 16 words) ran in e1.c: same.
+8. 4675-4683, 963-967: bytes; tail ran for strcpy sizes 1-513.
+9. NOTHING: nothing here tells the cache about the slot written through r_dst; only the ones that ran were tried (h1.c t2 gives the right output; h1.c t1 is the cprop bug).
+10. NOTHING in this function. It is false in ssa:cprop: new bug cprop-load-redundant-over-block-copy.md.
+
+**Tried.**
+- 2: d1.c (sizes 1-65, `aligned(4)` dest): same, 57 of 75 lines. Dest byte arrays at odd offsets cannot reach the op: strcpy_prepare declines them (the IR showed offset -22).
+- 3, 5: d1.c, f1.c (bci struct inits with 2-64 words, pointers, leaf and non-leaf): same.
+- 6, 7, 8: e1.c (strcpy of 63-513 byte literals in a leaf function with 6 live values): large path ran, same.
+- 9: h1.c t2 (store, strcpy over it, reload through memcpy): right output. h1.c as a whole judges hit: its t1 (16-byte buffer, strcpy of 14 chars, p[0] reloaded) is cprop-load-redundant-over-block-copy.md (`TCC_DISABLE_PASS=ssa:cprop` repairs it), reduced in bc_cprop.c (hit).
+
+**Open.**
+- Lines 4587-4596 (memcpy fallback) and 4661-4664 never ran and no producer reaches them (both producers check `offset & 3`); not exercised.
+- ra_build_call_prefix (condition 6) and the strldr cache invalidation (condition 9) not read.
+- Hard-float, text_and_data_separation not tried.
+- Weak: about 12 of 40 programs, almost all through strcpy and struct init; memcpy of a const array and the stack-const-string source (ir_opt_eval_stack_const_string) not tried.

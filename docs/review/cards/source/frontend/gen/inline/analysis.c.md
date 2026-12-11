@@ -1078,3 +1078,54 @@
 - 3: out/a2.c g(): same.
 
 **Open.**  Every NOTHING above is a reading of the source, not a confirmed miscompile (the programs that reach it are `same`); whether a read-only decision on `arr[1] = ..` or `s.b = ..` actually produces wrong code depends on how the replayed body is compiled (the "VAR-to-VAR IR pattern" concern), which I did not establish. Not looked at: tok_get, nested_has_genuine_capture, decl.c inlining path.
+
+## `guard_head_scan`
+
+- hash: 97c869d6a9
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Returns a replayable "guard head" token string (`{ prefix; if (cond) self(params); }`) when the saved body of a static void function is `{ effect-free local decls/assignments; if (cond) { work } ;/return;/forward-goto/label tail }`, plus the head's free names; NULL otherwise.
+
+**Needs.**
+1. The body is exactly prefix + one `if` without `else` + a tail that does nothing, so skipping the call when `cond` is false loses nothing.
+2. The prefix initialisers and `cond` write nothing, call nothing and have no side effect (no `=`, `++`, `,`, call, volatile access), so evaluating them in the caller and again in the callee is unobservable.
+3. Every parameter is a named, non-volatile, non-array, non-VLA int/short/byte/bool/pointer (at most 15), so `self(params)` passes exactly the values the head saw.
+4. The head contains no `self` name and no `__func__`/`__FUNCTION__`.
+5. Every free name read by head means the same thing when replayed in the caller (file-scope binding; shadowing is checked by the caller with `free_names`); a leading name is a declaration only if it is a file-scope typedef not rebound by a param or local.
+6. A head local never takes the name of a parameter or `self`.
+7. Tail labels/gotos: only forward gotos, each resolved by a later tail label (no loop, no goto into work).
+8. Arrays/limits: tk[], params[], locals[], free[], labels[] never overflow; tk[i+1], tk[cond_close+1], tk[k+2] are in range.
+9. The function returns void (a `return;` tail is valid and no value is lost).
+10. A head local is a plain scalar/pointer/struct object with no array, VLA, `static`, attribute, `typeof`, braces.
+11. The head's tokens do not name a label of the callee (`&&label` in cond) that the caller does not have.
+12. The test reads no volatile pointee (the call repeats the test, so a volatile read would be done twice).
+
+**Checked by.**
+1. 2045 (`{ ... }` spans all), 2052-2081 (prefix shapes), 2083-2090 (`if (` cond `) {` ... no else), 2093-2119 (tail).
+2. 1929 (default rejects `=`, `++`, `--`, `,`, `?` aside), 1905 (call), 2057 (braces), 2067/2077 (only `local = expr;`); volatile *variables* only by function.c:1759 (`!ir->func_has_volatile_access`), not here.
+3. 2021-2023.
+4. 2039 (`t == self`), 2021, 1868.
+5. 1873-1878 (free names recorded), 2007-2010 (typedef test), caller guard_head_captures_local (analysis.c:2183) and call.c:2873.
+6. 1960.
+7. 2100-2119 (`seen` rejects a backward goto, `npending` must be 0).
+8. 2021 (nparams), 2039 (n), 1876 (free), 1960 (locals), 2102/2109 (labels), 2083/2100 for tk bounds; tk[cond_close+1] relies on guard_match(…,0)==n-1 (2045).
+9. NOTHING here; caller inline_body_guard_head (analysis.c:2159).
+10. 1992 (only `*` and type keywords between names), 2057, 2071.
+11. NOTHING in this function (`&&` is TOK_LAND, accepted by TOK_ISCOND at 1899, the label name becomes a free name); call.c:2873 has `has_addr_of_label`/`func_has_label_addr` which I did not trace.
+12. NOTHING here; function.c:1759 covers it through the IR flag.
+
+**Tried.**
+- 2 (pointer-to-volatile read twice): not tried as a program; a double read is unobservable on the host/QEMU judge.
+- 5 (shadowing by the caller's locals, enum, typedef, struct tag, head local names equal to caller names, params named like caller locals): a2/a4/a5/a6/c1/c3 same, replay ran (lines 2125-2153).
+- 3 (narrow/bool params, args with side effects, 7 params, args in `?:`, `for` increment, comma): a1, c1, c2 same.
+- 7/8 (forward goto chains, `else ;` etc.): a3, a5 same.
+- 11 (`&&done` in cond, caller with and without its own `done`): a7, a8 same (head built, no miscompile; presumably the call site refuses).
+- A pointer-to-VLA parameter (`int (*a)[n]`) is not excluded by 2021 (VT_VLA is tested on the parameter, not its pointee) but tcc -O0 already miscompiles such a function (b1.c HardFaults, a2.c wrong output; judge `o0`): docs/bugs/vla-pointer-parameter-row-size-never-computed.md (row-size slot of a pointer-to-VLA parameter never written), not guard-head specific.
+
+**Open.**
+- Weak: the checks all held; no new bug. Never reached by any program: 2023 (param rejection), 2040, 2046, 2058, 2062, 2068, 2074, 2077-2079, 2084, 2087, 2090, 2097, 2118, 2121 (the rejection paths), so the NULL returns of the scanner are untested by my programs; only the accepting path ran.
+- Whether the pointee-volatile pointer param with an exact volatile double read is exposed was not tested (not observable on the judge).
+- Not traced: how call.c refuses a head with `&&label`; yasc `TOK_PACK_REPLAY` handling at 2037.

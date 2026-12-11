@@ -865,3 +865,54 @@
 **Tried.**  nothing
 
 **Open.**  nothing
+
+## `fmt_directive`
+
+- hash: f6ec6f23ac
+- status: draft
+- report: format-printf-length-flag-precision-validity-unchecked.md, format-scanf-m-flag-ignored.md, format-wide-string-argument-unchecked.md, format-scanf-dollar-operand-used-twice-not-warned.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Reads the next directive of a format string (printf, scanf, strfmon, strftime): skips flags, width, precision, `$` numbers and length modifier, classifies the conversion, warns on malformed directives, and registers the arguments it takes (`*` first) through fmt_use; returns 0 at the end or when the check stops.
+
+**Needs.**
+1. `%%` and text between directives are skipped without consuming an argument.
+2. Flags, width, precision and `*`/`N$` are scanned to the right place, also at the end of the string (no read past NUL).
+3. The length modifier is one the conversion takes (printf: h, hh, l, ll, L, j, z, t only with fitting conversions).
+4. The flags/precision used are ones the conversion takes; no repeated or contradicting flags.
+5. scanf `m` selects `char **` instead of `char *` and is invalid on other conversions.
+6. `*` arguments are consumed before the main argument, in order; `N$` and sequential numbering are not mixed.
+7. A conversion that takes no argument (`%m`, scanf `*`) consumes none.
+8. Unknown or missing conversion characters are said and stop the check.
+9. `[` sets in scanf are skipped to their `]`, honouring `^]`.
+10. The line of a warning is the line of the argument concerned.
+11. The `$` operand number is in range and recorded as used; overflow of the number is caught.
+12. The argument type matches the conversion (done in fmt_type_ok, which this function drives through cur_*).
+
+**Checked by.**
+1. 776-788
+2. 820-843 (the `i && *p++ != '.'` step is undone at 827); end-of-string 881 (and fmt_dollar 694)
+3. NOTHING (854-880 only parse; only the type check later reads lm)
+4. NOTHING
+5. NOTHING (851-852 drops the `m`)
+6. 915-916, 934; fmt_dollar 707-711, 834-837
+7. 917-925
+8. 881-891
+9. 892-906
+10. 790
+11. fmt_dollar 712-726 (n capped at 100000)
+12. fmt_type_ok (called from 916/936); wide pointers: NOTHING (accepts any pointer)
+
+**Tried.**
+- 3: out/a1.c `%hs %hf %lp %llc` with correct arguments: no warning, gcc warns (report: format-printf-length-flag-precision-validity-unchecked.md)
+- 4: out/a1.c `%#s %+s %0p %.c %.p %--d %0-d "% +d"`: no warning (same report)
+- 5: out/a2.c `%ms` with char *, `%s` with char **, `%md`: no warning (format-scanf-m-flag-ignored.md)
+- 12: out/a3.c `%ls`/`%S`/scanf `%lc` with char*, double*, int*: no warning (format-wide-string-argument-unchecked.md)
+- 6, 11: out/a4.c, out/c1.c `$` and `*` mixes, `%1$*2$d` with double, out of range, `%99999999999$d`, unused/skipped numbers: same messages as gcc
+- 1, 2, 8: out/b2.c `%5%`, `%`, `%l`, `%d%`, `%y`, `%1$y`, strfmon `%=*i %^+10#5.2i %Ln`: warnings as gcc (text differs in places)
+- scanf ranks and `%n %p %5c %[a-z] %*d`: out/b1.c, same as gcc
+- 9: `[` sets only exercised through `%[a-z]` and `%m[a]`; not `%[^]]`.
+- Verifier: a4, b1, b2, c1 first judged o0 only through wrong expect marks (a4 line 9 is a valid format, gcc and tcc silent; b1 23/27, b2 22/23, c1 23 are warned by gcc and tcc alike but carried no mark); marks corrected, all four judge same.
+
+**Open.**  Strftime and `%[^]...]` paths and the 'I' flag barely run. scanf "used more than once" (`%1$d %1$d`) is not warned (gcc does): format-scanf-dollar-operand-used-twice-not-warned.md (verifier, out/d1.c, o0). The `%hhu` message names `unsigned int` where gcc says `int`.  Weak on the strfmon branch.

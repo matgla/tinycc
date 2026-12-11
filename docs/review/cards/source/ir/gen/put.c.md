@@ -4,54 +4,43 @@
 
 - hash: 43668eb004
 - status: draft
-- report: anon-union-member-not-marked-union.md
-- by: claude-sonnet-5-5, 2026-12-03
+- report: struct-copy-int-chunks-marked-nonpointer-writes.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: rewrites
 
-**Says.**  Appends one IR instruction (op, dest, src1, src2) to the function's IR, fixing operand types, alias marks and vreg
-flags, or instead splices the new ASSIGN into the previous instruction by renaming that instruction's TEMP dest (coalescing).
+**Says.**  Appends one IR instruction (op, dest, src1, src2) to the pool; may instead emit a soft-float call, or fold an ASSIGN from the previous instruction's TEMP into that instruction by rewriting its dest. It returns the index.
 
 **Needs.**
-1. Code that is off (nocode_wanted without only CODE_OFF) emits nothing, and no state is touched.
-2. The coalesced ASSIGN: the TEMP is defined by the previous instruction and read only by this ASSIGN.
-3. The previous instruction really has a dest (an op with no dest must not be taken for one: its "dest" would be its src1).
-4. No jump can land on the ASSIGN that is dropped (basic_block_start / is_jump_target), and the previous instruction is in the same block.
-5. Width and signedness of the renamed dest: the previous instruction now writes the variable with its own btype/unsigned (only 64 vs not 64 is compared).
-6. A dest slot written at a sub-offset (complex halves) is not renamed to the bare vreg.
-7. IROP_AUX_ALIAS_PTR is set only for a write of a non-pointer scalar (non-bitfield, non-union-member, strict aliasing on) and a read of a pointer object, so that LICM and load_cse may ignore it: every legal way to reach the same bytes (union member, any spelling) must clear it.
-8. A struct operand at a frame offset beyond the int16 reach is named through its address (src operands only).
-9. A scalar dest's vreg type flags (fp, 64-bit, complex) follow the dest type; a STORE dest vreg (address) does not.
-10. The pool operands are appended in order dest, src1, src2 and operand_base matches; the array grows before use.
-11. The soft-float substitution returns without emitting an instruction exactly when a call was emitted instead.
+1. The ASSIGN that is folded away is not a jump target or the start of a block (no hidden entry, no label between the two instructions).
+2. The previous instruction's TEMP dest has no other reader (folding removes its definition).
+3. Folding changes no value: the previous instruction writes the new dest's full width and type (narrow char/short/bool dest, float vs int, sub-slot of a complex).
+4. A dest that is a negative-vreg stack slot gets the ASSIGN's tag, offset and btype.
+5. A LEA of src1 marks src1's vreg address-taken (line 371-374).
+6. The alias-class bit goes only on pointer reads and non-pointer scalar writes, never on union members or aggregate-copy chunks.
+7. A far (more than 32 KiB) struct operand is rewritten so that its offset is not truncated.
+8. dest->type is set so the vreg's float/64-bit/complex flags are right.
 
 **Checked by.**
-1. put.c: 166.
-2. NOTHING in this function (the TEMP's single use is a frontend convention; basic_block_start helps only for jumps). Callers: block-level temps do not cross statements; elvis, statement expressions, ?: tested.
-3. put.c: 458 guards only the write, not the decision to drop the ASSIGN (return pos - 1 at 464 with can_coalesce true); an op with has_dest == 0 could present src1 as prev_dest. NOTHING for the decision.
-4. put.c: 379 (basic_block_start) and 244-248 (is_jump_target on the new slot, discarded on coalescing). Set together by ir/gen/jump.c: tcc_ir_backpatch_to_here and block.c labels; gjmp_addr_acs (suppress.c: 83) and tcc_ir_backpatch to "here" set only next_insn_is_jump_target, not basic_block_start.
-5. put.c: 394 (64-bit only), 442 (STACKOFF slots). Narrow vregs: NOTHING here; the frontend casts first (vstore.c: force_charshort_cast).
-6. put.c: 403-404.
-7. put.c: 119, 113 and the frontend's union_member (unary.c: 907). BROKEN for anonymous unions: bug report.
-8. put.c: 52-54 (src only; a far struct dest is not handled here, dests go through STORE/BLOCK_COPY).
-9. put.c: 304-321.
-10. put.c: 224-234, 249, 337-361. The realloc doubles once: it assumes one put adds at most one instruction (true).
-11. put.c: 216-219 (ir_put_soft_call_fpu_if_needed's result).
+1. line 379-383: basic_block_start suppresses folding. Its setters are outside this function (not read).
+2. NOTHING (line 406 only checks that the TEMP is the previous dest and that src1 is not an lval)
+3. line 394 (64-bit width only) and 403 (sub-slot only). Narrow width is NOT checked here; I have not found the caller that guarantees it.
+4. line 435-443
+5. line 371-374
+6. line 119, 113 (union_member, no_strict_aliasing). Aggregate chunks: open report.
+7. line 52-74 (ir_put_far_struct)
+8. line 263-321
 
 **Tried.**
-- 2: elvis chains `(a+b) ?: c`, statement expressions with labels and goto, ?: with assignments in both arms, do/for/switch: out/a1.c, b2.c, e1.c, same.
-- 3: could not construct a program where the previous instruction has no dest and the temp is the same; ASSIGN is always emitted right after the op that makes its temp or after a JUMP (whose dest is an immediate).
-- 4: loop heads / labels followed by an ASSIGN from a temp: e1.c (label inside a statement expression), same. Not found a temp that crosses a gjmp_addr_acs target.
-- 5: signed/unsigned char, short, bool, float/double, long long to int, bitfields on registers, address-taken locals, struct members, volatile: out/a1.c, b1.c, b2.c, same.
-- 6: complex halves written separately (__real__/__imag__) float and double: b1.c f5, same.
-- 8: locals and by-value parameters behind a 40000 and 50000 byte array: out/f1.c, same.
-- 9: 64-bit/float locals address-taken: b1.c f4, same.
-- 1, 10, 11: not attacked separately (soft float exercised by out/a1.c f5 (lines 214-218 ran there)).
+- 2: `y = x = a+b` and `(x=a+b)` used twice, comma and ternary results, chained assignment (a2.c, a4.c): same.
+- 3: narrow dests (uchar, short, bool, schar) as vregs, array elements, struct fields, and address-taken (a1.c, b1.c, c1.c): same.
+- 3: float/double/long long/complex mixes, `__imag__` on a complex local and param, hard-float ABI (a3.c, d1.c, d2.c): same.
+- 1: ternary, switch, do-while, goto loops, joins (a2.c). The computed-goto program was rejected by the judge for another reason (a4.c, first version) and the rerun with it fixed gave same.
 
-**Open.**  Lines never run by any program: 167 (init_self), 179-180 (yasc volatile call), 185-190 (-b), 202-203 (-Wlifetime), 231-232 (OOM),
-257-258, 265-279 (dest type 0), 292, 319, 345-346, 357-358, 373 (LEA), 437-439 and 442 (coalescing into a vreg<0 STACKOFF dest;
-the ASSIGN callers I found all give dest vr >= 0, only longlong.c/cast.c pass others), 447-453 (dead: can_coalesce requires width_match).
-Other union spellings (struct inside anonymous union, array of anonymous-union structs) are the same bug, not tried one by one.
-The pointer-through-member-pointer case (`uintptr_t *q = &w->u; *q = ...`) gave "same" (out/c1.c f5) but is not guaranteed by the standard.
+**Open.**
+- Lines 437-439 (negative-vreg dest with STACKOFF), 447-453 (width-mismatch branch) and 265-279 never ran in 12 programs. 447-453 looks dead: can_coalesce requires width_match.
+- Lines 172-173, 179-180, 185-190 (init_self, yasc vcall, -b) and the soft-float path 214-218 were not exercised.
+- Not read: the setters of basic_block_start and prevent_coalescing, and svalue_to_iroperand.
+- Weak: the code ran, but narrow and TEMP-reuse cases hit only the common path.
 
 ## `ir_ensure_sym_registered`
 

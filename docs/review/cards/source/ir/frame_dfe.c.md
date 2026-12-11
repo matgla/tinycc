@@ -1172,3 +1172,42 @@ Overlapping memmove inside one array (e1.c m1/m2) and objects at partial offsets
 - 5/6: constant mixed with variable index on one object (f1), address escaped through a call or a second pointer (f2, g2), conditional pointer choice: same; the poison and escape paths ran.
 
 **Open.**  Weak: only about 10 of the 56 lines of failure paths ran (513-514 off-fit reject and 527 never ran, 482 only partly). The shape that reaches it is narrow: a big struct initialised from a const image, then constant-index stores through a TEMP. The STRUCT-btype 16-bit offset path was not reached. A pass that later makes the index non-immediate (e.g. after a pointer-in-frame spill) was not tried. 18 programs; a1/b1 reached it (32 lines) but were refused before the rewrite.
+
+## `dfe_split`
+
+- hash: d5d555f538
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  For each non-escaped frame object of span >= 16, merges the 8-byte-rounded ranges of its live accesses and splits its frame record into one record per referenced range plus unreferenced gap records (relayout later drops or packs them); returns the piece count.
+
+**Needs.**
+1. Every live access (not dead, not a gone copy) contributes a range that contains all bytes it can touch, including the copy range for DFE_COPY/CSRC.
+2. A pointer-derived access also keeps its root offset (base) in the same piece as the bytes it reaches.
+3. Overlapping ranges are merged, so no access straddles two pieces; touching ranges may stay separate, which is only safe if nothing straddles the boundary.
+4. Ranges lie inside [0, span): lo >= 0, lo <= hi <= span, so `covered` and the gap sizes are not negative.
+5. Pieces and gaps tile [0, span) exactly: no byte lost, none twice, flags and scope_start kept.
+6. The first piece reuses the original record, re-fetched after dfe_add_rec reallocates frame_objs.
+7. A piece keeps the alignment its contents need (8-byte lo/hi, but base may be only 4- or 1-aligned; flags copied unchanged).
+8. Objects that are escaped, or have no live access, are left alone (the latter for relayout to drop); frame_index_objs is invalidated when any split happens.
+9. rng, head and next are sized for nobj, nacc and the range count, and are freed.
+
+**Checked by.**
+1. 1520 (dead), 1526 (gone), 1527-1531 (copy range); how the accesses are built is in another function, not looked at.
+2. 1534-1537.
+3. 1554-1567 (sort, then `<` against the running end).
+4. NOTHING (hi is clamped to span at 1540; lo is not clamped, and the lo >= 0 and lo <= span bounds rest on dfe_add and the callers).
+5. 1584-1612 (`at` advances to hi; gaps at 1587; the last pass at r == m emits the tail up to span).
+6. 1592, 1603 (rec re-read), 1582 (flags read before).
+7. NOTHING (flags copied at 1593/1604/1597/1608; lo/hi are rounded to 8 relative to ob->start).
+8. 1513 (escaped, no head, span < 16), 1552 (nr == 0), 1618.
+9. 1502-1509, 1542-1546, 1614-1616.
+
+**Tried.**
+- 4: c1.c, a1.c: the split did not run in them (missed); nothing negative reached in the others (a2-a4, b1-b3, c2, c3, d2, d3 all same).
+- 7: c2.c: char buffer, two 8-byte memcpy at 16 and 56 with a 1-byte neighbour: same. Over-alignment of a piece (inherited flags with 16-aligned content split at 8) is unobservable without taking the address, which escapes.
+- Split shapes: structs with int, double, long long members and gaps (a2, a3, a4, b2, b3, c3), memset/memcpy partial ranges (b2, c3, d3): all same, 68-78 of 89 lines ran.
+
+**Open.**  Line 1537 (base above hi) never ran; 1535-1536 (base below lo: a pointer-derived access whose root lies below its bytes) ran in a4.c, b2.c, d3.c, 1541 (clamp to span) in b2.c, 1561 (partial overlap extend) in a4.c, b2.c, c3.c, d3.c, 1521 (dead access) in b2.c, all `same` (verifier's correction 2026-12-11: the draft said these never ran). Lines 1553 (no live access) and 1575-1578 (debug print) never ran. a1.c, c1.c, d1.c were missed; b4.c and d4.c unclean (hosts disagree). Accesses whose range lies past span (not valid C) were not tried. The code that builds acc ranges (dfe_add, the TEMP follower at 640-760) and relayout were not reviewed.

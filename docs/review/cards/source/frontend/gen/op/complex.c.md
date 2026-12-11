@@ -236,3 +236,41 @@
 - b1.c, c1.c: narrow by-value params wrong, via pointers right. Verified 12-11: a narrow complex as the only parameter, compared with a local, is right at -O0/-O1; the second parameter is read one register off: docs/bugs complex-narrow-int-argument-size-differs-caller-callee.md, not this function.
 
 **Open.**  Only -O0 verdicts seen (all o0); root causes unverified by reading; levels above -O0 not compared.
+
+## `gen_complex_float_cmp`
+
+- hash: d9fbc3752d
+- status: draft
+- report: complex-eq-real-operand-no-imag.md, complex-int-cmp-ternary-operand.md, complex-select-value-used-as-address.md, complex-narrow-const-parts-zero-extended-in-compare.md, complex-cmp-int-const-operand-imag-dropped.md, complex-int-with-floating-operand-not-converted.md, complex-ll-times-imag-unit-garbage.md, complex-float-cmp-int-complex-const-operand-misread.md, complex-llong-const-op-const-lowered-as-scalar.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Rewrites complex floating `==`/`!=` into component-wise scalar compares of the real and imaginary parts, joined by `&` (==) or `|` (!=).
+
+**Needs.**
+1. Both operands are complex of the right element type; a real or integer operand is first made a (value, imag) pair.
+2. A constant operand yields the correct real and imaginary constants (float packed in c.i, double/ld in c, integer: both parts).
+3. A non-constant operand is an lvalue in memory so that the `+elem_size` offset reaches the imaginary part; call results/ternaries must be spilled first.
+4. Each operand's own element size is used for the imaginary offset (mixed float/double/ll).
+5. Scalar gen_op compares promote mixed element types correctly; NaN gives false for ==, true for !=.
+6. The first compare's result does not stay a pending flag that the second compare clobbers; the stack ends with one int.
+7. Operand side effects/addresses are evaluated once.
+
+**Checked by.**
+1. op.c:1047 sets VT_COMPLEX on a real operand only (no imag materialised): NOTHING (known report complex-eq-real-operand-no-imag).
+2. complex.c:186-191, 219-223: NOTHING for integer-complex constants: the packed c.i is converted as one value for the real part and the imaginary part is 0 (new bug complex-cmp-int-const-operand-imag-dropped); float/double constants 199-202, 213-214: tried, same.
+3. NOTHING; a call result is an lvalue (sret slot) and compares right (verified with `mk` built from `1.0i`); ternary/select operands are known reports (complex-int-cmp-ternary-operand, complex-select-value-used-as-address).
+4. complex.c:169-170, 298, 311.
+5. complex.c:283, 315 (gen_op); NaN tried.
+6. complex.c:285-286 (vswap), 318.
+7. NOTHING beyond vdup/vpushv copying the lvalue; tried.
+
+**Tried.**
+- a1.c: float/double/mixed variable and constant (either side) compares, NaN in each part, const-vs-const: same (a1 only missed int-const lines 189-190, 221-222).
+- a2.c: `*nxt(p)==*nxt(q)`, array elements, loops, && / || / nested compares: same; its O0 differences: t8 is `mk`'s `i*1i` (complex-int-with-floating-operand-not-converted), t10/t11 the `(5LL<<35)*1i` constant (complex-ll-times-imag-unit-garbage).
+- a3.c/b1.c: int-complex const vs float/double: wrong (complex-cmp-int-const-operand-imag-dropped). b4.c and a3 e7: their constants (`3LL+4LL*1i`, `(5LL<<35)*1i`) are `_Complex long long` and already garbage (complex-ll-times-imag-unit-garbage).
+- c1/b2: function-call results: wrong only because `mk` builds `r+i*1i` (double * _Complex int, complex-int-with-floating-operand-not-converted); with `1.0i` right (opus check). The call-result report is a duplicate of that.
+- c2/f1/g1/g2/b3: ll complex vs float/double complex: the o0/hit differences come from `7+(5LL<<35)*1i` (constant op constant with a `_Complex long long` result, garbage at every level; complex-ll-times-imag-unit-garbage). h1.c builds L by parts: same.
+- d*, e*, f2, h1: ll vs float/double variable compares: same.
+
+**Open.**  Not examined: long double complex (LDOUBLE_SIZE==16 branch is x86 only), hard-float ABI, g2's -O1 second-call difference attributed to the garbage L by inference (h1 is same), narrow-int constants (known report). About 28 programs used.

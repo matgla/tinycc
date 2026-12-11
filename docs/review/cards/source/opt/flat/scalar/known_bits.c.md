@@ -1195,3 +1195,39 @@
 - 1, 5: scalar 64-bit locals with constant compare (out/d1.c): same.
 
 **Open.**  Lines 410, 428, 433, 436-440 (INT64 slot read, never ran in any program), 443-444, 448-453 (narrow slot read ran only in the b1/c1 programs) were reached little or not at all: the INT64-lval and the TEMP-with-stored-width paths are effectively untested here, so this card is weak. Callers 994/998 (kb_const_compute) and the CMP fold at 1719 were not reviewed. No new bug found.
+
+## `kb_compute`
+
+- hash: 0aec28de17
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Given the known-zero/known-one masks of the operands of AND, OR, XOR, SHL, SHR, SAR (count fully known), ASSIGN, LOAD, ZEXT, ADD, SUB, it returns the masks of the 32-bit result and 1 if any bit is known.
+
+**Needs.**
+1. AND/OR/XOR transfer functions are sound for any consistent (kz & ko == 0) input; an operand with no knowledge is passed as 0/0.
+2. SHL/SHR: count fully known and 0..31 (counts >= 32 never arrive); vacated bits are known zero.
+3. SAR: vacated high bits take the sign bit's knowledge, and are unknown when the sign is unknown.
+4. ASSIGN/LOAD/ZEXT: copying a's masks is right only if a's masks already describe the dest's width (no bits above the source width left claiming a wrong value; ZEXT must clear the bits above the source width).
+5. ADD/SUB: the ripple stops at the first unknown bit/carry, SUB = a + ~b + 1 with the b masks swapped; everything above the stop is unknown.
+6. The 32-bit result is valid for the dest's type: the caller truncates/extends to a narrow (INT8/INT16) or 64-bit dest.
+7. The return value says "some bit known", not "all"; the caller checks for the full-constant case itself.
+
+**Checked by.**
+1. 654-665 (formulas); unknown operands zeroed in known_bits.c: kb_dest_scalar_compute (1266-1267 AND/OR/XOR, 1321-1322 ADD/SUB, 1352 shifts).
+2. 668-669 (count must be known), 670 (&31), 678-680, 696-698; caller 1347 restricts amt to 0..31 and folds amt>=32 SHL/SHR itself (1331-1346).
+3. 715-722.
+4. NOTHING for ZEXT (729-730 copies a unchanged; width truncation only exists for LOAD, kb_apply_load_width, 1253-1254 in the caller).
+5. 742-766.
+6. NOTHING in this function (dest width is not a parameter); the caller's 1363-1387 builds an imm32 of dest_btype from dko (1376-1377) without truncation to the dest width.
+7. 774 and caller 1366-1370.
+
+**Tried.**
+- 4: ZEXT/ASSIGN of a narrow value whose 32-bit kb exceeds the width (uchar x+100 casts, uchar <<4, short +1000, schar +100, via masked temps; out/a2.c, b1.c, b2.c, e1.c same, a1.c missed: no ADD/SUB/shift reached): the front end puts a width truncation in the IR before the kb sees it, and several programs did not reach ADD/SUB at all because VAR operands carry no kb (out/c1.c: missed the carry loop).
+- 5: ADD/SUB with partially known low bits, carry out of the known region, SUB with constant lhs (out/d1.c): same, loop 741-772 ran.
+- 3: SAR with known/unknown/zero sign (out/d2.c): same.
+- 6: 64-bit low-word ADD/SUB chain (out/f1.c): same.
+
+**Open.**  Weak: the narrow-dest condition 4/6 is attacked, not guarded, but the front end's casts hid it in every program. ZEXT from INT8/INT16 temps with unclean upper kb was not reached (needs an IR where ZEXT's src is a narrow temp that kb marks with high bits). SHL/SHR/SAR n==0 branches (673-674, 691-692, 709-710) never ran. Callers' 64-bit paths (1098) only partly reviewed.

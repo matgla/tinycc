@@ -65,55 +65,45 @@ gives the whole class one register.
 
 ## `ra_resolve_phis`
 
-- hash: 16cac1a116
+- hash: 29ff33ad0c
 - status: draft
-- report: none
-- by: claude-sonnet-5-5, 2026-12-03
+- report: switch-table-phi-copy-lost.md, guard-collapse-cleanup-under-switch-table.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: rewrites
 
-**Says.**  Replaces the phi nodes in ssa->block_phis by ASSIGN copies at the end of each predecessor block (a parallel copy per
-edge, cycles broken with a temp), rebuilds the instruction array, and remaps jump, switch-table and frame-scope indices.
-The only caller (regalloc_entry.c:3217) runs it pre-RA (ra_phi_resolve_pre_ra_mode=1), so lines 990-1066 (post-RA tail) and
-the post-RA branches of the helpers are dead code in practice.
+**Says.**  Replaces every SSA phi with explicit ASSIGN copies at the end of each predecessor block (splitting JUMPIF edges with an inverted skip-jump), rebuilds the instruction array, remaps jump/switch targets, jump-target flags and labels.
 
 **Needs.**
-1. Every phi operand edge (pred, succ) gets its copy exactly on that edge: a pred with one successor takes it at its end; a JUMPIF pred takes the target-edge copies behind an inverted JUMPIF + JUMP, the fall-through copies behind it.
-2. No phi copy runs on a path where its destination holds a live value (lost copy): preds with more than one successor must have their edges split or handled per edge.
-3. The parallel copy is correct: no copy overwrites a source another pending copy reads; a cycle is broken with a temp that has the right type.
-4. The CFG and ssa->block_phis describe the same code (no pass retargeted a jump while phis were live); no phi arm is dropped.
-5. Control flow the function cannot place copies on (IJUMP, asm goto, setjmp) never reaches it.
-6. The copies stay clear of the flags between compare and JUMPIF; the inverted condition is the exact negation (also for floats/NaN).
-7. old_to_new covers every old instruction; every jump, JUMPIF, switch-table entry and default is remapped to the block start including its inserted copies (a jump to a block that only has a terminator lands on that block's copies); targets are sentinel-encoded for the new skip jumps.
-8. Output and operand pool capacity: array and pool grow as needed; no pointer into the old pool is used after a realloc.
-9. Phi operands with vreg < 0 (undefined on that path) need no copy; if no copy is needed at all the phis may stay.
-10. Copy width/type (btype) fits the phi: 64-bit, double, float, narrow ints, the cycle temp too.
+1. Every phi operand whose pred_block is valid gets exactly one copy on exactly its edge (target vs fall-through of a JUMPIF, not both).
+2. Copies of one edge are a parallel copy: no copy overwrites a value another pending copy still reads; cycles are broken with a temp of the right width/type.
+3. Copies never clobber the condition flags or sit after the terminator.
+4. A multi-way terminator (SWITCH_TABLE, IJUMP) edge's copies are valid for that edge only, not for the other successors.
+5. The CFG (block ranges, JUMPIF target block) still matches ssa->block_phis (no pass retargeted a jump while phis were live).
+6. Every jump/switch-table target and label is remapped through old_to_new; skip-jumps land after the edge JUMP; is_jump_target is rebuilt.
+7. Hidden entries (address-taken labels, asm goto) are not mistaken for ordinary preds / have flags set.
+8. Output array, pool and copy-record capacity suffice (growth on cycle temps).
+9. Post-RA only: source intervals extended over copies, back-edge extension, live_regs bitmap match the new indices.
 
 **Checked by.**
-1. 686-697, 877-883 (per pred, succ_filter -1), 784-865 (JUMPIF edge split); the warning at 799 only reports a shortfall.
-2. cfg/ssa construction: switch targets and plain jumps go through one-JMP trampoline blocks in every dump I saw (sw2, sw4 at -O1, -O2, -Os), so every non-JUMPIF multi-successor edge has a block of its own; JUMPIF edges are split by 784-865. No line in this function checks it.
-3. 209-240 (dest vs pending sources by vreg), 592-638 (cycle break; all remaining copies are cycle members by the in-degree argument).
-4. NOTHING in this function beyond the warning at 799-806 (stderr only, miscompile goes on). Callers guard_collapse.c:43-56 and cprop.c:1306 repair it by hand; not re-attacked.
-5. ssa.c:153-168 ssa_has_unsupported_ops (IJUMP, SETJMP, NL_SETJMP, func_has_asm_goto skip SSA).
-6. 784-865 (copies behind JUMPIF); 242-257 ra_invert_cond (complete for the int tokens; default `tok ^ 1`). Floats: ff.c, fd.c same.
-7. 770-893 (every block copied; old_to_new written for all i), 902-929, 887-888 (copies belong to terminator-only blocks), 851 (skip target sentinel). Switch-table target == old_n is not remapped (925) but a function ends in a return.
-8. 755-761, 444-455 (grow), 459-469 (pool grow, re-read of pool after emits at 850).
-9. 687 and 688 skip them; 738-741.
-10. 623-628 + 555-583, 471-484 (btype from phi).
+1. 686-705 count / 796-798, 833, 865 collect per pred and succ; mismatch only warned at 804 (NOT enforced).
+2. 602 ra_phi_copy_dest_clobbers_pending_source (by vreg pre-RA), cycle break 611-642.
+3. 783-786, 789-871 (copies placed after JUMPIF, inverted skip).
+4. NOTHING (known: switch-table-phi-copy-lost.md).
+5. 804 prints a warning only; guard_collapse.c avoids it by gating.
+6. 908-924, 927-935, 942, 945-962.
+7. 785 (IJUMP not a pred block with copies before it); asm goto: 962 tcc_ir_asm_mark_targets.
+8. 760-766, ra_phi_out_instr/pool growth.
+9. 1023-1072 (post-RA tail).
 
 **Tried.**
-- 2 (lost copy at switch / computed goto): sw1.c, sw2.c, sw3.c, sw4.c switch in a loop with the old value read on the other edges, same; ij1.c, ij2.c computed goto: "missed", SSA is off for IJUMP (5).
-- 4 (CFG/phi desync): not attacked; the warning path (799-806, 800, 804-805) never ran.
-- 6 float inversion: ff.c, fd.c (all six comparisons, float and double, NaN inputs, phi copies on both edges), fl1.c: same.
-- 3 and 10 (cycles, types): cy1.c swaps of int8/uint8/int16/uint16/int32/int64/float/double/_Bool, 3- and 4-cycles, a struct; jc1.c do-while swaps with 64-bit and double; lc1.c lost-copy shapes: same (170 of 235 lines ran).
-- 9 (undefined operands): ud1.c conditionally defined variables in loops: same. Line 739 (nothing to do) never ran.
-- nl1.c nested loops with continue, switch with fallthrough, 64-bit: same.
+4. out/b3.c switch with fall-through and phi swaps, out/a3.c switch + computed goto: same (known report covers the real defect).
+2. out/a1.c, a4.c, c1.c: 3-, 8-cycle rotations, 64-bit, double, float swaps in loops, mixed conditionals: same.
+1/3. out/a2.c, b1.c, b2.c: JUMPIF edges with copies on target and fall-through, float compares with NaN, nested loops/breaks: same.
+7. out/b4.c computed goto loop with phis: same.
+asm goto and setjmp entries were not tried.
 
 **Open.**
-- Condition 4 is not guarded in this function and was not attacked (needs a pass that changes jumps while phis are live; the fuzz history in guard_collapse.c says it happened).
-- Condition 2 for switch/default edges depends on the front end and jump threading never putting a phi-carrying block directly behind a SWITCH_TABLE or the cases of a loop-carried phi; the dumps show trampolines, but no code here enforces it. A direct edge from a switch block to a block that has phis and whose phi destination is live on the switch's other edges would be a lost copy.
-- Switch tables with target == old_n, the 800-805 warning, 792 (fallthrough_block < 0), 913-915 and 854 never ran.
-- Lines 990-1066 and the post-RA branches of the helpers are unreachable (pre-RA is the only caller); not reviewed.
-- Operand-pool/instruction growth (ra_phi_out_instr, 444-455) hit only for JUMPIF with target == fall-through; not driven.
+Post-RA mode (lines 996-1072, 752, the whole tail) never ran in any program: only the pre-RA call (regalloc_entry.c:3217) is reachable in this build, so 9 is unreviewed in practice. Unreached in my programs: 797/805/809-810 (desync warning), 919-921 (old_target >= old_n), 955-958 (switch-table jump flags in one case). asm goto and setjmp not attempted. Weak: 9 programs, all same.
 
 ## `ra_phi_stats_add_participant`
 

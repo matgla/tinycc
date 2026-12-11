@@ -2,55 +2,38 @@
 
 ## `tcc_ir_opt_alloca_load_fwd`
 
-- hash: d6f1663dcf
+- hash: 699c3e5283
 - status: draft
-- report: alloca-load-fwd-computed-goto-entry.md, alloca-load-fwd-nop-jump-target.md
-- by: MiniMax-M4, 2026-12-03
+- report: alloca-load-fwd-computed-goto-entry.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: rewrites
 
-**Says.** For every `VLA_SP_SAVE` whose destination is a direct frame slot, when the next instruction that is not
-a NOP is a `LOAD` of that slot into a plain vreg and no other instruction of the function names the slot, it
-retargets the `VLA_SP_SAVE` at that vreg and NOPs the `LOAD`; it returns the number of pairs folded.
+**Says.**  Rewrites `VLA_SP_SAVE slot; LOAD vreg <- slot` (NOPs between allowed) into one `VLA_SP_SAVE vreg` and NOPs the LOAD, when nothing else touches the slot.
 
 **Needs.**
-
-1. Instruction i is a `VLA_SP_SAVE` that writes a memory slot of this frame, so that its value is the saved stack top.
-2. Instruction j is a `LOAD`, and nothing but NOPs lies between i and j, so the value at j is the value written at i.
-3. No control flow enters between i and j: no jump targets j or any instruction in (i, j].
-4. The `LOAD` reads the whole 4-byte value the `VLA_SP_SAVE` wrote: the same slot, 32 bits wide, no register pair, no sub-word extension.
-5. The `LOAD`'s destination is a plain vreg value, so that defining it at i is a definition and not a write through a pointer or to a slot.
-6. No other instruction of this function reads the slot (it would find it unwritten after the rewrite) or writes it (the `LOAD` would have read the other value).
-7. No code outside this function reads or writes the slot: a nested function through the static chain, inline asm naming the frame offset.
-8. The vreg the `VLA_SP_SAVE` now defines is not read before i on any path that reaches the pair.
+1. No control flow enters between the SP_SAVE and the LOAD (jump target, computed goto, asm goto, setjmp).
+2. The LOAD reads exactly the slot the SAVE wrote (same offset, local, non-llocal, not a vreg).
+3. The LOAD dest is a plain 32-bit vreg, non-lval, no pair, so `mov reg, sp` is the whole effect.
+4. No other instruction reads or writes the slot (VLA_SP_RESTORE, other SAVE, LEA/address-taken, LOAD, STORE).
+5. Nothing between SAVE and LOAD besides NOPs changes SP or the slot.
+6. The vreg gets the same SP value (plus outgoing reserve) as the slot would have.
 
 **Checked by.**
-
-1. 472-478 (`op`, tag, `irop_is_local`, `irop_get_vreg == -1`); `is_param` is not tested, see Open.
-2. 481-489; the NOP skip at 482-483 is what condition 3 needs and does not test.
-3. NOTHING for two cases, both reported: 490 tests only `ld->is_jump_target`, which a label reached only by `goto *p` never carries (`ir/gen/jump.c:44-46` marks JUMP/JUMPIF targets only), and 482-483 skips NOPs without testing their `is_jump_target`. `asm goto` labels are marked (`ir/gen/asm.c:81`, `tcc_ir_asm_mark_targets`).
-4. 496-500 (same slot), 502 (`irop_needs_pair`), 504 (destination btype); the source operand's btype is not tested, NOTHING, see Open.
-5. 508-512.
-6. 515-554, for operands that name the slot directly in dest, src1 or src2. NOTHING for a read or write through a pointer to the slot, for an access at an overlapping offset, and for an operand in the third operand slot or in MLA's accumulator, see Open.
-7. NOTHING; the pass has no `captured_count` / `has_static_chain` / `nb_nested_funcs` / `IR_FN_INLINE_ASM` bail, which `tcc_ir_opt_dead_vla_struct_elim` has at dead_vla.c:380-386.
-8. follows from 2.
+1. 485-486 and 494 for jump-target NOPs/LOAD only. Computed-goto/asm-goto hidden entries: NOTHING (known report).
+2. 500-504.
+3. 506-516.
+4. 519-558, but only lval reads (operand_reads_slot, 38) and dests count. A non-lval use of the slot (address taken) is NOTHING.
+5. 485-487: only NOPs are skipped, anything else ends the search at 492.
+6. arm-thumb-call.c: VLA_SP_SAVE adds the same reserve on both paths.
 
 **Tried.**
-
-- out/p06_ijump_on_load.c: hit, want 2, -O1/-O2/-Os give 101; a label only `goto *p` reaches sits between the SP_SAVE and the LOAD (report alloca-load-fwd-computed-goto-entry.md).
-- out/p07_nop_jump_target.c: hit, want 2, -O1/-O2/-Os give 101; a plain `goto` whose target instruction dead_vla_struct's orphan sweep NOPed (report alloca-load-fwd-nop-jump-target.md).
-- out/p06_ijump_on_load.c with TCC_DISABLE_PASS=alloca_load_fwd: no difference and 0 of 70 lines ran, so the fault is this pass.
-- out/p11_asm_goto.c: same; the same shape with `asm goto` instead of `goto *p`, whose label is marked, so the pass bails (control for p06).
-- out/p12_two_reads.c and out/p13_restore_reads.c: same; a second direct reader of the slot (a second LOAD, a `VLA_SP_RESTORE` of an inner VLA scope) makes 515-554 refuse the rewrite.
-- out/p01_basic.c, out/p08_param_dest.c, out/p09_many_params.c, out/p10_asm.c: same, 50 of 70 lines ran; the rewrite fires for an alloca, for an alloca assigned to a parameter, with six parameters, and next to an inline asm block, and the result is right.
-- out/p05_nested_noinline.c: the dump shows the rewrite firing while a nested function reads the slot through the static chain; the hosts reject nested functions, so there is no judged verdict.
-- out/p02_ijump_mid.c, out/p03_nested.c, out/p04_ijump_label.c: did not reach the pair; a label in a scope that owns a VLA gets a `VLA_SP_RESTORE` in front of it, and the nested function was inlined into the parent, which gave the slot a second direct reader.
+- 4 (non-lval use): front end only emits lval restore and lval reads of the slot, so I found no way to make one. Not reproduced.
+- Loops with alloca in a conditional arm, re-alloca of the same pointer, nested allocas, VLA pointer-to-array, switch arms, asm goto, volatile access, address of the pointer variable: out/a1.c b1.c b2.c c1.c c2.c, all "same".
 
 **Open.**
-
-- Line 504 tests the btype of the `LOAD`'s destination, not of its source; no way was found to have the capture slot read narrower than a word, so the gap is argued, not tested.
-- The scan at 515-554 reads dest, src1 and src2 only: the third operand slot (SELECT, FMA/FMS, LOAD_INDEXED, STORE_INDEXED) and MLA's accumulator are not read, and an access at an overlapping offset is not seen. The group runs in phase 4 before SSA, where those ops are not yet made, but `run_dead_store_and_cleanup` runs `late_cleanup` again up to four times in the `gens_call_result` loop. Overlapping offsets cannot matter while j is adjacent to i, which the pass requires.
-- `is_param` is tested on neither operand; in the dumps the capture slots are negative offsets and stack parameters positive, so no collision was seen, which is not a proof.
-- `tests/unit/arm/armv8m/test_opt_dead_vla.c` was not read.
+- The fold path ran in every program, but 486-489, 495 and 502-516 never ran (the early rejections). Those guards are untested here.
+- No program reached the rejecting branches at 534-558, so the isolation scan is only weakly tested.
+- Condition 4 (non-lval references to the slot from other passes) is not checked.
 
 ## `analyze_dead_vla`
 

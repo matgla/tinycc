@@ -779,3 +779,44 @@ was not run. The rejection in 10 is reported (range-designator-followed-by-desig
 **Tried.**  -
 
 **Open.**  nothing
+
+## `skip_or_save_block`
+
+- hash: 1daea21db4
+- status: draft
+- report: pack-state-leak-through-pragma-restart.md, tccpp-pack-capture-leaks-after-pop.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: reports
+
+**Says.**  Skips (str NULL) or records into a new token string (str set) the tokens of one braced block or of one expression up to a top-level `,` `;` `}` `)` `]`, with the pack and FP_CONTRACT state and @assert operands carried, and leaves the terminator as `tok`.
+
+**Needs.**
+1. Terminator at nesting level 0 ends a non-braced expression; nested `{ ( [` are balanced.
+2. A braced block ends exactly at its matching `}`; stray `)`/`]` do not end it.
+3. Every token read up to the end is recorded once, and the lookahead token after it is not.
+4. `#pragma pack` read in the lookahead after the end is applied once, in file order, and not saved.
+5. `#pragma pack` inside the block travels with the tokens (replay), is not applied now.
+6. FP_CONTRACT state at save time goes with the tokens.
+7. EOF inside a block: error or longjmp, no leak, `pp_pragma_capture` restored on every exit.
+8. System-macro ranges stay in step with recorded tokens.
+9. @assert operand is saved with NDEBUG as it is here; `level` is correct after it.
+10. Unused capacity trimmed without losing the EOF token.
+
+**Checked by.**
+1. line 59, 108-112
+2. line 108, 112-116
+3. line 101-104, 140-145
+4. line 140-145 (the open pack reports say the capture-vs-apply decision is made in tccpp.c next(), NOT here)
+5. line 44 (pp_pragma_capture), decision in tccpp.c next()
+6. line 45-52
+7. line 73-95 (pp_pragma_capture restored at 79, 84; not at 61-71 break, which falls to 131)
+8. line 99-100
+9. line 120-128 (relies on yasc_assert_save leaving tok at its ')')
+10. line 146-154
+
+**Tried.**
+1-3. out/a1.c, a3.c, a4.c, c1.c: nested braces, designators, '}' and ')' in char constants, comma expressions in typeof, VLA bounds, brace in macro body, unsized arrays: same.
+4-5. out/a2.c, b3.c: pack push/pop inside, around and after function bodies: same (the open pack reports not re-run).
+6. out/b2.c: FP_CONTRACT ON/OFF around static initializer and function: same, lines 50-51 ran. b1.c (fma result) was unclean: the hosts disagree.
+
+**Open.**  Lines 66-71 (`;` stop in static initializer with missing `}`), 75-91 (EOF paths), 122-127 (@assert in yasc) never ran: error paths and yasc not tried. Condition 8 (system-header macro ranges) and 9 not exercised. Weak: only valid, ordinary programs; the function hardly runs its error paths.

@@ -355,3 +355,34 @@
 5. not tried.
 
 **Open.**  a2.c (fminf/fmaxf/fabsf/sqrtf with unsigned args) never reached the integer cases (5 of 19 lines): those calls convert args to float first, so the float-math fold path is not shown to be affected. VT_BOOL, VT_LDOUBLE and the float-to-double path not probed.
+
+## `try_fold_complex_call`
+
+- hash: 90015a6aff
+- status: draft
+- report: complex-real-operand-add-loses-negative-zero-imag.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Folds conj/creal/cimag (f, plain, l, and __builtin_ forms) of a constant argument into a constant on the vstack.
+
+**Needs.**
+1. nb_args == 1 and the name selects the right element type.
+2. The argument is a plain constant (no lvalue, no symbol).
+3. The constant has the complex layout of the selected type (float: two floats in c.i; double: two doubles at 0 and 8), i.e. the caller already converted it to the prototype's parameter type.
+4. Result type: conj keeps the complex type, creal/cimag give the real type; the long double spelling is normalised.
+5. Signs of zero/NaN survive (negation, long double -> double narrowing).
+
+**Checked by.**
+1. 633, 645-691.
+2. 695.
+3. NOTHING in this function; relies on gfunc_param_typed (call.c ~2203) converting the saved vtop before it is saved.
+4. 717, 727, 739, 748, 755-756.
+5. 715 and 738 negate the value (not 0-x).
+
+**Tried.**
+- 3: creal/cimag/conj with int, float, double, long double and complex args of other element types (out/a1.c, a2.c, a3.c): same as hosts.
+- 5: conj of +0 imag, NaN real (a3.c): same.
+
+**Open.**
+Weak: only 46-51 of 59 lines ran; the float conj branch (715-717, 738-739 ldouble conj) and the *l variants of conj/creal were light. Found one o0 difference nearby but outside this function (a3 line 1, a4): real-minus-complex-imag-sign-lost.md, a duplicate of docs/bugs/complex-real-operand-add-loses-negative-zero-imag.md. Folding without prototypes (no <complex.h>, implicit declaration) not tried; __builtin_ forms not tried.

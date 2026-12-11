@@ -4,48 +4,39 @@
 
 - hash: 50a0aa75ba
 - status: draft
-- report: addr-reassoc-address-taken-param.md
-- by: claude-sonnet-5-5, 2026-12-03
-- verified: claude-opus-5-5, 2026-12-03: bug1.c and bug2.c judged again, `ar_stable` read; the rest of the card not checked
+- report: load-cse-keeps-load-through-address-taken-param.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: reports
 
-**Says.**  Within one basic block, groups LOAD_INDEXED/STORE_INDEXED accesses off one base whose index is `x + c`, `x - c` or `c - x` (same base, x, scale, sign), inserts `B = base +/- (x << scale)` before the first one, and rewrites each member to `B LOAD/STORE_INDEXED #(c << scale)`; returns the number of groups changed.
+**Says.**  Per basic block, groups LOAD_INDEXED/STORE_INDEXED whose index is `x+c`, `x-c` or `c-x` (same base, x, scale, sign); when at least two index computations die, inserts one `B = base +/- (x << scale)` before the first member and rewrites each member to `[B, #(c << scale)]`.
 
 **Needs.**
-1. base and x hold the same value at the inserted B as at every member (no write between the first and a later member).
-2. The definitions of base and x dominate the first member, so B can be computed there.
-3. B is on every path to every member: no jump target at the position of the first member (insertion moves jumps that target pos past B).
-4. All members and B sit in one basic block (no path enters between them).
-5. `(base + ((x + c) << s))` equals `(B + (c << s))` in the target's arithmetic: 32-bit wrap on ARM; no 32-bit overflow of `x + c` where the index is sign-extended (LP64).
-6. The offset `c << s` fits the immediate of every member's width (ARM -255..4095).
-7. Operand roles and widths are kept: members are 8/16/32-bit integer accesses, not 64-bit, complex or float; dest/value operand untouched.
-8. Operands are plain vregs: not lval, local, llocal or const; the index add is not a barrel-shift fusion.
-9. Insertion keeps the IR consistent: jump targets and switch tables shifted, fresh orig_index, barrel annotation on the new instruction, cfg updated, use chains rebuilt.
-10. The sign of `c - x` is carried: `neg` is part of the group key and B subtracts.
+1. base and x read the same value at the inserted instruction as at every member (TEMP: single def; PARAM: never redefined, never address-taken, no asm/nested-function write).
+2. The inserted instruction is placed where base and x are already defined (first member reads them) and on every path to the other members (not at a block's first slot, which may be a jump target).
+3. `base + ((x+c) << s) == (base + (x << s)) + (c << s)`: index arithmetic is 32-bit and wraps like the pointer (ILP32); no narrower-than-int add whose result is truncated.
+4. The immediate offset fits the access encoding for every width/signedness (-255..4095).
+5. Only members whose index def dies are counted as saving; rewriting a non-dead member stays correct.
+6. Stale use/def chains after the first group's rewrite do not make a later group wrongly "dead" (only over-counts uses).
+7. Inserted instructions keep jump targets, CFG block indices, switch tables, barrel-shift side table (fresh orig_index) consistent; inserted last-first.
+8. Width/btype of members is 8/16/32-bit non-complex; float, 64-bit excluded.
 
 **Checked by.**
-1. TEMP: 310 `ar_stable` (def_total == 1, 91-93: a phi counts); PARAM: `param_def` 243-262 and `ar_stable` 95-96 only for a PARAM that is the destination of an instruction (also POSTINC's src1, 250). A PARAM written through its address (`&P1` passed to a call, a store through a pointer): NOTHING (bug report addr-reassoc-address-taken-param.md; for a TEMP and VAR: VAR refused at 97).
-2. TEMP with one definition used by the first member's index/base: uses are dominated by their single definition; 91-93, 106 (`ar_def`).
-3. 298-302 (group whose first member is at the block's start is cancelled).
-4. 266-269 (groups are per block, `first_group`), 275.
-5. ARM: arithmetic identity, 210 (constant truncated to 32 bits), 211 `o`; LP64: 191 (signed add only), 213.
-6. 216 (ARM), 213 (LP64).
-7. 157-160, 161-163 (scale 0..3), 340-341 (rewritten to imm offset, scale 0).
-8. 81-85 `ar_plain_vreg`, 155, 176 (`tcc_ir_barrel_shift_at`), 186.
-9. insert_instr_at (loop_ir_mutate.c:23, jumps, switch tables, fresh orig_index), 385/395 (`tcc_ir_cfg_note_insert`), 396-405 (barrel_shifts grown), 415 (rebuild only when changed, and any insertion implies changes).
-10. 199-205, 275-276, 360.
+1. 314 (ar_stable), 94 (def_total), 100 (param_def, addrtaken), 251-264 (param_def incl. POSTINC pointer). TEMP LOAD_POSTINC/STORE_POSTINC pointer advance is not a def in use_def.c:101, so a TEMP pointer advanced only by POSTINC would look stable; no such IR was seen at this pass (0 POSTINC in dump of s1.c).
+2. 305-306 (first member at block start dropped); x/base read by the first member's index (179-189).
+3. 214 (32-bit wrap of c), 189-191 (64-bit operands rejected), 180 (barrel-shifted add rejected). Narrow-dest adds: no program reached the rewrite (a cast inserts a separate op), so NOTHING direct.
+4. 220-221.
+5. 319-332.
+6. 320-328 (over-count only, conservative).
+7. 389/399 cfg_note_insert, insert_instr_at (fresh orig_index), 351-355 order.
+8. 161-164.
 
 **Tried.**
-- 1, PARAM redefined by an instruction between the members (`x += 3`, `*p++`, `p` or `x` assigned in a loop): a1.c f, g; c1.c f5-f7: same, `param_def` catches them.
-- 1, redefined by an asm output (`+r`) on ARM and x86 hosts: d1.c, same.
-- 1, PARAM modified through its address in the same function (a1.c h, h2; b_h.c, b_h2.c): wrong output but also wrong with `ssa:addr_reassoc` disabled (first bad pass `ssa:guard_collapse`/`ssa:load_cse`), another pass, see load-cse-keeps-load-through-address-taken-param.md.
-- 1, PARAM modified by a callee through `&x` / `&p`: HIT, bug1.c, bug2.c, e1.c (g2 with a store through a cast pointer is the same shape).
-- 3, 4, groups at a loop header, after `continue`, `goto` into the middle, switch cases and fall-through: c1.c f2-f4, same.
-- 5, 6, offsets at the limits -255, -256, 4095, 4096 bytes for byte/short/int, stores and loads, `c - x`: a2.c k-k4, same (117 of 126 lines ran).
-- 5, narrow index casts `(unsigned char)(x+200)`, `(short)(x+30000)`: a2.c f, g; the cast is a separate UBFX/SBFX op, so the add is never narrow; same.
-- 9, calls with five indexed arguments around FUNCPARAMVAL/CALL: c1.c f, same.
+- n2.c, p4.c, q2.c, r1.c, v1.c, s1.c: groups with +/-/c-x indices, byte/short/ushort/int/signed, offsets -255..4095, stores, loops, switch/goto/continue blocks, flags-between: all same, rewrite lines ran (115-121 of 126).
+- n1.c: narrow unsigned char/short index adds: same, rewrite not reached (lines 318-347 did not run).
+- p1.c, q1.c, p3.c, x1.c: base/x redefined in a loop, address-taken (&a, &x), asm "+r" output on the base, nested function writing a/x, stack-passed params: all blocked by the guards (same, rewrite lines not reached, results correct).
+- out/p2.c rejected by judge (ARM asm without expects); its non-asm half is p4.c.
 
-**Open.**  LP64 branch (PTR_SIZE == 8, x86_64) not run: the judge uses the ARM cross only. Uses of `vi->use_count == uses` only decide profitability, not read as correctness. Whether `tcc_ir_vreg_flag_addrtaken_get` is set for parameters at this stage was not checked. setjmp/longjmp, volatile bases and asm goto into the middle of a block were not attacked.
+**Open.**  PTR_SIZE==8 path (lines 365-392) not run: ARM only. Line 332 (a group of two or more whose index computations do not die, `dead < 2`) never ran; lines 335, 357, 398 are allocation/insertion failure paths. TEMP pointer advanced only by POSTINC not constructed (no POSTINC exists at this pass in the programs tried). Narrow-destination ADD on the index not reached. Weak on stale-chain interaction between several groups sharing a tvr.
 
 ## `ar_plain_vreg`
 

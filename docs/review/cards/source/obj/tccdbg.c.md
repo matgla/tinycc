@@ -906,3 +906,39 @@
 **Tried.**  dbg1.c ran all 6 lines.
 
 **Open.**  nothing
+
+## `tcc_get_dwarf_info`
+
+- hash: 2865fbe6a0
+- status: draft
+- report: vla-address-of-gives-slot-address.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Emits DWARF DIEs for the type of Sym `s` (struct/union/enum/base/pointer/array/subroutine chain) into .debug_info and returns the offset of the outermost DIE, patching the forward type references.
+
+**Needs.**
+1. Pointer/array chain peeled to the innermost type without losing qualifiers that matter, and VT_DEFSIGN only kept for char.
+2. A struct is emitted once; recursion through a self-pointer finds it in the hash (debug_find) and terminates.
+3. pos_type is sized for exactly the members that the later two loops visit (same STRUCT_NODEBUG filter).
+4. Every forward reference slot (pos_sib, pos_type[], last_pos) is patched with the right offset.
+5. Types with no DWARF base entry (void, unknown) return 0 and the pointer chain still links.
+6. Bitfield position/size and enum values/signedness are encoded correctly.
+7. Array bounds come from ref->c (incomplete/flexible/VLA arrays give c <= 0).
+8. Function types: parameter list walked via sym_first, empty list uses the EMPTY abbrev, retval equals the outermost DIE.
+
+**Checked by.**
+1. 2689-2696, 2846-2849
+2. 2700, 2771 (tcc_debug_find / tcc_debug_remove)
+3. 2708-2714 vs 2731-2736 vs 2760-2764: same filter STRUCT_NODEBUG
+4. 2756, 2767, 2808, 2859, 2884, 2919, 2951, 2961, 2970
+5. 2820, 2852
+6. 2744-2748, 2782, 2802-2805
+7. NOTHING (2895: c - 1 is written as unsigned LEB for c = 0 / -1; not checked against a DWARF reader)
+8. 2915, 2930-2961
+
+**Tried.**
+- 7: flexible array member, `int fl[]` in struct, VLA locals, 2-D arrays under -g (a1.c): no crash, output same; the encoded bound itself was not inspected (no readelf under the judge).
+- Struct/union/enum/bitfield/anon/self-referential/function-pointer-returning-pointer-to-array/K&R/variadic/empty struct under -g (a1.c, a2.c): same, 203 of 208 lines ran.
+
+**Open.**  Lines 2712, 2735, 2764 (STRUCT_NODEBUG members), 2820 (unknown base type), 2913 never ran. DWARF content was not decoded, only that the build does not crash and the program output matches. Found on the way (not in this function): b1-b4.c (`o0`, `int (*pv)[n] = &vla; (*pv)[i]`, with and without -g) are the open docs/bugs/vla-address-of-gives-slot-address.md (verification 2026-12-11: `sizeof *pv` is right, 16; b4's 32 is 16 + a wrong `(*pv)[1]`).

@@ -313,3 +313,46 @@ non-IR branch (925-953). The judge reports "o0" for all three bugs, since tcc -O
 **Tried.**  b1.c agrees (12 of 13; float source line 479 not run; bf16->int not testable: host UBSan aborts on __bf16).
 
 **Open.**  nothing
+
+## `gen_cast_complex_runtime`
+
+- hash: 00ea953794
+- status: draft
+- report: complex-to-bool-cast-tests-real-part-only.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Lowers a non-constant cast involving a complex value element by element: real->complex stores the converted value and 0 into a fresh frame slot; complex->real casts the real element in place; complex->complex converts each element into a fresh slot; returns it as a VT_LOCAL|VT_LVAL vstack entry.
+
+**Needs.**
+1. The source of complex->X is addressable, and a complex rvalue is spilled before its elements are read.
+2. The imaginary element is at src_elem_size and is read at the source element type (incr_offset on an lvalue).
+3. The result slot is never reused or overwritten while the result is on the vstack (own frame slot, aligned).
+4. Each half is stored at its own offset (vr -1) with the destination element type, including int widths, unsigned and float/int mixes.
+5. real->complex stores imag = 0 and converts the source only once (side effects, vreg/bit-field/volatile sources).
+6. complex->bool/_Bool tests both elements.
+7. complex->real is the cast of the real element only.
+8. A frame slot taken per cast does not break loops (a slot per cast site, not per iteration).
+9. A source temp slot (spill, line 316) is not reused under the result.
+
+**Checked by.**
+1. 313: spills when not LVAL; 316-327 ran in v4.c (`(float)(c ? f : g)` on `_Complex float`, a register value): same.
+2. 355: incr_offset(src_elem_size) with the element type.
+3. 234: tcc_ir_frame_alloc, never handed out again.
+4. 363, 374: offset per part, dst_elem_type.
+5. 269-283, 293-299: one vpushv of source, one gen_cast.
+6. NOTHING (the report names it: complex-to-bool-cast-tests-real-part-only.md).
+7. 333-334: strips VT_COMPLEX, gen_cast.
+8. 234: alloc in a frame is per compile site; loops ran in g2.c, h2.c.
+9. 316 get_temp_local_var gives source_vr and 321 keeps it on the pushed slot, so the slot stays busy while it is on the vstack; ran in v4.c (complex->real only, same at every level).
+
+**Tried.**
+- 6: only the known report; not repeated.
+- 1/9: calls, comma, assignment, unary -/~, statement expression, va_arg, struct member of call, short/int/llong complex: all lvalues, 316-327 never ran (a1,e1,f2,h1).
+- 3/4: int/llong/short/uchar/float/double complex in all pairs, nested casts, args of calls holding two casts (a1,a4,g2,h1).
+- 5: bit-field, volatile, side-effect (i++, call), register, 64-bit sources (g1).
+- 8: loops with casts (g2,h2).
+- Casts inside ?: give wrong code / a runtime fault at -O0 (a2, b1, c1-c3, d1-d3; d1 has no cast at all): a complex `?:` result carried as one scalar, cond-complex-double-loses-imaginary-part.md (its Second way is the `_Complex int` fault); not this function.
+- 1/9 (opus): call results of `_Complex float`/`_Complex int`, `__builtin_complex`, `__builtin_conjf` are lvalues too (v1, v3: same, 316-327 not run). Only a `_Complex float` `?:` result reaches 316: v4.c (real part only) is same with 316-327 run; v2.c (whole value) is a hit at -O1 and up, the `?:` merge copies one register of the pair with no cast at all (complex-select-stores-dropped.md: the same `mov r2, r0` / `strd r2, r3` code).
+
+**Open.**  316-327 reached only by complex->real (v4); complex->complex from a non-lvalue is masked by the `?:` bugs. Long double complex not tried (8 bytes on ARM). x86 not looked at. Only the soft ABI; the only -O1+ difference (v2) is the known `?:` merge bug.

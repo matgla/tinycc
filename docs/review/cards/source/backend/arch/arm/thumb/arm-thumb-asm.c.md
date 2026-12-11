@@ -1453,3 +1453,42 @@
 - Weak on the encodings: only v1 ran the function to the end.
 - No test for need 4 or need 5, so SP/PC and rt == rt2 are accepted.
 - Not looked at: `thop_emit_table` and the TH_VMOV_* tables in thop_vfp.c, so the encodings were not verified.
+
+## `thumb_branch`
+
+- hash: 456e402360
+- status: draft
+- report: asm-cbz-forward-label-addend-dropped.md, asm-conditional-bl-bx-blx-condition-dropped.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: reports
+
+**Says.**  Assembles an inline-asm b/bl/bx/blx/cbz/cbnz: resolves a same-section target to an offset or emits a relocation, and picks the encoding.
+
+**Needs.**
+1. A condition other than AL is honoured, or refused where it cannot be encoded (bl, bx, blx outside an IT block).
+2. A resolved target's offset includes the expression addend and drops the Thumb bit.
+3. An unresolved target gets a relocation whose addend carries the expression's constant.
+4. The encoding chosen covers the distance (T1 +-256, T2 +-2K, T3 +-1M, T4 +-16M), else an error.
+5. A branch whose operand has no symbol (`b 8`) is encoded for that absolute target or refused.
+6. cbz/cbnz: low register only, forward only, 0..126, target reaches the instruction.
+7. bx/blx take a register.
+8. In an IT block the 16-bit/32-bit unconditional forms are used, never T1/T3.
+
+**Checked by.**
+1. NOTHING (bl 3999, bx 3988, blx 3996 ignore `condition`)
+2. 3949 (strip bit and add e.v + st_value)
+3. 3958/3963/3968 pass addend 0: NOTHING for cbz (known report); b/bl: the instruction field carries e.v (3971), worked in bf1, bf2, bg3
+4. 4012, 4021, 4026, 4030, 4036
+5. NOTHING (jump_addr stays 0 when e.sym is NULL)
+6. 3951 (backward), thumb_emit_opcode 228 (register), linker JUMP6 range error seen; addend: known report
+7. 3984, 3992
+8. 4013, 4022, 4030, 3960
+
+**Tried.**
+- 1: bleq/bxeq/blxne with a false condition: both assemble unconditional (bl_cond_dropped.c, bx_cond_dropped.c): new bug asm-conditional-bl-bx-blx-condition-dropped.md. blxne (no program; 3990-3996 never ran in the judge) checked by disassembly: `blx r3`. GNU as refuses all three outside IT; `it eq; bleq` is right.
+- 2/3: `b L+2` forward and backward, `bl L+2`, `bl gg3+2` to another function, `b .+N`/`.-N` (bf1-3, bg1-3, bh1): same. (Verifier: bf1 and bh1 first carried wrong `// expect:` lines, 9 and 3, and judged o0; tcc's 2 and 1 are right by hand, the lines were corrected and both judge same.)
+- 4: backward bne/b.w at nop counts straddling the T1 and T2 limits (bj1, bj2), far backward in/out of IT (bi2-4): same.
+- 5: `b 8` and `cbz r0, 8` assemble a branch to ind+4 with no diagnostic (bf4, by probe); no host to say the right answer, not reported as a bug.
+- 6: cbz forward 140 bytes (bi1, judge `error`): linker error, correct (GNU as: branch out of range); cbz r8: error (correct); backward cbz: error.
+
+**Open.**  `b 8` (absolute operand) silently branches to pc+4: unclear what GNU as does, not filed. IT-block interplay beyond `it eq; beq` not explored; th_* encoders not reviewed. cbz addend dropped is the open report.

@@ -1166,3 +1166,47 @@ none
 **Open.**
 - a1.c and c1.c are `tirdiff` at O1, O2 and Os, in `main` only. The frame is 8 bytes larger in the IR copy (sub sp 1320 vs 1328), and the locals sit 8 bytes higher. The program has a `struct S` (contains a double, size 56) and a 1200-byte `struct B` local, with calls f1(g, 4) and f2(b, 5). It is layout only: the code is not wrong, and I did not isolate which field is lost. It may be local alignment, which is not in tir_decode. I did not make a bug file because I could not name the missing condition; b1, b2 and c2 each show only half of the program and are "same".
 - Lines 207-217 had weak coverage; I did not find a program that drives I64/F64 operands to the unsupported path.
+
+## `tir_read_directive`
+
+- hash: 4ca3c72afe
+- status: draft
+- report: tir-read-directive-name-buffer-256.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: reports
+
+**Says.**  Reads one `.directive;` line of a saved IR file into the TCCIRState being rebuilt (counts, ir facts, intervals, param forms, frame objects/pads, sret calls, switch tables, fp-contract bits, anon data, written flags, initial bytes of statics).
+
+**Needs.**
+1. A directive name or symbol name longer than its buffer (d[32], nb[256]) is refused, not cut.
+2. `.counts` leaves every vreg count, interval and fact at the writer's value (defaults reset, then `.ir`/`.iv` set).
+3. `.pform` index is in range and every field fits its type (kind uint8, reg_base int8).
+4. `.fobj`/`.fpad`/`.swtab`/`.swhead` records are appended whole with capacity grown; widths (int64 case values, int targets) survive.
+5. `.fpad` byte count and the bit words match what the writer wrote (words = (n+7)/8).
+6. `.sret` call ids and empty/size round-trip.
+7. `.init` target exists, is defined in a data section, and the bytes fit st_size.
+8. `.written` names the real symbol.
+9. `.anon` bytes/alignment/section are reproduced and the names are found later.
+10. A repeated or unknown directive is an error, not silently skipped.
+
+**Checked by.**
+1. NOTHING (tir_ident snprintf cuts silently, 1275)
+2. 1638-1649
+3. 1688 (index); the int8/uint8 casts at 1692/1694 are unchecked but the writer writes in range
+4. 1715-1720, 1763-1786, 1790-1799 (capacity grown; swtab order checked at 1763)
+5. 1727, 1733-1749
+6. 1753-1758 (tcc_ir_frame_note_sret_call)
+7. 1820-1826, 1834
+8. NOTHING (cut name, see 1)
+9. 1584, 1604-1615
+10. 1841 (an unknown directive only; a repeated directive is not refused: NOTHING for the repeat)
+
+**Tried.**
+- 1: `out/c1.c` a 284-character name: loader refuses `.init` (new report tir-read-directive-name-buffer-256.md)
+- 8: same buffer, but the writer already cuts `.written` names to 63 (open tir-save-truncates-long-symbol-names.md, seen in c1.c's saved file), so the reader's 255 cut is not reachable from a written file today
+- 4: `out/a1.c`, `out/b2.c`: switches over long long, unsigned, INT_MIN, case ranges, 13 switches in one function; same
+- fpc: `out/b1.c` hard-float FMA with FP_CONTRACT ON/OFF; same
+- 5/6/3: `out/a1.c`, `out/b3.c` struct returns, large struct params, padded locals; same
+- 7/9: `out/a2.c`, `out/c2.c` const/writable statics, strings with NUL, sparse 300-byte table; same
+
+**Open.**  Not run in any program: the error lines 1659, 1682, 1689, 1764, 1824, 1835, 1841 (invalid files only). `.init` of a table with relocations is open report tir-init-address-table-written-as-zero.md. `.iv` fact values (tir_iv_set, field widths) not examined; wide-char strings not tried (header forbidden).

@@ -1642,3 +1642,39 @@ Lines not reached in any run: 931-933 in some, 957-959 in some; line 933 ran in 
 - yasc: `cast<int(uint8_t)>(x) * *p`, `catch |e|` with and without spaces, slices `s[a:b]`, `s[a:]` (c1.c); a column limit of 30 and 40 (b3.c, a4.c).
 
 **Open.**  Weak: the judge's line counts say 46-73 of 102 lines ran per program, so lines 1152-1153, 1210-1217, 1235-1243 and 1246-1250 hardly ran. Not reached: the `import a.b: x` colon (1234-1235); the `takes(p, ok: 0)` colon (1241-1242: my `ok:` program was rejected, the call syntax is not known to me); `@` pointer groups; `::` slices; the NOTHING condition 4 (idempotence through `st->prefix`/`gap`) with pointer styles. No bug found.
+
+## `ft_sig`
+
+- hash: a1e0a2eb58
+- status: draft
+- report: format-not-idempotent-comment-after-else.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- kind: fact
+
+**Says.**  Lays out one significant token: classifies it, decides line break / indent / space before it, writes it, and updates the frame and statement state for the tokens after it.
+
+**Needs.**
+1. Two tokens written side by side never lex as one (no glue: `- -`, `+ +`, `/ *`, `& &`, word word).
+2. A token's spacing role (unary/binary/pointer/cast) is the same on a second run of the output (idempotence).
+3. Frames (paren, bracket, block, pending else/do/ctrl) are pushed and popped in balance; `}` closes the frame it opened.
+4. A comment between two significant tokens keeps them apart if they would glue (prev_any != p path).
+5. `else` / `while` / `else if` joins the previous `}` only where it is the same statement.
+6. Case/label colon vs ternary colon is told apart, so case labels and `?:` continuation lines indent right.
+7. Trailing comments around an `else` (comment state vs the pending-statement break) give a fixed point.
+
+**Checked by.**
+1. 1845 ft_glue (a, b = st->prev_any, i); ft_space also returns 1 for the binary operators.
+2. NOTHING (depends on ft_classify heuristics; attacked with a1/b1/d1/d2 pointer-vs-product, cast-vs-paren, unary-after-cast programs: same).
+3. 1784-1787 (pending frames dropped before `}`), 2011/2022/2036 pops guarded by kind tests.
+4. 1841-1846 (as-written gap after a comment, then ft_glue with prev_any).
+5. 1825-1831.
+6. 1226-1229, 2046-2053 (ft_classify, ternary counter).
+7. NOTHING: see Tried; the break after `else` (1913-1917) is decided here, the trailing comment's alignment is elsewhere.
+
+**Tried.**
+- 2: a1.c, b1.c, d1.c, d2.c, a2.c, a4.c, e2.c (casts with `-`/`*`/`&`, `T * x`, `sizeof (T) * a`, `a?*p:a`, nested ternary, compound literals): all same.
+- 1/4: d1.c (`a - - b`, `a+++b`, `a--- b`, `/ *p`), e1.c (comments between operators): same.
+- 7: b4.c, c3.c, c4.c: `if (a) r++; /* c2 */ else /* c3 */ r--;` is not idempotent, second run pads `else   /* c3 */` (new bug: format-not-idempotent-comment-after-else.md; verification: ft_comment decides `ends_line` from the source line breaks while ft_sig's break before `else` and its `else` PENDING frame put both comments at line ends, so the align group exists only on the second run).
+- ColumnLimit, Allman, ShortCase, tcc-format off, macros, GNU statement expression, switch/case, goto labels: a3, b1-b4, d3, e2, e3: same.
+
+**Open.**  Mostly C programs; the yasc paths ran little or not at all (1785 `}` after PENDING, 1861-1862 import, 1890-1895 `error {`, 1962-1970 `[` frames, 2035-2045 label colon with short_case, 1973-1976 angle casts, 2061 not reached). Line 1842 (as-written gap after a comment) ran only in e1.c (verification re-judge; 18 programs). The 40-program budget was not used (18 programs).
