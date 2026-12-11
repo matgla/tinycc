@@ -67,6 +67,9 @@ void tcc_ir_vreg_type_set_64bit(struct TCCIRState *ir, int vreg);
 
 /* Phase 3: Mark vreg as complex type */
 void tcc_ir_vreg_type_set_complex(struct TCCIRState *ir, int vreg);
+#if LDOUBLE_SIZE == 16
+void tcc_ir_vreg_type_set_cx_ldouble(struct TCCIRState *ir, int vreg);
+#endif
 
 /* Set original stack offset for vreg */
 void tcc_ir_vreg_offset_set(struct TCCIRState *ir, int vreg, int offset);

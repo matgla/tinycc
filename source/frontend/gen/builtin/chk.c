@@ -460,7 +460,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
     vpushi(0);
     vtop->type = char_pointer_type;
     vtop->vr = dest.vr;
-    vtop->r = TREG_R0;
+    vtop->r = REG_IRET;
   }
   else
   {
@@ -474,7 +474,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
     vpushi(0);
     vtop->type.t = VT_INT;
     vtop->vr = dest.vr;
-    vtop->r = TREG_R0;
+    vtop->r = REG_IRET;
   }
   tcc_free(all_args);
   if (oc) /* the result is the statement's, dropped at the ';' */
@@ -562,7 +562,14 @@ void __attribute__((noinline)) unary_builtin_chk(void)
     if (func_name)
     {
       int func_tok = tok_alloc_const(func_name);
-      vpush_helper_func(func_tok);
+#if PTR_SIZE == 8
+      /* malloc/calloc/realloc return a pointer, wider than the int of an
+         unprototyped helper on LP64 (20071018-1: a truncated heap pointer) */
+      if (tok == TOK_builtin_malloc || tok == TOK_builtin_calloc || tok == TOK_builtin_realloc)
+        vpush_typed_helper_func(func_tok, &func_old_void_pointer_type);
+      else
+#endif
+        vpush_helper_func(func_tok);
     }
     next();
     break;
@@ -600,8 +607,8 @@ void __attribute__((noinline)) unary_builtin_chk(void)
     case TOK_builtin_clz:
       func_name = "__clzsi2";
       break;
-    case TOK_builtin_clzl:
-      func_name = "__clzsi2";
+    case TOK_builtin_clzl: /* `long`: 64-bit on LP64 */
+      func_name = PTR_SIZE == 8 ? "__clzdi2" : "__clzsi2";
       break;
     case TOK_builtin_clzll:
       func_name = "__clzdi2";
@@ -609,8 +616,8 @@ void __attribute__((noinline)) unary_builtin_chk(void)
     case TOK_builtin_ctz:
       func_name = "__ctzsi2";
       break;
-    case TOK_builtin_ctzl:
-      func_name = "__ctzsi2";
+    case TOK_builtin_ctzl: /* `long`: 64-bit on LP64 */
+      func_name = PTR_SIZE == 8 ? "__ctzdi2" : "__ctzsi2";
       break;
     case TOK_builtin_ctzll:
       func_name = "__ctzdi2";
@@ -618,8 +625,8 @@ void __attribute__((noinline)) unary_builtin_chk(void)
     case TOK_builtin_popcount:
       func_name = "__popcountsi2";
       break;
-    case TOK_builtin_popcountl:
-      func_name = "__popcountsi2";
+    case TOK_builtin_popcountl: /* `long`: 64-bit on LP64 */
+      func_name = PTR_SIZE == 8 ? "__popcountdi2" : "__popcountsi2";
       break;
     case TOK_builtin_popcountll:
       func_name = "__popcountdi2";
@@ -627,8 +634,8 @@ void __attribute__((noinline)) unary_builtin_chk(void)
     case TOK_builtin_parity:
       func_name = "__paritysi2";
       break;
-    case TOK_builtin_parityl:
-      func_name = "__paritysi2";
+    case TOK_builtin_parityl: /* `long`: 64-bit on LP64 */
+      func_name = PTR_SIZE == 8 ? "__paritydi2" : "__paritysi2";
       break;
     case TOK_builtin_parityll:
       func_name = "__paritydi2";
@@ -644,6 +651,10 @@ void __attribute__((noinline)) unary_builtin_chk(void)
        * would leave r1 stale and a long would not be widened. */
       int wide = (tok == TOK_builtin_clzll || tok == TOK_builtin_ctzll || tok == TOK_builtin_popcountll ||
                   tok == TOK_builtin_parityll || tok == TOK_builtin_ffsll);
+#if PTR_SIZE == 8
+      wide |= (tok == TOK_builtin_clzl || tok == TOK_builtin_ctzl || tok == TOK_builtin_popcountl ||
+               tok == TOK_builtin_parityl || tok == TOK_builtin_ffsl);
+#endif
       int is_ffs = (tok == TOK_builtin_ffs || tok == TOK_builtin_ffsl || tok == TOK_builtin_ffsll);
       int func_tok = tok_alloc_const(func_name);
       CType arg_type;

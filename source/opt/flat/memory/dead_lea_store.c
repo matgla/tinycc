@@ -75,7 +75,7 @@ static int is_recognized_mem_call(TCCIRState *ir, IRQuadCompact *q,
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (!name)
     return 0;
   if (ir_opt_name_in(name, "memset\0__aeabi_memset\0"))
@@ -466,7 +466,7 @@ int tcc_ir_opt_dead_lea_store_elim(TCCIRState *ir)
     if (dest_w <= 0)
       dest_w = irop_is_64bit(dest) ? 8 : 4;
     if (dest.is_complex)
-      dest_w *= 2;
+      dest_w *= irop_complex_mul(dest);
     int store_off = slot_off;
 
     /* Write-after-write: if a later store in the same straight-line run fully
@@ -499,7 +499,7 @@ int tcc_ir_opt_dead_lea_store_elim(TCCIRState *ir)
       if (w2 <= 0)
         w2 = irop_is_64bit(d2) ? 8 : 4;
       if (d2.is_complex)
-        w2 *= 2;
+        w2 *= irop_complex_mul(d2);
       if (off2 <= store_off && store_off + dest_w <= off2 + w2)
       {
         /* Full cover: S1 is dead unless its bytes are read before j. */

@@ -150,6 +150,13 @@ static int is_cond_bool(SValue *sv)
 }
 
 
+/* SV, an arm of a conditional, is an owned value of its own: not read from
+   a variable or a member (an lvalue), nor a conditional of those */
+static int cond_owned_result(const SValue *sv)
+{
+  return (type_yasc((CType *)&sv->type) & YASC_OWNED) && !(sv->r & VT_LVAL) && !yasc_cond_borrowed(sv);
+}
+
 /* Ternary conditional (?:) handler - extracted from expr_cond() to reduce
    stack frame size on the recursive path. Called after '?' has been seen
    and next() consumed it. */
@@ -180,7 +187,10 @@ __attribute__((noinline)) void expr_cond_ternary(void)
   else if (c < 0)
   {
     /* needed to avoid having different registers saved in
-       each branch */
+       each branch.  A compare (or a `||` jump chain) is its value only once
+       materialized as 0/1: duplicated as is, the copy named no symbol
+       (`b || c < 0 ? : c`, pr68249). */
+    tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
     gv_dup();
     tt = tcc_ir_codegen_test_gen(tcc_state->ir, 0, -1);
   }
@@ -195,6 +205,9 @@ __attribute__((noinline)) void expr_cond_ternary(void)
   if (fmt_arms)
     attr_format_cond_arm(fmt_arms, c != 0);
   sv = *vtop; /* save value to handle it later */
+  /* yasc: an arm that is an owned result (`make()`), not an owned variable,
+     member or conditional of them, which the result then only borrows */
+  int owned_arm = tcc_state->yasc && cond_owned_result(vtop);
   /* builtin/objsize.c: what each arm points into, for a store of the result */
   ObjHeap os_true, os_false;
   const int os_true_known = objsize_value_heap(&sv, &os_true);
@@ -226,6 +239,8 @@ __attribute__((noinline)) void expr_cond_ternary(void)
   if ((vtop->type.t & VT_BTYPE) == VT_FUNC)
     mk_pointer(&vtop->type);
   const int os_false_known = os_true_known && objsize_value_heap(vtop, &os_false);
+  if (tcc_state->yasc)
+    owned_arm |= cond_owned_result(vtop);
 
   if (tcc_state->yasc)
     yasc_null_pair(&sv, vtop); /* `c ? p : 0`: nullptr */
@@ -411,6 +426,12 @@ __attribute__((noinline)) void expr_cond_ternary(void)
       vpop();
       vpushv(&dst);
     }
+  }
+  if (tcc_state->yasc && !owned_arm && (vtop->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR &&
+      (type_yasc(&vtop->type) & YASC_OWNED))
+  {
+    yasc_cond_borrow_value = *vtop;
+    yasc_cond_borrow_at = vtop;
   }
   fe_narrow_pend_end();
   attr_format_cond_end(fmt_arms);

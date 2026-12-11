@@ -2,6 +2,10 @@
 #include "../opt/ssa/cfg/branch.c"
 #undef SSA_SA_SLOT
 #undef USING_GLOBALS
+#undef XF_EQ
+#undef XF_GT
+#undef XF_LT
+#undef XF_UN
 #include "../opt/ssa/cfg/dup_diamond.c"
 #undef DD_HZ_READS
 #undef DD_HZ_VAR_WRITE
@@ -15,11 +19,14 @@
 #include "../opt/ssa/cfg/switch_fold.c"
 #undef USING_GLOBALS
 #include "../opt/ssa/cfg/vrp.c"
+#undef SV64_MAX
 #undef SV_CHAIN_DEPTH
 #undef SV_CHAIN_STEPS
+#undef SV_LOG64
 #undef SV_PROVE_DEPTH
 #undef SV_VAR_WRITES
 #undef SV_WRITES
+#undef SV_WRITE_WALK
 #undef USING_GLOBALS
 #undef VRP_TOK_EQ
 #undef VRP_TOK_GE

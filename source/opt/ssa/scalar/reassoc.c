@@ -85,6 +85,42 @@ static int reassoc_consts_cancel(int op1, int op2, IROperand imm1, IROperand imm
   return (int64_t)c1 * s1 + (int64_t)c2 * s2 == 0;
 }
 
+/* Does `base` hold the same value at the outer operation as at its producer?
+ * A TEMP with at most one definition cannot change (none: an uninitialised
+ * value, which cannot change either).  A PARAM that no instruction writes (a
+ * store to it is a definition) cannot change either.  Any other base
+ * can be redefined between the two operations, and folding the outer operation
+ * onto it reads the new value: `t = x + 10; x = 100; t + 5` gave 215 for x = 1. */
+static int reassoc_base_unchanged(IRSSAOptCtx *ctx, IROperand base)
+{
+  TCCIRState *ir = ctx->ir;
+  if (irop_get_tag(base) != IROP_TAG_VREG)
+    return 1; /* a constant or a symbol address */
+  int32_t vr = irop_get_vreg(base);
+  /* An address-taken variable changes through a store or a call that writes
+   * the storage a pointer to it names -- no definition under its name. */
+  if (tcc_ir_vreg_flag_addrtaken_get(ir, vr))
+    return 0;
+  switch (TCCIR_DECODE_VREG_TYPE(vr)) {
+  case TCCIR_VREG_TYPE_TEMP: {
+    IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
+    return vi && ssa_opt_def_total(vi) <= 1;
+  }
+  case TCCIR_VREG_TYPE_PARAM:
+    for (int k = 0; k < ir->next_instruction_index; k++) {
+      IRQuadCompact *q = &ir->compact_instructions[k];
+      if (!irop_config[q->op].has_dest)
+        continue;
+      IROperand d = tcc_ir_op_get_slot(ir, q, 0);
+      if (irop_get_tag(d) == IROP_TAG_VREG && !d.is_lval && irop_get_vreg(d) == vr)
+        return 0;
+    }
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 /* (x OP c1) OP c2 → x OP (c1 OP c2).  Serves every reassociable binary op; the
  * generator reads q->op at runtime, so one dispatch covers the whole table.
  * Single-use inner def only: this pass runs late (just before RA), so forwarding
@@ -114,6 +150,7 @@ OPT_GEN_SSA(reassoc_bin, 0) {
     /* A signed ADD/SUB is taken not to overflow; one that absorbs an unsigned,
      * wrapping, inner ADD/SUB is not (pr55137, see flat add_reassoc). */
     and_not((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && pdest.is_unsigned && !dest.is_unsigned);
+    and(reassoc_base_unchanged(ctx, psrc1));
     and(reassoc_combine(q->op, pop, (int32_t)psrc2.u.imm32,
                         (int32_t)src2.u.imm32, &new_op, &combined)));
   RETIRE_PAIR(psrc1, 0);
@@ -201,6 +238,7 @@ OPT_GEN_SSA(reassoc_add_cancel, TCCIR_OP_ADD) {
     and(irop_is_immediate(d2s2));
     and(vreg(psrc1) == vreg(d2s1));
     and(reassoc_consts_cancel(pop, d2->op, psrc2, d2s2));
+    and(reassoc_base_unchanged(ctx, psrc1));
     and(irop_get_btype(psrc1) == irop_get_btype(dest)));
 
   IROperand a_op = irop_make_vreg(vreg(psrc1), irop_get_btype(dest));
@@ -208,6 +246,125 @@ OPT_GEN_SSA(reassoc_add_cancel, TCCIR_OP_ADD) {
   opt_dsl_drop_use(ctx, &src2, i);
   opt_dsl_add_use(ctx, &a_op, i);
   REWRITE(set_src1_ref(a_op), set_src2_ref(a_op));
+}
+
+/* Is every use of `vr` other than instruction `skip` the address of a memory
+ * access (a dereferenced operand, a plain LOAD/STORE address, or the base of
+ * an indexed access at a constant offset)?  Such a use folds the producer's
+ * constant into its displacement once the producer is single-use. */
+static int reassoc_only_address_uses(IRSSAOptCtx *ctx, int32_t vr, int skip, int *last_use)
+{
+  TCCIRState *ir = ctx->ir;
+  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
+  if (!vi || vi->use_count < 2 || vi->def_instr < 0 || !ctx->cfg)
+    return 0;
+  const int blk = ctx->cfg->instr_to_block[skip];
+  if (ctx->cfg->instr_to_block[vi->def_instr] != blk)
+    return 0;
+  for (int u = 0; u < vi->use_count; u++) {
+    if (vi->uses[u].kind != SSA_USE_INSTR)
+      return 0;
+    int k = vi->uses[u].idx;
+    if (k == skip)
+      continue;
+    /* In the block: reassoc_addr_chain bounds x's new life by index. */
+    if (k < vi->def_instr || ctx->cfg->instr_to_block[k] != blk)
+      return 0;
+    if (k > *last_use)
+      *last_use = k;
+    IRQuadCompact *uq = &ir->compact_instructions[k];
+    if (uq->op == TCCIR_OP_LOAD_INDEXED || uq->op == TCCIR_OP_STORE_INDEXED) {
+      IROperand *ops = &ir->iroperand_pool[uq->operand_base];
+      int store = uq->op == TCCIR_OP_STORE_INDEXED;
+      if (irop_get_vreg(ops[store ? 0 : 1]) != vr || ops[store ? 0 : 1].is_lval || ops[2].tag != IROP_TAG_IMM32 ||
+          irop_get_vreg(ops[store ? 1 : 0]) == vr)
+        return 0;
+      continue;
+    }
+    /* Every slot naming vr must dereference it. */
+    for (int slot = 0; slot < 3; slot++) {
+      if (slot == 0 ? !irop_config[uq->op].has_dest : slot == 1 ? !irop_config[uq->op].has_src1 : !irop_config[uq->op].has_src2)
+        continue;
+      IROperand o = tcc_ir_op_get_slot(ir, uq, slot);
+      if (irop_get_tag(o) != IROP_TAG_VREG || irop_get_vreg(o) != vr)
+        continue;
+      if (!o.is_lval || irop_is_local(o) || irop_is_llocal(o))
+        return 0;
+    }
+    if (uq->op == TCCIR_OP_MLA || tcc_ir_op_is_mac(uq->op))
+      return 0;
+  }
+  return 1;
+}
+
+/* `T1 <- x ADD #c1` read as an address (`*p++` three times in a row is
+ * `T1 = p + 1`, `T2 = T1 + 1`, `p' = T2 + 1`, each read through) and also
+ * extended: `T2 <- T1 ADD #c2` becomes `T2 <- x ADD #(c1+c2)`, so T1 is left
+ * with its address uses only and folds into their displacement
+ * (`ldrb [p, #1]` instead of `adds; ldrb [t]`).  reassoc_bin needs T1
+ * single-use; here its other uses are all memory addresses.
+ *
+ * Folding those uses onto x extends x's life, which out of SSA must not
+ * overlap a value that later replaces x through a phi (the two share a
+ * register: jpeg's `*outptr++ = a; *outptr++ = b;` stored b through
+ * [outptr', #1] after outptr' = outptr + 2).  So T1, its uses and this
+ * instruction share a block, and no value flowing into x's phi is defined
+ * between T1 and the last of them. */
+OPT_GEN_SSA(reassoc_addr_chain, 0) {
+  int new_op = 0;
+  int32_t combined = 0;
+  int last_use = i;
+  MATCH();
+  BIND(dest);
+  BIND(src2);
+  GUARD(
+    when(q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB);
+    and(is_imm32(src2));
+    and_not(irop_is_64bit(dest));
+    and_not(tcc_ir_barrel_shift_at(ir, q)));
+  PAIR(.link = IR_PAIR_DEF_OF_SRC1, .op = -1);
+  PBIND(dest);
+  PBIND(src1);
+  PBIND(src2);
+  GUARD(
+    when(pop == TCCIR_OP_ADD || pop == TCCIR_OP_SUB);
+    and(is_imm32(psrc2));
+    and(irop_get_tag(psrc1) == IROP_TAG_VREG);
+    and_not(psrc1.is_lval);
+    and_not(irop_is_local(psrc1));
+    and_not(irop_is_llocal(psrc1));
+    and_not(irop_is_64bit(pdest));
+    and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
+    and_not(pdest.is_unsigned && !dest.is_unsigned);
+    and(reassoc_only_address_uses(ctx, vreg(pdest), i, &last_use));
+    and(reassoc_combine(q->op, pop, (int32_t)psrc2.u.imm32,
+                        (int32_t)src2.u.imm32, &new_op, &combined)));
+  /* x must still hold its value here: one definition (a TEMP). */
+  IRSSAVregInfo *xvi = ssa_opt_vinfo(ctx, vreg(psrc1));
+  if (TCCIR_DECODE_VREG_TYPE(vreg(psrc1)) != TCCIR_VREG_TYPE_TEMP || !xvi || ssa_opt_def_total(xvi) != 1)
+    return 0;
+  /* Once T1's address uses fold onto x, x lives until the last of them (and
+   * this instruction).  A phi-defined x must not overlap a value that flows
+   * back into its own phi (out of SSA they share a register): none of those
+   * may be defined between T1 and there. */
+  if (xvi->def_phi_block >= 0) {
+    if (!ctx->ssa || !ctx->ssa->block_phis)
+      return 0;
+    for (IRPhiNode *phi = ctx->ssa->block_phis[xvi->def_phi_block]; phi; phi = phi->next) {
+      if (phi->dest_vreg != vreg(psrc1))
+        continue;
+      for (int o = 0; o < phi->num_operands; o++) {
+        int32_t ov = phi->operands[o].vreg;
+        if (ov < 0 || TCCIR_DECODE_VREG_TYPE(ov) != TCCIR_VREG_TYPE_TEMP)
+          continue; /* a constant or an entry value: defined before the loop */
+        IRSSAVregInfo *ovi = ssa_opt_vinfo(ctx, ov);
+        if (!ovi || (ovi->def_instr > pidx && ovi->def_instr <= last_use))
+          return 0;
+      }
+    }
+  }
+  RETIRE_PAIR(psrc1, 0);
+  REWRITE(set_op(new_op), set_src1_ref(psrc1), set_src2_imm(combined, dest.btype));
 }
 
 /* ADD/SUB try the symref-def collapse first (it consumes an ASSIGN producer,
@@ -218,7 +375,10 @@ static int reassoc_addsub_dispatch(IRSSAOptCtx *ctx, int i)
   int r = opt_dsl_dispatch_reassoc_symref_def(ctx, i);
   if (r)
     return r;
-  return opt_dsl_dispatch_reassoc_bin(ctx, i);
+  r = opt_dsl_dispatch_reassoc_bin(ctx, i);
+  if (r)
+    return r;
+  return opt_dsl_dispatch_reassoc_addr_chain(ctx, i);
 }
 
 /* ADD tries the cancel pattern first, then the generic constant merge. */

@@ -23,7 +23,7 @@
 
 #include "gen_priv.h"
 
-#if defined TCC_TARGET_ARM64 || defined TCC_TARGET_RISCV64 || defined TCC_TARGET_ARM
+#if defined TCC_TARGET_ARM64 || defined TCC_TARGET_RISCV64 || defined TCC_TARGET_ARM || defined TCC_TARGET_X86_64
 #define gen_cvt_itof1 gen_cvt_itof
 #else
 /* generic itof for unsigned long long case */
@@ -52,6 +52,86 @@ static void gen_cvt_itof1(int t)
   }
 }
 #endif
+
+/* Reduce a value to the bit-precise integer type it now has: an unsigned one
+ * wraps at N bits, a signed one is sign-extended from bit N-1.  The value lives
+ * in the container, and every step of the reduction stays inside the container's
+ * own value bits — which is what the IR's value model says of an op whose result
+ * is that type, so a fold and the emitted code agree (a shl+asr by the bits a
+ * 32-bit register has above N does not: its intermediate leaves an int8 or
+ * int16 value, and known_bits reads it back as the low bits only).  Mask to N
+ * bits, then for a signed type fold the top half of the range down: with
+ * sign = 2^(N-1), (v & mask) ^ sign - sign is v mod 2^N in
+ * [-2^(N-1), 2^(N-1)) — the same value bitint_value() gives a constant.  The
+ * mask and sign are not values of the type itself, so they are pushed as the
+ * container's unsigned type.  A type that fills the width its value is computed
+ * in needs nothing — but a byte or short container is only the storage: the
+ * arithmetic runs in a 32-bit register, and a bit-precise type is not promoted,
+ * so _BitInt(8) / _BitInt(16) wrap at 8 / 16 bits like any narrower width.
+ * An lvalue is skipped: what a store left in one is reduced already, and
+ * reading it back extends it as its own type says — the one case where it is
+ * not, a value only now converted in from a wider type, is read out of its
+ * storage by gen_bitint_convert, which calls this after it.
+ * docs/bugs/bitint-up-to-64.md. */
+void gen_bitint_reduce(void)
+{
+  int t = vtop->type.t;
+  uint64_t mask, sign;
+  if (!IS_BITINT(t) || (vtop->r & VT_LVAL))
+    return;
+  if (BITINT_WIDTH(t) >= bitint_compute_bits(t))
+    return;
+  if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+  {
+    vtop->c.i = bitint_value(vtop->c.i, t);
+    return;
+  }
+  mask = BITINT_MASK(t);
+  vpush64(BITINT_CONTAINER(t), mask);
+  gen_opic('&');
+  if (t & VT_UNSIGNED)
+    return;
+  sign = (uint64_t)1 << (BITINT_WIDTH(t) - 1);
+  vpush64(BITINT_CONTAINER(t), sign);
+  gen_opic('^');
+  vpush64(BITINT_CONTAINER(t), sign);
+  gen_opic('-');
+}
+
+/* Is a value of type 'src' already a value of the bit-precise type 'dst', so
+ * that converting it cannot change it?  Every value the source can hold must
+ * lie in the target's range: a source wider than the target brings values the
+ * target does not hold, a signed source has negative values no unsigned target
+ * holds, and an unsigned one reaches above a signed target's top value unless
+ * it is strictly narrower (C23 6.3.1.3). */
+static int bitint_values_fit(int src, int dst)
+{
+  int m = fe_int_bits(src), n = BITINT_WIDTH(dst);
+  if (m > n)
+    return 0;
+  if ((src & VT_UNSIGNED) == (dst & VT_UNSIGNED))
+    return 1;
+  return (src & VT_UNSIGNED) && m < n;
+}
+
+/* The end of a conversion.  Into a bit-precise type it reduces the value, and
+ * that is needed even when the container is unchanged: 'src' says what the
+ * value now held is, and gen_cast reaches 'done' with it still in the source's
+ * storage whenever the two types share a container (the sbt == dbt shortcut,
+ * and the same-size one with the signedness changed).  Reading that storage as
+ * the target keeps the container's bits, which are the target's value only
+ * when every value of the source already is one.  So read the value first, and
+ * reduce it.  docs/bugs/bitint-up-to-64.md. */
+static void gen_bitint_convert(int src)
+{
+  int t = vtop->type.t;
+  /* a type that fills its container: the container's bits are its value */
+  if (!IS_BITINT(t) || BITINT_WIDTH(t) >= bitint_container_bits(t))
+    return;
+  if ((vtop->r & VT_LVAL) && !bitint_values_fit(src, t) && !(nocode_wanted & DATA_ONLY_WANTED))
+    gv(RC_TYPE(t));
+  gen_bitint_reduce();
+}
 
 /* special delayed cast for char/short */
 void force_charshort_cast(void)
@@ -144,10 +224,21 @@ static void gen_cast_vector(CType *dst_type)
   vpushv(&dst_sv);
 }
 
+/* The result of a runtime complex conversion: its parts are stored by stack
+ * offset (vr -1, not ASSIGNs to a temp vreg), and a temp slot is only kept
+ * while a value carries its vreg -- the next temp reused it under the
+ * pushed result (`e * f` with f converted read the product's own temp).  A
+ * frame slot of its own is never handed out again. */
+static int complex_cast_result_slot(int size, int align)
+{
+  loc = tcc_ir_frame_alloc(loc, size, -align);
+  return loc;
+}
+
 static int complex_element_size(int bt)
 {
   if (is_float(bt))
-    return (bt == VT_FLOAT) ? 4 : 8;
+    return CPLX_FP_ELEM_SIZE(bt);
   return btype_size(bt);
 }
 
@@ -167,8 +258,7 @@ static void gen_cast_complex_runtime(CType *dst_type, int sbt, int dbt)
 
   if (!src_complex && dst_complex)
   {
-    int result_vr;
-    int result_loc = get_temp_local_var(2 * dst_elem_size, dst_elem_size, &result_vr);
+    int result_loc = complex_cast_result_slot(2 * dst_elem_size, dst_elem_size);
     CType dst_elem_type = *dst_type;
     dst_elem_type.t &= ~VT_COMPLEX;
 
@@ -247,8 +337,7 @@ static void gen_cast_complex_runtime(CType *dst_type, int sbt, int dbt)
 
   /* complex -> complex, with different element widths */
   {
-    int result_vr;
-    int result_loc = get_temp_local_var(2 * dst_elem_size, dst_elem_size, &result_vr);
+    int result_loc = complex_cast_result_slot(2 * dst_elem_size, dst_elem_size);
     SValue source = *vtop;
     vpop();
 
@@ -288,10 +377,128 @@ static void gen_cast_complex_runtime(CType *dst_type, int sbt, int dbt)
   }
 }
 
+/* -------------------------------------------------------------------------
+ * binary16: _Float16, __fp16
+ *
+ * A half is a storage type.  An rvalue is the 16-bit IEEE 754 image in a core
+ * register (is_float() is false for VT_HALF, so the register allocator and the
+ * call lowering treat it as the 16-bit value it is), a half constant keeps
+ * that image in CValue.i, and no arithmetic reads a half directly: every use
+ * converts it, through float -- the type a half is converted to in an
+ * expression (C23 6.3.1.5).  The runtime helpers are the libgcc names.
+ * ------------------------------------------------------------------------- */
+
+/* A constant as the float value it denotes: the form a conversion to a half
+ * goes through at runtime too (an int becomes a float, then a half), so a
+ * folded constant and the runtime helper agree on the result. */
+static float half_const_as_float(const SValue *sv, int sbt)
+{
+  int bt = sbt & VT_BTYPE;
+  if (bt == VT_FLOAT)
+    return sv->c.f;
+  if (bt == VT_BF16)
+    return tcc_bf16_bits_to_float((uint16_t)sv->c.i); /* the image it stands for */
+  if (bt == VT_DOUBLE)
+    return (float)sv->c.d;
+  if (bt == VT_LDOUBLE)
+    return (float)sv->c.ld;
+  if (bt == VT_LLONG)
+    return (sbt & VT_UNSIGNED) ? (float)(uint64_t)sv->c.i : (float)(int64_t)sv->c.i;
+  if (sbt & VT_UNSIGNED)
+    return (float)(uint32_t)sv->c.i;
+  return (float)(int32_t)sv->c.i;
+}
+
+/* A runtime conversion with a half in it, emitted as the helper calls the
+ * soft-float runtime has: __gnu_h2f_ieee / __gnu_f2h_ieee for float,
+ * __truncdfhf2 for double (the only one that is not a round trip through
+ * float). */
+static void gen_cvt_half_runtime(CType *type)
+{
+  int sbt = vtop->type.t & VT_BTYPE;
+  int dbt = type->t & VT_BTYPE;
+
+  if (dbt == VT_HALF)
+  {
+    if (sbt == VT_FLOAT)
+      gen_builtin_libcall(TOK___gnu_f2h_ieee, 1, VT_HALF);
+    else if (sbt == VT_DOUBLE || sbt == VT_LDOUBLE)
+      gen_builtin_libcall(TOK___truncdfhf2, 1, VT_HALF);
+    else
+    {
+      gen_cast_s(VT_FLOAT); /* the int becomes a float, as the runtime does */
+      gen_builtin_libcall(TOK___gnu_f2h_ieee, 1, VT_HALF);
+    }
+    return;
+  }
+
+  /* from a half: the float it stands for, then the rest as any other float */
+  gen_builtin_libcall(TOK___gnu_h2f_ieee, 1, VT_FLOAT);
+  gen_cast(type);
+}
+
+/* -------------------------------------------------------------------------
+ * bfloat16: __bf16
+ *
+ * The same storage-only scheme as the half above, with the conversions bf16
+ * has: it is the top 16 bits of a float, so bf16 -> float is exact
+ * (__extendbfsf2) and float -> bf16 rounds on bit 16 (__truncsfbf2), with
+ * __truncdfbf2 for a double.  A bf16 constant keeps its 16-bit image in
+ * CValue.i, like a half's.
+ * ------------------------------------------------------------------------- */
+
+/* A constant as the bf16 image it denotes.  A double (and an integer, which
+ * becomes a double first -- a double holds every int32/uint32 exactly, so
+ * that is a single rounding, as gcc's is) rounds straight to bf16; a float
+ * rounds on bit 16. */
+static uint16_t bf16_const_bits(const SValue *sv, int sbt)
+{
+  int bt = sbt & VT_BTYPE;
+  if (bt == VT_FLOAT)
+    return tcc_float_to_bf16_bits(sv->c.f);
+  if (bt == VT_DOUBLE)
+    return tcc_double_to_bf16_bits(sv->c.d);
+  if (bt == VT_LDOUBLE)
+    return tcc_double_to_bf16_bits((double)sv->c.ld);
+  if (bt == VT_LLONG)
+    return tcc_double_to_bf16_bits((sbt & VT_UNSIGNED) ? (double)(uint64_t)sv->c.i : (double)(int64_t)sv->c.i);
+  if (sbt & VT_UNSIGNED)
+    return tcc_double_to_bf16_bits((double)(uint32_t)sv->c.i);
+  return tcc_double_to_bf16_bits((double)(int32_t)sv->c.i);
+}
+
+/* A runtime conversion with a bf16 in it, emitted as the helper calls the
+ * soft-float runtime has: __extendbfsf2 for bf16 -> float, __truncsfbf2 for
+ * float -> bf16, __truncdfbf2 for double (and for an integer, which becomes a
+ * double first, as gcc's does). */
+static void gen_cvt_bf16_runtime(CType *type)
+{
+  int sbt = vtop->type.t & VT_BTYPE;
+  int dbt = type->t & VT_BTYPE;
+
+  if (dbt == VT_BF16)
+  {
+    if (sbt == VT_FLOAT)
+      gen_builtin_libcall(TOK___truncsfbf2, 1, VT_BF16);
+    else if (sbt == VT_DOUBLE || sbt == VT_LDOUBLE)
+      gen_builtin_libcall(TOK___truncdfbf2, 1, VT_BF16);
+    else
+    {
+      gen_cast_s(VT_DOUBLE); /* the integer becomes a double, as gcc's does */
+      gen_builtin_libcall(TOK___truncdfbf2, 1, VT_BF16);
+    }
+    return;
+  }
+
+  /* from a bf16: the float it stands for, then the rest as any other float */
+  gen_builtin_libcall(TOK___extendbfsf2, 1, VT_FLOAT);
+  gen_cast(type);
+}
+
 /* cast 'vtop' to 'type'. Casting to bitfields is forbidden. */
 void gen_cast(CType *type)
 {
-  int sbt, dbt, sf, df, c;
+  int sbt, dbt, sf, df, c, src_t;
   int dbt_bt, sbt_bt, ds, ss, bits, trunc;
 
   /* an error union is only ever cast to itself (gen_assign_cast) */
@@ -393,42 +600,17 @@ void gen_cast(CType *type)
   {
     int src_bt2 = sbt & VT_BTYPE;
     int dst_bt2 = dbt & VT_BTYPE;
-    int src_sz = (src_bt2 == VT_FLOAT) ? 4 : 8;
-    int dst_sz = (dst_bt2 == VT_FLOAT) ? 4 : 8;
+    int src_sz = CPLX_FP_ELEM_SIZE(src_bt2);
+    int dst_sz = CPLX_FP_ELEM_SIZE(dst_bt2);
 
     if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
     {
       /* Constant: extract both components from the packed CValue, convert
        * in the compiler, repack for the destination base type. */
-      double re, im;
-      if (src_bt2 == VT_FLOAT)
-      {
-        union { float f; uint32_t u; } a, b;
-        a.u = (uint32_t)(vtop->c.i & 0xFFFFFFFF);
-        b.u = (uint32_t)(vtop->c.i >> 32);
-        re = a.f;
-        im = b.f;
-      }
-      else
-      {
-        memcpy(&re, &vtop->c, 8);
-        memcpy(&im, (char *)&vtop->c + 8, 8);
-      }
+      long double re, im;
       CValue cv;
-      memset(&cv, 0, sizeof(cv));
-      if (dst_bt2 == VT_FLOAT)
-      {
-        union { float f; uint32_t u; } a, b;
-        a.f = (float)re;
-        b.f = (float)im;
-        cv.i = ((uint64_t)b.u << 32) | a.u;
-      }
-      else
-      {
-        double dre = re, dim = im;
-        memcpy(&cv, &dre, 8);
-        memcpy((char *)&cv + 8, &dim, 8);
-      }
+      cplx_const_get(&vtop->c, src_bt2, &re, &im);
+      cplx_const_set(&cv, dst_bt2, re, im);
       vtop->type = *type;
       vtop->c = cv;
       return;
@@ -456,8 +638,7 @@ void gen_cast(CType *type)
     SValue src_sv = *vtop;
     vpop();
 
-    int res_vr;
-    int res_loc = get_temp_local_var(2 * dst_sz, dst_sz, &res_vr);
+    int res_loc = complex_cast_result_slot(2 * dst_sz, dst_sz);
     for (int comp = 0; comp < 2; comp++)
     {
       SValue comp_sv = src_sv;
@@ -663,8 +844,11 @@ again:
       int src_bt = vtop->type.t & VT_BTYPE;
       int dst_bt = type->t & VT_BTYPE;
 
-      /* Helper: extract real and imaginary parts as doubles from source CValue */
-      double src_real = 0.0, src_imag = 0.0;
+      /* Extract real and imaginary parts from the source CValue.  An
+       * integer converts through double unless the destination is an x87
+       * long double (the double rounding is what the other types get). */
+#define CPLX_CVT_I(x) (TYPE_IS_X87_LDOUBLE(dst_bt) ? (long double)(x) : (long double)(double)(x))
+      long double src_real = 0.0, src_imag = 0.0;
       if (src_complex)
       {
         if (!is_float(src_bt))
@@ -676,8 +860,8 @@ again:
           uint64_t im_u = (shift >= 64) ? 0 : ((vtop->c.i >> shift) & mask);
           if (vtop->type.t & VT_UNSIGNED)
           {
-            src_real = (double)re_u;
-            src_imag = (double)im_u;
+            src_real = CPLX_CVT_I(re_u);
+            src_imag = CPLX_CVT_I(im_u);
           }
           else
           {
@@ -687,8 +871,8 @@ again:
               re_u = (re_u ^ sign) - sign;
               im_u = (im_u ^ sign) - sign;
             }
-            src_real = (double)(int64_t)re_u;
-            src_imag = (double)(int64_t)im_u;
+            src_real = CPLX_CVT_I((int64_t)re_u);
+            src_imag = CPLX_CVT_I((int64_t)im_u);
           }
         }
         else if (src_bt == VT_FLOAT)
@@ -705,11 +889,7 @@ again:
           src_imag = i.f;
         }
         else
-        {
-          /* Complex double: bytes [0:7] = real, [8:15] = imag */
-          memcpy(&src_real, &vtop->c, 8);
-          memcpy(&src_imag, (char *)&vtop->c + 8, 8);
-        }
+          cplx_const_get(&vtop->c, src_bt, &src_real, &src_imag);
       }
       else
       {
@@ -719,34 +899,16 @@ again:
         else if (src_bt == VT_DOUBLE)
           src_real = vtop->c.d;
         else if (src_bt == VT_LDOUBLE)
-          src_real = (double)vtop->c.ld;
+          src_real = TYPE_IS_X87_LDOUBLE(src_bt) ? vtop->c.ld : (long double)(double)vtop->c.ld;
         else
-          src_real = (double)(int64_t)vtop->c.i; /* integer to real */
+          src_real = CPLX_CVT_I((int64_t)vtop->c.i); /* integer to real */
         src_imag = 0.0;
       }
 
       if (dst_complex)
       {
         /* Pack into destination complex format */
-        memset(&vtop->c, 0, sizeof(CValue));
-        if (dst_bt == VT_FLOAT)
-        {
-          union
-          {
-            float f;
-            uint32_t u;
-          } r, i;
-          r.f = (float)src_real;
-          i.f = (float)src_imag;
-          vtop->c.i = (uint64_t)r.u | ((uint64_t)i.u << 32);
-        }
-        else
-        {
-          /* Complex double: pack as {real, imag} in CValue */
-          double dr = src_real, di = src_imag;
-          memcpy(&vtop->c, &dr, 8);
-          memcpy((char *)&vtop->c + 8, &di, 8);
-        }
+        cplx_const_set(&vtop->c, dst_bt, src_real, src_imag);
       }
       else
       {
@@ -754,11 +916,65 @@ again:
         if (dst_bt == VT_FLOAT)
           vtop->c.f = (float)src_real;
         else if (dst_bt == VT_DOUBLE)
-          vtop->c.d = src_real;
+          vtop->c.d = (double)src_real;
         else
-          vtop->c.ld = (long double)src_real;
+          vtop->c.ld = TYPE_IS_X87_LDOUBLE(dst_bt) ? src_real : (long double)(double)src_real;
       }
+#undef CPLX_CVT_I
       vtop->type = *type;
+      goto done;
+    }
+
+    /* binary16: no arithmetic reads a half, and the IR has no half conversion.
+       Fold it to the value it denotes, or emit the runtime conversion, and let
+       the paths above finish the cast from float. */
+    if (sbt_bt == VT_HALF || dbt_bt == VT_HALF)
+    {
+      if (sbt_bt == dbt_bt)
+        goto done; /* signed or unsigned: the same 16 bits */
+      if (c)
+      {
+        if (sbt_bt == VT_HALF)
+        {
+          /* the stored image becomes the float value it stands for */
+          vtop->c.f = tcc_half_bits_to_float((uint16_t)vtop->c.i);
+          vtop->type.t = (vtop->type.t & ~(VT_BTYPE | VT_UNSIGNED | VT_LONG)) | VT_FLOAT;
+          sbt = VT_FLOAT;
+          goto again;
+        }
+        vtop->c.i = tcc_float_to_half_bits(half_const_as_float(vtop, sbt));
+        goto done;
+      }
+      if (nocode_wanted & DATA_ONLY_WANTED)
+        goto done;
+      gen_cvt_half_runtime(type);
+      goto done;
+    }
+
+    /* bfloat16: the same scheme as the half above -- fold a constant to the
+       image it denotes (or the float value it stands for), emit the runtime
+       conversion otherwise.  A half on the other side composes: the value
+       goes through float, which both formats convert to. */
+    if (sbt_bt == VT_BF16 || dbt_bt == VT_BF16)
+    {
+      if (sbt_bt == dbt_bt)
+        goto done; /* signed or unsigned: the same 16 bits */
+      if (c)
+      {
+        if (sbt_bt == VT_BF16)
+        {
+          /* the stored image becomes the float value it stands for */
+          vtop->c.f = tcc_bf16_bits_to_float((uint16_t)vtop->c.i);
+          vtop->type.t = (vtop->type.t & ~(VT_BTYPE | VT_UNSIGNED | VT_LONG)) | VT_FLOAT;
+          sbt = VT_FLOAT;
+          goto again;
+        }
+        vtop->c.i = bf16_const_bits(vtop, sbt);
+        goto done;
+      }
+      if (nocode_wanted & DATA_ONLY_WANTED)
+        goto done;
+      gen_cvt_bf16_runtime(type);
       goto done;
     }
 
@@ -1046,6 +1262,64 @@ again:
     }
     ss = 4;
 
+#elif defined TCC_TARGET_X86_64
+    /* No IR (a VLA parameter's bound while the parameters are declared):
+     * nothing is emitted, so the value only changes type. */
+    if (!tcc_state->ir && (ds == 8 || ss == 8))
+    {
+      vtop->type.t = (vtop->type.t & ~(VT_BTYPE | VT_UNSIGNED | VT_LONG)) | (dbt & (VT_BTYPE | VT_UNSIGNED | VT_LONG));
+      goto done;
+    }
+    /* 64-bit registers, IR always on: a 32->64 widening is one 64-bit vreg
+     * (ZEXT; signed adds SHL/SAR 32, which the backend turns into movsxd), a
+     * 64->32 narrowing a fresh 32-bit temp (as the PTR_SIZE 4 IR path above:
+     * the 64-bit vreg must keep its high word for its other uses). */
+    if (ds == 8)
+    {
+      SValue wide;
+      svalue_init(&wide);
+      wide.type.t = VT_LLONG | (dbt & VT_UNSIGNED);
+      wide.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+      wide.r = 0;
+      tcc_ir_set_llong_type(tcc_state->ir, wide.vr);
+      /* The register holds the int-promoted image of a char/short; ZEXT
+       * extends from its source's width, so it must read a 32-bit source,
+       * or a signed narrow value's sign bits would be known zero
+       * (pr59747: (long long)short >> 56 folded to 0). */
+      if (ss < 4)
+        vtop->type.t = (vtop->type.t & ~VT_BTYPE) | VT_INT;
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_ZEXT, vtop, NULL, &wide);
+      vtop->type.t = wide.type.t;
+      vtop->vr = wide.vr;
+      vtop->r = 0;
+      if (!(sbt & VT_UNSIGNED))
+      {
+        vtop->type.t = VT_LLONG;
+        vpushi(32);
+        gen_op(TOK_SHL);
+        vpushi(32);
+        gen_op(TOK_SAR);
+      }
+      goto done;
+    }
+    else if (ss == 8)
+    {
+      SValue low32;
+      svalue_init(&low32);
+      low32.type.t = VT_INT | (vtop->type.t & VT_UNSIGNED);
+      low32.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+      low32.r = 0;
+      int old_prevent_coalescing = tcc_state->ir->prevent_coalescing;
+      tcc_state->ir->prevent_coalescing = 1;
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, vtop, NULL, &low32);
+      tcc_state->ir->prevent_coalescing = old_prevent_coalescing;
+      tcc_state->ir->basic_block_start = 1;
+      vtop->type.t = low32.type.t;
+      vtop->vr = low32.vr;
+      vtop->r = 0;
+    }
+    ss = 4;
+
 #elif PTR_SIZE == 8
     if (ds == 8)
     {
@@ -1084,7 +1358,7 @@ again:
 
     if (ds >= ss)
       goto done;
-#if defined TCC_TARGET_I386 || defined TCC_TARGET_X86_64 || defined TCC_TARGET_ARM64
+#if defined TCC_TARGET_I386 || defined TCC_TARGET_ARM64
     if (ss == 4)
     {
       gen_cvt_csti(dbt);
@@ -1108,6 +1382,12 @@ done:
    * type and the new one alike. */
   if ((vtop->type.t | type->t) & VT_VOLATILE)
     vtop->volatile_access = 1;
+  /* what the value held before the relabel below: the conversion into a
+     bit-precise type is reduced by that, not by the new type alone */
+  src_t = vtop->type.t;
   vtop->type = *type;
   vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE | VT_ARRAY);
+  /* into a bit-precise type: the container's width is wider than the type's,
+     so the value is reduced to it now (docs/bugs/bitint-up-to-64.md) */
+  gen_bitint_convert(src_t);
 }

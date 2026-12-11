@@ -13,6 +13,7 @@
 #include "opt_xform.h"
 #include "ssa_opt.h"
 #include "ssa_opt_arm.h"
+#include "opt/ssa/ssa_opt_helpers.h"
 
 /* ============================================================================
  * ssa_gen_arm_fuse_mul_add_to_mla
@@ -22,6 +23,82 @@
  *
  * ARM Thumb-2 MLA executes in 1 cycle vs MUL(1) + ADD(1) = 2 cycles.
  * ============================================================================ */
+
+/* Does the instruction at idx write the register vreg `vr`? */
+static int mla_instr_defines(TCCIRState *ir, int idx, int32_t vr)
+{
+  IRQuadCompact *q = &ir->compact_instructions[idx];
+  if (!irop_config[q->op].has_dest)
+    return 0;
+  IROperand d = tcc_ir_op_get_dest(ir, q);
+  return !d.is_lval && irop_get_vreg(d) == vr;
+}
+
+/* May the MUL at mul_idx read the register `src` at the ADD at add_idx instead?  A source with
+ * one definition in total always may.  Otherwise no path from the MUL to the ADD may define it:
+ * walk the CFG backwards from the ADD and stop each path at the MUL.  A def on such a path (for
+ * instance a loop's back-edge redefining a PARAM) would make the MLA multiply the newer value. */
+static int mla_source_holds(IRSSAOptCtx *ctx, int mul_idx, int add_idx, IROperand src)
+{
+  int32_t vr = irop_get_vreg(src);
+  if (vr < 0)
+    return 1;
+  /* Def counts are kept for temps only (ssa_opt_vinfo is NULL for PARAM and VAR). */
+  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
+  if (vi && ssa_opt_def_total(vi) <= 1)
+    return 1;
+
+  IRCFG *cfg = ctx->cfg;
+  if (!cfg)
+    return 0;
+  /* An address-taken PARAM/VAR also changes through a store or a call that
+   * writes the storage a pointer to it names, which is no definition under its
+   * name: nothing between the two may write memory (straight-line, no join). */
+  if (tcc_ir_vreg_flag_addrtaken_get(ctx->ir, vr) &&
+      (mul_idx > add_idx || !ir_xform_range_preserves_memory(ctx->ir, mul_idx, add_idx)))
+    return 0;
+  int add_blk = cfg->instr_to_block[add_idx];
+  /* MUL after the ADD in one block: the path MUL -> block end -> ADD is not walked below. */
+  if (cfg->instr_to_block[mul_idx] == add_blk && mul_idx > add_idx)
+    return 0;
+  TCCIRState *ir = ctx->ir;
+  int nb = cfg->num_blocks;
+  uint8_t *seen = tcc_mallocz(nb ? nb : 1);
+  int *work = tcc_malloc((nb ? nb : 1) * sizeof(int));
+  int sp = 0, ok = 1;
+
+  /* Scan block b from instruction `from` down to its start.  Returns 1 when the path reached the
+   * MUL (the value is the MUL's own read, nothing more to check on that path), 0 otherwise.  A def
+   * found on the way makes the whole fusion unsafe (ok = 0). */
+  #define MLA_SCAN(b, from)                                                   \
+    do {                                                                      \
+      int reached_mul = 0;                                                    \
+      for (int i_ = (from); i_ >= cfg->blocks[b].start_idx; i_--) {           \
+        if (i_ == mul_idx) { reached_mul = 1; break; }                        \
+        if (mla_instr_defines(ir, i_, vr)) { ok = 0; break; }                 \
+      }                                                                       \
+      if (ok && !reached_mul) {                                               \
+        IRBasicBlock *bb_ = &cfg->blocks[b];                                  \
+        for (int p_ = 0; p_ < bb_->num_preds; p_++) {                         \
+          int pb_ = bb_->preds[p_];                                           \
+          if (!seen[pb_]) { seen[pb_] = 1; work[sp++] = pb_; }                \
+        }                                                                     \
+      }                                                                       \
+    } while (0)
+
+  /* The ADD's own block is not marked seen: a loop may come back to it, and the defs after the ADD
+   * in that block then lie on a path from the MUL to a later execution of the ADD. */
+  MLA_SCAN(add_blk, add_idx - 1);
+  while (ok && sp > 0) {
+    int b = work[--sp];
+    MLA_SCAN(b, cfg->blocks[b].end_idx - 1);
+  }
+  #undef MLA_SCAN
+
+  tcc_free(work);
+  tcc_free(seen);
+  return ok;
+}
 
 int ssa_gen_arm_fuse_mul_add_to_mla(IRSSAOptCtx *ctx, int instr_idx)
 {
@@ -105,6 +182,11 @@ int ssa_gen_arm_fuse_mul_add_to_mla(IRSSAOptCtx *ctx, int instr_idx)
       (add_q->is_jump_target || !ir_xform_range_preserves_memory(ir, instr_idx, add_idx)))
     return 0;
 
+  /* A register source that is redefined (a PARAM/VAR with several definitions) is read at the
+   * ADD, not the MUL: it must not change between them (docs/bugs/mla-fuse-reads-redefined-param). */
+  if (!mla_source_holds(ctx, instr_idx, add_idx, mul_src1) || !mla_source_holds(ctx, instr_idx, add_idx, mul_src2))
+    return 0;
+
   /* Allocate fresh pool space for the MLA's 4 operands (dest, src1, src2,
    * accum). Reusing the ADD's operand_base would clobber the next
    * instruction's operands at base+2 and base+3. */
@@ -154,14 +236,31 @@ int ssa_gen_arm_fuse_mul_add_to_mla(IRSSAOptCtx *ctx, int instr_idx)
  * SSA builder does not rename everything: a reassigned PARAM (`P1 <-- P2
  * [STORE]`, the entry value being its first def) or a register-promoted local's
  * in-place `T <-- x [STORE]` is a second def under the same name.
+ *
+ * A third rewrite takes no name at all: a store through a pointer to an
+ * address-taken variable (a PARAM or a spilled local whose home that pointer
+ * names) changes the value the next read of the vreg gets.  Counting definitions
+ * cannot see it, so an address-taken operand is never "single-def": it needs the
+ * weaker range check in arm_indexed_operands_hold.
  * ============================================================================ */
 
-/* Is `op` read-stable anywhere: no vreg, or exactly one definition in total. */
+/* Is `op` a variable a store or a call between the two reads can write through a
+ * pointer to it? */
+static int arm_operand_addrtaken(TCCIRState *ir, IROperand op)
+{
+  int32_t vr = irop_get_vreg(op);
+  return vr >= 0 && tcc_ir_vreg_flag_addrtaken_get(ir, vr);
+}
+
+/* Is `op` read-stable anywhere: no vreg, or exactly one definition in total and
+ * no storage an aliasing write could reach. */
 static int arm_operand_single_def(IRSSAOptCtx *ctx, IROperand op)
 {
   int32_t vr = irop_get_vreg(op);
   if (vr < 0)
     return 1;
+  if (arm_operand_addrtaken(ctx->ir, op))
+    return 0;
   IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
   if (!vi)
     return 0;
@@ -181,24 +280,68 @@ static int arm_instr_defines_vreg(TCCIRState *ir, int idx, int32_t vr)
   return !d.is_lval && irop_get_vreg(d) == vr;
 }
 
-/* May the memory op at mem_idx read `idx` and `base` instead of the SHL at shl_idx / the ADD
- * (which read them there)?  Single-def operands always can.  A redefinable one needs the three
- * instructions in one block and no def of it in between. */
-static int arm_indexed_operands_hold(IRSSAOptCtx *ctx, int shl_idx, int mem_idx, IROperand idx,
-                                     IROperand base)
+/* A PARAM no instruction writes and no pointer reaches: the value it entered
+ * the function with, at every read.  The SSA vreg table covers TEMPs only, so
+ * arm_operand_single_def cannot tell this one from a reassigned PARAM; it costs
+ * a scan of the function, made only when the range check below failed. */
+static int arm_param_never_written(TCCIRState *ir, IROperand op)
 {
-  if (arm_operand_single_def(ctx, idx) && arm_operand_single_def(ctx, base))
-    return 1;
+  int32_t vr = irop_get_vreg(op);
+  if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM || arm_operand_addrtaken(ir, op))
+    return 0;
+  for (int k = 0; k < ir->next_instruction_index; k++)
+  {
+    IRQuadCompact *kq = &ir->compact_instructions[k];
+    if (ssa_op_is_asm_operand(kq->op))
+      return 0;
+    if (kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC || kq->op == TCCIR_OP_FUNCPARAMVAL ||
+        kq->op == TCCIR_OP_FUNCPARAMVOID)
+      continue; /* the dest is a base or an argument slot, not a def */
+    if (arm_instr_defines_vreg(ir, k, vr))
+      return 0;
+  }
+  return 1;
+}
+
+/* No def of `vr` (or memory write, for an address-taken operand) between the
+ * SHL / ADD at shl_idx and the memory op at mem_idx, both in one block. */
+static int arm_indexed_operands_hold_in_block(IRSSAOptCtx *ctx, int shl_idx, int mem_idx, IROperand idx,
+                                              IROperand base)
+{
   TCCIRState *ir = ctx->ir;
   if (!ctx->cfg || shl_idx >= mem_idx || ctx->cfg->instr_to_block[shl_idx] != ctx->cfg->instr_to_block[mem_idx])
     return 0;
   int32_t ivr = irop_get_vreg(idx), bvr = irop_get_vreg(base);
+  if (arm_operand_addrtaken(ir, idx) || arm_operand_addrtaken(ir, base))
+  {
+    /* The value lives in the storage a pointer names: any store, call or asm in
+     * the range may rewrite it, and a join in it lets another path's stores run
+     * between the two reads. */
+    if (!ir_xform_range_preserves_memory(ir, shl_idx, mem_idx))
+      return 0;
+  }
   for (int i = shl_idx + 1; i < mem_idx; i++)
   {
     if ((ivr >= 0 && arm_instr_defines_vreg(ir, i, ivr)) || (bvr >= 0 && arm_instr_defines_vreg(ir, i, bvr)))
       return 0;
   }
   return 1;
+}
+
+/* May the memory op at mem_idx read `idx` and `base` instead of the SHL at shl_idx / the ADD
+ * (which read them there)?  Single-def TEMPs and never-written PARAMs always can.  A redefinable
+ * operand needs the two instructions in one block and no def of it in between; an address-taken
+ * one also needs nothing that writes memory in between, since a store through a pointer to it is
+ * no def of it. */
+static int arm_indexed_operands_hold(IRSSAOptCtx *ctx, int shl_idx, int mem_idx, IROperand idx,
+                                     IROperand base)
+{
+  if (arm_operand_single_def(ctx, idx) && arm_operand_single_def(ctx, base))
+    return 1;
+  if (arm_indexed_operands_hold_in_block(ctx, shl_idx, mem_idx, idx, base))
+    return 1;
+  return (arm_operand_single_def(ctx, idx) || arm_param_never_written(ctx->ir, idx)) &&
+         (arm_operand_single_def(ctx, base) || arm_param_never_written(ctx->ir, base));
 }
 
 /* ============================================================================
@@ -553,7 +696,7 @@ int ssa_gen_arm_reduce_mul_to_shift(IRSSAOptCtx *ctx, int instr_idx)
  * ============================================================================ */
 
 static int arm_extract_add_imm_base(TCCIRState *ir, IRSSAOptCtx *ctx,
-                                    int32_t lea_vr, IROperand *out_base,
+                                    int32_t lea_vr, int mem_idx, IROperand *out_base,
                                     int32_t *out_imm, int *out_lea_idx)
 {
   if (lea_vr < 0)
@@ -635,6 +778,11 @@ static int arm_extract_add_imm_base(TCCIRState *ir, IRSSAOptCtx *ctx,
   int abs_imm = imm < 0 ? -imm : imm;
   if (abs_imm > 4095)
     return 0;
+  /* The fused access reads base at mem_idx, the ADD read it at its own slot:
+   * refuse a base rewritten in between (a second def under the same name, or
+   * a store to an address-taken base's home). */
+  if (!arm_indexed_operands_hold(ctx, vi->def_instr, mem_idx, IROP_NONE, base_op))
+    return 0;
 
   *out_base = base_op;
   *out_imm = imm;
@@ -670,7 +818,7 @@ int ssa_gen_arm_fuse_load_through_add_imm(IRSSAOptCtx *ctx, int instr_idx)
   IROperand base;
   int32_t imm;
   int lea_idx;
-  if (!arm_extract_add_imm_base(ir, ctx, lea_vr, &base, &imm, &lea_idx))
+  if (!arm_extract_add_imm_base(ir, ctx, lea_vr, instr_idx, &base, &imm, &lea_idx))
     return 0;
 
   /* LOAD_INDEXED takes its width from the dest; a LOAD's is its deref's. */
@@ -913,7 +1061,7 @@ int ssa_gen_arm_fuse_store_through_add_imm(IRSSAOptCtx *ctx, int instr_idx)
   IROperand base;
   int32_t imm;
   int lea_idx;
-  if (!arm_extract_add_imm_base(ir, ctx, lea_vr, &base, &imm, &lea_idx))
+  if (!arm_extract_add_imm_base(ir, ctx, lea_vr, instr_idx, &base, &imm, &lea_idx))
     return 0;
 
   int sb = ir->iroperand_pool_count;

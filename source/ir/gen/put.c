@@ -308,12 +308,13 @@ int tcc_ir_put(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2, SValue *d
         {
           tcc_ir_vreg_type_set_fp(ir, dest->vr, 1, tcc_ir_type_is_double(dest->type.t));
         }
-        else if ((dest->type.t & VT_BTYPE) == VT_LLONG)
+        else if ((dest->type.t & VT_BTYPE) == VT_LLONG || (PTR_SIZE == 8 && (dest->type.t & VT_BTYPE) == VT_PTR))
         {
           tcc_ir_vreg_type_set_64bit(ir, dest->vr);
         }
-        /* Phase 3: Set complex flag for complex types */
-        if (dest->type.t & VT_COMPLEX)
+        /* Phase 3: Set complex flag for complex types (and x87 long double:
+         * 16 bytes in memory, the same storage) */
+        if ((dest->type.t & VT_COMPLEX) || TYPE_IS_X87_LDOUBLE(dest->type.t))
         {
           tcc_ir_vreg_type_set_complex(ir, dest->vr);
         }

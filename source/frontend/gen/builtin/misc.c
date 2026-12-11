@@ -152,7 +152,7 @@ void gen_builtin_libcall(int func_tok, int argc, int ret_type)
   vpushi(0);
   vtop->type.t = ret_type;
   vtop->vr = dest.vr;
-  vtop->r = TREG_R0;
+  vtop->r = REG_IRET;
 }
 
 /* Emit an IR function call with arguments from an SValue array (not from vstack).
@@ -187,7 +187,7 @@ int gen_ir_call_args(SValue *args, int argc, int func_tok, CType *ret_ctype)
   vpushi(0);
   vtop->type = dest.type;
   vtop->vr = dest.vr;
-  vtop->r = TREG_R0;
+  vtop->r = REG_IRET;
   return new_call_id;
 }
 

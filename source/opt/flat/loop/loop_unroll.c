@@ -253,7 +253,35 @@ int try_unroll_loop_ivs(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_i
     goto unroll_cleanup;
   }
 
+  /* The unroll emits trip_count copies of the body, so every collected
+   * instruction must execute exactly trip_count times.  The exit test splits
+   * the loop's chain in iteration order (wrapping at the header): instructions
+   * before it run on every traversal, the exiting one included, those after it
+   * on every traversal but the last.  The IV update's side fixes the traversal
+   * count -- the test passes trip_count times, and when the update sits after
+   * the test the exiting traversal is one more -- so a collected instruction on
+   * the other side of the test from the IV update runs one time too many or too
+   * few: `while (1) { A; if (i >= 4) break; B; i++; }` runs A five times and B
+   * four, while trip_count is 4. */
+  {
+    int span = loop->end_idx - loop->start_idx + 1;
+    int pos_cmp = (cmp_idx - loop->header_idx + span) % span;
+    int iv_after_test = ((iv->def_idx - loop->header_idx + span) % span) > pos_cmp;
+    for (int b = 0; b < body_count; b++)
+    {
+      int pos = (body_indices[b] - loop->header_idx + span) % span;
+      if ((pos > pos_cmp) != iv_after_test)
+      {
+        LOG_LOOP_OPT("try_unroll_loop: body instr [%d] is on the other side of the exit test "
+                     "from the IV update, giving up", body_indices[b]);
+        goto unroll_cleanup;
+      }
+    }
+  }
+
   int total_insns = trip_count * body_count;
+  if (loop->depth > 1 && (trip_count > UNROLL_MAX_INNER_TRIP || total_insns > UNROLL_MAX_INNER_INSNS))
+    goto unroll_cleanup;
   if (total_insns > (has_memory ? UNROLL_MAX_RAW_MEM_INSNS : UNROLL_MAX_TOTAL_INSNS))
   {
     LOG_LOOP_OPT("try_unroll_loop: total_insns=%d > %d, giving up", total_insns, UNROLL_MAX_TOTAL_INSNS);

@@ -215,6 +215,7 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
       m->tok = f->v & ~SYM_FIELD;
       m->owned = LT_MEMBER_OWNED | ((fq & YASC_MAYBE) ? 0 : LT_MEMBER_NOTMAYBE) | (fh ? LT_MEMBER_HANDLE : 0);
       m->esize = 0;
+      m->ntok = 0;
     }
   }
   /* a restrict local: its borrow is checked while it is in use */
@@ -893,7 +894,7 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
   int drop_dealloc = 0;
   uint32_t taken = 0, handles = 0, restricts = 0, outown = 0, outown_out = 0, outown_maybe = 0, dropobj = 0, objout = 0;
   uint32_t vmem = 0, dropmem = 0, tborrow = 0, tbsrc = 0, out = 0, yread = 0, outmaybe = 0;
-  int dropobj_dealloc = 0;
+  int dropobj_dealloc = 0, outown_dealloc = 0, outown_dealloc_k = -1;
   int i = 0;
   for (Sym *pa = sym_first(ftype); pa && i < 32; pa = pa->next, i++)
   {
@@ -962,6 +963,8 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
           outown_out |= 1u << i;
         if (tq & YASC_MAYBE)
           outown_maybe |= 1u << i;
+        if (outown_dealloc_k < 0 && type_dealloc(pt))
+          outown_dealloc = type_dealloc(pt), outown_dealloc_k = i;
       }
     }
     if (q & YASC_DROP)
@@ -1049,6 +1052,8 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
   c->outown = outown;
   c->outown_out = outown_out;
   c->outown_maybe = outown_maybe;
+  c->outown_dealloc = outown_dealloc;
+  c->outown_dealloc_k = outown_dealloc_k;
   c->dropobj = dropobj;
   c->objout = objout;
   c->vmem = vmem;
@@ -1173,7 +1178,7 @@ static int lt_moved_temp(const TCCIRState *ir, IROperand op)
 }
 
 /* `->`/`.` reached a `T * maybe` member: `vreg`, a temp, holds its address */
-void tcc_ir_lt_note_member(TCCIRState *ir, int32_t vreg, int offset, int tok, int owned, int esize)
+void tcc_ir_lt_note_member(TCCIRState *ir, int32_t vreg, int offset, int tok, int ntok, int owned, int esize)
 {
   IRLtMember *m;
   ir->lt_members = lt_grow(ir->lt_members, ir->lt_nb_members, sizeof(IRLtMember));
@@ -1181,13 +1186,14 @@ void tcc_ir_lt_note_member(TCCIRState *ir, int32_t vreg, int offset, int tok, in
   m->vreg = vreg;
   m->offset = offset;
   m->tok = tok;
+  m->ntok = ntok;
   m->owned = owned;
   m->foff = offset;
   m->esize = esize;
 }
 
 /* `g.next`: a maybe member of a global struct, used in place */
-void tcc_ir_lt_note_gmember(TCCIRState *ir, Sym *sym, int offset, int tok, int owned, int foff, int esize)
+void tcc_ir_lt_note_gmember(TCCIRState *ir, Sym *sym, int offset, int tok, int ntok, int owned, int foff, int esize)
 {
   for (int k = 0; k < ir->lt_nb_gmembers; k++)
     if (ir->lt_gm_syms[k] == sym && ir->lt_gmembers[k].offset == offset)
@@ -1199,6 +1205,7 @@ void tcc_ir_lt_note_gmember(TCCIRState *ir, Sym *sym, int offset, int tok, int o
   m->vreg = -1;
   m->offset = offset;
   m->tok = tok;
+  m->ntok = ntok;
   m->owned = owned;
   m->foff = foff;
   m->esize = esize;
@@ -1221,6 +1228,12 @@ void tcc_ir_lt_inline_mark(TCCIRState *ir, int begin)
   }
   else if (ir->lt_nb_inl)
     ir->lt_inl[2 * ir->lt_nb_inl - 1] = ir->next_instruction_index;
+}
+
+void tcc_ir_lt_inline_bound(TCCIRState *ir)
+{
+  ir->lt_ibound = lt_grow(ir->lt_ibound, ir->lt_nb_ibound, sizeof(int));
+  ir->lt_ibound[ir->lt_nb_ibound++] = ir->next_instruction_index;
 }
 
 static int lt_owned_store(const TCCIRState *ir, int i)
@@ -1524,6 +1537,9 @@ static void lt_free_records(TCCIRState *ir)
   tcc_free(ir->lt_inl);
   ir->lt_inl = NULL;
   ir->lt_nb_inl = 0;
+  tcc_free(ir->lt_ibound);
+  ir->lt_ibound = NULL;
+  ir->lt_nb_ibound = 0;
   ir->lt_ostores = NULL;
   ir->lt_nb_ostores = 0;
   ir->lt_rostores = NULL;
@@ -1647,6 +1663,8 @@ typedef struct LtCtx
   int32_t *poff;      /* [pcap]: the member's offset */
   char **pname;       /* [pcap]: "q->next" */
   uint8_t *pmark;     /* [pcap]: lt_forget's scratch */
+  uint8_t *pwhole;    /* [pcap]: a global followed whole (LT_MEMBER_WHOLE): for ownership only --
+                         a global's nullness is not followed, as no other global's is */
   int32_t *trec;      /* temp position -> its lt_members record, -1 none */
   int32_t *tbase;     /* temp position -> the variable or path whose pointer value it holds plus ... */
   int32_t *toff;      /* ... this constant offset; tbase -1 none */
@@ -1684,6 +1702,9 @@ typedef struct LtCtx
   int nglob, gslot;
   int32_t *g_alias, *g_palias, *g_tbase, *g_toff, *g_taddr, *g_tcall, *g_line;
   uint8_t *g_known;   /* [nglob]: a definition was seen in this walk */
+  uint8_t *g_move;    /* [nglob]: copied into an owned variable (`o = c ? move(p->a) : move(*q)`):
+                         each definition moves what it copies, where it is */
+  int32_t *g_mp;      /* [2 * nglob]: the paths those definitions moved, -1 none, -2 more */
   int32_t *tline;     /* temp position -> the line of its definition (global temps) */
   int32_t *tderiv;    /* temp position -> the temp it is an offset from (`find(k)->next`), -1 */
   int32_t *tdeep;     /* temp position -> the inout parameter whose deeper level its value points
@@ -1729,6 +1750,11 @@ typedef struct LtCtx
      the collect walk); lslot: [nvars] its state entry (lbase + index), whose
      LT_N_NULL bit says "may no longer hold the path's value" */
   int32_t *link, *lslot;
+  /* a join moved into v (`o = c ? move(p->a) : move(q->b)`): link2 the second
+     arm's path; ljoin: a test of v tells only about the arm's path that was
+     moved on the way there */
+  int32_t *link2;
+  uint8_t *ljoin;
   int nlink, lbase;
   /* bases of maybe members that are not pointer variables: base index
      LT_OBJ(j) for object j -- a local struct (s.next), a global struct
@@ -1743,6 +1769,9 @@ typedef struct LtCtx
   uint8_t *osilent;   /* declared in an inlined body */
   int32_t *oesize;    /* an array of structs: an element's size; 0 a struct */
   uint8_t *inl;       /* [n]: the instruction is in an inlined body (globals not followed); NULL none */
+  uint8_t *ibound;    /* [n + 1]: an inlined call's argument bindings end before it; NULL none */
+  int32_t *bpend;     /* (state index, with itself, line) per inout parameter bound, forgotten there */
+  int nbpend, bpendcap;
   int cur_inl;
   /* Path conditions: a predicate is `local == K` (K = 0 for a truth test) on
      a local or parameter whose address is not taken, tested more than once,
@@ -1934,12 +1963,21 @@ static int lt_lea_of_local(const IRQuadCompact *q, IROperand src1)
          irop_is_local(src1) && !irop_is_llocal(src1);
 }
 
+/* StackLoc[off] as memory: a frame slot read or written in place.  A register
+   local or parameter's operand (V0) has that shape too, but it is the
+   variable: with no slot of its own its offset is where the object declared
+   before it starts (`move(page.file)` into it, an alloca slot) */
+static int lt_frame_mem(IROperand op)
+{
+  return !irop_is_none(op) && irop_get_tag(op) == IROP_TAG_STACKOFF && op.is_lval && irop_get_vreg(op) < 0;
+}
+
 /* a load of a slot alloca keeps its pointer in (builtin/fp.c): an address in
    this frame, as &x is, until the function returns */
 static int lt_alloca_load(const TCCIRState *ir, IROperand op)
 {
   int32_t off;
-  if (!ir->dp_nb_alloca_slots || irop_is_none(op) || irop_get_tag(op) != IROP_TAG_STACKOFF || !op.is_lval)
+  if (!ir->dp_nb_alloca_slots || !lt_frame_mem(op))
     return 0;
   off = irop_get_stack_offset(op);
   for (int i = 0; i < ir->dp_nb_alloca_slots; i++)
@@ -2043,10 +2081,27 @@ static int32_t ix_var(TCCIRState *ir, int from, int at, IROperand op)
   {
     IRQuadCompact *q;
     IROperand s;
-    if (depth == 3 || (j = ix_def(ir, from, j, v)) < 0)
+    if (depth == 6 || (j = ix_def(ir, from, j, v)) < 0)
       return -1;
     q = &ir->compact_instructions[j];
-    if (q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_LOAD && q->op != TCCIR_OP_ZEXT)
+    if (q->op == TCCIR_OP_SAR)
+    {
+      /* LP64: an int index widened to a 64-bit offset is `(zext i SHL 32) SAR
+       * 32`: see through the pair to the ZEXT. */
+      IROperand k = tcc_ir_op_get_src2(ir, q), x = tcc_ir_op_get_src1(ir, q);
+      int32_t xv;
+      int jx;
+      if (!irop_is_immediate(k) || k.is_lval || irop_get_imm64_ex(ir, k) != 32 || irop_is_none(x) ||
+          !irop_is_vreg_value(x) || (xv = irop_get_vreg(x)) < 0 || TCCIR_DECODE_VREG_TYPE(xv) != TCCIR_VREG_TYPE_TEMP ||
+          (jx = ix_def(ir, from, j, xv)) < 0)
+        return -1;
+      q = &ir->compact_instructions[jx];
+      k = tcc_ir_op_get_src2(ir, q);
+      if (q->op != TCCIR_OP_SHL || !irop_is_immediate(k) || k.is_lval || irop_get_imm64_ex(ir, k) != 32)
+        return -1;
+      j = jx;
+    }
+    else if (q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_LOAD && q->op != TCCIR_OP_ZEXT)
       return -1;
     s = tcc_ir_op_get_src1(ir, q);
     if (irop_is_none(s) || !irop_is_vreg_value(s) || lt_is_addr(s) || (v = irop_get_vreg(s)) < 0)
@@ -2193,6 +2248,12 @@ static int lt_deep_ptr(LtCtx *c, IROperand op)
    LT_RO in its state -- the write bits, which only an out / inout
    parameter uses otherwise */
 #define LT_RO LT_W_YES
+/* A path's W bit: what it holds is garbage, never owned memory -- the
+   member of an `out` parameter's target, of a fresh allocation (`p =
+   malloc(...)`).  Assigning it is its initialization.  (W bits are a
+   variable's; a path never uses them otherwise.) */
+#define LT_P_FRESH LT_W_NO
+
 static int lt_ro_var(LtCtx *c, int v)
 {
   if (v < 0 || v >= c->nvars)
@@ -2299,7 +2360,10 @@ static void lt_unlink(LtCtx *c, int k)
 static void lt_path_reset(LtCtx *c, int k)
 {
   lt_unlink(c, k);
-  c->cur[k] = (c->cur[k] & ~(LT_NULLBITS | LT_OWNBITS)) | LT_UNINIT | LT_N_NULL | LT_N_SET;
+  /* forgotten (a call that may write it, its base assigned): whatever it
+     holds now is not known to own memory -- the call may have released it
+     (`s_free(p); p->f = nullptr;`), so assigning it is no leak */
+  c->cur[k] = (c->cur[k] & ~(LT_NULLBITS | LT_OWNBITS)) | LT_UNINIT | LT_N_NULL | LT_N_SET | LT_P_FRESH;
 }
 
 /* Base b (a variable or a path) changed: every path of it, and every path
@@ -2326,12 +2390,22 @@ static void lt_forget(LtCtx *c, int b, int self)
 /* path k was written: the same member through another base may be the same
    memory (two pointers to one struct), so those paths are forgotten -- the
    same member is the same offset and member name */
+static int lt_path_root(LtCtx *c, int k);
+static int lt_frame_obj(LtCtx *c, int b);
 static void lt_forget_aliases(LtCtx *c, int k)
 {
   int tok = c->ir->lt_vars[k].tok, off = c->poff[k - c->nvars], b = c->pbase[k - c->nvars];
+  /* a struct of this frame named in place: only a local pointer can point
+     into it, never a parameter or a global (on entry it did not exist) */
+  int frame = lt_frame_obj(c, b);
   for (int p = 0; p < c->npaths; p++)
     if (c->nvars + p != k && c->pbase[p] != b && c->poff[p] == off && c->ir->lt_vars[c->nvars + p].tok == tok)
+    {
+      int r = frame ? lt_path_root(c, c->nvars + p) : 0;
+      if (frame && (r < 0 || TCCIR_DECODE_VREG_TYPE(c->ir->lt_vars[r].vreg) == TCCIR_VREG_TYPE_PARAM))
+        continue;
       lt_forget(c, c->nvars + p, 1);
+    }
 }
 
 /* ---- objects: bases that are not pointer variables ---- */
@@ -2493,19 +2567,28 @@ static int lt_fobj(LtCtx *c, int fo, int *rel)
   return -1;
 }
 
+/* a global owned pointer followed whole (LT_MEMBER_WHOLE) */
+static int lt_whole_global(const TCCIRState *ir, Sym *sym)
+{
+  for (int k = 0; k < ir->lt_nb_gmembers; k++)
+    if (ir->lt_gm_syms[k] == sym && (ir->lt_gmembers[k].owned & LT_MEMBER_WHOLE))
+      return 1;
+  return 0;
+}
+
 /* memory named in place: a local struct's (StackLoc[off]) or a global's
    (sym + off); its base and the offset in it, -1 none */
 static int lt_direct_base(LtCtx *c, IROperand op, int *off)
 {
   if (irop_is_none(op) || !op.is_lval)
     return -1;
-  if (irop_get_tag(op) == IROP_TAG_STACKOFF && irop_is_local(op) && !irop_is_llocal(op) && !op.is_param && c->nobj)
+  if (lt_frame_mem(op) && irop_is_local(op) && !irop_is_llocal(op) && !op.is_param && c->nobj)
     return lt_fobj(c, irop_get_stack_offset(op), off);
   if (irop_get_tag(op) == IROP_TAG_SYMREF && c->ir->lt_nb_gmembers)
   {
     IRPoolSymref *r = irop_get_symref_ex(c->ir, op);
     int es;
-    if (!r || !r->sym || !lt_struct_or_array(&r->sym->type, &es))
+    if (!r || !r->sym || (!lt_struct_or_array(&r->sym->type, &es) && !lt_whole_global(c->ir, r->sym)))
       return -1;
     *off = r->addend;
     return lt_gobj(c, LT_OK_GLOBAL, r->sym, 0);
@@ -2524,7 +2607,7 @@ static int lt_obj_addr(LtCtx *c, const IRQuadCompact *q, IROperand op, int *off)
   {
     IRPoolSymref *r = irop_get_symref_ex(c->ir, op);
     int es;
-    if (!r || !r->sym || !lt_struct_or_array(&r->sym->type, &es))
+    if (!r || !r->sym || (!lt_struct_or_array(&r->sym->type, &es) && !lt_whole_global(c->ir, r->sym)))
       return -1;
     *off = r->addend;
     return lt_gobj(c, LT_OK_GLOBAL, r->sym, 0);
@@ -2540,6 +2623,8 @@ static int lt_member_at(LtCtx *c, int b, int off, const IRLtMember *rec, int *id
 {
   int j = b <= -2 ? -2 - b : -1;
   *idx = -1;
+  if (rec->owned & LT_MEMBER_INNER_IX)
+    return 0; /* at a variable index (lt_path_ix) */
   if (j >= 0 && c->okind[j] != LT_OK_GPTR && c->oesize[j] > 0)
   {
     /* an array object: off is from its start */
@@ -2562,7 +2647,7 @@ static int lt_member_at(LtCtx *c, int b, int off, const IRLtMember *rec, int *id
 
 /* the path (b, off), made when `make`; -1 none (or no room); idx >= 0: an
    array element's member, named `a[idx].m` */
-static int lt_path(LtCtx *c, int b, int off, int tok, int owned, int idx)
+static int lt_path(LtCtx *c, int b, int off, int tok, int ntok, int owned, int idx)
 {
   for (int k = 0; k < c->npaths; k++)
     if (c->pbase[k] == b && c->poff[k] == off && c->pidx[k] < 0)
@@ -2571,17 +2656,22 @@ static int lt_path(LtCtx *c, int b, int off, int tok, int owned, int idx)
     return -1;
   int k = c->npaths++, v = c->nvars + k, j = b <= -2 ? -2 - b : -1;
   c->pidx[k] = -1;
-  const char *mn = get_tok_str(tok, NULL);
+  const char *mn;
   char bn[256];
   /* lt_name and get_tok_str may share a buffer: copy the base's name */
   pstrcpy(bn, sizeof bn, j >= 0 ? get_tok_str(c->otok[j], NULL) : lt_name(c, b));
   if (idx >= 0)
     snprintf(bn + strlen(bn), sizeof bn - strlen(bn), "[%d]", idx);
-  mn = get_tok_str(tok, NULL);
+  mn = get_tok_str(ntok ? ntok : tok, NULL);
   c->pbase[k] = b;
   c->poff[k] = off;
   c->pname[k] = tcc_malloc(strlen(bn) + strlen(mn) + 3);
-  sprintf(c->pname[k], "%s%s%s", bn, idx >= 0 || (j >= 0 && c->okind[j] != LT_OK_GPTR) ? "." : "->", mn);
+  if (c->pwhole)
+    c->pwhole[k] = (owned & LT_MEMBER_WHOLE) != 0;
+  if (owned & LT_MEMBER_WHOLE)
+    strcpy(c->pname[k], bn); /* the global itself */
+  else
+    sprintf(c->pname[k], "%s%s%s", bn, idx >= 0 || (j >= 0 && c->okind[j] != LT_OK_GPTR) ? "." : "->", mn);
   /* a path is a maybe variable; an inlined body's are its callee's to report */
   IRLtVar *pv = &c->ir->lt_vars[v];
   memset(pv, 0, sizeof *pv);
@@ -2596,7 +2686,7 @@ static int lt_path(LtCtx *c, int b, int off, int tok, int owned, int idx)
 
 /* the path of member offset off in the element at index variable ix of
    base b (`a[i].next`, `p[i].next`), made when tok; -1 none */
-static int lt_path_ix(LtCtx *c, int b, int off, int32_t ix, int tok, int owned)
+static int lt_path_ix(LtCtx *c, int b, int off, int32_t ix, int tok, int ntok, int owned)
 {
   for (int k = 0; k < c->npaths; k++)
     if (c->pbase[k] == b && c->poff[k] == off && c->pidx[k] == ix)
@@ -2607,8 +2697,16 @@ static int lt_path_ix(LtCtx *c, int b, int off, int32_t ix, int tok, int owned)
   int k = c->npaths++, v = c->nvars + k, j = b <= -2 ? -2 - b : -1;
   char bn[256];
   pstrcpy(bn, sizeof bn, j >= 0 ? get_tok_str(c->otok[j], NULL) : lt_name(c, b));
-  snprintf(bn + strlen(bn), sizeof bn - strlen(bn), "[%s].", get_tok_str(in, NULL));
-  const char *mn = get_tok_str(tok, NULL);
+  const char *mn = get_tok_str(ntok ? ntok : tok, NULL), *at;
+  if ((owned & LT_MEMBER_INNER_IX) && (at = strstr(mn, "[]")))
+  {
+    /* in an array member: `v->arr[i].p` */
+    pstrcat(bn, sizeof bn, j >= 0 && c->okind[j] != LT_OK_GPTR ? "." : "->");
+    snprintf(bn + strlen(bn), sizeof bn - strlen(bn), "%.*s[%s]", (int)(at - mn), mn, get_tok_str(in, NULL));
+    mn = get_tok_str(ntok, NULL) + (at - mn) + 2;
+  }
+  else
+    snprintf(bn + strlen(bn), sizeof bn - strlen(bn), "[%s].", get_tok_str(in, NULL));
   c->pbase[k] = b;
   c->poff[k] = off;
   c->pidx[k] = ix;
@@ -2671,9 +2769,9 @@ static int lt_deref_path(LtCtx *c, IROperand op)
       {
         const IRLtMember *gm = &c->ir->lt_gmembers[r];
         int idx = c->oesize[-2 - b] > 0 ? (off - gm->foff) / c->oesize[-2 - b] : -1;
-        return lt_path(c, b, off, gm->tok, gm->owned, idx);
+        return lt_path(c, b, off, gm->tok, gm->ntok, gm->owned, idx);
       }
-  return lt_path(c, b, off, 0, 0, -1);
+  return lt_path(c, b, off, 0, 0, 0, -1);
 }
 
 /* what a store through dest (not a path's own store) overwrites: a path
@@ -2687,7 +2785,7 @@ static int lt_store_hits_path(LtCtx *c, IROperand dest)
   val.is_lval = 0;
   if ((b = lt_addr_base(c, val, &off)) == -1)
     return -1;
-  return lt_path(c, b, off, 0, 0, -1);
+  return lt_path(c, b, off, 0, 0, 0, -1);
 }
 
 /* An argument handed to a parameter that may write through it: what the
@@ -2782,11 +2880,39 @@ static void lt_forget_call(LtCtx *c, int t, int flags, int line)
   }
 }
 
+/* an inlined call's inout parameter bound to T: forgotten when its
+   bindings end (lt_bind_flush) */
+static void lt_bind_pend(LtCtx *c, int t, int flags, int line)
+{
+  if (c->nbpend == c->bpendcap)
+  {
+    c->bpendcap = c->bpendcap ? 2 * c->bpendcap : 8;
+    c->bpend = tcc_realloc(c->bpend, c->bpendcap * 3 * sizeof(int32_t));
+  }
+  c->bpend[3 * c->nbpend] = t;
+  c->bpend[3 * c->nbpend + 1] = flags;
+  c->bpend[3 * c->nbpend + 2] = line;
+  c->nbpend++;
+}
+
+static void lt_bind_flush(LtCtx *c)
+{
+  for (int k = 0; k < c->nbpend; k++)
+    lt_forget_call(c, c->bpend[3 * k], c->bpend[3 * k + 1], c->bpend[3 * k + 2]);
+  c->nbpend = 0;
+}
+
 /* lt_read_var, and a maybe member read in place (`*T`, T its address) */
 static int lt_read_value(LtCtx *c, IROperand op)
 {
   int v = lt_read_var(c, op);
   return v >= 0 ? v : lt_deref_path(c, op);
+}
+
+/* v, a global followed whole: its nullness is not followed (c->pwhole) */
+static int lt_whole(LtCtx *c, int v)
+{
+  return v >= c->nvars && c->pwhole && c->pwhole[v - c->nvars];
 }
 
 /* Is a value that may be null in op?  A maybe variable or member says so by
@@ -2801,13 +2927,13 @@ static int lt_value_null(LtCtx *c, IROperand op)
   if (irop_is_immediate(op) && !op.is_lval)
     return irop_get_imm64_ex(c->ir, op) == 0 ? LT_N_NULL : LT_N_SET;
   if ((v = lt_read_var(c, op)) >= 0)
-    return lt_maybe(c, v) ? c->cur[v] & LT_NULLBITS : LT_N_SET;
+    return lt_maybe(c, v) && !lt_whole(c, v) ? c->cur[v] & LT_NULLBITS : LT_N_SET;
   vreg = irop_get_vreg(op);
   if (vreg >= 0 && irop_is_vreg_value(op) && lt_temp_valid(c, vreg))
     return lt_tnull(c, TCCIR_DECODE_VREG_POSITION(vreg));
   /* a maybe member read in place (one that is never null: not null) */
   if ((v = lt_deref_path(c, op)) >= 0)
-    return lt_maybe(c, v) ? c->cur[v] & LT_NULLBITS : LT_N_SET;
+    return lt_maybe(c, v) && !lt_whole(c, v) ? c->cur[v] & LT_NULLBITS : LT_N_SET;
   return LT_N_SET;
 }
 
@@ -3137,8 +3263,9 @@ static void lt_use(LtCtx *c, int v, int line)
                                  st == LT_MOVED ? "is" : "may be", c->move_drop[v] ? lt_freed(c, v) : "moved");
     lt_note_move(c, v);
   }
-  /* reported once: from here on nothing is known about it */
-  c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | LT_UNINIT;
+  /* reported once: from here on nothing is known about it (a member: not
+     that it owns memory either, when it is assigned again) */
+  c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | LT_UNINIT | (v >= c->nvars ? LT_P_FRESH : 0);
 }
 
 /* o was moved or freed: what borrows from it now points at what it no longer owns */
@@ -3187,6 +3314,50 @@ static void lt_leak(LtCtx *c, int v, int line, const char *where)
   tcc_warning_c(warn_lifetime)("%i:'%s' leaks: it %s %s %s", line, lt_name(c, v),
                                st == LT_OWN ? "still owns" : "may still own",
                                v < c->nvars && (c->ir->lt_vars[v].kind & LTV_HANDLE) ? "a handle" : "memory", where);
+}
+
+/* base b is a struct object of this frame */
+static int lt_frame_obj(LtCtx *c, int b)
+{
+  return b <= -2 && c->okind[-2 - b] == LT_OK_FRAME;
+}
+
+/* path k's root: the variable or object its chain of bases starts at */
+static int lt_path_root(LtCtx *c, int k)
+{
+  int b = k;
+  while (b >= c->nvars)
+    b = c->pbase[b - c->nvars];
+  return b;
+}
+
+/* Path k, an owned member reached through a pointer, an alias or a global,
+   is assigned again: what it held, unless released first, leaks.  On entry
+   (and after a call forgot it) it may hold owned memory: valid unless out
+   or fresh.  A local struct's own member is the slot check's (sc_leak). */
+static void lt_path_overwrite(LtCtx *c, int k, int line)
+{
+  uint8_t st = c->cur[k] & LT_OWNBITS;
+  int root;
+  if (!lt_owned(c, k) || lt_silent(c, k) || c->cur_inl || (c->cur[k] & LT_P_FRESH) || !(c->cur[k] & LT_N_SET))
+    return;
+  if (lt_tagged_tok(c->ir->lt_vars[k].tok))
+    return; /* a variant's: the tag check's (live only while the tag selects it) */
+  /* a local struct's member is the slot check's; a view parameter's target
+     is read-only (an owned one's members start LT_P_FRESH: lt_entry_state) */
+  root = lt_path_root(c, k);
+  if (root <= -2 ? lt_frame_obj(c, root)
+                 : root < 0 || (TCCIR_DECODE_VREG_TYPE(c->ir->lt_vars[root].vreg) == TCCIR_VREG_TYPE_PARAM &&
+                                !lt_inout(c, root) && !lt_out(c, root) && !c->ir->lt_vars[root].out_maybe &&
+                                !lt_owned(c, root)))
+    return;
+  if (st & LT_UNINIT)
+    st = (st & ~LT_UNINIT) | LT_OWN;
+  if (!(st & LT_OWN))
+    return;
+  tcc_warning_c(warn_lifetime)("%i:'%s' leaks: it %s %s when it is assigned again", line, lt_name(c, k),
+                               st == LT_OWN ? "still owns" : "may still own",
+                               (c->ir->lt_vars[k].kind & LTV_HANDLE) ? "a handle" : "memory");
 }
 
 static void lt_events_at(LtCtx *c, int i)
@@ -4418,10 +4589,12 @@ static void lt_instr(LtCtx *c, int i)
         lt_move(c, v, (call->drop >> k) & 1, line);
         moved = v;
         /* takes(p), the result maybe: p is the caller's again if it is null;
-           `!T`: if it is an error */
-        if ((call->taken & (1u << k)) && (call->ret_maybe || call->ret_err || call->ret_status) && (was & LT_OWN))
+           `!T`: if it is an error.  A null p too (`realloc(nullptr, n)`, a
+           loop's first trip): given back as it was, null */
+        if ((call->taken & (1u << k)) && (call->ret_maybe || call->ret_err || call->ret_status) &&
+            (was & (LT_OWN | LT_NULL)))
         {
-          c->cur[v] |= LT_OWN;
+          c->cur[v] |= was & (LT_OWN | LT_NULL);
           c->take_call[v] = call_id;
         }
       }
@@ -4492,10 +4665,11 @@ static void lt_instr(LtCtx *c, int i)
                                      lt_name(c, k));
         tcc_note("%i:a member's pointer is never null unless it says '?': write '*?' in its declaration", line);
       }
+      lt_path_overwrite(c, k, line);
       lt_forget(c, k, 0);
       lt_unlink(c, k);
       lt_forget_aliases(c, k);
-      c->cur[k] = (c->cur[k] & ~(LT_NULLBITS | LT_OWNBITS)) | LT_UNINIT | st;
+      c->cur[k] = (c->cur[k] & ~(LT_NULLBITS | LT_OWNBITS | LT_P_FRESH)) | (st == LT_N_NULL ? LT_NULL : LT_UNINIT) | st;
     }
     else if (k >= 0 || (k = lt_store_hits_path(c, dest)) >= 0)
     {
@@ -4616,7 +4790,20 @@ static void lt_instr(LtCtx *c, int i)
       }
       int into = is_copy ? lt_pointer_var(c, src1) : -1;
       if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
-        into = lt_pointer_var(c, src1) >= 0 ? lt_pointer_var(c, src1) : lt_pointer_var(c, src2);
+      {
+        /* `*T + n` points where the value loaded through T points (a
+           member's value: into its path), not into what T points to */
+        for (int k = 0; k < 2 && into < 0; k++)
+        {
+          IROperand o = k ? src2 : src1;
+          if (k && q->op == TCCIR_OP_SUB)
+            break;
+          if (!irop_is_none(o) && irop_get_tag(o) == IROP_TAG_VREG && o.is_lval)
+            into = lt_deref_path(c, o);
+          else if (!irop_is_none(o))
+            into = lt_pointer_var(c, o);
+        }
+      }
       if (is_copy && irop_get_tag(src1) == IROP_TAG_VREG && src1.is_lval)
         into = -1; /* loaded through the pointer, not a copy of it */
       /* maybe members: the pointer value it holds (a base plus a constant),
@@ -4646,7 +4833,10 @@ static void lt_instr(LtCtx *c, int i)
       }
       int idx;
       if (tb != -1 && c->trec && c->trec[pos] >= 0 && lt_member_at(c, tb, to, &ir->lt_members[c->trec[pos]], &idx))
-        ta = lt_path(c, tb, to, ir->lt_members[c->trec[pos]].tok, ir->lt_members[c->trec[pos]].owned, idx);
+        {
+          const IRLtMember *rec = &ir->lt_members[c->trec[pos]];
+          ta = lt_path(c, tb, to, rec->tok, rec->ntok, rec->owned, idx);
+        }
       /* an element at a variable index: &a + i * scale (+ a constant) */
       if (c->xidx)
       {
@@ -4657,10 +4847,12 @@ static void lt_instr(LtCtx *c, int i)
           if ((xb = lt_addr_base(c, src1, &xo)) == -1 && (xb = lt_obj_addr(c, q, src1, &xo)) == -1 &&
               !irop_is_none(src1) && irop_get_tag(src1) == IROP_TAG_SYMREF && !src1.is_lval && !c->cur_inl)
           {
-            /* a global array of structs, whether or not a constant index named it */
+            /* a global array of structs, whether or not a constant index named it,
+               or a global struct's array member (`g.arr[i].p`) */
             IRPoolSymref *r = irop_get_symref_ex(ir, src1);
             int es;
-            if (r && r->sym && lt_struct_or_array(&r->sym->type, &es) && es)
+            if (r && r->sym && lt_struct_or_array(&r->sym->type, &es) &&
+                (es || (c->trec && c->trec[pos] >= 0 && (ir->lt_members[c->trec[pos]].owned & LT_MEMBER_INNER_IX))))
               xb = lt_gobj(c, LT_OK_GLOBAL, r->sym, 0), xo = r->addend;
           }
           if (xb == -1 || (xi = ix_scaled(ir, bs, i, src2, &xs)) < 0)
@@ -4679,9 +4871,12 @@ static void lt_instr(LtCtx *c, int i)
         {
           const IRLtMember *rec = &ir->lt_members[c->trec[pos]];
           int j = xb <= -2 ? -2 - xb : -1;
-          int es = j >= 0 && c->okind[j] != LT_OK_GPTR ? c->oesize[j] : rec->offset == rec->foff ? rec->esize : 0;
+          int es = (rec->owned & LT_MEMBER_INNER_IX) ? rec->esize
+                   : j >= 0 && c->okind[j] != LT_OK_GPTR ? c->oesize[j]
+                   : rec->offset == rec->foff ? rec->esize
+                                              : 0;
           if (es > 0 && xs == es && xo == rec->foff)
-            ta = lt_path_ix(c, xb, xo, xi, rec->tok, rec->owned);
+            ta = lt_path_ix(c, xb, xo, xi, rec->tok, rec->ntok, rec->owned);
         }
       }
       c->tbase[pos] = tb;
@@ -4742,11 +4937,28 @@ static void lt_instr(LtCtx *c, int i)
         if (c->tdeep[pos] < 0 && q->op == TCCIR_OP_ADD)
           c->tdeep[pos] = lt_deep_value(c, src2);
       }
+      int g = c->tglob ? c->tglob[pos] : -1;
+      if (g >= 0 && c->g_move && c->g_move[g] && is_copy && copy >= 0 && lt_owned(c, copy))
+      {
+        /* one arm of a join moved into an owned variable: it moves here,
+           the join copies nothing */
+        lt_move(c, copy, 0, line);
+        if (c->collect && copy >= c->nvars)
+        {
+          int32_t *mp = &c->g_mp[2 * g];
+          if (mp[0] == -1 || mp[0] == copy)
+            mp[0] = copy;
+          else if (mp[1] == -1 || mp[1] == copy)
+            mp[1] = copy;
+          else
+            mp[0] = mp[1] = -2;
+        }
+        copy = -1;
+      }
       c->alias[pos] = copy;
       c->palias[pos] = into;
       c->tnull[pos] = null_in;
       c->alias_gen[pos] = c->gen;
-      int g = c->tglob ? c->tglob[pos] : -1;
       if (g >= 0 && (c->gbcnt || c->gbrow))
       {
         /* the owners its definitions point into (the `?:` join) */
@@ -4861,17 +5073,71 @@ static void lt_instr(LtCtx *c, int i)
   /* a copy of a maybe member links v to it */
   if (v < c->nvars && c->link)
   {
-    int pk = copy >= c->nvars ? copy : -1;
+    int pk = copy >= c->nvars ? copy : -1, pk2 = -1;
+    /* ... or of a join whose arms moved members into it */
+    int32_t s1v = is_copy && !irop_is_none(src1) && irop_is_vreg_value(src1) ? irop_get_vreg(src1) : -1;
+    int s1p = s1v >= 0 && TCCIR_DECODE_VREG_TYPE(s1v) == TCCIR_VREG_TYPE_TEMP ? TCCIR_DECODE_VREG_POSITION(s1v) : -1;
+    int jg = pk < 0 && s1p >= 0 && s1p < c->nalias && c->tglob && c->g_mp ? c->tglob[s1p] : -1;
+    if (jg >= 0 && c->g_move[jg] && c->g_mp[2 * jg] >= 0)
+    {
+      pk = c->g_mp[2 * jg], pk2 = c->g_mp[2 * jg + 1];
+      if (c->collect)
+      {
+        c->link2[v] = c->link2[v] == -1 || c->link2[v] == pk2 ? pk2 : -2;
+        c->ljoin[v] = 1;
+      }
+    }
     if (c->collect && pk >= 0)
       c->link[v] = c->link[v] == -1 || c->link[v] == pk ? pk : -2;
     if (c->lslot[v] >= 0)
-      c->cur[c->lslot[v]] = pk >= 0 && pk == c->link[v] ? 0 : LT_N_NULL;
+      c->cur[c->lslot[v]] = pk >= 0 && pk == c->link[v] && (pk2 < 0 || pk2 == c->link2[v]) ? 0 : LT_N_NULL;
   }
 
   /* assigned again: its maybe members are not the ones tested.  An inlined
      callee's parameter that may write through the argument forgets the
      argument's, as the call would. */
   lt_forget(c, v, 0);
+  if (c->npaths)
+  {
+    /* an owned pointer given a call's result: a fresh allocation, its
+       members garbage; given another owner's object (`m = move(n)`): what
+       its members hold is that maker's (lt_forget marked v's paths) */
+    int fresh = 0;
+    if (v < c->nvars && lt_owned(c, v))
+      fresh = 1;
+    /* an element at a variable index (`e = &tab[n++]`): which one, and
+       whether what it holds is live, is not followed (a[i]) */
+    else if ((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) &&
+             !((!irop_is_none(src1) && irop_is_immediate(src1) && !src1.is_lval) ||
+               (!irop_is_none(src2) && irop_is_immediate(src2) && !src2.is_lval)))
+      fresh = 1;
+    /* a pointer into a struct of this frame (`p = &l`): its members are
+       l's, as l's paths say -- or, not followed there, not known to own */
+    int ob = -1, ooff = 0;
+    if (!fresh && v < c->nvars && !lt_owned(c, v) && !irop_is_none(src1) &&
+        (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_LEA))
+    {
+      ob = lt_addr_base(c, src1, &ooff);
+      if (ob == -1)
+        ob = lt_obj_addr(c, q, src1, &ooff);
+      if (!lt_frame_obj(c, ob))
+        ob = -1;
+    }
+    for (int k = 0; k < c->npaths; k++)
+    {
+      uint8_t *pk = &c->cur[c->nvars + k];
+      if (!c->pmark[k])
+        continue;
+      *pk = (*pk & ~LT_P_FRESH) | (fresh || ob != -1 ? LT_P_FRESH : 0);
+      if (ob != -1 && c->pbase[k] == v && c->pidx[k] < 0)
+        for (int j = 0; j < c->npaths; j++)
+          if (c->pbase[j] == ob && c->pidx[j] < 0 && c->poff[j] == ooff + c->poff[k])
+          {
+            *pk = (*pk & ~(LT_OWNBITS | LT_NULLBITS | LT_P_FRESH)) | (c->cur[c->nvars + j] & (LT_OWNBITS | LT_NULLBITS));
+            break;
+          }
+    }
+  }
   {
     /* an inlined method's self: the handing over, as at a call */
     int itok = 0, ik = ir->lt_nb_iself ? lt_iself_of(ir, ir->lt_vars[v].vreg, &itok) : 0;
@@ -4885,8 +5151,13 @@ static void lt_instr(LtCtx *c, int i)
     }
     if (ir->lt_vars[v].arg_index >= 0 && (ir->lt_vars[v].kind & LTV_MUT))
     {
+      /* forgotten where the bindings end: the arguments after this one may
+         read the members first (`check(e, e->current)`) */
       int self, t = lt_arg_target(c, src1, &self);
-      lt_forget_call(c, t, self | (ik == 3 ? 2 : 0), line);
+      if (c->ibound)
+        lt_bind_pend(c, t, self | (ik == 3 ? 2 : 0), line);
+      else
+        lt_forget_call(c, t, self | (ik == 3 ? 2 : 0), line);
     }
   }
 
@@ -5059,6 +5330,23 @@ static void lt_exit(LtCtx *c, int at_end, int line)
       tcc_warning_c(warn_lifetime)("%i:'%s' %s %s when '%s' returns, which drops '%s'", line, lt_name(c, v),
                                    (st & (LT_MOVED | LT_NULL)) ? "may not be" : "is not", lt_freed(c, v), funcname, bn);
   }
+  /* a global's owned pointer (or a global struct's owned member) left moved
+     or freed: the global still holds it for the next function to use or
+     free -- the self rule for the program's state */
+  for (int k = 0; k < c->npaths; k++)
+  {
+    int v = c->nvars + k, b = c->pbase[k];
+    uint8_t st = c->cur[v] & LT_OWNBITS;
+    if (b > -2 || c->okind[-2 - b] != LT_OK_GLOBAL || !lt_owned(c, v) || lt_silent(c, v) ||
+        lt_tagged_tok(c->ir->lt_vars[v].tok) || !(st & LT_MOVED) ||
+        (lt_maybe(c, v) && (c->cur[v] & LT_NULLBITS) == LT_N_NULL))
+      continue;
+    tcc_warning_c(warn_lifetime)("%i:'%s' %s %s when '%s' returns: the global still holds it -- give it a new value%s",
+                                 line, lt_name(c, v), st == LT_MOVED ? "is" : "may be",
+                                 c->move_drop[v] ? lt_freed(c, v) : "moved", funcname,
+                                 lt_maybe(c, v) ? " or null" : "");
+    lt_note_move(c, v);
+  }
 }
 
 static void lt_entry_state(LtCtx *c, uint8_t *in)
@@ -5067,6 +5355,16 @@ static void lt_entry_state(LtCtx *c, uint8_t *in)
      nothing yet */
   for (int v = c->nvars; v < c->nv; v++)
     in[v] = v >= c->gslot ? 0 : LT_UNINIT | LT_N_NULL | LT_N_SET;
+  /* an `out` parameter's target is garbage: its members are written, not
+     replaced.  An owned one is a whole object handed over: what its members
+     hold is its maker's (`n->next = move(l->head)` pushes n) */
+  for (int k = 0; k < c->npaths; k++)
+  {
+    int r = lt_path_root(c, c->nvars + k);
+    if (r >= 0 && TCCIR_DECODE_VREG_TYPE(c->ir->lt_vars[r].vreg) == TCCIR_VREG_TYPE_PARAM &&
+        (lt_out(c, r) || c->ir->lt_vars[r].out_maybe || lt_owned(c, r)))
+      in[c->nvars + k] |= LT_P_FRESH;
+  }
   for (int row = 0; row < c->nclink && c->clbase >= 0; row++)
     in[c->clbase + row] = LT_N_NULL;
   for (int v = 0; v < c->nvars; v++)
@@ -5415,11 +5713,15 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
   memcpy(c->cur, in, c->nv);
   c->gen++;
   c->npend = 0;
+  c->nbpend = 0;
   for (int i = bb->start_idx; i < bb->end_idx; i++)
   {
+    if (c->nbpend && c->ibound[i])
+      lt_bind_flush(c);
     lt_events_at(c, i);
     lt_instr(c, i);
   }
+  lt_bind_flush(c); /* bindings that end the block */
   if (!out)
     out = c->scratch;
   for (int s = 0; s <= bb->num_succs; s++)
@@ -5522,7 +5824,9 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
       uint8_t w = *st & LT_WBITS;
       if (taken == zero_taken)
       {
-        own = (own & LT_OWN) ? (own & ~LT_OWN) | LT_NULL : own;
+        /* (a member not followed yet: null, it owns nothing either) */
+        uint8_t held = LT_OWN | (zv >= c->nvars ? LT_UNINIT : 0);
+        own = (own & held) ? (own & ~held) | LT_NULL : own;
         /* a null out parameter has nothing to write */
         *st = own | LT_N_NULL | (w ? LT_W_YES : 0);
       }
@@ -5538,7 +5842,7 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
         {
           uint8_t *ps = &out[s * c->nv + p];
           if (taken == zero_taken)
-            *ps = (*ps & LT_OWN) ? (*ps & ~LT_OWNBITS) | LT_OWN : *ps;
+            *ps = (*ps & (LT_OWN | LT_NULL)) ? (*ps & ~LT_OWNBITS) | (*ps & (LT_OWN | LT_NULL)) : *ps;
           else
             *ps = (*ps & LT_OWNBITS) ? (*ps & ~LT_OWNBITS) | LT_MOVED : *ps;
         }
@@ -5552,21 +5856,29 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
     int taken_block = target >= 0 && target < c->n ? c->cfg->instr_to_block[target] : -1;
     for (int v = 0; v < c->nvars; v++)
     {
-      int partner = -1;
+      int partner[2] = {-1, -1};
       if (c->lslot[v] < 0 || (c->cur[c->lslot[v]] & LT_N_NULL))
         continue;
       if (v == zero_v)
-        partner = c->link[v];
-      else if (c->link[v] == zero_v)
-        partner = v;
-      if (partner < 0)
-        continue;
-      for (int s = 0; s <= bb->num_succs; s++)
-      {
-        int taken = s < bb->num_succs ? bb->succs[s] == taken_block : target >= c->n;
-        uint8_t *st = &out[s * c->nv + partner];
-        *st = (*st & ~LT_NULLBITS) | (taken == zero_taken ? LT_N_NULL : LT_N_SET);
-      }
+        partner[0] = c->link[v], partner[1] = c->ljoin[v] ? c->link2[v] : -1;
+      else if (c->link[v] == zero_v || (c->ljoin[v] && c->link2[v] == zero_v))
+        partner[0] = v;
+      for (int pi = 0; pi < 2; pi++)
+        for (int s = 0; partner[pi] >= 0 && s <= bb->num_succs; s++)
+        {
+          int taken = s < bb->num_succs ? bb->succs[s] == taken_block : target >= c->n;
+          uint8_t *st = &out[s * c->nv + partner[pi]];
+          /* a join's arm (`o = c ? move(p->a) : move(q->b)`): the member
+             moved on the way here held o's value -- null, it owned nothing.
+             The other arm's member kept its own (its state stays). */
+          if (v == zero_v && c->ljoin[v])
+          {
+            if ((*st & LT_MOVED) && taken == zero_taken)
+              *st = (*st & ~LT_MOVED) | LT_NULL;
+            continue;
+          }
+          *st = (*st & ~LT_NULLBITS) | (taken == zero_taken ? LT_N_NULL : LT_N_SET);
+        }
     }
   }
 
@@ -5636,9 +5948,9 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
           {
             int taken = s < bb->num_succs ? bb->succs[s] == taken_block : target >= c->n;
             uint8_t *st = &out[s * c->nv + v];
-            if (!(*st & LT_OWN) || !(*st & LT_MOVED))
+            if (!(*st & (LT_OWN | LT_NULL)) || !(*st & LT_MOVED))
               continue;
-            *st = (*st & ~LT_OWNBITS) | (taken == fail_taken ? LT_OWN : LT_MOVED);
+            *st = (*st & ~LT_OWNBITS) | (taken == fail_taken ? *st & (LT_OWN | LT_NULL) : LT_MOVED);
           }
     }
     /* takes(p, ok: 0 | >= 0): the status tested -- ok, the call took p; a
@@ -5669,9 +5981,9 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
             int taken = s < bb->num_succs ? bb->succs[s] == taken_block : target >= c->n;
             int ok = taken ? on_taken : on_fall;
             uint8_t *st = &out[s * c->nv + v];
-            if (ok < 0 || !(*st & LT_OWN) || !(*st & LT_MOVED))
+            if (ok < 0 || !(*st & (LT_OWN | LT_NULL)) || !(*st & LT_MOVED))
               continue;
-            *st = (*st & ~LT_OWNBITS) | (ok ? LT_MOVED : LT_OWN);
+            *st = (*st & ~LT_OWNBITS) | (ok ? LT_MOVED : *st & (LT_OWN | LT_NULL));
           }
     }
   }
@@ -6126,7 +6438,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
         for (int b = 0; b < nv; b++)
           if (ir->lt_vars[b].vreg == ir->lt_dmembers[k].vreg && !ir->lt_vars[b].untracked)
           {
-            lt_path(&c, b, ir->lt_dmembers[k].offset, ir->lt_dmembers[k].tok, ir->lt_dmembers[k].owned, -1);
+            lt_path(&c, b, ir->lt_dmembers[k].offset, ir->lt_dmembers[k].tok, 0, ir->lt_dmembers[k].owned, -1);
             break;
           }
       c.nv = nv + c.npaths;
@@ -6343,6 +6655,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
     memset(c.xidx, 0xff, (c.nalias + 1) * sizeof(int32_t));
     c.pname = tcc_mallocz(c.pcap * sizeof(char *));
     c.pmark = tcc_malloc(c.pcap);
+    c.pwhole = tcc_mallocz(c.pcap);
     c.trec = tcc_malloc((c.nalias + 1) * sizeof(int32_t));
     memset(c.trec, 0xff, (c.nalias + 1) * sizeof(int32_t));
     for (int r = ir->lt_nb_members - 1; r >= 0; r--)
@@ -6432,6 +6745,28 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
       c.g_taddr = c.g_toff + c.nglob;
       c.g_tcall = c.g_taddr + c.nglob;
       c.g_known = tcc_mallocz(c.nglob);
+      c.g_move = tcc_mallocz(c.nglob);
+      c.g_mp = tcc_malloc(2 * c.nglob * sizeof(int32_t));
+      memset(c.g_mp, 0xff, 2 * c.nglob * sizeof(int32_t));
+      for (int i = 0; i < c.n; i++)
+      {
+        IRQuadCompact *q = &ir->compact_instructions[i];
+        if (q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_STORE)
+          continue;
+        IROperand d = tcc_ir_op_get_dest(ir, q), s1 = tcc_ir_op_get_src1(ir, q);
+        int32_t dv = irop_is_none(d) || !irop_dest_defines_vreg(d) ? -1 : irop_get_vreg(d);
+        int32_t sv = irop_is_none(s1) || !irop_is_vreg_value(s1) || s1.is_lval ? -1 : irop_get_vreg(s1);
+        int dp = dv >= 0 ? TCCIR_DECODE_VREG_POSITION(dv) : -1, sp, v = -1;
+        if (sv < 0 || TCCIR_DECODE_VREG_TYPE(sv) != TCCIR_VREG_TYPE_TEMP ||
+            (sp = TCCIR_DECODE_VREG_POSITION(sv)) >= c.nalias || c.tglob[sp] < 0)
+          continue;
+        if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_VAR && dp < c.nmap_var)
+          v = c.map_var[dp];
+        else if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_PARAM && dp < c.nmap_param)
+          v = c.map_param[dp];
+        if (v >= 0 && v < nv && lt_owned(&c, v))
+          c.g_move[c.tglob[sp]] = 1;
+      }
       ir->lt_vars = tcc_realloc(ir->lt_vars, (c.nv + c.nglob) * sizeof(IRLtVar));
       memset(ir->lt_vars + c.nv, 0, c.nglob * sizeof(IRLtVar));
       for (int g = 0; g < c.nglob; g++)
@@ -6455,7 +6790,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
       const IRLtMember *m = &ir->lt_dmembers[k];
       int b = lt_map(&c, m->vreg);
       if (b >= 0)
-        lt_path(&c, b, m->offset, m->tok, m->owned, -1);
+        lt_path(&c, b, m->offset, m->tok, 0, m->owned, -1);
     }
   }
   if (ir->lt_nb_inl)
@@ -6464,6 +6799,13 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
     for (int k = 0; k < ir->lt_nb_inl; k++)
       for (int i = ir->lt_inl[2 * k]; i < ir->lt_inl[2 * k + 1] && i < c.n; i++)
         c.inl[i] = 1;
+  }
+  if (ir->lt_nb_ibound)
+  {
+    c.ibound = tcc_mallocz(c.n + 1);
+    for (int k = 0; k < ir->lt_nb_ibound; k++)
+      if (ir->lt_ibound[k] >= 0 && ir->lt_ibound[k] <= c.n)
+        c.ibound[ir->lt_ibound[k]] = 1;
   }
   c.tbase = tcc_malloc((c.nalias + 1) * sizeof(int32_t));
   c.toff = tcc_malloc((c.nalias + 1) * sizeof(int32_t));
@@ -6603,6 +6945,9 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   {
     c.link = tcc_malloc((nv + 1) * sizeof(int32_t));
     c.lslot = tcc_malloc((nv + 1) * sizeof(int32_t));
+    c.link2 = tcc_malloc((nv + 1) * sizeof(int32_t));
+    c.ljoin = tcc_mallocz(nv + 1);
+    memset(c.link2, 0xff, (nv + 1) * sizeof(int32_t));
     memset(c.link, 0xff, (nv + 1) * sizeof(int32_t));
     memset(c.lslot, 0xff, (nv + 1) * sizeof(int32_t));
   }
@@ -7003,6 +7348,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   tcc_free(c.cl_x);
   tcc_free(c.cl_pol);
   tcc_free(c.link);
+  tcc_free(c.link2);
+  tcc_free(c.ljoin);
   tcc_free(c.lslot);
   tcc_free(c.okind);
   tcc_free(c.osilent);
@@ -7012,6 +7359,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   tcc_free(c.otok);
   tcc_free(c.oesize);
   tcc_free(c.inl);
+  tcc_free(c.ibound);
+  tcc_free(c.bpend);
   tcc_free(c.tcall);
   tcc_free(c.tcall_gen);
   tcc_free(c.terr);
@@ -7036,6 +7385,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   tcc_free(c.tglob);
   tcc_free(c.g_alias);
   tcc_free(c.g_known);
+  tcc_free(c.g_move);
+  tcc_free(c.g_mp);
   tcc_free(c.tline);
   for (int k = 0; k < c.npaths; k++)
     tcc_free(c.pname[k]);
@@ -7045,6 +7396,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   tcc_free(c.pidx);
   tcc_free(c.xbase);
   tcc_free(c.pmark);
+  tcc_free(c.pwhole);
   tcc_free(c.map_var);
   tcc_ir_cfg_free(c.cfg);
   lt_free_records(ir);
@@ -7289,9 +7641,10 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
     int t = TCCIR_DECODE_VREG_POSITION(irop_get_vreg(dest));
     if (t >= c->ntemp || (v = c->tvar[t]) < 0 || un_addr_var(c, q, src1, q->op == TCCIR_OP_LEA) != v)
       return 0;
-    /* an `= undefined` one whose address only goes to parameters (or is
-       stored through) is checked where it goes */
-    if (c->tuse[t] != 1 && (bit = un_var_bit(c, v)) && !(c->ir->un_vars[v].yundef && !(c->tuse[t] & 2)))
+    /* an address that only goes to `out` / `?out` parameters (or is stored
+       through) needs no value; an `= undefined` one that only goes to
+       parameters is checked where it goes */
+    if ((bit = un_var_bit(c, v)) && (c->tuse[t] & (c->ir->un_vars[v].yundef ? 2 : ~(1 | 8))))
       un_addr(c, bit, v, q->line_num);
     return 1;
   }
@@ -7327,18 +7680,13 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
     }
     return 1;
   }
-  /* &v to a `?out` parameter: maybe set -- an `= undefined` v may still have
-     no value after it; any other v needs one before, as for any address */
+  /* &v to a `?out` parameter: never read, maybe set -- v needs no value
+     before it and may still have none after it */
   if ((un_param_kind(c->ir, c->calls, q, &callee, &argno) == 3 || un_bind_kind(c, q, dest, 1)) &&
       (v = un_addr_var(c, q, src1, 0)) >= 0)
   {
     if ((bit = un_var_bit(c, v)))
-    {
-      if (!c->ir->un_vars[v].yundef)
-        un_addr(c, bit, v, q->line_num);
-      else
-        c->s |= bit;
-    }
+      c->s |= bit;
     return q->op == TCCIR_OP_FUNCPARAMVAL;
   }
   /* &v to an `out` parameter (a call's, or an inlined callee's): set */
@@ -9145,7 +9493,7 @@ static int ve_member_tok(TCCIRState *ir, int32_t vr)
 {
   for (int k = 0; vr >= 0 && k < ir->lt_nb_members; k++)
     if (ir->lt_members[k].vreg == vr)
-      return ir->lt_members[k].tok;
+      return ir->lt_members[k].ntok ? ir->lt_members[k].ntok : ir->lt_members[k].tok;
   return 0;
 }
 
@@ -9894,8 +10242,10 @@ static void ve_block(VeCtx *c, int b)
                      k2 < YASC_BORROWS_MAX_PARAMS ? c->ptok[k2] : 0);
       }
     }
+    /* into an owned pointer: what move() took out of a parameter's member
+       (`n->next = move(l->head)`) is that member's object, not a view of l */
     if (c->report && q->op == TCCIR_OP_STORE && (v1 & VE_ARGS) && !irop_is_none(dest) &&
-        !irop_dest_defines_vreg(dest) && dest.is_lval)
+        !irop_dest_defines_vreg(dest) && dest.is_lval && !ve_ostore(ir, i))
     {
       int32_t dv;
       if (irop_get_tag(dest) == IROP_TAG_SYMREF)
@@ -10415,7 +10765,8 @@ done:
 /* -Wlifetime: `owned(dealloc)`.  An owned pointer is released by its own
  * deallocator: what `owned(fclose)` says, or `malloc(fclose, 1)` on the
  * allocator.  A plain `owned` variable takes on the deallocator of what it
- * holds (a call's result, another owned variable); handed to a `drop`
+ * holds (a call's result, another owned variable, what an out-parameter's
+ * `owned(free)` pointer says the callee writes there); handed to a `drop`
  * parameter -- the parameter's own owned(...), else the callee's name -- of
  * another deallocator, it is reported.  A copy (`move(p)`: `T <-- V [LOAD]`)
  * carries the deallocator and the variable it was made from.  Plain `owned` says nothing and is
@@ -10642,6 +10993,7 @@ void tcc_ir_dealloc_check(TCCIRState *ir)
   tdvar = tdeal + ntemps + 1;
   vdeal = tcc_mallocz((nv + 1) * sizeof(int));
   int32_t *tfa = tcc_malloc((ntemps + 1) * sizeof(int32_t));
+  int *tav = tcc_mallocz((ntemps + 1) * sizeof(int)); /* 1 + the variable whose address a temp holds */
   for (int t = 0; t <= ntemps; t++)
     tfa[t] = SC_NOADDR;
   for (int i = 0; i < nv; i++)
@@ -10706,6 +11058,31 @@ void tcc_ir_dealloc_check(TCCIRState *ir)
       }
     }
 
+    /* getline(&line, ...) with `char *?owned(free) *?lineptr`: the callee
+       leaves a pointer released by free in line; inout, it may release what
+       line held, so that must be one too */
+    if (q->op == TCCIR_OP_FUNCPARAMVAL && sv >= 0 && irop_is_vreg_value(src1) &&
+        TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP && TCCIR_DECODE_VREG_POSITION(sv) < ntemps &&
+        tav[TCCIR_DECODE_VREG_POSITION(sv)] > 0)
+    {
+      int64_t enc = irop_get_imm64_ex(ir, src2);
+      int call_id = TCCIR_DECODE_CALL_ID(enc), k = TCCIR_DECODE_PARAM_IDX(enc);
+      int v = tav[TCCIR_DECODE_VREG_POSITION(sv)] - 1;
+      IRLtCall *call = call_id >= 0 && call_id < ir->lt_nb_calls ? &ir->lt_calls[call_id] : NULL;
+      IRLtVar *lv = &ir->lt_vars[v];
+      if (call && call->known && !call->in_inline && call->outown_dealloc && (k -= call->implicit) >= 0 &&
+          k == call->outown_dealloc_k && ((call->outown >> k) & 1) && !lv->silent && vdeal[v] >= 0)
+      {
+        int nd = call->outown_dealloc, out = (call->outown_out >> k) & 1;
+        int held = lv->dealloc ? lv->dealloc : vdeal[v];
+        if (held > 0 && held != nd && (lv->dealloc || !out))
+          tcc_warning_c(warn_lifetime)("%i:'%s' is released by %s, not %s", q->line_num, get_tok_str(lv->tok, NULL),
+                                       get_tok_str(held, NULL), get_tok_str(nd, NULL));
+        if (!lv->dealloc)
+          vdeal[v] = out || !vdeal[v] || vdeal[v] == nd ? nd : -2;
+      }
+    }
+
     if (q->op == TCCIR_OP_FUNCPARAMVAL && d > 0)
     {
       int64_t enc = irop_get_imm64_ex(ir, src2);
@@ -10750,6 +11127,15 @@ void tcc_ir_dealloc_check(TCCIRState *ir)
             (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA) && lt_is_addr(src1) && irop_get_vreg(src1) < 0
                 ? (int32_t)irop_get_imm64_ex(ir, src1)
                 : SC_NOADDR;
+        tav[TCCIR_DECODE_VREG_POSITION(dv)] = 0;
+        if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA) && lt_is_addr(src1) && sv >= 0 &&
+            TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_VAR)
+          for (int k = 0; k < nv; k++)
+            if (ir->lt_vars[k].vreg == sv)
+            {
+              tav[TCCIR_DECODE_VREG_POSITION(dv)] = k + 1;
+              break;
+            }
       }
       continue;
     }
@@ -10772,6 +11158,7 @@ void tcc_ir_dealloc_check(TCCIRState *ir)
   tcc_free(tdeal);
   tcc_free(vdeal);
   tcc_free(tfa);
+  tcc_free(tav);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -10804,8 +11191,11 @@ void tcc_ir_dealloc_check(TCCIRState *ir)
  * ('a[i + 1]'), and a loop over it visits the elements shifted by the
  * constant; a loop reaching the array at two offsets of i is not summarised.
  * Any other index that is not a variable (`a[i * 2]`, `a[f()]`) is not
- * followed: the array is not.  a[i] and a[j] (or a[1]) are not assumed to be
- * the same element; an array indexed by two variables (or one at two
+ * followed: the array is not.  a[i] and a[j] are not assumed to be the same
+ * element; an element at a constant index (a[1]) may be the one at i, so
+ * reaching it settles a written a[i] first (outside a summarised loop), and
+ * `fill(&a[i].p)` to a parameter that may replace the owned pointer writes
+ * a[i].  An array indexed by two variables (or one at two
  * offsets) never says that a[i] leaks -- an element the loops left exact is
  * said by its own name ('a[3]').  A vitem not written since it was refreshed
  * is the element as it was: settling it changes nothing, and it reports
@@ -10924,10 +11314,26 @@ static void sc_fold_ranges(ScCtx *c, uint8_t *st, int k);
 
 /* element x reached at a constant index: whether it is below a loop's
    variable bound is not known, so the ranges go into the elements */
+static void sc_flush(ScCtx *c, uint8_t *st, int v, uint8_t s);
+static void sc_refresh(ScCtx *c, uint8_t *st, int v);
 static int sc_const_elem(ScCtx *c, int x)
 {
   if (x >= 0 && c->npair && c->cls[x] >= 0)
     sc_fold_ranges(c, c->cur, c->cls[x]);
+  /* it may be the element at i: a[i] written settles first (its state goes
+     into every element, vague), and stands for the element as they are now */
+  for (int y = c->nslot; x >= 0 && c->cls[x] >= 0 && y < c->nslot + c->nvit; y++)
+  {
+    int p;
+    if (c->cls[y] != c->cls[x] || c->untracked[y] || !(c->cur[y] & SC_VIA))
+      continue;
+    for (p = 0; p < c->npair && c->pair[p].vit != y; p++)
+      ;
+    if (p < c->npair)
+      continue; /* a loop's: its trips are summarised */
+    sc_flush(c, c->cur, y, c->cur[y]);
+    sc_refresh(c, c->cur, y);
+  }
   return x;
 }
 
@@ -10945,9 +11351,33 @@ static int sc_access(ScCtx *c, IROperand op)
       return sc_const_elem(c, sc_item_at(c, c->tfa[pos]));
     if (ix_written(c->ir, c->txat[pos] + 1, c->at, c->tix[pos]))
       return -1;
-    return sc_vitem(c, c->tfa[pos], c->tisc[pos], c->tix[pos], c->tdelta[pos]);
+    int v = sc_vitem(c, c->tfa[pos], c->tisc[pos], c->tix[pos], c->tdelta[pos]), p;
+    /* not written since its refresh: the element as the elements are now
+       (a loop's trips start their own) */
+    for (p = 0; v >= 0 && p < c->npair && c->pair[p].vit != v; p++)
+      ;
+    if (v >= 0 && p == c->npair && !(c->cur[v] & SC_VIA))
+    {
+      /* (moved where a[j], maybe the same element, was: sc_move -- kept) */
+      uint8_t moved = c->cur[v] & SC_MOVED;
+      int ml = c->move_line[v], md = c->move_drop[v];
+      sc_refresh(c, c->cur, v);
+      if (moved)
+        c->cur[v] |= SC_MOVED, c->move_line[v] = ml, c->move_drop[v] = md;
+    }
+    return v;
   }
   return -1;
+}
+
+/* OP's value is the address of an element's item at a variable index (not
+   written since): its vitem, -1 */
+static int sc_ix_addr(ScCtx *c, IROperand op)
+{
+  int pos = irop_is_none(op) || op.is_lval ? -1 : sc_temp(c, op);
+  if (pos < 0 || c->tfa[pos] == SC_NOADDR || c->tix[pos] < 0 || ix_written(c->ir, c->txat[pos] + 1, c->at, c->tix[pos]))
+    return -1;
+  return sc_vitem(c, c->tfa[pos], c->tisc[pos], c->tix[pos], c->tdelta[pos]);
 }
 
 /* OP's value is an item's: a temp loaded from one, or a folded read */
@@ -11549,12 +11979,14 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
                 (c->it[x].kind & LTV_OBJECT))
               sc_use(c, x, line);
         }
-        else if (sc_addr(c, src1, &off) && ((call->outown >> k) & 1))
+        else if (((call->outown >> k) & 1) && (sc_addr(c, src1, &off) || sc_ix_addr(c, src1) >= 0))
         {
-          /* the local's address to an owned out-parameter: its items are written */
+          /* the local's address to an owned out-parameter: its items are
+             written (at a variable index: the element's vitem) */
+          int vx = sc_addr(c, src1, &off) ? -1 : sc_ix_addr(c, src1);
           c->lgen++;
-          for (x = 0; x < c->ni; x++)
-            if (!c->untracked[x] && c->it[x].base <= off && off < c->it[x].base + c->it[x].base_size)
+          for (x = vx >= 0 ? vx : 0; x < (vx >= 0 ? vx + 1 : c->ni); x++)
+            if (!c->untracked[x] && (vx >= 0 || (c->it[x].base <= off && off < c->it[x].base + c->it[x].base_size)))
             {
               if ((call->outown_out >> k) & 1)
                 sc_leak(c, x, line, "when it is written through its address");
@@ -11987,6 +12419,32 @@ static void sc_find_loops(ScCtx *c, int v, const int32_t *touch, int ntouch)
   tcc_free(work);
 }
 
+/* the vitem of class element e0 at index variable ix plus dl, made when
+   missing (room left, ix named); -1 none */
+static int sc_make_vitem(ScCtx *c, int nslot, int e0, int32_t ix, int dl)
+{
+  int w = -1, in;
+  for (int x = nslot; x < nslot + c->nvit; x++)
+    if (c->cls[x] == e0 && c->vivr[x] == ix && c->vdelta[x] == dl)
+      w = x;
+  if (w < 0 && (in = ix_name(c->ir, ix)) && c->nvit < SC_MAX_VIT)
+  {
+    IRLtSlot *s = &c->it[w = nslot + c->nvit++];
+    char dn[16] = "";
+    *s = c->it[e0];
+    if (dl)
+      snprintf(dn, sizeof dn, " %c %d", dl < 0 ? '-' : '+', dl < 0 ? -dl : dl);
+    snprintf(s->name, sizeof s->name, "%.*s[%s%s]%s", (int)c->it[e0].pre, c->it[e0].name, get_tok_str(in, NULL), dn,
+             c->it[e0].name + c->it[e0].suf);
+    s->idx = -1;
+    c->cls[w] = e0;
+    c->vivr[w] = ix;
+    c->vdelta[w] = dl;
+    c->kind[w] = SC_K_VIT;
+  }
+  return w;
+}
+
 /* item x of a local stops being followed because an element is reached at an
    index the check cannot follow (`a[i * 2]`, `&a[i]` handed on): said once
    per local, at the instruction that did it */
@@ -12122,27 +12580,7 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
               hit = 1;
             else if (e0 >= 0)
             {
-              w = -1;
-              for (int x = nslot; x < nslot + c.nvit; x++)
-                if (c.cls[x] == e0 && c.vivr[x] == pix[tp] && c.vdelta[x] == dl)
-                  w = x;
-              int in = ix_name(ir, pix[tp]);
-              if (w < 0 && in && c.nvit < SC_MAX_VIT)
-              {
-                IRLtSlot *s = &c.it[w = nslot + c.nvit++];
-                char dn[16] = "";
-                *s = c.it[e0];
-                if (dl)
-                  snprintf(dn, sizeof dn, " %c %d", dl < 0 ? '-' : '+', dl < 0 ? -dl : dl);
-                snprintf(s->name, sizeof s->name, "%.*s[%s%s]%s", (int)c.it[e0].pre, c.it[e0].name,
-                         get_tok_str(in, NULL), dn, c.it[e0].name + c.it[e0].suf);
-                s->idx = -1;
-                c.cls[w] = e0;
-                c.vivr[w] = pix[tp];
-                c.vdelta[w] = dl;
-                c.kind[w] = SC_K_VIT;
-              }
-              if (w < 0)
+              if ((w = sc_make_vitem(&c, nslot, e0, pix[tp], dl)) < 0)
                 hit = 1;
             }
             else
@@ -12238,6 +12676,34 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
               }
               touch[3 * ntouch] = i, touch[3 * ntouch + 1] = base, touch[3 * ntouch + 2] = -1;
               ntouch++;
+            }
+          }
+        }
+        /* `fill(&a[i].p)`: an element's owned member at a variable index to a
+           parameter that may replace it -- the call writes a[i]'s vitem */
+        if (escape && ixsrc && q->op == TCCIR_OP_FUNCPARAMVAL && !ix_written(ir, pxat[sp] + 1, i, pix[sp]))
+        {
+          int64_t enc = irop_get_imm64_ex(ir, ops[2]);
+          int cid = TCCIR_DECODE_CALL_ID(enc), kk = TCCIR_DECODE_PARAM_IDX(enc), e0 = -1, dl = pdl[sp], w = -1;
+          IRLtCall *call = cid >= 0 && cid < ir->lt_nb_calls ? &ir->lt_calls[cid] : NULL;
+          if (call && call->known && (kk -= call->implicit) >= 0 && kk < 32 && ((call->outown >> kk) & 1))
+          {
+            for (int x = 0; x < nslot && e0 < 0; x++)
+              if (c.it[x].esize == pisc[sp] && c.it[x].off == a && c.cls[x] >= 0)
+                e0 = c.cls[x], dl += c.it[x].idx;
+            if (e0 >= 0 && (w = sc_make_vitem(&c, nslot, e0, pix[sp], dl)) >= 0)
+            {
+              escape = 0;
+              if (ntouch < SC_MAX_TOUCH)
+              {
+                if (ntouch >= tcap)
+                {
+                  tcap = tcap ? 2 * tcap : 64;
+                  touch = tcc_realloc(touch, tcap * 3 * sizeof(int32_t));
+                }
+                touch[3 * ntouch] = i, touch[3 * ntouch + 1] = c.it[e0].base, touch[3 * ntouch + 2] = w;
+                ntouch++;
+              }
             }
           }
         }

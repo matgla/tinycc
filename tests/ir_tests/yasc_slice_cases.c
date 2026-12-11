@@ -26,6 +26,71 @@ static __attribute__((noinline)) int sum([]const int s)
   return t;
 }
 
+/* slices with static storage: a pointer to relocate, a length */
+typedef [:0]const char Word;
+static const int st_three[3] = {1, 2, 3};
+static const int st_zero[1] = {0};
+static const Word st_kw[] = {"if", "else", "", "w"};
+static const [:0]const char st_kw2[] = {"while", "x"};
+static const []const Word st_lists[] = {st_kw, st_kw2};
+static const []const Word st_one[] = {st_kw2};
+static const []const int st_const = st_three;
+static []const int st_var = st_three;
+static [:0]const char st_lit = "abc";
+static []const int st_none;
+struct st_ft
+{
+  char tag;
+  []const []const Word lists;
+  []const int v;
+};
+static const struct st_ft st_ft = {'f', st_lists, .v = st_zero};
+static int st_order[4] = {4, 3, 2, 1};
+static []int st_inout = st_order;
+
+static __attribute__((noinline)) int st_word(Word w)
+{
+  int t = w.len;
+  for (unsigned i = 0; i < w.len; i++)
+    t = t * 2 + w[i];
+  return t + w[w.len];
+}
+
+static __attribute__((noinline)) int st_all(const struct st_ft *f)
+{
+  int t = 0;
+  for (unsigned i = 0; i < f->lists.len; i++)
+    for (unsigned j = 0; j < f->lists[i].len; j++)
+      t += st_word(f->lists[i][j]);
+  return t;
+}
+
+static __attribute__((noinline)) int sum_post_dec([]const int s)
+{
+  int t = 0;
+  for (unsigned i = s.len; i-- > 0;)
+    t = t * 3 + s[i];
+  return t;
+}
+
+/* no test on the way back: past 0 the next i is UINT_MAX, and the check traps */
+static __attribute__((noinline)) int down_wraps([]const int s, int trips)
+{
+  int t = 0;
+  unsigned i = s.len;
+  if (i == 0)
+    return 0;
+  for (;;)
+  {
+    i--;
+    if (i > 0)
+      t += s[i];
+    if (--trips == 0)
+      break;
+  }
+  return t;
+}
+
 static __attribute__((noinline)) int sum_down([]const int s)
 {
   int t = 0;
@@ -142,6 +207,38 @@ int main(int argc, const char *view *argv)
     r = s.len * 10 + t.len;
   }
   /* traps */
+  else if (!strcmp(c, "st_lens"))
+    r = st_const.len * 100000 + st_var.len * 10000 + st_lit.len * 1000 + st_none.len * 100 + st_ft.v.len * 10 +
+        st_one[0].len;
+  else if (!strcmp(c, "st_index"))
+    r = sum(st_const) * 100 + sum(st_var) * 10 + st_kw[v_one].len + st_ft.v[0];
+  else if (!strcmp(c, "st_words"))
+    r = st_all(&st_ft);
+  else if (!strcmp(c, "st_local"))
+  {
+    static const []const int in = st_three;
+    static const Word w = "hello";
+    r = sum(in) * 100 + w.len * 10 + (w[v_four] == 'o');
+  }
+  else if (!strcmp(c, "st_write"))
+  {
+    st_inout[v_one] = 30;
+    r = st_order[1] * 10 + st_inout.len;
+  }
+  else if (!strcmp(c, "st_past"))
+    r = st_const[v_three];
+  else if (!strcmp(c, "zero_int"))
+  {
+    static const int zero[1] = {0};
+    []const int z = zero;
+    r = z.len;
+  }
+  else if (!strcmp(c, "sum_post_dec"))
+    r = sum_post_dec(all) * 10 + sum_post_dec(all[2:2]);
+  else if (!strcmp(c, "down_stops"))
+    r = down_wraps(all, v_five);
+  else if (!strcmp(c, "down_wraps"))
+    r = down_wraps(all, v_five + 1);
   else if (!strcmp(c, "at_len"))
     r = at(all, v_five);
   else if (!strcmp(c, "at_neg"))

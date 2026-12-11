@@ -50,7 +50,14 @@ DEF(TOK_CHAR, "char")
 DEF(TOK_INT, "int")
 DEF(TOK_FLOAT, "float")
 DEF(TOK_DOUBLE, "double")
+DEF(TOK_FLOAT32, "_Float32")   /* C23 Annex X: binary32, float on Arm */
+DEF(TOK_FLOAT64, "_Float64")   /* C23 Annex X: binary64, double on Arm */
+DEF(TOK_FLOAT32X, "_Float32x") /* C23 Annex X: binary64, double on Arm */
+DEF(TOK_FLOAT16, "_Float16")   /* IEEE 754 binary16 (gcc extension) */
+DEF(TOK_FP16, "__fp16")        /* the same type, the ARM name */
+DEF(TOK_BF16, "__bf16")        /* bfloat16: the top 16 bits of a float (gcc/ARM extension) */
 DEF(TOK_BOOL, "_Bool")
+DEF(TOK_BITINT, "_BitInt")   /* C23 bit-precise integer: _BitInt(N), N <= 64 */
 DEF(TOK_COMPLEX, "_Complex")        /* DONE: Phase 1 */
 DEF(TOK_COMPLEX_GCC, "__complex__") /* DONE: Phase 1 - GCC extension */
 DEF(TOK_COMPLEX_GCC2, "__complex")  /* GCC extension alternate form */
@@ -403,9 +410,7 @@ DEF(TOK___copysignf, "copysignf")
 /*DEF(TOK_builtin_va_list, "__builtin_va_list")*/
 #if defined TCC_TARGET_PE && defined TCC_TARGET_X86_64
 DEF(TOK_builtin_va_start, "__builtin_va_start")
-#elif defined TCC_TARGET_X86_64
-DEF(TOK_builtin_va_arg_types, "__builtin_va_arg_types")
-#elif defined TCC_TARGET_ARM
+#elif defined TCC_TARGET_ARM || defined TCC_TARGET_X86_64
 DEF(TOK_builtin_va_start, "__builtin_va_start")
 DEF(TOK_builtin_va_arg, "__builtin_va_arg")
 DEF(TOK___tcc_va_arg, "__tcc_va_arg")
@@ -416,6 +421,11 @@ DEF(TOK_builtin_va_start, "__builtin_va_start")
 DEF(TOK_builtin_va_arg, "__builtin_va_arg")
 #elif defined TCC_TARGET_RISCV64
 DEF(TOK_builtin_va_start, "__builtin_va_start")
+#endif
+#if defined TCC_TARGET_X86_64 && !defined TCC_TARGET_PE
+/* SysV varargs: va_start's inline expansion (the backend), va_arg's helper (lib/va_list.c) */
+DEF(TOK___tcc_va_start, "__tcc_va_start")
+DEF(TOK___va_arg, "__va_arg")
 #endif
 
 /* atomic operations */
@@ -445,7 +455,7 @@ DEF_ATOMIC(atomic_compare_exchange_n)
 
 /* pragma */
 DEF(TOK_pack, "pack")
-#if !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_X86_64) && !defined(TCC_TARGET_ARM) &&                            \
+#if !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_X86_64) && !defined(TCC_TARGET_ARM) &&  \
     !defined(TCC_TARGET_ARM64) && !defined(TCC_TARGET_RISCV64)
 /* already defined for assembler */
 DEF(TOK_ASM_push, "push")
@@ -562,6 +572,14 @@ DEF(TOK___yasc_src, "__yasc_src")
 DEF(TOK___yasc_src_fn, "__yasc_src_fn")
 DEF(TOK___bswapdi3, "__bswapdi3")
 DEF(TOK___bswapsi2, "__bswapsi2")
+/* binary16 conversions (_Float16, __fp16): the libgcc names, the same on Arm */
+DEF(TOK___gnu_h2f_ieee, "__gnu_h2f_ieee")
+DEF(TOK___gnu_f2h_ieee, "__gnu_f2h_ieee")
+DEF(TOK___truncdfhf2, "__truncdfhf2")
+/* bfloat16 (__bf16) conversions: the libgcc names, the same on Arm */
+DEF(TOK___extendbfsf2, "__extendbfsf2")
+DEF(TOK___truncsfbf2, "__truncsfbf2")
+DEF(TOK___truncdfbf2, "__truncdfbf2")
 
 #if defined TCC_TARGET_ARM
 #ifdef TCC_ARM_EABI
@@ -731,8 +749,9 @@ DEF_ASMDIR(thumb)
 DEF_ASMDIR(thumb_func)
 DEF_ASMDIR(section) /* must be last directive */
 
+/* x86_64: AT&T assembler tokens (upstream's i386-tok.h) */
 #if defined TCC_TARGET_I386 || defined TCC_TARGET_X86_64
-#include "i386-tok.h"
+#include "source/backend/arch/x86_64/i386-tok.h"
 #endif
 
 #if defined TCC_TARGET_ARM || defined TCC_TARGET_ARM64

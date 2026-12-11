@@ -55,7 +55,7 @@ static void tokfp_add(void)
   uint64_t v = (unsigned)tok + 1;
   if (TOK_HAS_VALUE(tok))
   {
-    if (tok <= TOK_CULONG)
+    if (tok <= TOK_CULONG || (tok >= TOK_CBITINT && tok <= TOK_CUBITINT))
       v ^= tokc.i * 0x9E3779B97F4A7C15ull;
     else if (tok == TOK_CFLOAT)
     {
@@ -1479,6 +1479,11 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
     snprintf(p, cstr_buf.size_allocated, "%llu", (unsigned long long)cv->i);
 #endif
     break;
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+    snprintf(p, cstr_buf.size_allocated, "%llu%s", (unsigned long long)cv->i,
+             v == TOK_CBITINT ? "wb" : "uwb");
+    break;
   case TOK_LCHAR:
     cstr_ccat(&cstr_buf, 'L');
   case TOK_CCHAR:
@@ -2785,6 +2790,8 @@ static int tok_str_word_count(const int *p)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -2999,6 +3006,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -3068,6 +3077,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -3200,6 +3211,8 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -4443,6 +4456,18 @@ ST_FUNC void parse_define(void)
   bad_twosharp:
     tcc_error("'##' cannot appear at either end of macro");
   define_push(v, t, tok_str_ensure_heap(&str), first);
+#ifdef TCC_TARGET_X86_64
+  /* Older glibc (2.39, Ubuntu 24.04): <sys/cdefs.h> defines __attribute__(xyz)
+     away for every compiler but gcc and clang, and after any libc header
+     packed, weak, alias and vector_size were silently ignored. */
+  if (v == TOK_ATTRIBUTE2 && t == MACRO_FUNC)
+  {
+    const char *fn = file->filename;
+    size_t n = strlen(fn);
+    if (n >= 11 && !strcmp(fn + n - 11, "sys/cdefs.h"))
+      define_undef(define_find(v));
+  }
+#endif
   // tok_print(str.str, "#define (%d) %s %d:", t | is_vaargs * 4, get_tok_str(v,
   // 0));
 }
@@ -6009,9 +6034,58 @@ static void parse_number(const char *p)
       if (t == 'F')
       {
         ch = *p++;
+        /* C23 Annex X suffixes: f32 is float, f64 and f32x are double
+           (the same formats on Arm) */
+        if (ch == '1' && p[0] == '6')
+        {
+          /* _Float16 literal: the value rounded to binary16.  It stays a float
+             constant -- the type a half is converted to in an expression -- so
+             only its value is the half's (sizeof of such a literal is 4). */
+          p++;
+          ch = *p++;
+          tok = TOK_CFLOAT;
+          tokc.f = tcc_half_bits_to_float(tcc_float_to_half_bits((float)d));
+        }
+        else if (ch == '3' && p[0] == '2')
+        {
+          p++;
+          ch = *p++;
+          if (toup(ch) == 'X')
+          {
+            ch = *p++;
+            tok = TOK_CDOUBLE;
+            tokc.d = d;
+          }
+          else
+          {
+            tok = TOK_CFLOAT;
+            /* float : should handle overflow */
+            tokc.f = (float)d;
+          }
+        }
+        else if (ch == '6' && p[0] == '4')
+        {
+          p++;
+          ch = *p++;
+          tok = TOK_CDOUBLE;
+          tokc.d = d;
+        }
+        else
+        {
+          tok = TOK_CFLOAT;
+          /* float : should handle overflow */
+          tokc.f = (float)d;
+        }
+      }
+      else if (t == 'B' && toup(p[0]) == 'F' && p[1] == '1' && p[2] == '6')
+      {
+        /* bf16 literal: the value rounded to bfloat16.  It stays a float
+           constant -- the type a bf16 is converted to in an expression --
+           so only its value is the bf16's (sizeof of such a literal is 4). */
+        p += 3;
+        ch = *p++;
         tok = TOK_CFLOAT;
-        /* float : should handle overflow */
-        tokc.f = (float)d;
+        tokc.f = tcc_bf16_bits_to_float(tcc_double_to_bf16_bits(d));
       }
       else if (t == 'L')
       {
@@ -6107,8 +6181,46 @@ static void parse_number(const char *p)
       if (t == 'F')
       {
         ch = *p++;
-        tok = TOK_CFLOAT;
-        tokc.f = strtof(token_buf, NULL);
+        /* C23 Annex X suffixes: f32 is float, f64 and f32x are double
+           (the same formats on Arm) */
+        if (ch == '1' && p[0] == '6')
+        {
+          /* _Float16 literal: the value rounded to binary16.  It stays a float
+             constant -- the type a half is converted to in an expression -- so
+             only its value is the half's (sizeof of such a literal is 4). */
+          p++;
+          ch = *p++;
+          tok = TOK_CFLOAT;
+          tokc.f = tcc_half_bits_to_float(tcc_float_to_half_bits(strtof(token_buf, NULL)));
+        }
+        else if (ch == '3' && p[0] == '2')
+        {
+          p++;
+          ch = *p++;
+          if (toup(ch) == 'X')
+          {
+            ch = *p++;
+            tok = TOK_CDOUBLE;
+            tokc.d = strtod(token_buf, NULL);
+          }
+          else
+          {
+            tok = TOK_CFLOAT;
+            tokc.f = strtof(token_buf, NULL);
+          }
+        }
+        else if (ch == '6' && p[0] == '4')
+        {
+          p++;
+          ch = *p++;
+          tok = TOK_CDOUBLE;
+          tokc.d = strtod(token_buf, NULL);
+        }
+        else
+        {
+          tok = TOK_CFLOAT;
+          tokc.f = strtof(token_buf, NULL);
+        }
       }
       else if (t == 'L')
       {
@@ -6149,6 +6261,16 @@ static void parse_number(const char *p)
           tok = TOK_CDOUBLE;
           tokc.d = strtod(token_buf, NULL);
         }
+      }
+      else if (t == 'B' && toup(p[0]) == 'F' && p[1] == '1' && p[2] == '6')
+      {
+        /* bf16 literal: the value rounded to bfloat16.  It stays a float
+           constant -- the type a bf16 is converted to in an expression --
+           so only its value is the bf16's (sizeof of such a literal is 4). */
+        p += 3;
+        ch = *p++;
+        tok = TOK_CFLOAT;
+        tokc.f = tcc_bf16_bits_to_float(tcc_double_to_bf16_bits(strtod(token_buf, NULL)));
       }
       else
       {
@@ -6199,7 +6321,7 @@ static void parse_number(const char *p)
   else
   {
     unsigned long long n, n1;
-    int lcount, ucount, ov = 0;
+    int lcount, ucount, bcount, wb_uns, ov = 0;
     const char *p1;
 
     /* integer number */
@@ -6234,7 +6356,7 @@ static void parse_number(const char *p)
 
     /* Determine the characteristics (unsigned and/or 64bit) the type of
        the constant must have according to the constant suffix(es) */
-    lcount = ucount = 0;
+    lcount = ucount = bcount = 0;
     p1 = p;
     for (;;)
     {
@@ -6255,15 +6377,34 @@ static void parse_number(const char *p)
         ucount++;
         ch = *p++;
       }
+      else if (t == 'W')
+      {
+        /* C23 6.4.4.1: the wb suffix makes the constant a bit-precise integer
+           of the smallest width holding its value.  `u` may stand before or
+           after it (`uwb`, `wbU`); no `l` belongs to a wb suffix. */
+        if (bcount)
+          NUM_ERROR("two 'w's in integer constant");
+        if (lcount)
+          NUM_ERROR("incorrect integer suffix: %s", p1);
+        if (p[0] != 'b' && p[0] != 'B')
+          NUM_ERROR("invalid suffix on integer constant: %s", p1);
+        p++;
+        bcount = 1;
+        ch = *p++;
+      }
       else
       {
         break;
       }
     }
+    /* what the suffixes said, before the value's own size adds to it */
+    wb_uns = ucount;
 
     if (yasc_lit_on)
     {
       /* a constexpr function's `literal` argument: its parameter's type */
+      if (bcount)
+        NUM_ERROR("invalid number");
       yasc_lit_read(n, ov, lcount || ucount);
       if (ch)
         NUM_ERROR("invalid number");
@@ -6297,6 +6438,9 @@ static void parse_number(const char *p)
     if (ov)
       tcc_warning("integer constant overflow");
 
+    if (bcount && ov)
+      NUM_ERROR("bit-precise integer constant wider than %d", TCC_BITINT_MAXWIDTH);
+
     if (pp_expr)
     {
       /* C preprocessor integer arithmetic uses intmax_t / uintmax_t
@@ -6304,6 +6448,12 @@ static void parse_number(const char *p)
          only signedness from the suffix and evaluate everything as
          64-bit signed/unsigned integers. */
       tok = ucount ? TOK_CULLONG : TOK_CLLONG;
+    }
+    else if (bcount)
+    {
+      /* A wb constant has no standard type: primary() gives it the smallest
+         _BitInt holding its value, from tokc.i (C23 6.4.4.1p5). */
+      tok = wb_uns ? TOK_CUBITINT : TOK_CBITINT;
     }
     else
     {
@@ -6350,6 +6500,9 @@ static void parse_number(const char *p)
 
 /* where the token next_nomacro_raw read last starts (yasc_glue) */
 static uint8_t *lex_tok_start;
+/* where it would start if nothing stood before it: the buffer's start when a
+   refill came between */
+static uint8_t *lex_from;
 
 /* return next token without macro substitution */
 static void next_nomacro_raw(void)
@@ -6439,6 +6592,7 @@ redo_no_start:
     }
     else
     {
+      lex_from = lex_tok_start == lex_from ? p : NULL;
       goto redo_no_start;
     }
     break;
@@ -6979,10 +7133,27 @@ static int yg_is_word(int t)
   return t == TOK_owned || t == TOK_view || t == TOK_borrows || t == TOK_takes || t == TOK_c_api || yg_is_cqual(t);
 }
 
-/* the source at P starts with WORD, a whole identifier */
-static int yg_at_word(const uint8_t *p, const char *word)
+/* Make the next bytes of the source readable at file->buf_ptr when the buffer
+   ends in them: what is left of it goes before the next one (unget[]). */
+static void yg_fill(void)
+{
+  uint8_t left[sizeof file->unget];
+  int n = file->buf_end - file->buf_ptr;
+  if (n > 5 /* "owned" */ || n < 0 || file->fd < 0)
+    return;
+  memcpy(left, file->buf_ptr, n);
+  file->buf_ptr = file->buf_end;
+  handle_eob();
+  file->buf_ptr -= n;
+  memcpy(file->buf_ptr, left, n);
+}
+
+/* the source goes on with WORD, a whole identifier */
+static int yg_at_word(const char *word)
 {
   size_t n = strlen(word);
+  yg_fill();
+  const uint8_t *p = file->buf_ptr;
   return !memcmp(p, word, n) && !(isidnum_table[p[n] - CH_EOF] & (IS_ID | IS_NUM));
 }
 
@@ -7094,14 +7265,14 @@ static int yasc_glue(int glued)
     }
     /* `(?out T *p`, `, ?out T *p`: an out parameter some returns leave
        unwritten -- a '?' cannot follow '(' or ',' in an expression */
-    if ((prev == '(' || prev == ',') && yg_at_word(file->buf_ptr, "out"))
+    if ((prev == '(' || prev == ',') && yg_at_word("out"))
     {
       file->buf_ptr += 3;
       tok = yg_prev = TOK_maybe_out;
       yg_state = YG_IDLE;
       return 0;
     }
-    if (yg_at_word(file->buf_ptr, "owned") || yg_at_word(file->buf_ptr, "view"))
+    if (yg_at_word("owned") || yg_at_word("view"))
     {
       tok = yg_prev = TOK_maybe; /* `int ?owned(close) fd`: never a ?: in yasc */
       yg_state = YG_MAYBE;
@@ -7109,6 +7280,8 @@ static int yasc_glue(int glued)
     }
     break;
   case '@':
+    if (yg_state == YG_STAR || yg_state == YG_MAYBE)
+      yg_fill();
     if ((yg_state == YG_STAR || yg_state == YG_MAYBE) && *file->buf_ptr == '(')
     {
       if (!glued)
@@ -7149,7 +7322,7 @@ __attribute__((noinline)) static void next_nomacro_yasc(void)
   do
   {
     BufferedFile *f = file;
-    uint8_t *p0 = file->buf_ptr;
+    lex_from = file->buf_ptr;
     next_nomacro_raw();
     if (pp_in_c() || !s1->yasc)
     {
@@ -7158,7 +7331,7 @@ __attribute__((noinline)) static void next_nomacro_yasc(void)
     }
     if (file != yg_file)
       yg_file = file, yg_state = YG_IDLE;
-    if (yasc_glue(f == file && lex_tok_start == p0))
+    if (yasc_glue(f == file && lex_tok_start == lex_from))
       continue;
     return;
   } while (1);
@@ -9423,7 +9596,10 @@ ST_FUNC void tccpp_new(TCCState *s)
   /* init allocators */
   tal_new(&tokstr_alloc, TOKSTR_TAL_LIMIT, TOKSTR_TAL_SIZE);
 
+  /* at least the builtin range (x86_64's assembler tokens pass 1024) */
   table_ident_alloc = TOK_IDENT_PREALLOC;
+  while (table_ident_alloc < NB_BUILTIN_TOKS + 1)
+    table_ident_alloc *= 2;
   table_ident = tcc_malloc(table_ident_alloc * sizeof(TokenSym *));
   /* reserved builtin slots [0, NB_BUILTIN_TOKS) start lazy (NULL); the lazy
      interner allocates each only on first use.  tcc_malloc is not zeroed, so

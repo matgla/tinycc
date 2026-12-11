@@ -146,15 +146,25 @@ static inline unsigned tcc_getclock_us(void)
 #define PATHSEP ":"
 #endif
 
+/* long double: the x87 80-bit type in 16 bytes on x86_64 (SysV, glibc);
+ * double everywhere else. */
+#ifdef TCC_TARGET_X86_64
+#define LDOUBLE_SIZE 16
+#else
 #define LDOUBLE_SIZE 8
+#endif
 
 /* Target uses 8-byte long double (same as double).
  * This must be set whenever LDOUBLE_SIZE == sizeof(double) so that
  * constant folding code stores long double values as doubles, avoiding
- * host/target long double size mismatches during cross-compilation. */
-#ifndef TCC_USING_DOUBLE_FOR_LDOUBLE
+ * host/target long double size mismatches during cross-compilation.
+ * x86_64's constants fold in the host's long double, which must then be
+ * the x87 type itself (x86_64-defs.h checks). */
+#if LDOUBLE_SIZE == 8 && !defined TCC_USING_DOUBLE_FOR_LDOUBLE
 #define TCC_USING_DOUBLE_FOR_LDOUBLE 1
 #endif
+/* A long double that is the x87 type (16 bytes in memory, x86_64). */
+#define TYPE_IS_X87_LDOUBLE(t) (LDOUBLE_SIZE == 16 && ((t) & VT_BTYPE) == VT_LDOUBLE)
 
 /* -------------------------------------------- */
 
@@ -405,6 +415,13 @@ static inline unsigned tcc_getclock_us(void)
 #include "source/obj/dwarf.h"
 #include "source/driver/libtcc.h"
 #include "source/obj/stab.h"
+/* x86_64 sets PTR_SIZE 8, which tcctypes.h needs for the ELF class: include its
+ * target header first.  (The ARM header stays below: PTR_SIZE 4 is the
+ * default there.) */
+#if defined(TCC_TARGET_X86_64)
+#define ST_FUNC
+#include "source/backend/arch/x86_64/x86_64-defs.h"
+#endif
 #include "tcctypes.h"
 
 /* -------------------------------------------- */
@@ -441,6 +458,25 @@ static inline unsigned tcc_getclock_us(void)
 
 /* Call ABI assignment query (types; target hook prototype is later). */
 #include "source/machine/tccabi.h"
+
+/* Byte sizes, element counts and member offsets of C objects: 64-bit on an
+ * LP64 target, whose objects may pass 2 GB (`short buf[1L << 62]`), int
+ * elsewhere -- the device compiler's Sym and frontend stay as they are. */
+/* The count a shift by constant c of a `width`-bit value runs with: x86
+ * masks it (shl/shr/sar take it mod 32 or 64), ARM takes its low byte, so a
+ * count past the width shifts everything out.  The folds keep what the
+ * instruction does at -O0 (bug_const_fold_shift_count_out_of_range). */
+#ifdef TCC_TARGET_X86_64
+#define TARGET_SHIFT_COUNT(c, width) ((c) & ((width) - 1))
+#else
+#define TARGET_SHIFT_COUNT(c, width) (c)
+#endif
+
+#if PTR_SIZE == 8
+typedef long long tcc_size_t;
+#else
+typedef int tcc_size_t;
+#endif
 
 /* -------------------------------------------- */
 /* Forward declarations needed by target includes */
@@ -614,6 +650,10 @@ typedef union CValue
    * 8 bytes and every imag access would be out of bounds — complex double
    * constants silently lost their imaginary half when tcc ran on-target. */
   double cplx[2];
+#if LDOUBLE_SIZE == 16
+  /* an x87 _Complex long double constant: {real, imag} at 0 and 16 */
+  long double cplx_ld[2];
+#endif
 } CValue;
 
 /* value on stack */
@@ -788,7 +828,8 @@ struct Sym
   {
     struct
     {
-      int c; /* associated number or Elf symbol index */
+      tcc_size_t c; /* associated number or Elf symbol index; a size, an
+                       element count or a member offset (64-bit on LP64) */
       union
       {
         int sym_scope;     /* scope level for locals */
@@ -891,6 +932,9 @@ struct Sym
 /* an export of the module's `export public { ... }` (file-scope identifier and
    tag Syms, never slice nodes): its C header is the installed one */
 #define YASC_EXPORT_PUBLIC 0x80
+/* a string literal's anonymous Sym where no static data is written (dead code,
+   an unused static, -fsyntax-only): its bytes are in no section to look at */
+#define SYM_STR_LITERAL 0x80
 /* -Wunused-* (frontend/gen/core/unused.c), in Sym.ymod of a variable, a
    parameter, a function or a label: set only while unused_on */
 #define SYM_UNUSED_TRACK 0x08 /* reported if still unused when its scope (or the unit) ends */
@@ -1028,14 +1072,14 @@ ST_FUNC void yasc_requalify(CType *type, int yasc);
  * caller's frame (`borrows(frame)`: alloca's memory, gone when the calling
  * function returns).  Only a function's result type is read this way (its
  * own, or a callee's); a copy of the type elsewhere carries the bits along
- * unread. */
+ * unread.  An owned node's vreg is its deallocator instead (type_dealloc). */
 #define YASC_BORROWS_STATIC (1 << 28)
 #define YASC_BORROWS_FRAME (1 << 27)
 #define YASC_BORROWS_ARGS ((1 << 27) - 1)
 #define YASC_BORROWS_MAX_PARAMS 27
 #define type_borrows(type)                                                                                             \
-  ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref && (type)->ref->vreg > 0 &&                          \
-    (type)->ref->vreg < (1 << 29))                                                                                     \
+  ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref && !((type)->ref->yasc & YASC_OWNED) &&             \
+    (type)->ref->vreg > 0 && (type)->ref->vreg < (1 << 29))                                                            \
        ? (type)->ref->vreg                                                                                             \
        : 0)
 ST_FUNC Sym *sym_pointer_node_b(CType *type, int yasc, int borrows);
@@ -1232,6 +1276,7 @@ typedef struct ObjHeap ObjHeap;
 #define SYMF_BC_SCOPED 4u /* -b: a local scalar its scope drops once its address is taken (op/bcheck.c) */
 #define SYMF_BC_ADDR 8u   /* -b: ... and `&x` was seen: registered there */
 #define SYMF_PARAM_MIN 16u /* an array parameter's element Sym, `[static N]`: at least N, no end (op/ubsan.c) */
+#define SYMF_IR_BODY 32u /* __attribute__((tcc_ir)): the body is textual IR (ir/tir.c) */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */
@@ -1533,11 +1578,11 @@ typedef struct BufferedFile
   int line_delta;         /* the text's own line = line_num + line_delta (a #line moved it) */
   struct CString *src_copy; /* stdin: the text read so far, for reading lines back (pp_file_lines) */
   int col_base;          /* -fstack-usage: bytes of the current line before buffer[0] */
-  unsigned char unget[4];
   unsigned char yasc;      /* this file is yasc (see TCCState.yasc) */
   unsigned char sys;       /* found on a system include path (or next to such a header) */
   unsigned char pp_sys;    /* tcc -E: the sys of the last line marker written (flag 3) */
   unsigned char yasc_dir;  /* found through -iyasc (1), its #pragma yasc written by tcc -E (2) */
+  unsigned char unget[8];  /* what is put back before buffer[0]: next to it */
   unsigned char buffer[1]; /* extra size for CH_EOB char */
 } BufferedFile;
 
@@ -1622,6 +1667,7 @@ typedef struct AttributeDef
   char attr_mode;   /* __attribute__((__mode__(...))) */
   unsigned short yasc; /* yasc qualifiers written before the type: out, inout, in, drop, view */
   unsigned char yslice; /* yasc `[]T` (1) or `[:0]T` (2): the declarator wraps the type */
+  int yslice_quals;     /* const and volatile written before the [ ]: the slice's own */
   int ytakes;           /* yasc takes(NAME) after a result's type with no '*' (`!void takes(p) f(...)`) */
   unsigned char ytakes_ok; /* ... `takes(p, ok: 0)` (1) or `ok: >= 0` (2): an int status result */
   unsigned char attr_unused; /* unused / maybe_unused: no -Wunused-* for it */
@@ -1653,6 +1699,7 @@ typedef struct AttributeDef
   unsigned char attr_tainted_result;  /* tainted_result: -Wtainted-format's source (ir/taint.c) */
   uint32_t attr_tainted_args;         /* tainted_arg(n): what argument n points to, bit n-1 */
   unsigned char attr_ssp;             /* stack_protect / no_stack_protector: SYMF_(NO_)STACK_PROTECT */
+  unsigned char attr_ir_body;         /* tcc_ir: the body is textual IR (SYMF_IR_BODY) */
   /* -ffortify's (builtin/fortify.c): null_terminated_string_arg(n), bit n-1;
      access(mode, ref[, size]): {mode (ATTR_ACCESS_*), ref, size} from 1 */
   uint32_t attr_cstr_args;
@@ -1951,6 +1998,8 @@ typedef struct ASMOperand
   int regvar;       /* 1 + register a `register T x __asm("rN")` operand names;
                        0 (what zero-initialisation gives) means none */
   int is_llong;     /* true if double register value */
+  int reg_pair;     /* ARM: the pair (reg, reg+1) is this operand's, so the
+                       prolog loads (and the body sees) both words of it */
   int is_memory;    /* true if memory operand */
   int is_rw;        /* for '+' modifier */
   int is_label;     /* for asm goto */
@@ -1958,6 +2007,7 @@ typedef struct ASMOperand
   int label_jind;   /* Original IR label position, resolved at its definition. */
   int addr_read;    /* IR: a memory output addressed through a register; its
                        ASM_INPUT marker keeps that address live (tccasm.c) */
+  int x87_slot;     /* x86_64: 1 = st(0) ("t"), 2 = st(1) ("u"); 0 none */
 } ASMOperand;
 #endif
 
@@ -2238,8 +2288,8 @@ struct TCCState
   unsigned char syntax_only;     /* -fsyntax-only: parse and check, generate and write nothing */
   unsigned char unsafe_report;   /* -funsafe-report: a line per yasc unsafe region */
   unsigned char decls_dump;      /* -fdump-decls: a line per declared name, where it is (decl/decl_dump.c) */
-  unsigned char yasc_facts;      /* -fyasc-facts: the optimizer may assume what checked yasc types say
-                                    (S4; only with strict_lifetime, never at -O0) */
+  unsigned char yasc_facts;      /* -fyasc-facts (default on): the optimizer may assume what checked yasc
+                                    types say (S4; only with strict_lifetime, never at -O0) */
   /* stack use (backend/generators/stack_usage.c) */
   unsigned long long frame_larger_than; /* -Wframe-larger-than=N (when frame_larger_than_set) */
   unsigned long long stack_usage_limit; /* -Wstack-usage=N (when stack_usage_limit_set) */
@@ -2353,7 +2403,9 @@ struct TCCState
   unsigned char opt_iv_strength_red;  /* -fiv-strength-red: IV strength reduction for array access */
   unsigned char opt_loop_unroll;      /* -floop-unroll: full unroll small constant-trip-count loops */
   unsigned char opt_reroll;           /* -freroll-blocks: re-roll N identical consecutive blocks into a loop */
+  unsigned char opt_unroll_loops;     /* -funroll-loops: partially unroll runtime-trip loops (x86_64 -O2 default) */
   unsigned char opt_vrp;              /* -fvrp: value range propagation branch folding */
+  unsigned char opt_wrapv;            /* -fwrapv / -fno-strict-overflow: signed overflow wraps */
   unsigned char opt_float_narrow;     /* -ffloat-narrow: narrow double math to float when safe */
   unsigned char opt_peephole;         /* -fpeephole: instruction fusion and code generation caches */
   unsigned char opt_jump_threading;   /* -fjump-threading: jump threading optimization */
@@ -2924,6 +2976,9 @@ struct TCCState
   /* Inline expansion state: when replaying an inline function's token
      stream at a call site, these track the return value destination. */
   uint8_t in_inline_expansion; /* nonzero while expanding inline body */
+  uint16_t self_calls_seen;     /* direct self-calls parsed so far in this body, expansions aside */
+  uint8_t tre_return_expr;     /* parsing a return's expression outside any inline expansion: a self-call
+                                  ending it stays a call for tail recursion (tcc_ir_opt_tail_recursion) */
   uint8_t inline_expansion_depth; /* nested expansion depth, capped to bound work */
   /* The header replaying the body of the function being compiled from its own
    * saved tokens (tok_str_borrow): a call inside it may still inline the
@@ -3157,8 +3212,17 @@ static inline SValue tcc_ir_svalue_call_id_argc(int call_id, int argc)
 #define VT_DOUBLE 9     /* IEEE double */
 #define VT_LDOUBLE 10   /* IEEE long double */
 #define VT_BOOL 11      /* ISOC99 boolean type */
+#define VT_HALF 12      /* IEEE 754 binary16 (_Float16, __fp16).  Storage only:
+                             an rvalue is the 16-bit image in a core register and
+                             every arithmetic use converts it (combine_types(),
+                             gen_cast()) */
 #define VT_QLONG 13     /* 128-bit integer. Only used for x86-64 ABI */
 #define VT_QFLOAT 14    /* 128-bit float. Only used for x86-64 ABI */
+#define VT_BF16 15      /* bfloat16 (__bf16): the top 16 bits of a float (8-bit
+                             exponent, 7-bit mantissa), 2 bytes.  Storage only,
+                             like VT_HALF: an rvalue is the 16-bit image in a
+                             core register and every arithmetic use converts it
+                             (combine_types(), gen_cast()) */
 
 #define VT_UNSIGNED 0x0010 /* unsigned type */
 #define VT_DEFSIGN 0x0020  /* explicitly signed or unsigned */
@@ -3181,6 +3245,193 @@ static inline int is_long_double(int t)
 {
   return (t & VT_BTYPE) == VT_LDOUBLE || (t & (VT_BTYPE | VT_LONG)) == (VT_DOUBLE | VT_LONG);
 }
+
+/* The value half of binary16 (VT_HALF): the nearest half to a float, and the
+ * value a stored image stands for.  Both round the way the IEEE conversion
+ * does -- to nearest, ties to even -- including the subnormal range and the
+ * overflow to infinity that binary16 has and binary32 does not. */
+static inline uint16_t tcc_float_to_half_bits(float f)
+{
+  union {
+    float f;
+    uint32_t u;
+  } v;
+  uint32_t x, fm, kept, rest, half, rem;
+  uint16_t sign;
+  int e, shift;
+
+  v.f = f;
+  x = v.u;
+  sign = (uint16_t)((x >> 16) & 0x8000);
+  fm = x & 0x7fffffu;
+
+  if (((x >> 23) & 0xffu) == 0xffu)
+    return sign | 0x7c00u | (fm ? 0x200u : 0u); /* inf, and a quiet NaN */
+  if (((x >> 23) & 0xffu) == 0u)
+    return sign; /* a float subnormal is below half of the smallest half */
+
+  e = (int)(x >> 23 & 0xffu) - 127 + 15; /* the half's biased exponent */
+  if (e >= 31)
+    return sign | 0x7c00u; /* 2^16 and above: past the largest half */
+
+  if (e > 0)
+  {
+    /* normal: round the 23 mantissa bits to 10 */
+    kept = fm >> 13;
+    rem = fm & 0x1fffu;
+    half = 0x1000u;
+    if (rem > half || (rem == half && (kept & 1)))
+    {
+      kept++;
+      if (kept == 0x400u)
+        return sign | 0x7c00u; /* the carry overflows to infinity */
+    }
+    return sign | (uint16_t)(e << 10) | (uint16_t)kept;
+  }
+
+  if (e < -10)
+    return sign; /* below half of the smallest subnormal: zero, signed */
+
+  /* a normal float in the subnormal range of the half: 11 bits, the hidden
+     one included, so that a rounded-up 0x400 is the smallest normal */
+  rest = fm | 0x800000u;
+  shift = 14 - e; /* 4..24 */
+  kept = rest >> shift;
+  rem = rest & ((1u << shift) - 1);
+  half = 1u << (shift - 1);
+  if (rem > half || (rem == half && (kept & 1)))
+    kept++;
+  return sign | (uint16_t)kept;
+}
+
+/* the value the 16-bit image `h` stands for, exactly: binary16 is a subset of
+ * binary32, subnormals included. */
+static inline float tcc_half_bits_to_float(uint16_t h)
+{
+  union {
+    float f;
+    uint32_t u;
+  } v;
+  uint32_t sign = (uint32_t)(h & 0x8000) << 16;
+  uint32_t e = (uint32_t)((h >> 10) & 0x1f), m = (uint32_t)(h & 0x3ff);
+
+  if (e == 0)
+  {
+    v.f = (float)m * 5.9604644775390625e-8f; /* m * 2^-24, exact */
+    if (sign)
+      v.f = -v.f;
+    return v.f;
+  }
+  if (e == 0x1f)
+    v.u = sign | 0x7f800000u | (m << 13); /* inf, NaN */
+  else
+    v.u = sign | ((e - 15u + 127u) << 23) | (m << 13);
+  return v.f;
+}
+
+/* The value bfloat16 (VT_BF16): the nearest bf16 to a float.  bf16 is the top
+ * 16 bits of a float -- same 8-bit exponent, same bias -- so the conversion is
+ * a round of the low 16 mantissa bits to nearest, ties to even: add half an
+ * ulp plus the kept bit's parity, then drop the low half.  A carry out of the
+ * mantissa carries into the exponent (and to infinity), which is exactly the
+ * overflow behaviour; a float subnormal has the same exponent field (0) as a
+ * bf16 subnormal, so the truncation is the rounding there too. */
+static inline uint16_t tcc_float_to_bf16_bits(float f)
+{
+  union
+  {
+    float f;
+    uint32_t u;
+  } v;
+  uint32_t x, fm;
+  uint16_t sign;
+
+  v.f = f;
+  x = v.u;
+  sign = (uint16_t)((x >> 16) & 0x8000);
+  fm = x & 0x7fffffu;
+
+  if (((x >> 23) & 0xffu) == 0xffu)
+    return sign | 0x7f80u | (fm ? 0x40u : 0u); /* inf, and a quiet NaN */
+
+  x += 0x7fffu + ((x >> 16) & 1u);
+  return (uint16_t)(x >> 16);
+}
+
+/* The value bfloat16: the nearest bf16 to a double.  The exponent widths
+ * differ (11 against 8), so this rounds explicitly: keep the top 7 mantissa
+ * bits, round on bit 44, and renormalize a double that lands in the bf16
+ * subnormal range (below 2^-126) onto the 2^-133 grid. */
+static inline uint16_t tcc_double_to_bf16_bits(double d)
+{
+  union
+  {
+    double d;
+    uint64_t u;
+  } v;
+  uint64_t bits, mant, kept, rest, rem, halfway;
+  uint32_t exp;
+  uint16_t sign;
+  int e, shift;
+
+  v.d = d;
+  bits = v.u;
+  sign = (uint16_t)((bits >> 48) & 0x8000);
+  mant = bits & 0x000fffffffffffffu;
+  exp = (uint32_t)((bits >> 52) & 0x7ffu);
+
+  if (exp == 0x7ffu)
+    return sign | 0x7f80u | (mant ? 0x40u : 0u); /* inf, and a quiet NaN */
+  if (exp == 0)
+    return sign; /* a double subnormal is below half of the smallest bf16 */
+
+  e = (int)exp - 1023 + 127; /* the bf16's biased exponent */
+  if (e >= 255)
+    return sign | 0x7f80u; /* 2^128 and above: past the largest bf16 */
+
+  if (e > 0)
+  {
+    /* normal: round the 52 mantissa bits to 7.  A carry out of the mantissa
+       lands in the exponent field by the + below -- the next power of two --
+       and at e == 254 that is exactly the 0x7f80 infinity encoding. */
+    kept = mant >> 45;
+    rem = mant & ((1ULL << 45) - 1);
+    halfway = 1ULL << 44;
+    if (rem > halfway || (rem == halfway && (kept & 1)))
+      kept++;
+    /* the + carries a 0x80 mantissa into the exponent field; at e == 254
+       that sum is the 0x7f80 infinity encoding */
+    return (uint16_t)(sign | (((uint32_t)e << 7) + kept));
+  }
+
+  if (e < -7)
+    return sign; /* below half of the smallest bf16 subnormal: zero, signed */
+
+  /* a normal double in the bf16 subnormal range: 53 bits, the hidden one
+     included, shifted onto the 2^-133 grid so a rounded-up 0x80 is the
+     smallest normal */
+  rest = mant | (1ULL << 52);
+  shift = 46 - e; /* 46..53 */
+  kept = rest >> shift;
+  rem = rest & ((1ULL << shift) - 1);
+  halfway = 1ULL << (shift - 1);
+  if (rem > halfway || (rem == halfway && (kept & 1)))
+    kept++;
+  return sign | (uint16_t)kept;
+}
+
+/* the value the 16-bit image `b` stands for, exactly: a bf16 is the top half
+ * of a float, subnormals and NaN encodings included. */
+static inline float tcc_bf16_bits_to_float(uint16_t b)
+{
+  union
+  {
+    float f;
+    uint32_t u;
+  } v;
+  v.u = (uint32_t)b << 16;
+  return v.f;
+}
 /* storage */
 #define VT_EXTERN 0x00001000  /* extern definition */
 #define VT_STATIC 0x00002000  /* static variable */
@@ -3196,6 +3447,89 @@ static inline int is_long_double(int t)
 #define BIT_POS(t) (((t) >> VT_STRUCT_SHIFT) & 0x3f)
 #define BIT_SIZE(t) (((t) >> (VT_STRUCT_SHIFT + 6)) & 0x3f)
 
+/* C23 bit-precise integers, _BitInt(N) with N <= 64 (docs/bugs/bitint-up-to-64.md).
+   The type keeps a container's basic type -- the smallest of VT_BYTE..VT_LLONG
+   that holds N bits -- so its size, alignment and the 32/64-bit IR paths are
+   the container's, and its width sits in the two pseudo-fields a bit-field's
+   position and width use.  Those fields hold the struct tags as well, so the
+   type is marked by the value 16 in the position field: no tag uses it (VT_UNION,
+   VT_ENUM, VT_ENUM_VAL, VT_ASM and VT_ASM_FUNC use 1..3), and a plain struct or
+   a non-bit-field type leaves both fields zero.  The test below also requires
+   the bit-field flag clear, which every real bit-field has set: struct.c clears
+   the two fields (this marker with them) when it makes a bit-field, which leaves
+   the container's plain bit-field of the declared width. */
+#define VT_BITINT (16u << VT_STRUCT_SHIFT) /* bit-precise integer type: the
+                                              position field's value 16, which
+                                              only a type that is neither a
+                                              bit-field nor a struct tag can hold */
+#define IS_BITINT(t) (((t) & (0x3fu << VT_STRUCT_SHIFT | VT_BITFIELD)) == VT_BITINT)
+#define TCC_BITINT_MAXWIDTH 64                 /* wider ones: bitint-wider-than-64.md */
+#define BITINT_BITS(t) (((t) >> (VT_STRUCT_SHIFT + 6)) & 0x3f) /* the width, minus one */
+#define BITINT_WIDTH(t) (BITINT_BITS(t) + 1)  /* N: 1..64 */
+#define BITINT_MASK(t) (BITINT_WIDTH(t) >= 64 ? ~(uint64_t)0 : ((uint64_t)1 << BITINT_WIDTH(t)) - 1)
+/* the value bits the container holds: every step of a reduction stays inside
+   them, because that is what the IR says a value of this type is.  A type whose
+   basic type is not one of the containers -- a pointer to a bit-precise integer
+   keeps the marker in its type -- has none: 0, so reducing a value of it is a
+   no-op. */
+static inline int bitint_container_bits(int t)
+{
+  int bt = t & VT_BTYPE;
+  return bt == VT_LLONG ? 64 : bt == VT_INT ? 32 : bt == VT_SHORT ? 16
+         : bt == VT_BYTE ? 8 : 0;
+}
+/* the width a value of this type is computed in: a byte or short container is
+   only the storage, the arithmetic runs in a 32-bit register, and only a
+   64-bit container computes in 64.  A reduction is needed whenever the type is
+   narrower than this; a type that fills the compute width (32 in a 32-bit
+   register, 64 in a 64-bit one) needs none.  A type without a container (a
+   pointer keeps the marker): 0, so reducing it is a no-op.
+   docs/bugs/bitint-container-width-result-not-truncated.md. */
+static inline int bitint_compute_bits(int t)
+{
+  int cb = bitint_container_bits(t);
+  return cb == 0 ? 0 : cb <= 32 ? 32 : 64;
+}
+/* the container as an unsigned standard integer: the type of a reduction's
+   constants, which are not values of the bit-precise type itself */
+#define BITINT_CONTAINER(t) (((t) & (VT_BTYPE | VT_LONG)) | VT_UNSIGNED)
+
+/* the type of an N-bit bit-precise integer, for N in 1..TCC_BITINT_MAXWIDTH */
+static inline int bitint_type(int n, int uns)
+{
+  int bt = n <= 8 ? VT_BYTE : n <= 16 ? VT_SHORT : n <= 32 ? VT_INT : VT_LLONG;
+  return bt | VT_DEFSIGN | (uns ? VT_UNSIGNED : 0) | VT_BITINT |
+         ((unsigned)(n - 1) << (VT_STRUCT_SHIFT + 6));
+}
+
+/* the value of a bit-precise integer: an unsigned one wraps at N bits, a signed
+   one is sign-extended from bit N-1 (its overflow is UB, but a compare or a
+   conversion still needs the value in range) */
+static inline uint64_t bitint_value(uint64_t v, int t)
+{
+  uint64_t m = BITINT_MASK(t);
+  v &= m;
+  if (!(t & VT_UNSIGNED) && BITINT_WIDTH(t) < 64 && (v >> (BITINT_WIDTH(t) - 1)))
+    v |= ~m;
+  return v;
+}
+
+/* the bits a value needs, and the width of the smallest bit-precise integer
+   holding it: what a wb / uwb literal's type is (C23 6.4.4.1) */
+static inline int bitint_value_bits(uint64_t v)
+{
+  int n = 0;
+  while (v)
+    v >>= 1, n++;
+  return n;
+}
+
+static inline int bitint_literal_width(uint64_t v, int uns)
+{
+  int n = bitint_value_bits(v);
+  return uns ? (n < 1 ? 1 : n) : (n < 1 ? 2 : n + 1);
+}
+
 #define VT_UNION (1 << VT_STRUCT_SHIFT | VT_STRUCT)
 #define VT_ENUM (2 << VT_STRUCT_SHIFT)     /* integral type is an enum really */
 #define VT_ENUM_VAL (3 << VT_STRUCT_SHIFT) /* integral type is an enum constant really */
@@ -3209,6 +3543,10 @@ static inline int is_long_double(int t)
 /* type mask (except storage) */
 #define VT_STORAGE (VT_EXTERN | VT_STATIC | VT_TYPEDEF | VT_INLINE)
 #define VT_TYPE (~(VT_STORAGE | VT_STRUCT_MASK))
+/* the bits that say which type a type is: not storage, and not the struct tag
+   or the bit-field pseudo-fields -- but a bit-precise integer's width is part
+   of what it is (_BitInt(7) and _BitInt(9) are different types) */
+#define TYPE_ID(t) (IS_BITINT(t) ? ~(VT_STORAGE | VT_BITFIELD) : VT_TYPE)
 
 /* symbol was created by tccasm.c first */
 #define VT_ASM (VT_VOID | 1 << VT_STRUCT_SHIFT)
@@ -3306,8 +3644,11 @@ static inline int is_long_double(int t)
 #define TOK_PACK_REPLAY 0xd4 /* deferred #pragma pack action embedded in a saved
                                 token stream; tokc.i encodes (kind<<16)|value.
                                 Applied (not emitted) when replayed via next(). */
+#define TOK_CBITINT 0xd5     /* wb integer constant in tokc.i: its type is the
+                                smallest signed _BitInt holding it */
+#define TOK_CUBITINT 0xd6    /* uwb integer constant: the smallest unsigned one */
 
-#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_PACK_REPLAY)
+#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_CUBITINT)
 
 #define TOK_EOF (-1)    /* end of file */
 #define TOK_LINEFEED 10 /* line feed */
@@ -3952,8 +4293,22 @@ ST_DATA Sym *local_label_stack;
 ST_DATA Sym *global_label_stack;
 ST_DATA Sym *define_stack;
 ST_DATA CType int_type, func_old_type, char_pointer_type;
+/* The type of a VLA's runtime byte-size slot: 64-bit on LP64, where a VLA
+ * (or a huge local made one, alloc.c) may pass 2 GB; int elsewhere. */
+static inline CType *vla_size_ctype(void)
+{
+#if PTR_SIZE == 8
+  static CType vla_size_t = {VT_LLONG, NULL};
+  return &vla_size_t;
+#else
+  return &int_type;
+#endif
+}
 ST_DATA SValue *vtop;
 ST_DATA int rsym, anon_sym, ind, loc;
+/* counts translation units: a backend's per-unit caches (x86_64's constant
+ * pools hold anonymous symbols, freed with the unit) start over */
+ST_DATA int tcc_unit_seq;
 ST_DATA char debug_modes;
 
 ST_DATA int nocode_wanted; /* true if no code generation wanted for an expression */
@@ -4120,13 +4475,15 @@ ST_FUNC void tcc_gen_machine_stack_indirect(int is_jmp);
 ST_FUNC void tcc_gen_machine_stack_call_sig(int sig);
 #if PTR_SIZE == 4
 ST_FUNC void greloc(Section *s, Sym *sym, unsigned long offset, int type);
+#else
+#define greloc(s, sym, offset, type) greloca(s, sym, offset, type, 0)
 #endif
 ST_FUNC void greloca(Section *s, Sym *sym, unsigned long offset, int type, addr_t addend);
 
 ST_INLN void sym_free(Sym *sym);
-ST_FUNC Sym *sym_push(int v, CType *type, int r, int c);
+ST_FUNC Sym *sym_push(int v, CType *type, int r, tcc_size_t c);
 ST_FUNC void sym_pop(Sym **ptop, Sym *b, int keep);
-ST_FUNC Sym *sym_push2(Sym **ps, int v, int t, int c);
+ST_FUNC Sym *sym_push2(Sym **ps, int v, int t, tcc_size_t c);
 ST_FUNC void sym_sink_to_bottom(Sym *above);
 ST_FUNC Sym *sym_find2(Sym *s, int v);
 ST_INLN Sym *sym_find(int v);
@@ -4214,7 +4571,7 @@ ST_FUNC void sso_load_operand(const SValue *sv, SValue *out);
 ST_FUNC void gv2(int rc1, int rc2);
 ST_FUNC void gen_op(int op);
 ST_FUNC void gen_op_vector_reset(void);
-ST_FUNC int type_size(const CType *type, int *a);
+ST_FUNC tcc_size_t type_size(const CType *type, int *a);
 ST_FUNC void mk_pointer(CType *type);
 ST_FUNC void mk_pointer_yasc(CType *type, int yasc);
 ST_FUNC void type_yasc_strip(CType *type);
@@ -4453,6 +4810,9 @@ ST_FUNC void gsym_addr(int t, int a);
 ST_FUNC void gsym(int t);
 ST_FUNC int gfunc_sret(CType *vt, int variadic, CType *ret, int *align, int *regsize);
 ST_FUNC int gfunc_hfa(CType *type, int *base_size);
+#ifdef TCC_TARGET_X86_64
+int x86_64_struct_eightbytes(CType *t, int *sse_mask);
+#endif
 ST_FUNC int gfunc_sret_vfp_words(CType *vt, int variadic);
 ST_FUNC int gfunc_regpair_ret(Sym *fsym);
 ST_FUNC int gfunc_sret_fn(Sym *fsym, CType *vt, int variadic, CType *ret, int *align, int *regsize);
@@ -4497,6 +4857,10 @@ ST_FUNC void write32le(unsigned char *p, uint32_t x);
 ST_FUNC void add32le(unsigned char *p, int32_t x);
 ST_FUNC uint64_t read64le(unsigned char *p);
 ST_FUNC void write64le(unsigned char *p, uint64_t x);
+static inline void add64le(unsigned char *p, int64_t x)
+{
+  write64le(p, read64le(p) + x);
+}
 
 #define DWARF_MAX_128 ((8 * sizeof(int64_t) + 6) / 7)
 #define dwarf_read_1(ln, end) ((ln) < (end) ? *(ln)++ : 0)
@@ -4568,6 +4932,33 @@ ST_FUNC void gen_cvt_csti(int t);
 
 #include "source/machine/tcc_target.h"
 
+/* What a function symbol adds to its first instruction's address: the Thumb
+ * bit on ARM, nothing elsewhere. */
+#if defined(TCC_TARGET_ARM_THUMB)
+#define TCC_FUNC_ADDR_BIAS 1
+#else
+#define TCC_FUNC_ADDR_BIAS 0
+#endif
+/* A code symbol's value with that bit cleared: where its code starts.  x86
+ * code is byte-granular, so an odd value is a real address there. */
+#define TCC_CODE_ADDR_MASK (~(addr_t)TCC_FUNC_ADDR_BIAS)
+
+/* Floating point ABI questions generic code asks.  ARM answers from
+ * -mfloat-abi; x86_64 SysV always passes FP in SSE registers and always has
+ * an FPU. */
+#if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
+#define TCC_FP_ARGS_IN_FP_REGS(s) ((s)->float_abi == ARM_HARD_FLOAT)
+#define TCC_FP_ABI_SOFT(s) ((s)->float_abi == ARM_SOFT_FLOAT)
+#define TCC_FP_ABI_ID(s) ((s)->float_abi)
+#else
+#define TCC_FP_ARGS_IN_FP_REGS(s) ((void)(s), 1)
+#define TCC_FP_ABI_SOFT(s) ((void)(s), 0)
+#define TCC_FP_ABI_ID(s) ((void)(s), 0)
+#endif
+
+#ifdef TCC_TARGET_X86_64
+ST_FUNC void x86_64_init(struct TCCState *s); /* x86_64.c: the allocator's registers */
+#endif
 /* ------------ arm-gen.c ------------ */
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
 #if defined(TCC_ARM_EABI) && !defined(CONFIG_TCC_ELFINTERP)
@@ -4856,6 +5247,12 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
 ST_FUNC void tcc_gen_machine_func_call_mop(MachineOperand func_mop, IROperand call_id, MachineOperand dest,
                                            int drop_value, TCCIRState *ir, int call_idx);
 ST_FUNC int tcc_gen_machine_abi_assign_call_args(const TCCAbiArgDesc *args, int argc, TCCAbiCallLayout *out_layout);
+/* The frame pre-pass (ir/codegen.c) sizes each call's outgoing argument area
+ * with these; the backend's call emitter must agree.  layout_from_ir returns
+ * the argument count, or -1. */
+ST_FUNC void tcc_gen_machine_call_layout_abi_flags(TCCAbiCallLayout *layout, struct Sym *sym);
+ST_FUNC int tcc_gen_machine_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, int argc_hint,
+                                                TCCAbiCallLayout *layout);
 ST_FUNC void tcc_gen_machine_save_call_context(void);
 ST_FUNC void tcc_gen_machine_restore_call_context(void);
 ST_FUNC int tcc_gen_machine_jump_mop(TccIrOp op, int32_t target_ir, int ir_idx);
@@ -4886,6 +5283,10 @@ ST_FUNC int tcc_gen_machine_pad_could_widen(void);
 ST_FUNC void tcc_gen_machine_widen_next_op(void);
 ST_FUNC int tcc_gen_machine_widen_next_op_done(void);
 ST_FUNC int tcc_gen_machine_const_needs_pool(int32_t value);
+/* 1 when a 32-bit ADD/SUB/CMP/AND/OR/XOR takes `value` as an immediate
+ * operand (directly or through its complementary form), so it never needs the
+ * constant in a register. */
+ST_FUNC int tcc_gen_machine_alu_takes_imm(int op, int32_t value);
 ST_FUNC int tcc_gen_machine_pending_pool_size(void);
 ST_FUNC int tcc_gen_machine_cbz_jump_mop(int rn, int nonzero, int32_t target_ir, int ir_idx);
 /* An inline compare-exchange whose result the next CMP + JUMPIF tests: offer
@@ -5013,8 +5414,19 @@ ST_FUNC int tcc_gen_machine_can_predicate_alu(MachineOperand src1, MachineOperan
 ST_FUNC void tcc_gen_machine_predicated_alu_mop(MachineOperand src1, MachineOperand src2,
                                                 MachineOperand dest, TccIrOp op, int cond_code);
 
+/* dest = x | (cond ? 1 : 0) under the live flags of a compare: a copy of x, then
+ * `it cond; orr dlo, dlo, #1` (arm-thumb-alu.c). */
+ST_FUNC int tcc_gen_machine_can_or_flag(MachineOperand x, MachineOperand dest);
+ST_FUNC void tcc_gen_machine_or_flag_mop(MachineOperand x, MachineOperand dest, int cond_code);
+
 /* MachineOperand load/store into specific physical registers (for inline asm) */
 void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op);
+#ifdef TCC_TARGET_X86_64
+/* inline asm "t"/"u" operands (x86_64-asm.c): push onto the x87 stack, pop
+ * st(0) into an operand (NULL: drop it) */
+void tcc_gen_x87_asm_push(const MachineOperand *op);
+void tcc_gen_x87_asm_pop(const MachineOperand *op);
+#endif
 void tcc_gen_mach_store_from_reg(int src_reg, const MachineOperand *op);
 
 ST_FUNC const char *tcc_get_abi_softcall_name(SValue *src1, SValue *src2, SValue *dest, TccIrOp op);

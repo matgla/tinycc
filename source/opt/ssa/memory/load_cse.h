@@ -15,6 +15,8 @@ struct TCCIRState;
 
 /* Before CFG/SSA construction: expose repeated word reads hidden in CMP operands. */
 int ssa_opt_expose_cmp_loads(struct TCCIRState *ir);
+/* Same, for repeated global scalar reads folded into CMP/ALU/indexed-load operands. */
+int ssa_opt_expose_sym_loads(struct TCCIRState *ir);
 
 /* Global-load CSE + stack store-load forwarding on SSA-form IR: canonicalizes
  * addresses (LEA/stack-slot resolution) and folds redundant loads / forwards

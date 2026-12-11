@@ -51,3 +51,5 @@ kernel-noreturn-call-cfg-fallthrough
 
 `repro/kernel-noreturn-call-cfg-fallthrough.c` (compile command in its header);
 `memory_heap_kheap_lock_yasos_kheap_unlock__7693` shows the remaining item.
+
+**Fix complexity:** M (estimate by GLM-5.4 from the report and the code it names: Known-zero reuse means changing the imm_cache reset in tcc_ir_codegen_generate (ir/codegen.c) around calls that clobber nothing, with a soundness argument for the inline atomic retry loops.)

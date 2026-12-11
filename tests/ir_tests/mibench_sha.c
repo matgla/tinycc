@@ -5,7 +5,16 @@
 #include <string.h>
 
 /* Include SHA implementation from mibench submodule */
+#include <stdlib.h> /* sha.c includes it: before `long` is redefined */
+/* MiBench's types "must be 32 bits" (aes.h word, sha.h LONG): unsigned long
+ * is that on ILP32 only, so on an LP64 target the sources see int. */
+#if __SIZEOF_LONG__ == 8
+#define long int
+#endif
 #include "../benchmarks/mibench/security/sha/sha.c"
+#if __SIZEOF_LONG__ == 8
+#undef long
+#endif
 
 static unsigned char sha_input_buffer[256];
 

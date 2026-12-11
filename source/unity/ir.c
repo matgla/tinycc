@@ -72,6 +72,7 @@
 #undef LT_OK_GPTR
 #undef LT_OWN
 #undef LT_OWNBITS
+#undef LT_P_FRESH
 #undef LT_RO
 #undef LT_STAT_CALLS
 #undef LT_STAT_OTHER

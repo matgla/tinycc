@@ -627,7 +627,7 @@ static int cmd_is_aligned_memcpy(TCCIRState *ir, IRQuadCompact *q)
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (!name)
     return 0;
   return ir_opt_name_in(name, "__aeabi_memcpy4\0__aeabi_memcpy8\0__aeabi_memmove4\0__aeabi_memmove8\0");

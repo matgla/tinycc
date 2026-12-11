@@ -2,4 +2,5 @@
 #include "../backend/arch/arm/arm.c"
 #undef USING_GLOBALS
 #include "../backend/arch/arm/ssa_opt_arm.c"
+#undef MLA_SCAN
 #undef USING_GLOBALS

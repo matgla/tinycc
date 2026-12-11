@@ -1,0 +1,9 @@
+clamp_loop 0 -1430 -5088 -5088
+unsigned_check -1 0 -30328 -84525
+rotated 0 -2420 37292
+larger_side 0 1 1 2147483635
+clamp_merge -300 -300 36 492
+equal_side 12 27 7 -1
+unsigned_below 0 256 -2 -2
+nested 0 -5880 -9360
+traps 0

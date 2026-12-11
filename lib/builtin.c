@@ -7,8 +7,10 @@
 #define BUILTINN(x) "__tcc_builtin_" #x
 #endif
 
+#if defined(__arm__) || defined(__x86_64__)
+unsigned long __tcc_strlen(const char *s); /* x86_64: lib/x86_64_vsum.S */
+#endif
 #if defined(__arm__)
-unsigned long __tcc_strlen(const char *s);
 char *__tcc_strcpy(char *d, const char *s);
 #endif
 
@@ -572,6 +574,7 @@ int __tcc_memcmp1(const void *lhs, const void *rhs)
 /* memcmp for calls the compiler binds here instead of libc's (see
  * thumb_local_libc_helper): word steps while both sides are word-aligned and
  * equal, bytes to find the first difference. */
+#if !defined(__x86_64__) /* x86_64: lib/x86_64_vsum.S */
 int __tcc_memcmp(const void *lhs, const void *rhs, unsigned long n)
 {
   const unsigned char *a = (const unsigned char *)lhs;
@@ -589,6 +592,7 @@ int __tcc_memcmp(const void *lhs, const void *rhs, unsigned long n)
       return (int)*a - (int)*b;
   return 0;
 }
+#endif
 
 int __tcc_strncmp(const char *lhs, const char *rhs, unsigned long n)
 {
@@ -607,6 +611,7 @@ int __tcc_strncmp(const char *lhs, const char *rhs, unsigned long n)
   return 0;
 }
 
+#if !defined(__x86_64__) /* x86_64: lib/x86_64_vsum.S */
 void *__tcc_memmove(void *dst, const void *src, unsigned long n)
 {
   unsigned char *dstp = (unsigned char *)dst;
@@ -625,12 +630,16 @@ void *__tcc_memmove(void *dst, const void *src, unsigned long n)
 
   return dst;
 }
+#endif
 
+#if !defined(__x86_64__) /* x86_64: lib/x86_64_vsum.S */
 void __tcc_bcopy(const void *src, void *dst, unsigned long n)
 {
   __tcc_memmove(dst, src, n);
 }
+#endif
 
+#if !defined(__x86_64__) /* x86_64: lib/x86_64_vsum.S */
 void *__tcc_mempcpy(void *dst, const void *src, unsigned long n)
 {
   unsigned char *dstp = (unsigned char *)dst;
@@ -641,6 +650,7 @@ void *__tcc_mempcpy(void *dst, const void *src, unsigned long n)
 
   return dstp;
 }
+#endif
 
 int __tcc_strcpy_count(char *dst, const char *src)
 {
@@ -747,8 +757,8 @@ int __tcc_strcmp(const char *s1, const char *s2)
 
 #endif /* !defined(__arm__) - strcmp */
 
-/* On ARM, this is provided by arm_string.S */
-#if !defined(__arm__)
+/* On ARM, this is provided by arm_string.S, on x86_64 by x86_64_vsum.S */
+#if !defined(__arm__) && !defined(__x86_64__)
 
 unsigned long __tcc_strlen(const char *s)
 {

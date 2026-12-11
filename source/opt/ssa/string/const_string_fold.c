@@ -77,8 +77,8 @@ static int const_string_fold_core(TCCIRState *ir, IRSSAOptCtx *ctx)
     if (!callee)
       continue;
 
-    const char *cname = get_tok_str(callee->v, NULL);
-    id = resolve_str_builtin_id(callee->v, cname);
+    const char *cname = ir_opt_helper_table_name(callee);
+    id = resolve_str_builtin_id(cname ? callee->v : 0, cname);
     /* -ffortify's string check (builtin/fortify.c): known only here, so the
        frontend does not take it for a string builtin */
     if (id == STRBI_UNKNOWN && cname && cname[0] == '_' && !strcmp(cname, "__tcc_fortify_str"))

@@ -150,7 +150,7 @@ UNITY_MEMBERS_frontend_gen_value = \
 	source/frontend/gen/value/strlit_pool.c \
 	source/frontend/gen/value/vstack.c
 
-UNITY_GROUPS_ir = ir ir_frame ir_gen ir_regalloc ir_regalloc_ssa
+UNITY_GROUPS_ir = ir ir_check ir_frame ir_gen ir_regalloc ir_regalloc_ssa
 UNITY_MEMBERS_ir = \
 	source/ir/bounds.c \
 	source/ir/capi_check.c \
@@ -168,6 +168,10 @@ UNITY_MEMBERS_ir = \
 	source/ir/taint.c \
 	source/ir/type.c \
 	source/ir/vreg.c
+UNITY_MEMBERS_ir_check = \
+	source/ir/irexec.c \
+	source/ir/irverify.c \
+	source/ir/tir.c
 UNITY_MEMBERS_ir_frame = \
 	source/ir/cross_jump.c \
 	source/ir/frame.c \
@@ -196,6 +200,7 @@ UNITY_MEMBERS_ir_regalloc_ssa = \
 
 UNITY_GROUPS_machine = machine_s1
 UNITY_MEMBERS_machine_s1 = \
+	source/machine/tccabi.c \
 	source/machine/tccls.c \
 	source/machine/tccmachine.c
 
@@ -303,7 +308,9 @@ UNITY_MEMBERS_opt_flat_loop = \
 	source/opt/flat/loop/loop_rotate.c \
 	source/opt/flat/loop/loop_unroll.c \
 	source/opt/flat/loop/reroll.c \
-	source/opt/flat/loop/seq_guard_elim.c
+	source/opt/flat/loop/seq_guard_elim.c \
+	source/opt/flat/loop/sum_idiom.c \
+	source/opt/flat/loop/vectorize.c
 UNITY_MEMBERS_opt_flat_loop_iv = \
 	source/opt/flat/loop/backedge_phi_hoist.c \
 	source/opt/flat/loop/decrement_to_zero.c \
@@ -428,9 +435,12 @@ UNITY_MEMBERS_opt_ssa_loop = \
 	source/opt/ssa/loop/loop_const_sim.c \
 	source/opt/ssa/loop/loop_rotate.c \
 	source/opt/ssa/loop/loop_unroll.c \
+	source/opt/ssa/loop/loop_unroll_partial.c \
 	source/opt/ssa/loop/ptr_iv_exit_subst.c
 UNITY_MEMBERS_opt_ssa_memory = \
+	source/opt/ssa/memory/addr_reassoc.c \
 	source/opt/ssa/memory/copy_fwd.c \
+	source/opt/ssa/memory/deref_indexed.c \
 	source/opt/ssa/memory/diamond_store_fwd.c \
 	source/opt/ssa/memory/global_addr_hoist.c \
 	source/opt/ssa/memory/global_store_dse.c \

@@ -193,6 +193,18 @@ static BufferedFile *yasc_unsafe_expr_file;
    plain-pointer inference (plain_param.c) learns nothing from it */
 SValue yasc_unsafe_value;
 const SValue *yasc_unsafe_value_at;
+/* the value of the last `c ? a : b` whose arms are no owned results (cond.c),
+   until the next statement: an owned type there is what a variable or a
+   member owns, which a plain local given it borrows (plain_param.c) */
+SValue yasc_cond_borrow_value;
+const SValue *yasc_cond_borrow_at;
+
+/* SV is the value of the last conditional of no owned result, maybe moved
+   (an initializer swaps it under its slot) or cast since: its own vreg */
+int yasc_cond_borrowed(const SValue *sv)
+{
+  return yasc_cond_borrow_at && sv->vr != -1 && !(sv->r & VT_LVAL) && sv->vr == yasc_cond_borrow_value.vr;
+}
 
 /* a statement begins at LINE (block.c): on the line of the last unsafe(expr)
    of this file it is an error; past it the line is forgotten */
@@ -201,6 +213,7 @@ __attribute__((noinline)) void yasc_unsafe_line_check(int line)
   int same = file == yasc_unsafe_expr_file && line == yasc_unsafe_expr_line;
   yasc_unsafe_expr_line = 0;
   yasc_unsafe_value_at = NULL;
+  yasc_cond_borrow_at = NULL;
   if (same)
     tcc_error_noabort("unsafe(...) takes its whole line: put this statement on a line of its own");
 }

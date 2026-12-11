@@ -77,7 +77,7 @@ int main(void)
   yasc_src copy = @src();
   yasc_src *cp = &copy;
   printf("copy %u %u %s\n", copy.line, line_of(cp), cp->func);
-  printf("sizeof %u\n", (unsigned)sizeof(@src()));
+  printf("sizeof %u\n", (unsigned)(sizeof(@src()) / sizeof(unsigned long))); /* words */
   printf("ptr %d\n", deref_or(&x));
   return 0;
 }

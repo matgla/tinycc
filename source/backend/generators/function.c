@@ -23,7 +23,7 @@
 #include "source/ir/regalloc.h"
 #include "source/ir/ssa.h"
 #include "tccir.h"
-#include "source/backend/arch/arm/arm_regalloc.h"
+#include "source/ir/regalloc.h"
 #include "tcc_scope.h"
 
 #include "regalloc.h"
@@ -1028,6 +1028,7 @@ static void gen_function_body(Sym *sym)
   func_var = sym->type.ref->f.func_type == FUNC_ELLIPSIS;
   func_has_label_addr = 0;
   tcc_state->cur_func_sym = sym;
+  tcc_state->self_calls_seen = 0;
   gen_function_depth++; /* see gen_function_depth: no spill, frees deferred to the outlived list */
   fr->depth_inc = 1;
   if (!tcc_state->current_nested_func)
@@ -1039,7 +1040,7 @@ static void gen_function_body(Sym *sym)
   tcc_state->inline_leaf_bounded = 0;
 
   /* NOTE: we patch the symbol size later */
-  put_extern_sym(sym, cur_text_section, ind + 1, 0);
+  put_extern_sym(sym, cur_text_section, ind + TCC_FUNC_ADDR_BIAS, 0);
 
   if (sym->type.ref->f.func_ctor)
     add_array(tcc_state, ".init_array", sym->c);
@@ -1138,7 +1139,10 @@ static void gen_function_body(Sym *sym)
   func_vla_arg(sym);
   if (tcc_state->do_bench)
     phase_start = tcc_getclock_us();
-  const int body_errored = gen_body_recovering();
+  /* __attribute__((tcc_ir)): the body is IR text (ir/tir.c), and what it says
+     is all there is: none of the frontend's additions after the body */
+  const int ir_body = sym_flag(sym, SYMF_IR_BODY);
+  const int body_errored = ir_body ? tcc_ir_tir_load(ir, sym) : gen_body_recovering();
   yasc_pp_body_end(pp_mark); /* before the flow checks' reports */
   if (body_errored)
   {
@@ -1281,7 +1285,7 @@ static void gen_function_body(Sym *sym)
   /* -finstrument-functions: the exit hook at the common return point, which
      the returns without a RETURNVALUE reach; a RETURNVALUE calls it itself
      (gen_return_value_now) */
-  if (tcc_state->instrument_functions && !sym->type.ref->f.func_no_instrument)
+  if (tcc_state->instrument_functions && !sym->type.ref->f.func_no_instrument && !ir_body)
   {
     gen_instrument_call(sym, "__cyg_profile_func_exit");
   }
@@ -1289,7 +1293,7 @@ static void gen_function_body(Sym *sym)
   /* A result returned in s0-s7 is loaded from the buffer the returns wrote,
    * at the common exit after every cleanup: the last thing before the
    * epilogue, and never a tail call. */
-  if (ir->vfp_ret_words && !ir->naked)
+  if (ir->vfp_ret_words && !ir->naked && !ir_body)
   {
     SValue buf;
     svalue_init(&buf);
@@ -1321,17 +1325,23 @@ static void gen_function_body(Sym *sym)
   if (tcc_ir_sret_dealias(ir))
     tcc_ir_dump_after_pass(ir, "sret_dealias");
   tcc_ir_settle(ir);
+  tcc_ir_tir_save(ir, sym);
+  tcc_ir_check_begin(ir, sym);
   /* -Wlifetime: yasc ownership on the IR as the frontend wrote it, so that
    * what it reports does not depend on -O (lifetime.c) */
   tcc_ir_flow_checks(ir, sym);
   /* The temps the frontend made that nothing names (a quarter of the Zig
    * kernel's largest function) go before the passes size tables by them. */
   if (TCC_OPT(tcc_state, optimize) > 0)
+  {
     tcc_ir_compact_temps(ir);
+    tcc_ir_check_pass(ir, "compact_temps");
+  }
   /* -fsanitize=bounds: an unchanged array parameter's `p - start` is 0 (op/ubsan.c) */
   if (TCC_OPT(tcc_state, optimize) > 0 && (tcc_state->sanitize & SAN_BOUNDS))
     ubsan_param_bounds_finish(ir);
   tcc_ir_opt_run_function_pipeline(ir, sym, func_var, &nonstatic_global_copier);
+  tcc_ir_check_pass(ir, "function_pipeline");
 
   tcc_ir_backend_fold_pure_forward(ir, sym);
   tcc_ir_backend_analyze_leaf_and_tail_calls(ir, func_var);
@@ -1347,6 +1357,7 @@ static void gen_function_body(Sym *sym)
   tcc_ir_settle(ir);
   tcc_ir_backend_regalloc_pipeline(ir, sym, func_var, &phase_start, funcname,
                                    global_label_stack_start);
+  tcc_ir_check_regs(ir, "regalloc");
   /* -Wnull-dereference: what the optimizer proved -- after it, unlike the
    * checks above, so it may find more at -O2 than at -O0 */
   if ((tcc_state->warn_null_dereference & WARN_ON) && !tcc_state->warn_none)
@@ -1355,24 +1366,38 @@ static void gen_function_body(Sym *sym)
   /* Stores writing back what was just loaded from the same frame bytes:
    * copies between objects frame relayout placed on the same slot. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("self_store") && tcc_ir_self_store(ir))
+  {
     tcc_ir_dump_after_pass(ir, "self_store");
+    tcc_ir_check_regs(ir, "self_store");
+  }
 
   /* Repeated single-entry regions (switch case bodies) share one copy. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("region_merge") && tcc_ir_region_merge(ir))
+  {
     tcc_ir_dump_after_pass(ir, "region_merge");
+    tcc_ir_check_regs(ir, "region_merge");
+  }
 
   /* Identical block tails jumping to the same place share one copy. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("cross_jump") && tcc_ir_cross_jump(ir))
+  {
     tcc_ir_dump_after_pass(ir, "cross_jump");
+    tcc_ir_check_regs(ir, "cross_jump");
+  }
 
   /* The merges leave branches to jumps, and jumps nothing reaches. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("branch_tidy") && tcc_ir_branch_tidy(ir))
+  {
     tcc_ir_dump_after_pass(ir, "branch_tidy");
+    tcc_ir_check_regs(ir, "branch_tidy");
+  }
 
   const int su_wanted = tcc_stack_usage_wanted(tcc_state);
   if (su_wanted)
     tcc_gen_machine_stack_begin(sym->a.naked);
   tcc_ir_codegen_generate(ir);
+  tcc_ir_check_regs(ir, "codegen"); /* which moves values off the registers it wants as scratch */
+  tcc_ir_check_end();
   /* -Wframe-larger-than=, -Wstack-usage=, -fstack-usage, -fcallgraph-info */
   if (su_wanted)
     tcc_stack_usage_function(tcc_state, sym, su_line, su_end_line, cur_text_section, func_ind, func_reloc_mark,
@@ -1806,6 +1831,8 @@ static void gen_function_body(Sym *sym)
           where[0] = (unsigned char)(where[0] + diff);
         else if (f->size == 2)
           write16le(where, (uint16_t)(read16le(where) + diff));
+        else if (f->size == 8) /* LP64 long */
+          write64le(where, read64le(where) + (int64_t)diff);
         else
           add32le(where, diff);
       }
@@ -1908,6 +1935,7 @@ static void gen_function_check_only_1(Sym *sym)
   func_var = sym->type.ref->f.func_type == FUNC_ELLIPSIS;
   func_has_label_addr = 0;
   tcc_state->cur_func_sym = sym;
+  tcc_state->self_calls_seen = 0;
   gen_function_depth++; /* see gen_function_depth: no spill, frees deferred to the outlived list */
   fr->depth_inc = 1;
   tcc_state->const_loop_inline_used = 0;
@@ -2054,7 +2082,7 @@ static void func_vla_arg_code(Sym *arg)
 
   if ((arg->type.t & VT_VLA) && arg->type.ref->vla_array_str)
   {
-    loc -= type_size(&int_type, &align);
+    loc -= type_size(vla_size_ctype(), &align);
     loc &= -align;
     arg->type.ref->c = loc;
 
@@ -2069,7 +2097,7 @@ static void func_vla_arg_code(Sym *arg)
     next();
     vpush_type_size(&arg->type.ref->type, &align);
     gen_op('*');
-    vset(&int_type, VT_LOCAL | VT_LVAL, arg->type.ref->c);
+    vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, arg->type.ref->c);
     vswap();
     vstore();
     vpop();

@@ -38,6 +38,10 @@ int tcc_ir_opt_global_init_prop(TCCIRState *ir)
       IROperand opnd = tcc_ir_op_get_src1_or_2(ir, q, slot != 0);
       if (!irop_is_sym(opnd) || !opnd.is_lval)
         continue;
+      /* A _Complex operand names both parts (x86_64 keeps complex constants
+       * in .rodata): folding it to one scalar kept the real part only. */
+      if (opnd.is_complex || irop_is_ldouble(opnd))
+        continue;
 
       IRPoolSymref *ref = irop_get_symref_ex(ir, opnd);
       if (!ref || !ref->sym)

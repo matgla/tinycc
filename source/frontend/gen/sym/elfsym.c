@@ -237,7 +237,7 @@ ST_FUNC void greloca(Section *s, Sym *sym, unsigned long offset, int type, addr_
     if (sym->v >= SYM_FIRST_ANOM && (sym->v - SYM_FIRST_ANOM) > 100000)
     {
       tcc_error("internal error: greloca called with garbage symbol (v=0x%x, c=%d, likely invalid pointer)", sym->v,
-                sym->c);
+                (int)sym->c);
     }
     /* Create ELF symbol if not yet created.
      * sym->c == 0: no ELF symbol yet

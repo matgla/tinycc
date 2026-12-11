@@ -64,3 +64,5 @@ class in `names_end` and `validate_hash`.
 
 Separate small fixes; the largest single lever is the `n > x / c` fold
 (about 42k across `validate` and `names_end`).
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: A collection of residuals (n > x/c fold, materialised-bool conditions, invariant reload, loop unswitching, executed alignment nops) with no traced cause per item; cause not isolated, several are missing optimisations rather than a local fix.)

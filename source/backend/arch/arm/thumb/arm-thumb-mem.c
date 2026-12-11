@@ -109,28 +109,31 @@ ST_FUNC void tcc_gen_machine_load_mop(MachineOperand src, MachineOperand dest, T
     }
     else
     {
-      /* Direct register-to-register (treat as MOV — should be ASSIGN, not LOAD) */
-      if (dest_reg != src.u.reg.r0)
-        ot_check_mov_reg((uint32_t)dest_reg, (uint32_t)src.u.reg.r0, flags_safe(), THUMB_SHIFT_DEFAULT,
-                         ENFORCE_ENCODING_NONE, false);
       /* Narrow sub-word parameter values: when a parameter is declared as
        * char/short but arrives in a full 32-bit register (AAPCS default
        * argument promotion), the upper bits may contain garbage.  Emit
-       * UXTB/SXTB/UXTH/SXTH to truncate to the declared type width.  */
+       * UXTB/SXTB/UXTH/SXTH to truncate to the declared type width -- from
+       * the source register straight into the destination, which needs no
+       * `mov` first.  Otherwise a plain register copy (treat as MOV -- should
+       * be ASSIGN, not LOAD). */
+      const uint32_t xs = (uint32_t)src.u.reg.r0;
       if (btype == IROP_BTYPE_INT8)
       {
         if (is_unsigned)
-          ot_check(th_uxtb((uint32_t)dest_reg, (uint32_t)dest_reg, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+          ot_check(th_uxtb((uint32_t)dest_reg, xs, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
         else
-          ot_check(th_sxtb((uint32_t)dest_reg, (uint32_t)dest_reg, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+          ot_check(th_sxtb((uint32_t)dest_reg, xs, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
       }
       else if (btype == IROP_BTYPE_INT16)
       {
         if (is_unsigned)
-          ot_check(th_uxth((uint32_t)dest_reg, (uint32_t)dest_reg, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+          ot_check(th_uxth((uint32_t)dest_reg, xs, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
         else
-          ot_check(th_sxth((uint32_t)dest_reg, (uint32_t)dest_reg, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+          ot_check(th_sxth((uint32_t)dest_reg, xs, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
       }
+      else if (dest_reg != src.u.reg.r0)
+        ot_check_mov_reg((uint32_t)dest_reg, (uint32_t)src.u.reg.r0, flags_safe(), THUMB_SHIFT_DEFAULT,
+                         ENFORCE_ENCODING_NONE, false);
       /* 64-bit pair: also copy the hi-half register */
       if (dest_r1 != PREG_REG_NONE && src.u.reg.r1 >= 0 && dest_r1 != src.u.reg.r1)
         ot_check_mov_reg((uint32_t)dest_r1, (uint32_t)src.u.reg.r1, flags_safe(), THUMB_SHIFT_DEFAULT,

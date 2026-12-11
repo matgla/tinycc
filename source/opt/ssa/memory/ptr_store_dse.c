@@ -35,15 +35,20 @@
  *
  * TCC_DISABLE_PASS=ptr_store_dse_affine goes back to matching only 32-bit
  * stores through one and the same single-definition TEMP. */
-typedef struct PSDPend { int32_t root; int off; int size; int idx; int32_t idx_vr; int scale; } PSDPend;
+typedef struct PSDPend { int32_t root; int64_t off; int size; int idx; int32_t idx_vr; int scale; } PSDPend;
 
 enum { PSD_CAP = 32, PSD_HOPS = 8 };
 
-/* The root and offset a pointer vreg holds; 0 when it is not a stable one. */
-static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, int32_t vr, int32_t *root, int *off)
+/* The root and offset a pointer vreg holds; 0 when it is not a stable one.
+ * The offset is 64 bits: a root near the middle of the address space makes the
+ * summed constant offsets wrap past INT_MAX in 32 bits, and two different bytes
+ * would compare as the same (docs/bugs/ptr-store-dse-offset-compare-overflows).
+ * A difference of 2^32 or more between two such offsets can never satisfy the
+ * coverage check anyway, so 64-bit arithmetic tells the wrapped pairs apart. */
+static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, int32_t vr, int32_t *root, int64_t *off)
 {
   TCCIRState *ir = ctx->ir;
-  int acc = 0;
+  int64_t acc = 0;
   for (int hop = 0;; hop++) {
     if (vr < 0)
       return 0;
@@ -75,7 +80,7 @@ static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, i
       return 1;
     }
     if (dq->op == TCCIR_OP_ADD)
-      acc += (int)tcc_ir_op_src2_imm(ir, dq);
+      acc += (int64_t)tcc_ir_op_src2_imm(ir, dq);
     vr = irop_get_vreg(s1);
   }
 }
@@ -84,7 +89,7 @@ static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, i
  * does not place.  Without `affine`: a 32-bit deref store of a single-definition
  * TEMP only. */
 static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int affine, IRQuadCompact *q, int32_t *root,
-                           int *off, int *size, int32_t *idx_vr, int *scale)
+                           int64_t *off, int *size, int32_t *idx_vr, int *scale)
 {
   TCCIRState *ir = ctx->ir;
   *idx_vr = -1;
@@ -95,7 +100,7 @@ static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int aff
   const int32_t pvr = irop_get_vreg(dest);
   if (pvr < 0 || irop_get_tag(dest) != IROP_TAG_VREG)
     return 0;
-  int base_off = 0;
+  int64_t base_off = 0;
   int btype;
   if (q->op == TCCIR_OP_STORE) {
     if (!dest.is_lval)
@@ -111,7 +116,8 @@ static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int aff
     if (shift < 0 || shift > 3)
       return 0;
     if (tcc_ir_op_src2_is_imm(ir, q))
-      base_off = (int)((uint32_t)tcc_ir_op_src2_imm(ir, q) << shift); /* a negative offset too */
+      /* The shift wraps in 32 bits as the address does; widen only after. */
+      base_off = (int32_t)((uint32_t)tcc_ir_op_src2_imm(ir, q) << shift); /* a negative offset too */
     else {
       IROperand ix = tcc_ir_op_get_src2(ir, q);
       const int32_t iv = irop_get_vreg(ix);
@@ -129,7 +135,7 @@ static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int aff
   const int w = ir_opt_store_btype_size_bytes(btype);
   if (w <= 0)
     return 0;
-  int o;
+  int64_t o;
   if (!psd_resolve(ctx, param_redef, affine, pvr, root, &o))
     return 0;
   *off = o + base_off;
@@ -164,7 +170,13 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
       if (t >= 0 && t < n)
         is_target[t / 8] |= (uint8_t)(1 << (t % 8));
     }
-    if (q->op != TCCIR_OP_STORE && q->op != TCCIR_OP_STORE_INDEXED && irop_config[q->op].has_dest) {
+    /* (a STORE whose dest is the parameter itself -- not an lvalue through
+     * it -- writes the parameter: x86_64's `p++` of a 64-bit pointer
+     * parameter is `T <- P + 1; P <- T [STORE]`, and with P taken for stable
+     * the two pointers of `*out++ = j; *out++ = j;` were one address, the
+     * first store dead -- MiBench pgp's base-64 decoder) */
+    if (irop_config[q->op].has_dest && q->op != TCCIR_OP_STORE_INDEXED &&
+        (q->op != TCCIR_OP_STORE || !tcc_ir_op_get_dest(ir, q).is_lval)) {
       const int32_t dv = irop_get_vreg(tcc_ir_op_get_dest(ir, q));
       if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_PARAM) {
         const int pos = TCCIR_DECODE_VREG_POSITION(dv);
@@ -192,7 +204,8 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
         continue;
       }
       int32_t root, idx_vr;
-      int off, size, scale;
+      int64_t off;
+      int size, scale;
       if (psd_store_range(ctx, param_redef, affine, q, &root, &off, &size, &idx_vr, &scale)) {
         /* Earlier stores this one covers entirely are dead. */
         for (int k = 0; k < np;) {

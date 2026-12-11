@@ -10,6 +10,7 @@ indirectly by compiled programs:
   VLA helpers, then verify the expected symbols are emitted.
 """
 
+import platform
 import re
 import subprocess
 from pathlib import Path
@@ -163,10 +164,13 @@ def test_host_armeabi_helpers():
 def test_host_builtin_helpers():
     """Run host-native algorithmic tests for lib/builtin.c bit/string helpers."""
     src = RUNTIME_DIR / "host" / "test_builtin_host.c"
+    # on x86_64 some of builtin.c's helpers are assembly
+    link = [RUNTIME_DIR.parent.parent / "lib" / "x86_64_vsum.S"] if platform.machine() == "x86_64" else []
     rc, stdout, stderr, cmd = _host_compile_and_run(
         src,
         defines=["-DHOST_TEST"],
         cflags=["-fno-builtin", "-Wno-builtin-declaration-mismatch"],
+        link=link,
     )
     if rc != 0:
         pytest.fail(f"test_builtin_host failed: {cmd}\nstdout:\n{stdout}\nstderr:\n{stderr}")

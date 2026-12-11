@@ -27,9 +27,11 @@ at runtime via the `FLAG()` macro in `opt_pipeline.c`.
 | `opt_licm` | `-flicm` / `-fno-licm` | O2 | Legacy + Flat-IR | Loop-invariant code motion |
 | `opt_strength_red` | `-fstrength-reduce` / `-fno-strength-reduce` | O1+ | Legacy | Strength reduction for multiply |
 | `opt_iv_strength_red` | `-fiv-strength-red` / `-fno-iv-strength-red` | O1+ | Flat-IR | IV strength reduction for array access |
-| `opt_loop_unroll` | `-floop-unroll` / `-fno-loop-unroll` | O2 | Flat-IR | Full unroll small constant-trip loops |
+| `opt_loop_unroll` | `-floop-unroll` / `-fno-loop-unroll` | O2 | Flat-IR | Full unroll small constant-trip loops (innermost nested loops too, up to 8 trips, not at -Os) |
 | `opt_reroll` | `-freroll-blocks` / `-fno-reroll-blocks` | O2 | Flat-IR | Re-roll identical consecutive blocks |
+| `opt_unroll_loops` | `-funroll-loops` / `-fno-unroll-loops` | O2 (x86_64) | Flat-IR | Partial unroll of small runtime-trip loops ([loop_unroll_partial.md](loop_unroll_partial.md)); needs `opt_loop_unroll` |
 | `opt_vrp` | `-fvrp` / `-fno-vrp` | O1+ | Legacy + SSA | Value range propagation |
+| `opt_wrapv` | `-fwrapv` / `-fno-strict-overflow` | off | SSA | Signed overflow wraps: ssa:vrp assumes nothing about it ([value_range_analysis.md](value_range_analysis.md)) |
 | `opt_float_narrow` | `-ffloat-narrow` / `-fno-float-narrow` | O1+ | Legacy | Narrow double→float when safe |
 | `opt_jump_threading` | `-fjump-threading` / `-fno-jump-threading` | O1+ | Legacy + Flat-IR | Jump threading optimization |
 | `opt_inline_functions` | `-finline-functions` / `-fno-inline-functions` | O2 | Frontend | Auto-inline small functions |

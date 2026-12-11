@@ -131,6 +131,11 @@ def test_with_move_is_clean(tmp_path, name):
         # moved out of a `view` parameter's struct and not replaced: the
         # caller's struct still owns it (the method self rules, test_yasc_self.py)
         want = [(3, "warning", "'s->buf' is moved when 'f' returns: 's' still owns it -- give it a new value")]
+    elif name in ("return_global", "return_static_local"):
+        # moved out of a global and not replaced: the global still holds it
+        # for the next function (test_yasc_global_owned.py)
+        g = "g" if name == "return_global" else "keep"
+        want = [(line, "warning", f"'{g}' is moved when 'f' returns: the global still holds it -- give it a new value")]
     assert [d for d in _diags(tmp_path, "\n".join(lines)) if d[1] != "note"] == want
 
 

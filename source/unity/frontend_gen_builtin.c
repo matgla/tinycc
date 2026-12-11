@@ -33,3 +33,5 @@
 #include "../frontend/gen/builtin/overflow.c"
 #include "../frontend/gen/builtin/simd.c"
 #include "../frontend/gen/builtin/string.c"
+#undef BUILTIN_ABS_INTMAX
+#undef BUILTIN_ABS_LONG

@@ -28,8 +28,10 @@ int tcc_ir_callee_is_noreturn(Sym *callee)
   if (callee->type.ref && callee->type.ref->f.func_noreturn)
     return 1;
 
+  /* The name says what the C library's function does: not a static function
+   * of this unit (its definition may come later), nor one already defined. */
   ElfSym *esym = elfsym(callee);
-  if (esym && esym->st_shndx != SHN_UNDEF)
+  if ((esym && esym->st_shndx != SHN_UNDEF) || !ir_opt_sym_is_library_helper(callee))
     return 0;
 
   const char *name = get_tok_str(callee->asm_label ? callee->asm_label : callee->v, NULL);

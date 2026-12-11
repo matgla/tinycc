@@ -769,6 +769,10 @@ void objsize_ab_store(SValue *dst, SValue *src)
 {
   (void)dst, (void)src;
 }
+void objsize_ab_inc(const SValue *lv)
+{
+  (void)lv;
+}
 
 /* Bump allocator used by the symbol allocator in tccgen.c.  We avoid the
    libc malloc/free names because tcc.h redefines them to use_tcc_*. */

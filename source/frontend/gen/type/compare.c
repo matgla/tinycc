@@ -87,6 +87,22 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
     if (t & VT_CONSTANT)
       pstrcat(buf, buf_size, "const ");
   }
+  if (IS_BITINT(t))
+  {
+    /* a bit-precise integer in its C23 spelling (docs/bugs/bitint-up-to-64.md) */
+    char nm[24];
+    if (t & VT_UNSIGNED)
+      pstrcat(buf, buf_size, "unsigned ");
+    snprintf(nm, sizeof nm, "_BitInt(%d)", BITINT_WIDTH(t));
+    pstrcat(buf, buf_size, nm);
+    if (varstr)
+    {
+      pstrcat(buf, buf_size, " ");
+      pstrcat(buf, buf_size, varstr);
+    }
+    return;
+  }
+
   if (((t & VT_DEFSIGN) && bt == VT_BYTE) ||
       ((t & VT_UNSIGNED) && (bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG) && !IS_ENUM(t)))
     pstrcat(buf, buf_size, (t & VT_UNSIGNED) ? "unsigned " : "signed ");
@@ -120,6 +136,12 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
       goto add_tstr;
     case VT_SHORT:
       tstr = "short";
+      goto add_tstr;
+    case VT_HALF:
+      tstr = "_Float16";
+      goto add_tstr;
+    case VT_BF16:
+      tstr = "__bf16";
       goto add_tstr;
     case VT_INT:
       tstr = "int";
@@ -196,9 +218,9 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
       if (t & (VT_ARRAY | VT_VLA))
       {
         if (varstr && '*' == *varstr)
-          snprintf(buf1, sizeof(buf1), "(%s)[%d]", varstr, s->c);
+          snprintf(buf1, sizeof(buf1), "(%s)[%lld]", varstr, (long long)s->c);
         else
-          snprintf(buf1, sizeof(buf1), "%s[%d]", varstr ? varstr : "", s->c);
+          snprintf(buf1, sizeof(buf1), "%s[%lld]", varstr ? varstr : "", (long long)s->c);
         type_to_str(buf, buf_size, &s->type, buf1);
         goto no_var;
       }
@@ -468,8 +490,8 @@ int compare_types_structural(CType *type1, CType *type2)
 {
   int bt1, t1, t2;
 
-  t1 = type1->t & VT_TYPE;
-  t2 = type2->t & VT_TYPE;
+  t1 = type1->t & TYPE_ID(type1->t);
+  t2 = type2->t & TYPE_ID(type2->t);
 
   if ((t1 & VT_BTYPE) != VT_BYTE)
   {
@@ -541,8 +563,8 @@ int compare_types(CType *type1, CType *type2, int unqualified)
       find_transparent_union_compatible_member(type2, type1, unqualified))
     return 1;
 
-  t1 = type1->t & VT_TYPE;
-  t2 = type2->t & VT_TYPE;
+  t1 = type1->t & TYPE_ID(type1->t);
+  t2 = type2->t & TYPE_ID(type2->t);
   if (unqualified)
   {
     /* strip qualifiers before comparing */
@@ -637,6 +659,59 @@ static int promote_bitfield_expr_type(int t)
 
 /* Check if OP1 and OP2 can be "combined" with operation OP, the combined
    type is stored in DEST if non-null (except for pointer plus/minus) . */
+/* the value bits a standard integer operand brings to an arithmetic
+   conversion: its promoted type's (C23 6.3.1.1.2p1) — anything no wider than
+   int is int */
+static int std_int_rank_bits(int t)
+{
+  int bt = t & (VT_BTYPE | VT_LONG);
+  if (bt == VT_LLONG)
+    return 64;
+  if (bt == (VT_INT | VT_LONG) && LONG_SIZE == 8)
+    return 64;
+  return 32;
+}
+
+/* a bit-precise type as the standard integer its container is */
+static int bitint_container(int t)
+{
+  return t & ~(VT_BITINT | 0x3f << (VT_STRUCT_SHIFT + 6));
+}
+
+/* the usual arithmetic conversions of two standard integer types (C23 6.3.1.8):
+   the result is the wider one's type, unsigned when an unsigned operand does
+   not fit in a signed one of that width.  Narrower than int: int. */
+static int combine_std_integer_type(int t1, int t2)
+{
+  int bt1 = t1 & VT_BTYPE, bt2 = t2 & VT_BTYPE, t;
+
+  if (bt1 == VT_LLONG || bt2 == VT_LLONG)
+  {
+    /* cast to biggest op */
+    t = VT_LLONG | VT_LONG;
+    if (bt1 == VT_LLONG)
+      t &= t1;
+    if (bt2 == VT_LLONG)
+      t &= t2;
+    /* convert to unsigned if it does not fit in a long long */
+    if ((t1 & (VT_BTYPE | VT_UNSIGNED)) == (VT_LLONG | VT_UNSIGNED) ||
+        (t2 & (VT_BTYPE | VT_UNSIGNED)) == (VT_LLONG | VT_UNSIGNED))
+      t |= VT_UNSIGNED;
+  }
+  else
+  {
+    t = VT_INT | (VT_LONG & (t1 | t2));
+    /* convert to unsigned if it does not fit in an integer */
+    if ((t1 & (VT_BTYPE | VT_UNSIGNED)) == (VT_INT | VT_UNSIGNED) ||
+        (t2 & (VT_BTYPE | VT_UNSIGNED)) == (VT_INT | VT_UNSIGNED))
+      t |= VT_UNSIGNED;
+  }
+  /* Propagate VT_COMPLEX for integer complex types */
+  if ((t1 & VT_COMPLEX) || (t2 & VT_COMPLEX))
+    t |= VT_COMPLEX;
+  return t;
+}
+
 int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
 {
   CType *type1, *type2, type;
@@ -742,8 +817,13 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
       ret = 0;
     type = *type1;
   }
-  else if (is_float(bt1) || is_float(bt2))
+  else if (is_float(bt1) || is_float(bt2) || bt1 == VT_HALF || bt2 == VT_HALF || bt1 == VT_BF16 ||
+           bt2 == VT_BF16)
   {
+    /* A half or a bf16 is converted to its preferred type first (C23
+       6.3.1.5): float, unless the other operand is a wider float.  The
+       operand conversions themselves are gen_cast()'s (gen_cvt_half_runtime,
+       gen_cvt_bf16_runtime). */
     if (is_long_double(t1) || is_long_double(t2))
     {
       type.t = VT_LDOUBLE_T;
@@ -764,33 +844,35 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
     if ((t1 & VT_COMPLEX) || (t2 & VT_COMPLEX))
       type.t |= VT_COMPLEX;
   }
-  else if (bt1 == VT_LLONG || bt2 == VT_LLONG)
+  else if (IS_BITINT(t1) || IS_BITINT(t2))
   {
-    /* cast to biggest op */
-    type.t = VT_LLONG | VT_LONG;
-    if (bt1 == VT_LLONG)
-      type.t &= t1;
-    if (bt2 == VT_LLONG)
-      type.t &= t2;
-    /* convert to unsigned if it does not fit in a long long */
-    if ((t1 & (VT_BTYPE | VT_UNSIGNED)) == (VT_LLONG | VT_UNSIGNED) ||
-        (t2 & (VT_BTYPE | VT_UNSIGNED)) == (VT_LLONG | VT_UNSIGNED))
-      type.t |= VT_UNSIGNED;
-    /* Propagate VT_COMPLEX for integer complex types */
-    if ((t1 & VT_COMPLEX) || (t2 & VT_COMPLEX))
-      type.t |= VT_COMPLEX;
+    /* C23 6.3.1.1.2p2, 6.3.1.8p7: a bit-precise integer is not promoted, and
+       its rank sits between the standard integers by value bits: it wins over
+       one with fewer, loses to one with more, and a tie goes to the standard
+       type.  Two of them: the wider one's type; of equal widths, the unsigned
+       one's. */
+    int bp1 = IS_BITINT(t1), bp2 = IS_BITINT(t2);
+    int w1 = bp1 ? BITINT_WIDTH(t1) : std_int_rank_bits(t1);
+    int w2 = bp2 ? BITINT_WIDTH(t2) : std_int_rank_bits(t2);
+    if (bp1 && bp2)
+    {
+      int n = w1 > w2 ? w1 : w2;
+      int uns = w1 == w2 ? ((t1 | t2) & VT_UNSIGNED)
+                         : (w1 > w2 ? (t1 & VT_UNSIGNED) : (t2 & VT_UNSIGNED));
+      type.t = bitint_type(n, uns);
+    }
+    else if (bp1 && w1 > w2)
+      type.t = t1;
+    else if (bp2 && w2 > w1)
+      type.t = t2;
+    else
+      type.t = combine_std_integer_type(bp1 ? bitint_container(t1) : t1,
+                                        bp2 ? bitint_container(t2) : t2);
   }
   else
   {
     /* integer operations */
-    type.t = VT_INT | (VT_LONG & (t1 | t2));
-    /* convert to unsigned if it does not fit in an integer */
-    if ((t1 & (VT_BTYPE | VT_UNSIGNED)) == (VT_INT | VT_UNSIGNED) ||
-        (t2 & (VT_BTYPE | VT_UNSIGNED)) == (VT_INT | VT_UNSIGNED))
-      type.t |= VT_UNSIGNED;
-    /* Propagate VT_COMPLEX for integer complex types */
-    if ((t1 & VT_COMPLEX) || (t2 & VT_COMPLEX))
-      type.t |= VT_COMPLEX;
+    type.t = combine_std_integer_type(t1, t2);
   }
   if (dest)
     *dest = type;

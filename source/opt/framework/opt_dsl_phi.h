@@ -186,11 +186,16 @@ static inline int opt_dsl_run_phi_rules(IRSSAOptCtx *ctx,
   return changes;
 }
 
-#define OPT_GEN_PHI(name) \
-  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, IRPhiNode *phi, \
-                                      IROptPhiRewriteSpec *rewrite); \
-  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, IRPhiNode *phi, \
-                                      IROptPhiRewriteSpec *rewrite)
+/* OPT_GEN_PHI(name) — opens the body opt_dsl_body_##name; tables call opt_dsl_dispatch_##name, which TCC_DISABLE_PASS=gen:name
+ * turns off (OPT_DSL_GEN_OFF, opt_dsl.h). */
+#define OPT_GEN_PHI(name)                                                                                              \
+  static int opt_dsl_body_##name(IRSSAOptCtx *ctx, IRPhiNode *phi, IROptPhiRewriteSpec *rewrite);                      \
+  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, IRPhiNode *phi, IROptPhiRewriteSpec *rewrite)                   \
+  {                                                                                                                    \
+    OPT_DSL_GEN_OFF(name);                                                                                             \
+    return opt_dsl_body_##name(ctx, phi, rewrite);                                                                     \
+  }                                                                                                                    \
+  static int opt_dsl_body_##name(IRSSAOptCtx *ctx, IRPhiNode *phi, IROptPhiRewriteSpec *rewrite)
 
 #define PATTERN_PHI(...) \
   int32_t replacement_vreg = -1; \

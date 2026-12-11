@@ -268,7 +268,11 @@ __attribute__((noinline)) static int asm_reads_copy(struct big *p)
   struct big t;
   int out;
   t = *p;
+#ifdef __x86_64__
+  __asm volatile("movl %1, %0" : "=r"(out) : "r"(t.a[15]));
+#else
   __asm volatile("mov %0, %1" : "=r"(out) : "r"(t.a[15]));
+#endif
   return out;
 }
 
@@ -276,7 +280,11 @@ __attribute__((noinline)) static int asm_on_copy(struct big *p)
 {
   struct big t;
   t = *p;
+#ifdef __x86_64__
+  __asm volatile("addl $5, %0" : "+r"(t.a[16]) : : "cc");
+#else
   __asm volatile("adds %0, %0, #5" : "+r"(t.a[16]) : : "cc");
+#endif
   return t.a[16] * 100 + p->a[16];
 }
 

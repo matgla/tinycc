@@ -318,7 +318,7 @@ static addr_t asm_sym_offset(const ElfSym *esym)
 {
 #if defined(TCC_TARGET_ARM)
   if (ELFW(ST_TYPE)(esym->st_info) == STT_FUNC)
-    return esym->st_value & ~(addr_t)1;
+    return esym->st_value & TCC_CODE_ADDR_MASK;
 #endif
   return esym->st_value;
 }
@@ -553,7 +553,12 @@ static Sym *asm_new_label1(TCCState *s1, int label, int is_local, int sh_num, in
 
   esym->st_shndx = sh_num;
   esym->st_value = value;
-  if (s1->thumb_func == 1 || s1->thumb_func == label)
+  /* Only a label definition consumes the pending `.thumb_func`: an assignment
+     (`name = expr`, `.set`, is_local == 2) and the internal symbols (section
+     anchors, numeric local labels, is_local == 1) must not take it, or the
+     constant gets +1 and is typed as a function while the label that follows
+     never gets the Thumb bit.  See docs/bugs/asm-thumb-func-consumed-by-assignment.md. */
+  if (is_local == 0 && (s1->thumb_func == 1 || s1->thumb_func == label))
   {
     esym->st_info |= STT_FUNC;
     s1->thumb_func = 0;
@@ -881,39 +886,13 @@ static void asm_parse_directive(TCCState *s1, int global)
           tcc_error("unexpected end of file in .macro");
         if (tok == '\\')
         {
-          /* GAS-style \arg - peek next token */
+          /* GAS-style \arg - peek next token.  The '\' is stored together
+           * with the token: at expansion only a token preceded by '\' is
+           * substituted, so a bare identifier that happens to share an
+           * argument's name stays an ordinary symbol. */
           next();
-          if (tok >= TOK_IDENT)
-          {
-            /* check if it's a macro argument */
-            int i, found = 0;
-            for (i = 0; i < m->nb_args; i++)
-            {
-              if (tok == m->args[i])
-              {
-                found = 1;
-                break;
-              }
-            }
-            if (found)
-            {
-              /* store argument reference (just the arg token, substitution
-               * handles it) */
-              tok_str_add_tok(m->body);
-            }
-            else
-            {
-              /* not an argument, store backslash and token */
-              tok_str_add(m->body, '\\');
-              tok_str_add_tok(m->body);
-            }
-          }
-          else
-          {
-            /* backslash followed by non-identifier */
-            tok_str_add(m->body, '\\');
-            tok_str_add_tok(m->body);
-          }
+          tok_str_add(m->body, '\\');
+          tok_str_add_tok(m->body);
         }
         else
         {
@@ -1289,7 +1268,15 @@ static void asm_parse_directive(TCCState *s1, int global)
     tok1 = tok;
     next();
     if (tok1 == TOK_ASMDIR_if)
-      cond = asm_int_expr(s1) != 0;
+    {
+      /* GAS tests the whole 64-bit expression value.  asm_int_expr() would
+         narrow it to int, making e.g. `.if 0x100000000` false. */
+      ExprValue e;
+      asm_expr(s1, &e);
+      if (e.sym)
+        expect("constant");
+      cond = e.v != 0;
+    }
     else
     {
       Sym *label = asm_label_find(tok);
@@ -1553,28 +1540,47 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
             {
               continue;
             }
-            /* check if this token is a macro argument */
-            for (i = 0; i < m->nb_args; i++)
+            if (t == '\\')
             {
-              if (t == m->args[i])
+              /* GAS-style \arg: substitute the next token only when it
+               * names a macro argument; anything else (including a bare
+               * identifier that shares an argument's name) is copied */
+              CValue bcv;
+              int bt;
+              tok_get(&bt, &body_ptr, &bcv);
+              if (bt == TOK_LINENUM)
+                continue;
+              if (bt == TOK_EOF)
               {
-                /* substitute with argument tokens */
-                const int *arg_ptr = tok_str_buf(arg_strs[i]);
-                int at;
-                CValue acv;
-                for (;;)
-                {
-                  tok_get(&at, &arg_ptr, &acv);
-                  if (at == TOK_EOF)
-                    break;
-                  if (at == TOK_LINENUM)
-                    continue;
-                  tok_str_add2(expanded, at, &acv);
-                }
-                goto next_body_tok;
+                tok_str_add2(expanded, '\\', &cv);
+                break;
               }
+              for (i = 0; i < m->nb_args; i++)
+              {
+                if (bt == m->args[i])
+                {
+                  /* substitute with argument tokens */
+                  const int *arg_ptr = tok_str_buf(arg_strs[i]);
+                  int at;
+                  CValue acv;
+                  for (;;)
+                  {
+                    tok_get(&at, &arg_ptr, &acv);
+                    if (at == TOK_EOF)
+                      break;
+                    if (at == TOK_LINENUM)
+                      continue;
+                    tok_str_add2(expanded, at, &acv);
+                  }
+                  goto next_body_tok;
+                }
+              }
+              /* not an argument reference: copy '\' and the token */
+              tok_str_add2(expanded, '\\', &cv);
+              tok_str_add2(expanded, bt, &bcv);
+              continue;
             }
-            /* not an argument, copy token as-is */
+            /* not an argument reference, copy token as-is */
             tok_str_add2(expanded, t, &cv);
           next_body_tok:;
           }
@@ -1615,7 +1621,9 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
 ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess)
 {
   int ret;
+#ifdef TCC_TARGET_ARM
   arm_init(s1);
+#endif
   tcc_debug_start(s1);
   /* default section is text */
   cur_text_section = text_section;
@@ -1771,6 +1779,11 @@ static void subst_asm_operands(ASMOperand *operands, int nb_operands, CString *o
       else
       {
         sv = *op->vt;
+        if (op->x87_slot)
+        {
+          cstr_cat(out_str, op->x87_slot == 1 ? "%st" : "%st(1)", -1);
+          continue;
+        }
         if (op->reg >= 0)
         {
           sv.r = op->reg;
@@ -1903,6 +1916,7 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr, int i
       op = &operands[nb_operands++];
       op->id = 0;
       op->reg = -1;
+      op->x87_slot = 0;
       if (tok == '[')
       {
         next();

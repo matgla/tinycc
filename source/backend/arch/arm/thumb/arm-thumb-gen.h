@@ -535,6 +535,8 @@ int resolve_chain_base(TCCIRState *ir, int ci, uint32_t exclude_regs, ScratchReg
                               int *used_scratch);
 thumb_opcode thumb_call_imm_handler(thumb_imm_handler_t fn, uint32_t rd, uint32_t rn, uint32_t imm,
                                            thumb_flags_behaviour flags, thumb_enforce_encoding encoding);
+thumb_opcode thumb_call_imm_handler_alt(thumb_imm_handler_t fn, uint32_t rd, uint32_t rn, uint32_t imm,
+                                        thumb_flags_behaviour flags, thumb_enforce_encoding encoding);
 int is_vfp_reg(int r);
 int vfp_num(int r);
 int mach_alloc_scratch(MachineCodegenContext *ctx, uint32_t excl);

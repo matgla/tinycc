@@ -394,6 +394,7 @@ void tcc_ir_keep_label_ahead(TCCIRState *ir, int pos)
  * Label positions move the same way (as jump targets do). */
 void tcc_ir_frame_scope_insert(TCCIRState *ir, int before_idx)
 {
+  tcc_ir_exec_scope_insert(ir, before_idx);
   for (int k = 0; ir && k < ir->label_count; k++)
     if (ir->label_pos[IR_LABEL_WORDS * k + 1] >= before_idx)
       ir->label_pos[IR_LABEL_WORDS * k + 1]++;
@@ -1044,7 +1045,7 @@ static int frame_callee_nocapture(TCCIRState *ir, IRQuadCompact *call)
   if (irop_get_tag(callee) != IROP_TAG_SYMREF)
     return 0;
   Sym *sym = irop_get_sym_ex(ir, callee);
-  const char *name = sym ? get_tok_str(sym->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(sym); /* the library's, not a same-named function of this unit */
   if (!name)
     return 0;
   for (unsigned k = 0; k < sizeof keeps_none / sizeof keeps_none[0]; k++)
@@ -1094,7 +1095,7 @@ static int frame_callee_arg0_size_index(TCCIRState *ir, IRQuadCompact *call)
   if (irop_get_tag(callee) != IROP_TAG_SYMREF)
     return -1;
   Sym *sym = irop_get_sym_ex(ir, callee);
-  const char *name = sym ? get_tok_str(sym->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(sym); /* the library's, not a same-named function of this unit */
   if (!name)
     return -1;
   for (unsigned k = 0; k < sizeof size2 / sizeof size2[0]; k++)
@@ -1662,7 +1663,7 @@ static int frame_is_copy_helper(TCCIRState *ir, IRQuadCompact *call)
   if (irop_get_tag(callee) != IROP_TAG_SYMREF)
     return 0;
   Sym *sym = irop_get_sym_ex(ir, callee);
-  const char *name = sym ? get_tok_str(sym->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(sym); /* the library's, not a same-named function of this unit */
   for (unsigned k = 0; name && k < sizeof names / sizeof names[0]; k++)
     if (!strcmp(name, names[k]))
       return 1;

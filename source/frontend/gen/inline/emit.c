@@ -30,14 +30,19 @@
 /* Where a symbol starts in its section.  Code symbols carry the Thumb bit in
  * st_value; code is halfword-aligned, so in an executable section bit 0 is
  * only ever that tag.  A data object has no tag and may start at an odd
- * offset (a packed .rodata string): masking it would put it one byte early. */
+ * offset (a packed .rodata string, but also an object merged into .text):
+ * masking its address would put it one byte early, and gc_unreferenced_statics
+ * erases from there — stealing the last byte of the object before it when the
+ * dead size is a multiple of the unit.  Only non-objects get the mask. */
 static addr_t sym_section_addr(TCCState *s, const ElfW(Sym) *e)
 {
   const int shndx = e->st_shndx;
-  const int code = ELFW(ST_TYPE)(e->st_info) == STT_FUNC ||
-                   (shndx > 0 && shndx < s->nb_sections && s->sections[shndx] &&
-                    (s->sections[shndx]->sh_flags & SHF_EXECINSTR));
-  return code ? e->st_value & ~(addr_t)1 : e->st_value;
+  const int type = ELFW(ST_TYPE)(e->st_info);
+  const int code = type != STT_OBJECT &&
+                   (type == STT_FUNC ||
+                    (shndx > 0 && shndx < s->nb_sections && s->sections[shndx] &&
+                     (s->sections[shndx]->sh_flags & SHF_EXECINSTR)));
+  return code ? e->st_value & TCC_CODE_ADDR_MASK : e->st_value;
 }
 
 /* Remove [start, start+size) bytes from `sec`, shifting trailing data
@@ -310,7 +315,7 @@ void gen_late_reopt_functions(TCCState *s)
       /* Erase the original code range so re-emit doesn't leave dead bytes. */
       if (do_compact && esym && esym->st_shndx == late_reopt_sec->sh_num)
       {
-        addr_t old_start = esym->st_value & ~(addr_t)1; /* drop thumb LSB tag */
+        addr_t old_start = esym->st_value & TCC_CODE_ADDR_MASK; /* drop thumb LSB tag */
         addr_t old_size = esym->st_size;
         /* Identical code folding may have pointed other statics at this body
          * (tcc_icf_try_fold): they alias it and follow it to where it is
@@ -323,7 +328,7 @@ void gen_late_reopt_functions(TCCState *s)
         const int nsyms = symtab_section->data_offset / sizeof(ElfW(Sym));
         for (int k = 1; k < nsyms; k++)
           if (k != sym->c && syms[k].st_shndx == late_reopt_sec->sh_num &&
-              ELFW(ST_TYPE)(syms[k].st_info) == STT_FUNC && (syms[k].st_value & ~(addr_t)1) == old_start)
+              ELFW(ST_TYPE)(syms[k].st_info) == STT_FUNC && (syms[k].st_value & TCC_CODE_ADDR_MASK) == old_start)
           {
             if (nalias == alias_cap)
             {
@@ -485,7 +490,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
         continue;
       if (s->verbose >= 2)
         fprintf(stderr, "[gen_inline] sym=%s sym->c=%d VT_INLINE=%d addrtaken=%d auto_inline=%d\n",
-                sym ? get_tok_str(sym->v & ~SYM_FIELD, NULL) : "<null>", sym ? sym->c : -1,
+                sym ? get_tok_str(sym->v & ~SYM_FIELD, NULL) : "<null>", sym ? (int)sym->c : -1,
                 sym ? !!(sym->type.t & VT_INLINE) : -1, (sym && sym->a.addrtaken) ? 1 : 0,
                 (sym && sym->type.ref && sym->type.ref->f.func_auto_inline) ? 1 : 0);
       if (owed_only && (!sym || !(sym->type.t & VT_INLINE) || !sym->c || !elfsym(sym) ||

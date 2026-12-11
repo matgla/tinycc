@@ -20,6 +20,7 @@ Usage for profiling:
 import os
 import pexpect
 import re
+import select
 import shlex
 import shutil
 import sys
@@ -31,10 +32,162 @@ from pathlib import Path
 from typing import Optional
 
 CURRENT_DIR = Path(__file__).parent
+
+from tcc_target import IS_X86_64, TARGET_COMPILER, TARGET_RUNTIME, X86_64_FLAGS
 DEBUGINFOD_URLS = "https://debuginfod.archlinux.org"
 DEFAULT_PERF_FREQUENCY = 999
 
 was_cleaned = False
+
+
+# ---------------------------------------------------------------------------
+# Builds without a make process per test.
+#
+# The QEMU Makefile stays the one definition of how a test image is built, but
+# running it once per test cost ~12 ms of `$(shell arm-none-eabi-gcc -print-...)`
+# evaluation and a fresh boot.S assembly (each test has its own OUTPUT dir) on
+# top of a ~3 ms compile -- most of the build time of the suite.  So the first
+# build of every configuration still runs make for real (which also brings the
+# bare-metal libtcc1/softfp archives up to date), and then asks `make -n` what
+# it would run, with placeholders for the per-test variables.  Later builds of
+# that configuration run those command lines directly, with boot.o assembled
+# once per distinct command.  TCC_IRTEST_DIRECT_BUILD=0 always runs make.
+# ---------------------------------------------------------------------------
+_PER_TEST_VARS = ("OUTPUT", "TEST_FILES", "TARGET", "EXTRA_CFLAGS", "EXTRA_OBJS")
+_T_OUT = "/nonexistent-tcc-template-output"
+_T_CFLAGS = "__TCC_TEMPLATE_EXTRA_CFLAGS__"
+_T_OBJS = "__TCC_TEMPLATE_EXTRA_OBJS__"
+_T_TARGET = _T_OUT + "/__tcc_template_target__.elf"
+_build_templates = {}  # key -> (boot_line, link_line) or None (always run make)
+_boot_objs = {}  # substituted boot command -> path of its boot.o
+_scratch_dir = None
+_makefile_vars = {}
+
+
+def _scratch():
+    global _scratch_dir
+    if _scratch_dir is None:
+        _scratch_dir = Path(tempfile.mkdtemp(prefix="tcc_irtest_build_"))
+        import atexit
+        atexit.register(shutil.rmtree, _scratch_dir, True)
+    return _scratch_dir
+
+
+def _make_env_key(make_dir):
+    """The environment variables the Makefile could read (`?=` defaults etc.)."""
+    names = _makefile_vars.get(make_dir)
+    if names is None:
+        try:
+            text = (Path(make_dir) / "Makefile").read_text()
+        except OSError:
+            text = ""
+        names = _makefile_vars[make_dir] = sorted(set(re.findall(r"\b[A-Z][A-Z0-9_]+\b", text)))
+    return tuple((n, os.environ[n]) for n in names if n in os.environ)
+
+
+def _split_make_command(make_command):
+    """(the command without the per-test variables, their values)."""
+    base, values = [], {}
+    for arg in make_command:
+        name, eq, value = arg.partition("=")
+        if eq and name in _PER_TEST_VARS:
+            values[name] = value
+        else:
+            base.append(arg)
+    return base, values
+
+
+def _derive_template(base):
+    src = _scratch() / "__tcc_template_src__.c"
+    if not src.exists():
+        src.write_text("int main(void) { return 0; }\n")
+    cmd = base + [f"OUTPUT={_T_OUT}", f"TEST_FILES={src}", f"TARGET={_T_TARGET}",
+                  f"EXTRA_CFLAGS={_T_CFLAGS}", f"EXTRA_OBJS={_T_OBJS}", "-n", "--no-print-directory"]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
+    if res.returncode != 0:
+        return None
+    lines = [l for l in res.stdout.splitlines() if l.strip() and not l.lstrip().startswith("echo ")]
+    # Exactly: make the output dir, assemble boot.S, link.  Anything else (an
+    # archive out of date, a rule this code does not know) -> keep running make.
+    if len(lines) != 3 or not lines[0].startswith("mkdir"):
+        return None
+    boot, link = lines[1], lines[2]
+    if "boot.S" not in boot or f"{_T_OUT}/boot.o" not in boot or str(src) not in link \
+            or f"-o {_T_TARGET}" not in link or f"{_T_OUT}/boot.o" not in link:
+        return None
+    # The output dir must not show up anywhere the substitution would miss.
+    if _T_OUT in link.replace(_T_TARGET, "").replace(f"{_T_OUT}/boot.o", "") \
+            or _T_OUT in boot.replace(f"{_T_OUT}/boot.o", ""):
+        return None
+    return boot, link.replace(str(src), "__TCC_TEMPLATE_TEST_FILES__")
+
+
+def _subst(line, values):
+    return (line.replace("__TCC_TEMPLATE_TEST_FILES__", values.get("TEST_FILES", ""))
+                .replace(_T_TARGET, values["TARGET"])
+                .replace(_T_CFLAGS, values.get("EXTRA_CFLAGS", ""))
+                .replace(_T_OBJS, values.get("EXTRA_OBJS", "")))
+
+
+class _BuildResult:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+# Shell syntax a build line may use; `VAR=value cmd` too (an = elsewhere is an
+# option's: -mcpu=cortex-m33).
+_SHELL_CHARS = re.compile(r"[|&;<>()$`\\*?\[\]#~%{}!\n]|^\s*[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _run_lines(lines, timeout):
+    out, err = b"", b""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    for line in lines:
+        left = None if deadline is None else max(0.1, deadline - time.monotonic())
+        # Without shell syntax, exec the command itself: a /bin/sh per build was
+        # one more exec for each of ~10 000 builds a run.
+        argv = shlex.split(line) if not _SHELL_CHARS.search(line) else ["/bin/sh", "-c", line]
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=left)
+        out += r.stdout
+        err += r.stderr
+        if r.returncode != 0:
+            return _BuildResult(r.returncode, out, err)
+    return _BuildResult(0, out, err)
+
+
+def _build(make_command, timeout):
+    """What `subprocess.run(make_command)` did, without make where possible."""
+    make_dir = make_command[make_command.index("-C") + 1] if "-C" in make_command else None
+    base, values = _split_make_command(make_command)
+    direct = os.environ.get("TCC_IRTEST_DIRECT_BUILD", "1") != "0" and make_dir is not None \
+        and "TARGET" in values and "OUTPUT" in values \
+        and not any(a.startswith("CC_WRAPPER=") for a in base) \
+        and not any(Path(f).resolve().parent == Path(make_dir).resolve()
+                    for f in values.get("TEST_FILES", "").split())
+    if not direct:
+        return subprocess.run(make_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    key = (tuple(base), _make_env_key(make_dir))
+    if key not in _build_templates:
+        # The first build of this configuration: make, for real.
+        res = subprocess.run(make_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        if res.returncode == 0:
+            _build_templates[key] = _derive_template(base)
+        return res
+    template = _build_templates[key]
+    if template is None:
+        return subprocess.run(make_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    boot_t, link_t = template
+    Path(values["OUTPUT"]).mkdir(parents=True, exist_ok=True)
+    boot_cmd = _subst(boot_t, values)
+    boot_obj = _boot_objs.get(boot_cmd)
+    if boot_obj is None or not boot_obj.exists():
+        boot_obj = _scratch() / f"boot_{len(_boot_objs)}.o"
+        res = _run_lines([boot_cmd.replace(f"{_T_OUT}/boot.o", str(boot_obj))], timeout)
+        if res.returncode != 0:
+            return res
+        _boot_objs[boot_cmd] = boot_obj
+    link = _subst(link_t, values).replace(f"{_T_OUT}/boot.o", str(boot_obj))
+    return _run_lines([link], timeout)
 
 
 _TOOLCHAIN_CHECKED = {}
@@ -62,6 +215,15 @@ def _check_toolchain(compiler):
         return _TOOLCHAIN_CHECKED[key]
 
     tcc_root = (CURRENT_DIR / "../..").resolve()
+    if IS_X86_64:
+        hint = f"build it with:  cd {tcc_root} && make x86_64-tcc && make -C lib CROSS_TARGET=x86_64"
+        problem = None
+        if not Path(compiler).exists():
+            problem = f"compiler not found: {compiler}"
+        elif not TARGET_RUNTIME.exists():
+            problem = f"missing runtime library: {TARGET_RUNTIME}"
+        _TOOLCHAIN_CHECKED[key] = f"{problem}\n{hint}" if problem else None
+        return _TOOLCHAIN_CHECKED[key]
     hint = f"build it with:  cd {tcc_root} && make cross"
     problem = None
 
@@ -164,6 +326,20 @@ class SubprocessSUT:
         self.match = None
         self.exitstatus = None
         self.logfile = None
+        # Readable once the process has exited (Linux): the idle wait below
+        # ends then, instead of sleeping out its back-off step.  Most guests
+        # print and exit within one step, so a plain sleep overshot the exit by
+        # ~30 ms per test -- more than QEMU's own run time.
+        try:
+            self._pidfd = os.pidfd_open(self._proc.pid)
+        except (AttributeError, OSError):
+            self._pidfd = None
+
+    def _idle_wait(self, seconds):
+        if self._pidfd is not None:
+            select.select([self._pidfd], [], [], seconds)
+        else:
+            time.sleep(seconds)
 
     def setwinsize(self, *_args, **_kwargs):
         # No PTY; nothing to do.
@@ -225,7 +401,7 @@ class SubprocessSUT:
             if remaining <= 0:
                 raise TimeoutError(f"Timeout waiting for pattern: {pattern!r}")
             if not chunk:
-                time.sleep(min(idle, remaining))
+                self._idle_wait(min(idle, remaining))
                 idle = min(idle * 2, self._POLL_MAX_S)
 
     def read_remaining(self) -> str:
@@ -258,6 +434,9 @@ class SubprocessSUT:
         rc = self._proc.returncode
         self.exitstatus = rc if rc is not None else -1
         self._output.close()
+        if self._pidfd is not None:
+            os.close(self._pidfd)
+            self._pidfd = None
 
 
 @dataclass
@@ -363,7 +542,7 @@ class CompileConfig:
 
     def __post_init__(self):
         if self.compiler is None:
-            self.compiler = CURRENT_DIR / "../../armv8m-tcc"
+            self.compiler = TARGET_COMPILER
 
 
 @dataclass
@@ -762,6 +941,9 @@ def compile_testcase(test_file, machine, compiler=None, cflags=None, config=None
             error=toolchain_problem,
         )
 
+    if IS_X86_64:
+        return _compile_x86_64(test_file, config, output_dir)
+
     # Setup profiler
     cc_wrapper = None
     if config.profiler and config.profiler.tool != "none":
@@ -815,7 +997,7 @@ def compile_testcase(test_file, machine, compiler=None, cflags=None, config=None
     start = time.perf_counter()
     try:
         timeout_val = config.timeout if config.timeout > 0 else None
-        result = subprocess.run(make_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout_val)
+        result = _build(make_command, timeout_val)
     except subprocess.TimeoutExpired:
         elapsed = time.perf_counter() - start
         return CompileResult(
@@ -912,7 +1094,46 @@ def compile_testcase(test_file, machine, compiler=None, cflags=None, config=None
     return compile_result
 
 
+def _compile_x86_64(test_file, config, output_dir):
+    """x86_64: x86_64-tcc compiles and links in one step (glibc, its own
+    linker); the result runs on this host (prepare_test)."""
+    elf_file = get_test_output_file(test_file, output_dir, prefix=config.output_prefix, suffix=config.output_suffix)
+    cmd = [str(config.compiler)]
+    if config.ccompat:
+        cmd.append("-ccompat")
+    cmd += list(X86_64_FLAGS)
+    cmd += shlex.split(config.extra_cflags or "")
+    if config.two_phase:
+        cmd.append("-two-phase")
+    cmd += [f"-D{d}" for d in (config.defines or [])]
+    cmd += [str(f) for f in _as_file_list(test_file)]
+    cmd += [str(o) for o in (config.extra_objs or [])]
+    cmd += ["-o", str(elf_file), "-lm"]
+    start = time.perf_counter()
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=config.timeout if config.timeout > 0 else None)
+    except subprocess.TimeoutExpired:
+        return CompileResult(success=False, elf_file=elf_file, output_lines=["Compilation timed out"],
+                             compile_time_s=time.perf_counter() - start, make_command=cmd,
+                             error=f"Compilation timed out after {config.timeout} seconds")
+    out = (result.stdout or b"").decode("utf-8", "replace") + (result.stderr or b"").decode("utf-8", "replace")
+    return CompileResult(success=result.returncode == 0, elf_file=elf_file, output_lines=out.splitlines(),
+                         compile_time_s=time.perf_counter() - start, make_command=cmd,
+                         error="" if result.returncode == 0 else out)
+
+
 def prepare_test(machine, kernel_file, args=None):
+    if IS_X86_64:
+        # The test binary itself, no emulator: same output/exit-status interface.
+        return SubprocessSUT(shlex.join([str(kernel_file)] + [str(a) for a in (args or [])]))
+    # A reused QEMU per test process (qemu_persistent.py) where the run allows
+    # it; TCC_IRTEST_PERSISTENT_QEMU=0 or a pexpect run always starts one.
+    if os.environ.get("TINYCC_IRTEST_USE_PEXPECT", "").strip() not in {"1", "true", "TRUE"}:
+        import qemu_persistent
+        sut = qemu_persistent.POOL.acquire(machine, kernel_file, args)
+        if sut is not None:
+            return sut
     qemu_command = build_qemu_command(machine, kernel_file, args)
     # Prefer pipe-based execution by default.
     #

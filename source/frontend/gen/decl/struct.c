@@ -23,22 +23,29 @@
 
 #include "gen_priv.h"
 
-Sym *find_field(CType *type, int v, int *cumofs)
+/* VIA_ANON_UNION (may be null): set when the member was found by walking
+   into an anonymous union member.  Such a member is a union member for
+   C11 6.5p7 type punning (a store to one member may be read as another),
+   so the access must carry the union_member mark like a member of a named
+   union does; a plain struct member found the same way through an anonymous
+   struct does not. */
+Sym *find_field(CType *type, int v, tcc_size_t *cumofs, int *via_anon_union)
 {
-  if (!(v & SYM_FIELD) && type->ref->c < 0)
-    yasc_tag_complete(type);
-  Sym *s = type->ref;
-  int v1 = v | SYM_FIELD;
-  sym_first(s); /* the loop steps from the struct Sym to its members */
   if (!(v & SYM_FIELD))
-  { /* top-level call */
+  { /* top-level call: check the type before anything reads type->ref, which
+       a scalar (`o.v` on an int, `p->v` on an int *) does not have */
     if ((type->t & VT_BTYPE) != VT_STRUCT)
       expect("struct or union");
     if (v < TOK_UIDENT)
       expect("field name");
-    if (s->c < 0)
-      tcc_error("dereferencing incomplete type '%s'", get_tok_str(s->v & ~SYM_STRUCT, 0));
+    if (type->ref->c < 0)
+      yasc_tag_complete(type);
+    if (type->ref->c < 0)
+      tcc_error("dereferencing incomplete type '%s'", get_tok_str(type->ref->v & ~SYM_STRUCT, 0));
   }
+  Sym *s = type->ref;
+  int v1 = v | SYM_FIELD;
+  sym_first(s); /* the loop steps from the struct Sym to its members */
   while ((s = s->next) != NULL)
   {
     if (s->v == v1)
@@ -49,10 +56,12 @@ Sym *find_field(CType *type, int v, int *cumofs)
     if ((s->type.t & VT_BTYPE) == VT_STRUCT && s->v >= (SYM_FIRST_ANOM | SYM_FIELD))
     {
       /* try to find field in anonymous sub-struct/union */
-      Sym *ret = find_field(&s->type, v1, cumofs);
+      Sym *ret = find_field(&s->type, v1, cumofs, via_anon_union);
       if (ret)
       {
         *cumofs += s->c;
+        if (via_anon_union && IS_UNION(s->type.t))
+          *via_anon_union = 1; /* the path went through this anonymous union */
         return ret;
       }
     }
@@ -175,7 +184,8 @@ static void sso_flush_group(Sym *g0, Sym *stop, int start_off, int unit_bits, in
 
 void struct_layout(CType *type, AttributeDef *ad)
 {
-  int size, align, maxalign, offset, c, bit_pos, bit_size;
+  tcc_size_t size, offset, c; /* 64-bit on LP64: a struct may pass 2 GB */
+  int align, maxalign, bit_pos, bit_size;
   int packed, a, bt, prevbt, prev_bit_size;
   int pcc = !tcc_state->ms_bitfields;
   int pragma_pack = *tcc_state->pack_stack_ptr;
@@ -198,8 +208,7 @@ void struct_layout(CType *type, AttributeDef *ad)
     if ((f->type.t & VT_VLA) && type->ref->type.t != VT_UNION)
     {
       /* Get element type alignment for the VLA data */
-      int vla_align;
-      type_size(&f->type.ref->type, &vla_align);
+      int vla_align = vla_elem_align(&f->type);
       if (pcc)
         c += (bit_pos + 7) >> 3;
       c = (c + vla_align - 1) & -vla_align;
@@ -397,10 +406,10 @@ void struct_layout(CType *type, AttributeDef *ad)
     for (f = sym_first(type->ref); f; f = f->next)
       f->a.sso_be = 1;
     /* end of the member data: a packed struct has no padding beyond it */
-    int content_end = 0;
+    tcc_size_t content_end = 0;
     for (f = sym_first(type->ref); f; f = f->next)
     {
-      int fend;
+      tcc_size_t fend;
       if (f->type.t & VT_BITFIELD)
         fend = f->c + (BIT_POS(f->type.t) + BIT_SIZE(f->type.t) + 7) / 8;
       else
@@ -945,6 +954,10 @@ typedef struct StructBody
 {
   Sym *s, **ps;
   AttributeDef *ad;
+  AttributeDef member_ad; /* one member's specifiers (struct_member). A member's
+                             base type may be a struct with members of its own,
+                             so this buffer is not in that function's frame: a
+                             struct body is a StructDef, on the heap. */
   PendingFieldBorrows *fb;
   int u, c, nfb, with_methods;
   int flexible; /* the flexible array member's name: no member after it */
@@ -959,7 +972,9 @@ static void struct_member(void *arg)
   StructBody *sb = arg;
   int v, size, align, bit_size, bsize, bt;
   Sym *ss;
-  AttributeDef ad1;
+  /* not this frame's: it is live across the member's base type, which may be
+     a struct with members of its own (a StructBody is a heap StructDef) */
+  AttributeDef *ad1 = &sb->member_ad;
   CType type1, btype;
 
   /* yasc: a function member is a method (decl/method.c) */
@@ -971,7 +986,7 @@ static void struct_member(void *arg)
     yasc_member_alias_decl(sb->s);
     return;
   }
-  if (!parse_btype(&btype, &ad1, 0))
+  if (!parse_btype(&btype, ad1, 0))
   {
     if (tok_is_static_assert())
     {
@@ -981,17 +996,17 @@ static void struct_member(void *arg)
     skip(';');
     return;
   }
-  btype_no_auto(&ad1);
+  btype_no_auto(ad1);
   /* `deprecated` in the specifiers is every declarator's, after a
      declarator only its own */
-  const unsigned char dep_spec = ad1.attr_deprecated;
-  const int dep_spec_msg = ad1.attr_deprecated_msg;
-  const unsigned char yptr_spec = ad1.attr_yasc_ptr; /* yasc_view: the same */
+  const unsigned char dep_spec = ad1->attr_deprecated;
+  const int dep_spec_msg = ad1->attr_deprecated_msg;
+  const unsigned char yptr_spec = ad1->attr_yasc_ptr; /* yasc_view: the same */
   while (1)
   {
-    ad1.attr_deprecated = dep_spec;
-    ad1.attr_deprecated_msg = dep_spec_msg;
-    ad1.attr_yasc_ptr = yptr_spec;
+    ad1->attr_deprecated = dep_spec;
+    ad1->attr_deprecated_msg = dep_spec_msg;
+    ad1->attr_yasc_ptr = yptr_spec;
     if (sb->flexible)
       tcc_error("flexible array member '%s' not at the end of struct", get_tok_str(sb->flexible, NULL));
     bit_size = -1;
@@ -1004,7 +1019,7 @@ static void struct_member(void *arg)
         int saved_ok = yasc_borrows_field_ok;
         yasc_borrows_field_ok = 1;
         yasc_field_bnb = 0;
-        type_decl(&type1, &ad1, &v, TYPE_DIRECT);
+        type_decl(&type1, ad1, &v, TYPE_DIRECT);
         yasc_borrows_field_ok = saved_ok;
       }
       yasc_src_object_check(&type1, "a member");
@@ -1046,7 +1061,7 @@ static void struct_member(void *arg)
         tcc_error("negative width in bit-field '%s'", get_tok_str(v, NULL));
       if (v && bit_size == 0)
         tcc_error("zero width for bit-field '%s'", get_tok_str(v, NULL));
-      parse_attribute(&ad1);
+      parse_attribute(ad1);
     }
     /* a tagged union's member: when(K, ...) */
     if (sb->tagged && v)
@@ -1054,7 +1069,7 @@ static void struct_member(void *arg)
     /* a register field: ro, wo, w1c */
     if (tcc_state->yasc && (tok == TOK_ro || tok == TOK_wo || tok == TOK_w1c))
       yasc_reg_qualifier(sb->s, v);
-    attr_apply_member_facts(&type1, &ad1, v); /* a C header's yasc_view */
+    attr_apply_member_facts(&type1, ad1, v); /* a C header's yasc_view */
     size = type_size(&type1, &align);
     if (bit_size >= 0)
     {
@@ -1066,7 +1081,7 @@ static void struct_member(void *arg)
       {
         tcc_error("width of '%s' exceeds its type", get_tok_str(v, NULL));
       }
-      else if (bit_size == bsize && !sb->ad->a.packed && !ad1.a.packed)
+      else if (bit_size == bsize && !sb->ad->a.packed && !ad1->a.packed)
       {
         /* no need for bit fields */
         ;
@@ -1095,10 +1110,10 @@ static void struct_member(void *arg)
     if (v)
     {
       ss = sym_push(v | SYM_FIELD, &type1, 0, 0);
-      ss->a = ad1.a;
+      ss->a = ad1->a;
       decl_dump_note(v, file ? file->line_num : 0, 'm'); /* -fdump-decls: the member's name is in the type_decl's place */
-      if (ad1.attr_deprecated) /* -Wdeprecated-declarations at each use */
-        attr_apply_decl_facts(ss, &ad1);
+      if (ad1->attr_deprecated) /* -Wdeprecated-declarations at each use */
+        attr_apply_decl_facts(ss, ad1);
       *sb->ps = ss;
       sb->ps = &ss->next;
       if (yasc_field_bnb > 0)
@@ -1123,15 +1138,57 @@ static void struct_member(void *arg)
     skip(';');
 }
 
-void struct_decl(CType *type, int u)
+/* C2x `enum E : <type>`: the underlying type's specifiers. Its AttributeDef
+   and CType live here, not in struct_decl's frame: struct declarations nest
+   (a member's type may be a struct with members of its own, thousands deep),
+   struct_decl is on that recursion, and one frame must not carry a whole
+   type parser's buffers (docs/bugs/struct-nesting-overflows-stack.md). */
+static __attribute__((noinline)) int struct_decl_enum_base(void)
+{
+  CType btype;
+  AttributeDef ad1;
+  next();
+  if (!parse_btype(&btype, &ad1, 0) || !is_integer_btype(btype.t & VT_BTYPE))
+    expect("enum type");
+  return btype.t & (VT_BTYPE | VT_LONG | VT_UNSIGNED | VT_DEFSIGN);
+}
+
+/* One struct/union/enum definition being parsed. Struct declarations nest: a
+   member's base type may be a struct with members of its own, ten thousand
+   deep (gcc.c-torture/compile/limits-structnest.c), and whatever a definition
+   keeps live in its frame across its members is paid once per level of that
+   nesting. Its attributes and body state go on the heap instead: freed at the
+   definition's end, or, being a stk_push'd buffer, by the cleanup the parser
+   does for the frames an error's longjmp leaves (core/recover.c
+   recover_free_stk, driver/libtcc.c error_longjmp)
+   (docs/bugs/struct-nesting-overflows-stack.md). */
+typedef struct StructDef
+{
+  /* points to this definition: what stk_push registers.  stk_push records the
+     ADDRESS OF THE VARIABLE THAT HOLDS a buffer (cstr_new_s's &(cstr)->data),
+     and every cleanup frees *that address (recover_free_stk, error_longjmp,
+     tcc_compile_stop); a field of the buffer is one such variable, and points
+     at the buffer -- registering the buffer itself would free its first words
+     instead of it. */
+  struct StructDef *self;
+  AttributeDef ad; /* written before the tag, then again after the body's '}' */
+  StructBody sb; /* the members being parsed: sb.ad is &ad */
+  Sym *tag_outer; /* the struct whose body holds a tagged union */
+  int tag_line, tag_tok; /* "declared here" for a deprecated tag; union(k)'s k */
+  int bt; /* a C2x `enum : <type>`'s base type */
+} StructDef;
+
+/* What a struct/union/enum declaration has before its body: the attributes
+   written before the tag, the tag, the yasc borrows(...) names, and the Sym it
+   names. Returns the definition's state when a body follows, NULL when the
+   declaration ends there: only a body recurses, so one without it keeps its
+   AttributeDef in this frame and allocates nothing. */
+static __attribute__((noinline)) StructDef *struct_decl_head(CType *type, int u)
 {
   int v, bt, ut;
-  Sym *s, *ss, **ps;
-  AttributeDef ad, ad1;
-  CType type1, btype;
-  PendingFieldBorrows *fb = NULL;
-  int nfb = 0;
-
+  Sym *s;
+  AttributeDef ad;
+  CType type1;
   memset(&ad, 0, sizeof ad);
   next();
   parse_decl_attributes(&ad);
@@ -1195,13 +1252,8 @@ void struct_decl(CType *type, int u)
   if (u == VT_ENUM)
   {
     ut = VT_INT;
-    if (tok == ':')
-    { /* C2x enum : <type> ... */
-      next();
-      if (!parse_btype(&btype, &ad1, 0) || !is_integer_btype(btype.t & VT_BTYPE))
-        expect("enum type");
-      bt = ut = btype.t & (VT_BTYPE | VT_LONG | VT_UNSIGNED | VT_DEFSIGN);
-    }
+    if (tok == ':') /* C2x enum : <type> ... */
+      bt = ut = struct_decl_enum_base();
   }
 
   if (v)
@@ -1255,176 +1307,212 @@ do_decl:
     memcpy(struct_params[nb_struct_params].names, bnames, bnb * sizeof(int));
     nb_struct_params++;
   }
-
-  if (tok == '{')
+  if (tok != '{')
   {
-    if ((tcc_state->warn_cross_tu & WARN_ON) && !local_stack && u != VT_ENUM)
-      tcc_typesig_note(s->v, tag_line, 1); /* -Wcross-tu: where its layout is */
+    /* deprecated on the tag: after its body, which may name it */
+    attr_apply_decl_facts_at(s, &ad, tag_line);
+    return NULL;
+  }
+  StructDef *d = tcc_malloc(sizeof *d);
+  d->self = d;
+  stk_push(&d->self); /* what frees it when an error ends the body's parse:
+                         the address of the variable holding the buffer, as
+                         stk_push's users and every cleanup expect */
+  d->ad = ad;
+  d->tag_line = tag_line;
+  d->tag_tok = tag_tok;
+  d->tag_outer = tag_outer;
+  d->bt = bt;
+  return d;
+}
+
+/* An enum body: its enumerators, and the integral type they need. Its
+   AttributeDef and CType are this frame's, not struct_decl's: a member's value
+   may name a struct, and struct_decl is on the struct nesting recursion. */
+static __attribute__((noinline)) void struct_decl_enum_body(CType *type, Sym *s, Sym **ps, int bt)
+{
+  int v;
+  Sym *ss;
+  long long ll = 0, pl = 0, nl = 0;
+  CType t;
+  t.ref = s;
+  /* enum symbols have static storage */
+  t.t = VT_INT | VT_STATIC | VT_ENUM_VAL;
+  if (bt)
+    t.t = bt | VT_STATIC | VT_ENUM_VAL;
+  for (;;)
+  {
+    v = tok;
+    const int enum_line = file ? file->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr) : 0;
+    if (v < TOK_UIDENT)
+      expect("identifier");
+    ss = sym_find(v);
+    if (ss && !local_stack)
+      tcc_error("redefinition of enumerator '%s'", get_tok_str(v, NULL));
     next();
-    struct_body_depth++;
-    if (s->c != -1 && !(u == VT_ENUM && s->c == 0)) /* not yet defined typed enum */
-      tcc_error("struct/union/enum already defined");
-    s->c = -2;
-    if (tcc_state->yasc_module && yasc_in_main_file())
+    /* `A __attribute__((deprecated)) = 1`, `A [[deprecated]]` */
+    AttributeDef ead;
+    int ead_set = tok == TOK_ATTRIBUTE1 || tok == TOK_ATTRIBUTE2 || tok == '[';
+    if (ead_set)
     {
-      s->ymod |= YASC_MODULE_OWN;
-      if (yasc_exporting)
-        yasc_export_tag(s);
+      memset(&ead, 0, sizeof ead);
+      parse_decl_attributes(&ead);
     }
-    /* cannot be empty */
-    /* non empty enums are not allowed */
-    ps = &s->next;
-    Sym *const members_after = global_stack; /* the members are pushed above it */
-    if (u == VT_ENUM)
+    if (tok == '=')
     {
-      long long ll = 0, pl = 0, nl = 0;
-      CType t;
-      t.ref = s;
-      /* enum symbols have static storage */
-      t.t = VT_INT | VT_STATIC | VT_ENUM_VAL;
-      if (bt)
-        t.t = bt | VT_STATIC | VT_ENUM_VAL;
-      for (;;)
-      {
-        v = tok;
-        const int enum_line = file ? file->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr) : 0;
-        if (v < TOK_UIDENT)
-          expect("identifier");
-        ss = sym_find(v);
-        if (ss && !local_stack)
-          tcc_error("redefinition of enumerator '%s'", get_tok_str(v, NULL));
-        next();
-        /* `A __attribute__((deprecated)) = 1`, `A [[deprecated]]` */
-        AttributeDef ead;
-        int ead_set = tok == TOK_ATTRIBUTE1 || tok == TOK_ATTRIBUTE2 || tok == '[';
-        if (ead_set)
-        {
-          memset(&ead, 0, sizeof ead);
-          parse_decl_attributes(&ead);
-        }
-        if (tok == '=')
-        {
-          next();
-          ll = expr_const64();
-        }
-        ss = sym_push(v, &t, VT_CONST, 0);
-        decl_dump_note(v, enum_line, 'e'); /* -fdump-decls: the enumerator's name */
-        if (ead_set)
-          attr_apply_decl_facts(ss, &ead);
-        sym_set_enum_val(ss, ll);
-        *ps = ss, ps = &ss->next;
-        if (ll < nl)
-          nl = ll;
-        if (ll > pl)
-          pl = ll;
-        if (tok != ',')
-          break;
-        next();
-        ll++;
-        /* NOTE: we accept a trailing comma */
-        if (tok == '}')
-          break;
-      }
-      struct_body_depth--;
-      skip('}');
-
-      if (bt)
-      {
-        t.t = bt;
-        s->c = 2;
-        goto enum_done;
-      }
-
-      /* set integral type of the enum */
-      t.t = VT_INT;
-      if (nl >= 0)
-      {
-        if (pl != (unsigned)pl)
-          t.t = (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG);
-        t.t |= VT_UNSIGNED;
-      }
-      else if (pl != (int)pl || nl != (int)nl)
-        t.t = (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG);
-
-      /* set type for enum members */
-      for (ss = s->next; ss; ss = ss->next)
-      {
-        ll = sym_enum_val(ss);
-        if (ll == (int)ll) /* default is int if it fits */
-          continue;
-        if (t.t & VT_UNSIGNED)
-        {
-          ss->type.t |= VT_UNSIGNED;
-          if (ll == (unsigned)ll)
-            continue;
-        }
-        ss->type.t = (ss->type.t & ~VT_BTYPE) | (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG);
-      }
-      s->c = 1;
-    enum_done:
-      s->type.t = type->t = t.t | VT_ENUM;
+      next();
+      ll = expr_const64();
     }
+    ss = sym_push(v, &t, VT_CONST, 0);
+    decl_dump_note(v, enum_line, 'e'); /* -fdump-decls: the enumerator's name */
+    if (ead_set)
+      attr_apply_decl_facts(ss, &ead);
+    sym_set_enum_val(ss, ll);
+    *ps = ss, ps = &ss->next;
+    if (ll < nl)
+      nl = ll;
+    if (ll > pl)
+      pl = ll;
+    if (tok != ',')
+      break;
+    next();
+    ll++;
+    /* NOTE: we accept a trailing comma */
+    if (tok == '}')
+      break;
+  }
+  struct_body_depth--;
+  skip('}');
+
+  if (bt)
+  {
+    t.t = bt;
+    s->c = 2;
+    goto enum_done;
+  }
+
+  /* set integral type of the enum */
+  t.t = VT_INT;
+  if (nl >= 0)
+  {
+    if (pl != (unsigned)pl)
+      t.t = (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG);
+    t.t |= VT_UNSIGNED;
+  }
+  else if (pl != (int)pl || nl != (int)nl)
+    t.t = (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG);
+
+  /* set type for enum members */
+  for (ss = s->next; ss; ss = ss->next)
+  {
+    ll = sym_enum_val(ss);
+    if (ll == (int)ll) /* default is int if it fits */
+      continue;
+    if (t.t & VT_UNSIGNED)
+    {
+      ss->type.t |= VT_UNSIGNED;
+      if (ll == (unsigned)ll)
+        continue;
+    }
+    ss->type.t = (ss->type.t & ~VT_BTYPE) | (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG);
+  }
+  s->c = 1;
+enum_done:
+  s->type.t = type->t = t.t | VT_ENUM;
+}
+
+/* A struct or union body and the layout its members make: struct_member's
+   recursion goes through this frame, so it keeps only the pointers it needs. */
+void struct_decl(CType *type, int u)
+{
+  StructDef *d = struct_decl_head(type, u);
+  if (!d)
+    return;
+  Sym *s = type->ref;
+  PendingFieldBorrows *fb = NULL;
+  int nfb = 0;
+
+  if ((tcc_state->warn_cross_tu & WARN_ON) && !local_stack && u != VT_ENUM)
+    tcc_typesig_note(s->v, d->tag_line, 1); /* -Wcross-tu: where its layout is */
+  next();
+  struct_body_depth++;
+  if (s->c != -1 && !(u == VT_ENUM && s->c == 0)) /* not yet defined typed enum */
+    tcc_error("struct/union/enum already defined");
+  s->c = -2;
+  if (tcc_state->yasc_module && yasc_in_main_file())
+  {
+    s->ymod |= YASC_MODULE_OWN;
+    if (yasc_exporting)
+      yasc_export_tag(s);
+  }
+  /* cannot be empty */
+  /* non empty enums are not allowed */
+  Sym **ps = &s->next;
+  Sym *const members_after = global_stack; /* the members are pushed above it */
+  if (u == VT_ENUM)
+    struct_decl_enum_body(type, s, ps, d->bt);
+  else
+  {
+    int tagged = 0; /* yasc_tagged[tagged - 1] */
+    if (d->tag_tok)
+    {
+      yasc_tagged = tcc_realloc(yasc_tagged, (yasc_ntagged + 1) * sizeof *yasc_tagged);
+      YascTagged *t = &yasc_tagged[yasc_ntagged++];
+      memset(t, 0, sizeof *t);
+      t->u = s;
+      t->outer = d->tag_outer;
+      t->tag_tok = d->tag_tok;
+      tagged = yasc_ntagged;
+    }
+    const int with_methods = tcc_state->yasc && !tagged; /* no methods in a tagged union */
+    if (with_methods)
+      yasc_struct_body_begin();
+    StructBody *sb = &d->sb;
+    sb->s = s;
+    sb->ps = ps;
+    sb->ad = &d->ad;
+    sb->fb = NULL;
+    sb->u = u;
+    sb->c = 0;
+    sb->flexible = 0;
+    sb->nfb = 0;
+    sb->with_methods = with_methods;
+    sb->tagged = tagged;
+    if (struct_body_depth < STRUCT_BODY_AT_MAX)
+      struct_body_at[struct_body_depth] = sb;
+    struct_body_recovering(struct_member, sb);
+    fb = sb->fb;
+    nfb = sb->nfb;
+    if (with_methods)
+      yasc_struct_body_end();
+    struct_body_depth--;
+    skip('}');
+    parse_attribute(&d->ad);
+    if (d->ad.cleanup_func)
+    {
+      tcc_warning("attribute '__cleanup__' ignored on type");
+    }
+    check_fields(type, 1);
+    check_fields(type, 0);
+    merge_symattr(&type->ref->a, &d->ad.a);
+    struct_layout(type, &d->ad);
+    if (yasc_ntagged && u == VT_STRUCT)
+      yasc_tagged_resolve(s);
+    if (nfb)
+      yasc_resolve_field_borrows(type->ref, fb, nfb);
+    tcc_free(fb);
+    fb = NULL;
+    nfb = 0;
+    yasc_methods_struct_done(s);
+    if (s->ymod & YASC_EXPORT)
+      yasc_check_export_members(s);
+    if (debug_modes)
+      tcc_debug_fix_anon(tcc_state, type);
     else
-    {
-      int tagged = 0; /* yasc_tagged[tagged - 1] */
-      if (tag_tok)
-      {
-        yasc_tagged = tcc_realloc(yasc_tagged, (yasc_ntagged + 1) * sizeof *yasc_tagged);
-        YascTagged *t = &yasc_tagged[yasc_ntagged++];
-        memset(t, 0, sizeof *t);
-        t->u = s;
-        t->outer = tag_outer;
-        t->tag_tok = tag_tok;
-        tagged = yasc_ntagged;
-      }
-      const int with_methods = tcc_state->yasc && !tagged; /* no methods in a tagged union */
-      if (with_methods)
-        yasc_struct_body_begin();
-      StructBody sb;
-      sb.s = s;
-      sb.ps = ps;
-      sb.ad = &ad;
-      sb.fb = NULL;
-      sb.u = u;
-      sb.c = 0;
-      sb.flexible = 0;
-      sb.nfb = 0;
-      sb.with_methods = with_methods;
-      sb.tagged = tagged;
-      if (struct_body_depth < STRUCT_BODY_AT_MAX)
-        struct_body_at[struct_body_depth] = &sb;
-      struct_body_recovering(struct_member, &sb);
-      fb = sb.fb;
-      nfb = sb.nfb;
-      if (with_methods)
-        yasc_struct_body_end();
-      struct_body_depth--;
-      skip('}');
-      parse_attribute(&ad);
-      if (ad.cleanup_func)
-      {
-        tcc_warning("attribute '__cleanup__' ignored on type");
-      }
-      check_fields(type, 1);
-      check_fields(type, 0);
-      merge_symattr(&type->ref->a, &ad.a);
-      struct_layout(type, &ad);
-      if (yasc_ntagged && u == VT_STRUCT)
-        yasc_tagged_resolve(s);
-      if (nfb)
-        yasc_resolve_field_borrows(type->ref, fb, nfb);
-      tcc_free(fb);
-      fb = NULL;
-      nfb = 0;
-      yasc_methods_struct_done(s);
-      if (s->ymod & YASC_EXPORT)
-        yasc_check_export_members(s);
-      if (debug_modes)
-        tcc_debug_fix_anon(tcc_state, type);
-      else
-        sym_params_track(s, members_after); /* a file-scope struct's members spill like parameters */
-    }
+      sym_params_track(s, members_after); /* a file-scope struct's members spill like parameters */
   }
   /* deprecated on the tag: after its body, which may name it */
-  attr_apply_decl_facts_at(s, &ad, tag_line);
+  attr_apply_decl_facts_at(s, &d->ad, d->tag_line);
+  tcc_free(d);
+  stk_pop(); /* out of the cleanup list as well: this definition ended normally */
 }

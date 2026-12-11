@@ -345,3 +345,57 @@ int case_licm_handed(inout int *restrict d, inout int *dst, int n)
   }
   return s;
 }
+
+/* ---- O2 in LICM: a fresh owned result's memory read in a loop ---- */
+/* hoisted: the loop stores through another pointer and calls say() */
+int case_licm_fresh(inout int *dst, int n)
+{
+  int *?owned p = malloc(32);
+  if (!p)
+    return -1;
+  p[1] = n;
+  int s = 0;
+  for (int i = 0; i < n; i++)
+  {
+    dst[i & 3] = p[1] * i;
+    s += say(i) + p[1];
+  }
+  free(p);
+  return s;
+}
+
+/* kept: handed to a call that writes it */
+int case_licm_fresh_handed(inout int *dst, int n)
+{
+  int *?owned p = malloc(32);
+  if (!p)
+    return -1;
+  p[0] = n;
+  int s = 0;
+  for (int i = 0; i < n; i++)
+  {
+    dst[i & 3] = p[0];
+    s += p[0];
+    bumpi(p);
+  }
+  free(p);
+  return s;
+}
+
+/* kept: the loop writes it through the pointer */
+int case_licm_fresh_self(inout int *dst, int n)
+{
+  int *?owned p = malloc(32);
+  if (!p)
+    return -1;
+  p[2] = n;
+  int s = 0;
+  for (int i = 0; i < n; i++)
+  {
+    dst[i & 3] = p[2];
+    s += p[2];
+    p[2] += 3;
+  }
+  free(p);
+  return s;
+}

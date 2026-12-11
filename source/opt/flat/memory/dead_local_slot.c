@@ -38,7 +38,7 @@ static int dls_writecall_is_volatile(TCCIRState *ir, int call_idx, IROperand p0)
     return 1;
   /* PARAM1 is an address only for memcpy/memmove (memset's is the fill value). */
   callee = tcc_ir_op_src1_sym(ir, &ir->compact_instructions[call_idx]);
-  return callee && ir_opt_is_memcpy_or_memmove_name(get_tok_str(callee->v, NULL)) &&
+  return callee && ir_opt_is_memcpy_or_memmove_name(ir_opt_helper_table_name(callee)) &&
          ir_opt_get_call_param_operand(ir, call_idx, 1, &p1) && tcc_ir_access_is_volatile(ir, p1);
 }
 
@@ -297,7 +297,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int sz_at_2 = -1;
@@ -512,7 +512,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
       if (sw <= 0)
         sw = irop_is_64bit(op) ? 8 : 4;
       if (op.is_complex)
-        sw *= 2;
+        sw *= irop_complex_mul(op);
       if (slr_count >= slr_cap)
       {
         slr_cap *= 2;
@@ -838,7 +838,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
             if (w <= 0)
               w = irop_is_64bit(op) ? 8 : 4;
             if (op.is_complex)
-              w *= 2;
+              w *= irop_complex_mul(op);
             dls_live_add(&lv, foff, w, i);
           }
         }
@@ -870,7 +870,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
           w = irop_is_64bit(op) ? 8 : 4;
         /* _Complex T touches 2 * sizeof(T) consecutive bytes (both halves). */
         if (op.is_complex)
-          w *= 2;
+          w *= irop_complex_mul(op);
         dls_live_add(&lv, off, w, i);
       }
     }
@@ -1021,7 +1021,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
         continue;
     }
     if (dest.is_complex)
-      width *= 2;
+      width *= irop_complex_mul(dest);
     /* Position-aware liveness: only reads after this STORE make it live; with a back-edge any overlapping read keeps it (a read may execute after the store). */
     int alive = 0;
     for (int k = 0; k < lv.n; k++)
@@ -1063,7 +1063,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
     if (width <= 0)
       continue;
     if (dest.is_complex)
-      width *= 2;
+      width *= irop_complex_mul(dest);
     if (dls_nontame_overlaps(&ts, has_unknown_deref, foff, width))
       continue;
     int alive = 0;

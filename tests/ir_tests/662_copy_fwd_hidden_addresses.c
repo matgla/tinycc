@@ -154,7 +154,7 @@ NI static int one_past_end(struct big *p, int k)
 
 /* A variable in a named section shared with code: not SHF_WRITE, but written
  * at run time (gcc rejects the mix, so the host build keeps it in .data). */
-#ifdef __TINYC__
+#if defined __TINYC__ && defined __arm__ /* x86_64's .text is not writable */
 #define CODE_SECTION __attribute__((section(".text.cfwmix")))
 #else
 #define CODE_SECTION

@@ -179,3 +179,5 @@ A libc change that caches an active pool's failed searches (measured libc
 work -22%) sits uncommitted in the `libs/libc` working tree (`malloc.c`,
 `tests/malloc_tests.c`). Successful first-fit scans still depend on the heap
 layout, so the lever above stays open.
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: Not a compiler defect: boot-to-boot noise in the first-fit free-list scan of libc malloc; the fix is a size-classed or top-chunk allocator in libs/libc malloc.c, a redesign.)

@@ -68,7 +68,7 @@ int dce_temp_worklist(IRSSAOptCtx *ctx)
       }
       if (q->op == TCCIR_OP_FUNCCALLVAL) {
         Sym *callee = tcc_ir_op_src1_sym(ctx->ir, q);
-        const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+        const char *name = ir_opt_helper_table_name(callee);
         if (name && (tcc_ir_is_pure_aeabi(name) || ir_opt_is_pure_helper_name(name) ||
                      ir_opt_is_readonly_str_helper_name(name)))
           killable = 1;

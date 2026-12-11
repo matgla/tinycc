@@ -262,6 +262,14 @@ static int vt_btype_to_irop_btype(int vt_btype)
     return IROP_BTYPE_INT8;
   case VT_SHORT:
     return IROP_BTYPE_INT16;
+  case VT_HALF:
+    /* binary16 is a 16-bit storage type: the IR sees the same width as a short
+       (its is_unsigned is forced in irop_copy_svalue_info, so a load of a half
+       zero-extends the bit image, never sign-extends it) */
+    return IROP_BTYPE_INT16;
+  case VT_BF16:
+    /* bfloat16: the same 16-bit storage image as a half */
+    return IROP_BTYPE_INT16;
   case VT_LLONG:
     return IROP_BTYPE_INT64;
   case VT_FLOAT:
@@ -273,6 +281,10 @@ static int vt_btype_to_irop_btype(int vt_btype)
     return IROP_BTYPE_STRUCT;
   case VT_FUNC:
     return IROP_BTYPE_FUNC;
+#if PTR_SIZE == 8
+  case VT_PTR: /* LP64: a pointer is a 64-bit value */
+    return IROP_BTYPE_INT64;
+#endif
   default:
     /* VT_VOID, VT_INT, VT_PTR -> INT32 */
     return IROP_BTYPE_INT32;
@@ -313,6 +325,13 @@ static inline void irop_copy_svalue_info(IROperand *op, const SValue *sv)
   /* _Bool is always unsigned (0 or 1) */
   if ((sv->type.t & VT_BTYPE) == VT_BOOL)
     op->is_unsigned = 1;
+  /* A half is its 16-bit IEEE 754 bit image: reading one is never a signed
+     16-bit integer read.  A bf16 is the same kind of image. */
+  if ((sv->type.t & VT_BTYPE) == VT_HALF || (sv->type.t & VT_BTYPE) == VT_BF16)
+    op->is_unsigned = 1;
+#if LDOUBLE_SIZE == 16 && !TCC_IR_SMALL_QUAD
+  op->ldbl = (sv->type.t & VT_BTYPE) == VT_LDOUBLE ? ((sv->type.t & VT_COMPLEX) ? 2 : 1) : 0;
+#endif
   /* Don't overwrite is_sym, is_const, or is_param - those are set by irop_make_* */
 }
 
@@ -460,8 +479,70 @@ IROperand svalue_to_iroperand(TCCIRState *ir, const SValue *sv)
    *   materialized at the use site (callsite/vstore) from the second pool entry.
    *   TODO: for now, complex double constants should already be materialized to
    *   a stack local before reaching function calls (tccgen.c handles this). */
+#ifdef TCC_TARGET_X86_64
+  if (TYPE_IS_X87_LDOUBLE(sv->type.t) && !is_complex && val_kind == VT_CONST && !is_lval)
+  {
+    /* An x87 long double constant: its 10 bytes (and 6 of padding) in
+     * .rodata, named as memory -- an immediate holds 8. */
+    Section *sec = rodata_section ? rodata_section : data_section;
+    const size_t off = section_add(sec, 16, 16);
+    if (sec->data)
+    {
+      memset(sec->data + off, 0, 16);
+      memcpy(sec->data + off, &sv->c.ld, 10);
+    }
+    CType ctype = sv->type;
+    Sym *csym = get_sym_ref(&ctype, sec, off, 16);
+    uint32_t idx = tcc_ir_pool_add_symref(ir, csym, 0, IRPOOL_SYMREF_LVAL);
+    result = irop_make_symref(vr, idx, 1, irop_bt);
+    irop_copy_svalue_info(&result, sv);
+    result.is_lval = 1;
+    goto done;
+  }
+  if (is_complex && val_kind == VT_CONST && !is_float(vt_btype) && !is_lval)
+  {
+    /* An integer complex constant too (packed little-endian in CValue, as
+     * the frontend's complex.c builds it): memory, like the floating ones. */
+    int align;
+    const int size = type_size(&sv->type, &align);
+    Section *sec = rodata_section ? rodata_section : data_section;
+    const size_t off = section_add(sec, size, align < 8 ? 8 : align);
+    if (sec->data)
+      memcpy(sec->data + off, &sv->c, size);
+    CType ctype = sv->type;
+    Sym *csym = get_sym_ref(&ctype, sec, off, size);
+    uint32_t idx = tcc_ir_pool_add_symref(ir, csym, 0, IRPOOL_SYMREF_LVAL);
+    result = irop_make_symref(vr, idx, 1, irop_bt);
+    irop_copy_svalue_info(&result, sv);
+    result.is_lval = 1;
+    goto done;
+  }
+#endif
   if (is_complex && val_kind == VT_CONST && is_float(vt_btype))
   {
+#ifdef TCC_TARGET_X86_64
+    /* x86_64 keeps a _Complex constant in .rodata and names it as memory: a
+     * MachineOperand immediate holds one value, so a complex double's
+     * imaginary half (the second pool entry) never reached the code
+     * generator, and neither loads nor calls have a register pair to put
+     * either kind in. */
+    if (!is_lval)
+    {
+      int align;
+      const int size = type_size(&sv->type, &align);
+      Section *sec = rodata_section ? rodata_section : data_section;
+      const size_t off = section_add(sec, size, align < 8 ? 8 : align);
+      if (sec->data)
+        memcpy(sec->data + off, &sv->c, size);
+      CType ctype = sv->type;
+      Sym *csym = get_sym_ref(&ctype, sec, off, size);
+      uint32_t idx = tcc_ir_pool_add_symref(ir, csym, 0, IRPOOL_SYMREF_LVAL);
+      result = irop_make_symref(vr, idx, 1, irop_bt);
+      irop_copy_svalue_info(&result, sv);
+      result.is_lval = 1;
+      goto done;
+    }
+#endif
     if (vt_btype == VT_FLOAT)
     {
       /* Float complex: the two 32-bit floats are packed into CValue.i */
@@ -539,8 +620,12 @@ IROperand svalue_to_iroperand(TCCIRState *ir, const SValue *sv)
     goto done;
   }
 
-  /* Case 6: 64-bit integer constant - pool I64 */
-  if (vt_btype == VT_LLONG && val_kind == VT_CONST)
+  /* Case 6: 64-bit integer constant - pool I64.  LP64: every long and pointer
+   * offset is a 64-bit constant, and the passes read small constants through
+   * .u.imm32 (shift counts, scales, displacements), so one that fits a signed
+   * 32-bit immediate stays inline (IMM32 sign-extends to the INT64 btype). */
+  if (vt_btype == VT_LLONG && val_kind == VT_CONST &&
+      !(PTR_SIZE == 8 && (int64_t)sv->c.i >= INT32_MIN && (int64_t)sv->c.i <= INT32_MAX))
   {
     uint32_t idx = tcc_ir_pool_add_i64(ir, (int64_t)sv->c.i);
     result = irop_make_i64(vr, idx, irop_bt);
@@ -589,7 +674,7 @@ IROperand svalue_to_iroperand(TCCIRState *ir, const SValue *sv)
 
 done:
   /* DONE: Phase 2 - Set complex type flag in IROperand */
-  result.is_complex = is_complex;
+  result.is_complex = is_complex || TYPE_IS_X87_LDOUBLE(sv->type.t);
 
   /* For STRUCT types, encode CType pool index + preserve original data in split format */
   if (irop_bt == IROP_BTYPE_STRUCT)
@@ -643,7 +728,7 @@ done:
   }
 
   /* DONE: Phase 2 - Set complex flag for all paths */
-  result.is_complex = is_complex;
+  result.is_complex = is_complex || TYPE_IS_X87_LDOUBLE(sv->type.t);
 
   /* Only a proven word-aligned access may use LDRD/STRD or LDM/STM. */
   if (result.is_lval && !is_complex)
@@ -698,8 +783,10 @@ void iroperand_to_svalue(const TCCIRState *ir, IROperand op, SValue *out)
   out->type.t = irop_btype_to_vt_btype(irop_bt);
 
   /* DONE: Phase 2 - Restore complex type flag from IROperand to SValue */
-  if (op.is_complex)
+  if (irop_is_true_complex(op))
     out->type.t |= VT_COMPLEX;
+  if (irop_is_ldouble(op))
+    out->type.t = (out->type.t & ~VT_BTYPE) | VT_LDOUBLE;
 
   /* Keep round-trips conservative: a 64-bit lvalue that was NOT proven
    * 4-byte aligned must come back marked underaligned, or a later
@@ -940,6 +1027,8 @@ int irop_compare_svalue(const TCCIRState *ir, const SValue *sv, IROperand op, co
 
 int irop_type_size(IROperand op)
 {
+  if (irop_is_ldouble(op))
+    return irop_is_true_complex(op) ? 32 : 16;
   switch (op.btype)
   {
   case IROP_BTYPE_INT8:
@@ -975,6 +1064,13 @@ int irop_type_size(IROperand op)
 int irop_type_size_align(IROperand op, int *align_out)
 {
   int align = 4; /* default alignment */
+
+  if (irop_is_ldouble(op))
+  {
+    if (align_out)
+      *align_out = 16;
+    return irop_is_true_complex(op) ? 32 : 16;
+  }
 
   switch (op.btype)
   {
@@ -1864,7 +1960,7 @@ void irop_init_phys_regs(IROperand *op)
    * capacity guard of bug_hash_map_capacity_guard survived or not with the
    * include path.  Every operand reads alike in both layouts only if these
    * bits are clear. */
-  op->reserved2 = 0;
+  op->ldbl = 0;
 #endif
 }
 
@@ -2034,6 +2130,17 @@ IROperand irop_retype_scalar(IROperand op, int btype)
 
 int32_t irop_get_imm32(const IROperand op)
 {
+#if PTR_SIZE == 8
+  /* LP64: long and pointer constants are I64 operands (pooled), which the
+   * passes read through here as a small immediate (an address offset, a
+   * shift count) -- the pool index they used to get was a wrong value. */
+  if (irop_get_tag(op) == IROP_TAG_I64 && tcc_state && tcc_state->ir)
+  {
+    int64_t *p = tcc_ir_pool_get_i64_ptr(tcc_state->ir, op.u.pool_idx);
+    if (p)
+      return (int32_t)*p;
+  }
+#endif
   return op.u.imm32;
 }
 

@@ -32,6 +32,15 @@
 #define LS_REG_TYPE_DOUBLE_SOFT 4
 #define LS_REG_TYPE_COMPLEX_FLOAT 5
 #define LS_REG_TYPE_COMPLEX_DOUBLE 6
+#define LS_REG_TYPE_COMPLEX_LDOUBLE 7 /* x86_64 _Complex long double: 32 bytes, always in memory */
+
+/* The smallest spill slot: a GPR's width.  x86_64's INT class also holds
+ * 64-bit values (tcc_ir_vreg_type_get), so every slot is 8 bytes there. */
+#ifdef TCC_TARGET_X86_64
+#define RA_GPR_SLOT 8
+#else
+#define RA_GPR_SLOT 4
+#endif
 
 /* VFP register marker */
 #define LS_VFP_REG_BASE 0x40

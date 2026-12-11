@@ -547,7 +547,7 @@ ST_FUNC void sym_params_spill_close(void)
 }
 
 /* push, without hashing */
-ST_FUNC Sym *sym_push2(Sym **ps, int v, int t, int c)
+ST_FUNC Sym *sym_push2(Sym **ps, int v, int t, tcc_size_t c)
 {
   Sym *s;
 
@@ -1390,7 +1390,7 @@ void check_shadow_params(Sym *func)
     tcc_free(ps);
 }
 
-ST_FUNC Sym *sym_push(int v, CType *type, int r, int c)
+ST_FUNC Sym *sym_push(int v, CType *type, int r, tcc_size_t c)
 {
   Sym *s, **ps;
   TokenSym *ts;
@@ -1424,11 +1424,14 @@ ST_FUNC Sym *sym_push(int v, CType *type, int r, int c)
       int is_double = (type->t & VT_BTYPE) == VT_DOUBLE || (type->t & VT_BTYPE) == VT_LDOUBLE;
       tcc_ir_set_float_type(tcc_state->ir, vreg, 1, is_double);
     }
-    /* Mark complex parameters - needs register pairs */
-    if (type->t & VT_COMPLEX)
+    /* Mark complex parameters - needs register pairs (an x87 long double:
+     * 16 bytes in memory, the same storage) */
+    if ((type->t & VT_COMPLEX) || TYPE_IS_X87_LDOUBLE(type->t))
       tcc_ir_vreg_type_set_complex(tcc_state->ir, vreg);
-    /* Mark long long parameters */
-    if ((type->t & VT_BTYPE) == VT_LLONG)
+    /* Mark long long parameters (and LP64 pointers: a parameter only a nested
+     * function reads has no 64-bit use here to widen it, and got a 4-byte
+     * home) */
+    if ((type->t & VT_BTYPE) == VT_LLONG || (PTR_SIZE == 8 && (type->t & VT_BTYPE) == VT_PTR))
     {
       tcc_ir_set_llong_type(tcc_state->ir, vreg);
     }
@@ -1436,7 +1439,7 @@ ST_FUNC Sym *sym_push(int v, CType *type, int r, int c)
   else
   {
     if (((valmask == VT_LOCAL) || (valmask == VT_LLOCAL)) && (r & VT_LVAL) && ((type->t & VT_BTYPE) != VT_STRUCT) &&
-        !(type->t & (VT_ARRAY | VT_VLA | VT_COMPLEX)))
+        !(type->t & (VT_ARRAY | VT_VLA | VT_COMPLEX)) && !TYPE_IS_X87_LDOUBLE(type->t))
     {
       vreg = tcc_ir_get_vreg_var(tcc_state->ir);
       /* Set the variable's stack offset so LEA operations can find it */
@@ -1463,8 +1466,8 @@ ST_FUNC Sym *sym_push(int v, CType *type, int r, int c)
       {
         tcc_ir_vreg_type_set_complex(tcc_state->ir, vreg);
       }
-      /* Mark long long variables */
-      if ((type->t & VT_BTYPE) == VT_LLONG)
+      /* Mark long long variables (and LP64 pointers) */
+      if ((type->t & VT_BTYPE) == VT_LLONG || (PTR_SIZE == 8 && (type->t & VT_BTYPE) == VT_PTR))
       {
         tcc_ir_set_llong_type(tcc_state->ir, vreg);
       }
@@ -1710,7 +1713,7 @@ ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep)
            In IR mode, the label position is recorded as an IR instruction index
            (s->jind) BEFORE DCE/IR compaction, so we must translate it using the
            original-index mapping.
-           Also set Thumb bit (+1) so computed goto uses correct state.
+           Also set the Thumb bit (TCC_FUNC_ADDR_BIAS) so computed goto stays in Thumb state.
 
            Note: s->c can be:
            - -3: LABEL_ADDR_TAKEN marker, need to reset to 0 for put_extern_sym to create symbol
@@ -1734,7 +1737,7 @@ ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep)
            * belongs to the label's block), or deleted -- and the next original
            * index need not be the next instruction any more (an unrolled
            * loop's copies carry fresh ones, so it skipped the whole body). */
-          put_extern_sym(s, cur_text_section, lir->ir_to_code_mapping[label_at] + 1, 1);
+          put_extern_sym(s, cur_text_section, lir->ir_to_code_mapping[label_at] + TCC_FUNC_ADDR_BIAS, 1);
         }
         else if (tcc_state->ir && tcc_state->ir->orig_ir_to_code_mapping && s->jind >= 0 &&
             s->jind < tcc_state->ir->orig_ir_to_code_mapping_size)
@@ -1753,14 +1756,14 @@ ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep)
               }
             }
           }
-          put_extern_sym(s, cur_text_section, off + 1, 1);
+          put_extern_sym(s, cur_text_section, off + TCC_FUNC_ADDR_BIAS, 1);
         }
         else if (tcc_state->ir && tcc_state->ir->ir_to_code_mapping && s->jind >= 0 &&
                  s->jind < tcc_state->ir->ir_to_code_mapping_size)
         {
           /* Backward-compatible fallback for older IR mapping */
           uint32_t off = tcc_state->ir->ir_to_code_mapping[s->jind];
-          put_extern_sym(s, cur_text_section, off + 1, 1);
+          put_extern_sym(s, cur_text_section, off + TCC_FUNC_ADDR_BIAS, 1);
         }
         else
         {

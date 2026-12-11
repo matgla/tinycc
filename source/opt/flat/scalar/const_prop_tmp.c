@@ -389,9 +389,15 @@ static int cpt_try_cmp_setif_fold(CPTCtx *c, int i)
 {
   TCCIRState *ir = c->ir;
   IRQuadCompact *q = &ir->compact_instructions[i];
-  if (q->op != TCCIR_OP_CMP || i + 1 >= c->n)
+  if (q->op != TCCIR_OP_CMP)
     return 0;
-  IRQuadCompact *next_q = &ir->compact_instructions[i + 1];
+  /* The folded SETIF is the only instruction that may read these flags: a second
+   * consecutive reader would read the flags of whatever compare came before this
+   * one, once this CMP is gone. */
+  int use_idx = ir_opt_flag_consumer(ir, i);
+  if (use_idx < 0)
+    return 0;
+  IRQuadCompact *next_q = &ir->compact_instructions[use_idx];
   if (next_q->op != TCCIR_OP_SETIF)
     return 0;
   IROperand cs1 = tcc_ir_op_get_src1(ir, q);
@@ -407,8 +413,8 @@ static int cpt_try_cmp_setif_fold(CPTCtx *c, int i)
     return 0;
   q->op = TCCIR_OP_NOP;
   next_q->op = TCCIR_OP_ASSIGN;
-  tcc_ir_set_src1_imm32(ir, i + 1, result, irop_get_btype(setif_src1));
-  tcc_ir_set_src2_none(ir, i + 1);
+  tcc_ir_set_src1_imm32(ir, use_idx, result, irop_get_btype(setif_src1));
+  tcc_ir_set_src2_none(ir, use_idx);
   return 1;
 }
 
@@ -418,15 +424,19 @@ static int cpt_try_softfp_cmp_fold(CPTCtx *c, int i, int *out_continue)
   TCCIRState *ir = c->ir;
   IRQuadCompact *q = &ir->compact_instructions[i];
   *out_continue = 0;
-  if (q->op != TCCIR_OP_FUNCCALLVOID || i + 1 >= c->n)
+  if (q->op != TCCIR_OP_FUNCCALLVOID)
     return 0;
-  IRQuadCompact *next_q = &ir->compact_instructions[i + 1];
+  /* The call is what sets the flags here; the same second-reader rule applies. */
+  int use_idx = ir_opt_flag_consumer(ir, i);
+  if (use_idx < 0)
+    return 0;
+  IRQuadCompact *next_q = &ir->compact_instructions[use_idx];
   if (next_q->op != TCCIR_OP_JUMPIF && next_q->op != TCCIR_OP_SETIF)
     return 0;
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
   if (!callee)
     return 0;
-  const char *fn = get_tok_str(callee->v, NULL);
+  const char *fn = ir_opt_helper_table_name(callee);
   int is_fcmp = fn && ir_opt_name_in(fn, "__aeabi_cfcmple\0__aeabi_cfcmpeq\0");
   int is_dcmp = fn && ir_opt_name_in(fn, "__aeabi_cdcmple\0__aeabi_cdcmpeq\0");
   if (!is_fcmp && !is_dcmp)
@@ -454,7 +464,7 @@ static int cpt_try_softfp_cmp_fold(CPTCtx *c, int i, int *out_continue)
     {
       IROperand jmp_dest = tcc_ir_op_get_dest(ir, next_q);
       next_q->op = TCCIR_OP_JUMP;
-      tcc_ir_set_dest(ir, i + 1, jmp_dest);
+      tcc_ir_set_dest(ir, use_idx, jmp_dest);
     }
     else
       next_q->op = TCCIR_OP_NOP;
@@ -462,8 +472,8 @@ static int cpt_try_softfp_cmp_fold(CPTCtx *c, int i, int *out_continue)
     return 1;
   }
   next_q->op = TCCIR_OP_ASSIGN;
-  tcc_ir_set_src1_imm32(ir, i + 1, result, irop_get_btype(cond));
-  tcc_ir_set_src2_none(ir, i + 1);
+  tcc_ir_set_src1_imm32(ir, use_idx, result, irop_get_btype(cond));
+  tcc_ir_set_src2_none(ir, use_idx);
   /* bump gen before recording so the new const survives this call's block boundary */
   c->current_gen++;
   int32_t dv = tcc_ir_op_dest_vreg(ir, next_q);
@@ -497,7 +507,33 @@ static void cpt_track_tmp_def(CPTCtx *c, int i)
   if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_CVT_FTOF) && irop_is_immediate(cur_src1) &&
       cpt_const_survives_operand(irop_get_imm64_ex(ir, cur_src1), dest))
   {
-    tci_set(&c->tmp_info[pos], c->current_gen, ir_opt_fit_const_to_operand(irop_get_imm64_ex(ir, cur_src1), dest));
+    int64_t v = irop_get_imm64_ex(ir, cur_src1);
+    /* A float<->double CVT_FTOF changes the bits: record the converted
+     * constant, not the source's (x86_64 converts inline, so a
+     * float argument to printf reached the call as raw float bits). */
+    if (q->op == TCCIR_OP_CVT_FTOF && irop_get_btype(cur_src1) != irop_get_btype(dest))
+    {
+      if (irop_get_btype(cur_src1) == IROP_BTYPE_FLOAT32 && irop_get_btype(dest) == IROP_BTYPE_FLOAT64)
+      {
+        union { uint32_t u; float f; } a = {(uint32_t)v};
+        union { uint64_t u; double d; } b;
+        b.d = (double)a.f;
+        v = (int64_t)b.u;
+      }
+      else if (irop_get_btype(cur_src1) == IROP_BTYPE_FLOAT64 && irop_get_btype(dest) == IROP_BTYPE_FLOAT32)
+      {
+        union { uint64_t u; double d; } a = {(uint64_t)v};
+        union { uint32_t u; float f; } b;
+        b.f = (float)a.d;
+        v = (int64_t)b.u;
+      }
+      else
+      {
+        c->tmp_info[pos].gen = 0;
+        return;
+      }
+    }
+    tci_set(&c->tmp_info[pos], c->current_gen, ir_opt_fit_const_to_operand(v, dest));
   }
   else
     c->tmp_info[pos].gen = 0;

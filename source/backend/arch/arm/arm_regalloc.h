@@ -22,5 +22,5 @@
 
 #include "source/ir/regalloc.h"
 
-const RegAllocTarget *arm_get_regalloc_target(void);
+#define arm_get_regalloc_target tcc_gen_machine_regalloc_target
 

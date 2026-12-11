@@ -9,5 +9,5 @@ line 73
 here main 74
 pick 76 76
 copy 77 78 main
-sizeof 8
+sizeof 2
 ptr 5

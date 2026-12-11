@@ -478,8 +478,12 @@ int tcc_ir_opt_alloca_load_fwd(TCCIRState *ir)
       continue;
     int32_t slot = irop_get_stack_offset(save_dest);
 
+    /* Skip the dead_vla_struct NOPs, but stop at a jump target: control flow
+     * entering a NOP between the SP_SAVE and the LOAD would skip the
+     * (rewritten) SP_SAVE, leaving the vreg undefined at that point. */
     int j = i + 1;
-    while (j < n && ir->compact_instructions[j].op == TCCIR_OP_NOP)
+    while (j < n && ir->compact_instructions[j].op == TCCIR_OP_NOP &&
+           !ir->compact_instructions[j].is_jump_target)
       j++;
     if (j >= n)
       continue;

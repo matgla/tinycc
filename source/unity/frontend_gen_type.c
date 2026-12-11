@@ -3,6 +3,7 @@
 #undef FE_CONV_WARN
 #include "../frontend/gen/type/cast.c"
 #undef ALLOW_SUBTYPE_ACCESS
+#undef CPLX_CVT_I
 #undef gen_cvt_itof1
 #include "../frontend/gen/type/size.c"
 #include "../frontend/gen/type/yasc_cast.c"

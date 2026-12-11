@@ -78,9 +78,15 @@ int dtz_try_region(TCCIRState *ir, int start, int end, int header_idx,
     if (cond_tok != 0x9c) /* TOK_LT (<S) */
       continue;
 
-    limit_val = (int)tcc_ir_op_src2_imm(ir, q);
-    if (limit_val <= 0)
+    /* The new init is written as an INT32 immediate: a 64-bit limit (e.g.
+     * 4294967301) truncated through an int passes the positivity test as its
+     * low 32 bits and the countdown starts there (docs/bugs/
+     * dtz-limit-truncated-to-int32.md), so the limit must fit a positive
+     * int32 at the counter's comparison width. */
+    int64_t limit64 = tcc_ir_op_src2_imm(ir, q);
+    if (limit64 <= 0 || limit64 > INT32_MAX)
       continue;
+    limit_val = (int32_t)limit64;
 
     be_cmp_idx = i;
     be_jmpif_idx = jq_idx;
@@ -221,6 +227,14 @@ int dtz_try_region(TCCIRState *ir, int start, int end, int header_idx,
       if (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == iv_vr)
         other_uses++;
       if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == iv_vr)
+        other_uses++;
+      /* A second definition of the counter in the live range (`i = 7` in the
+       * body, a store to its slot) is not a source use, but the countdown
+       * rewrite exits at i == 0 from whatever value the body left in the
+       * counter, so the trip count changes (docs/bugs/
+       * dtz-ignores-write-to-counter-in-body.md). init_idx and the latch are
+       * skipped above; anything else that defines iv_vr rejects the rewrite. */
+      if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == iv_vr)
         other_uses++;
     }
 

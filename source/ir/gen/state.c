@@ -67,6 +67,9 @@ static void tcc_ir_clear_live_intervals(TCCIRState *ir)
   tcc_free(ir->remat_imm);
   ir->remat_imm = NULL;
   ir->remat_imm_size = 0;
+  tcc_free(ir->hoisted_addr);
+  ir->hoisted_addr = NULL;
+  ir->hoisted_addr_n = ir->hoisted_addr_cap = 0;
   ir->temporary_variables_live_intervals =
       (IRLiveInterval *)tcc_mallocz(sizeof(IRLiveInterval) * IR_TEMP_INTERVAL_INIT_SIZE);
   tcc_ir_init_interval_starts(ir->temporary_variables_live_intervals, IR_TEMP_INTERVAL_INIT_SIZE);
@@ -272,6 +275,9 @@ void tcc_ir_free(TCCIRState *ir)
   tcc_free(ir->remat_imm);
   ir->remat_imm = NULL;
   ir->remat_imm_size = 0;
+  tcc_free(ir->hoisted_addr);
+  ir->hoisted_addr = NULL;
+  ir->hoisted_addr_n = ir->hoisted_addr_cap = 0;
   if (ir->parameters_live_intervals != NULL)
   {
     tcc_free(ir->parameters_live_intervals);

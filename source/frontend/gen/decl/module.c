@@ -1877,8 +1877,9 @@ void yasc_member_alias_decl(Sym *st)
    the access goes on through it */
 void yasc_member_alias_use(CType *t)
 {
-  int cumofs, i;
-  if ((t->t & VT_BTYPE) != VT_STRUCT || !t->ref || tok < TOK_UIDENT || find_field(t, tok | SYM_FIELD, &cumofs))
+  tcc_size_t cumofs;
+  int i;
+  if ((t->t & VT_BTYPE) != VT_STRUCT || !t->ref || tok < TOK_UIDENT || find_field(t, tok | SYM_FIELD, &cumofs, NULL))
     return;
   for (i = 0; i < yasc_nb_member_aliases; i++)
     if (yasc_malias_tag[i] == t->ref && yasc_malias_name[i] == tok)
@@ -3141,7 +3142,7 @@ static void yasc_qconst_twin(TokenString *out, int v, int from, int qpos, int en
   }
 
   cstr_new(&t);
-  cstr_printf(&t, "\n#if __STDC_VERSION__ >= 202311L && !defined(__cplusplus)\n");
+  cstr_printf(&t, "\n#if __STDC_VERSION__ > 201710L && !defined(__cplusplus)\n");
   cstr_ccat(&t, 0);
   tok_str_add(out, yasc_craw_tok());
   cv.str.data = t.data;
@@ -5071,7 +5072,7 @@ void yasc_ymi_compiler_id(char *buf, int size)
 {
   TCCState *s1 = tcc_state;
   snprintf(buf, size, "tcc %s ptr%d long%d ld%d uc%d fabi%d", TCC_VERSION, PTR_SIZE, LONG_SIZE, LDOUBLE_SIZE,
-           s1->char_is_unsigned, s1->float_abi);
+           s1->char_is_unsigned, TCC_FP_ABI_ID(s1));
 }
 
 /* The token stream: punctuators and value tokens as they are (values in
@@ -5129,6 +5130,8 @@ static void yasc_ymi_tokens(YBuf *strings, uint32_t *nb_strings, YBuf *words, ui
 #endif
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CBITINT:
+    case TOK_CUBITINT:
       yb_u32(words, (uint32_t)cv.i), yb_u32(words, (uint32_t)(cv.i >> 32)), count += 2;
       break;
     case TOK_CDOUBLE:
@@ -7138,6 +7141,21 @@ static char *yasc_ymi_find(TCCState *s1, const char *name)
   return found;
 }
 
+/* PATH (yasc_ymi_find's) is on a system include path: an installed library's
+   interface, a system header as its C header is -- its functions are
+   func_sys_decl (they write their own globals only: -Wlifetime keeps what it
+   knows of the program's across a call to free) */
+static int yasc_ymi_sys(TCCState *s1, const char *path)
+{
+  for (int i = 0; path && i < s1->nb_sysinclude_paths; i++)
+  {
+    size_t n = strlen(s1->sysinclude_paths[i]);
+    if (n && !strncmp(path, s1->sysinclude_paths[i], n) && path[n] == '/')
+      return 1;
+  }
+  return 0;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Interfaces built on demand: `import a.b;` with a/b.ymi missing, from another
  * compiler or format, or older than its source a/b.yc stops the compile; the
@@ -7500,6 +7518,8 @@ static TokenString *yr_tokens(YRead *r, int *ids, uint32_t nb_ids)
 #endif
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CBITINT:
+    case TOK_CUBITINT:
     {
       uint64_t lo = yr_u32(r);
       cv.i = lo | (uint64_t)yr_u32(r) << 32;
@@ -8078,6 +8098,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
      headers it includes are what they are */
   tcc_yasc_mark_file(s1, fr->src[0] ? fr->src : fr->path);
   tcc_open_bf(s1, fr->src[0] ? fr->src : fr->path, fr->text.size);
+  file->sys = yasc_ymi_sys(s1, fr->path);
   memcpy(file->buffer, fr->text.data, fr->text.size);
   cstr_free(&fr->text);
   cstr_new(&fr->text);

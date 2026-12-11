@@ -203,8 +203,9 @@ static int ym_method_symbol(int tag, int name)
  * itself ends a last member that has no ';' and is not part of it.
  *
  * The member declares a function when, at level 0 and before any ':' or '=',
- * a '(' follows an identifier that is not a typedef name nor a tag: `int
- * len(void)`, but not `int (*fp)(void)`, `T (x)` or `struct s (*f)(void)`. */
+ * a '(' follows an identifier that is not a type name nor a tag: `int
+ * len(void)`, but not `int (*fp)(void)`, `T (x)`, `bool (*f)(void)` or
+ * `struct s (*f)(void)`. */
 
 typedef struct MemberScan
 {
@@ -215,9 +216,13 @@ typedef struct MemberScan
 #define MS_END 1   /* the member ends with this token */
 #define MS_CLOSE 2 /* this token closes the struct: not the member's */
 
-static int ms_typedef_name(int t)
+/* a typedef name, or bool: an identifier btype.c reads as a type in yasc */
+static int ms_type_name(int t)
 {
-  Sym *s = sym_find(t);
+  Sym *s;
+  if (tok_is_ident(t, "bool", 4))
+    return 1;
+  s = sym_find(t);
   return s && (s->type.t & VT_TYPEDEF);
 }
 
@@ -262,7 +267,7 @@ static int ms_feed(MemberScan *m, int t, int *name_now)
                       (m->prev == TOK_takes && m->prev2 != TOK_view) || m->prev == TOK_owned ||
                       m->prev == TOK_c_api;
       if (!m->no_name && !m->name && !qualifier && m->prev >= TOK_UIDENT && m->prev2 != TOK_STRUCT &&
-          m->prev2 != TOK_UNION && m->prev2 != TOK_ENUM && !ms_typedef_name(m->prev))
+          m->prev2 != TOK_UNION && m->prev2 != TOK_ENUM && !ms_type_name(m->prev))
       {
         m->name = m->prev;
         *name_now = 1;
@@ -401,7 +406,8 @@ int yasc_method_member(Sym *tag)
 /* TAG's body is complete: no field may share a method's name */
 void yasc_methods_struct_done(Sym *tag)
 {
-  int i, cumofs;
+  int i;
+  tcc_size_t cumofs;
   CType t;
 
   if (!(tag->ymod & YASC_HAS_METHODS))
@@ -409,7 +415,7 @@ void yasc_methods_struct_done(Sym *tag)
   t.t = tag->type.t;
   t.ref = tag;
   for (i = 0; i < ym_nb_pending; i++)
-    if (ym_pending[i].tag == tag && find_field(&t, ym_pending[i].name | SYM_FIELD, &cumofs))
+    if (ym_pending[i].tag == tag && find_field(&t, ym_pending[i].name | SYM_FIELD, &cumofs, NULL))
       tcc_error("struct %s: '%s' is both a field and a method", get_tok_str(ym_tag_tok(tag), NULL),
                 get_tok_str(ym_pending[i].name, NULL));
 }

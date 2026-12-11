@@ -157,6 +157,44 @@ def test_unsafe_keeps_a_local_a_view(tmp_path):
     assert "t.c:11: error: plain pointer in yasc: 'p' owns what it points at, say owned" in proc.stderr, proc.stderr
 
 
+COND_LOCAL = """\
+void free(drop void *?owned p);
+char *?owned(free) make(void);
+int use(char *s);
+int f(int k) {
+  char *?owned a = make();
+  char *?owned b = make();
+  const char *?name = a != nullptr ? a : b;
+  const char *?other = k ? (k > 1 ? a : b) : a;
+  int r = name != nullptr ? use(name) : 0;
+  if (other != nullptr) r += use(other);
+  free(a);
+  free(b);
+  return r;
+}
+void g(int k) { char *?p = k ? make() : make(); free(p); }
+void h(int k) { char *?owned a = make(); char *?p = k ? a : make(); free(p); }"""
+
+
+def test_conditional_of_owned_locals_is_a_view(tmp_path):
+    """`c ? a : b` of two owned variables is a view of one of them, as `a`
+    alone is (yasvi editor_man_under_cursor); an arm that is an owned result
+    (`c ? make() : make()`, also beside a variable) still makes the local its
+    owner"""
+    proc = _compile(tmp_path, COND_LOCAL, "-std=yasc")
+    assert "'name' owns" not in proc.stderr, proc.stderr
+    assert "'other' owns" not in proc.stderr, proc.stderr
+    assert "t.c:15: error: plain pointer in yasc: 'p' owns what it points at, say owned" in proc.stderr, proc.stderr
+    assert "t.c:16: error: plain pointer in yasc: 'p' owns what it points at, say owned" in proc.stderr, proc.stderr
+    # and with the flow checks on, f alone is clean
+    only_f = "\n".join(COND_LOCAL.splitlines()[:14])
+    proc = subprocess.run(
+        [str(TCC), "-Wno-missing-prototypes", *INCLUDE_FLAGS, "-std=yasc", "-fsyntax-only", "-x", "c", "-"],
+        input=only_f + "\n", capture_output=True, text=True,
+    )
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
+
+
 FOR_INIT = """\
 char *?borrows(s) next(char *?s);
 void free(drop void *?owned p);

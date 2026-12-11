@@ -173,7 +173,7 @@ static int cfw_copy_helper_align(TCCIRState *ir, IRQuadCompact *call)
   if (irop_get_tag(callee) != IROP_TAG_SYMREF)
     return 0;
   Sym *sym = irop_get_sym_ex(ir, callee);
-  const char *name = sym ? get_tok_str(sym->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(sym);
   for (unsigned k = 0; name && k < sizeof names / sizeof names[0]; k++)
     if (!strcmp(name, names[k]))
     {
@@ -1108,6 +1108,37 @@ static void cfw_mark_cover(Cfw *c, int ci, int lo, int len, uint8_t *cover, int8
   tcc_free(pad);
 }
 
+/* Could the copy helper CALL `j`, which reads S+k as its source, write bytes
+ * of that source? Forwarding a read of D to S moves the source of `j` to S+k:
+ * when its destination overlaps that range the helper's result is not defined
+ * (memcpy), and the forwarded read sees bytes the copy wrote.  memmove is
+ * defined for overlap, so it never clashes. */
+static int cfw_copy_src_clash(Cfw *c, int j, const CfwSrc *src, int k)
+{
+  TCCIRState *ir = c->ir;
+  IRQuadCompact *q = &ir->compact_instructions[j];
+  Sym *callee = tcc_ir_op_src1_sym(ir, q);
+  const char *cname = ir_opt_helper_table_name(callee);
+  if (cname && strstr(cname, "memmove"))
+    return 0;
+  if (c->copy_param[3 * j] < 0)
+    return 1;
+  const int len = c->copy_len[j];
+  int off;
+  if (cfw_frame_addr(c, tcc_ir_op_get_src1(ir, &ir->compact_instructions[c->copy_param[3 * j]]), &off))
+  {
+    /* A frame destination: its bytes and S's (a frame object or a symbol) are
+     * known; a pointer S may point into it only where it escaped. */
+    if (src->is_frame)
+      return off < src->off + k + len && src->off + k < off + len;
+    if (src->is_sym)
+      return 0;
+    return cfw_escaped(c, off, off + len);
+  }
+  /* An unknown destination: the clobber rule for a call with a pointer destination. */
+  return src->is_sym ? !src->rodata : !src->is_frame || (src->esc && src->esc[j]);
+}
+
 /* Try the copy at CALL `ci`.  Returns the number of rewrites. */
 static int cfw_copy(Cfw *c, int ci)
 {
@@ -1259,6 +1290,13 @@ static int cfw_copy(Cfw *c, int ci)
     const int escaped = desc && desc[x->at];
     if (!av || escaped || !where_ok || x->kind == CFA_READ || base_out || x->lo < d || x->hi > d + len ||
         nreads == CFW_MAX_READS)
+    {
+      kept = 1;
+      continue;
+    }
+    /* A copy that reads D as its source: its source moves to S+k, which its own
+     * destination must not overlap. */
+    if (x->kind == CFA_COPY_SRC && cfw_copy_src_clash(c, x->at, &src, x->lo - d))
     {
       kept = 1;
       continue;
@@ -1781,7 +1819,8 @@ static int cfw_relay(Cfw *c, int ci)
                         ? tcc_ir_op_src1_sym(ir, q)
                         : NULL;
       int off;
-      stop = !found || !callee || !strstr(get_tok_str(callee->v, NULL), "memmove") ||
+      const char *cname = ir_opt_helper_table_name(callee);
+      stop = !found || !cname || !strstr(cname, "memmove") ||
              !cfw_frame_addr(c, tcc_ir_op_get_src1(ir, &ir->compact_instructions[c->copy_param[3 * i]]), &off);
       last = 1; /* no write before it may move: it could read that */
     }

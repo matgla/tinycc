@@ -2,6 +2,7 @@ import pytest
 import re
 from pathlib import Path
 from cross_includes import INCLUDE_FLAGS
+from tcc_target import TEST_TARGET
 from qemu_run import run_test, compile_testcase, CompileConfig, prepare_test, ASAN_ENABLED, VALGRIND_ENABLED
 
 
@@ -79,6 +80,7 @@ TEST_FILES = [
     ("bug_addrof_local_copy_reload.c", 0),
     ("bug_o0_frame_floor_end_pointer.c", 0),
     ("bug_narrow_store_addr_wide_read.c", 0),
+    ("bug_load_cse_wide_after_byte_store.c", 0),
     ("bug_clt_one_past_end_escape.c", 0),
     ("bug_derived_iv_memory_base.c", 0),
     ("bug_ptr_local_fwd_multidef_copy.c", 0),
@@ -107,6 +109,11 @@ TEST_FILES = [
     # counter-exit-value +K fixup, chained loops on one counter, and the two
     # declination shapes (counter read in body / after loop without fixup).
     ("904_decrement_to_carry.c", 0),
+    # ssa:decrement_to_carry with a counter redefinition on only one path out
+    # of the loop: it must not hide the read of the loop's exit value (the +K
+    # fixup at the common exit), nor be placed where a break out of the loop or
+    # an exit block shared with the other arm would run it on the wrong paths.
+    ("bug_dtc_exit_redef_after_loop.c", 0),
     # flag-neutral windows between a compare and its branch (setif window
     # fuse, two-register remat) and the u8 stack-passed needle param
     # (ra:stack_param_promote narrow widths).
@@ -248,6 +255,8 @@ TEST_FILES = [
 
     # Pure function hoisting tests (LICM optimization)
     ("100_pure_func_strlen.c", 0),
+    # boot.S copies orphan data sections too (section(".foo") = 5 read 0)
+    ("harness_custom_section_data.c", 0),
     ("101_pure_func_abs.c", 0),
     ("102_pure_func_strcmp.c", 0),
     ("103_pure_func_multiple.c", 0),
@@ -413,6 +422,7 @@ TEST_FILES = [
     # store base) keeps the stores that fill it: dse's write-only addr-TMP scan
     # must not treat a memory read's dest as that address
     ("bug_dse_indexed_load_base_read.c", 0),
+    ("bug_add_imm_fusion_base_rewritten.c", 0),
 
     # const_memcpy_to_dest must not drop a local buffer's const fill when a
     # read reaches it through a pointer the isolation scan cannot resolve
@@ -441,6 +451,8 @@ TEST_FILES = [
     ("bug_split_byval_param_word_vregs.c", 0),
     # byte/halfword field stores over a zero-filled local word fold into it
     ("test_slot_const_store_fold.c", 0),
+    # the fold must not cross a read of the word through a pointer to the slot
+    ("bug_slot_const_fold_load_through_ptr.c", 0),
     # a function only forwarding its parameters becomes a branch to the callee
     ("test_pure_forward.c", 0),
     # struct stack parts of 3-7 words copied by LDM/STM
@@ -533,6 +545,10 @@ TEST_FILES = [
     # cmp_expr_fold folds (x + K) == (x + K) to true when x was reassigned
     # between the two adds: the fallback only compared base vregs, pre-SSA.
     ("bug_cmp_expr_fold_base_redef.c", 0),
+
+    # cmp_expr_fold / const_prop_tmp remove a CMP and rewrite only the SETIF after
+    # it: a second SETIF reading the same flags then reads an older test.
+    ("bug_cmp_setif_fold_second_setif.c", 0),
 
     # SL-FWD multi-pred merge alias bug: inlined callee conditionally writes
     # through caller's stack ptr; caller post-call read must NOT forward the
@@ -889,6 +905,11 @@ TEST_FILES = [
     ("bug_u64_zero_high_shift.c", 0),
     ("bug_tu_vreg_map_overflow_loses_escape.c", 0),
     ("bug_u64_known_high_word.c", 0),
+    # Phi copies took orig_index 0 and with it instruction 0's zero_half64
+    # annotation: a dead high word there skipped the copies' high-word moves.
+    ("bug_phi_copy_orig_index_alias.c", 0),
+    # The same through a load the CSE passes insert (gsym_cse_insert_before).
+    ("bug_cse_insert_orig_index_alias.c", 0),
 
     # `(v64 >> k) & mask` with k >= 32 as one UBFX on the high word -- every
     # accessor in lib/fp/soft/soft_common.h.  Sweeps every count and width, and
@@ -1048,6 +1069,73 @@ TEST_FILES = [
     ("test_switch_simple.c", 0),
     ("test_switch_small.c", 0),  # Only 3 cases - won't trigger jump table
     ("test_switch_return.c", 0),  # Switch with direct return from each case (TBH backward targets)
+    ("911_switch_table_values.c", 0),  # jump + value tables, LP64 results kept off 32-bit value tables
+    ("912_lea_of_hoisted_global.c", 0),  # LEA of a vreg (global_addr_hoist) is its value
+    ("913_nested_chain_lp64.c", 0),  # nested functions: chain slot width, trampolines, FUNC params
+    ("914_nested_nonlocal_goto.c", 0),  # goto from nested functions to the parent's __label__
+    ("915_builtin_apply_return_slot.c", 0),  # __builtin_return reads the apply result slot directly
+    ("916_narrow_temp_register_image.c", 0),  # a narrow TEMP's image passes through copies (known_ext)
+    ("917_narrow_to_llong_sign.c", 0),  # char/short -> long long keeps the sign in the high word (pr59747)
+    ("918_fp_compare_chains.c", 0),  # FP branch chains on one operand pair decide later branches, NaN-correct
+    ("919_zext_compare_ranges.c", 0),  # 64-bit compares of a ranged zero-extended int (20041114-1)
+    ("920_chk_size_t_bound.c", 0),  # a bounded 64-bit length keeps a fortified copy unchecked (memmove-chk)
+    ("921_gnu_cond_omitted_middle.c", 0),  # `cond ?: b` over a compare / || chain yields the 0/1 (pr68249)
+    ("922_complex_calls_and_compares.c", 0),  # small complex results, int-vs-float complex compares, in-place sums
+    ("923_complex_negate.c", 0),  # -z negates both parts; ~*p / -*p through a pointer
+    ("924_long_double_x87.c", 0),  # long double / _Complex long double (x87 on x86_64)
+    ("925_complex_mixed_widths.c", 0),  # complex arithmetic across float/double/long double, constants, parts of rvalues
+    ("926_vla_member_layout.c", 0),  # struct with VLA-of-VLA members: alignment, later members, sizeof, offset 0 member
+    ("927_sum_idiom_reductions.c", 0),  # x86_64 ssa:sum_idiom: char/short/int reduction loops -> SSE2 helpers; non-matches stay loops
+    ("928_memcpy_const_inline.c", 0),  # x86_64: constant memcpy 16..512 inlined as movdqu with an overlapping tail
+    ("929_vectorize_loops.c", 0),  # x86_64: loops vectorized into SSE2 loops (opt/flat/loop/vectorize.c), overlap checks
+    ("930_vectorize_shapes.c", 0),  # x86_64 vectorizer: body-local variables, cloned invariant arithmetic, stack-passed invariants
+    ("931_vectorize_narrow.c", 0),  # x86_64 vectorizer: char/short loops in 16/8 lanes, scalar where the int values matter
+    ("932_vectorize_select.c", 0),  # x86_64 vectorizer: if-converted loops (max/min/abs/clamp), guarded loads and conditional stores stay scalar
+    ("933_vectorize_fcmp.c", 0),  # x86_64 vectorizer: FP compares (cmpps/cmppd) with NaN semantics
+    ("934_sdiv_pow2_mod.c", 0),  # signed / and % by +-2^n, int and long long, without a divide or a __divdi3/__moddi3 call
+    ("935_vectorize_widen.c", 0),  # x86_64 vectorizer: int lanes over char/short memory, casts re-extended, char loops needing int values
+    ("936_vectorize_pointers.c", 0),  # x86_64 vectorizer: pointer-walking and count-down loops (n--, p < end, p != end), pointers advanced after
+    ("937_vectorize_distance.c", 0),  # x86_64 vectorizer: same-array distances decided statically (read-ahead, >= lanes), near flow deps checked
+    ("938_x86_store_postinc.c", 0),  # x86_64: *p = ..; ++p no longer fused into STORE_POSTINC (no hook: the compiler aborted)
+    ("939_atexit_link.c", 0),  # atexit handlers in order; x86_64: links against glibc libc_nonshared.a (empty-note type conflict)
+    ("940_mem_helpers.c", 0),  # memmove/bcopy/mempcpy/memcmp helpers: every length and overlap (x86_64: SSE2 in libtcc1)
+    ("941_vrp_ranges.c", 0),  # ssa:vrp relations + loop induction: signed /2^n and %2^n of non-negative values, sext, folds
+    ("942_vrp_no_assumption.c", 0),  # ssa:vrp negatives: wrap, unsigned/signed mixes, loop-modified, address-taken, volatile
+    ("943_vrp_upper_relations.c", 0),  # ssa:vrp upper bounds: register compares bound each side, rotated-loop phis, clamp merges
+    ("944_vrp_midpoint.c", 0),  # ssa:vrp midpoints x+(y-x)/2^k, (x+y)/2, (x+y)>>1 lie in [x, y]: binary-search checks fold
+    ("945_vrp_symbolic_bounds.c", 0),  # ssa:vrp symbolic a <= b + c: hi <= n - 1 by induction, chained relations, selects
+    ("946_vrp_div_mod_below.c", 0),  # ssa:vrp x % k -> x, x / k -> 0 for 0 <= x < k (constant, register, unsigned >= 2^31)
+    ("947_vrp_minmax.c", 0),  # ssa:vrp min/max selects fold under a non-strict a <= b (relation, ranges, symbolic)
+    ("948_vrp_upper_negative.c", 0),  # ssa:vrp upper-bound negatives: one case per rule where the fact does not hold
+    ("960_loop_unroll_partial.c", 0),  # ssa:loop_unroll_partial: runtime-trip loops over trip counts 0..k+1, steps, wraps, bounds written in the body
+    ("961_loop_unroll_inner.c", 0),  # ssa:loop_unroll: a constant-trip loop nested in another (matmul's 4-trip k loop) unrolls; 9 trips stay a loop
+    ("962_licm_addr_taken_var_write.c", 0),  # ra:licm: a write to an address-taken local is a memory write; *p stays in the loop
+    ("963_unroll_countdown.c", 0),  # ssa:loop_unroll_partial: count-down loops tested against zero (n--, --n, n-- > 0), the counter after the loop
+    ("964_unroll_pointer_walk.c", 0),  # ssa:loop_unroll_partial: pointer walks (<, !=, <=, copies, steps not dividing the distance, downward)
+    ("965_unroll_shapes_mixed.c", 0),  # ssa:loop_unroll_partial: pointer + counter, bounds written in the body, volatile, unsigned wraps at 0
+    ("966_unroll_shapes_aliases.c", 0),  # ssa:loop_unroll_partial: IV copies read in the body, *++p, goto entries, void loops, steps 2/4 down
+    ("967_param_ptr_postinc_stores.c", 0),  # ssa:ptr_store_dse: *out++ stores through a parameter redefined by a STORE (x86_64 p++)
+    ("968_narrow_fabs_float_cfg.c", 0),  # ssa:narrow fabs(float) -> fabsf + CVT: the inserted CVT keeps the SSA CFG in step
+    ("969_switch_table_loop_entry_split.c", 0),  # ra:loop_split: a SWITCH_TABLE never falls through into the loop header after it
+    ("970_inline_double_params.c", 0),  # double params/returns inlined (x86_64), K&R promotions on entry
+    ("971_complement_imm.c", 0),  # ARM: ADD/SUB/CMP/ORR/AND/ADC/SBC immediates through the complementary form, flags read back
+    ("972_global_load_cse_joins.c", 0),  # ssa:sym_loads + load_cse joins: folded global reads reused; aliasing/call/volatile/neighbour writes respected
+    ("974_unhoist_spilled_addr.c", 0),  # ra:unhoist_spilled: hoisted addresses/constants the allocator spills go back to per-use loads
+    ("973_loop_addr_hoist_live.c", 0),  # ssa:loop_addr_hoist: containment order, entry-block header, liveness budget, calls, aliasing stores
+    ("987_smull_dying_factors.c", 0),  # ra: a 64-bit product takes its dying factors' registers when no pair is free (SMULL/UMULL overlap)
+    ("988_leaf_lr_scratch.c", 0),  # cg:leaf_lr_save: leaves pushing callee-saved regs save LR, pop pc, LR scratch; outliner keeps LR-held windows inline
+    ("989_remat_spilled_frame_addr.c", 0),  # ra:remat_spilled: spilled single-def constants / frame addresses recomputed per use
+    ("990_tail_recursion_pointer_params.c", 0),  # tail_recursion: pointer parameters keep their width (LP64) when a tail call swaps them
+    ("991_gvn_pure_call_user_helper_names.c", 0),  # ssa:gvn:gvn_try_pure_call keys a call by the callee's name; a function this unit defines is not the library's helper
+    ("bug_helper_name_own_function.c", 0),  # name tables (purity table, aeabi/helper lists) describe the library, not a same-named function of this unit
+    ("bug_libc_name_own_function.c", 0),  # static memcpy/memmove/strlen/memcmp/exit: frame passes, x86_64 memcpy inline, noreturn by name
+    ("975_deref_indexed.c", 0),  # ssa:deref_indexed: deref operands through base+(i<<s)/base+#k/a+b become LOAD_INDEXED; signedness, aliasing store, volatile
+    ("991_store_indexed_addr_taken_param.c", 0),  # ssa:target_gens ARM SHL+ADD -> STORE_INDEXED: an address-taken parameter/local written through its pointer between the SHL/ADD and the store is not stable
+    ("976_cmp_imm_adjust.c", 0),  # ra:cmp_imm_adjust: unencodable compare constants move to an encodable neighbour; wrap edges, EQ readers, SELECT/SETIF/branch
+    ("977_bfx_of_shift.c", 0),  # ssa:narrow: UBFX/SBFX of a shifted value read the field directly; fields past bit 31, shared shifts, narrow params
+    ("978_addr_reassoc.c", 0),  # ssa:addr_reassoc: x+c / x-c / c-x index groups share one base, immediate offsets; stores, aliasing, far offsets
+    ("991_narrow_mull_redefined_operand.c", 0),  # ssa:narrow narrow_mull_lo: the MUL moves to the truncation only if its operands are not redefined in between
+    ("979_addr_chain_reassoc.c", 0),  # ssa:reassoc addr_chain: *p++ chains fold into displacements; stores after the bump (jpeg) stay
 
     # sret hidden pointer consuming r0 must advance ABI call_layout.next_reg
     ("bug_sret_param_layout.c", 0),
@@ -2218,6 +2306,13 @@ TEST_FILES = [
     ("878_setif_remat_barrel_shift.c", 0),
     # ssa:loop_rotate copying a barrel-shift-fused header CMP to the latch
     ("bug_loop_rotate_latch_cmp_barrel_shift.c", 0),
+    ("tail_recursion_accumulator.c", 0),
+    ("soft_double_union_pun.c", 0),
+    ("u64_mask_and_copy.c", 0),
+    ("vrp64_ranges.c", 0),
+    ("bug_vrp_induction_bound_overflow.c", 0),  # ssa:vrp: an induction bound that left int64
+    ("bug_vrp_var_write_other_trip.c", 0),  # ssa:vrp: a VAR stored in an earlier trip, facts of this one
+    ("or_flag_sticky.c", 0),
     ("bug_loop_rotate_stale_header_target.c", 0),
     # frame_dfe: copies of never-written bytes and of vregs nothing defines
     # (zig tagged-value temporaries) are dropped; every byte written on some
@@ -2459,6 +2554,8 @@ TEST_FILES = [
     (["yasc_error_name.c", "yasc_error_name+b.c"], 0),
     # yasc methods: functions in a struct body, obj.m() / p->m() / TAG.m()
     ("yasc_methods.c", 0),
+    # yasc: a `bool (*f)(...)` member is a field, not a method named bool
+    ("bug_yasc_bool_fnptr_member.c", 0),
     # C23 auto / __auto_type: the type from the initializer, evaluated once
     ("c23_auto.c", 0),
     # yasc move(p) / borrow(p)
@@ -2469,12 +2566,88 @@ TEST_FILES = [
     ("yasc_assert.c", 0),
     # __builtin_complex: constants, static data, runtime parts (inf/NaN imag)
     ("builtin_complex.c", 0),
+    ("991_clt_store_indexed_base.c", 0),
+    # pack64_from_stack_stores: a half redefined between its store and the load
+    ("991_pack64_half_redefined.c", 0),
+    ("991_copy_fwd_overlap_source.c", 0),
+    # ssa:reassoc: a constant chain on a parameter that a store redefines between the two ops
+    ("991_reassoc_param_redefined.c", 0),
+    ("991_mla_fuse_redefined_param.c", 0),
+    ("991_addr_taken_param_written_through_pointer.c", 0),  # reassoc / MLA / narrow_mull_lo: an address-taken PARAM changes through a pointer
+    ("992_ptr_iv_exit_midloop_step.c", 0),
+    ("993_pack64_overlapping_word_store.c", 0),
+    ("994_lcs_addr_residual.c", 0),
+    ("995_setif_window_64bit_add.c", 0),
+    ("996_dtz_limit_over_int32.c", 0),
+    ("997_bitfield_narrow_64bit_shr_source.c", 0),
+    ("998_gvn_addrtaken_param_store.c", 0),
+    ("999_add_reassoc_addrtaken_param.c", 0),
+    ("991_dtz_body_write_to_counter.c", 0),
+    ("999_gc_erase_odd_obj_in_text.c", 0),
+    ("999_ivsr_postinc_copy_index.c", 0),
+    ("999_loop_guard_inner_step.c", 0),
+    # code-size corpus gaps (2026-12-04): fail until their docs/bugs reports are fixed
+    ("bug_struct_nesting_deep.c", 0),       # struct-nesting-overflows-stack.md
+    ("bug_predefined_type_macros.c", 0),    # predefined-type-macros-missing.md
+    ("bug_c23_va_start_one_arg.c", 0),      # c23-va-start-one-argument.md (-std=c23, TEST_FILE_CFLAGS)
+    ("bug_float32_float64_types.c", 0),     # float32-float64-types-missing.md
+    ("bug_floatn_glibc_retypedef.c", 0),    # float32x-keywords-break-glibc-floatn-typedefs.md
+    ("bug_half_float_types.c", 0),          # half-float-storage-types.md
+    ("bug_bf16_type.c", 0),                 # bf16-type.md
+    ("bug_bitint_up_to_64.c", 0),           # bitint-up-to-64.md
+    ("bug_bitint_wide.c", 0),               # bitint-wider-than-64.md
+    ("999_bitint_up_to_64_ops.c", 0),
+    ("1000_bitint_narrow_conversion.c", 0),
+    ("1000_pca_sret_copy_jump_target.c", 0), # pca-sret-copy-at-jump-target.md
+    ("1000_narrow_store_addr_value.c", 0),
+    ("1000_struct_arg_split_later_arg_redefines_word.c", 0),
+    ("1001_loop_trip_unsigned_wrap.c", 0),
+    ("1001_licm_global_load_signedness.c", 0),
+    ("1000_ptr_dse_offset_overflow.c", 0),
+    ("1001_asm_input_int64_immediate.c", 0),
+    ("1001_mla_fusion_two_def_mul_result.c", 0),
+    ("1001_addr_hoist_drops_underalign.c", 0),
+    ("1001_zig_counter_step_exit_path.c", 0),
+    ("1002_zig_counter_step_exit_path_two_steps.c", 0),
+    ("1001_setif_window_touch_count_wrap.c", 0),
+    ("1003_abi_align256_struct_arg.c", 0),
+    ("1003_overflow_builtin_signed_wrap.c", 0),
+    ("1003_bf_extract_param_redefined.c", 0),
+    ("1003_bitint_container_width.c", 0),
+    ("1004_abort_tail_merge_asm_goto_entry.c", 0),
+    ("1004_addr_reassoc_addrtaken_param.c", 0),
+    ("1004_alive_share_dead_def_write.c", 0),
+    ("1004_alloca_load_fwd_nop_jump_target.c", 0),
+    ("1004_alwinl_complex_param.c", 0),
+    ("1004_anon_union_member_alias.c", 0),
+    ("1004_asm_if_condition_truncated_to_int.c", 0),
+    ("1004_asm_input_marker_symref.c", 0),
+    ("1000_asm_macro_bare_identifier.c", 0),
+    ("1005_asm_thumb_func_assignment.c", 0),
+    ("1005_asm_write_between_bitfield_reloads.c", 0),
+    ("1005_builtin_abs_argument_converted.c", 0),
+    ("1005_builtin_abs_bitfield_operand.c", 0),
+    ("1000_abs_builtin_unsigned_const_type.c", 0),
+    ("1006_add_reassoc_computed_goto_join.c", 0),
+    ("1006_addr_taken_param_expr_equal.c", 0),
+    ("1000_addrof_fold_load_source.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
 # Maps test filename -> list of defines passed as -D flags
 TEST_FILE_DEFINES = {
     "mibench_sha.c": ["LITTLE_ENDIAN"],  # newlib doesn't provide this unlike glibc
+}
+
+# Per-test extra compiler flags (the dialect a test is written in), added to the -O level
+TEST_FILE_CFLAGS = {
+    "bug_c23_va_start_one_arg.c": "-std=c23",
+}
+
+# Tests of plain char's values, whose expected output is ARM's unsigned char
+UNSIGNED_CHAR_TEST_FILES = {
+    "bug_nonconst_folded_call_narrow.c",
+    "bug_ssa_inline_narrow_load_sign.c",
 }
 
 # Nested function tests expected to fail (not yet implemented)
@@ -2663,6 +2836,14 @@ TAGGED_TEST_FILES = [
     "bug_union_cast_member_type_errors.c",
     # initializing a struct member's flexible array through a union is rejected
     "bug_union_fam_init_shared_struct_type_errors.c",
+    # `o.v` on an int: an error, not SIGSEGV (member-access-on-non-struct-segfault.md)
+    "bug_member_access_non_struct_errors.c",
+    # a fatal error in an enum body: the heap definition is freed through the
+    # pointer stk_push registered (struct-nesting-overflows-stack.md finding)
+    "bug_struct_nesting_error_cleanup.c",
+    # a 64-bit constant asm input with no free register pair: an error, not a
+    # silently half-loaded operand (asm-input-int64-immediate-loses-high-word.md)
+    "bug_asm_int64_no_reg_pair_errors.c",
 ]
 
 
@@ -2673,6 +2854,14 @@ def _primary_test_file(test_file):
 def _test_id(test_file):
     return Path(_primary_test_file(test_file)).stem
 
+def _expect_path(test_file):
+    """<stem>.expect, or <stem>.<target>.expect where the output is correct C
+    that differs by target (x86_64's plain char is signed, ARM's unsigned)."""
+    base = CURRENT_DIR / f"{test_file.parent}/{test_file.stem}"
+    per_target = Path(f"{base}.{TEST_TARGET}.expect")
+    return per_target if per_target.exists() else Path(f"{base}.expect")
+
+
 def load_expect_file(test_name):
     """Load and return lines from .expect file and expected exit code.
 
@@ -2681,7 +2870,7 @@ def load_expect_file(test_name):
     excluded from the expected-output list.
     """
     test_file = Path(_primary_test_file(test_name))
-    expect_file = CURRENT_DIR / f"{test_file.parent}/{test_file.stem}.expect"
+    expect_file = _expect_path(test_file)
     if not expect_file.exists():
         raise FileNotFoundError(f"Expect file not found: {expect_file}")
 
@@ -2712,7 +2901,7 @@ def load_tagged_expect_file(test_name):
     - A valued define: [FOO=1] (will be passed as -DFOO=1)
     """
     test_file = Path(_primary_test_file(test_name))
-    expect_file = CURRENT_DIR / f"{test_file.parent}/{test_file.stem}.expect"
+    expect_file = _expect_path(test_file)
     if not expect_file.exists():
         raise FileNotFoundError(f"Expect file not found: {expect_file}")
 
@@ -2763,19 +2952,26 @@ def _sanitize_tag_for_filename(tag: str) -> str:
         return re.sub(r"[^a-zA-Z0-9_]+", "_", tag).strip("_")
 
 
+_DIAG_RE = re.compile(r"\.\w+:\d+:")
+
+
+def _is_compiler_line(line, loglines):
+    """An expected line the compiler printed (a diagnostic), not the program.
+
+    Only a diagnostic (`file.c:12: ...`) found in the build log, or a line equal
+    to a whole log line, counts.  A plain substring test let a short program
+    output vanish: "6" is inside `-mcpu=cortex-m33`'s neighbours and the linker's
+    "(36 bytes)", the expectation was dropped and a test printing 10 passed."""
+    if not line.strip():
+        return True   # blank lines were never checked (the old filter matched them in any log line)
+    if _DIAG_RE.search(line):
+        return any(line in l for l in loglines)
+    return any(line.strip() == l.strip() for l in loglines)
+
+
 def _strip_compiler_output(expected_lines, loglines):
-    """Remove compiler output from the expectation list."""
-    sanitized = expected_lines.copy()
-    compiler_verified = False
-    for line in expected_lines:
-        if compiler_verified:
-            break
-        for logline in loglines:
-            if line in logline:
-                sanitized = [l for l in sanitized if l != line]
-                compiler_verified = True
-                break
-    return sanitized
+    """Remove compiler output (diagnostics checked at build time) from the expectation list."""
+    return [l for l in expected_lines if not _is_compiler_line(l, loglines)]
 
 
 def _escape_regex(line):
@@ -2929,6 +3125,10 @@ def test_qemu_execution(test_file, expected_exit_code, timeout, opt_level, tmp_p
         pytest.skip("Skipped under ASan/valgrind (too slow)")
 
     defines = TEST_FILE_DEFINES.get(primary)
+    if primary in TEST_FILE_CFLAGS:
+        opt_level = f"{opt_level} {TEST_FILE_CFLAGS[primary]}"
+    if TEST_TARGET == "x86_64" and primary in UNSIGNED_CHAR_TEST_FILES:
+        opt_level = f"{opt_level} -funsigned-char"
     _run_qemu_test(test_file, expected_exit_code, defines=defines, opt_level=opt_level, output_dir=tmp_path, timeout=timeout)
 
 
@@ -3136,7 +3336,7 @@ def test_abi_gcc_interop(float_abi, opt_level, tmp_path):
                    float_abi=float_abi, extra_objs=[gcc_obj])
 
 
-# yasc_src across compilers: yasc_src_gcc.c is built by arm-none-eabi-gcc
+# yasc_src across compilers: yasc_src_gcc.c is built by the target's gcc
 # with <yasc_src.h>'s fallback (self-relative words as integers, YASC_SRC
 # filled in at the call), yasc_src_gcc_main.c by tcc; each reads the other's.
 @pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_src_gcc_interop{o}" for o in OPT_LEVELS])
@@ -3144,7 +3344,9 @@ def test_yasc_src_gcc_interop(opt_level, tmp_path):
     import subprocess
     (tmp_path / "gcc").mkdir()
     gcc_obj = tmp_path / "gcc" / "yasc_src_gcc.o"
-    r = subprocess.run(["arm-none-eabi-gcc", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-O2", "-ffunction-sections",
+    gcc = (["gcc", "-fPIC"] if TEST_TARGET == "x86_64" else
+           ["arm-none-eabi-gcc", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft"])
+    r = subprocess.run([*gcc, "-O2", "-ffunction-sections",
                         f"-I{CURRENT_DIR.parent.parent / 'include'}", "-c", str(CURRENT_DIR / "yasc_src_gcc.c"),
                         "-o", str(gcc_obj)],
                        capture_output=True, text=True)
@@ -3178,17 +3380,28 @@ def test_abi_hfa_gcc_interop(opt_level, tmp_path):
 # records the float ABI), and linked into main's image.  Bare metal as the
 # Makefile's: no R9 GOT base (a YasOS cross defaults to SB-relative globals).
 BARE_METAL_FLAGS = ("-fno-pic", "-mno-sb-relative-got", *INCLUDE_FLAGS)
+def _module_tcc():
+    """The compiler and target flags that build module objects: the target's
+    own (a .ymi records the ABI it was built for, so the ARM cross's one is
+    refused by x86_64-tcc), with BARE_METAL_FLAGS' includes either way."""
+    if TEST_TARGET == "x86_64":
+        from tcc_target import TARGET_COMPILER, X86_64_FLAGS
+        return str(TARGET_COMPILER), [*X86_64_FLAGS, *INCLUDE_FLAGS]
+    return (str(CURRENT_DIR.parent.parent / "armv8m-tcc"),
+            ["-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-nostdlib", "-fvisibility=hidden",
+             *BARE_METAL_FLAGS])
+
+
 @pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_modules{o}" for o in OPT_LEVELS])
 def test_yasc_modules_run(opt_level, tmp_path):
     import subprocess
-    tcc = CURRENT_DIR.parent.parent / "armv8m-tcc"
+    tcc, tflags = _module_tcc()
     ifc = tmp_path / "ifc"
     (tmp_path / "mods").mkdir()
     objs = []
     for name in ("yasc_module_geom", "yasc_module_shapes"):
         obj = tmp_path / "mods" / f"{name}.o"
-        r = subprocess.run([str(tcc), "-ccompat", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-nostdlib",
-                            "-fvisibility=hidden", "-ffunction-sections", *BARE_METAL_FLAGS, opt_level, f"-fmodule-dir={ifc}",
+        r = subprocess.run([tcc, "-ccompat", *tflags, "-ffunction-sections", opt_level, f"-fmodule-dir={ifc}",
                             "-c", str(CURRENT_DIR / f"{name}.c"), "-o", str(obj)],
                            capture_output=True, text=True)
         assert r.returncode == 0 and not r.stderr, r.stderr
@@ -3217,14 +3430,13 @@ def test_yasc_modules_run(opt_level, tmp_path):
 @pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_module_cycle{o}" for o in OPT_LEVELS])
 def test_yasc_module_cycle_run(opt_level, tmp_path):
     import subprocess
-    tcc = CURRENT_DIR.parent.parent / "armv8m-tcc"
+    tcc, tflags = _module_tcc()
     ifc = tmp_path / "ifc"
     (tmp_path / "mods").mkdir()
     objs = []
     for name in ("cyc_a", "cyc_b"):
         obj = tmp_path / "mods" / f"{name}.o"
-        r = subprocess.run([str(tcc), "-ccompat", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-nostdlib",
-                            "-fvisibility=hidden", "-ffunction-sections", *BARE_METAL_FLAGS, opt_level, f"-fmodule-dir={ifc}",
+        r = subprocess.run([tcc, "-ccompat", *tflags, "-ffunction-sections", opt_level, f"-fmodule-dir={ifc}",
                             "-c", str(CURRENT_DIR / "yasc_cycle" / f"{name}.yc"), "-o", str(obj)],
                            capture_output=True, text=True)
         assert r.returncode == 0 and not r.stderr, r.stderr
@@ -3253,12 +3465,11 @@ def test_yasc_module_cycle_run(opt_level, tmp_path):
 @pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_methods_module{o}" for o in OPT_LEVELS])
 def test_yasc_methods_module_run(opt_level, tmp_path):
     import subprocess
-    tcc = CURRENT_DIR.parent.parent / "armv8m-tcc"
+    tcc, tflags = _module_tcc()
     ifc = tmp_path / "ifc"
     (tmp_path / "mods").mkdir()
     obj = tmp_path / "mods" / "yasc_methods_mod.o"
-    r = subprocess.run([str(tcc), "-ccompat", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-nostdlib",
-                        "-fvisibility=hidden", "-ffunction-sections", *BARE_METAL_FLAGS, opt_level, f"-fmodule-dir={ifc}",
+    r = subprocess.run([tcc, "-ccompat", *tflags, "-ffunction-sections", opt_level, f"-fmodule-dir={ifc}",
                         "-c", str(CURRENT_DIR / "yasc_methods_mod.c"), "-o", str(obj)],
                        capture_output=True, text=True)
     assert r.returncode == 0 and not r.stderr, r.stderr
@@ -3285,14 +3496,13 @@ def test_yasc_methods_module_run(opt_level, tmp_path):
 @pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_modules_c_caller{o}" for o in OPT_LEVELS])
 def test_yasc_modules_c_caller(opt_level, tmp_path):
     import subprocess
-    tcc = CURRENT_DIR.parent.parent / "armv8m-tcc"
+    tcc, tflags = _module_tcc()
     ifc, hdr = tmp_path / "ifc", tmp_path / "hdr"
     (tmp_path / "mods").mkdir()
     objs = []
     for name in ("yasc_module_geom", "yasc_module_shapes"):
         obj = tmp_path / "mods" / f"{name}.o"
-        r = subprocess.run([str(tcc), "-ccompat", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-nostdlib",
-                            "-fvisibility=hidden", "-ffunction-sections", *BARE_METAL_FLAGS, opt_level, f"-fmodule-dir={ifc}",
+        r = subprocess.run([tcc, "-ccompat", *tflags, "-ffunction-sections", opt_level, f"-fmodule-dir={ifc}",
                             f"-fmodule-header={hdr}", "-c", str(CURRENT_DIR / f"{name}.c"), "-o", str(obj)],
                            capture_output=True, text=True)
         assert r.returncode == 0 and not r.stderr, r.stderr
@@ -3322,15 +3532,14 @@ def test_yasc_modules_c_caller(opt_level, tmp_path):
 @pytest.mark.parametrize("opt_level", OPT_LEVELS, ids=[f"yasc_modules_example{o}" for o in OPT_LEVELS])
 def test_yasc_modules_example(opt_level, tmp_path):
     import subprocess
-    tcc = CURRENT_DIR.parent.parent / "armv8m-tcc"
+    tcc, tflags = _module_tcc()
     example = Path("..") / ".." / "examples" / "yasc_modules"
     ifc, hdr = tmp_path / "ifc", tmp_path / "include"
     (tmp_path / "mods").mkdir()
     objs = []
     for name in ("vec", "shapes"):
         obj = tmp_path / "mods" / f"{name}.o"
-        r = subprocess.run([str(tcc), "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-nostdlib",
-                            "-fvisibility=hidden", "-ffunction-sections", *BARE_METAL_FLAGS, opt_level, f"-fmodule-dir={ifc}",
+        r = subprocess.run([tcc, *tflags, "-ffunction-sections", opt_level, f"-fmodule-dir={ifc}",
                             f"-fmodule-header={hdr}", "-c", str(CURRENT_DIR / example / f"{name}.c"), "-o", str(obj)],
                            capture_output=True, text=True)
         assert r.returncode == 0 and not r.stderr, r.stderr
@@ -3783,6 +3992,79 @@ def test_inline_atomics(test_file, expected_exit_code, opt_level, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Tests compiled with -funroll-loops (ssa:loop_unroll_partial; on by default
+# at -O2 only on x86_64, so ARM runs the pass here)
+# ---------------------------------------------------------------------------
+
+UNROLL_LOOPS_TEST_FILES = [
+    ("960_loop_unroll_partial.c", 0),
+    ("961_loop_unroll_inner.c", 0),
+    ("963_unroll_countdown.c", 0),
+    ("964_unroll_pointer_walk.c", 0),
+    ("965_unroll_shapes_mixed.c", 0),
+    ("966_unroll_shapes_aliases.c", 0),
+    ("967_param_ptr_postinc_stores.c", 0),
+    ("968_narrow_fabs_float_cfg.c", 0),
+    ("969_switch_table_loop_entry_split.c", 0),
+    ("970_inline_double_params.c", 0),
+    ("971_complement_imm.c", 0),
+    ("972_global_load_cse_joins.c", 0),
+    ("974_unhoist_spilled_addr.c", 0),
+    ("973_loop_addr_hoist_live.c", 0),
+    ("987_smull_dying_factors.c", 0),
+    ("988_leaf_lr_scratch.c", 0),
+    ("989_remat_spilled_frame_addr.c", 0),
+    ("990_tail_recursion_pointer_params.c", 0),
+]
+
+
+def _generate_unroll_loops_params():
+    params, ids = [], []
+    for test_file, expected in UNROLL_LOOPS_TEST_FILES:
+        for opt in OPT_LEVELS:
+            params.append((test_file, expected, opt))
+            ids.append(f"{_test_id(test_file)}{opt}")
+    return params, ids
+
+
+_UNROLL_LOOPS_PARAMS, _UNROLL_LOOPS_IDS = _generate_unroll_loops_params()
+
+
+@pytest.mark.parametrize("test_file,expected_exit_code,opt_level", _UNROLL_LOOPS_PARAMS, ids=_UNROLL_LOOPS_IDS)
+def test_unroll_loops(test_file, expected_exit_code, opt_level, tmp_path):
+    """Tests compiled with -funroll-loops."""
+    _run_qemu_test(test_file, expected_exit_code, opt_level=f"{opt_level} -funroll-loops", output_dir=tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Tests compiled with -fwrapv (signed overflow wraps: ssa:vrp's no-wrap facts
+# must stay off)
+# ---------------------------------------------------------------------------
+
+WRAPV_TEST_FILES = [
+    ("949_vrp_upper_wrapv.c", 0),
+]
+
+
+def _generate_wrapv_params():
+    params, ids = [], []
+    for test_file, expected in WRAPV_TEST_FILES:
+        for opt in OPT_LEVELS:
+            params.append((test_file, expected, opt))
+            ids.append(f"{_test_id(test_file)}{opt}")
+    return params, ids
+
+
+_WRAPV_PARAMS, _WRAPV_IDS = _generate_wrapv_params()
+
+
+@pytest.mark.parametrize("test_file,expected_exit_code,opt_level", _WRAPV_PARAMS, ids=_WRAPV_IDS)
+def test_wrapv(test_file, expected_exit_code, opt_level, tmp_path):
+    """Tests compiled with -fwrapv."""
+    _run_qemu_test(test_file, expected_exit_code, opt_level=f"{opt_level} -fwrapv", output_dir=tmp_path)
+
+
+# ---------------------------------------------------------------------------
 # Tests requiring -mpic-data-is-text-relative (text/data separation PIC mode)
 # ---------------------------------------------------------------------------
 
@@ -3806,6 +4088,30 @@ PIC_TEXT_DATA_SEP_TEST_FILES = [
 
     # Far spill slot reached through a PUSHed offset scratch with R9 reserved.
     ("bug_far_spill_scratch_push_sp_bias.c", 0),
+
+    # Global reads reused across joins with R9 the data base (the GOT loads).
+    ("972_global_load_cse_joins.c", 0),
+    # A spilled hoisted address goes back to its GOT load.
+    ("974_unhoist_spilled_addr.c", 0),
+    # Loop-parked addresses with R9 reserved (one register fewer to budget).
+    ("973_loop_addr_hoist_live.c", 0),
+    # 64-bit products in their factors' registers with R9 reserved.
+    ("987_smull_dying_factors.c", 0),
+    # Leaves saving LR for scratch with R9 reserved.
+    ("988_leaf_lr_scratch.c", 0),
+    # Recomputed frame addresses and constants with R9 reserved.
+    ("989_remat_spilled_frame_addr.c", 0),
+    ("990_tail_recursion_pointer_params.c", 0),
+    # Deref operands folded into indexed loads off GOT-loaded bases.
+    ("975_deref_indexed.c", 0),
+    # Compare constants moved to an encodable neighbour.
+    ("976_cmp_imm_adjust.c", 0),
+    # Field extracts of shifted values.
+    ("977_bfx_of_shift.c", 0),
+    # Constant-offset index groups sharing one base register.
+    ("978_addr_reassoc.c", 0),
+    # Post-increment chains folded into displacements.
+    ("979_addr_chain_reassoc.c", 0),
 ]
 
 

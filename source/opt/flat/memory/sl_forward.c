@@ -1812,6 +1812,34 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
         /* else: fall-through predecessor — keep current state intact */
       }
     }
+    /* An op computing straight into a stack slot (`?slot <-- a FDIV b`, a
+     * complex result in memory) is a store there: what was stored to those
+     * bytes before is stale -- a temp slot reused under a new complex value
+     * kept forwarding the stores of its previous one.  (Calls returning into a
+     * slot are handled with the calls; STOREs are the tracker itself.) */
+    if (irop_config[q->op].has_dest && q->op != TCCIR_OP_STORE && q->op != TCCIR_OP_STORE_INDEXED &&
+        q->op != TCCIR_OP_FUNCCALLVAL && q->op != TCCIR_OP_FUNCCALLVOID)
+    {
+      IROperand sd = tcc_ir_op_get_dest(ir, q);
+      if (sd.is_lval && sd.is_complex && irop_get_tag(sd) == IROP_TAG_STACKOFF && !irop_is_llocal(sd))
+      {
+        int dw = ir_opt_store_btype_size_bytes(irop_get_btype(sd));
+        if (dw <= 0)
+          dw = 16;
+        if (sd.is_complex)
+          dw *= irop_complex_mul(sd);
+        const int64_t dlo = irop_get_stack_offset(sd), dhi = dlo + dw;
+        for (int j = 0; j < entry_count; j++)
+        {
+          if (!entries[j].valid)
+            continue;
+          int sz = ir_opt_store_btype_size_bytes(entries[j].store_btype);
+          const int64_t lo = entries[j].local_offset, hi = lo + (sz > 0 ? sz : 16);
+          if (lo < dhi && hi > dlo)
+            entries[j].valid = 0;
+        }
+      }
+    }
     /* BLOCK_COPY writes a whole range of a frame object at once.  This pass has
      * no representation for that, so drop everything rather than forward a value
      * the copy has overwritten -- which is what happened to the byte stores that
@@ -1841,7 +1869,7 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
         {
           const char *cname = get_tok_str(call_sym->v, NULL);
           LOG_SL_FWD("CALL@i=%d callee=%s (sym=%p)", i, cname ? cname : "(null)", (void *)call_sym);
-          if (cname && cname[0] == '_' && cname[1] == '_')
+          if (cname && cname[0] == '_' && cname[1] == '_' && ir_opt_sym_is_library_helper(call_sym))
             is_pure_aeabi = tcc_ir_is_pure_aeabi(cname);
           if (!is_pure_aeabi)
             is_pure_aeabi = sl_fwd_callee_is_pure(ir, q);
@@ -1923,6 +1951,31 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
             int sz = ir_opt_store_btype_size_bytes(entries[j].store_btype);
             if (entries[j].valid && entries[j].local_sym == NULL && entries[j].local_offset < yf_w[w].hi &&
                 entries[j].local_offset + (sz > 0 ? sz : 1) > yf_w[w].lo)
+              entries[j].valid = 0;
+          }
+        }
+      }
+      /* A call returning straight into a stack slot (a soft-float helper's
+       * result into one part of a complex temporary, `CALL --> ?slot`) is a
+       * store there: what was stored to those bytes before is stale. */
+      if (q->op == TCCIR_OP_FUNCCALLVAL)
+      {
+        IROperand cd = tcc_ir_op_get_dest(ir, q);
+        if (cd.is_lval && irop_get_tag(cd) == IROP_TAG_STACKOFF && !irop_is_llocal(cd))
+        {
+          int dw = ir_opt_store_btype_size_bytes(irop_get_btype(cd));
+          if (dw <= 0)
+            dw = 16;
+          if (cd.is_complex)
+            dw *= irop_complex_mul(cd);
+          const int64_t dlo = irop_get_stack_offset(cd), dhi = dlo + dw;
+          for (j = 0; j < entry_count; j++)
+          {
+            if (!entries[j].valid)
+              continue;
+            int sz = ir_opt_store_btype_size_bytes(entries[j].store_btype);
+            const int64_t lo = entries[j].local_offset, hi = lo + (sz > 0 ? sz : 16);
+            if (lo < dhi && hi > dlo)
               entries[j].valid = 0;
           }
         }
@@ -2093,8 +2146,31 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
         if (e->local_sym == addr_sym && e->local_offset == addr_offset)
         {
           matched_any++;
+          /* A 64-bit value stored as integer bits and loaded as a soft-float
+             double (lib/fp/soft's `ur.u = bits; return ur.d;`): both live in
+             a core register pair, so the load is a copy of the stored vreg.
+             A LOAD only: a call argument's registers are the ABI's to choose. */
+          int pun64v = 0;
+          /* bits -> double only: the other way (`uint64_t b = x.u`) became a
+             copy between a double and a long long interval that the allocator
+             does not coalesce -- dcmp_core grew four movs; the ALU path above
+             reads such bits straight from the stored vreg instead */
+          if (e->store_btype == IROP_BTYPE_INT64 && src1.btype == IROP_BTYPE_FLOAT64 && q->op == TCCIR_OP_LOAD &&
+              irop_get_tag(e->stored_value) == IROP_TAG_VREG && !e->stored_value.is_lval)
+          {
+            int32_t psv = irop_get_vreg(e->stored_value), pdv = tcc_ir_op_dest_vreg(ir, q);
+            IRLiveInterval *psi = psv >= 0 ? tcc_ir_try_get_live_interval(ir, psv) : NULL;
+            IRLiveInterval *pdi = pdv >= 0 ? tcc_ir_try_get_live_interval(ir, pdv) : NULL;
+            int s64 = psi && !psi->is_complex &&
+                      ((e->store_btype == IROP_BTYPE_INT64 && psi->is_llong) ||
+                       (e->store_btype == IROP_BTYPE_FLOAT64 && psi->is_double && !psi->use_vfp));
+            int d64 = pdi && !pdi->is_complex &&
+                      ((src1.btype == IROP_BTYPE_INT64 && pdi->is_llong) ||
+                       (src1.btype == IROP_BTYPE_FLOAT64 && pdi->is_double && !pdi->use_vfp));
+            pun64v = s64 && d64;
+          }
           /* Width check: differing widths don't forward, except a narrower load of a wider constant store. */
-          if (e->store_btype != src1.btype)
+          if (e->store_btype != src1.btype && !pun64v)
           {
             int store_bits = 0, load_bits = 0;
             switch (e->store_btype)
@@ -2481,6 +2557,8 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
             q->op = TCCIR_OP_ASSIGN;
           int pool_off = q->operand_base + irop_config[q->op].has_dest;
           ir->iroperand_pool[pool_off] = e->stored_value;
+          if (pun64v)
+            ir->iroperand_pool[pool_off].btype = src1.btype; /* the copy is of the load's type */
           /* Track the assigned value for transitive forwarding. */
           {
             int32_t fwd_dest_vr = tcc_ir_op_dest_vreg(ir, q);
@@ -3023,7 +3101,18 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
           if (!sv_is_vreg && sv_tag != IROP_TAG_IMM32 && sv_tag != IROP_TAG_I64)
             continue;
 
-          if (sv_is_vreg && e->store_btype == src.btype)
+          /* a soft-float double stored and read back as its 64-bit integer
+             bits (`union { double d; uint64_t u; } x; x.d = a; ... x.u`, the
+             way lib/fp/soft takes every operand apart): the same register
+             pair, so the read is the stored vreg.  Not for a double in a
+             VFP register, whose bits are not where an integer op reads. */
+          int pun64 = 0;
+          if (sv_is_vreg && e->store_btype == IROP_BTYPE_FLOAT64 && src.btype == IROP_BTYPE_INT64)
+          {
+            IRLiveInterval *sli = tcc_ir_try_get_live_interval(ir, sv_vr);
+            pun64 = sli && sli->is_double && !sli->use_vfp && !sli->is_complex;
+          }
+          if (sv_is_vreg && (e->store_btype == src.btype || pun64))
           {
             IROperand replacement = e->stored_value;
             if (q->op == TCCIR_OP_CMP && i - e->instruction_idx > 32)
@@ -3466,11 +3555,13 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
         /* Not mergeable — invalidate. */
         new_entry->valid = 0;
       }
-      /* Narrow store overlapping a wider const entry below: merge the new bytes instead of invalidating. */
+      /* A store overlapping an entry below it: merge the new bytes into a wider
+       * const entry, else invalidate.  Every entry that can reach the store's
+       * first byte (up to 8 bytes wide) is looked at: an unaligned word store
+       * (x86_64's packed bit-fields, gcc PR57344) overlaps a word entry one
+       * byte below, which a `4 - store width` window never saw. */
       {
-        int max_delta = (new_bits_local > 0) ? (4 - new_bits_local / 8) : 0;
-        if (max_delta < 0)
-          max_delta = 0;
+        int max_delta = 7;
         int new_src_is_imm = tcc_ir_op_src1_is_imm(ir, q);
         int new_bytes = (new_bits_local > 0) ? (new_bits_local / 8) : 0;
         for (int delta = 1; delta <= max_delta; delta++)

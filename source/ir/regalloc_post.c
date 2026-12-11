@@ -479,8 +479,22 @@ static int ra_dfs_dead_to_return(TCCIRState *ir, int at, int off, int w)
       continue;
     steps++;
 
-    if (q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
+    if (q->op == TCCIR_OP_RETURNVOID)
       return 1;
+    if (q->op == TCCIR_OP_RETURNVALUE)
+    {
+      /* The returned value may be the slot itself: __builtin_return of an
+       * __builtin_apply block returns `StackLoc[block]` (x86_64, where no
+       * load sits between the store and the return). */
+      IROperand rv = tcc_ir_op_get_src1(ir, q);
+      if (ra_dfs_is_slot(rv))
+      {
+        const int ro = (int)irop_get_stack_offset(rv), rw = ra_dfs_width(rv);
+        if (rw == 0 || (off < ro + rw && ro < off + w))
+          return 0;
+      }
+      return 1;
+    }
 
     /* Anything that can transfer control elsewhere, or that could read the
      * frame through something other than a named slot. */
@@ -1515,6 +1529,39 @@ static int ra_retarget_producer(TCCIRState *ir)
  * instruction takes four fresh pool slots rather than reusing the original
  * op's two.
  */
+/* How many instructions name VR in any operand (dest, sources, a MAC's
+   accumulator, an indexed op's index). */
+static int ra_vreg_mentions(TCCIRState *ir, int32_t vr, int *last_def)
+{
+  int n = 0;
+  *last_def = -1;
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    const IRRegistersConfig *rc = &irop_config[q->op];
+    int hit = 0;
+    if (rc->has_dest && irop_get_vreg(tcc_ir_op_get_dest(ir, q)) == vr)
+    {
+      hit = 1;
+      if (!tcc_ir_op_dest_is_lval(ir, q))
+        *last_def = i;
+    }
+    if ((rc->has_src1 && tcc_ir_op_src1_vreg(ir, q) == vr) || (rc->has_src2 && tcc_ir_op_src2_vreg(ir, q) == vr))
+      hit = 1;
+    if (tcc_ir_op_is_mac(q->op) || q->op == TCCIR_OP_SELECT || q->op == TCCIR_OP_LOAD_INDEXED ||
+        q->op == TCCIR_OP_STORE_INDEXED)
+    {
+      IROperand x = ir->iroperand_pool[q->operand_base + (rc->has_dest + rc->has_src1 + rc->has_src2)];
+      if (irop_get_vreg(x) == vr)
+        hit = 1;
+    }
+    n += hit;
+  }
+  return n;
+}
+
 static int ra_load_postinc_fuse(TCCIRState *ir)
 {
   const int n = ir->next_instruction_index;
@@ -1522,6 +1569,12 @@ static int ra_load_postinc_fuse(TCCIRState *ir)
 
   if (TCC_OPT(tcc_state, optimize) < 1)
     return 0;
+#ifdef TCC_TARGET_X86_64
+  /* x86 has no post-increment addressing (and no LOAD/STORE_POSTINC hooks):
+   * the add stays an add.  A bit-field writer's `*p = ..; ++p` aborted the
+   * compiler there (938_x86_store_postinc). */
+  return 0;
+#endif
   int load_disabled = tcc_ir_opt_pass_disabled("ra:load_postinc");
   int store_disabled = tcc_ir_opt_pass_disabled("ra:store_postinc");
   if (load_disabled && store_disabled)
@@ -1670,6 +1723,57 @@ static int ra_load_postinc_fuse(TCCIRState *ir)
         }
         if (add_idx >= 0)
           break;
+        /* A copy of the walked pointer: the access goes through P, a copy of
+         * S that dies at the access, and S is bumped in place (`P <- S; *P =
+         * v; ... S <- S + #k`: IV strength reduction's walk after the
+         * coalescer gave P and S one register).  The fused op writes that
+         * register back at the access, which is S's bump moved up -- fine
+         * when nothing reads or writes S in between. */
+        {
+          int32_t sv = tcc_ir_op_src1_vreg(ir, jq);
+          if (!ad.is_lval && sv >= 0 && sv != pv && irop_get_vreg(ad) == sv && tcc_ir_op_src2_is_imm(ir, jq) &&
+              irop_get_btype(ad) == IROP_BTYPE_INT32)
+          {
+            int64_t k = tcc_ir_op_src2_imm(ir, jq);
+            IRLiveInterval *pli = tcc_ir_vreg_live_interval(ir, pv);
+            IRLiveInterval *sli = tcc_ir_vreg_live_interval(ir, sv);
+            int ok = k >= 1 && k <= 255 && pli && sli && sli->allocation.offset == 0 &&
+                     !ra_alloc_half_unset(sli->allocation.r0) && !ra_alloc_half_spilled(sli->allocation.r0) &&
+                     sli->allocation.r0 == pli->allocation.r0;
+            /* P dies at the access: its one def and this access are all that
+               name it (the allocator's interval runs to the loop's end), and
+               the def reaches the access in straight line. */
+            int pdef = -1;
+            if (ok && (ra_vreg_mentions(ir, pv, &pdef) != 2 || pdef < 0 || pdef >= i))
+              ok = 0;
+            for (int m = pdef + 1; m <= i && ok; ++m)
+              if (ir->compact_instructions[m].is_jump_target)
+                ok = 0;
+            for (int m = i + 1; m < j && ok; ++m)
+            {
+              IRQuadCompact *mq = &ir->compact_instructions[m];
+              if (mq->op == TCCIR_OP_NOP)
+                continue;
+              const IRRegistersConfig *rc = &irop_config[mq->op];
+              if ((rc->has_dest && irop_get_vreg(tcc_ir_op_get_dest(ir, mq)) == sv) ||
+                  (rc->has_src1 && tcc_ir_op_src1_vreg(ir, mq) == sv) ||
+                  (rc->has_src2 && tcc_ir_op_src2_vreg(ir, mq) == sv) ||
+                  (tcc_ir_op_is_mac(mq->op) && tcc_ir_op_accum_vreg(ir, mq) == sv) ||
+                  mq->op == TCCIR_OP_FUNCCALLVOID || mq->op == TCCIR_OP_FUNCCALLVAL)
+                ok = 0;
+              /* an indexed access's index is its fourth operand */
+              if (ok && (mq->op == TCCIR_OP_LOAD_INDEXED || mq->op == TCCIR_OP_STORE_INDEXED ||
+                         mq->op == TCCIR_OP_SELECT) &&
+                  irop_get_vreg(ir->iroperand_pool[mq->operand_base + (rc->has_dest + rc->has_src1 + rc->has_src2)]) == sv)
+                ok = 0;
+            }
+            if (ok)
+            {
+              add_idx = j;
+              break;
+            }
+          }
+        }
       }
 
       /* Any other read or write of P in between would see the wrong value
@@ -1912,7 +2016,7 @@ int tcc_ir_move_coalescing(TCCIRState *ir)
      * Requires src to die at this ASSIGN. */
     if (src_iv->end == (uint32_t)i) {
       int src_reg = src_iv->r0;
-      if (dst_iv->crosses_call && !(src_reg >= 4 && src_reg <= 11))
+      if (dst_iv->crosses_call && !ra_int_reg_callee_saved(src_reg))
         goto try_reverse;
 
       int conflict = 0;
@@ -1994,7 +2098,7 @@ try_reverse:;
       if (already) continue;
     }
     int dest_reg = dst_iv->r0;
-    if (src_iv->crosses_call && !(dest_reg >= 4 && dest_reg <= 11))
+    if (src_iv->crosses_call && !ra_int_reg_callee_saved(dest_reg))
       continue;
 
     int conflict = 0;

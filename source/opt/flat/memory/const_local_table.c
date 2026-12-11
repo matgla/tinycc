@@ -462,7 +462,7 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
     if (q->op != TCCIR_OP_FUNCCALLVOID)
       continue;
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
-    const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+    const char *name = ir_opt_helper_table_name(callee);
     int size_idx, fill_idx;
     if (!ir_opt_memset_params(name, &size_idx, &fill_idx))
       continue;
@@ -608,8 +608,10 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
       if (k == 0)
       {
         /* A def of the TEMP (by one of the derivations above) is fine; a
-         * store through it writes the object. */
-        if (op.is_lval)
+         * store through it writes the object.  STORE_INDEXED and
+         * STORE_POSTINC keep the address they write through in the dest as a
+         * plain non-lval TEMP. */
+        if (op.is_lval || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
           objs[ob].bad = 1;
         continue;
       }

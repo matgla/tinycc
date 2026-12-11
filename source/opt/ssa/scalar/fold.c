@@ -396,14 +396,17 @@ OPT_GEN_SSA(fold_const_eval, -1) {
     case TCCIR_OP_OR:  result = v1 | v2; break;
     case TCCIR_OP_XOR: result = v1 ^ v2; break;
     case TCCIR_OP_SHL:
+      v2 = TARGET_SHIFT_COUNT(v2, 64);
       if ((uint64_t)v2 >= 64) result = 0;
       else result = (int64_t)((uint64_t)v1 << v2);
       break;
     case TCCIR_OP_SHR:
+      v2 = TARGET_SHIFT_COUNT(v2, 64);
       if ((uint64_t)v2 >= 64) result = 0;
       else result = (int64_t)((uint64_t)v1 >> v2);
       break;
     case TCCIR_OP_SAR:
+      v2 = TARGET_SHIFT_COUNT(v2, 64);
       if ((uint64_t)v2 >= 64) result = v1 >> 63;
       else result = v1 >> v2;
       break;
@@ -438,10 +441,12 @@ OPT_GEN_SSA(fold_const_eval, -1) {
     case TCCIR_OP_OR:  result = val1 | val2; break;
     case TCCIR_OP_XOR: result = val1 ^ val2; break;
     case TCCIR_OP_SHL:
+      val2 = TARGET_SHIFT_COUNT(val2, 32);
       if ((uint32_t)val2 >= 32) result = 0;
       else result = (int64_t)((uint32_t)val1 << (uint32_t)val2);
       break;
     case TCCIR_OP_SHR:
+      val2 = TARGET_SHIFT_COUNT(val2, 32);
       if ((uint32_t)val2 >= 32) result = 0;
       else result = (uint32_t)val1 >> (uint32_t)val2;
       break;
@@ -453,6 +458,7 @@ OPT_GEN_SSA(fold_const_eval, -1) {
       break;
     }
     case TCCIR_OP_SAR:
+      val2 = TARGET_SHIFT_COUNT(val2, 32);
       if ((uint32_t)val2 >= 32) result = val1 >> 31;
       else result = val1 >> val2;
       break;

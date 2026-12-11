@@ -22,8 +22,9 @@ typedef struct {
   int       is64;
 } BitOp;
 
-/* Map a __builtin_* helper name to its op + operand width; `l` variants fold to
- * the 32-bit helper because long is 32-bit on this target. */
+/* Map a __builtin_* helper name to its op + operand width; `l` variants are
+ * long's width: 32-bit on ARM, 64-bit on LP64. */
+#define BOP_LONG_WIDE (PTR_SIZE == 8)
 static BitOp bitop_classify(const char *name)
 {
   if (name) {
@@ -36,10 +37,10 @@ static BitOp bitop_classify(const char *name)
     if (!strcmp(name, "__paritysi2"))       return (BitOp){ BOP_PARITY, 0 };
     if (!strcmp(name, "__paritydi2"))       return (BitOp){ BOP_PARITY, 1 };
     if (!strcmp(name, "ffs"))               return (BitOp){ BOP_FFS, 0 };
-    if (!strcmp(name, "ffsl"))              return (BitOp){ BOP_FFS, 0 };
+    if (!strcmp(name, "ffsl"))              return (BitOp){ BOP_FFS, BOP_LONG_WIDE };
     if (!strcmp(name, "ffsll"))             return (BitOp){ BOP_FFS, 1 };
     if (!strcmp(name, "__builtin_clrsb"))   return (BitOp){ BOP_CLRSB, 0 };
-    if (!strcmp(name, "__builtin_clrsbl"))  return (BitOp){ BOP_CLRSB, 0 };
+    if (!strcmp(name, "__builtin_clrsbl"))  return (BitOp){ BOP_CLRSB, BOP_LONG_WIDE };
     if (!strcmp(name, "__builtin_clrsbll")) return (BitOp){ BOP_CLRSB, 1 };
     /* bswap16/32 both lower through __bswapsi2; the 64-bit __bswapdi3 needs a
      * 64-bit immediate the int-result fold path cannot materialize, so skip it. */
@@ -94,7 +95,7 @@ static int bitop_call_fold(TCCIRState *ir, int i, IROperand callee_op, int *out)
   Sym *callee = irop_get_sym_ex(ir, callee_op);
   if (!callee)
     return 0;
-  BitOp op = bitop_classify(get_tok_str(callee->v, NULL));
+  BitOp op = bitop_classify(ir_opt_helper_table_name(callee));
   if (op.kind == BOP_NONE)
     return 0;
 

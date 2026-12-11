@@ -71,6 +71,8 @@ extern int asm_save_sp_bias;
 /* Forward declarations for MOP-based load/store from arm-thumb-gen.c */
 void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op);
 void tcc_gen_mach_store_from_reg(int src_reg, const MachineOperand *op);
+MachineOperand mach_make_lo_half(const MachineOperand *op);
+MachineOperand mach_make_hi_half(const MachineOperand *op);
 
 enum
 {
@@ -361,6 +363,55 @@ static IROperand asm_operand_irop(const SValue *sv)
   return src;
 }
 
+/* A 64-bit constant that reaches a register constraint as an immediate holds
+ * its value in the register pair (reg, reg+1): the prolog must load both
+ * words.  Loading only the low word left the high half whatever the register
+ * next to the operand happened to hold
+ * (docs/bugs/asm-input-int64-immediate-loses-high-word.md).
+ * Only a plain constant value: a register or spilled operand names its own home,
+ * and a memory constraint keeps the value in memory. */
+static int asm_operand_is_64bit_const(const ASMOperand *op)
+{
+  const SValue *sv = op->vt;
+  if (!sv)
+    return 0;
+  if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
+    return 0;
+  if (strpbrk(op->constraint, "mQoV<>"))
+    return 0;
+  return (sv->type.t & VT_BTYPE) == VT_LLONG;
+}
+
+/* Is the operand's own value 64-bit?  An output's epilogue store then moves
+ * 64 bits through (op->reg, op->reg+1): both words of the pair are read. */
+static int operand_is_64bit(const ASMOperand *op)
+{
+  return op->vt && (op->vt->type.t & VT_BTYPE) == VT_LLONG;
+}
+
+/* Must the register operand `i` be given the pair (reg, reg+1)?  A 64-bit
+ * output whose register a matching 64-bit constant input shares: the prolog
+ * loads the constant into the pair and the epilogue stores the pair back, so
+ * the pair belongs to the register, not to the operand that happened to name
+ * the constant.  Taking a single register for it would load only the low word
+ * and leave the high half as the neighbour's value -- the very miscompile the
+ * pair reservation exists to prevent -- so when no pair is free this operand
+ * must not fall back to one register: the constraint is not satisfiable. */
+static int operand_needs_reg_pair(ASMOperand *operands, int i)
+{
+  const int ref = operands[i].input_index;
+  return ref >= 0 && operand_is_64bit(&operands[i]) && asm_operand_is_64bit_const(&operands[ref]);
+}
+
+/* Does the operand itself name a 64-bit constant?  Best given a pair (that is
+ * what the operand names), but a single register still satisfies it: the body
+ * can only reference %N -- the low register -- and no store of this operand
+ * reads its high half. */
+static int operand_prefers_reg_pair(ASMOperand *operands, int i)
+{
+  return asm_operand_is_64bit_const(&operands[i]);
+}
+
 ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs, int is_output, uint8_t *clobber_regs,
                           int out_reg)
 {
@@ -416,6 +467,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     struct
     {
       int dest;         /* register being written */
+      int dest_hi;      /* second register of a 64-bit operand's pair, or -1 */
       int src;          /* register read, or -1 if this load reads none */
       int done;         /* already emitted */
       int from_stack;   /* source was pushed; satisfy with a pop */
@@ -464,7 +516,12 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       MachineOperand probe = machine_op_from_ir(tcc_state->ir, &src);
       const int src_reg = (probe.kind == MACH_OP_REG && !probe.needs_deref) ? probe.u.reg.r0 : -1;
 
+      /* A 64-bit constant operand holds its value in (reg, reg+1); the solver
+       * reserved the pair for it, so both words are loaded. */
+      const int dest_hi = op->reg_pair ? op->reg + 1 : -1;
+
       loads[nb_loads].dest = op->reg;
+      loads[nb_loads].dest_hi = dest_hi;
       loads[nb_loads].src = src_reg;
       loads[nb_loads].done = 0;
       loads[nb_loads].from_stack = 0;
@@ -486,7 +543,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         {
           if (m == l || loads[m].done)
             continue;
-          blocked = (loads[m].src >= 0 && loads[m].src == loads[l].dest);
+          /* A pair load writes two registers: whoever still reads either of
+           * them goes first. */
+          blocked = (loads[m].src >= 0 &&
+                     (loads[m].src == loads[l].dest || loads[m].src == loads[l].dest_hi));
         }
         if (blocked)
           continue;
@@ -506,7 +566,18 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         else
         {
           MachineOperand mop = machine_op_from_ir(tcc_state->ir, &loads[l].ir_src);
-          tcc_gen_mach_load_to_reg(loads[l].dest, &mop);
+          if (loads[l].dest_hi >= 0)
+          {
+            /* Both words of the 64-bit constant, low half first: the high half
+               is the one a single load used to leave to whatever the register
+               next to the operand already held. */
+            MachineOperand lo = mach_make_lo_half(&mop);
+            MachineOperand hi = mach_make_hi_half(&mop);
+            tcc_gen_mach_load_to_reg(loads[l].dest, &lo);
+            tcc_gen_mach_load_to_reg(loads[l].dest_hi, &hi);
+          }
+          else
+            tcc_gen_mach_load_to_reg(loads[l].dest, &mop);
         }
         loads[l].done = 1;
         remaining--;
@@ -771,6 +842,7 @@ instruction
     op->reg = -1;
     op->is_memory = 0;
     op->is_rw = 0;
+    op->reg_pair = 0;
   }
   /* compute constraint priority and evaluate references to output
      constraints if input constraints */
@@ -893,7 +965,52 @@ instruction
     case 'p': // loadable/storable address
       /* any general register */
       if ((reg = op->reg) >= 0)
+      {
+        /* A register variable's register is already chosen.  A 64-bit output
+         * sharing it with a 64-bit constant input still needs the neighbour
+         * of that register: the user's register cannot move, so without a
+         * free neighbour the constraint is not satisfiable -- taking the
+         * single register would load only the low word and leave the high
+         * half as the neighbour's value. */
+        if (operand_needs_reg_pair(operands, j))
+        {
+          if (reg + 1 <= 8 && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+          goto try_next;
+        }
         goto reg_found;
+      }
+      else if (operand_needs_reg_pair(operands, j))
+      {
+        /* A 64-bit constant operand holds its value in (reg, reg+1) and the
+         * 64-bit output stores that pair back: take a pair whose second
+         * register is free too.  With no pair free the constraint cannot be
+         * satisfied -- a single register would leave the high half as the
+         * neighbour's value, the exact miscompile this reserves against. */
+        for (reg = 0; reg + 1 <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg) && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+        }
+        goto try_next;
+      }
+      else if (operand_prefers_reg_pair(operands, j))
+      {
+        /* A 64-bit constant input: take a pair when one is free, that is
+         * what the operand names.  With none free a single register still
+         * satisfies it -- nothing reads this operand's high half. */
+        for (reg = 0; reg + 1 <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg) && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+        }
+        for (reg = 0; reg <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg))
+            goto reg_found;
+        }
+        goto try_next;
+      }
       else
         for (reg = 0; reg <= 8; reg++)
         {
@@ -901,11 +1018,16 @@ instruction
             goto reg_found;
         }
       goto try_next;
+    reg_found_pair:
+      /* the pair (reg, reg+1) is this operand's: the prolog loads both words */
+      op->reg_pair = 1;
     reg_found:
       /* now we can reload in the register */
       op->is_llong = 0;
       op->reg = reg;
       regs_allocated[reg] |= reg_mask;
+      if (op->reg_pair)
+        regs_allocated[reg + 1] |= reg_mask;
       break;
     case 'I': // integer that is valid as an data processing instruction
               // immediate (0...255, rotated by a multiple of two)
@@ -969,6 +1091,8 @@ instruction
       }
       break;
     default:
+      if (operand_needs_reg_pair(operands, j))
+        tcc_error("asm constraint %d ('%s'): no register pair free for its 64-bit operand", j, op->constraint);
       tcc_error("asm constraint %d ('%s') could not be satisfied", j, op->constraint);
       break;
     }
@@ -977,6 +1101,7 @@ instruction
     {
       operands[op->input_index].reg = op->reg;
       operands[op->input_index].is_llong = op->is_llong;
+      operands[op->input_index].reg_pair = op->reg_pair;
     }
   }
 

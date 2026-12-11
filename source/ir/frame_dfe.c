@@ -291,7 +291,7 @@ static const char *dfe_callee(TCCIRState *ir, IRQuadCompact *q)
   if (irop_get_tag(c) != IROP_TAG_SYMREF)
     return NULL;
   Sym *s = irop_get_sym_ex(ir, c);
-  return s ? get_tok_str(s->v, NULL) : NULL;
+  return ir_opt_helper_table_name(s);
 }
 
 /* For a helper: kind (DFE_COPY / DFE_SET), the parameter holding the count. */

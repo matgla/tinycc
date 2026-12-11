@@ -1228,17 +1228,22 @@ ST_FUNC int gen_body_recovering(void)
 ST_FUNC void struct_body_recovering(void (*member)(void *), void *arg)
 {
   TCCState *s1 = tcc_state;
-  TCCRecover r;
   if (!s1->recover)
   {
     while (tok != '}')
       member(arg);
     return;
   }
-  recover_save(&r, RECOVER_STRUCT);
-  r.outer = s1->recover;
-  s1->recover = &r;
-  if (setjmp(r.jb))
+  /* On the heap, not in this frame: struct bodies nest (a member's type may
+     be a struct with members of its own, thousands deep in generated code),
+     each level keeping this frame and the parser's under it, and the
+     TCCRecover (912 bytes on the host) was most of what a level took. */
+  TCCRecover *r = tcc_malloc(sizeof *r);
+  recover_save(r, RECOVER_STRUCT);
+  r->heap = 1;
+  r->outer = s1->recover;
+  s1->recover = r;
+  if (setjmp(r->jb))
   {
     TCCRecover *rp = s1->recover;
     recover_restore(rp);
@@ -1248,7 +1253,10 @@ ST_FUNC void struct_body_recovering(void (*member)(void *), void *arg)
   }
   while (tok != '}')
     member(arg);
-  s1->recover = r.outer;
+  s1->recover = r->outer;
+  tcc_free(r->lev);
+  tcc_free(r->scopes);
+  tcc_free(r);
 }
 
 /* ------------------------------------------------------------------------- */

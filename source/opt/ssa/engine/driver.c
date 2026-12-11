@@ -98,6 +98,8 @@ enum
   SSA_SLOT_stack_deref_fold,
   SSA_SLOT_copy_fwd,
   SSA_SLOT_load_combine,
+  SSA_SLOT_deref_indexed,
+  SSA_SLOT_addr_reassoc,
   SSA_SLOT_orphan_cmp,
   SSA_SLOT_dce,
   SSA_SLOT_bool_norm,
@@ -226,10 +228,12 @@ static const SsaPass ssa_main_passes[] = {
   /* After stack_deref_fold: a field read through `t1 = &t0` is a StackLoc only now. */
   P(copy_fwd, SG_O1_SLFWD, "ssa:copy_fwd", ssa_opt_copy_fwd),
   P(load_combine, SG_O2, "ssa:load_combine", ssa_opt_load_combine),
+  P(deref_indexed, SG_O1, "ssa:deref_indexed", ssa_opt_deref_indexed),
   P(orphan_cmp, SG_ALWAYS, "ssa:orphan_cmp", ssa_run_orphan_cmp),
   P(dce, SG_ALWAYS, "ssa:dce", ssa_opt_dce),
 };
 static const SsaPass ssa_target_pass = P(target_gens, SG_ALWAYS, "ssa:target_gens", ssa_run_target_gens);
+static const SsaPass ssa_addr_reassoc_pass = P(addr_reassoc, SG_O1, "ssa:addr_reassoc", ssa_opt_addr_reassoc);
 
 /* The convergence tail: branch folds late in the main loop expose
  * reaching-constant chains the capped loop never revisits; this cheap
@@ -269,6 +273,7 @@ static const SsaPass ssa_fallback_passes[] = {
   P(phi_simplify, SG_ALWAYS, "ssa:phi_simplify", ssa_opt_phi_simplify),
   P(copy_fwd, SG_O1_SLFWD, "ssa:copy_fwd", ssa_opt_copy_fwd),
   P(load_combine, SG_O2, "ssa:load_combine", ssa_opt_load_combine),
+  P(deref_indexed, SG_O1, "ssa:deref_indexed", ssa_opt_deref_indexed),
   P(dce, SG_ALWAYS, "ssa:dce", ssa_opt_dce),
 };
 static const SsaPass ssa_bool_norm_pass = P(bool_norm, SG_ALWAYS, "ssa:bool_norm", ssa_opt_bool_norm);
@@ -291,6 +296,12 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
       changes += ssa_run_one(ctx, &r, &ssa_target_pass);
     total += changes;
   } while (changes > 0 && iteration < max_iterations);
+
+  /* After the target generators, which form many of the indexed accesses it
+   * groups (ARM's shl+add+load -> LOAD_INDEXED); once, so that one base
+   * serves every member of a group. */
+  if (ssa_run_one(ctx, &r, &ssa_addr_reassoc_pass) > 0)
+    total += 1 + ssa_opt_dce(ctx);
 
   /* AFTER the main loop, never inside it: bool_norm deletes the `CMP b,#0`
    * that setif_mask_fold matches on, so running the two together lets whichever
@@ -348,6 +359,9 @@ int tcc_ir_ssa_opt_run_fallback(IRSSAOptCtx *ctx)
   /* Target-specific fusions (MLA, LOAD/STORE_INDEXED on ARM): they
    * pattern-match on existing TEMP vregs, no phis needed. */
   total += tcc_ir_ssa_opt_run_target(ctx);
+  /* As in the main schedule: after the target generators, once. */
+  if (ssa_run_one(ctx, &r, &ssa_addr_reassoc_pass) > 0)
+    total += 1 + ssa_opt_dce(ctx);
   return total;
 }
 

@@ -21,6 +21,7 @@
 #undef MI_MEMCPY_PIECES
 #undef MI_MEMSET_MAX
 #undef MI_MEMSET_PIECES
+#undef MI_X86_COPY_MAX
 #undef USING_GLOBALS
 #include "../opt/flat/memory/memmove_to_indexed_stores.c"
 #undef USING_GLOBALS

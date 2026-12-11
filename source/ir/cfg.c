@@ -358,6 +358,25 @@ IRCFG *tcc_ir_cfg_build(TCCIRState *ir)
   return cfg;
 }
 
+void tcc_ir_cfg_note_insert(IRCFG *cfg, int pos)
+{
+  if (!cfg || pos <= 0 || pos > cfg->num_instrs)
+    return;
+  for (int b = 0; b < cfg->num_blocks; b++)
+  {
+    IRBasicBlock *bb = &cfg->blocks[b];
+    if (bb->start_idx >= pos)
+      bb->start_idx++;
+    if (bb->end_idx >= pos)
+      bb->end_idx++;
+  }
+  ir_block_idx_t *m = tcc_hot_realloc(cfg->instr_to_block, (size_t)(cfg->num_instrs + 1) * sizeof(ir_block_idx_t));
+  memmove(m + pos + 1, m + pos, (size_t)(cfg->num_instrs - pos) * sizeof(ir_block_idx_t));
+  m[pos] = m[pos - 1];
+  cfg->instr_to_block = m;
+  cfg->num_instrs++;
+}
+
 void tcc_ir_cfg_free(IRCFG *cfg)
 {
   if (!cfg)

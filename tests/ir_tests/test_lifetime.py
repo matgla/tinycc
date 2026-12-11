@@ -164,7 +164,7 @@ def test_break_and_continue_end_the_body_scope(tmp_path):
 
 
 def test_use_after_move_into_owned_member(tmp_path):
-    body = "struct box { char *owned p; };\nvoid f(inout struct box *b, char *owned p)\n{\n  b->p = move(p);\n  free(p);\n}\n"
+    body = "struct box { char *owned p; };\nvoid f(out struct box *b, char *owned p)\n{\n  b->p = move(p);\n  free(p);\n}\n"
     assert _check(tmp_path, body) == [
         (5, "warning", "'p' is used after it was moved"),
         (4, "note", "'p' was moved here"),
@@ -208,6 +208,9 @@ CLEAN = {
     "  free(p);\n}\n",
     # a store into an owned member moves (vstore notes it: lifetime.c)
     "into_owned_member": "struct box { char *owned p; };\nvoid f(inout struct box *b, char *owned p)\n{\n"
+    "  free(b->p);\n  b->p = move(p);\n}\n",
+    # an out target holds nothing yet
+    "into_out_member": "struct obox { char *owned p; };\nvoid f(out struct obox *b, char *owned p)\n{\n"
     "  b->p = move(p);\n}\n",
     # a store into a view member only borrows
     # a view of p kept in *b while p moves on (freeing p there is

@@ -61,6 +61,111 @@ void btype_no_auto(AttributeDef *ad)
     tcc_error("'%s' takes the type of an initializer: it cannot be used here", get_tok_str(ad->auto_tok, NULL));
 }
 
+/* The three specifiers below that parse a whole type of their own keep the
+   type's AttributeDef and CType in their own frame, not in
+   parse_btype_body's: parse_btype_body is on the struct-nesting recursion
+   (a member's base type may be a struct with members of its own, thousands
+   deep), and one frame must not carry a type parser's buffers
+   (docs/bugs/struct-nesting-overflows-stack.md). */
+
+/* `_Alignas(...)`: returns the alignment, as exact_log2p1's argument. */
+static __attribute__((noinline)) int btype_alignas(void)
+{
+  int n;
+  CType type1;
+  AttributeDef ad1;
+  next();
+  skip('(');
+  memset(&ad1, 0, sizeof(AttributeDef));
+  if (parse_btype(&type1, &ad1, 0))
+  {
+    type_decl(&type1, &ad1, &n, TYPE_ABSTRACT);
+    if (ad1.a.aligned)
+      n = 1 << (ad1.a.aligned - 1);
+    else
+      type_size(&type1, &n);
+  }
+  else
+  {
+    n = expr_const();
+    if (n < 0 || (n & (n - 1)) != 0)
+      tcc_error("alignment must be a positive power of two");
+  }
+  skip(')');
+  return exact_log2p1(n);
+}
+
+/* yasc `[]T` / `[:0]T`: a slice, the declarator wraps it (type_decl).
+   Returns 0 when the '[' was not a slice after all ('[' pushed back: the
+   caller ends the type at it). */
+static __attribute__((noinline)) int btype_yasc_slice(AttributeDef *ad, CType *type, int *t, int *typespec_found,
+                                                      int *st, int *bt)
+{
+  AttributeDef ad1;
+  CType type1;
+  int sentinel = 0;
+  next();
+  if (tok == ':')
+  {
+    next();
+    if (tok != TOK_CINT || tokc.i != 0)
+      expect("0: [:0]T is a slice ending in a zero");
+    next();
+    sentinel = 1;
+    if (tok != ']')
+      expect("']' of [:0]");
+  }
+  if (tok != ']')
+  {
+    unget_tok('[');
+    return 0;
+  }
+  next();
+  if (!parse_btype(&type1, &ad1, 0))
+    expect("a slice's element type after []");
+  if (type1.t & VT_STORAGE)
+    tcc_error("a storage class after []");
+  if (ad1.yslice) /* `[][]T`: the inner one now */
+    yasc_slice_wrap(&type1, ad1.yslice - 1, ad1.yslice_quals);
+  ad->yslice = 1 + sentinel;
+  ad->yslice_quals = *t & (VT_CONSTANT | VT_VOLATILE);
+  type->t = type1.t | (*t & VT_STORAGE); /* the declaration's, written before the [] */
+  type->ref = type1.ref;
+  *t = type->t;
+  *typespec_found = 1;
+  *st = *bt = -2;
+  return 1;
+}
+
+/* yasc `!T`: an error union, the declarator wraps it (type_decl). Returns 0
+   when no type followed the '!' ('!' pushed back: the caller ends the type
+   at it). */
+static __attribute__((noinline)) int btype_yasc_errunion(AttributeDef *ad, CType *type, int *t, int *typespec_found,
+                                                         int *st, int *bt)
+{
+  AttributeDef ad1;
+  CType type1;
+  next();
+  if (!parse_btype(&type1, &ad1, 0))
+  {
+    unget_tok('!');
+    return 0;
+  }
+  if (type1.t & VT_STORAGE)
+    tcc_error("a storage class after '!'");
+  ad->yasc |= YASC_ERRUNION;
+  /* `!void takes(p) f(...)`: read with the payload's type */
+  if (ad1.ytakes)
+    ad->ytakes = ad1.ytakes, ad->ytakes_ok = ad1.ytakes_ok;
+  /* the storage class before the '!' stays: `static !int f(void)` */
+  type->t = type1.t | (*t & VT_STORAGE);
+  type->ref = type1.ref;
+  *t = type->t;
+  *typespec_found = 1;
+  *st = *bt = -2;
+  return 1;
+}
+
 /* return 0 if no type declaration. otherwise, return the basic type
    and skip it.
  */
@@ -131,29 +236,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       u = VT_INT;
       goto basic_type;
     case TOK_ALIGNAS:
-    {
-      int n;
-      AttributeDef ad1;
-      next();
-      skip('(');
-      memset(&ad1, 0, sizeof(AttributeDef));
-      if (parse_btype(&type1, &ad1, 0))
-      {
-        type_decl(&type1, &ad1, &n, TYPE_ABSTRACT);
-        if (ad1.a.aligned)
-          n = 1 << (ad1.a.aligned - 1);
-        else
-          type_size(&type1, &n);
-      }
-      else
-      {
-        n = expr_const();
-        if (n < 0 || (n & (n - 1)) != 0)
-          tcc_error("alignment must be a positive power of two");
-      }
-      skip(')');
-      ad->a.aligned = exact_log2p1(n);
-    }
+      ad->a.aligned = btype_alignas();
       continue;
     case TOK_LONG:
       if ((t & VT_BTYPE) == VT_DOUBLE)
@@ -181,6 +264,34 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
     case TOK_BOOL:
       u = VT_BOOL;
       goto basic_type;
+    case TOK_BITINT:
+    {
+      /* C23 _BitInt(N): a bit-precise integer. Its type keeps as its basic
+         type the smallest standard integer type holding N bits -- that is what
+         gives it its size and alignment, and what the existing 32/64-bit IR
+         paths work on -- and records N in the field a bit-field's width uses
+         (tcc.h).  docs/bugs/bitint-up-to-64.md. */
+      int nb;
+      next();
+      if (tok != '(')
+        tcc_error("'(' expected after '_BitInt'");
+      next();
+      nb = expr_const();
+      if (tok != ')')
+        tcc_error("')' expected after the '_BitInt' width");
+      next();
+      if (nb < 1 || nb > TCC_BITINT_MAXWIDTH)
+        tcc_error("_BitInt width must be 1 to %d", TCC_BITINT_MAXWIDTH);
+      if (bt != -1 || st != -1)
+        tcc_error("too many basic types");
+      u = bitint_type(nb, t & VT_UNSIGNED) & (VT_BTYPE | VT_LONG);
+      bt = u;
+      /* the width is recorded here; the container is chosen at the_end, where
+         the signedness is final: `unsigned` may come after the width */
+      t = (t & ~(VT_BTYPE | VT_LONG)) | bitint_type(nb, t & VT_UNSIGNED);
+      typespec_found = 1;
+      break;
+    }
     case TOK_COMPLEX:
     case TOK_COMPLEX_GCC:
     case TOK_COMPLEX_GCC2:
@@ -218,6 +329,41 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       }
       next();
       break;
+    case TOK_FLOAT16:
+    case TOK_FP16:
+      /* IEEE 754 binary16: a storage type.  Arithmetic on it converts (see
+         combine_types() and gen_cvt_half_runtime()), as gcc's does. */
+      u = VT_HALF;
+      goto basic_type;
+    case TOK_BF16:
+      /* bfloat16, the top 16 bits of a float: the same storage-only scheme
+         (combine_types(), gen_cvt_bf16_runtime()) */
+      u = VT_BF16;
+      goto basic_type;
+    case TOK_FLOAT32:
+      /* C23 Annex X: _Float32 is binary32, the same format as float on Arm */
+      u = VT_FLOAT;
+      goto float_n;
+    case TOK_FLOAT64:
+    case TOK_FLOAT32X:
+      /* C23 Annex X: _Float64 and _Float32x are binary64, the same format
+         as double on Arm (gcc arm-none-eabi has no separate _Float32x) */
+      u = VT_DOUBLE;
+    float_n:
+      /* glibc's <bits/floatn-common.h> takes tcc (no __GNUC__ on Linux) for a
+         compiler older than GCC 7 and gives it `typedef float _Float32;`,
+         `typedef double _Float64;`, `typedef double _Float32x;`.  Such a
+         typedef, of the very type the keyword denotes and with nothing after
+         it, declares nothing: decl() skips it (floatn_retypedef) */
+      if ((t & VT_TYPEDEF) && bt == u && st == -1 && !(t & (VT_UNSIGNED | VT_DEFSIGN)))
+      {
+        next();
+        if (tok != ';')
+          goto tmbt;
+        floatn_retypedef = 1;
+        goto the_end;
+      }
+      goto basic_type;
     case TOK_ENUM:
       struct_decl(&type1, VT_ENUM);
     basic_type2:
@@ -385,37 +531,8 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
          `[[` is a C23 attribute, anything else after '[' not a type */
       if (tcc_state->yasc && tok == '[')
       {
-        AttributeDef ad1;
-        int sentinel = 0;
-        next();
-        if (tok == ':')
-        {
-          next();
-          if (tok != TOK_CINT || tokc.i != 0)
-            expect("0: [:0]T is a slice ending in a zero");
-          next();
-          sentinel = 1;
-          if (tok != ']')
-            expect("']' of [:0]");
-        }
-        if (tok != ']')
-        {
-          unget_tok('[');
+        if (!btype_yasc_slice(ad, type, &t, &typespec_found, &st, &bt))
           goto the_end;
-        }
-        next();
-        if (!parse_btype(&type1, &ad1, 0))
-          expect("a slice's element type after []");
-        if (type1.t & VT_STORAGE)
-          tcc_error("a storage class after []");
-        if (ad1.yslice) /* `[][]T`: the inner one now */
-          yasc_slice_wrap(&type1, ad1.yslice - 1);
-        ad->yslice = 1 + sentinel;
-        type->t = type1.t;
-        type->ref = type1.ref;
-        t = type->t;
-        typespec_found = 1;
-        st = bt = -2;
         break;
       }
 
@@ -731,25 +848,8 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       /* yasc: `!T`, an error union; the declarator wraps it (type_decl) */
       if (tcc_state->yasc && tok == '!')
       {
-        AttributeDef ad1;
-        next();
-        if (!parse_btype(&type1, &ad1, 0))
-        {
-          unget_tok('!');
+        if (!btype_yasc_errunion(ad, type, &t, &typespec_found, &st, &bt))
           goto the_end;
-        }
-        if (type1.t & VT_STORAGE)
-          tcc_error("a storage class after '!'");
-        ad->yasc |= YASC_ERRUNION;
-        /* `!void takes(p) f(...)`: read with the payload's type */
-        if (ad1.ytakes)
-          ad->ytakes = ad1.ytakes, ad->ytakes_ok = ad1.ytakes_ok;
-        /* the storage class before the '!' stays: `static !int f(void)` */
-        type->t = type1.t | (t & VT_STORAGE);
-        type->ref = type1.ref;
-        t = type->t;
-        typespec_found = 1;
-        st = bt = -2;
         break;
       }
 
@@ -814,6 +914,17 @@ the_end:
   {
     if ((t & (VT_DEFSIGN | VT_BTYPE)) == VT_BYTE)
       t |= VT_UNSIGNED;
+  }
+  /* a signed _BitInt(N) has a sign bit to spare (C23 6.7.8), and `unsigned`
+     may be written after the width: the signedness, and with it the container
+     the width fits in, are known only here, after the whole declaration-
+     specifier run */
+  if (IS_BITINT(t))
+  {
+    int nb = BITINT_WIDTH(t);
+    if (!(t & VT_UNSIGNED) && nb < 2)
+      tcc_error("signed _BitInt width must be at least 2");
+    t = (t & ~(VT_BTYPE | VT_LONG)) | bitint_type(nb, t & VT_UNSIGNED);
   }
   /* VT_LONG is used just as a modifier for VT_INT / VT_LLONG */
   bt = t & (VT_BTYPE | VT_LONG);

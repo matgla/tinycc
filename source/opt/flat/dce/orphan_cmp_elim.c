@@ -93,7 +93,7 @@ int tcc_ir_opt_orphan_cmp_elim_ex(TCCIRState *ir, void (*nop)(void *, int), void
     if (q->op == TCCIR_OP_FUNCCALLVOID)
     {
       Sym *callee = tcc_ir_op_src1_sym(ir, q);
-      const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+      const char *name = ir_opt_helper_table_name(callee);
       if (nop || !ir_opt_is_flag_cmp_helper_name(name))
         continue;
       is_flag_cmp_call = 1;

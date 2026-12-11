@@ -23,9 +23,9 @@
 
 #include "gen_priv.h"
 
-#if defined TCC_TARGET_X86_64 || defined TCC_TARGET_I386
+#if defined TCC_TARGET_I386
 #define gen_negf gen_opf
-#elif defined TCC_TARGET_ARM
+#elif defined TCC_TARGET_ARM || defined TCC_TARGET_X86_64
 void gen_negf(int op)
 {
   /* IEEE 754: negate(x) must flip the sign bit, not compute 0-x.
@@ -83,46 +83,19 @@ void gen_opif(int op)
   /* Complex float/double constant folding: operate component-wise */
   if (c1 && c2 && ((v1->type.t | v2->type.t) & VT_COMPLEX))
   {
-    double r1 = 0, i1 = 0, r2 = 0, i2 = 0, rr, ri;
+    long double r1 = 0, i1 = 0, r2 = 0, i2 = 0, rr, ri;
 
-    /* Extract components from v1 */
-    if (bt == VT_FLOAT)
-    {
-      union
-      {
-        float f;
-        uint32_t u;
-      } a, b;
-      a.u = (uint32_t)(v1->c.i & 0xFFFFFFFF);
-      b.u = (uint32_t)(v1->c.i >> 32);
-      r1 = a.f;
-      i1 = b.f;
-    }
+    /* Extract components (a real operand of a complex fold is its own real
+     * part: cplx_const_get reads it as such only if it is complex) */
+    if (v1->type.t & VT_COMPLEX)
+      cplx_const_get(&v1->c, bt, &r1, &i1);
     else
-    {
-      memcpy(&r1, &v1->c, 8);
-      memcpy(&i1, (char *)&v1->c + 8, 8);
-    }
-
-    /* Extract components from v2 */
+      r1 = (bt == VT_FLOAT) ? v1->c.f : TYPE_IS_X87_LDOUBLE(bt) ? v1->c.ld : v1->c.d;
     int bt2v = v2->type.t & VT_BTYPE;
-    if (bt2v == VT_FLOAT)
-    {
-      union
-      {
-        float f;
-        uint32_t u;
-      } a, b;
-      a.u = (uint32_t)(v2->c.i & 0xFFFFFFFF);
-      b.u = (uint32_t)(v2->c.i >> 32);
-      r2 = a.f;
-      i2 = b.f;
-    }
+    if (v2->type.t & VT_COMPLEX)
+      cplx_const_get(&v2->c, bt2v, &r2, &i2);
     else
-    {
-      memcpy(&r2, &v2->c, 8);
-      memcpy(&i2, (char *)&v2->c + 8, 8);
-    }
+      r2 = (bt2v == VT_FLOAT) ? v2->c.f : TYPE_IS_X87_LDOUBLE(bt2v) ? v2->c.ld : v2->c.d;
 
     switch (op)
     {
@@ -140,7 +113,7 @@ void gen_opif(int op)
       break;
     case '/':
     {
-      double denom = r2 * r2 + i2 * i2;
+      long double denom = r2 * r2 + i2 * i2;
       rr = (r1 * r2 + i1 * i2) / denom;
       ri = (i1 * r2 - r1 * i2) / denom;
       break;
@@ -161,24 +134,7 @@ void gen_opif(int op)
 
     vtop--;
     /* Pack result */
-    memset(&v1->c, 0, sizeof(CValue));
-    if (bt == VT_FLOAT)
-    {
-      union
-      {
-        float f;
-        uint32_t u;
-      } a, b;
-      a.f = (float)rr;
-      b.f = (float)ri;
-      v1->c.i = (uint64_t)a.u | ((uint64_t)b.u << 32);
-    }
-    else
-    {
-      double dr = rr, di = ri;
-      memcpy(&v1->c, &dr, 8);
-      memcpy((char *)&v1->c + 8, &di, 8);
-    }
+    cplx_const_set(&v1->c, bt, rr, ri);
     return;
   }
 

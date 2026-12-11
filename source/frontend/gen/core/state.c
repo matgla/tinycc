@@ -37,6 +37,7 @@
    anon_sym: anonymous symbol index
 */
 ST_DATA int rsym, anon_sym, ind, loc;
+ST_DATA int tcc_unit_seq;
 
 ST_DATA Sym *global_stack;
 ST_DATA Sym *local_stack;
@@ -53,6 +54,7 @@ Sym *all_cleanups, *pending_gotos;
 int local_scope;
 int func_param_decl_depth;
 int yasc_alias_scope; /* decl() reads file-scope specifiers: `alias` is a word */
+int floatn_retypedef; /* parse_btype() read glibc's `typedef double _Float64;`: decl() skips it */
 int yasc_alias_params, yasc_alias_generic; /* an alias's parameters are read; one said `auto` */
 ST_DATA char debug_modes;
 
@@ -209,6 +211,7 @@ ST_FUNC int tccgen_compile(TCCState *s1)
   func_ind = -1;
   s1->split_func_start = -1;
   anon_sym = SYM_FIRST_ANOM;
+  tcc_unit_seq++;
   pending_aliases = NULL;
   nb_pending_aliases = 0;
   gfunc_regpair_reset(s1);
@@ -240,6 +243,8 @@ ST_FUNC int tccgen_compile(TCCState *s1)
   tcc_tcov_start(s1);
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
   arm_init(s1);
+#elif defined TCC_TARGET_X86_64
+  x86_64_init(s1);
 #endif
   /* The `predef macros` stamp is taken when the <command line> buffer closes,
      which is well after this point -- so everything here used to be billed to
@@ -522,6 +527,7 @@ ST_FUNC void tccgen_finish(TCCState *s1)
   sym_params_spill_close(); /* the parameter lists still in memory, while their types live */
   funcname_copies_free(); /* an error out of a body skips its gen_function end */
   yasc_errors_reset();
+  yasc_slices_reset();
   /* an error out of a scope leaves its defer bodies */
   for (Sym *cls = all_cleanups; cls; cls = cls->prev)
     if (cls->type.t && cls->defer_str)

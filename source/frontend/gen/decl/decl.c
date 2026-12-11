@@ -790,6 +790,8 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
   case VT_BOOL:
   case VT_BYTE:
   case VT_SHORT:
+  case VT_HALF:
+  case VT_BF16:
   case VT_INT:
   case VT_LONG:
   case VT_LLONG:
@@ -1243,6 +1245,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CDOUBLE_I:
         case TOK_CLLONG:
         case TOK_CULLONG:
+        case TOK_CBITINT:
+        case TOK_CUBITINT:
 #if LONG_SIZE == 8
         case TOK_CLONG:
         case TOK_CULONG:
@@ -1452,7 +1456,7 @@ static void define_global_function(Sym *sym, Section *ad_section)
       }
       if (TCC_LOG_INLINE_STRUCT)
         fprintf(stderr, "[auto-inline] SMALL: done compiling %s sym->c=%d\n",
-                get_tok_str(sym->v & ~SYM_FIELD, NULL), sym->c);
+                get_tok_str(sym->v & ~SYM_FIELD, NULL), (int)sym->c);
     }
     else
     {
@@ -1714,6 +1718,7 @@ static int tok_ends_decl_specifiers(int t)
   switch (t)
   {
   case TOK_VOID: case TOK_CHAR: case TOK_INT: case TOK_FLOAT: case TOK_DOUBLE: case TOK_BOOL:
+  case TOK_FLOAT32: case TOK_FLOAT64: case TOK_FLOAT32X: case TOK_FLOAT16: case TOK_FP16: case TOK_BF16:
   case TOK_SHORT: case TOK_LONG: case TOK_UNSIGNED: case TOK_SIGNED1: case TOK_SIGNED2: case TOK_SIGNED3:
   case TOK_CONST1: case TOK_CONST2: case TOK_CONST3:
   case TOK_VOLATILE1: case TOK_VOLATILE2: case TOK_VOLATILE3:
@@ -2410,6 +2415,7 @@ int decl(int l)
     oldint = 0;
     /* yasc `alias` is a declaration word at file scope only (btype.c) */
     yasc_alias_scope = l == VT_CONST;
+    floatn_retypedef = 0;
     const int got_btype = parse_btype(&btype, &adbase, l == VT_LOCAL);
     yasc_alias_scope = 0;
     if (!got_btype)
@@ -2454,6 +2460,12 @@ int decl(int l)
 
     if (tok == ';')
     {
+      if (floatn_retypedef) /* glibc's `typedef double _Float64;` (btype.c) */
+      {
+        floatn_retypedef = 0;
+        next();
+        continue;
+      }
       if ((btype.t & VT_BTYPE) == VT_STRUCT)
       {
         v = btype.ref->v;

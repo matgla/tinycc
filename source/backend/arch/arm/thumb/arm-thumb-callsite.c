@@ -108,6 +108,11 @@ void thumb_call_layout_abi_flags(TCCAbiCallLayout *layout, Sym *sym)
   layout->is_variadic = sym && sym->type.ref && sym->type.ref->f.func_type == FUNC_ELLIPSIS;
 }
 
+ST_FUNC void tcc_gen_machine_call_layout_abi_flags(TCCAbiCallLayout *layout, struct Sym *sym)
+{
+  thumb_call_layout_abi_flags(layout, sym);
+}
+
 /* Build ABI call layout from IR instructions for a given call_id.
  * Scans backwards from call_idx to find all FUNCPARAMVAL operations for this call.
  * argc_hint: if >= 0, use this as the known argument count (from FUNCCALL encoding).
@@ -237,7 +242,15 @@ int thumb_build_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, i
              * __attribute__((aligned)) on the struct). This determines
              * register alignment (even-register rule for 8-byte aligned). */
             int aapcs_align = irop_aapcs_alignment(src1_irop);
-            arg_descs[param_idx].alignment = (uint8_t)(aapcs_align < align ? aapcs_align : align);
+            int arg_align = aapcs_align < align ? aapcs_align : align;
+            /* The descriptor field is uint8_t and AAPCS only distinguishes
+             * "at least 8" from less (the even-register rule fires at 8, the
+             * NSAA rounding caps at 8), so clamp before the cast: a type
+             * aligned to 256 or more (e.g. _Alignas(256)) must not truncate
+             * to 0 and be placed as 4-aligned. */
+            if (arg_align > 8)
+              arg_align = 8;
+            arg_descs[param_idx].alignment = (uint8_t)arg_align;
           }
           else if (src1_irop.is_complex)
           {
@@ -328,4 +341,10 @@ cleanup_error:
     layout->locs = NULL;
   }
   return -1;
+}
+
+ST_FUNC int tcc_gen_machine_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, int argc_hint,
+                                                TCCAbiCallLayout *layout)
+{
+  return thumb_build_call_layout_from_ir(ir, call_idx, call_id, argc_hint, layout, NULL, NULL);
 }

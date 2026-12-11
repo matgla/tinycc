@@ -55,6 +55,19 @@ static void ovf_cmp(int op)
   gv(RC_INT);
 }
 
+/* A compare whose result the sequence keeps while it emits the next one.  On
+ * LP64 a 64-bit compare stays in the CPU flags (VT_CMP) until used, and the
+ * next compare overwrote them: `(a == 0) + 2 * (a == -1)` read the second
+ * result twice and divided by zero (x86_64).  ARM lowers 64-bit compares to
+ * a value at once, and keeps its code unchanged. */
+static void ovf_cmp_keep(int op)
+{
+  gen_op(op);
+#if PTR_SIZE == 8
+  gv(RC_INT);
+#endif
+}
+
 /* x -> (x < 0) for a 64-bit pattern x. */
 static void ovf_is_neg(void)
 {
@@ -544,10 +557,17 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
       CType ll_type;
       ll_type.ref = NULL;
-      if (fits32)
-        ll_type.t = is_unsigned ? (VT_INT | VT_UNSIGNED) : VT_INT;
+      /* add/sub wrap by definition -- the overflow builtins report the wrap,
+       * they do not forbid it -- so the arithmetic is done unsigned even for
+       * a signed result: a signed ADD/SUB would let optimizers assume it
+       * cannot overflow and fold comparisons of the wrapped result against
+       * the operands wrong (add-overflow-builtin-emits-nonwrapping-signed-
+       * add).  The signed overflow checks below relabel their XOR-AND result
+       * signed for the `< 0` compare.  mul keeps its own signedness. */
+      if (arith_tok != '*')
+        ll_type.t = fits32 ? (VT_INT | VT_UNSIGNED) : (VT_LLONG | VT_UNSIGNED);
       else if (signed_to_unsigned_mul)
-        ll_type.t = VT_LLONG; /* signed — preserve sign for overflow check */
+        ll_type.t = VT_LLONG; /* signed — preserve sign for the overflow check */
       else
         ll_type.t = is_unsigned ? (VT_LLONG | VT_UNSIGNED) : VT_LLONG;
       gen_cast(&ll_type); /* cast b */
@@ -558,8 +578,9 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
       /* The checks below read a and b again AFTER the store through res_ptr,
        * which may point at either (`__builtin_add_overflow(a, b, &a)`, gcc
        * PR85095/PR108789).  Widening to long long loaded them; a cast to the
-       * same 32-bit type does not, so load them here. */
-      if (fits32)
+       * same 32-bit type does not, so load them here -- nor does the cast of
+       * an LP64 long, already 64-bit (gcc PR64006). */
+      if (fits32 || PTR_SIZE == 8)
       {
         gv(RC_INT);
         vswap();
@@ -583,7 +604,13 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vrott(3);     /* Stack: a2  b2  r2  res_ptr  result */
       }
 
-      /* Store result through pointer. */
+      /* Store result through pointer.  The value carries the unsigned
+       * arithmetic type, the result pointer the result type: convert the value
+       * to the pointed type first, as the narrow path below does.  Same width,
+       * so gen_cast only relabels it and no code is emitted; the builtin's own
+       * store is then not an implicit signedness conversion that
+       * -Wconversion/-Wsign-conversion or the yasc checks would look at. */
+      gen_cast(&res_type); /* ...  res_ptr  result (result type) */
       vswap();  /* ...  result  res_ptr */
       indir();  /* ...  result  *res_ptr */
       vswap();  /* ...  *res_ptr  result */
@@ -602,7 +629,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vswap();        /* a2  r2  b2 */
         vpop();         /* a2  r2 */
         vswap();        /* r2  a2 */
-        gen_op(TOK_LT); /* r2 < a2 */
+        ovf_cmp_keep(TOK_LT); /* r2 < a2 */
       }
       else if (is_unsigned && arith_tok == '-')
       {
@@ -610,7 +637,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
          * Stack: a2  b2  r2 */
         vswap();        /* a2  r2  b2 */
         vpop();         /* a2  r2 */
-        gen_op(TOK_LT); /* a2 < r2 */
+        ovf_cmp_keep(TOK_LT); /* a2 < r2 */
       }
       else if (!is_unsigned && arith_tok == '+')
       {
@@ -634,8 +661,17 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
         gen_op('&'); /* a2  b2  r2  (xor_br & xor_ar) */
 
+        /* The XOR-AND carries the same bits whichever signedness the operands
+         * had (the add is unsigned: it wraps by definition); the overflow
+         * condition is its sign bit, so relabel it signed for the compare. */
+        {
+          CType signed_ll;
+          signed_ll.ref = NULL;
+          signed_ll.t = ll_type.t & ~VT_UNSIGNED;
+          gen_cast(&signed_ll);
+        }
         vpushi(0);
-        gen_op(TOK_LT); /* overflow_flag  a2  b2  r2 */
+        ovf_cmp_keep(TOK_LT); /* overflow_flag  a2  b2  r2 */
 
         /* Discard unused copies */
         vrott(4);
@@ -662,8 +698,16 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
         gen_op('&'); /* a2  b2  r2  (xor_ab & xor_ar) */
 
+        /* As in the add check: the operands are unsigned (the sub wraps by
+         * definition), the overflow condition is the sign bit of the XOR-AND. */
+        {
+          CType signed_ll;
+          signed_ll.ref = NULL;
+          signed_ll.t = ll_type.t & ~VT_UNSIGNED;
+          gen_cast(&signed_ll);
+        }
         vpushi(0);
-        gen_op(TOK_LT); /* combined < 0 */
+        ovf_cmp_keep(TOK_LT); /* combined < 0 */
 
         /* Stack: a2  b2  r2  overflow_flag — discard unused copies */
         vrott(4); /* overflow_flag  a2  b2  r2 */
@@ -689,7 +733,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vpushi(0);
           gen_cast(&sll);
         }
-        gen_op(TOK_LT); /* r2 < 0  →  overflow_flag */
+        ovf_cmp_keep(TOK_LT); /* r2 < 0  →  overflow_flag */
       }
       else if (is_unsigned && arith_tok == '*')
       {
@@ -701,7 +745,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vpushv(vtop - 1); /* a2  b2  a3 */
         vpushi(0);
         gen_cast(&ll_type);
-        gen_op(TOK_EQ); /* a2  b2  (a3==0) */
+        ovf_cmp_keep(TOK_EQ); /* a2  b2  (a3==0) */
 
         /* Compute a3 | (a3==0) = safe_a */
         vpushv(vtop - 2); /* a2  b2  (a==0)  a4  (vtop-2 = a2) */
@@ -723,7 +767,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
         /* Check limit < b */
         vswap();        /* a2  limit  b2 */
-        gen_op(TOK_LT); /* a2  (limit < b2) */
+        ovf_cmp_keep(TOK_LT); /* a2  (limit < b2) */
 
         /* Discard a2 */
         vswap();
@@ -747,7 +791,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vpushv(vtop - 2); /* ...  a3 */
         vpushi(0);
         gen_cast(&ll_type);
-        gen_op(TOK_EQ); /* ...  (a==0) */
+        ovf_cmp_keep(TOK_EQ); /* ...  (a==0) */
 
         vpushv(vtop - 3); /* ...  (a==0)  a4   (vtop-3 = a2) */
         {
@@ -758,7 +802,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = -1;
         } /* ...  (a==0)  a4  -1LL */
-        gen_op(TOK_EQ); /* ...  (a==0)  (a4==-1) */
+        ovf_cmp_keep(TOK_EQ); /* ...  (a==0)  (a4==-1) */
 
         vpushi(2);
         gen_op('*'); /* ...  (a==0)  2*(a==-1) */
@@ -775,7 +819,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         gen_op('/');      /* ...  (r3 / safe_a) = quot */
 
         vpushv(vtop - 2); /* ...  quot  b3   (vtop-2 = b2) */
-        gen_op(TOK_NE);   /* ...  (quot != b3) = div_check */
+        ovf_cmp_keep(TOK_NE);   /* ...  (quot != b3) = div_check */
 
         /* Stack: a2  b2  r2  div_check */
 
@@ -783,7 +827,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vpushv(vtop - 3); /* ...  div_check  a6   (vtop-3 = a2) */
         vpushi(0);
         gen_cast(&ll_type);
-        gen_op(TOK_NE); /* (a6 != 0) */
+        ovf_cmp_keep(TOK_NE); /* (a6 != 0) */
 
         vpushv(vtop - 4); /* ...  (a!=0)  a7   (vtop-4 = a2) */
         {
@@ -794,7 +838,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = -1;
         }
-        gen_op(TOK_NE); /* (a7 != -1) */
+        ovf_cmp_keep(TOK_NE); /* (a7 != -1) */
         gen_op('&');    /* a_normal = (a!=0) & (a!=-1) */
 
         /* Stack: a2  b2  r2  div_check  a_normal */
@@ -812,7 +856,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = -1;
         }
-        gen_op(TOK_EQ); /* (a8 == -1) */
+        ovf_cmp_keep(TOK_EQ); /* (a8 == -1) */
 
         vpushv(vtop - 3); /* ...  (a==-1)  b4   (vtop-3 = b2) */
         {
@@ -823,7 +867,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = (int64_t)((uint64_t)1 << 63); /* LLONG_MIN */
         }
-        gen_op(TOK_EQ); /* (b4 == LLONG_MIN) */
+        ovf_cmp_keep(TOK_EQ); /* (b4 == LLONG_MIN) */
         gen_op('&');    /* edge1 */
 
         /* Stack: a2  b2  r2  base_ovf  edge1 */
@@ -839,7 +883,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = -1;
         }
-        gen_op(TOK_EQ); /* (b5 == -1) */
+        ovf_cmp_keep(TOK_EQ); /* (b5 == -1) */
 
         vpushv(vtop - 4); /* ...  (b==-1)  a9   (vtop-4 = a2) */
         {
@@ -850,7 +894,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = (int64_t)((uint64_t)1 << 63);
         }
-        gen_op(TOK_EQ); /* (a9 == LLONG_MIN) */
+        ovf_cmp_keep(TOK_EQ); /* (a9 == LLONG_MIN) */
         gen_op('&');    /* edge2 */
 
         /* Stack: a2  b2  r2  (base|e1)  edge2 */
@@ -923,7 +967,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     vrotb(3);
     /* Stack: res_ptr  truncated  extended  wide_result */
 
-    gen_op(TOK_NE);
+    ovf_cmp_keep(TOK_NE);
     /* Stack: res_ptr  truncated  overflow_flag */
 
     /* Rearrange to store truncated through res_ptr.
@@ -1036,7 +1080,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     gen_cast(&wide_type); /* re-extend for comparison */
     /* Stack: wide_result  extended */
 
-    gen_op(TOK_NE);
+    ovf_cmp_keep(TOK_NE);
     /* Stack: overflow_flag - this is our return value */
 
     break;

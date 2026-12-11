@@ -91,6 +91,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/loop/ptr_iv_exit_subst.c \
 	$(TOP)/source/opt/ssa/loop/loop_const_sim.c \
 	$(TOP)/source/opt/ssa/loop/loop_unroll.c \
+	$(TOP)/source/opt/ssa/loop/loop_unroll_partial.c \
 	$(TOP)/source/opt/ssa/loop/iv_strength_reduction.c \
 	$(TOP)/source/opt/ssa/loop/decrement_to_zero.c \
 	$(TOP)/source/opt/ssa/loop/decrement_carry.c \
@@ -222,6 +223,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/loop/bounds_iv.c \
 	$(TOP)/source/opt/flat/loop/decrement_to_zero.c \
 	$(TOP)/source/opt/flat/loop/decrement_carry.c \
+	$(TOP)/source/opt/flat/loop/vectorize.c \
 	$(TOP)/source/opt/flat/loop/reroll.c \
 	$(TOP)/source/opt/flat/scalar/bitfield.c \
 	$(TOP)/source/opt/flat/scalar/cmp_expr_fold.c \
@@ -281,6 +283,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/scalar/switch_collapse.c \
 	$(TOP)/source/opt/flat/scalar/add_reassoc.c \
 	$(TOP)/source/opt/flat/fusion/indexed_chain.c \
+	$(TOP)/source/opt/flat/fusion/cmp_imm_swap.c \
 	$(TOP)/source/opt/flat/fusion/pair_reorder.c \
 	$(TOP)/source/opt/flat/fusion/disp.c \
 	$(TOP)/source/opt/engine/pipeline_run.c \
@@ -309,6 +312,7 @@ UT_MODULE_SRCS := \
 		$(TOP)/source/opt/ra/fma_fusion.c \
 		$(TOP)/source/ir/codegen.c \
 		$(TOP)/source/ir/machine_op.c \
+		$(TOP)/source/machine/tccabi.c \
 		$(TOP)/source/machine/tccls.c \
 		$(TOP)/source/machine/tccmachine.c \
 		$(TOP)/source/backend/arch/arm/arm_regalloc.c \
@@ -1246,7 +1250,15 @@ $(UT7_GEN)/tcckw_index_.h: $(TOP)/gen_kw_index.c $(TOP)/source/frontend/tcctok.h
 	$(HOSTCC) $(filter-out $(UT_COV_CFLAGS),$(UT_CFLAGS)) -o $(UT7_GEN)/gen_kw_index $<
 	./$(UT7_GEN)/gen_kw_index $@
 
-$(BUILD_DIR7)/%.o: $(TOP)/%.c Makefile $(COV_STAMP7) $(TOP)/tccdefs_.h $(UT7_GEN)/tcckw_index_.h
+# The pre-tokenised predefine table (gen_predef_table.c), likewise generated
+# for these defines.  The top-level build keeps one per target in
+# $(TOP)/<target>-gen/, none of which is for this suite's flags.
+$(UT7_GEN)/tccdefs_table_.h: $(TOP)/gen_predef_table.c $(TOP)/tccdefs_.h Makefile
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -D_GNU_SOURCE $(filter-out $(UT_COV_CFLAGS),$(UT_CFLAGS)) -o $(UT7_GEN)/gen_predef_table $<
+	./$(UT7_GEN)/gen_predef_table $@
+
+$(BUILD_DIR7)/%.o: $(TOP)/%.c Makefile $(COV_STAMP7) $(TOP)/tccdefs_.h $(UT7_GEN)/tcckw_index_.h $(UT7_GEN)/tccdefs_table_.h
 	@mkdir -p $(dir $@)
 	$(HOSTCC) -I$(UT7_GEN) $(UT_CFLAGS) $(UT_DEPFLAGS) -c $< -o $@
 

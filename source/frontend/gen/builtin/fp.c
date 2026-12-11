@@ -103,8 +103,13 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       tcc_state->func_save_apply_args = 1;
       tcc_state->force_frame_pointer = 1;
 
-      /* Allocate 20 bytes: [stack_args_ptr(4), r0(4), r1(4), r2(4), r3(4)] */
+      /* ARM: 20 bytes [stack_args_ptr, r0, r1, r2, r3]; x86_64: 120 bytes
+       * [stack_args_ptr, rdi rsi rdx rcx r8 r9, xmm0-7 low halves] */
+#ifdef TCC_TARGET_X86_64
+      loc = (loc - 120) & ~7;
+#else
       loc = (loc - 20) & ~3;
+#endif
       tcc_state->apply_args_offset = loc;
 
       /* Emit BUILTIN_APPLY_ARGS IR: dest vreg = address of saved block */
@@ -136,18 +141,22 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       /* Stack: vtop[-2]=fn, vtop[-1]=args, vtop[0]=size */
       vpop(); /* pop size (stack copy not needed for register-only args) */
 
-      /* Allocate 8 bytes for return value block (r0 + r1) */
-      loc = (loc - 8) & ~3;
+      /* Allocate 8 bytes for return value block (r0 + r1; rax on LP64) */
+      loc = (loc - 8) & (PTR_SIZE == 8 ? ~7 : ~3);
       int retval_slot = loc;
+      /* the result is a register's worth: a pointer or long on LP64 */
+      const int ret_bt = PTR_SIZE == 8 ? VT_LLONG : VT_INT;
 
       /* Emit BUILTIN_APPLY: dest = temp vreg (call result r0),
        * src1 = fn, src2 = args */
       SValue dest;
       memset(&dest, 0, sizeof(dest));
-      dest.type.t = VT_INT;
+      dest.type.t = ret_bt;
       dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
       dest.r = 0;
       dest.c.i = 0;
+      if (ret_bt == VT_LLONG)
+        tcc_ir_set_llong_type(tcc_state->ir, dest.vr);
 
       tcc_ir_put(tcc_state->ir, TCCIR_OP_BUILTIN_APPLY, &vtop[-1], &vtop[0], &dest);
       vpop(); /* pop args */
@@ -156,14 +165,14 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       /* Store call result to retval block */
       SValue result_sv;
       memset(&result_sv, 0, sizeof(result_sv));
-      result_sv.type.t = VT_INT;
+      result_sv.type.t = ret_bt;
       result_sv.vr = dest.vr;
       result_sv.r = 0;
       result_sv.c.i = 0;
 
       SValue store_dst;
       memset(&store_dst, 0, sizeof(store_dst));
-      store_dst.type.t = VT_INT;
+      store_dst.type.t = ret_bt;
       store_dst.r = VT_LOCAL | VT_LVAL;
       store_dst.c.i = retval_slot;
       store_dst.vr = -1;
@@ -184,8 +193,9 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
     if (tcc_state->ir)
     {
       /* vtop = result (void* to return value block) */
-      /* Cast to int*, dereference, and return the value */
-      vtop->type.t = VT_INT;
+      /* Cast to int* (long long* on LP64: the saved rax), dereference, and
+       * return the value */
+      vtop->type.t = PTR_SIZE == 8 ? VT_LLONG : VT_INT;
       mk_pointer(&vtop->type);
       indir();
       gen_return_value_now();
@@ -267,6 +277,13 @@ void __attribute__((noinline)) unary_builtin_fp(void)
         fp_align = 4;
         high_word_offset = 0; /* sign bit is bit 31 of the only word */
       }
+      else if (TYPE_IS_X87_LDOUBLE(arg_bt))
+      {
+        /* x87: the sign is bit 15 of the exponent word at +8 */
+        fp_size = 16;
+        fp_align = 16;
+        high_word_offset = 8;
+      }
       else
       {
         /* double (or long double treated as double on ARM) */
@@ -322,7 +339,7 @@ void __attribute__((noinline)) unary_builtin_fp(void)
        * `and r0, <high_word>, #0x80000000` for both signbitf and signbit,
        * returning the raw sign mask (0x80000000 = -2147483648 as signed int)
        * for negative values and 0 otherwise. */
-      vpushi(0x80000000u);
+      vpushi(TYPE_IS_X87_LDOUBLE(dst_sv.type.t) ? 0x8000u : 0x80000000u);
       gen_op('&');
     }
     break;
@@ -408,6 +425,9 @@ void __attribute__((noinline)) unary_builtin_fp(void)
       int arg_bt = vtop->type.t & VT_BTYPE;
       int is_float = (arg_bt == VT_FLOAT) || (tok1 == TOK_builtin_isinff);
       const char *func_name = is_float ? "isinff" : "isinf";
+      /* an x87 long double keeps its range: isinfl (glibc) */
+      if (!is_float && TYPE_IS_X87_LDOUBLE(arg_bt))
+        func_name = "isinfl";
 
       /* Ensure the argument type matches the helper we will call.
        * is_float already accounts for both the argument's type and the
@@ -566,7 +586,10 @@ void __attribute__((noinline)) unary_builtin_fp(void)
         gen_cast(&ft);
       }
 
-      gen_builtin_libcall(is_float ? TOK___isnanf : TOK___isnan, 1, VT_INT);
+      gen_builtin_libcall(is_float ? TOK___isnanf
+                          : TYPE_IS_X87_LDOUBLE(arg_bt) ? tok_alloc_const("__isnanl") /* glibc */
+                                                        : TOK___isnan,
+                          1, VT_INT);
     }
     break;
   }

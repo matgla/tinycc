@@ -242,7 +242,7 @@ static int outline_insn_ok(uint16_t h1, uint16_t h2, int size)
       if (!p && !w)
         return 0; /* LDREX/STREX/TBB */
       unsigned rt = h2 >> 12, rt2 = (h2 >> 8) & 15;
-      if (rn == 15 || R_IS_SP_LR_PC(rt) || R_IS_SP_LR_PC(rt2))
+      if (rn == 15 || rn == 14 || R_IS_SP_LR_PC(rt) || R_IS_SP_LR_PC(rt2))
         return 0;
       return !(rn == 13 && w);
     }
@@ -288,7 +288,9 @@ static int outline_insn_ok(uint16_t h1, uint16_t h2, int size)
   if ((h1 & 0xFF00) == 0xF800 || (h1 & 0xFF00) == 0xF900) /* load/store single */
   {
     unsigned rt = h2 >> 12;
-    if (rn == 15 || R_IS_SP_LR_PC(rt))
+    /* LR as the base too: the code generator's scratch base (a saved LR is
+     * free scratch), which the BL into the shared body would overwrite. */
+    if (rn == 15 || rn == 14 || R_IS_SP_LR_PC(rt))
       return 0;
     if (rn == 13 && !(h1 & 0x0080) && (h2 & 0x0800) && (h2 & 0x0100))
       return 0; /* pre/post-indexed writeback of SP */
@@ -307,6 +309,42 @@ static int outline_insn_ok(uint16_t h1, uint16_t h2, int size)
     return !R_IS_SP_LR_PC(rn) && !R_IS_SP_LR_PC(rd) && !R_IS_SP_LR_PC(rm) && (ra == 15 || !R_IS_SP_LR_PC(ra));
   }
   return 0; /* coprocessor / FP / anything else */
+}
+
+/* Whether the instruction may write LR.  A scratch value the code generator
+ * parks in LR (a saved LR is free scratch) can stay there across ops while a
+ * backend cache remembers it, so the ops after such a write must not become a
+ * BL until the caches are reset.  Forms not positively recognised count as
+ * writes when any register field names LR. */
+static int outline_insn_writes_lr(uint16_t h1, uint16_t h2, int size)
+{
+  if (size == 2)
+  {
+    if ((h1 & 0xFC00) == 0x4400) /* ADD/MOV high (CMP and BX/BLX leave LR alone) */
+    {
+      unsigned op = (h1 >> 8) & 3, rdn = ((h1 >> 4) & 8) | (h1 & 7);
+      return (op == 0 || op == 2) && rdn == 14;
+    }
+    return 0;
+  }
+  unsigned f0 = h1 & 15, f1 = h2 >> 12, f2 = (h2 >> 8) & 15, f3 = h2 & 15;
+  if ((h1 & 0xFE00) == 0xE800) /* load/store multiple, dual, exclusive */
+  {
+    if (!(h1 & 0x0010))
+      return 0; /* stores */
+    if (h1 & 0x0040)
+      return f1 == 14 || f2 == 14;
+    return (h2 >> 14) & 1;
+  }
+  if ((h1 & 0xFF00) == 0xF800 || (h1 & 0xFF00) == 0xF900) /* load/store single */
+    return (h1 & 0x0010) && f1 == 14;
+  if ((h1 & 0xFE00) == 0xEA00 || (h1 & 0xFF00) == 0xFA00) /* data processing register */
+    return f2 == 14;
+  if ((h1 & 0xF800) == 0xF000 && !(h2 & 0x8000)) /* data processing immediate */
+    return f2 == 14;
+  if ((h1 & 0xFF00) == 0xFB00) /* multiply: Rd, or RdLo/RdHi */
+    return f1 == 14 || f2 == 14;
+  return f0 == 14 || f1 == 14 || f2 == 14 || f3 == 14;
 }
 
 /* ------------------------------------------------------------ windows */
@@ -715,6 +753,7 @@ ST_FUNC int tcc_gen_machine_outline_analyze(TCCIRState *ir, const uint32_t *map,
   uint64_t *h = tcc_mallocz(sizeof(uint64_t) * (size_t)(n + 1));
   int *sz = tcc_mallocz(sizeof(int) * (size_t)(n + 1));
   int it_left = 0; /* conditional instructions still owed to an IT, across ops */
+  int lr_held = 0; /* an earlier op wrote LR and no label has reset the caches since */
   int walk = 0;    /* where the instruction after the last op's ends */
   uint64_t fkey = fnv_mix(0xCBF29CE484222325ull, (uint64_t)n);
   for (int i = 0; i < n; i++)
@@ -726,7 +765,9 @@ ST_FUNC int tcc_gen_machine_outline_analyze(TCCIRState *ir, const uint32_t *map,
       continue;
     /* Code of an op still inside an IT block opened by an earlier one: that
      * op cannot start a window (the BL would be conditional). */
-    int good = it_left == 0 && q->op != TCCIR_OP_NOP && outline_op_kind_ok(q->op);
+    if (q->is_jump_target || (btr && btr[i]))
+      lr_held = 0;
+    int good = it_left == 0 && q->op != TCCIR_OP_NOP && outline_op_kind_ok(q->op) && !lr_held;
     uint64_t hh = 1469598103934665603ull;
     int x = a;
     /* An instruction may straddle two ops: the frame-word pair peephole
@@ -760,6 +801,8 @@ ST_FUNC int tcc_gen_machine_outline_analyze(TCCIRState *ir, const uint32_t *map,
        * turns its LDR into the LDRD that also does the next op's load. */
       if (!outline_insn_ok(h1, h2, isz) || cap.own[k] != i)
         good = 0;
+      if (outline_insn_writes_lr(h1, h2, isz))
+        lr_held = 1;
       if (it_left > 0)
         it_left--;
       else

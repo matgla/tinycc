@@ -97,6 +97,12 @@ __isr_vector:
     .long UART1_RX_Handler          /* 67: UART1 RX */
     .long UART1_TX_Handler          /* 68: UART1 TX */
     .long UART1_Combined_Handler    /* 69: UART1 Combined */
+    /* Not vectors (no device raises IRQ 70/71 here): a marker and _exit, for
+       tests/ir_tests/qemu_persistent.py, which stops a reused QEMU there --
+       the images carry no symbol table.  The two words fill the padding
+       before the 16-byte aligned .text, so no address moves. */
+    .long 0x58454354                /* "TCEX" */
+    .long _exit
 
 .text
 .thumb
@@ -116,9 +122,13 @@ Reset_Handler:
     isb                         /* Instruction Synchronization Barrier */
 
     /* Initialize memory before calling into C. */
+    /* Up to .bss, not __data_end__: the linker puts initialized orphan sections
+       (section(".foo"), .got, .tm_clone_table) after .data in the same RAM/FLASH
+       load segment, so the image of [__data_start__, __bss_start__) sits at
+       __data_load__ too.  2026-12-10: copying only .data left them zero. */
     ldr r0, =__data_load__
     ldr r1, =__data_start__
-    ldr r2, =__data_end__
+    ldr r2, =__bss_start__
 1:
     cmp r1, r2
     bhs 2f

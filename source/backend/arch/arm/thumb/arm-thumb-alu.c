@@ -154,6 +154,8 @@ static void thumb_emit_op_imm_fallback(int rd, int rn, uint32_t imm, thumb_flags
 {
   thumb_opcode sub_low = thumb_call_imm_handler(handler.imm_handler, rd, rn, imm, flags, ENFORCE_ENCODING_NONE);
   if (sub_low.size == 0)
+    sub_low = thumb_call_imm_handler_alt(handler.imm_handler, rd, rn, imm, flags, ENFORCE_ENCODING_NONE);
+  if (sub_low.size == 0)
   {
     uint32_t exclude = 0;
     if (rd >= 0 && rd <= 15)
@@ -3654,6 +3656,68 @@ ST_FUNC void tcc_gen_machine_setif_mop(MachineOperand src, MachineOperand dest, 
   }
 
   mach_release_all(&mctx);
+}
+
+/* tcc_gen_machine_or_flag_mop: `t = SETIF cond; d = x OR t`, the sticky bit soft float ORs
+ * into a shifted mantissa.  As written that is ITE + MOV #1 + MOV #0 + ORR; under the
+ * compare's still-live flags it is the copy of x (none when the allocator gave d x's
+ * registers) and IT + ORR #1 on the low word.  Register operands only. */
+ST_FUNC int tcc_gen_machine_can_or_flag(MachineOperand x, MachineOperand dest)
+{
+  if (dest.kind != MACH_OP_REG || dest.needs_deref || dest.is_64bit != x.is_64bit ||
+      !thumb_is_hw_reg(dest.u.reg.r0) || (dest.is_64bit && !thumb_is_hw_reg(dest.u.reg.r1)))
+    return 0;
+  /* x spilled: its slot loads straight into d (a load leaves the flags alone) */
+  if (x.kind == MACH_OP_SPILL && !x.needs_deref)
+    return 1;
+  if (x.kind != MACH_OP_REG || x.needs_deref || !thumb_is_hw_reg(x.u.reg.r0))
+    return 0;
+  if (dest.is_64bit &&
+      (!thumb_is_hw_reg(x.u.reg.r1) || (dest.u.reg.r0 == x.u.reg.r1 && dest.u.reg.r1 == x.u.reg.r0)))
+    return 0;
+  return 1;
+}
+
+static void thumb_or_flag_copy(int d, int x)
+{
+  if (d != x)
+    ot_check_mov_reg((uint32_t)d, (uint32_t)x, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+}
+
+ST_FUNC void tcc_gen_machine_or_flag_mop(MachineOperand x, MachineOperand dest, int cond_code)
+{
+  int dlo = dest.u.reg.r0, xlo = x.u.reg.r0;
+  if (x.kind == MACH_OP_SPILL)
+  {
+    MachineOperand lo = dest.is_64bit ? mach_make_lo_half(&x) : x;
+    tcc_gen_mach_load_to_reg(dlo, &lo);
+    if (dest.is_64bit)
+    {
+      MachineOperand hi = mach_make_hi_half(&x);
+      tcc_gen_mach_load_to_reg(dest.u.reg.r1, &hi);
+    }
+  }
+  else if (dest.is_64bit)
+  {
+    int dhi = dest.u.reg.r1, xhi = x.u.reg.r1;
+    /* the order that reads each source half before it is overwritten (a full swap was
+       refused by tcc_gen_machine_can_or_flag) */
+    if (dlo != xhi)
+    {
+      thumb_or_flag_copy(dlo, xlo);
+      thumb_or_flag_copy(dhi, xhi);
+    }
+    else
+    {
+      thumb_or_flag_copy(dhi, xhi);
+      thumb_or_flag_copy(dlo, xlo);
+    }
+  }
+  else
+    thumb_or_flag_copy(dlo, xlo);
+  th_literal_pool_reserve_upcoming_bytes(6); /* IT(2) + orr.w(4) */
+  ot_check(th_it((uint16_t)mapcc(cond_code), 0x8u));
+  ot_check(th_orr_imm((uint32_t)dlo, (uint32_t)dlo, 1, flags_safe(), ENFORCE_ENCODING_NONE));
 }
 
 /* tcc_gen_machine_bool_mop: MachineOperand-based entry point for

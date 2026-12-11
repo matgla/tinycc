@@ -30,7 +30,7 @@ TCC_SMALL_SEQUENCE_DEFINE(RaLiveVregBitset, uint8_t, 64)
 #include "source/ir/regalloc.h"
 #include "source/ir/ssa.h"
 #include "tccir.h"
-#include "source/backend/arch/arm/arm_regalloc.h"
+#include "source/ir/regalloc.h"
 
 #include "regalloc.h"
 
@@ -49,7 +49,7 @@ extern void tcc_bench_log_phase(TCCState *s1, const char *operation, const char 
  * register. */
 static int ir_tail_call_returns_hard_float(TCCIRState *ir, int call_idx)
 {
-  if (!tcc_state || tcc_state->float_abi != ARM_HARD_FLOAT)
+  if (!tcc_state || !TCC_FP_ARGS_IN_FP_REGS(tcc_state))
     return 0;
   IROperand call_dest = tcc_ir_op_get_dest(ir, &ir->compact_instructions[call_idx]);
   const int bt = irop_get_btype(call_dest);
@@ -173,6 +173,11 @@ void tcc_ir_backend_fold_pure_forward(TCCIRState *ir, Sym *sym)
 {
   if (!ir || !sym || !sym->type.ref || TCC_OPT(tcc_state, optimize) <= 0 || tcc_ir_opt_pass_disabled("pure_forward"))
     return;
+#ifdef TCC_TARGET_X86_64
+  /* The x86_64 backend has no tail branch: the forwarded call is a CALL,
+   * which must pass its stack arguments itself (test_pure_forward). */
+  return;
+#endif
   Sym *fref = sym->type.ref;
   if (fref->f.func_type != FUNC_NEW || ir->has_static_chain || ir->captured_count > 0 || ir->naked || ir->ssp ||
       tcc_state->do_debug || tcc_bounds_checking(tcc_state) || tcc_state->instrument_functions)
@@ -579,7 +584,7 @@ static void run_post_ra_optimizations(TCCIRState *ir)
 static void run_ssa_and_post_ra_passes(TCCIRState *ir)
 {
   {
-    const RegAllocTarget *ra_target = arm_get_regalloc_target();
+    const RegAllocTarget *ra_target = tcc_gen_machine_regalloc_target();
     if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:stack_param_promote"))
       tcc_ir_promote_loop_stack_params(ir);
     dbg_scan_imm_dest(ir, "before-ssa-regalloc");
@@ -596,6 +601,8 @@ static void run_ssa_and_post_ra_passes(TCCIRState *ir)
    * still deletes the `mov`. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:cmp_imm_swap"))
     tcc_ir_opt_cmp_imm_swap(ir);
+  if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:cmp_imm_adjust"))
+    tcc_ir_opt_cmp_imm_adjust(ir);
   tcc_ir_dump_after_pass(ir, "ra:cmp_imm_swap");
 
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:backedge_phi_hoist"))
@@ -603,11 +610,12 @@ static void run_ssa_and_post_ra_passes(TCCIRState *ir)
   tcc_ir_dump_after_pass(ir, "ra:backedge_phi_hoist");
   dbg_scan_imm_dest(ir, "after-backedge-phi-hoist");
 
-  if (TCC_OPT(tcc_state, optimize) > 0)
+  if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:fwd_diamond"))
     tcc_ir_opt_post_ra_forward_diamond(ir);
+  tcc_ir_dump_after_pass(ir, "ra:fwd_diamond");
   dbg_scan_imm_dest(ir, "after-post-ra-fwd-diamond");
 
-  if (TCC_OPT(tcc_state, optimize) > 0)
+  if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:abort_tail_merge"))
     tcc_ir_opt_abort_tail_merge(ir);
 }
 
@@ -670,6 +678,11 @@ static void run_register_coalescing(TCCIRState *ir)
       continue;
 
     int have_reg = hint_li->r0;
+    /* Only within one register file: a VAR in an xmm/VFP register whose
+     * incoming register is a GPR (a call's result hint) would hand the GPR
+     * holder the VFP register and itself the GPR. */
+    if (LS_IS_VFP_REG(wanted_reg) != LS_IS_VFP_REG(have_reg))
+      continue;
 
     LSLiveInterval *blocker = NULL;
     for (int bi = 0; bi < ir->ls.next_interval_index; bi++)
@@ -898,14 +911,14 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
     }
     if (min_capture_offset < loc)
       loc = min_capture_offset;
-    /* The incoming static chain is saved at frame offset -4, and that slot is
-     * not an IR operand — nothing in the scan above can see it.  A nested
-     * function that only forwards the chain to a child of its own (no locals,
-     * no spills) would otherwise have loc raised to 0 here, and its prologue
-     * would store the chain below its own SP, where the child's push lands on
-     * it.  gen_function already reserved these four bytes; keep them. */
-    if (ir->has_static_chain && loc > -4)
-      loc = -4;
+    /* The incoming static chain is saved at frame offset -PTR_SIZE, and that
+     * slot is not an IR operand — nothing in the scan above can see it.  A
+     * nested function that only forwards the chain to a child of its own (no
+     * locals, no spills) would otherwise have loc raised to 0 here, and its
+     * prologue would store the chain below its own SP, where the child's push
+     * lands on it.  gen_function already reserved the slot; keep it. */
+    if (ir->has_static_chain && loc > -PTR_SIZE)
+      loc = -PTR_SIZE;
     loc = ra_reserved_frame_floor(loc, func_var);
   }
 
@@ -1189,7 +1202,7 @@ static void finalize_nested_functions(TCCIRState *ir, Sym *sym)
       tcc_state->need_frame_pointer = 1;
 
     func_ind = ind;
-    put_extern_sym(sym, cur_text_section, ind + 1, 0);
+    put_extern_sym(sym, cur_text_section, ind + TCC_FUNC_ADDR_BIAS, 0);
   }
 }
 

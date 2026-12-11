@@ -111,6 +111,22 @@ uint8_t *ir_opt_build_merge_bitmap(TCCIRState *ir, int n)
     }
   }
 
+  /* A computed goto (&&label) enters at a label that no JUMP/JUMPIF names:
+   * the label is a merge even when its only other predecessor is an IJUMP,
+   * and on the IJUMP path the values before the label were never computed.
+   * The IR layer does not record which labels had their address taken, so
+   * every label of such a function is one (cfg.c starts a block at each
+   * label position the same way). */
+  if (ir->func_has_label_addr)
+  {
+    for (int k = 0; k < ir->label_count; k++)
+    {
+      int p = ir->label_pos[IR_LABEL_WORDS * k + 1];
+      if (p >= 0 && p < n)
+        is_merge[p / 8] |= (1 << (p % 8));
+    }
+  }
+
   for (int i = 0; i < n; i++)
   {
     if (pred_count[i] > 1)
@@ -219,6 +235,36 @@ int ir_skip_nops_forward(TCCIRState *ir, int start, int n)
     if (ir->compact_instructions[j].op != TCCIR_OP_NOP)
       return j;
   return n;
+}
+
+/* The instruction that reads the flags the compare (or flag-setting call) at
+ * `set_idx` sets, or -1 when no fold may remove that instruction.  NOPs are
+ * skipped: they neither set nor read flags.  -1 when the reader is a jump target
+ * -- a branch lands there, so this compare is not what set its flags -- or when a
+ * SECOND consecutive reader follows: a fold that rewrites or deletes the first one
+ * leaves that reader looking at the flags of whatever compare came before, which
+ * is a different answer.  `j && (a * 0)` is the shape: TEST_ZERO j; ...;
+ * CMP #0; SETIF t1; SETIF t2, and folding the CMP while rewriting only t1 makes
+ * t2 read the TEST_ZERO's flags. */
+int ir_opt_flag_consumer(TCCIRState *ir, int set_idx)
+{
+  int j = ir_opt_next_non_nop(ir, set_idx + 1);
+  if (j < 0)
+    return -1;
+  IRQuadCompact *use = &ir->compact_instructions[j];
+  if (use->is_jump_target)
+    return -1;
+  if (use->op != TCCIR_OP_SETIF && use->op != TCCIR_OP_SELECT && use->op != TCCIR_OP_JUMPIF)
+    return -1;
+
+  int k = ir_opt_next_non_nop(ir, j + 1);
+  if (k >= 0)
+  {
+    TccIrOp next = ir->compact_instructions[k].op;
+    if (next == TCCIR_OP_SETIF || next == TCCIR_OP_SELECT || next == TCCIR_OP_JUMPIF)
+      return -1;
+  }
+  return j;
 }
 
 int ir_has_other_jump_to_fast(TCCIRState *ir, const int *jt_cnt,

@@ -211,6 +211,7 @@ static void yasc_redundant_const(CType *pt, int adq, const YascParamConst *pc, i
 int post_type(CType *type, AttributeDef *ad, int storage, int td)
 {
   int n, l, t1, arg_size, align;
+  tcc_size_t an; /* an array's element count: 64-bit on LP64 */
   int param_volatile, empty_proto = 0;
   Sym **plast, *s, *first;
   AttributeDef ad1;
@@ -481,7 +482,7 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
     int saved_nocode_wanted = nocode_wanted;
     /* array definition */
     next();
-    n = -1;
+    an = -1;
     t1 = 0;
     int bq = 0;        /* yasc: what the brackets say of the pointer the array becomes */
     int param_min = 0; /* `[static N]`: at least N elements */
@@ -603,7 +604,11 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
     else if (tok != ']')
     {
       if (!local_stack || (storage & VT_STATIC))
+#if PTR_SIZE == 8
+        vpushll(expr_const64()); /* an LP64 array may pass 2^31 elements */
+#else
         vpushi(expr_const());
+#endif
       else
       {
         /* VLAs (which can only happen with local_stack && !VT_STATIC)
@@ -616,8 +621,8 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
     check:
       if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
       {
-        n = vtop->c.i;
-        if (n < 0)
+        an = vtop->c.i;
+        if (an < 0)
           tcc_error("invalid array size");
       }
       else
@@ -626,7 +631,7 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
           tcc_error("size of variable length array should be an integer");
         if (tcc_state->sanitize & SAN_VLA)
           ubsan_vla_bound();
-        n = 0;
+        an = 0;
         t1 = VT_VLA;
       }
     }
@@ -651,33 +656,33 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
 
     if (t1 & VT_VLA)
     {
-      if (n < 0)
+      if (an < 0)
       {
         if (td & TYPE_NEST)
           tcc_error("need explicit inner array size in VLAs");
       }
       else
       {
-        loc -= type_size(&int_type, &align);
+        loc -= type_size(vla_size_ctype(), &align);
         loc &= -align;
-        n = loc;
+        an = loc;
 
         vpush_type_size(type, &align);
         gen_op('*');
-        vset(&int_type, VT_LOCAL | VT_LVAL, n);
+        vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, an);
         vswap();
         fe_conv_quiet++; /* the compiler's own store of the size */
         vstore();
         fe_conv_quiet--;
       }
     }
-    if (n != -1)
+    if (an != -1)
       vpop();
     nocode_wanted = saved_nocode_wanted;
 
     /* we push an anonymous symbol which will contain the array
        element type */
-    s = sym_push(SYM_FIELD, type, 0, n);
+    s = sym_push(SYM_FIELD, type, 0, an);
     type->t = (t1 ? VT_VLA : VT_ARRAY) | VT_PTR;
     type->ref = s;
     /* for convert_parameter_type (an array's own Sym: type_yasc never reads it) */
@@ -1784,7 +1789,7 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     yasc_errunion_wrap(type);
   /* yasc `[]T` likewise: `[]char * view argv` is a slice of char * view */
   if (ad->yslice && !(td & TYPE_NESTDECL))
-    yasc_slice_wrap(type, ad->yslice - 1);
+    yasc_slice_wrap(type, ad->yslice - 1, ad->yslice_quals);
 
   if (tok == '(')
   {

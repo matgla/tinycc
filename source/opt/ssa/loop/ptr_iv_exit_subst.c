@@ -245,8 +245,15 @@ static int piv_fold_substituted_cmp(TCCIRState *ir, int cmp_idx, int exit_target
 
 /* Must confirm the matched IV self-add executes exactly once per iteration. */
 typedef int (*ptr_iv_instr_check_fn)(void *ctx, int instr_idx);
+/* Must confirm a pointer step and the counter's def run the same number of
+ * times before the exit branch: the pointer is stepped once per body
+ * traversal, the counter trip_count times, and the two only agree when the
+ * exit traversal executes both or neither (both steps on the same side of the
+ * exit branch). */
+typedef int (*ptr_iv_side_check_fn)(void *ctx, int jmpif_idx, int instr_a, int instr_b);
 static int ptr_iv_exit_subst_loop(TCCIRState *ir, IRLoop *loop,
                                   ptr_iv_instr_check_fn step_ok, void *step_ok_ctx,
+                                  ptr_iv_side_check_fn side_ok, void *side_ok_ctx,
                                   int *out_cfg_changes)
 {
   if (out_cfg_changes)
@@ -300,6 +307,13 @@ static int ptr_iv_exit_subst_loop(TCCIRState *ir, IRLoop *loop,
       if (ivs[k].vreg == v_vr) { is_counter = 1; break; }
     }
     if (is_counter)
+      continue;
+
+    /* The exit test can sit mid-loop: when the pointer step is before it and
+     * the counter step after it, the exit traversal steps the pointer but not
+     * the counter, so the pointer runs trip_count + 1 times and the
+     * init + step * trip_count substitution is off by one step. */
+    if (side_ok && !side_ok(side_ok_ctx, jmpif_idx, j, primary->def_idx))
       continue;
 
     if (step_ok && !step_ok(step_ok_ctx, j))
@@ -454,6 +468,22 @@ static int piv_step_dominates_latch(void *vctx, int instr_idx)
   return tcc_ir_cfg_dominates(ctx->cfg, b, ctx->latch_b);
 }
 
+/* A step runs on the exit traversal exactly when its block dominates the exit
+ * branch's block (the loop is single-entry with the exit branch as its only
+ * way out, so the traversal ends there).  Two steps run the same number of
+ * times before the exit iff both dominate it or neither does. */
+static int piv_same_exit_side(void *vctx, int jmpif_idx, int instr_a, int instr_b)
+{
+  PivStepCtx *ctx = vctx;
+  int b_exit = ctx->cfg->instr_to_block[jmpif_idx];
+  int b_a = ctx->cfg->instr_to_block[instr_a];
+  int b_b = ctx->cfg->instr_to_block[instr_b];
+  if (b_exit < 0 || b_a < 0 || b_b < 0)
+    return 0;
+  return tcc_ir_cfg_dominates(ctx->cfg, b_a, b_exit) ==
+         tcc_ir_cfg_dominates(ctx->cfg, b_b, b_exit);
+}
+
 /* `member` must be num_blocks bytes of caller-owned scratch. */
 static int piv_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
                              int latch_b, uint8_t *member, int *out_cfg_changes)
@@ -504,6 +534,7 @@ static int piv_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
 
   PivStepCtx sctx = {cfg, member, latch_b};
   return ptr_iv_exit_subst_loop(ir, &loop, piv_step_dominates_latch, &sctx,
+                                piv_same_exit_side, &sctx,
                                 out_cfg_changes);
 }
 

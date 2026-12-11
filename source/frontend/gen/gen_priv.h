@@ -48,7 +48,7 @@
 #include "source/ir/regalloc.h"
 #include "source/ir/ssa.h"
 #include "tccir.h"
-#include "source/backend/arch/arm/arm_regalloc.h"
+#include "source/ir/regalloc.h"
 #include "source/opt/function_pipeline.h"
 #include "tcc_scope.h"
 
@@ -323,6 +323,7 @@ extern FuncallScratch *funcall_scratch_stack;
  * against pathological parameter-list nesting. */
 extern int func_param_decl_depth;
 extern int yasc_alias_scope;
+extern int floatn_retypedef;
 extern int yasc_alias_params, yasc_alias_generic;
 
 /* Queued `__attribute__((alias(...)))` targets -- see PendingAliasDef
@@ -366,6 +367,8 @@ extern CType func_old_size_t_type;
 
 /* Non-static in tccgen.c but never declared in a header, because every
  * caller lived in the same TU. */
+int vla_elem_align(CType *type);
+void vpush_vla_struct_offset(CType *struct_type, Sym *target);
 void vpush_type_size(CType *type, int *a);
 void compile_nested_functions(Sym *parent_sym);
 void nested_track_captured_sym(Sym *s);
@@ -530,6 +533,7 @@ void objsize_for_end(void);
 void objsize_branch(void);
 void objsize_branch_stmt(int t);
 void objsize_ab_op(int op, int after);
+void objsize_ab_inc(const SValue *lv);
 void objsize_ab_store(SValue *dst, SValue *src);
 int objsize_ab_subscript_begin(AbSub *ix, int flex);
 void objsize_ab_subscript_end(AbSub *ix, int one_past_ok);
@@ -587,6 +591,7 @@ void unary_builtin_shuffle(void);
 int builtin_abs_decl_matches(Sym *func_sym, const char *func_name);
 void gen_inline_abs_from_vtop(int shift_amount, int is_unsigned);
 int get_builtin_abs_info(const char *func_name, int *is_unsigned);
+int get_builtin_abs_param_type(int builtin_tok, CType *type);
 const char *try_get_constant_string(SValue *sv, int *out_len);
 int try_inline_builtin_call(const char *func_name, SValue *args, int nb_args);
 int unary_funcall_opt_string_builtins(int func_tok, const char *func_name, SValue *saved_args, int nb_real_args, int call_id, int ir_idx_before_first_param, int ir_idx_before_args, const CType *ret_type);
@@ -644,7 +649,7 @@ void yasc_capi_attr_apply(CType *type, AttributeDef *ad);
 Sym *yasc_capi_yasc_type(Sym *f);
 
 /* --- decl/struct.c --- */
-Sym *find_field(CType *type, int v, int *cumofs);
+Sym *find_field(CType *type, int v, tcc_size_t *cumofs, int *via_anon_union);
 void struct_decl(CType *type, int u);
 void struct_layout(CType *type, AttributeDef *ad);
 
@@ -883,6 +888,7 @@ void nested_emit_set_chain(int level);
 /* --- op/complex.c --- */
 void gen_complex_conjugate(void);
 void gen_complex_from_parts(void);
+void gen_complex_negate(void);
 void gen_complex_float_arith(int op);
 void gen_complex_float_cmp(int op);
 void gen_complex_float_mul(int op);
@@ -1090,7 +1096,8 @@ const char *yasc_errset_name(CType *type);
 void yasc_error_type(CType *type);
 void yasc_errunion_wrap(CType *type);
 /* --- expr/yasc_slices.c --- */
-void yasc_slice_wrap(CType *type, int sentinel);
+void yasc_slices_reset(void);
+void yasc_slice_wrap(CType *type, int sentinel, int quals);
 int yasc_slice_to_str(char *buf, int buf_size, CType *type, const char *varstr);
 void yasc_slice_assign(CType *dt);
 void yasc_slice_member(void);
@@ -1198,6 +1205,9 @@ extern int yasc_rbrace_line;                     /* the line of the last compoun
 void yasc_unsafe_line_check(int line);
 extern SValue yasc_unsafe_value;           /* what the last unsafe(expr) left on the stack ... */
 extern const SValue *yasc_unsafe_value_at; /* ... at this slot, NULL: none since the statement began */
+extern SValue yasc_cond_borrow_value;      /* the last `c ? a : b` of no owned result ... */
+extern const SValue *yasc_cond_borrow_at;  /* ... at this slot, NULL: none since the statement began */
+int yasc_cond_borrowed(const SValue *sv);
 Sym *yasc_vtop_var(void);
 int yasc_move_borrow(void);
 int yasc_unsafe_expr(void);
@@ -1214,6 +1224,7 @@ void yasc_unsafe_block(void);
 void force_charshort_cast(void);
 void gen_cast(CType *type);
 void gen_cast_s(int t);
+void gen_bitint_reduce(void);
 
 /* --- type/compare.c --- */
 int combine_types(CType *dest, SValue *op1, SValue *op2, int op);
@@ -1284,6 +1295,7 @@ void gvtst_set(int inv, int t);
 void vdup(void);
 void vpush(CType *type);
 void vpush64(int ty, unsigned long long v);
+void vpushi_of(int t, int64_t v);
 void vpush_ref(CType *type, Section *sec, unsigned long offset, unsigned long size);
 void vpushll(long long v);
 void vpushs(addr_t v);
@@ -1303,6 +1315,55 @@ static inline int diag_stack_site(void)
   while (f && f->filename[0] == ':' && f->prev)
     f = f->prev;
   return !f || !f->sys;
+}
+
+/* The size of one part of a floating _Complex: an x87 long double is 16. */
+#define CPLX_FP_ELEM_SIZE(bt) ((bt) == VT_FLOAT ? 4 : TYPE_IS_X87_LDOUBLE(bt) ? 16 : 8)
+
+/* A floating _Complex constant's parts, any element type: float packs two
+ * floats in c.i, double (and a long double that is a double) two doubles at
+ * offsets 0 and 8, an x87 long double two long doubles at 0 and 16. */
+static inline void cplx_const_get(const CValue *c, int bt, long double *re, long double *im)
+{
+  if (bt == VT_FLOAT)
+  {
+    union { float f; uint32_t u; } a, b;
+    a.u = (uint32_t)(c->i & 0xFFFFFFFF);
+    b.u = (uint32_t)(c->i >> 32);
+    *re = a.f, *im = b.f;
+  }
+#if LDOUBLE_SIZE == 16
+  else if (bt == VT_LDOUBLE)
+    *re = c->cplx_ld[0], *im = c->cplx_ld[1];
+#endif
+  else
+  {
+    double r, i;
+    memcpy(&r, c, 8);
+    memcpy(&i, (const char *)c + 8, 8);
+    *re = r, *im = i;
+  }
+}
+
+static inline void cplx_const_set(CValue *c, int bt, long double re, long double im)
+{
+  memset(c, 0, sizeof *c);
+  if (bt == VT_FLOAT)
+  {
+    union { float f; uint32_t u; } a, b;
+    a.f = (float)re, b.f = (float)im;
+    c->i = (uint64_t)a.u | ((uint64_t)b.u << 32);
+  }
+#if LDOUBLE_SIZE == 16
+  else if (bt == VT_LDOUBLE)
+    c->cplx_ld[0] = re, c->cplx_ld[1] = im;
+#endif
+  else
+  {
+    double r = (double)re, i = (double)im;
+    memcpy(c, &r, 8);
+    memcpy((char *)c + 8, &i, 8);
+  }
 }
 
 #endif /* TCC_GEN_PRIV_H */

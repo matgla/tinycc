@@ -273,6 +273,11 @@ static int sra_type_has_float(CType *t, int depth)
 /* A four-byte struct operand that travels in a core register like an int. */
 static int sra_struct_is_word(IROperand op)
 {
+#if defined(TCC_TARGET_X86_64)
+  /* AAPCS: x86_64 passes struct arguments by its own classification. */
+  (void)op;
+  return 0;
+#endif
   if (irop_get_btype(op) != IROP_BTYPE_STRUCT || irop_is_llocal(op) || op.is_complex)
     return 0;
   CType *ct = irop_get_ctype(op);
@@ -292,6 +297,11 @@ static int sra_struct_is_word(IROperand op)
  * words, or 0. */
 static int sra_struct_param_words(IROperand op)
 {
+#if defined(TCC_TARGET_X86_64)
+  /* AAPCS: N word arguments are not how SysV passes a struct. */
+  (void)op;
+  return 0;
+#endif
   if (irop_get_btype(op) != IROP_BTYPE_STRUCT || !op.is_lval || irop_is_llocal(op) || op.is_complex)
     return 0;
 #if defined(TCC_TARGET_ARM_THUMB)
@@ -1390,7 +1400,7 @@ static int sra_call_kind(TCCIRState *ir, IRQuadCompact *q)
   if (q->op != TCCIR_OP_FUNCCALLVOID)
     return SRA_CALL_OTHER;
   Sym *cs = tcc_ir_op_src1_sym(ir, q);
-  const char *nm = cs ? get_tok_str(cs->v, NULL) : NULL;
+  const char *nm = ir_opt_helper_table_name(cs);
   if (nm && ir_opt_name_in(nm, "__aeabi_memmove4\0__aeabi_memmove8\0__aeabi_memcpy4\0__aeabi_memcpy8\0"))
     return SRA_CALL_COPY;
   return SRA_CALL_OTHER;

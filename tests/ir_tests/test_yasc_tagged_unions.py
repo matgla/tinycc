@@ -397,7 +397,7 @@ OWNED_BAD = {
     "freed_twice": (
         "void f(inout struct box *b)\n{\n  if (b->k != V_STR)\n    return;\n  free(b->u.s);\n  free(b->u.s);\n}\n",
         6,
-        "'b->s' is freed twice",
+        "'b->u.s' is freed twice",
     ),
 }
 
@@ -425,7 +425,7 @@ def test_nested_member_path_is_named_in_place(tmp_path):
         "void f(inout struct o *v)\n{\n  free(v->in.p);\n  free(v->in.p);\n}\n"
     )
     proc = _compile(tmp_path, body)
-    assert (6, "error", "'v->p' is freed twice") in _diags(proc), proc.stderr
+    assert (6, "error", "'v->in.p' is freed twice") in _diags(proc), proc.stderr
 
 
 

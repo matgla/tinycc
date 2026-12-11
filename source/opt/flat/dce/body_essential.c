@@ -80,7 +80,7 @@ static int ir_opt_callee_is_body_elidable(TCCIRState *ir, Sym *callee)
   if (!callee)
     return 0;
 
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (name && tcc_ir_is_pure_aeabi(name))
     return 1;
 
@@ -1070,7 +1070,7 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
       Sym *callee = tcc_ir_op_src1_sym(ir, q);
       if (!callee)
         return 0;
-      const char *name = get_tok_str(callee->v, NULL);
+      const char *name = ir_opt_helper_table_name(callee); /* a function of this unit: opaque */
       if (!name)
         return 0;
       has_observable_op = 1;

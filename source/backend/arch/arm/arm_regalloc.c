@@ -92,7 +92,7 @@ static const RegAllocTarget arm_target = {
     .op_narrow_capable = arm_op_narrow_capable,
 };
 
-const RegAllocTarget *arm_get_regalloc_target(void)
+const RegAllocTarget *tcc_gen_machine_regalloc_target(void)
 {
   return &arm_target;
 }

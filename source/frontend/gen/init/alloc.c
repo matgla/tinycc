@@ -428,6 +428,11 @@ static int type_contains_pointer(CType *type)
     }
     return 1;
   }
+  /* a yasc slice: its low word is a pointer */
+  if (MAYBE_ERRUNION(tp) && type_is_slice(tp))
+  {
+    return 1;
+  }
   if (bt == VT_STRUCT)
   {
     Sym *f;
@@ -604,9 +609,41 @@ static __attribute__((noinline)) int decl_init_template(init_params *p, CType *t
   return templated;
 }
 
+#if PTR_SIZE == 8
+/* A local array past 1 GB without an initializer is allocated at run time,
+ * as a VLA of constant size: frame offsets stay 32-bit (x86_64 addresses
+ * the frame with disp32).  A new array Sym: the old one may be a typedef's. */
+static void huge_local_to_vla(CType *type, tcc_size_t size)
+{
+  int align;
+  CType elem = type->ref->type;
+  loc -= type_size(vla_size_ctype(), &align);
+  loc &= -align;
+  const int slot = loc;
+  vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, slot);
+  vpushll(size);
+  vstore();
+  vpop();
+  type->ref = sym_push(SYM_FIELD, &elem, 0, slot);
+  type->t = (type->t & ~VT_ARRAY) | VT_VLA;
+}
+#endif
+
+/* x86_64's va_list: an array of one `struct __va_list_tag` (tccdefs.h),
+   which va_start fills -- no initializer to ask for */
+static int type_is_va_list_array(CType *type)
+{
+  if (!(type->t & VT_ARRAY) || !type->ref)
+    return 0;
+  CType *e = &type->ref->type;
+  return (e->t & VT_BTYPE) == VT_STRUCT && e->ref && (e->ref->v & ~SYM_STRUCT) >= TOK_IDENT &&
+         !strcmp(get_tok_str(e->ref->v & ~SYM_STRUCT, NULL), "__va_list_tag");
+}
+
 void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, int v, int global)
 {
-  int size, align, addr;
+  tcc_size_t size; /* 64-bit on LP64 */
+  int align, addr;
   TokenString *init_str = NULL;
   int vreg = -1;
   Section *sec;
@@ -758,6 +795,13 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       loc -= align;
     }
 #endif
+#if PTR_SIZE == 8
+    if (!has_init && v && (type->t & VT_ARRAY) && !(type->t & VT_VLA) && size > (1 << 30) && !NODATA_WANTED)
+    {
+      huge_local_to_vla(type, size);
+      r |= VT_LVAL; /* a VLA's slot holds its data pointer (decl.c gives arrays none) */
+    }
+#endif
     if (type->t & VT_VLA)
     {
       /* VLA types need a pointer-sized slot for the alloca'd data pointer.
@@ -765,10 +809,12 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
        * during type parsing (post_type); do not reuse that slot. */
       loc = (loc - PTR_SIZE) & -PTR_SIZE;
     }
-    else if (!v || !((r & VT_LVAL) && ((type->t & VT_BTYPE) != VT_STRUCT) && !(type->t & VT_COMPLEX)))
+    else if (!v || !((r & VT_LVAL) && ((type->t & VT_BTYPE) != VT_STRUCT) && !(type->t & VT_COMPLEX) &&
+                     !TYPE_IS_X87_LDOUBLE(type->t)))
     {
       // allocate stack for variables that are not register allocation
-      // candidates.  Complex types need explicit stack allocation since
+      // candidates (an x87 long double is 16 bytes in memory, as a complex
+      // double).  Complex types need explicit stack allocation since
       // they are too large for single vregs and use offset-based access
       // via __real__/__imag__.  An anonymous object (a compound literal,
       // !v) gets no vreg either: a scalar one without a slot sat at `loc`,
@@ -830,7 +876,8 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       /* yasc enforces initialization: the flow check follows a scalar
          (lifetime.c, un_check), not what is stored in an array, a struct or
          a complex value later -- those need a value here, or `= undefined` */
-      else if (!has_init && vreg < 0 && !yasc_decl_undefined && tcc_state->yasc && tcc_ir_lt_active())
+      else if (!has_init && vreg < 0 && !yasc_decl_undefined && tcc_state->yasc && tcc_ir_lt_active() &&
+               !type_is_va_list_array(type))
       {
         const char *what = (type->t & VT_VLA)                      ? "a variable length array"
                            : (type->t & VT_ARRAY)                  ? "an array"

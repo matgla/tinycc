@@ -250,6 +250,7 @@ int tcc_ir_opt_lea_rmw_fold(TCCIRState *ir)
                                             /*is_param_flag*/ (int)lea_src.is_param, old_op.btype);
       new_op.is_unsigned = old_op.is_unsigned;
       new_op.is_complex = old_op.is_complex;
+      irop_copy_ldouble(&new_op, old_op);
       irop_carry_access_marks(&new_op, old_op); /* same access: same volatility */
       if (which == 1)
         tcc_ir_op_set_src1(ir, cq, new_op);

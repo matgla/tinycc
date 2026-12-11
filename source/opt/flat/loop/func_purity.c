@@ -72,8 +72,6 @@ static const struct
     {"logf", 3},
     {"memchr", 2},
     {"memcmp", 2},
-    {"modf", 3},
-    {"modff", 3},
     {"pow", 3},
     {"powf", 3},
     {"round", 3},
@@ -279,13 +277,17 @@ TCCFuncPurity tcc_ir_infer_func_purity(TCCIRState *ir, Sym *func_sym)
            * never a recursive inference) */
           int callee_purity = TCC_FUNC_PURITY_UNKNOWN;
 
-          const char *callee_name = tok_name_tmp(callee->v); /* looked up at once */
-          callee_purity = pure_table_lookup(callee_name);
+          /* the tables describe the library, not a function of this unit */
+          if (ir_opt_sym_is_library_helper(callee))
+          {
+            const char *callee_name = tok_name_tmp(callee->v); /* looked up at once */
+            callee_purity = pure_table_lookup(callee_name);
 
-          /* soft-float / 64-bit AEABI helpers compute from their arguments
-           * alone, so a function is not made impure by calling one */
-          if (callee_purity == TCC_FUNC_PURITY_UNKNOWN && tcc_ir_is_pure_aeabi(callee_name))
-            callee_purity = TCC_FUNC_PURITY_CONST;
+            /* soft-float / 64-bit AEABI helpers compute from their arguments
+             * alone, so a function is not made impure by calling one */
+            if (callee_purity == TCC_FUNC_PURITY_UNKNOWN && tcc_ir_is_pure_aeabi(callee_name))
+              callee_purity = TCC_FUNC_PURITY_CONST;
+          }
 
           if (callee_purity == TCC_FUNC_PURITY_UNKNOWN)
           {
@@ -317,7 +319,7 @@ TCCFuncPurity tcc_ir_infer_func_purity(TCCIRState *ir, Sym *func_sym)
 
           if (callee_purity == TCC_FUNC_PURITY_IMPURE || callee_purity == TCC_FUNC_PURITY_UNKNOWN)
           {
-            LOG_LICM("PURITY: Function '%s' is IMPURE: calls impure function '%s'", get_tok_str(func_sym->v, NULL), callee_name);
+            LOG_LICM("PURITY: Function '%s' is IMPURE: calls impure function '%s'", get_tok_str(func_sym->v, NULL), get_tok_str(callee->v, NULL));
             return TCC_FUNC_PURITY_IMPURE;
           }
           if (callee_purity == TCC_FUNC_PURITY_PURE)
@@ -396,6 +398,10 @@ int tcc_ir_get_func_purity(TCCIRState *ir, Sym *sym)
 
   LOG_LICM("Checking purity for function '%s': func_pure=%d, func_const=%d", func_name, func_pure, func_const);
 
+  /* The name tables describe the library's functions.  A function of this unit
+   * that shares a name (`static int log(int)` without <math.h>) is its own body. */
+  int library = ir_opt_sym_is_library_helper(sym);
+  if (library)
   {
     int table_purity = pure_table_lookup(func_name);
     if (table_purity != TCC_FUNC_PURITY_UNKNOWN)
@@ -409,7 +415,7 @@ int tcc_ir_get_func_purity(TCCIRState *ir, Sym *sym)
    * touch no memory, so they are CONST.  Without this the LICM/DCE purity query
    * classifies every `__aeabi_dmul` as IMPURE and a loop-invariant soft-float
    * expression is recomputed on every iteration. */
-  if (tcc_ir_is_pure_aeabi(func_name))
+  if (library && tcc_ir_is_pure_aeabi(func_name))
   {
     LOG_LICM("Function '%s' is a pure AEABI helper (CONST)", func_name);
     return TCC_FUNC_PURITY_CONST;

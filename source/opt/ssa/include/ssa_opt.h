@@ -217,8 +217,16 @@ int ssa_opt_loop_unroll(struct TCCIRState *ir);
 int ssa_opt_loop_unroll_late(struct TCCIRState *ir);
 /* Constant-trip unrolling of loops with a mid-body exit (Zig readInt). */
 int ssa_opt_loop_unroll_midexit(struct TCCIRState *ir);
+/* Partial unrolling of counted loops with a runtime trip count (ssa:loop_unroll_partial). */
+int ssa_opt_loop_unroll_partial(struct TCCIRState *ir);
 /* Combine OR-chains of consecutive zero-extended byte loads into one halfword/word load. */
 int ssa_opt_load_combine(IRSSAOptCtx *ctx);
+/* A load folded into an arithmetic operand through `base + (i << s)` /
+ * `base + #k` / `a + b` becomes a LOAD_INDEXED (opt/ssa/memory/deref_indexed.c). */
+int ssa_opt_deref_indexed(IRSSAOptCtx *ctx);
+/* Indexed accesses at `x + c` off one base share `base + (x << s)` and take c
+ * as an immediate offset (opt/ssa/memory/addr_reassoc.c, ILP32). */
+int ssa_opt_addr_reassoc(IRSSAOptCtx *ctx);
 
 /* Decrement-to-zero (ssa:decrement_to_zero).  Rewrites count-up pure-counter
  * loops with a separate pre-test guard (produced by ssa:loop_rotate, left by

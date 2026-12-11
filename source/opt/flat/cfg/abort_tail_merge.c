@@ -17,6 +17,25 @@
 #include "opt_loop_utils.h"
 
 
+/* An `asm goto` edge onto the sequence is not a JUMP/JUMPIF the redirect loop below can retarget:
+ * NOPing the site would drop the asm edge onto NOPs, falling through past the noreturn call. */
+static int ir_abort_seq_has_asm_goto_target(TCCIRState *ir, int i, int j)
+{
+  if (!ir->func_has_asm_goto)
+    return 0;
+  int n = ir->next_instruction_index;
+  for (int p = 0; p < n; p++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[p];
+    if (q->op != TCCIR_OP_INLINE_ASM)
+      continue;
+    for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+      if (t >= i + 1 && t <= j)
+        return 1;
+  }
+  return 0;
+}
+
 /* Matches `JUMPIF cond -> CONT; FUNCPARAMVOID*; FUNCCALL* noreturn; CONT`; returns the entry index (i+1) or -1. */
 /* CONT == j+1 keeps this a clean guarded diamond and excludes loop-latch / entry-guard JUMPIFs. */
 static int ir_abort_guard_site(TCCIRState *ir, int i, int n, int *call_idx, int *cond_out,
@@ -52,6 +71,9 @@ static int ir_abort_guard_site(TCCIRState *ir, int i, int n, int *call_idx, int 
   for (int k = i + 2; k <= j; k++)
     if (ir->compact_instructions[k].is_jump_target)
       return -1;
+  /* ...unless the target is an `asm goto` label: nothing retargets it, so keep the site inline. */
+  if (ir_abort_seq_has_asm_goto_target(ir, i, j))
+    return -1;
 
   /* cbz/cbnz-eligible: cheap inline as one fused cbz, but the fusion is lost if inverted — best sink. */
   int zero = 0;

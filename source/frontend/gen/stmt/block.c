@@ -77,6 +77,9 @@ static void new_scope(struct scope *o)
     TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
     o->first_obj = ir ? ir->frame_obj_count : 0;
     o->first_insn = ir ? ir->next_instruction_index : 0;
+#if defined(CONFIG_TCC_DEBUG) && CONFIG_TCC_DEBUG_ENV
+    o->first_var = ir ? ir->next_local_variable : 0;
+#endif
   }
   o->level = ++local_scope;
 }
@@ -126,6 +129,8 @@ static void prev_scope(struct scope *o, int is_expr)
    * itself -- the local its return is redirected into outlives the braces. */
   if (tcc_state && tcc_state->ir && !is_expr && !tcc_state->in_inline_expansion)
     tcc_ir_frame_scope_block(tcc_state->ir, o->first_obj, o->first_insn, tcc_state->ir->next_instruction_index);
+  if (tcc_state && tcc_state->ir)
+    tcc_ir_exec_var_scope(tcc_state->ir, o->first_var, o->first_insn);
   cur_scope = o->prev;
   --local_scope;
 }
@@ -913,14 +918,14 @@ again:
         /* -Wunused-label: a nested function's goto may be its only use, and
            nothing parses that body before the label is popped */
         lbl->ymod |= SYM_UNUSED_OK;
-        /* Allocate a 40-byte nonlocal-goto jmp_buf on the stack for each
-         * __label__. The buffer stores 10 words for non-local goto:
-         *   [0-28]: r4-r11 (callee-saved regs), [32]: SP, [36]: resume_addr.
+        /* Allocate a 10-word nonlocal-goto jmp_buf on the stack for each
+         * __label__. ARM stores r4-r11 (callee-saved regs), SP, resume_addr;
+         * x86_64 rbx rbp r12-r15, rsp, resume_addr.
          * This ensures longjmp from a nested function restores all register
          * state correctly, not just FP/SP. */
         if (tcc_state->ir)
         {
-          loc = (loc - 40) & ~7; /* 40 bytes, 8-byte aligned */
+          loc = (loc - 10 * PTR_SIZE) & ~7; /* 10 words, 8-byte aligned */
           lbl->c = loc;          /* store buffer FP offset in label sym */
         }
         next();
@@ -998,7 +1003,10 @@ again:
     b = (func_vt.t & VT_BTYPE) != VT_VOID;
     if (tok != ';')
     {
+      const uint8_t saved_tre = tcc_state->tre_return_expr;
+      tcc_state->tre_return_expr = b && !tcc_state->in_inline_expansion;
       gexpr();
+      tcc_state->tre_return_expr = saved_tre;
       if (b)
       {
         if (yasc_pp_live && (type_yasc(&func_vt) & YASC_OWNED))

@@ -53,7 +53,7 @@ sentinel.
   for a pointer.
 - On at every -O, in every yasc file.  The optimizer removes what it proves:
   ssa:vrp's induction-variable rules (counting up to `s.len`, counting down
-  from it), constant indexes, and values the same through copies
+  from it, `i-- > 0` too), constant indexes, and values the same through copies
   (`s.len` read twice is `s >> 32` twice).
 
 ## Conversions
@@ -61,6 +61,11 @@ sentinel.
 - array of T -> `[]T` (len: the array's length; a string literal: its
   characters, without the zero) and `[:0]T` (literals only).
 - `[]T` -> `[]const T`, `[:0]T` -> `[]T`.
+- `const []T` is a slice that is not reassigned; its elements stay T.
+- A slice with static storage is initialized from an array or a literal: a
+  relocated pointer and the length.  Under -share-rodata (YasOS) a const one
+  is in .data, as any const object holding an address: 8 bytes of RAM a word
+  for `static const [:0]const char kw[]`, 4 for an array of pointers.
 - Nothing else: a pointer only by slicing with its end (`p[0:n]`), and a
   slice to nothing but a slice (`.ptr` and `.len` for regular C).
 - Arithmetic, comparisons, casts and tests of a slice are errors.

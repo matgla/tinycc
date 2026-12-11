@@ -10,7 +10,8 @@ enum __va_arg_type
 {
   __va_gen_reg,
   __va_float_reg,
-  __va_stack
+  __va_stack,
+  __va_struct_reg /* | sse_mask << 2: a struct of <= 16 bytes SysV passes in registers */
 };
 
 /* GCC compatible definition of va_list. */
@@ -28,8 +29,44 @@ typedef struct {
 
 extern void *memcpy(void *dest, const void *src, unsigned long n);
 
+/* A struct whose eightbytes came in registers (all of them, or none: then it
+ * is in the overflow area).  Its INTEGER eightbytes are adjacent in the GPR
+ * part of the save area, its SSE ones 16 bytes apart in the xmm part: when
+ * they are not adjacent, they are gathered into the first consumed xmm slot
+ * (16 bytes, consumed now), which is returned. */
+static void *va_struct(__builtin_va_list ap, int sse, int size)
+{
+  const int n = (size + 7) / 8;
+  int ngp = 0, nsse = 0;
+  for (int e = 0; e < n; e++)
+    (sse >> e) & 1 ? nsse++ : ngp++;
+  if (ap->gp_offset + 8 * ngp > 48 || ap->fp_offset + 16 * nsse > 176)
+    return 0;
+  char *gp = ap->reg_save_area + ap->gp_offset, *fp = ap->reg_save_area + ap->fp_offset;
+  ap->gp_offset += 8 * ngp;
+  ap->fp_offset += 16 * nsse;
+  if (!nsse)
+    return gp;
+  if (n == 1)
+    return fp;
+  /* fp is a 16-byte slot: eightbyte 0 at +0, eightbyte 1 at +8 */
+  char e0[8], e1[8];
+  memcpy(e0, sse & 1 ? fp : gp, 8);
+  memcpy(e1, sse & 2 ? fp + (sse & 1 ? 16 : 0) : gp + (sse & 1 ? 0 : 8), 8);
+  memcpy(fp, e0, 8);
+  memcpy(fp + 8, e1, 8);
+  return fp;
+}
+
 void *__va_arg(__builtin_va_list ap, int arg_type, int size, int align)
 {
+  if ((arg_type & 3) == __va_struct_reg)
+  {
+    void *p = va_struct(ap, arg_type >> 2, size);
+    if (p)
+      return p;
+    arg_type = __va_stack;
+  }
   size = (size + 7) & ~7;
   align = (align + 7) & ~7;
   switch ((enum __va_arg_type)arg_type)

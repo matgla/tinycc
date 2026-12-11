@@ -612,8 +612,9 @@ Done 2026-11-23 (test_yasc_restrict.py), first version:
 
 ### S4: optimizations
 
-All under `-fyasc-facts` (off at -O0; opt-in at first, default at -O1+ once
-the debugger and bootloader build and pass with it), one sub-flag per group so
+All under `-fyasc-facts`: on by default (2026-12-01) in the safe default
+at -O1+, never at -O0 or under -ccompat; `-fno-yasc-facts` turns it off.
+Still to come: one sub-flag per group so
 a suspected miscompile is ruled in or out by switching one off.  Each group
 lands with a counter (`-dump-ir-passes` statistics) of how often it fired on
 `examples/yasc` and the first yasc project.
@@ -673,6 +674,13 @@ lands with a counter (`-dump-ir-passes` statistics) of how often it fired on
     `owned` (not unchecked, not takes(p)) is a root like an O4 parameter
     (IRYfCall.fresh); handing it to a `drop` parameter (free) keeps it in
     (IRYfCall.drop), as does a no-escape parameter.  Run test: case_fresh.
+  - [x] LICM (2026-12-01, `ssa:licm_field_ptr`): the same roots as O4 --
+    the pass built the facts only when the function had an exclusive
+    parameter.  Its root strip now also follows a variable read in place
+    (lval STACKOFF), the usual form of a local `T *p`, plain C included;
+    that let `ra:licm` hoist `**pp` over `u = ...` (u address-taken, test
+    253), so a loop that assigns an address-taken variable now counts as
+    writing memory there.  Run test: case_licm_fresh / _handed / _self.
 - [ ] **O3 valid for the pointee.**  A non-`?` yasc parameter can be
   loaded from for `sizeof(*p)` bytes at any point of the function where it is
   still live (not moved, not dropped): invariant load hoisting out of

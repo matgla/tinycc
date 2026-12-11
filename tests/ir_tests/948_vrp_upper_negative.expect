@@ -1,0 +1,12 @@
+uns_vs_negative 1100 3 -2
+le_reaches 1000 4 -2
+merge_one_edge 0 1
+rotated_one_edge 10018 20 0
+span_no_relation 115 5 96
+quarter_sum 1005 -2 -1
+uns_mid 100655 7
+moving_bound 4 0
+mod_reaches 211 -84
+arm_not_compared 77 2 -1
+uns_min_negative 5 2
+reg_mod_equal 10 3 0

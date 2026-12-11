@@ -80,6 +80,7 @@ typedef struct MachineOperand
   uint8_t is_complex : 1;      /* Complex type (VT_COMPLEX) */
   uint8_t align4 : 1;          /* Access address is proven >= 4-byte aligned. */
   uint8_t underalign_hint : 1; /* Access may be less than 4-byte aligned. */
+  uint8_t is_ldouble : 1;      /* x87 long double: 16 bytes in memory (x86_64) */
   int vreg;                    /* Original vreg (for debug / liveness queries) */
   union
   {

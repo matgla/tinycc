@@ -132,11 +132,11 @@ static CType tccgen_predef_sig_type(int c)
   case 'z':
     t.t = VT_INT | VT_UNSIGNED;
     break;
-  case 'l':
-    t.t = VT_LONG | VT_INT;
+  case 'l': /* long: 32 or 64 bits by the target (LP64) */
+    t.t = VT_LONG | (LONG_SIZE == 8 ? VT_LLONG : VT_INT);
     break;
   case 'L':
-    t.t = VT_LONG | VT_INT | VT_UNSIGNED;
+    t.t = VT_LONG | (LONG_SIZE == 8 ? VT_LLONG : VT_INT) | VT_UNSIGNED;
     break;
   case 'x':
     t.t = VT_LLONG;

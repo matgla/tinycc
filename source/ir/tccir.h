@@ -411,6 +411,9 @@ typedef struct IRLiveInterval
    * TCCStackLayout. */
   uint8_t remat_kind : 1;  // 0=none, 1=imm32: recompute value instead of reloading when spilled
   uint8_t loop_split : 1;  // ra:loop_split entry-copy temp: the split is the point, never coalesce it back with its source
+#if LDOUBLE_SIZE == 16
+  uint8_t is_cx_ldouble : 1; // x86_64: a _Complex long double (32 bytes, LS_REG_TYPE_COMPLEX_LDOUBLE)
+#endif
   int8_t incoming_reg0;    // for params: which register arg arrives in (-1 if stack)
   int8_t incoming_reg1;    // for doubles: second register (-1 if not double or stack)
   IRVregReplacement allocation;
@@ -697,6 +700,9 @@ typedef struct IRLtSobj
 #define LT_MEMBER_OWNED 1  /* IRLtMember.owned: owns its target */
 #define LT_MEMBER_HANDLE 2 /* ... an int handle (`int owned(close) maybe fd`), not a pointer */
 #define LT_MEMBER_NOTMAYBE 4 /* ... never null (`T * owned buf`): followed for ownership only */
+#define LT_MEMBER_INNER_IX 8 /* ... in the element at a variable index of an array member
+                                (`v->arr[i].p`): offset leaves the index out, esize is the element's */
+#define LT_MEMBER_WHOLE 16 /* ... the global itself (`char *?owned g;`), not a member of it: named `g` */
 typedef struct IRLtMember
 {
   int32_t vreg;
@@ -705,6 +711,7 @@ typedef struct IRLtMember
   int owned; /* LT_MEMBER_*: `T * owned maybe` also followed for ownership; an int handle */
   int foff;  /* the member's offset in its struct (offset: from the address noted) */
   int esize; /* the struct's size: an element of an array of them (`p[1].next`) */
+  int ntok;  /* its name from the chain's object, `in.p` for `v->in.p` (0: tok); names only */
 } IRLtMember;
 
 /* Before instruction `idx`: a scope's end for an owned variable, or (var
@@ -794,6 +801,8 @@ typedef struct IRLtCall
   uint32_t outown;     /* parameters pointing at an owned pointer (getline's lineptr): the callee may replace it */
   uint32_t outown_out; /* of them, `out`: the callee writes one there without reading what was */
   uint32_t outown_maybe; /* of them, the owned pointer is maybe */
+  int outown_dealloc;     /* the first of them whose owned pointer names its deallocator (owned(free)): it */
+  int outown_dealloc_k;   /* ... and that parameter (-1: none) */
   uint32_t dropobj;  /* `drop T owned(release) * view p`: releases the object p points at */
   int dropobj_dealloc; /* the first such parameter's deallocator */
   uint32_t objout;   /* of outown, those that write an object owned as a whole (regcomp) */
@@ -817,6 +826,13 @@ typedef struct IRCapture
   int32_t size;
 } IRCapture;
 
+typedef struct IRHoistedAddr
+{
+  int32_t vreg;     /* the TEMP holding it */
+  struct Sym *sym;  /* NULL for a pool constant */
+  int32_t addend;   /* the offset, or the constant */
+} IRHoistedAddr;
+
 typedef struct TCCIRState
 {
   // number of function parameters
@@ -825,6 +841,11 @@ typedef struct TCCIRState
   /* Named-argument usage for variadic prolog (AAPCS). */
   int named_arg_reg_bytes;
   int named_arg_stack_bytes;
+#ifdef TCC_TARGET_X86_64
+  /* SysV: named_arg_reg_bytes is the va_list gp_offset (8 per argument GPR),
+   * this the number of xmm registers the named parameters took. */
+  int named_arg_fp_regs;
+#endif
 
   uint8_t is_variadic : 1;
   /* A long parameter straddles r3 and the stack: the prologue pushes r0-r3
@@ -973,6 +994,11 @@ typedef struct TCCIRState
    * temps, sorted by position (tcc_ir_remat_imm); remat_imm_size pairs. */
   int32_t *remat_imm;
   int remat_imm_size;
+  /* The temps the address hoists (opt/ssa/memory/global_addr_hoist.c) gave a
+   * global's address or a pool constant: undone after allocation for any the
+   * allocator spilled (ra_unhoist_spilled_addrs). */
+  struct IRHoistedAddr *hoisted_addr;
+  int hoisted_addr_n, hoisted_addr_cap;
 
   IRLiveInterval *parameters_live_intervals;
   int parameters_live_intervals_size;
@@ -1071,6 +1097,9 @@ typedef struct TCCIRState
   /* [from, to) instruction ranges of inlined bodies (outermost only) */
   int *lt_inl;
   int lt_nb_inl;
+  /* where each inlined call's argument bindings end (nested ones too) */
+  int *lt_ibound;
+  int lt_nb_ibound;
   IRTagNote *tag_notes; /* yasc tagged union member accesses (tcc_ir_tag_check) */
   int nb_tag_notes;
   IRW1cNote *w1c_notes; /* yasc register stores with w1c bits (tcc_ir_w1c_check) */
@@ -1169,10 +1198,10 @@ typedef struct TCCIRState
   SpillCache spill_cache; // Cache for tracking register-stack mappings during codegen
   TCCStackLayout stack_layout;
 
+  int inline_asm_count; /* 0 without CONFIG_TCC_ASM */
 #ifdef CONFIG_TCC_ASM
   /* Inline asm blocks recorded during IR building, lowered during codegen. */
   TCCIRInlineAsm *inline_asms;
-  int inline_asm_count;
   int inline_asm_capacity;
 #endif
 
@@ -1238,6 +1267,18 @@ typedef struct TCCIRState
    * (opt/flat/cfg/switch_head.c). */
   int *switch_heads;
   int switch_heads_n, switch_heads_cap;
+  /* The frontend's one-level expansions of a self-call (call.c), for tail
+   * recursion inside them (tcc_ir_opt_tail_recursion): the body runs from
+   * head to end, its `return`s store ret_vr and jump to end, pvr are its
+   * parameters' variables. */
+  struct
+  {
+    int head, end;
+    int32_t ret_vr;
+    int nparams;
+    int32_t pvr[16];
+  } self_exp[4];
+  int nb_self_exp;
 
   /* Switch value tables for SWITCH_LOAD (constant-table dispatch). */
   TCCIRSwitchValueTable *switch_value_tables;
@@ -1440,6 +1481,7 @@ void tcc_ir_lt_scope_end(TCCIRState *ir, struct Sym *top, struct Sym *bottom);
 void tcc_ir_lt_return(TCCIRState *ir, int line);
 void tcc_ir_lt_error_return(TCCIRState *ir);
 void tcc_ir_lt_inline_param(TCCIRState *ir, int32_t vreg, struct Sym *callee, int index);
+void tcc_ir_lt_inline_bound(TCCIRState *ir);
 void tcc_ir_lt_inline_result(TCCIRState *ir, int32_t vreg, struct Sym *ftype);
 void tcc_ir_lt_inline_sresult(TCCIRState *ir, int loc, struct Sym *ftype, struct Sym *callee);
 void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, struct Sym *ftype, struct Sym *callee);
@@ -1462,7 +1504,7 @@ void tcc_ir_lt_note_owned_store(TCCIRState *ir, int from, int to);
 #define LT_RO_CONSTDEST 2
 void tcc_ir_lt_note_ro(TCCIRState *ir, int from, int to, int kind);
 void tcc_ir_lt_note_moved_temp(TCCIRState *ir, int32_t vreg);
-void tcc_ir_lt_note_member(TCCIRState *ir, int32_t vreg, int offset, int tok, int owned, int esize);
+void tcc_ir_lt_note_member(TCCIRState *ir, int32_t vreg, int offset, int tok, int ntok, int owned, int esize);
 void tcc_ir_note_tagged(TCCIRState *ir, int kind, int32_t vr, int32_t off, struct Sym *sym, int tu, int m, int line);
 void tcc_ir_tag_check(TCCIRState *ir);
 int tcc_ir_call_writes_global(int gkeep, struct Sym *sym);
@@ -1470,7 +1512,8 @@ void tcc_ir_note_w1c(TCCIRState *ir, const IRW1cNote *note);
 void tcc_ir_w1c_check(TCCIRState *ir);
 void tcc_ir_w1c_free(TCCIRState *ir);
 void tcc_ir_note_vcall(TCCIRState *ir, int call_id);
-void tcc_ir_lt_note_gmember(TCCIRState *ir, struct Sym *sym, int offset, int tok, int owned, int foff, int esize);
+void tcc_ir_lt_note_gmember(TCCIRState *ir, struct Sym *sym, int offset, int tok, int ntok, int owned, int foff,
+                            int esize);
 void tcc_ir_lt_inline_mark(TCCIRState *ir, int begin);
 void tcc_ir_lifetime_check(TCCIRState *ir, struct Sym *func);
 void tcc_ir_lt_free(TCCIRState *ir);
@@ -1616,6 +1659,43 @@ void tcc_ir_dump_after_pass(TCCIRState *ir, const char *pass_name);
 #else
 #define tcc_ir_dump_after_pass(ir, pass_name) ((void)(ir))
 #endif
+/* Debug checks of what each pass leaves behind (docs/ir_checks.md): the
+ * interpreter (irexec.c, TCC_IR_EXEC) and the verifier (irverify.c,
+ * TCC_IR_VERIFY).  tcc_ir_check_begin takes the IR the frontend wrote, _pass is
+ * called by tcc_ir_dump_after_pass, _ssa brackets the stretch with phis.  From
+ * _alloc on only _regs looks: at the IR on its registers and spill slots. */
+struct IRSSAState;
+#if defined(CONFIG_TCC_DEBUG) && CONFIG_TCC_DEBUG_ENV
+void tcc_ir_check_begin(TCCIRState *ir, struct Sym *sym);
+/* TCC_IR_SAVE=dir: the function's IR as a C file (ir/tir.c); and the body of a
+ * function with __attribute__((tcc_ir)), read in place of parsing it */
+void tcc_ir_tir_save(TCCIRState *ir, struct Sym *sym);
+int tcc_ir_tir_load(TCCIRState *ir, struct Sym *sym);
+void tcc_ir_check_ssa(struct IRSSAState *ssa);
+void tcc_ir_check_pass(TCCIRState *ir, const char *pass);
+void tcc_ir_check_alloc(void);
+void tcc_ir_check_regs(TCCIRState *ir, const char *after);
+void tcc_ir_check_end(void);
+void tcc_ir_exec_begin(TCCIRState *ir, struct Sym *sym);
+void tcc_ir_exec_ssa(struct IRSSAState *ssa);
+void tcc_ir_exec_check(TCCIRState *ir, const char *pass);
+void tcc_ir_exec_pause(void);
+void tcc_ir_exec_regs(TCCIRState *ir, const char *after);
+void tcc_ir_exec_end(void);
+void tcc_ir_exec_var_scope(TCCIRState *ir, int first_var, int start);
+void tcc_ir_exec_scope_insert(TCCIRState *ir, int before_idx);
+#else
+#define tcc_ir_exec_var_scope(ir, first_var, start) ((void)0)
+#define tcc_ir_exec_scope_insert(ir, before_idx) ((void)0)
+#define tcc_ir_check_begin(ir, sym) ((void)0)
+#define tcc_ir_tir_save(ir, sym) ((void)0)
+#define tcc_ir_tir_load(ir, sym) (tcc_error("__attribute__((tcc_ir)) needs a compiler with CONFIG_TCC_DEBUG_ENV"), 0)
+#define tcc_ir_check_ssa(ssa) ((void)0)
+#define tcc_ir_check_pass(ir, pass) ((void)0)
+#define tcc_ir_check_alloc() ((void)0)
+#define tcc_ir_check_regs(ir, after) ((void)0)
+#define tcc_ir_check_end() ((void)0)
+#endif
 /* The same dump, printed the way SSA is written down: one section per basic
  * block, the phi nodes at the head of it, then that block's instructions.  A
  * phi is NOT in the instruction array -- it lives in IRSSAState.block_phis --
@@ -1742,6 +1822,7 @@ uint8_t tcc_ir_zero_half64_at(const TCCIRState *ir, const IRQuadCompact *q);
 uint16_t tcc_ir_bfi_params_at(const TCCIRState *ir, const IRQuadCompact *q);
 int tcc_ir_fp_contract_at(const TCCIRState *ir, const IRQuadCompact *q);
 void tcc_ir_set_fp_contract(TCCIRState *ir, int orig_index);
+void tcc_ir_vreg_interval_default(IRLiveInterval *iv);
 
 #ifndef TCC_IROP_INLINE_ACCESSORS
 const IROperand *tcc_ir_op_src1_ref(const TCCIRState *ir, const IRQuadCompact *q);

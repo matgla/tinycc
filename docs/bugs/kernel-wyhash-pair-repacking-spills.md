@@ -71,3 +71,5 @@ a 32-bit destination now reads the high half directly
 UMAAL fix introduced is gone (`test_wyhash_codegen.py` bounds the
 accumulator's instruction count and saved registers and forbids stack traffic
 in `high_addend`). The residual pair copies and spill pressure above remain.
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: Performance, first missed transform not isolated: an interaction of umaal_fusion.c, pack64.c and the allocator where removing pair copies may raise register pressure.)

@@ -16,6 +16,8 @@
 #include "opt/ssa/narrow.h"
 #include "opt/ssa/ssa_opt_helpers.h"
 #include "opt_utils.h"
+#include "opt_xform.h"
+#include "opt_loop_utils.h"
 #include <string.h>
 
 static IROperand narrow_copy_src(IROperand dest, int32_t vr)
@@ -200,14 +202,31 @@ OPT_GEN_SSA(narrow_ubfx_noop, TCCIR_OP_UBFX) {
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1(narrow_copy_src(dest, vreg(src1))));
 }
 
-/* (x SHR #n) fed into UBFX(#lsb,#w) -> UBFX(x, #(lsb+n), #w) when the SHR dies. */
-OPT_GEN_SSA(narrow_ubfx, TCCIR_OP_UBFX) {
+/* A field extract of a shifted value reads the field straight from the
+ * unshifted one when the shift dies:
+ *
+ *   UBFX(x SHR/SAR #n, #lsb, #w) -> UBFX(x, #(lsb+n), #w)
+ *   SBFX(x SHR/SAR #n, #lsb, #w) -> SBFX(x, #(lsb+n), #w)
+ *
+ * while lsb+n+w <= 32: the field's bits are then bits of x either way, the
+ * shift's fill never reaches it.  gsm's `(word)SASR(a * b + 16384, 15)` is
+ * `asr #15; sxth`, one `sbfx #15, #16` for gcc. */
+static int narrow_bfx_shift(IRSSAOptCtx *ctx, int i, int bfx_op)
+{
+#ifdef TCC_TARGET_X86_64
+  /* x86_64 has no field extract: UBFX(x, #8, #8) lowers to a sign-extending
+   * copy, a shift and an AND, and the separate shift + movzbq it replaces
+   * measured cheaper (MiBench rijndael +1.3% instructions). */
+  (void)bfx_op;
+  return 0;
+#endif
   MATCH();
+  BIND(src1);
   BIND(src2);
-  PAIR(.link = IR_PAIR_DEF_OF_SRC1, .op = TCCIR_OP_SHR, .single_use = 1);
+  PAIR(.link = IR_PAIR_DEF_OF_SRC1, .op = -1, .single_use = 1);
   PBIND(src1);
   PBIND(src2);
-  GUARD(when(is_imm32(src2) && is_imm32(psrc2)));
+  GUARD(when((pop == TCCIR_OP_SHR || pop == TCCIR_OP_SAR) && is_imm32(src2) && is_imm32(psrc2)));
 
   int32_t param = (int32_t)imm(src2);
   int lsb = param & 31, width = (param >> 5) & 63, n = (int)imm(psrc2);
@@ -218,10 +237,21 @@ OPT_GEN_SSA(narrow_ubfx, TCCIR_OP_UBFX) {
     when(!(param & UBFX_HI_HALF));
     and(width > 0);
     and(n > 0 && n < 32);
-    and(lsb + n + width <= 32));
+    and(lsb + n + width <= 32);
+    and_not(irop_is_64bit(psrc1) || irop_is_64bit(src1)));
 
   RETIRE_PAIR(psrc1, 1);
-  REWRITE(set_op(TCCIR_OP_UBFX), set_src1_ref(psrc1), set_src2(irop_make_imm32(-1, (lsb + n) | (width << 5), IROP_BTYPE_INT32)));
+  REWRITE(set_op(bfx_op), set_src1_ref(psrc1), set_src2(irop_make_imm32(-1, (lsb + n) | (width << 5), IROP_BTYPE_INT32)));
+}
+
+/* Every UBFX rule: the generator table runs one entry per opcode. */
+OPT_GEN_SSA(narrow_ubfx, TCCIR_OP_UBFX) {
+  int c = opt_dsl_dispatch_narrow_ubfx_noop(ctx, i);
+  return c ? c : narrow_bfx_shift(ctx, i, TCCIR_OP_UBFX);
+}
+
+OPT_GEN_SSA(narrow_sbfx, TCCIR_OP_SBFX) {
+  return narrow_bfx_shift(ctx, i, TCCIR_OP_SBFX);
 }
 
 /* T(i32) <- (a UMULL b) truncated, the product read nowhere else -> T <- a MUL b:
@@ -243,6 +273,40 @@ OPT_GEN_SSA(narrow_mull_lo, TCCIR_OP_ASSIGN) {
     and(!pdest.is_lval && !psrc1.is_lval && !psrc2.is_lval);
     and_not(irop_is_64bit(psrc1) || irop_is_64bit(psrc2) || tcc_ir_barrel_shift_at(ir, _opt_dsl_pq)));
 
+  /* The MUL is emitted at the truncation, so it reads its factors there.  A
+   * constant or a TEMP (one definition) reads the same as at the product.  A
+   * VAR or PARAM factor may be redefined on some path from the product to the
+   * truncation -- in between, or later in a loop and back round its edge -- and
+   * the MUL would read the new value.  Only when both sit in one block is that
+   * path the instructions between them: no definition there, or no rewrite. */
+  {
+    int32_t v1 = irop_get_vreg(psrc1), v2 = irop_get_vreg(psrc2);
+    int v1_var = v1 >= 0 && TCCIR_DECODE_VREG_TYPE(v1) != TCCIR_VREG_TYPE_TEMP;
+    int v2_var = v2 >= 0 && TCCIR_DECODE_VREG_TYPE(v2) != TCCIR_VREG_TYPE_TEMP;
+    if (v1_var || v2_var)
+    {
+      IRCFG *cfg = ctx->cfg;
+      if (!cfg || !cfg->instr_to_block || cfg->instr_to_block[pidx] != cfg->instr_to_block[i])
+        return 0;
+      /* An address-taken factor also changes through a store or a call that
+       * writes the storage a pointer to it names -- no definition under its
+       * name: nothing in between may write memory. */
+      if (((v1_var && tcc_ir_vreg_flag_addrtaken_get(ir, v1)) || (v2_var && tcc_ir_vreg_flag_addrtaken_get(ir, v2))) &&
+          !ir_xform_range_preserves_memory(ir, pidx, i))
+        return 0;
+      for (int j = pidx + 1; j < i; j++)
+      {
+        IRQuadCompact *rq = &ir->compact_instructions[j];
+        if (rq->op == TCCIR_OP_NOP || !irop_config[rq->op].has_dest)
+          continue;
+        IROperand rd = tcc_ir_op_get_dest(ir, rq);
+        int32_t dv = irop_get_vreg(rd);
+        if (dv >= 0 && ((v1_var && dv == v1) || (v2_var && dv == v2)) && irop_dest_defines_vreg(rd))
+          return 0;
+      }
+    }
+  }
+
   /* an ASSIGN owns no src2 slot: the MUL gets operands of its own */
   int nb = tcc_ir_pool_add(ir, dest);
   tcc_ir_pool_add(ir, psrc1);
@@ -259,8 +323,8 @@ static const IRSSAOptGen narrow_gens[] = {
   OPT_GEN_ENTRY(narrow_mull_lo, TCCIR_OP_ASSIGN),
   OPT_GEN_ENTRY(narrow_shr,  TCCIR_OP_SHR),
   OPT_GEN_ENTRY(narrow_and,  TCCIR_OP_AND),
-  OPT_GEN_ENTRY(narrow_ubfx_noop, TCCIR_OP_UBFX),
   OPT_GEN_ENTRY(narrow_ubfx, TCCIR_OP_UBFX),
+  OPT_GEN_ENTRY(narrow_sbfx, TCCIR_OP_SBFX),
 };
 
 /* ========================================================================
@@ -288,7 +352,7 @@ static const char *narrow_callee_name(TCCIRState *ir, int call_idx)
   if (q->op != TCCIR_OP_FUNCCALLVAL)
     return NULL;
   Sym *callee = irop_get_sym_ex(ir, tcc_ir_op_get_src1(ir, q));
-  return callee ? get_tok_str(callee->v, NULL) : NULL;
+  return ir_opt_helper_table_name(callee);
 }
 
 /* Find the FUNCCALLVAL/FUNCCALLVOID owning the FUNCPARAMVAL at param_idx by
@@ -414,6 +478,57 @@ static int narrow_d2f_use(IRSSAOptCtx *ctx, int32_t v2)
   return owner;
 }
 
+/* Hard-float conversions: a single-def, single-use TEMP defined by a
+ * CVT_FTOF float -> double (the f2d of a soft-float build); returns the
+ * CVT's index or -1. */
+static int narrow_cvt_f2d_def(IRSSAOptCtx *ctx, IROperand op)
+{
+  if (op.tag != IROP_TAG_VREG || op.is_lval)
+    return -1;
+  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, irop_get_vreg(op));
+  if (!vi || vi->def_count != 1 || vi->def_instr < 0 || vi->use_count != 1)
+    return -1;
+  IRQuadCompact *dq = &ctx->ir->compact_instructions[vi->def_instr];
+  if (dq->op != TCCIR_OP_CVT_FTOF)
+    return -1;
+  IROperand d = tcc_ir_op_get_dest(ctx->ir, dq), s = tcc_ir_op_get_src1(ctx->ir, dq);
+  if (d.is_lval || s.is_lval || irop_get_btype(d) != IROP_BTYPE_FLOAT64 || irop_get_btype(s) != IROP_BTYPE_FLOAT32)
+    return -1;
+  return vi->def_instr;
+}
+
+/* The lone use of vreg `v2` is a CVT_FTOF double -> float into a TEMP;
+ * returns the CVT's index or -1. */
+static int narrow_cvt_d2f_use(IRSSAOptCtx *ctx, int32_t v2)
+{
+  TCCIRState *ir = ctx->ir;
+  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, v2);
+  if (!vi || vi->use_count != 1 || vi->uses[0].kind != SSA_USE_INSTR)
+    return -1;
+  int ci = vi->uses[0].idx;
+  IRQuadCompact *cq = &ir->compact_instructions[ci];
+  if (cq->op != TCCIR_OP_CVT_FTOF)
+    return -1;
+  IROperand d = tcc_ir_op_get_dest(ir, cq), s = tcc_ir_op_get_src1(ir, cq);
+  if (d.is_lval || s.is_lval || d.tag != IROP_TAG_VREG || irop_get_btype(s) != IROP_BTYPE_FLOAT64 ||
+      irop_get_btype(d) != IROP_BTYPE_FLOAT32 || irop_get_vreg(s) != v2 || !ssa_opt_vinfo(ctx, irop_get_vreg(d)))
+    return -1;
+  return ci;
+}
+
+
+/* A call whose argument is an exactly-float immediate (no f2d to reuse) may
+ * still narrow when its double result is converted back by a CVT the
+ * rewrite can insert: hard-float targets whose double is a register type. */
+static int narrow_imm_cvt_ok(int f2d_idx)
+{
+#ifdef TCC_TARGET_X86_64
+  return f2d_idx < 0;
+#else
+  (void)f2d_idx;
+  return 0;
+#endif
+}
 static int narrow_float_demote(IRSSAOptCtx *ctx)
 {
   TCCIRState *ir = ctx->ir;
@@ -456,12 +571,17 @@ static int narrow_float_demote(IRSSAOptCtx *ctx)
       continue;
     IROperand orig;
     int f2d_idx = narrow_f2d_def(ctx, arg0);
+    int f2d_cvt = f2d_idx < 0 ? narrow_cvt_f2d_def(ctx, arg0) : -1;
     if (f2d_idx >= 0)
     {
       int f2d_param_idx = ir_opt_get_call_param_index(ir, f2d_idx, 0);
       if (f2d_param_idx < 0)
         continue;
       orig = tcc_ir_op_get_src1(ir, &ir->compact_instructions[f2d_param_idx]);
+    }
+    else if (f2d_cvt >= 0)
+    {
+      orig = tcc_ir_op_get_src1(ir, &ir->compact_instructions[f2d_cvt]);
     }
     else if (!tcc_ir_ssa_narrow_f64_imm_exact_f32(ir, arg0, &orig))
     {
@@ -470,8 +590,62 @@ static int narrow_float_demote(IRSSAOptCtx *ctx)
 
     IROperand dest = tcc_ir_op_get_dest(ir, q);
     int d2f_idx = (dest.tag == IROP_TAG_VREG) ? narrow_d2f_use(ctx, irop_get_vreg(dest)) : -1;
+    int d2f_cvt = (d2f_idx < 0 && dest.tag == IROP_TAG_VREG) ? narrow_cvt_d2f_use(ctx, irop_get_vreg(dest)) : -1;
 
-    if (d2f_idx >= 0)
+    if (d2f_cvt >= 0)
+    {
+      /* Hard float, case 1: CVT f->d -> func -> CVT d->f  ==>
+       * func_f(orig_float) into the second CVT's dest; both CVTs go. */
+      int func_param_idx = ir_opt_get_call_param_index(ir, i, 0);
+      if (func_param_idx < 0)
+        continue;
+      if (!change_callee_sym(ir, i, float_name, VT_FLOAT))
+        continue;
+      tcc_ir_set_src1(ir, func_param_idx, orig);
+      tcc_ir_set_dest(ir, i, tcc_ir_op_get_dest(ir, &ir->compact_instructions[d2f_cvt]));
+      if (f2d_cvt >= 0)
+        ir->compact_instructions[f2d_cvt].op = TCCIR_OP_NOP;
+      else if (f2d_idx >= 0)
+      {
+        ir_opt_nop_call_params(ir, f2d_idx);
+        ir->compact_instructions[f2d_idx].op = TCCIR_OP_NOP;
+      }
+      ir->compact_instructions[d2f_cvt].op = TCCIR_OP_NOP;
+      changes++;
+    }
+    else if (f2d_cvt >= 0 || narrow_imm_cvt_ok(f2d_idx))
+    {
+      /* Hard float, case 2: CVT f->d -> func, result stays double  ==>
+       * func_f(orig_float) -> Tf, then CVT Tf -> the call's old dest.  An
+       * exactly-float immediate takes the same form where a CVT converts
+       * (x86_64): `double q1(float a) { return floor(a); }` inlined with a
+       * constant argument is floor(0.0), still floorf's (20030125-1). */
+      int func_param_idx = ir_opt_get_call_param_index(ir, i, 0);
+      if (func_param_idx < 0 || dest.tag != IROP_TAG_VREG || dest.is_lval)
+        continue;
+      IROperand none_op = irop_make_none();
+      if (insert_instr_at(ir, i + 1, TCCIR_OP_NOP, none_op, none_op, none_op) < 0)
+        continue;
+      if (!change_callee_sym(ir, i, float_name, VT_FLOAT))
+        continue; /* the NOP slot is harmless */
+      int32_t tf = tcc_ir_vreg_alloc_temp(ir);
+      tcc_ir_set_float_type(ir, tf, 1, 0);
+      IROperand tf_op = irop_make_vreg(tf, IROP_BTYPE_FLOAT32);
+      tcc_ir_set_src1(ir, func_param_idx, orig);
+      tcc_ir_set_dest(ir, i, tf_op);
+      if (f2d_cvt >= 0)
+        ir->compact_instructions[f2d_cvt].op = TCCIR_OP_NOP;
+      write_instr_at_nop(ir, i + 1, TCCIR_OP_CVT_FTOF, dest, tf_op, none_op);
+      ir->compact_instructions[i + 1].line_num = ir->compact_instructions[i].line_num;
+      /* The insertion moved every later instruction: the CFG follows it
+       * here (a stale one put the next block's first instruction in the
+       * call's block -- ssa:branch then deleted a jump and phi_opt moved a
+       * phi's def into the join: `a + fabs(float)` on x86_64, MiBench lame,
+       * typeset, ghostscript), the use-def chains in the caller's rebuild. */
+      tcc_ir_cfg_note_insert(ctx->cfg, i + 1);
+      return changes + 1;
+    }
+    else if (d2f_idx >= 0)
     {
       /* Case 1: f2d -> func -> d2f  ==>  func_f(orig_float) -> d2f's dest;
        * NOP the f2d (if any) and d2f conversion calls (params included).

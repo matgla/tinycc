@@ -247,6 +247,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
    * not name the word-aligned __aeabi_memmove4/8, whose contract -- and the
    * backend's inline LDM/STM expansion of it -- needs aligned pointers. */
   const int copy_underaligned = orig_src.underaligned || orig_dst.underaligned;
+  (void)copy_underaligned; /* read by the TCC_ARM_EABI memmove4/8 choice only */
 
   /* Eagerly snapshot source const_init_data before gaddrof in the memmove
    * path invalidates it.  Used at vstore_done to propagate through struct
@@ -348,8 +349,8 @@ static __attribute__((noinline)) void vstore_value_1(void)
      * slots — skips the temp + copy entirely. */
     if (src_is_const && is_float(src_bt))
     {
-      double src_real = 0.0, src_imag = 0.0;
-      int src_elem_size = (src_bt == VT_DOUBLE || src_bt == VT_LDOUBLE) ? 8 : 4;
+      long double src_real = 0.0, src_imag = 0.0;
+      int src_elem_size = CPLX_FP_ELEM_SIZE(src_bt);
       int src_total = src_elem_size * 2;
 
       /* Extract components from constant */
@@ -366,10 +367,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
         src_imag = im.f;
       }
       else
-      {
-        memcpy(&src_real, &vtop->c, 8);
-        memcpy(&src_imag, (char *)&vtop->c + 8, 8);
-      }
+        cplx_const_get(&vtop->c, src_bt, &src_real, &src_imag);
 
       if (src_bt == dst_bt && tcc_state->ir && !NOEVAL_WANTED &&
           (vtop[-1].r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL))
@@ -394,7 +392,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
           if (src_bt == VT_FLOAT)
             cv.f = (float)src_real;
           else
-            cv.d = src_real;
+            { if (TYPE_IS_X87_LDOUBLE(src_bt)) cv.ld = src_real; else cv.d = (double)src_real; }
           vsetc(&elem_type, VT_CONST, &cv);
           vstore();
           vpop();
@@ -411,7 +409,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
           if (src_bt == VT_FLOAT)
             cv.f = (float)src_imag;
           else
-            cv.d = src_imag;
+            { if (TYPE_IS_X87_LDOUBLE(src_bt)) cv.ld = src_imag; else cv.d = (double)src_imag; }
           vsetc(&elem_type, VT_CONST, &cv);
           vstore();
           vpop();
@@ -446,7 +444,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
         if (src_bt == VT_FLOAT)
           cv.f = (float)src_real;
         else
-          cv.d = src_real;
+          { if (TYPE_IS_X87_LDOUBLE(src_bt)) cv.ld = src_real; else cv.d = (double)src_real; }
         vsetc(&elem_type, VT_CONST, &cv);
         vstore();
         vpop();
@@ -469,7 +467,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
         if (src_bt == VT_FLOAT)
           cv.f = (float)src_imag;
         else
-          cv.d = src_imag;
+          { if (TYPE_IS_X87_LDOUBLE(src_bt)) cv.ld = src_imag; else cv.d = (double)src_imag; }
         vsetc(&elem_type, VT_CONST, &cv);
         vstore();
         vpop();
@@ -596,8 +594,8 @@ static __attribute__((noinline)) void vstore_value_1(void)
     {
       /* Integer complex types have integer-sized parts: a `_Complex short`
        * destination put its imaginary part at offset 4, past the object. */
-      int src_elem_size = is_float(src_bt) ? ((src_bt == VT_DOUBLE || src_bt == VT_LDOUBLE) ? 8 : 4) : btype_size(src_bt);
-      int dst_elem_size = is_float(dst_bt) ? ((dst_bt == VT_DOUBLE || dst_bt == VT_LDOUBLE) ? 8 : 4) : btype_size(dst_bt);
+      int src_elem_size = is_float(src_bt) ? CPLX_FP_ELEM_SIZE(src_bt) : btype_size(src_bt);
+      int dst_elem_size = is_float(dst_bt) ? CPLX_FP_ELEM_SIZE(dst_bt) : btype_size(dst_bt);
       int dst_total = dst_elem_size * 2;
 
       CType src_elem_type;
@@ -1611,7 +1609,11 @@ static __attribute__((noinline)) void vstore_value_1(void)
      * narrower source still in memory or in a narrow vreg is not -- a
      * `unsigned short v = uchar;` read the byte back sign-extended. */
     delayed_cast = 0;
+    /* not for a bit-precise destination: the store truncates to the container,
+       which is wider than the type, and the delayed cast would stop the value
+       being reduced to N bits (docs/bugs/bitint-up-to-64.md) */
     if ((dbt == VT_BYTE || dbt == VT_SHORT) && is_integer_btype(sbt) &&
+        !IS_BITINT(ft) &&
         !(tcc_state->ir && btype_size(sbt) < btype_size(dbt)))
     {
       if ((vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1))) && btype_size(dbt) > btype_size(sbt))
@@ -1732,6 +1734,16 @@ static __attribute__((noinline)) void vstore_value_1(void)
            */
           vtop->vr = vtop[-1].vr;
           vtop->r = 0;
+        }
+        /* The single-word path's bookkeeping, for integers: a size_t is a
+         * long long here on LP64, and the _chk folds need its bound
+         * (builtins/memmove-chk: `l` at most 4 after the loop). */
+        if (dbt == VT_LLONG)
+        {
+          update_local_scalar_max_bound(&orig_dst, &orig_src);
+          objsize_store(&orig_dst, &orig_src);
+          if (objsize_ab_watch)
+            objsize_ab_store(&orig_dst, &orig_src);
         }
       }
     }

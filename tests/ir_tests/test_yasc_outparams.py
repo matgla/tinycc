@@ -29,6 +29,11 @@ void free(drop void *?owned p);
 int pma(out void *?owned *memptr, unsigned long sz);
 int aspr(out char *?owned *strp, const char *fmt);
 void g(inout char *?view *p);
+@discard long getlf(inout char *?owned(free) *?lineptr, inout unsigned long *n);
+void rel(drop void *?owned(rel) p);
+@discard long getlr(inout char *?owned(rel) *lineptr);
+char *?owned(rel) mkr(void);
+int use(char *s);
 """
 PRELUDE_LINES = PRELUDE.count("\n")
 LEVELS = ["-O0", "-O1", "-O2", "-Os"]
@@ -52,6 +57,9 @@ def _diags(tmp_path, body, *flags):
 
 
 GETL = "void f(void)\n{\n  char *?owned line = 0;\n  unsigned long n = 0;\n"
+# `owned(free)` on the pointer the parameter points at: the deallocator's name
+# is no borrows(...) list -- the call still may write the variable
+GETLF = "int f(void)\n{\n  char *?owned line = nullptr;\n  unsigned long n = 0;\n  int r = 0;\n"
 
 CLEAN = {
     "in_out_freed": GETL + "  getl(&line, &n);\n  free(line);\n}\n",
@@ -64,6 +72,15 @@ CLEAN = {
     # assigned more than once: the call whose result it holds there decides
     "status_variable_reused": "void f(void)\n{\n  void *?owned m;\n  int r = 0;\n  r = pma(&m, 16);\n"
     "  if (r)\n    return;\n  free(m);\n}\n",
+    "dealloc_named_tested": GETLF + "  while (getlf(&line, &n) != -1)\n    if (line)\n      r += use(line);\n"
+    "  free(line);\n  return r;\n}\n",
+    "dealloc_named_freed": GETLF + "  getlf(&line, &n);\n  free(line);\n  return r;\n}\n",
+    "dealloc_other_released": "int f(void)\n{\n  char *?owned line = nullptr;\n  int r = 0;\n"
+    "  if (getlr(&line) > 0 && line)\n    r = use(line);\n  rel(line);\n  return r;\n}\n",
+    # a plain owned variable takes on the deallocator the parameter names
+    "dealloc_learned_moved": "void f(void)\n{\n  char *?owned line = nullptr;\n  getlr(&line);\n"
+    "  char *?owned c = move(line);\n  rel(c);\n}\n",
+    "dealloc_inout_same_kind": "void f(void)\n{\n  char *?owned line = mkr();\n  getlr(&line);\n  rel(line);\n}\n",
     "out_status_assigned_later": "void f(int c)\n{\n  void *?owned m;\n  int r;\n  if (c)\n    c = 2;\n"
     "  r = pma(&m, 16);\n  if (r != 0)\n    return;\n  free(m);\n}\n",
 }
@@ -99,6 +116,37 @@ BAD = {
         "void f(void)\n{\n  void *?owned m;\n  int r = pma(&m, 16);\n  if (r)\n    return;\n}\n",
         7,
         "'m' leaks: it still owns memory at the end of its scope",
+    ),
+    # written by the callee, so maybe null -- not still the nullptr it held
+    "dealloc_named_maybe_null": (
+        GETLF + "  if (getlf(&line, &n) > 0)\n    r = use(line);\n  free(line);\n  return r;\n}\n",
+        7,
+        "a pointer that may be null is passed as argument 1 of 'use', which is not '?'",
+    ),
+    "dealloc_named_leaks": (GETLF + "  getlf(&line, &n);\n  return r;\n}\n", 7,
+                            "'line' leaks: it still owns memory at return"),
+    "dealloc_other_wrong_release": (
+        "void f(void)\n{\n  char *?owned(rel) line = nullptr;\n  getlr(&line);\n  free(line);\n}\n",
+        5,
+        "'line' is released by rel, not free",
+    ),
+    "dealloc_learned_from_out": (
+        "void f(void)\n{\n  char *?owned line = nullptr;\n  getlr(&line);\n  free(line);\n}\n",
+        5,
+        "'line' is released by rel, not free",
+    ),
+    "dealloc_learned_copy": (
+        "void f(void)\n{\n  char *?owned line = nullptr;\n  getlr(&line);\n  char *?owned c = move(line);\n"
+        "  free(c);\n}\n",
+        6,
+        "'c' is released by rel, not free",
+    ),
+    # inout: the callee may release what the variable holds (getline reallocs it)
+    "dealloc_inout_other_kind": (
+        "void f(void)\n{\n  char *?owned line = mkr();\n  unsigned long n = 0;\n  getlf(&line, &n);\n"
+        "  free(line);\n}\n",
+        5,
+        "'line' is released by rel, not free",
     ),
 }
 

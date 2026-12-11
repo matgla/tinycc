@@ -74,6 +74,12 @@ static int sd_check_case_body(TCCIRState *ir, int target,
   int tag = src.tag;
   if (tag != IROP_TAG_IMM32 && tag != IROP_TAG_SYMREF)
     return 1;
+#if PTR_SIZE == 8
+  /* The table holds 32-bit words with R_ARM_ABS32 entries for symbols: an
+   * LP64 address fits neither. */
+  if (tag == IROP_TAG_SYMREF)
+    return 1;
+#endif
   if (src.is_lval || irop_is_llocal(src))
     return 1;
 
@@ -411,6 +417,13 @@ int tcc_ir_opt_switch_to_data(TCCIRState *ir)
       common_dbt = irop_get_btype(tcc_ir_op_get_dest(ir, &ir->compact_instructions[join_load_idx]));
       common_dest_unsigned = tcc_ir_op_get_dest(ir, &ir->compact_instructions[join_load_idx]).is_unsigned;
     }
+
+#if PTR_SIZE == 8
+    /* 32-bit table words: a 64-bit value (a long phi) would need its own
+     * width and extension. */
+    if (common_dbt == IROP_BTYPE_INT64 || common_dbt == IROP_BTYPE_FUNC)
+      continue;
+#endif
 
     /* SWITCH_LOAD falls through to what follows the dispatch.  With the
      * dispatch ahead of the bodies (switch_head.c) that is a case body, not

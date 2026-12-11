@@ -485,6 +485,7 @@ int tcc_ir_opt_lea_fold(TCCIRState *ir)
                                                      width_op.btype);
               stack_op.is_unsigned = width_op.is_unsigned;
               stack_op.is_complex = width_op.is_complex;
+              irop_copy_ldouble(&stack_op, width_op);
               /* An indexed access keeps its marks on the base operand. */
               irop_carry_access_marks(&stack_op, base);
 
@@ -566,6 +567,7 @@ int tcc_ir_opt_lea_fold(TCCIRState *ir)
                                   /*is_param_flag*/ (int)lea_src.is_param, old_op.btype);
       new_op.is_unsigned = old_op.is_unsigned;
       new_op.is_complex = old_op.is_complex; /* btype FLOAT32/64 + complex = two halves */
+      irop_copy_ldouble(&new_op, old_op);
       /* The access is the same one: its volatility and alignment marks go
        * with it.  Left unmarked, it reads as volatile in any function that
        * touches volatile memory at all (tcc_ir_access_is_volatile). */

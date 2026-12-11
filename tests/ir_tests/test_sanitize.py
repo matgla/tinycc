@@ -73,6 +73,7 @@ def _run(elf, case):
     return "ok"
 
 
+@pytest.mark.heavy
 @pytest.mark.parametrize("opt", LEVELS)
 def test_undefined_all_cases(tmp_path, opt):
     elf = _build(tmp_path, f"{opt} -fsanitize=undefined", opt.strip("-"))
@@ -354,6 +355,7 @@ def _run_out(elf, case):
     return proc.returncode, out
 
 
+@pytest.mark.heavy
 @pytest.mark.parametrize("opt", LEVELS)
 def test_handler_recover_reports_and_goes_on(tmp_path, opt):
     elf = _build(tmp_path, f"{opt} -fsanitize=undefined -fsanitize-recover", "rec" + opt.strip("-"), handlers=True)

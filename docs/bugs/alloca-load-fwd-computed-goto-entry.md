@@ -1,0 +1,98 @@
+# tcc_ir_opt_alloca_load_fwd folds a VLA base slot into a vreg although a label that only `goto *p` reaches sits between the SP_SAVE and the LOAD
+
+**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (review of `tcc_ir_opt_alloca_load_fwd`) · **Reported by:** MiniMax-M4
+
+## Summary
+
+`alloca_load_fwd` turns `VLA_SP_SAVE slot; LOAD v <- slot` into `VLA_SP_SAVE v` and NOPs the LOAD, which moves the
+definition of `v` from the LOAD to the SP_SAVE.  It refuses to do that when the LOAD is a jump target
+(`dead_vla.c:490`), but `is_jump_target` is only set by JUMP/JUMPIF backpatching (`ir/gen/jump.c:44-46`), by switch
+tables and by `asm goto` (`ir/gen/asm.c:81`, `tcc_ir_asm_mark_targets`).  A label whose address is taken and that
+only `goto *p` reaches is never marked, so a computed goto into the middle of the pair is invisible to the pass.
+The rewritten vreg is then not redefined at the label, and a path that jumps back there keeps whatever value the
+vreg had before the jump.
+
+## Reproducer
+
+`out/p06_ijump_on_load.c` (also reproduced by `out/p07_nop_jump_target.c` for the NOP variant, see
+`alloca-load-fwd-nop-jump-target.md`):
+
+```c
+#include <stdio.h>
+__attribute__((noinline)) int f(int n, int c)
+{
+  int x = 5;
+  int *pa = 0;
+  void *volatile tbl[2];
+  int r = 0, k = 0;
+  tbl[0] = &&lab;
+  tbl[1] = &&out;
+  int a[n];
+  {
+lab:
+    pa = a;
+    r += (pa == &x) ? 100 : 1;
+    if (k == 0) {
+      k = 1;
+      pa = &x;
+      goto *tbl[0];
+    }
+  }
+out:
+  return r;
+}
+int main(void)
+{
+  printf("%d\n", f(4, 0));
+  return 0;
+}
+```
+
+The label is inside a block that has no VLA of its own, so no `VLA_SP_RESTORE` is emitted at it
+(`frontend/gen/stmt/block.c:1403` only restores when `cur_scope->vla.locorig` is set).
+
+Output, `armv8m-tcc -fno-pic -mno-sb-relative-got`:
+
+| level | output |
+|---|---|
+| -O0 | `2` (agrees with clang -O2, gcc -O2, clang with ASan+UBSan) |
+| -O1 | `101` |
+| -O2 | `101` |
+| -Os | `101` |
+
+With `TCC_DISABLE_PASS=alloca_load_fwd` every level prints `2`, so the fault is this pass.
+
+IR around the pass (`-O2`, `-dump-ir-passes=all`):
+
+```
+=== AFTER dead_vla_struct ===          === AFTER alloca_load_fwd ===
+0009: StackLoc[-20] <--                0009: V1 <--            <- SP_SAVE now defines V1
+0010: V1 <-- StackLoc[-20] [LOAD]      0010: NOP               <- the label of `goto *tbl[0]`
+...
+0022: V1 <-- &V0                       0022: V1 <-- &V0
+0023: IJMP StackLoc[-12]               0023: IJMP StackLoc[-12]
+```
+
+The computed goto's target is instruction 10.  Before the rewrite that instruction reloads `V1` from the slot, so
+the second visit sees `a`; after the rewrite it is a NOP and `V1` still holds `&x` from instruction 22.
+
+## Root cause
+
+- pass: `alloca_load_fwd` (`source/opt/engine/pipeline_table.c:181`)
+- function: `tcc_ir_opt_alloca_load_fwd`, `source/opt/flat/dce/dead_vla.c:462`
+- line: `dead_vla.c:490` (`if (ld->is_jump_target) continue;`)
+
+**Missing condition:** no control flow may enter between the SP_SAVE and the LOAD, and `ld->is_jump_target` does
+not report a label that is only reached through `goto *p`.
+
+## Regression lock
+
+None.
+
+## Likely fix
+
+Either bail out of the whole pass for a function that contains a computed goto
+(`ir_opt_fn_features(ir) & IR_FN_IJUMP`, as `tcc_ir_opt_dead_vla_struct_elim` does at `dead_vla.c:384`), or, precisely,
+refuse the rewrite when any label noted with `tcc_ir_label_note` resolves to an instruction index in `(i, j]`.
+
+**Fix complexity:** S

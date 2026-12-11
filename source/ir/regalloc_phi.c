@@ -498,6 +498,11 @@ static void ra_emit_phi_copy(TCCIRState *ir, RAPhiOut *out, const RAPhiCopy *cop
   q->operand_base = pb;
   q->line_num = 0;
   q->is_jump_target = 0;
+  /* A fresh key: the zeroed slot's 0 is instruction 0's, and every side table
+   * keyed by orig_index (zero_half64, the shift dead halves, bfi_params) would
+   * hand this copy that instruction's annotations -- a dead high word there
+   * dropped the high-word move of every 64-bit phi copy. */
+  q->orig_index = tcc_ir_fresh_orig_index(ir);
 }
 
 static int ra_btype_stack_size(int btype)
@@ -837,6 +842,7 @@ void ra_resolve_phis(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
         jump->operand_base = jump_pool_idx;
         jump->line_num = term->line_num;
         jump->is_jump_target = 0;
+        jump->orig_index = tcc_ir_fresh_orig_index(ir);
 
         /* The inverted JUMPIF skips over the phi copies AND this back-edge JUMP,
          * landing on the instruction right after the JUMP we just wrote (== wp
@@ -1388,7 +1394,7 @@ void ra_refine_live_regs_accurate(TCCIRState *ir)
       if (vr0[vi]>=0 && vr0[vi]<16) mask |= (1u<<vr0[vi]);
       if (vr1[vi]>=0 && vr1[vi]<16) mask |= (1u<<vr1[vi]);
     }
-    mask &= 0x1FFFu; /* R0-R12 */
+    mask &= (1u << RA_NUM_INT_REGS) - 1; /* R0-R12 (x86: all 16) */
     if (!mask || !ir->ls.live_regs_by_instruction) continue;
     int e = bi; if (e >= ir->ls.live_regs_by_instruction_size) e = ir->ls.live_regs_by_instruction_size - 1;
     for (int k = t; k <= e; k++)
@@ -1704,7 +1710,7 @@ void ra_coalesce_graph(TCCIRState *ir, SSAInterval *intervals, int count,
   int high_pressure = 0;
   {
     int K = tcc_state->registers_for_allocator;
-    if (K <= 0 || K > 13) K = 13;
+    if (K <= 0 || K > RA_INT_K_MAX) K = RA_INT_K_MAX;
     /* Weight per value: how many INT registers it occupies while live.
      * LLONG / soft-double / complex-float take a pair; complex-double takes
      * four.  Counting pairs as 1 (the old behavior) under-approximates
@@ -1725,6 +1731,9 @@ void ra_coalesce_graph(TCCIRState *ir, SSAInterval *intervals, int count,
         break;
       case LS_REG_TYPE_COMPLEX_DOUBLE:
         iw[idx] = 4;
+        break;
+      case LS_REG_TYPE_COMPLEX_LDOUBLE:
+        iw[idx] = 8;
         break;
       default:
         break; /* VFP-resident: no INT pressure */
@@ -2130,7 +2139,7 @@ void ra_coalesce_graph(TCCIRState *ir, SSAInterval *intervals, int count,
 
       /* K for the Briggs degree test = number of allocatable int regs. */
       int K = tcc_state->registers_for_allocator;
-      if (K <= 0 || K > 13) K = 13;
+      if (K <= 0 || K > RA_INT_K_MAX) K = RA_INT_K_MAX;
 
       int merged = 0;
       for (int sweep = 0; sweep < (nested ? 2 : 1); sweep++)

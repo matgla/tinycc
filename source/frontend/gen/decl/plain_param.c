@@ -687,9 +687,10 @@ void yasc_pp_store(const SValue *dst, const SValue *val)
     /* a copy of a parameter that becomes a view: an `in` one, a const target */
     if (i >= 0 && i != d && pp[d].is_local && !pp[i].is_local)
       pp[d].flags |= PP_CONSTSRC;
-    /* an owned result (`malloc(n)`), not an owned variable or member, which
-       a view borrows */
-    if (i < 0 && pp[d].is_local && (type_yasc(&val->type) & YASC_OWNED) && !(val->r & VT_LVAL) && !pp_unsafe(val))
+    /* an owned result (`malloc(n)`), not an owned variable or member, nor a
+       conditional of those (`c ? a : b`), which a view borrows */
+    if (i < 0 && pp[d].is_local && (type_yasc(&val->type) & YASC_OWNED) && !(val->r & VT_LVAL) && !pp_unsafe(val) &&
+        !yasc_cond_borrowed(val))
       pp_set(d, PP_OWNSRC);
     if (i < 0 && pp[d].is_local && ((type_yasc(&val->type) & YASC_MAYBE) || pp_null(val)))
       pp_set(d, PP_MAYBESRC);

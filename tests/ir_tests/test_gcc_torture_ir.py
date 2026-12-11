@@ -22,6 +22,7 @@ from pathlib import Path
 
 from cross_includes import INCLUDE_FLAGS
 from qemu_run import run_test, compile_testcase, CompileConfig, ASAN_ENABLED, VALGRIND_ENABLED
+from tcc_target import TARGET_COMPILER
 
 # Import gcctestsuite conftest explicitly (avoid shadowing by local conftest.py)
 GCC_TESTS_DIR = Path(__file__).parent.parent / "gcctestsuite"
@@ -98,6 +99,27 @@ def _sut_has_exited(sut):
     if hasattr(sut, "isalive"):
         return not sut.isalive()
     return getattr(sut, "exitstatus", None) is not None
+
+
+def _wait_exit(sut, timeout):
+    """Whether the program exited within TIMEOUT seconds.
+
+    The SUT's own wait() wakes at the exit (the reused QEMU's gdb stop packet, a
+    child's exit); polling every 10 ms instead slept out a step after almost
+    every test, whose guest is done in ~3 ms -- half the run time of the suite."""
+    try:
+        sut.wait(timeout=timeout)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
+    except TypeError:  # a SUT whose wait() takes no timeout (pexpect)
+        pass
+    start = time.monotonic()
+    while time.monotonic() - start < timeout:
+        if _sut_has_exited(sut):
+            return True
+        time.sleep(0.01)
+    return False
 
 
 def _test_id(test_case, opt_level):
@@ -185,13 +207,7 @@ def test_gcc_execute_ir(test_case, opt_level, tmp_path):
     # GCC torture tests should exit cleanly (exit code 0)
     # Poll until process exits (max RUN_TIMEOUT seconds)
     run_timeout = _run_timeout_for(test_case)
-    start = time.monotonic()
-    exited = False
-    while time.monotonic() - start < run_timeout:
-        if _sut_has_exited(sut):
-            exited = True
-            break
-        time.sleep(0.01)
+    exited = _wait_exit(sut, run_timeout)
 
     if not exited:
         # Program never reached exit() — almost always an infinite loop in the
@@ -265,7 +281,7 @@ def test_gcc_compile_ir(test_case, opt_level, tmp_path):
     if test_case.xfail_reason:
         pytest.xfail(test_case.xfail_reason)
 
-    compiler = CURRENT_DIR / "../../armv8m-tcc"
+    compiler = TARGET_COMPILER
     project_root = (CURRENT_DIR / "../..").resolve()
     output_obj = tmp_path / f"{test_case.source.stem}.o"
 
@@ -283,24 +299,27 @@ def test_gcc_compile_ir(test_case, opt_level, tmp_path):
         "-o", str(output_obj),
     ])
 
-    def _raise_stack_limit():
-        try:
-            soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
-            target = hard if hard != resource.RLIM_INFINITY else resource.RLIM_INFINITY
-            resource.setrlimit(resource.RLIMIT_STACK, (target, hard))
-        except Exception:
-            pass
-
+    # The compiler gets the hard stack limit (deep torture expressions).  Raised
+    # in this process around the spawn, which the child inherits, and not in a
+    # preexec_fn: that forces fork() of the whole worker instead of vfork(), and
+    # cost more system time than the compiles themselves (20 s vs 4 s a run).
+    limit = resource.getrlimit(resource.RLIMIT_STACK)
+    try:
+        resource.setrlimit(resource.RLIMIT_STACK, (limit[1], limit[1]))
+    except (ValueError, OSError):
+        limit = None
     try:
         result = subprocess.run(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=test_case.timeout,
-            preexec_fn=_raise_stack_limit,
         )
     except subprocess.TimeoutExpired:
         pytest.fail(f"Compilation timed out after {test_case.timeout}s")
+    finally:
+        if limit is not None:
+            resource.setrlimit(resource.RLIMIT_STACK, limit)
     output = ((result.stderr.decode(errors="replace") if result.stderr else "")
               + (result.stdout.decode(errors="replace") if result.stdout else "")).strip()
 

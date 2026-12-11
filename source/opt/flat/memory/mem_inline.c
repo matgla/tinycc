@@ -243,6 +243,103 @@ static int mi_result_used(TCCIRState *ir, int ci)
   return 0;
 }
 
+#ifdef TCC_TARGET_X86_64
+/* x86_64: a constant-length memcpy of up to MI_X86_COPY_MAX bytes becomes
+ * 8/4/2/1-byte loads, then the stores (so the order never matters), with a
+ * used result turned into `dest = dst` -- what gcc's store-by-pieces does,
+ * and what gcc.c-torture builtins/memcpy-chk requires under __x86_64__.
+ * Unaligned accesses are fine here.  Inserted at the call, so only a call
+ * whose PARAMs sit right before it (no argument evaluation in between that
+ * could change a PARAM's operand) is taken; stack-slot address bases, whose
+ * offsets are abstract until frame layout, keep the call. */
+#define MI_X86_COPY_MAX 32
+static int mi_x86_base_ok(IROperand op)
+{
+  if (op.is_lval) /* a pointer read from memory (`memcpy(d, gp, n)`): loaded once */
+    return irop_get_tag(op) == IROP_TAG_SYMREF || (irop_get_tag(op) == IROP_TAG_VREG && irop_get_vreg(op) >= 0);
+  if (irop_get_tag(op) == IROP_TAG_VREG)
+    return irop_get_vreg(op) >= 0;
+  return irop_get_tag(op) == IROP_TAG_SYMREF;
+}
+
+static int mi_x86_expand_memcpy(TCCIRState *ir, int ci)
+{
+  IROperand dst, src, len;
+  if (!ir_opt_get_call_param_operand(ir, ci, 0, &dst) || !ir_opt_get_call_param_operand(ir, ci, 1, &src) ||
+      !ir_opt_get_call_param_operand(ir, ci, 2, &len) || !irop_is_plain_imm(len))
+    return 0;
+  int64_t n = irop_get_imm64_ex(ir, len);
+  if (n < 0 || n > MI_X86_COPY_MAX || !mi_x86_base_ok(dst) || (n > 0 && !mi_x86_base_ok(src)))
+    return 0;
+  int first = ci;
+  for (int k = 0; k < 3; k++)
+  {
+    int pi = ir_opt_get_call_param_index(ir, ci, k);
+    if (pi < 0)
+      return 0;
+    if (pi < first)
+      first = pi;
+  }
+  for (int j = first; j < ci; j++)
+  {
+    int op = ir->compact_instructions[j].op;
+    if (op != TCCIR_OP_NOP && op != TCCIR_OP_FUNCPARAMVAL)
+      return 0;
+  }
+  int offs[2 * MI_X86_COPY_MAX], ws[2 * MI_X86_COPY_MAX], np = 0;
+  for (int off = 0, left = (int)n; left > 0;)
+  {
+    int w = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1;
+    offs[np] = off;
+    ws[np++] = w;
+    off += w;
+    left -= w;
+  }
+  IRQuadCompact *call = &ir->compact_instructions[ci];
+  IROperand cd = call->op == TCCIR_OP_FUNCCALLVAL ? tcc_ir_op_get_dest(ir, call) : irop_make_none();
+  int used = call->op == TCCIR_OP_FUNCCALLVAL && irop_get_vreg(cd) >= 0 && mi_result_used(ir, ci);
+
+  ir_opt_nop_call_params(ir, ci);
+  int at = ci;
+  IROperand *bases[2] = {&dst, &src};
+  for (int b = 0; b < 2; b++)
+  {
+    if (!bases[b]->is_lval || (b == 1 && n == 0))
+      continue;
+    int pv = tcc_ir_get_vreg_temp(ir);
+    tcc_ir_set_llong_type(ir, pv);
+    IROperand pd = irop_make_vreg(pv, IROP_BTYPE_INT64);
+    IROperand ps = *bases[b];
+    ps.btype = IROP_BTYPE_INT64;
+    mi_emit_at(ir, at++, 1, TCCIR_OP_LOAD, pd, ps, irop_make_none());
+    *bases[b] = pd;
+  }
+  int tv[2 * MI_X86_COPY_MAX];
+  for (int k = 0; k < np; k++)
+  {
+    int bt = ws[k] == 8 ? IROP_BTYPE_INT64 : mi_btype(ws[k]);
+    tv[k] = tcc_ir_get_vreg_temp(ir);
+    if (ws[k] == 8)
+      tcc_ir_set_llong_type(ir, tv[k]);
+    IROperand d = irop_make_vreg(tv[k], bt);
+    d.is_unsigned = 1;
+    mi_emit_at(ir, at++, 1, TCCIR_OP_LOAD_INDEXED, d, src, irop_make_imm32(-1, offs[k], IROP_BTYPE_INT32));
+  }
+  for (int k = 0; k < np; k++)
+  {
+    IROperand v = irop_make_vreg(tv[k], ws[k] == 8 ? IROP_BTYPE_INT64 : mi_btype(ws[k]));
+    v.is_unsigned = 1;
+    mi_emit_at(ir, at++, 1, TCCIR_OP_STORE_INDEXED, dst, v, irop_make_imm32(-1, offs[k], IROP_BTYPE_INT32));
+  }
+  /* `at` is the call now. */
+  if (used)
+    mi_emit_at(ir, at, 0, TCCIR_OP_ASSIGN, cd, dst, irop_make_none());
+  else
+    ir->compact_instructions[at].op = TCCIR_OP_NOP;
+  return 1;
+}
+#endif
+
 static int mi_try_expand(TCCIRState *ir, int ci, int kind, int aligned4)
 {
   IROperand dst, p1, p2, src;
@@ -547,9 +644,16 @@ int tcc_ir_opt_mem_inline(TCCIRState *ir)
     if (!callee)
       continue;
     int aligned4 = 0;
-    kind = mi_classify(get_tok_str(callee->v, NULL), &aligned4);
+    kind = mi_classify(ir_opt_helper_table_name(callee), &aligned4);
     if (kind == MI_NONE)
       continue;
+#ifdef TCC_TARGET_X86_64
+    if (kind == MI_MEMCPY && mi_x86_expand_memcpy(ir, i))
+    {
+      changes++;
+      continue;
+    }
+#endif
     changes += mi_try_expand(ir, i, kind, aligned4);
   }
   return changes;

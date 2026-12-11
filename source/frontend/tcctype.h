@@ -132,6 +132,8 @@ static inline int tcc_get_basic_type_size(int t)
   case VT_BOOL:
     return 1;
   case VT_SHORT:
+  case VT_HALF:
+  case VT_BF16:
     return 2;
   case VT_INT:
   case VT_FLOAT:

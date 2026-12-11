@@ -199,6 +199,41 @@ int get_builtin_abs_info(const char *func_name, int *is_unsigned)
   return 0;
 }
 
+/* `long` as the type parser spells it: an int on ILP32, a long long on LP64 */
+#define BUILTIN_ABS_LONG (PTR_SIZE == 8 ? (VT_LLONG | VT_LONG) : (VT_INT | VT_LONG))
+/* intmax_t: long on LP64 (the __INTMAX_TYPE__ predefine), long long on ILP32. */
+#define BUILTIN_ABS_INTMAX (PTR_SIZE == 8 ? BUILTIN_ABS_LONG : VT_LLONG)
+
+/* The parameter type the __builtin_*abs prototypes declare: the argument is
+ * converted to it before the absolute value is computed, so the width, the
+ * helper and the result type all follow the prototype, not the argument's own
+ * type. Returns 0 for a token that is not one of the abs-family builtins. */
+int get_builtin_abs_param_type(int builtin_tok, CType *type)
+{
+  memset(type, 0, sizeof(*type));
+  switch (builtin_tok)
+  {
+  case TOK_builtin_abs:
+  case TOK_builtin_uabs:
+    type->t = VT_INT;
+    return 1;
+  case TOK_builtin_labs:
+  case TOK_builtin_ulabs:
+    type->t = BUILTIN_ABS_LONG;
+    return 1;
+  case TOK_builtin_llabs:
+  case TOK_builtin_ullabs:
+    type->t = VT_LLONG;
+    return 1;
+  case TOK_builtin_imaxabs:
+  case TOK_builtin_umaxabs:
+    type->t = BUILTIN_ABS_INTMAX;
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 int builtin_abs_decl_matches(Sym *func_sym, const char *func_name)
 {
   int expected_ret_t;
@@ -209,6 +244,9 @@ int builtin_abs_decl_matches(Sym *func_sym, const char *func_name)
 
   if (!func_sym || !func_sym->type.ref || !func_name)
     return 1;
+  /* A static abs of this unit (legal without <stdlib.h>) is its own body. */
+  if (func_sym->type.t & (VT_STATIC | VT_INLINE))
+    return 0;
 
   if (strcmp(func_name, "abs") == 0)
   {
@@ -217,13 +255,18 @@ int builtin_abs_decl_matches(Sym *func_sym, const char *func_name)
   }
   else if (strcmp(func_name, "labs") == 0)
   {
-    expected_ret_t = VT_INT | VT_LONG;
-    expected_param_t = VT_INT | VT_LONG;
+    expected_ret_t = BUILTIN_ABS_LONG;
+    expected_param_t = BUILTIN_ABS_LONG;
   }
-  else if (strcmp(func_name, "llabs") == 0 || strcmp(func_name, "imaxabs") == 0)
+  else if (strcmp(func_name, "llabs") == 0)
   {
     expected_ret_t = VT_LLONG;
     expected_param_t = VT_LLONG;
+  }
+  else if (strcmp(func_name, "imaxabs") == 0)
+  {
+    expected_ret_t = BUILTIN_ABS_INTMAX;
+    expected_param_t = BUILTIN_ABS_INTMAX;
   }
   else if (strcmp(func_name, "uabs") == 0)
   {
@@ -232,13 +275,18 @@ int builtin_abs_decl_matches(Sym *func_sym, const char *func_name)
   }
   else if (strcmp(func_name, "ulabs") == 0)
   {
-    expected_ret_t = VT_INT | VT_LONG | VT_UNSIGNED;
-    expected_param_t = VT_INT | VT_LONG;
+    expected_ret_t = BUILTIN_ABS_LONG | VT_UNSIGNED;
+    expected_param_t = BUILTIN_ABS_LONG;
   }
-  else if (strcmp(func_name, "ullabs") == 0 || strcmp(func_name, "umaxabs") == 0)
+  else if (strcmp(func_name, "ullabs") == 0)
   {
     expected_ret_t = VT_LLONG | VT_UNSIGNED;
     expected_param_t = VT_LLONG;
+  }
+  else if (strcmp(func_name, "umaxabs") == 0)
+  {
+    expected_ret_t = BUILTIN_ABS_INTMAX | VT_UNSIGNED;
+    expected_param_t = BUILTIN_ABS_INTMAX;
   }
   else
     return 0;
@@ -281,7 +329,10 @@ void gen_inline_abs_from_vtop(int shift_amount, int is_unsigned)
       }
 
       vtop->type.ref = NULL;
-      vtop->type.t = (vtop->type.t & VT_BTYPE) | VT_UNSIGNED;
+      /* Keep VT_LONG (and VT_BTYPE): the folded result must have the same
+       * type as the non-folded one, e.g. unsigned long for __builtin_ulabs,
+       * not unsigned int. */
+      vtop->type.t = (vtop->type.t & (VT_BTYPE | VT_LONG)) | VT_UNSIGNED;
       return;
     }
 
@@ -310,6 +361,13 @@ void gen_inline_abs_from_vtop(int shift_amount, int is_unsigned)
     vpush_helper_func(tok_alloc_const("__tcc_ullabsu"));
     vrott(2);
 
+    /* A bit-field operand must arrive as a plain value: FUNCPARAMVAL would
+     * otherwise hand the helper the raw storage unit.  Ordinary argument
+     * passing casts the field away (gfunc_param_typed -> gen_cast -> gv);
+     * do the same here. */
+    if (vtop->type.t & VT_BITFIELD)
+      gv(RC_INT);
+
     svalue_init(&param_num);
     param_num.vr = -1;
     param_num.r = VT_CONST;
@@ -331,7 +389,7 @@ void gen_inline_abs_from_vtop(int shift_amount, int is_unsigned)
     vtop->type.t = VT_LLONG | (is_unsigned ? VT_UNSIGNED : 0);
     vtop->type.ref = NULL;
     vtop->vr = dest.vr;
-    vtop->r = TREG_R0;
+    vtop->r = REG_IRET;
     return;
   }
 
@@ -351,6 +409,12 @@ void gen_inline_abs_from_vtop(int shift_amount, int is_unsigned)
 
     vpush_helper_func(tok_alloc_const(helper_name));
     vrott(2);
+
+    /* Extract a bit-field operand the way the 64-bit branch above does, so
+     * the helper receives a plain value and dest.type below (copied from
+     * vtop->type) is not a bit-field type. */
+    if (vtop->type.t & VT_BITFIELD)
+      gv(RC_INT);
 
     svalue_init(&param_num);
     param_num.vr = -1;
@@ -373,7 +437,7 @@ void gen_inline_abs_from_vtop(int shift_amount, int is_unsigned)
     vpushi(0);
     vtop->type = dest.type;
     vtop->vr = dest.vr;
-    vtop->r = TREG_R0;
+    vtop->r = REG_IRET;
     return;
   }
 
@@ -617,7 +681,7 @@ int __attribute__((noinline)) unary_funcall_opt_string_builtins(int func_tok, co
         vpushi(0);
         vtop->type = dest.type;
         vtop->vr = dest.vr;
-        vtop->r = TREG_R0;
+        vtop->r = REG_IRET;
       }
 
       vtop[-1] = vtop[0];

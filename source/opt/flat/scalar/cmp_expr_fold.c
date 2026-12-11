@@ -80,34 +80,6 @@ static int cef_symref_same(TCCIRState *ir, IROperand a, IROperand b)
   return a_ref && b_ref && a_ref->sym == b_ref->sym && a_ref->addend == b_ref->addend;
 }
 
-/* The instruction that consumes this CMP's flags, or NULL. */
-static IRQuadCompact *cef_flag_consumer(TCCIRState *ir, int cmp_idx)
-{
-  int n = ir->next_instruction_index;
-  int j = cmp_idx + 1;
-  while (j < n && ir->compact_instructions[j].op == TCCIR_OP_NOP)
-    j++;
-  if (j >= n)
-    return NULL;
-  IRQuadCompact *use = &ir->compact_instructions[j];
-  if (use->is_jump_target)
-    return NULL;
-  if (use->op != TCCIR_OP_SELECT && use->op != TCCIR_OP_SETIF && use->op != TCCIR_OP_JUMPIF)
-    return NULL;
-
-  /* A second consumer would read flags this fold does not preserve. */
-  int k = j + 1;
-  while (k < n && ir->compact_instructions[k].op == TCCIR_OP_NOP)
-    k++;
-  if (k < n)
-  {
-    TccIrOp next = ir->compact_instructions[k].op;
-    if (next == TCCIR_OP_SELECT || next == TCCIR_OP_SETIF || next == TCCIR_OP_JUMPIF)
-      return NULL;
-  }
-  return use;
-}
-
 /* No memory write, call or control-flow join between two points, so a value
  * read at `from` still reads the same at `to`. */
 static int cef_memory_stable_between(TCCIRState *ir, int from, int to, IROperand moved)
@@ -152,9 +124,10 @@ static int cef_xor_cancel(TCCIRState *ir, const uint8_t *dc, int dc_stride)
     if (q->op != TCCIR_OP_CMP)
       continue;
 
-    IRQuadCompact *use = cef_flag_consumer(ir, i);
-    if (!use)
+    int use_idx = ir_opt_flag_consumer(ir, i);
+    if (use_idx < 0)
       continue;
+    IRQuadCompact *use = &ir->compact_instructions[use_idx];
     IROperand cond = (use->op == TCCIR_OP_SELECT) ? ir->iroperand_pool[use->operand_base + 3]
                                                   : tcc_ir_op_get_src1(ir, use);
     int tok = (int)irop_get_imm64_ex(ir, cond);
@@ -478,7 +451,15 @@ int tcc_ir_opt_cmp_expr_fold(TCCIRState *ir)
     if (!is_equal)
       continue;
 
-    IRQuadCompact *next = &ir->compact_instructions[i + 1];
+    /* The fold rewrites the instruction that reads these flags and removes the
+     * CMP that set them, so it needs that to be the only such reader.  `j &&
+     * (a * 0)` lowers to CMP #0; SETIF t1; SETIF t2, and rewriting t1 alone
+     * leaves t2 -- the value the program uses -- reading the flags of the older
+     * TEST_ZERO j. */
+    int use_idx = ir_opt_flag_consumer(ir, i);
+    if (use_idx < 0)
+      continue;
+    IRQuadCompact *next = &ir->compact_instructions[use_idx];
     int folded = 0;
     if (next->op == TCCIR_OP_JUMPIF)
     {
@@ -491,7 +472,7 @@ int tcc_ir_opt_cmp_expr_fold(TCCIRState *ir)
       if (result)
       {
         next->op = TCCIR_OP_JUMP;
-        tcc_ir_set_dest(ir, i + 1, jmp_dest);
+        tcc_ir_set_dest(ir, use_idx, jmp_dest);
       }
       else
       {
@@ -512,8 +493,8 @@ int tcc_ir_opt_cmp_expr_fold(TCCIRState *ir)
       IROperand chosen = result ? then_val : else_val;
       q->op = TCCIR_OP_NOP;
       next->op = TCCIR_OP_ASSIGN;
-      tcc_ir_set_src1(ir, i + 1, chosen);
-      tcc_ir_set_src2_none(ir, i + 1);
+      tcc_ir_set_src1(ir, use_idx, chosen);
+      tcc_ir_set_src2_none(ir, use_idx);
       changes++;
       folded = 1;
     }
@@ -526,9 +507,9 @@ int tcc_ir_opt_cmp_expr_fold(TCCIRState *ir)
       IROperand setif_dest = tcc_ir_op_get_dest(ir, next);
       q->op = TCCIR_OP_NOP;
       next->op = TCCIR_OP_ASSIGN;
-      tcc_ir_set_dest(ir, i + 1, setif_dest);
-      tcc_ir_set_src1_imm32(ir, i + 1, result, irop_get_btype(setif_dest));
-      tcc_ir_set_src2_none(ir, i + 1);
+      tcc_ir_set_dest(ir, use_idx, setif_dest);
+      tcc_ir_set_src1_imm32(ir, use_idx, result, irop_get_btype(setif_dest));
+      tcc_ir_set_src2_none(ir, use_idx);
       changes++;
       folded = 1;
     }

@@ -265,14 +265,14 @@ void gfunc_return(CType *func_type)
             (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
         {
           CType elem_type, orig_type = vtop->type;
-          double parts[2];
+          long double parts[2];
           int mat_vr, mat_loc;
-          memcpy(&parts[0], &vtop->c, 8);
-          memcpy(&parts[1], (char *)&vtop->c + 8, 8);
+          int esz = CPLX_FP_ELEM_SIZE(vtop->type.t & VT_BTYPE);
+          cplx_const_get(&vtop->c, vtop->type.t & VT_BTYPE, &parts[0], &parts[1]);
           vpop();
-          elem_type.t = VT_DOUBLE;
+          elem_type.t = esz == 16 ? VT_LDOUBLE : VT_DOUBLE;
           elem_type.ref = NULL;
-          mat_loc = get_temp_local_var(16, 8, &mat_vr);
+          mat_loc = get_temp_local_var(2 * esz, esz == 16 ? 16 : 8, &mat_vr);
           for (int k = 0; k < 2; k++)
           {
             SValue dst;
@@ -281,10 +281,13 @@ void gfunc_return(CType *func_type)
             dst.type = elem_type;
             dst.r = VT_LOCAL | VT_LVAL;
             dst.vr = mat_vr;
-            dst.c.i = mat_loc + 8 * k;
+            dst.c.i = mat_loc + esz * k;
             vpushv(&dst);
             memset(&cv, 0, sizeof(cv));
-            cv.d = parts[k];
+            if (esz == 16)
+              cv.ld = parts[k];
+            else
+              cv.d = (double)parts[k];
             vsetc(&elem_type, VT_CONST, &cv);
             vstore();
             vpop();

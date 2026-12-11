@@ -260,7 +260,7 @@ static int m3_is_ti(const CType *t)
 /* An anonymous local of type `t`, declared as a C local would be (SSA promotes it). */
 static int m3_local(SValue *sv, int t)
 {
-  const int size = (t & VT_BTYPE) == VT_LLONG ? 8 : 4;
+  const int size = ((t & VT_BTYPE) == VT_LLONG || (PTR_SIZE == 8 && (t & VT_BTYPE) == VT_PTR)) ? 8 : 4;
   int vr = tcc_ir_get_vreg_var(tcc_state->ir);
   if (vr < 0)
     return 0;
@@ -605,6 +605,24 @@ static int inline_expansion_in_progress(Sym *sym)
   int depth = tcc_state->inline_expansion_depth < INLINE_NEST_MAX ? tcc_state->inline_expansion_depth : INLINE_NEST_MAX;
   for (int i = 0; i < depth; i++)
     if (tcc_state->inline_expansion_syms[i] == sym)
+      return 1;
+  return 0;
+}
+
+/* Whether a function type has a _Complex or vector return or parameter: the
+ * always_inline token replay binds those through the scalar store path, which
+ * writes only the real part / first element -- the parameter's remaining slots
+ * are never written and the body reads frame garbage there.  The auto-inliner
+ * and the called-once route refuse such signatures (auto_inline_sig_ok,
+ * called_once_body_ok); the attribute-driven force path refused nothing, so an
+ * always_inline callee taking _Complex lost its imaginary part (the report
+ * always-inline-complex-param-loses-imaginary-part). */
+static int inline_sig_has_unbindable_type(Sym *ref)
+{
+  if (ref->type.t & (VT_COMPLEX | VT_VECTOR))
+    return 1;
+  for (Sym *p = sym_first(ref); p; p = p->next)
+    if (p->type.t & (VT_COMPLEX | VT_VECTOR))
       return 1;
   return 0;
 }
@@ -1825,6 +1843,9 @@ static void unary_funcall_body(void)
    * reaches (the longest is 26 bytes): a longer one is cut, which keeps every
    * comparison's answer, and a spilled name is not read back for good. */
   int inl_first_obj = 0; /* frame objects of an inline expansion start here (tcc_ir_frame_scope_end) */
+#if defined(CONFIG_TCC_DEBUG) && CONFIG_TCC_DEBUG_ENV
+  int inl_first_var = 0, inl_first_insn = 0; /* ... and its variables (tcc_ir_exec_var_scope) */
+#endif
 
   /* The callee's name token for the by-name screens.  A declaration imported
    * from a yasc module is spelled M.name inside the compiler, but its C symbol
@@ -1905,6 +1926,9 @@ static void unary_funcall_body(void)
    * test and are emitted as ordinary calls.  That refusal happens at the gate
    * below, before any of the callee's IR is emitted -- the partial-expansion
    * leftover the old unconditional refusal was written against. */
+  /* counted for the tail-recursion gate below: parsed self-calls of this
+     body (an expansion's own calls belong to the expanded body) */
+  const int self_call_here = call_func_sym == tcc_state->cur_func_sym && !tcc_state->in_inline_expansion;
   int self_inline_ok = 0;
   if (can_inline_eval && call_func_sym == tcc_state->cur_func_sym &&
       !tcc_state->in_inline_expansion && TCC_OPT(tcc_state, opt_inline_functions) &&
@@ -2042,20 +2066,20 @@ static void unary_funcall_body(void)
             ((vtop->type.t & VT_BTYPE) == VT_DOUBLE || (vtop->type.t & VT_BTYPE) == VT_LDOUBLE) &&
             (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
         {
-          int elem_size = 8;
+          int cbt = vtop->type.t & VT_BTYPE;
+          int elem_size = CPLX_FP_ELEM_SIZE(cbt);
           int complex_size = elem_size * 2;
           CType elem_type;
-          elem_type.t = VT_DOUBLE;
+          elem_type.t = elem_size == 16 ? VT_LDOUBLE : VT_DOUBLE;
           elem_type.ref = NULL;
 
-          double src_real, src_imag;
-          memcpy(&src_real, &vtop->c, 8);
-          memcpy(&src_imag, (char *)&vtop->c + 8, 8);
+          long double src_real, src_imag;
+          cplx_const_get(&vtop->c, cbt, &src_real, &src_imag);
           CType orig_type = vtop->type;
           vpop();
 
           int mat_vr;
-          int mat_loc = get_temp_local_var(complex_size, 8, &mat_vr);
+          int mat_loc = get_temp_local_var(complex_size, elem_size == 16 ? 16 : 8, &mat_vr);
 
           /* Store real part */
           {
@@ -2068,7 +2092,10 @@ static void unary_funcall_body(void)
             vpushv(&dst);
             CValue cv;
             memset(&cv, 0, sizeof(cv));
-            cv.d = src_real;
+            if (elem_size == 16)
+              cv.ld = src_real;
+            else
+              cv.d = (double)src_real;
             vsetc(&elem_type, VT_CONST, &cv);
             vstore();
             vpop();
@@ -2084,7 +2111,10 @@ static void unary_funcall_body(void)
             vpushv(&dst);
             CValue cv;
             memset(&cv, 0, sizeof(cv));
-            cv.d = src_imag;
+            if (elem_size == 16)
+              cv.ld = src_imag;
+            else
+              cv.d = (double)src_imag;
             vsetc(&elem_type, VT_CONST, &cv);
             vstore();
             vpop();
@@ -2503,7 +2533,13 @@ static void unary_funcall_body(void)
             * load of g -- invisible for a plain global (CSE folds it), a
             * duplicated access when g is volatile.  self_inline_ok is false at
             * every depth but 0, so the nested attempt never starts. */
-           (call_func_sym != tcc_state->cur_func_sym || self_inline_ok) &&
+           /* ...but not the self-call a return's expression ends with: it stays a
+            * call, and tcc_ir_opt_tail_recursion makes a loop of it.  The other
+            * self-call of `f(n - 1) + f(n - 2)` still expands one level, and the
+            * pass loops that copy's own tail call too (ir->self_exp). */
+           (call_func_sym != tcc_state->cur_func_sym ||
+            (self_inline_ok && !(tcc_state->tre_return_expr && tok == ';' && TCC_OPT(tcc_state, optimize) >= 2 &&
+                                 !tcc_ir_opt_pass_disabled("tail_recursion")))) &&
            /* Allow nested inlining under controlled conditions:
             * - Void/struct/integer return (bool too: zig.h's overflow
             *   helpers), never a function already being expanded (mutual
@@ -2548,6 +2584,12 @@ static void unary_funcall_body(void)
     if (call_func_sym->type.ref && call_func_sym->type.ref->f.func_alwinl &&
         !(inline_fn && inline_fn->func_str && inline_body_has_loops(inline_fn->func_str)))
       force_always_inline = 1;
+    /* A _Complex or vector parameter/return cannot be bound by the expansion's
+     * scalar store: keep such an always_inline function a normal call, as the
+     * auto-inline and called-once routes already do (see
+     * inline_sig_has_unbindable_type). */
+    if (force_always_inline && call_func_sym->type.ref && inline_sig_has_unbindable_type(call_func_sym->type.ref))
+      force_always_inline = 0;
     /* Token replay binds the body's names in the caller's scope and gives a
      * `static` local per site, so such an always_inline body stays a call. */
     if (force_always_inline && inline_fn && inline_fn->func_str &&
@@ -2823,6 +2865,8 @@ static void unary_funcall_body(void)
                         get_tok_str(call_func_sym->v & ~SYM_FIELD, NULL), has_addr_of_label,
                         call_func_sym->type.ref->f.func_auto_inline);
     }
+    if (self_call_here && tcc_state->self_calls_seen < 0xFFFF)
+      tcc_state->self_calls_seen++; /* the next self-call is no longer the body's first */
     /* Guard head (docs/inline_guard_heads.md): its own call stays a call, being in progress. */
     if (!force_always_inline && !has_addr_of_label && !func_has_label_addr && call_func_sym->a.guard_head &&
         !tcc_state->check_only && !nocode_wanted && TCC_OPT(tcc_state, optimize) >= 2 &&
@@ -2850,6 +2894,10 @@ static void unary_funcall_body(void)
        * target_environment laid its locals over its live hash table and
        * corrupted the heap. */
       inl_first_obj = tcc_state->ir ? tcc_state->ir->frame_obj_count : 0;
+#if defined(CONFIG_TCC_DEBUG) && CONFIG_TCC_DEBUG_ENV
+      inl_first_var = tcc_state->ir ? tcc_state->ir->next_local_variable : 0;
+      inl_first_insn = tcc_state->ir ? tcc_state->ir->next_instruction_index : 0;
+#endif
       /* --- 1. NOP out FUNCPARAMVALs for this call --- */
       if (ir_idx_before_first_param >= 0)
       {
@@ -2895,6 +2943,11 @@ static void unary_funcall_body(void)
                          : s;
       const int saved_param_bounds = ubsan_param_bounds_mark(); /* -fsanitize=bounds */
       Sym *param_sym = sym_first(def_ref); /* first parameter from function type */
+      /* a self-call expanded one level: its parameters, for tail recursion inside it.
+         They go straight to the record the expansion claims below (nothing in
+         the replay claims one: a self-call expands at depth 0 only), not into
+         an array in this frame, which is on the parser's recursive path. */
+      int self_exp_np = 0;
       for (int pi = 0; pi < nb_args && param_sym; pi++, param_sym = param_sym->next)
       {
         int psize, palign;
@@ -2913,6 +2966,9 @@ static void unary_funcall_body(void)
         if (pv == 0)
           pv = anon_sym++;
         Sym *psym = sym_push(pv, &param_sym->type, VT_LOCAL | VT_LVAL, loc);
+        if (self_call_here && self_exp_np < 16 && tcc_state->ir && tcc_state->ir->nb_self_exp < 4)
+          tcc_state->ir->self_exp[tcc_state->ir->nb_self_exp].pvr[self_exp_np] = psym->vreg;
+        self_exp_np++;
         psym->a.param_array = param_sym->a.param_array; /* -Wsizeof-array-argument */
         psym->yasc = YASC_BODY_PARAM;
         /* -Wlifetime: the callee's parameter, its compile reports what the
@@ -3016,6 +3072,10 @@ static void unary_funcall_body(void)
           }
         }
       }
+      /* -Wlifetime: the arguments are bound; an inout one's members are
+         forgotten from here, as at a call after its arguments */
+      if (tcc_state->ir->lt_on)
+        tcc_ir_lt_inline_bound(tcc_state->ir);
 
       /* --- 3. Save parser/codegen state --- */
       CType saved_func_vt = func_vt;
@@ -3113,6 +3173,11 @@ static void unary_funcall_body(void)
           {
             tcc_ir_assign_physical_register(tcc_state->ir, inline_ret_vr, inline_ret_loc, -1, -1);
             tcc_ir_set_original_offset(tcc_state->ir, inline_ret_vr, inline_ret_loc);
+            /* LP64: a pointer result is 64-bit -- untyped, the vreg got a
+               4-byte home the 8-byte value overran (mibench_stringsearch: an
+               inlined `char *run_search()` overwrote the checksum beside it) */
+            if (PTR_SIZE == 8 && rbt == VT_PTR)
+              tcc_ir_set_llong_type(tcc_state->ir, inline_ret_vr);
           }
         }
       }
@@ -3142,6 +3207,7 @@ static void unary_funcall_body(void)
       root_scope = cur_scope;
 
       /* --- 4. Replay inline function body --- */
+      const int self_exp_head = tcc_state->ir ? tcc_state->ir->next_instruction_index : -1;
       int saved_tok = tok;
       CValue saved_tokc = tokc;
       int *inline_label_tokens = NULL;
@@ -3167,6 +3233,18 @@ static void unary_funcall_body(void)
 
       /* --- 5. Backpatch return jumps --- */
       tcc_ir_backpatch_to_here(tcc_state->ir, rsym);
+      /* the one level of a self-call: where its body and returns are */
+      if (call_func_sym == tcc_state->cur_func_sym && !saved_in_inline_expansion && inline_ret_vr >= 0 &&
+          tcc_state->ir && tcc_state->ir->nb_self_exp < 4 && self_exp_np == nb_args && self_exp_np <= 16 &&
+          self_exp_head >= 0 && TCC_OPT(tcc_state, optimize) >= 2)
+      {
+        TCCIRState *xir = tcc_state->ir;
+        int k = xir->nb_self_exp++;
+        xir->self_exp[k].head = self_exp_head;
+        xir->self_exp[k].end = xir->next_instruction_index;
+        xir->self_exp[k].ret_vr = inline_ret_vr;
+        xir->self_exp[k].nparams = self_exp_np;
+      }
       /* -Wlifetime: the result is as maybe as the call's type says */
       if (!saved_in_inline_expansion && inline_ret_vr >= 0 && tcc_state->ir && tcc_state->ir->lt_on)
         tcc_ir_lt_inline_result(tcc_state->ir, inline_ret_vr, s);
@@ -3185,6 +3263,8 @@ static void unary_funcall_body(void)
       if (tcc_state->ir)
         tcc_ir_frame_scope_end(tcc_state->ir, inl_first_obj, tcc_state->ir->next_instruction_index,
                                tcc_state->inline_return_redirected ? inline_ret_loc : 1);
+      if (tcc_state->ir)
+        tcc_ir_exec_var_scope(tcc_state->ir, inl_first_var, inl_first_insn);
       if (!saved_in_inline_expansion && tcc_state->in_inline_expansion && tcc_state->ir && (tcc_state->ir->lt_on || tcc_state->ir->ab_on))
         tcc_ir_lt_inline_mark(tcc_state->ir, 0);
       tcc_state->in_inline_expansion = saved_in_inline_expansion;
@@ -3380,12 +3460,13 @@ static void unary_funcall_body(void)
       vtop->vr = return_vreg;
 
       /* handle packed struct return */
-      /* A _Complex float returned in a register (hard-float: d0) is wider than
-       * one core register, so like a small struct it is parked in a frame
-       * temporary and then used as an lvalue; complex arithmetic and
-       * __real__/__imag__ address the value in memory. */
-      if ((((s->type.t & VT_BTYPE) == VT_STRUCT) ||
-           ((s->type.t & VT_COMPLEX) && type_size(&s->type, &align) > 4)) && ret_nregs)
+      /* A _Complex returned in a register is parked in a frame temporary like
+       * a small struct and then used as an lvalue; complex arithmetic,
+       * __real__/__imag__ and stores address the value in memory.  A packed
+       * _Complex char/short left in its register was stored as if the value
+       * were the address of one (`_Complex short r = f();` copied from the
+       * address 0x00100007). */
+      if ((((s->type.t & VT_BTYPE) == VT_STRUCT) || (s->type.t & VT_COMPLEX)) && ret_nregs)
       {
         int addr, offset;
 

@@ -150,6 +150,57 @@ def test_member_origin_reported(tmp_path, name, opt):
     assert (line, msg) in _diags(tmp_path, body, opt)
 
 
+# p null, or maybe null (null on a loop's first trip): it owns nothing, but a
+# null result still leaves it to the caller as it was -- the null result's
+# path may use it again (realloc(nullptr, n) failing hands nullptr back)
+MAYBE_NULL = "void *?@(owned, takes(v)) regrow(void *?owned v, unsigned n);\nint more(void);\n"
+GROW_LOOP = (
+    MAYBE_NULL + "void *?owned f(void)\n{\n  void *?owned items = nullptr;\n  unsigned count = 0;\n"
+    "  while (more())\n  {\n    void *?owned old = move(items);\n    items = nullptr;\n"
+    "    void *?owned g = regrow(move(old), count + 1);\n    if (g == nullptr)\n    {\n"
+    "      items = move(old);\n      return items;\n    }\n    %s\n    count++;\n  }\n  return items;\n}\n"
+)
+MAYBE_NULL_CLEAN = {
+    "loop_put_back_on_failure": GROW_LOOP % "items = move(g);",
+    "null_returned_on_failure": MAYBE_NULL + "void *?owned f(unsigned n)\n{\n  void *?owned p = nullptr;\n"
+    "  void *?owned q = regrow(move(p), n);\n  if (q == nullptr)\n    return move(p);\n  return q;\n}\n",
+    "maybe_null_freed_on_failure": MAYBE_NULL + "void f(unsigned n)\n{\n  void *?owned p = nullptr;\n"
+    "  if (more())\n    p = malloc(4);\n  void *?owned q = regrow(move(p), n);\n  if (!q)\n  {\n    free(p);\n"
+    "    return;\n  }\n  free(q);\n}\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(MAYBE_NULL_CLEAN))
+@pytest.mark.parametrize("opt", LEVELS)
+def test_maybe_null_clean(tmp_path, name, opt):
+    assert _diags(tmp_path, MAYBE_NULL_CLEAN[name], opt) == []
+
+
+MAYBE_NULL_BAD = {
+    # valid result: p moved, null or not
+    "loop_used_where_valid": (GROW_LOOP % "items = move(g);\n    use(old);", 18, "'old' is used after it was moved"),
+    "null_used_where_valid": (
+        MAYBE_NULL + "void f(unsigned n)\n{\n  void *?owned p = nullptr;\n  void *?owned q = regrow(move(p), n);\n"
+        "  if (q)\n    use(p);\n  free(q);\n}\n",
+        8,
+        "'p' is used after it was moved",
+    ),
+    "maybe_null_failure_path_leaks": (
+        MAYBE_NULL + "void f(unsigned n)\n{\n  void *?owned p = nullptr;\n  if (more())\n    p = malloc(4);\n"
+        "  void *?owned q = regrow(move(p), n);\n  if (!q)\n    return;\n  free(q);\n}\n",
+        10,
+        "'p' leaks: it may still own memory at return",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MAYBE_NULL_BAD))
+@pytest.mark.parametrize("opt", LEVELS)
+def test_maybe_null_reported(tmp_path, name, opt):
+    body, line, msg = MAYBE_NULL_BAD[name]
+    assert (line, msg) in _diags(tmp_path, body, opt)
+
+
 CALLEE = "void *?@(owned, takes(p)) g(void *owned p, unsigned n)\n{\n  void *?owned q = malloc(n);\n"
 
 

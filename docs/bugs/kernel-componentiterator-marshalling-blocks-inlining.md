@@ -67,3 +67,5 @@ and read the `ldrd ..., [sp, #236]` block after the `mem_eql` loop in
 `test_ra_coalesce_contained_iv_copy`, `test_known_bool_select_is_a_copy`,
 `test_guard_head_tests_before_the_call`, `test_guard_head_rejects_unsafe_shapes`,
 `test_guard_head_retains_policy`.  The remaining parts have no lock.
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: Performance leftovers with no clear fix: the register allocator (regalloc.c linear scan, ra:hi_callee_pref) would need dense classes to displace sparse ones in r4-r11, and the few-callers inline class in decl.c would need a call-site property.)

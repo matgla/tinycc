@@ -433,16 +433,23 @@ void init_putz(init_params *p, unsigned long c, int size)
     /* __aeabi_memset(dest, n, c) on ARM EABI; memset(dest, c, n) elsewhere.
      * TOK_memset maps to __aeabi_memset when TCC_ARM_EABI is defined.
      * Stack is: dest, c, n */
+#ifdef TCC_ARM_EABI
+#define INIT_PUTZ_C_IDX 2
+#define INIT_PUTZ_N_IDX 1
+#else
+#define INIT_PUTZ_C_IDX 1
+#define INIT_PUTZ_N_IDX 2
+#endif
     src1.r = VT_CONST;
     src1.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
     LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
                 TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-2].r, vtop[-2].vr);
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-2], &src1, NULL);
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, 2);
+    src1.c.i = TCCIR_ENCODE_PARAM(call_id, INIT_PUTZ_C_IDX);
     LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
                 TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-1].r, vtop[-1].vr);
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-1], &src1, NULL);
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, 1);
+    src1.c.i = TCCIR_ENCODE_PARAM(call_id, INIT_PUTZ_N_IDX);
     LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
                 TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[0].r, vtop[0].vr);
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[0], &src1, NULL);
@@ -720,9 +727,9 @@ static __attribute__((noinline)) void ovr_field(init_params *p, const CType *typ
 
 /* find_field() for decl_designator, and its step recorded (ovr_field):
    one call in its loop, not two (the parser's stack budget) */
-static __attribute__((noinline)) Sym *ovr_find_field(init_params *p, CType *type, int v, int *cumofs, unsigned long c)
+static __attribute__((noinline)) Sym *ovr_find_field(init_params *p, CType *type, int v, tcc_size_t *cumofs, unsigned long c)
 {
-  Sym *f = find_field(type, v, cumofs);
+  Sym *f = find_field(type, v, cumofs, NULL);
   if (p->ovr)
     ovr_field(p, *cumofs ? NULL : type, c, f);
   return f;
@@ -857,7 +864,7 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
     }
     else
     {
-      int cumofs;
+      tcc_size_t cumofs;
       next();
       l = tok;
     struct_field:
@@ -1105,10 +1112,19 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
     gen_assign_cast(&dtype);
     bt = type->t & VT_BTYPE;
 
+    /* a slice of a symbol's address (make_slice); one that make_slice had to
+       compute is not constant */
+    const int is_slice = MAYBE_ERRUNION(type) && type_is_slice(type) &&
+                         (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM);
+    if (MAYBE_ERRUNION(type) && type_is_slice(type) && (vtop->r & (VT_VALMASK | VT_LVAL)) != VT_CONST &&
+        (vtop->r & (VT_SYM | VT_LVAL)) != (VT_SYM | VT_LVAL))
+      tcc_error("initializer element is not constant");
+
     int is_label_diff = (vtop->r & VT_SYM) && vtop->sym == &label_diff_marker;
-    if (is_label_diff && (type->t & VT_BITFIELD || (bt != VT_BYTE && bt != VT_SHORT && bt != VT_INT && bt != VT_PTR)))
+    if (is_label_diff && (type->t & VT_BITFIELD || (bt != VT_BYTE && bt != VT_SHORT && bt != VT_INT && bt != VT_PTR &&
+                                                    !(PTR_SIZE == 8 && bt == VT_LLONG))))
       tcc_error("initializer element is not computable at load time");
-    if (!is_label_diff && (vtop->r & VT_SYM) && bt != VT_PTR &&
+    if (!is_label_diff && !is_slice && (vtop->r & VT_SYM) && bt != VT_PTR &&
         (bt != (PTR_SIZE == 8 ? VT_LLONG : VT_INT) || (type->t & VT_BITFIELD)) &&
         !((vtop->r & VT_CONST) && vtop->sym->v >= SYM_FIRST_ANOM))
       tcc_error("initializer element is not computable at load time");
@@ -1122,6 +1138,14 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
 
     ptr = sec->data + c;
     val = vtop->c.i;
+
+    if (is_slice)
+    {
+      greloc(sec, gfunc_regpair_address_sym(vtop->sym), c, R_DATA_PTR);
+      write64le(ptr, val);
+      vtop--;
+      return;
+    }
 
     /* XXX: make code faster ? */
     if ((vtop->r & (VT_SYM | VT_CONST)) == (VT_SYM | VT_CONST) && vtop->sym->v >= SYM_FIRST_ANOM &&
@@ -1229,6 +1253,14 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
           if (is_label_diff)
             label_diff_record(sec, c, 2);
           break;
+        case VT_HALF:
+          /* the 16-bit binary16 image, as gen_cast() folded it */
+          write16le(ptr, val);
+          break;
+        case VT_BF16:
+          /* the 16-bit bfloat16 image, as gen_cast() folded it */
+          write16le(ptr, val);
+          break;
         case VT_FLOAT:
           write32le(ptr, val);
           break;
@@ -1270,13 +1302,22 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
         /* intptr_t may need a reloc too, see tcctest.c:relocation_test() */
         case VT_LLONG:
         case VT_PTR:
-          if (vtop->r & VT_SYM)
+          if (is_label_diff)
+          {
+            /* &&lab1 - &&lab0: the addend difference now, the label offsets
+               once the function is generated */
+            write64le(ptr, val);
+            label_diff_record(sec, c, 8);
+          }
+          else if (vtop->r & VT_SYM)
             greloca(sec, gfunc_regpair_address_sym(vtop->sym), c, R_DATA_PTR, val);
           else
             write64le(ptr, val);
           break;
         case VT_INT:
           write32le(ptr, val);
+          if (is_label_diff)
+            label_diff_record(sec, c, 4);
           break;
 #else
         case VT_LLONG:

@@ -24,7 +24,7 @@ int main() {
     /* printf("") returns 0, so sum should be 0 */
     printf("call in body: %d\n", sum);
 
-    /* Nested loops - inner should not be unrolled */
+    /* Nested loops (the 4-trip inner one is unrolled at -O2 since ssa:loop_unroll offers leaf loops) */
     sum = 0;
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 4; j++) {

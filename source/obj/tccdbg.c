@@ -1130,6 +1130,85 @@ ST_FUNC void tcc_eh_frame_start(TCCState *s1)
             eh_frame_section->data_offset - s1->eh_start - 4);
 }
 
+#ifdef TCC_TARGET_X86_64
+/* One FDE: every function has the same rbp frame, so only its place and size
+ * vary. */
+static void x86_64_fde(TCCState *s1, Section *sec, addr_t start, int size)
+{
+  const unsigned long fde_start = eh_frame_section->data_offset;
+  dwarf_data4(eh_frame_section, 0);                             // length
+  dwarf_data4(eh_frame_section, fde_start - s1->eh_start + 4); // CIE Pointer
+  /* RELA: the function's offset is the addend, not the field's contents */
+  put_elf_reloca(symtab_section, eh_frame_section, eh_frame_section->data_offset, R_X86_64_PC32,
+                 dwarf_get_section_sym(sec), start);
+  dwarf_data4(eh_frame_section, 0);    // PC Begin
+  dwarf_data4(eh_frame_section, size); // PC Range
+  dwarf_data1(eh_frame_section, 0);    // Augmentation Length
+  dwarf_data1(eh_frame_section, DW_CFA_advance_loc + 1);
+  dwarf_data1(eh_frame_section, DW_CFA_def_cfa_offset);
+  dwarf_uleb128(eh_frame_section, 16);
+  dwarf_data1(eh_frame_section, DW_CFA_offset + 6); // r6 (rbp)
+  dwarf_uleb128(eh_frame_section, 2);               // cfa-16
+  dwarf_data1(eh_frame_section, DW_CFA_advance_loc + 3);
+  dwarf_data1(eh_frame_section, DW_CFA_def_cfa_register);
+  dwarf_uleb128(eh_frame_section, 6); // r6 (rbp)
+  dwarf_data1(eh_frame_section, DW_CFA_advance_loc4);
+  dwarf_data4(eh_frame_section, size - 5);
+  dwarf_data1(eh_frame_section, DW_CFA_def_cfa);
+  dwarf_uleb128(eh_frame_section, 7); // r7 (rsp)
+  dwarf_uleb128(eh_frame_section, 8); // ofs 8
+  while ((eh_frame_section->data_offset - fde_start) & 3)
+    dwarf_data1(eh_frame_section, DW_CFA_nop);
+  write32le(eh_frame_section->data + fde_start, eh_frame_section->data_offset - fde_start - 4);
+}
+
+typedef struct
+{
+  int shndx;
+  addr_t value, size;
+} X86Fde;
+
+static int x86_fde_cmp(const void *a, const void *b)
+{
+  const X86Fde *x = a, *y = b;
+  if (x->shndx != y->shndx)
+    return x->shndx < y->shndx ? -1 : 1;
+  return x->value < y->value ? -1 : x->value > y->value;
+}
+
+/* The FDEs, from the function symbols as the TU leaves them.  Written as each
+ * body was generated they went stale: late reopt erases a body and emits it
+ * again, identical code folding drops one, gc_unreferenced_statics removes
+ * one -- each moving the code after it -- and an FDE's place is a RELA addend
+ * none of them adjusts.  GNU ld refuses the overlapping ranges
+ * (.eh_frame_hdr).  A folded function shares its survivor's address: one FDE. */
+static void x86_64_fdes(TCCState *s1)
+{
+  const int n = symtab_section->data_offset / sizeof(ElfW(Sym));
+  X86Fde *v = tcc_malloc(sizeof(X86Fde) * (n ? n : 1));
+  int k = 0;
+  for (int i = 1; i < n; i++)
+  {
+    const ElfW(Sym) *e = (const ElfW(Sym) *)symtab_section->data + i;
+    if (ELFW(ST_TYPE)(e->st_info) != STT_FUNC || e->st_size == 0 || e->st_shndx == SHN_UNDEF ||
+        e->st_shndx >= s1->nb_sections || !s1->sections[e->st_shndx] ||
+        !(s1->sections[e->st_shndx]->sh_flags & SHF_EXECINSTR))
+      continue;
+    v[k].shndx = e->st_shndx;
+    v[k].value = e->st_value;
+    v[k].size = e->st_size;
+    k++;
+  }
+  tcc_qsort(v, k, sizeof(X86Fde), x86_fde_cmp);
+  for (int i = 0; i < k; i++)
+    if (i == 0 || v[i].shndx != v[i - 1].shndx || v[i].value >= v[i - 1].value + v[i - 1].size)
+      x86_64_fde(s1, s1->sections[v[i].shndx], v[i].value, (int)v[i].size);
+    else
+      v[i] = v[i - 1]; /* inside the previous one (an alias): skip it */
+  tcc_free(v);
+}
+#endif
+
 static void tcc_debug_frame_end(TCCState *s1, int size)
 {
   int eh_section_sym;
@@ -1137,6 +1216,9 @@ static void tcc_debug_frame_end(TCCState *s1, int size)
 
   if (!eh_frame_section)
     return;
+#ifdef TCC_TARGET_X86_64
+  return; /* x86_64_fdes, at the end of the TU */
+#endif
   eh_section_sym = dwarf_get_section_sym(text_section);
   fde_start = eh_frame_section->data_offset;
   dwarf_data4(eh_frame_section, 0); // length
@@ -1145,7 +1227,10 @@ static void tcc_debug_frame_end(TCCState *s1, int size)
 #if defined TCC_TARGET_I386
   dwarf_reloc(eh_frame_section, eh_section_sym, R_386_PC32);
 #elif defined TCC_TARGET_X86_64
-  dwarf_reloc(eh_frame_section, eh_section_sym, R_X86_64_PC32);
+  /* RELA: the function's offset is the addend, not the field's contents
+   * (as dwarf_string does for PTR_SIZE 8). */
+  put_elf_reloca(symtab_section, eh_frame_section, eh_frame_section->data_offset, R_X86_64_PC32, eh_section_sym,
+                 func_ind);
 #elif defined TCC_TARGET_ARM
   dwarf_reloc(eh_frame_section, eh_section_sym, R_ARM_REL32);
 #elif defined TCC_TARGET_ARM64
@@ -1153,7 +1238,7 @@ static void tcc_debug_frame_end(TCCState *s1, int size)
 #elif defined TCC_TARGET_RISCV64
   dwarf_reloc(eh_frame_section, eh_section_sym, R_RISCV_32_PCREL);
 #endif
-  dwarf_data4(eh_frame_section, func_ind); // PC Begin
+  dwarf_data4(eh_frame_section, PTR_SIZE == 4 ? func_ind : 0); // PC Begin
   dwarf_data4(eh_frame_section, size);     // PC Range
   dwarf_data1(eh_frame_section, 0);        // Augmentation Length
 #if defined TCC_TARGET_I386
@@ -1297,6 +1382,9 @@ ST_FUNC void tcc_eh_frame_end(TCCState *s1)
 {
   if (!eh_frame_section)
     return;
+#ifdef TCC_TARGET_X86_64
+  x86_64_fdes(s1);
+#endif
   dwarf_data4(eh_frame_section, 0);
 }
 
@@ -2499,7 +2587,7 @@ static void tcc_get_debug_info(TCCState *s1, Sym *s, CString *result)
       debug_type = tcc_debug_add(s1, t, 0);
       cstr_new(&str);
       cstr_printf(&str, "%s:T%d=%c%d", (t->v & ~SYM_STRUCT) >= SYM_FIRST_ANOM ? "" : get_tok_str(t->v, NULL),
-                  debug_type, IS_UNION(t->type.t) ? 'u' : 's', t->c);
+                  debug_type, IS_UNION(t->type.t) ? 'u' : 's', (int)t->c);
       while (t->next)
       {
         int pos, size, align;
@@ -2571,7 +2659,7 @@ static void tcc_get_debug_info(TCCState *s1, Sym *s, CString *result)
     if (type == VT_PTR)
       cstr_printf(result, "%d=*", ++debug_next_type);
     else if (type == (VT_PTR | VT_ARRAY))
-      cstr_printf(result, "%d=ar1;0;%d;", ++debug_next_type, t->type.ref->c - 1);
+      cstr_printf(result, "%d=ar1;0;%lld;", ++debug_next_type, (long long)t->type.ref->c - 1);
     else if (type == VT_FUNC)
     {
       cstr_printf(result, "%d=f", ++debug_next_type);

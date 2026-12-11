@@ -92,7 +92,8 @@ void nested_emit_set_chain(int level)
 }
 
 /* The address of a nested function: a trampoline that loads the static chain
- * and branches to it, written into a 16-byte block of this frame when the
+ * and branches to it, written into a block of this frame (16 bytes; 24 on
+ * x86_64) when the
  * address is taken (TCCIR_OP_INIT_CHAIN_SLOT), so each activation of a
  * recursive or re-entered parent hands out its own frame.  vtop, the nested
  * function's symbol, becomes the trampoline's address, which lives as long as
@@ -108,7 +109,11 @@ void setup_nested_func_trampoline(Sym *s)
   if (!tcc_state->ir || NOEVAL_WANTED)
     return;
 
+#ifdef TCC_TARGET_X86_64
+  loc = (loc - 24) & -8; /* movabs r10; movabs r11; jmp *r11 (x86_64-gen.c) */
+#else
   loc = (loc - 16) & -4;
+#endif
   tcc_state->nested_tramp_floor = loc;
   SValue target, packed, dest;
   svalue_init(&target);
@@ -904,6 +909,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
     case TOK_CDOUBLE_I:
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CBITINT:
+    case TOK_CUBITINT:
 #if LONG_SIZE == 8
     case TOK_CLONG:
     case TOK_CULONG:
@@ -1133,6 +1140,8 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     case TOK_CDOUBLE_I:
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CBITINT:
+    case TOK_CUBITINT:
 #if LONG_SIZE == 8
     case TOK_CLONG:
     case TOK_CULONG:

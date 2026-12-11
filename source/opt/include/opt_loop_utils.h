@@ -22,6 +22,9 @@
  * the unrolled copies (unroll_residual_insns), and by a raw ceiling. */
 #define UNROLL_MAX_TOTAL_MEM_INSNS 96
 #define UNROLL_MAX_RAW_MEM_INSNS 256
+/* A loop nested in another (IRLoop.depth > 1) unrolls only when this small. */
+#define UNROLL_MAX_INNER_TRIP 8
+#define UNROLL_MAX_INNER_INSNS 64
 
 typedef struct InductionVar
 {
@@ -156,4 +159,5 @@ int dtc_try_region(struct TCCIRState *ir, struct IRCFG *cfg, const uint8_t *memb
 
 /* Misc helpers */
 int signed_to_unsigned_cond(int cond_token);
+int iv_limit_reg_invariant(struct TCCIRState *ir, struct IRLoop *loop, IROperand r);
 int loop_size_cmp(const void *a, const void *b);

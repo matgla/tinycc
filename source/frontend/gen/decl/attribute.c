@@ -34,10 +34,15 @@ ST_FUNC void inc(int post, int c)
     vrotb(3);
     vrotb(3);
   }
-  /* add constant */
-  vpushi(c - TOK_MID);
+  /* add constant: of the operand's own type, so that ++ of a bit-precise
+     integer keeps its type rather than becoming int (see vstack.c) */
+  vpushi_of(vtop->type.t, c - TOK_MID);
   if (!(tcc_state->sanitize && ubsan_gen_op('+')))
+  {
+    if (post && objsize_ab_watch)
+      objsize_ab_inc(vtop - 2); /* -Warray-bounds in loops: the step i++ */
     gen_op('+');
+  }
 
   /* For pre-increment on captured variables (nested functions): save the new
    * value before vstore(), because vstore() uses STORE (not ASSIGN) for
@@ -445,6 +450,14 @@ static int parse_checked_attribute(AttributeDef *ad, int t)
      ssp_begin_function).  Under -fstack-protector* not inlined, as gcc does
      not inline across a mismatch: an inlined body is protected or not with
      its caller.  Without one the attributes change nothing. */
+  /* tcc_ir: the body is IR text (ir/tir.c); never inlined, the inliner would
+     parse it as C */
+  if (attr_named(t, "tcc_ir"))
+  {
+    ad->attr_ir_body = 1;
+    ad->f.func_noinline = 1;
+    return 1;
+  }
   if (attr_named(t, "stack_protect") || attr_named(t, "no_stack_protector"))
   {
     ad->attr_ssp |= attr_named(t, "stack_protect") ? SYMF_STACK_PROTECT : SYMF_NO_STACK_PROTECT;
@@ -613,7 +626,8 @@ ST_FUNC int tcc_attribute_supported(int t)
              attr_named(t, "warn_unused_result") || attr_named(t, "fallthrough") ||
              attr_named(t, "stack_protect") || attr_named(t, "no_stack_protector") || attr_named(t, "yasc_view") ||
              attr_named(t, "yasc_maybe") || attr_named(t, "yasc_c_api") || attr_named(t, "yasc_unsafe") ||
-             attr_named(t, "yasc_unimplemented") || attr_named(t, "yasc_discard");
+             attr_named(t, "yasc_unimplemented") || attr_named(t, "yasc_discard") ||
+             attr_named(t, "tcc_ir");
     return 0;
   }
 }
@@ -1057,7 +1071,7 @@ void attr_apply_decl_facts_at(Sym *s, AttributeDef *ad, int line)
   if (s && ad->attr_discardable)
     yasc_discardable_check(s, ad);
   if (!s || !(ad->attr_deprecated | ad->attr_yasc_unsafe | ad->attr_unimplemented | ad->attr_unused_result | ad->attr_discardable | ad->attr_fmt_kind | ad->attr_fmt_arg | ad->attr_alloc_a |
-               ad->attr_malloc | ad->attr_tainted_result | ad->attr_tainted_args | ad->attr_ssp | ad->attr_cstr_args |
+               ad->attr_malloc | ad->attr_tainted_result | ad->attr_tainted_args | ad->attr_ssp | ad->attr_ir_body | ad->attr_cstr_args |
                ad->attr_access_n))
     return;
   f = sym_facts(s);
@@ -1072,6 +1086,8 @@ void attr_apply_decl_facts_at(Sym *s, AttributeDef *ad, int line)
       tcc_warning_once(warn_ignored_attributes, "'stack_protect' attribute conflicts with 'no_stack_protector': ignored");
     }
   }
+  if (ad->attr_ir_body && (s->type.t & VT_BTYPE) == VT_FUNC)
+    f->flags |= SYMF_IR_BODY;
   /* alloc_size, malloc, malloc(dealloc, i): builtin/objsize.c */
   if ((ad->attr_alloc_a || ad->attr_malloc) && (s->type.t & VT_BTYPE) == VT_FUNC)
     objsize_apply_alloc_attrs(s, f, ad);

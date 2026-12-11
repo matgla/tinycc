@@ -191,7 +191,7 @@ def test_qconst_callers(tmp_path):
 def test_qconst_header(tmp_path):
     text = _qc(tmp_path)
     assert "long qc_strtol(char const * s, char * * endptr, int base)" in text
-    assert "#if __STDC_VERSION__ >= 202311L && !defined(__cplusplus)\n" in text
+    assert "#if __STDC_VERSION__ > 201710L && !defined(__cplusplus)\n" in text
     assert ('long __yasc_cg_qc_strtol(char const * s, const char * * endptr, int base) __asm__("qc_strtol");\n'
             in text)
     assert ("#define qc_strtol(s, endptr, base) _Generic((endptr), const char * *: __yasc_cg_qc_strtol, "

@@ -7,7 +7,9 @@ FP_CC ?= $(CC)
 FP_CFLAGS ?= $(CFLAGS)
 
 # divc3.c: complex division (__divsc3/__divdc3), in every variant (see the file)
-SRCS = fadd.c fmul.c fdiv.c fcmp.c dadd.c dmul.c ddiv.c dconv.c dcmp.c conv.c conv64.c divc3.c f2d_stub.S fcmp_asm.S dcmp_asm.S
+# fp16.c: binary16 conversions (_Float16, __fp16), the libgcc entry points
+# bf16.c: bfloat16 conversions (__bf16), the libgcc entry points
+SRCS = fadd.c fmul.c fdiv.c fcmp.c dadd.c dmul.c ddiv.c dconv.c dcmp.c conv.c conv64.c divc3.c fp16.c bf16.c f2d_stub.S fcmp_asm.S dcmp_asm.S
 BUILD_DIR ?= build
 OBJS = $(addprefix $(BUILD_DIR)/,$(SRCS:.c=.o))
 OBJS := $(OBJS:.S=.o)

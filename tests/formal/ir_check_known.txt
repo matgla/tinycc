@@ -1,0 +1,21 @@
+# Reports scripts/ir_check.py leaves out: FILE:FUNCTION PASS  # why
+# A line here is a claim: either an input the standard does not define, or an open docs/bugs report.
+loop_header_dup.c:hd_fill ssa:licm_field_ptr       # inputs with equal pointers of different types (C11 6.5p7)
+test_frame_loop_lifetimes.c:make_pair sra          # padding bytes after a short member (C11 6.2.6.1p6)
+cx.c:c_fmany ssa:load_cse                          # docs/bugs/load-cse-slot-write-keeps-indexed-loads.md
+pr48335-1.c:f1 ssa:guard_collapse                  # docs/bugs/load-cse-partial-store-keeps-slot-value.md
+pr48335-1.c:f2 ssa:guard_collapse                  # the same
+pr48335-1.c:f3 ssa:guard_collapse                  # the same
+pr52891-1.c:bar dead_pre_inf                       # docs/bugs/dead-pre-inf-ignores-fall-off-return.md
+pr61222-1.c:foo dead_pre_inf                       # the same
+pr41101.c:bug ssa:iv_strength_reduction            # docs/bugs/ivsr-register-limit-early-exit.md
+pr113759.c:foo ssa_rename                          # docs/bugs/cfg-entry-loop-header-misses-phi.md
+920501-23.c:inc_overlap inplace_arith              # reads a long long object through a long long ** (C11 6.5p7)
+20080910-1.c:orafce_sql_yylex ssa:phi_simplify     # uninitialised in block 0, a loop header (docs/bugs/cfg-entry-loop-header-misses-phi.md)
+930621-1.c:modlookup ssa:phi_simplify              # the same
+950612-1.c:f regalloc                              # docs/bugs/frame-relayout-drops-array-named-by-its-end.md
+vect-early-break_96-pr113136.c:_l64a_r regalloc    # docs/bugs/ub-only-body-elide-one-path.md
+pr68250.c:main regalloc                            # docs/bugs/cfg-entry-loop-header-misses-phi.md
+20011217-2.c:main value_tracking                   # `finite` is taken for the C library's, which the file's own agrees with
+pr68963.c:foo ssa:vrp                              # 2 * y overflows; the frontend wrote it as a shift
+pr124868.c:d sra                                   # docs/bugs/sra-const-vars-misses-lea-write.md

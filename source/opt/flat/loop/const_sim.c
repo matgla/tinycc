@@ -719,7 +719,7 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
   {
     Sym *callee = irop_get_sym_ex(ir, src1);
     if (!callee) { r.action = 0; return r; }
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     int is_double, nargs;
     int kind = lcs_classify_softcall(name, &is_double, &nargs);
     if (!kind) { r.action = 0; return r; }
@@ -1940,7 +1940,18 @@ int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
     /* Preserve narrow sign: dropping it sign-extends an unsigned char (254 -> -2). */
     d.is_unsigned = st.vars[p].is_unsigned;
     int64_t val = st.vars[p].value;
-    IROperand s = lcs_residual_src(ir, btype, val);
+    IROperand s;
+    if (st.vars[p].is_addr)
+    {
+      /* The slot holds a stack address: write back Addr[StackLoc[val]] (the
+       * operand form the pre-loop scan reads), not the bare offset -- a bare
+       * number loses the frame base and the next *p faults (lcs-residual-
+       * drops-stack-address).  The IV residual cannot need this: an IV is an
+       * immediate-initialized counter, never an address slot. */
+      s = irop_make_stackoff(-1, (int32_t)val, /*is_lval*/ 0, /*is_param*/ 0, IROP_BTYPE_INT32);
+    }
+    else
+      s = lcs_residual_src(ir, btype, val);
     write_instr_at_nop(ir, slot_pos++, TCCIR_OP_ASSIGN, d, s, IROP_NONE);
   }
 

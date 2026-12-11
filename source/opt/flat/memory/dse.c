@@ -156,7 +156,7 @@ static void dse_mark_stackloc_op(const DseStacklocMarks *m, IROperand op)
         break;
       }
       if (op.is_complex)
-        _width *= 2;
+        _width *= irop_complex_mul(op);
       for (int _b = 0; _b < _width; _b++)
       {
         uint32_t _h = STACKLOC_HASH(_sym, _off + _b);
@@ -236,7 +236,7 @@ static int dse_is_pure_call(TCCIRState *ir, IRQuadCompact *q)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (callee)
     {
-      const char *name = get_tok_str(callee->v, NULL);
+      const char *name = ir_opt_helper_table_name(callee);
       if (name && tcc_ir_is_pure_aeabi(name))
         return 1;
     }
@@ -453,7 +453,7 @@ static int tcc_ir_opt_dse__timed(TCCIRState *ir)
     if (!callee)
       continue;
     /* Only pure by-value helpers; exclude pure user fns — their sret target may be live. */
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name || (!tcc_ir_is_pure_aeabi(name) && !ir_opt_is_pure_helper_name(name) &&
                   !ir_opt_is_readonly_str_helper_name(name)))
       continue;
@@ -902,7 +902,7 @@ static int tcc_ir_opt_dse__timed(TCCIRState *ir)
       if (swidth <= 0 || irop_get_btype(dest) == IROP_BTYPE_STRUCT)
         swidth = -1; /* unknown extent: keep the store */
       else if (dest.is_complex)
-        swidth *= 2;
+        swidth *= irop_complex_mul(dest);
       int live = (swidth < 0) || dse_ranges_overlap(ranges, nranges, sym, off, off + swidth);
       for (int b = 0; !live && b < swidth; b++)
         if (STACKLOC_TEST(sym, off + b))

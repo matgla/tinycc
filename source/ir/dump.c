@@ -276,6 +276,7 @@ int tcc_ir_dump_passes_match(TCCState *s, const char *pass_name)
 #ifdef CONFIG_TCC_DEBUG
 void tcc_ir_dump_after_pass(TCCIRState *ir, const char *pass_name)
 {
+  tcc_ir_check_pass(ir, pass_name);
   if (!tcc_ir_dump_passes_match(tcc_state, pass_name))
     return;
   tcc_ir_dump_set_show_physical_regs(0);
@@ -481,6 +482,8 @@ void tcc_ir_dump_op(TCCIRState *ir, IROperand op, FILE *out)
     break;
   }
   }
+  if (irop_is_ldouble(op))
+    fprintf(out, ":ld");
 }
 
 void print_iroperand_short(TCCIRState *ir, IROperand op)

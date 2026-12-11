@@ -617,6 +617,52 @@ static int try_emit_const_udiv64(int op)
   return 1;
 }
 
+/* Signed long long / and % by +-2^n inline, as the 32-bit ones are
+ * (opt/flat/scalar/sdiv_pow2.c, where the bias is explained): a shift
+ * sequence on the pair in place of a __divdi3 / __moddi3 call.
+ *     q = (x + ((x >> 63) >>u (64 - n))) >> n,  negated for a negative divisor
+ *     r = x - ((x + bias) & -2^n) */
+static int try_emit_const_sdiv64_pow2(int op)
+{
+  if (!tcc_state->ir || !TCC_OPT(tcc_state, optimize) || TCC_OPT(tcc_state, optimize_size) ||
+      (nocode_wanted & ~CODE_OFF_BIT) || (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST || vtop->vr >= 0 ||
+      (vtop[-1].type.t & VT_UNSIGNED) || (vtop->type.t & VT_UNSIGNED))
+    return 0;
+  const int64_t d = (int64_t)vtop->c.i;
+  if (d == INT64_MIN || d == 0)
+    return 0;
+  const int neg = d < 0;
+  const uint64_t mag = neg ? (uint64_t)-d : (uint64_t)d;
+  if (mag < 2 || (mag & (mag - 1)))
+    return 0;
+  int n = 0;
+  while (((uint64_t)1 << n) != mag)
+    n++;
+  const int wide = VT_LLONG;
+  int saved_coalescing = tcc_state->ir->prevent_coalescing;
+  tcc_state->ir->prevent_coalescing = 1;
+  SValue x = ll_div_emit(TCCIR_OP_ASSIGN, vtop[-1], vtop[-1], wide);
+  SValue sign = ll_div_emit(TCCIR_OP_SAR, x, ll_div_const(63, VT_INT), wide);
+  SValue bias = ll_div_emit(TCCIR_OP_SHR, sign, ll_div_const(64 - n, VT_INT), VT_LLONG | VT_UNSIGNED);
+  SValue sum = ll_div_emit(TCCIR_OP_ADD, x, bias, wide);
+  SValue r;
+  if (op == '%')
+  {
+    SValue masked = ll_div_emit(TCCIR_OP_AND, sum, ll_div_const((uint64_t)-(int64_t)mag, VT_LLONG), wide);
+    r = ll_div_emit(TCCIR_OP_SUB, x, masked, wide);
+  }
+  else
+  {
+    r = ll_div_emit(TCCIR_OP_SAR, sum, ll_div_const(n, VT_INT), wide);
+    if (neg)
+      r = ll_div_emit(TCCIR_OP_SUB, ll_div_const(0, VT_LLONG), r, wide);
+  }
+  tcc_state->ir->prevent_coalescing = saved_coalescing;
+  --vtop;
+  *vtop = r;
+  return 1;
+}
+
 /* generate CPU independent (unsigned) long long operations */
 void gen_opl(int op)
 {
@@ -629,6 +675,8 @@ void gen_opl(int op)
   {
   case '/':
   case TOK_PDIV:
+    if (try_emit_const_sdiv64_pow2('/'))
+      break;
     func = TOK___divdi3;
     goto gen_func;
   case TOK_UDIV:
@@ -637,6 +685,8 @@ void gen_opl(int op)
     func = TOK___udivdi3;
     goto gen_func;
   case '%':
+    if (try_emit_const_sdiv64_pow2('%'))
+      break;
     func = TOK___moddi3;
     goto gen_mod_func;
   case TOK_UMOD:
@@ -1098,5 +1148,21 @@ void gen_opl(int op)
     }
     break;
   }
+}
+#endif
+
+#if defined TCC_TARGET_X86_64
+/* 64-bit registers: every 64-bit operation (long long, and pointer arithmetic
+ * with PTR_SIZE 8) is one IR op on 64-bit vregs -- no lexpand/lbuild halves,
+ * no helper calls for '*' or shifts.  Division too: x86_64 has idiv. */
+void gen_opl(int op)
+{
+  TCCIRState *ir = tcc_state->ir;
+  const int t = vtop[-1].type.t & VT_BTYPE;
+  /* No IR (a VLA parameter's size in a prototype, file scope): nothing is
+   * emitted, as for the 32-bit ops, which reach tcc_ir_gen_i the same way. */
+  tcc_ir_gen_i(ir, op);
+  if (ir && vtop->r != VT_CMP && (t == VT_LLONG || t == VT_PTR) && vtop->vr >= 0)
+    tcc_ir_set_llong_type(ir, vtop->vr);
 }
 #endif

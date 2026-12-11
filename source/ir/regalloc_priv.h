@@ -171,6 +171,7 @@ typedef struct SSAInterval {
   uint8_t co_member;   /* 1 if part of a graph-coalesced class (rep or member) — the in-scan transfer must leave it alone */
   uint8_t cs_ok;       /* crosses only plain calls: may live in a caller-saved register saved around them */
   uint8_t caller_save; /* got one: the call lowering saves/reloads it around every call strictly inside [start,end] */
+  uint8_t remat_cand;  /* a constant or frame address ra_remat_census accepts: spilled, it is recomputed (no store) */
   uint16_t cs_cost;    /* loop-weighted saves + reloads that costs (2 * 4^depth per crossed call) */
 } SSAInterval;
 
@@ -411,6 +412,19 @@ void ra_build_assign_hints(SSAInterval *intervals, int count,
                                   TCCIRState *ir, int max_vreg_pos);
 void ra_build_load_param_hints(SSAInterval *intervals, int count,
                                       TCCIRState *ir, int max_vreg_pos);
+/* Register numbers the integer class can hold: ARM's r0-r12 (r13-r15 are
+ * sp, lr, pc); x86_64's 16 GPRs (which of them are allocatable, the target's
+ * map says). */
+#ifdef TCC_TARGET_X86_64
+#define RA_NUM_INT_REGS 16
+#define RA_INT_K_MAX 12 /* allocatable: 7 caller-saved + 5 callee-saved */
+#else
+#define RA_INT_K_MAX 13
+#define RA_NUM_INT_REGS 13
+#endif
+#ifdef TCC_TARGET_X86_64
+void ra_build_two_address_hints(SSAInterval *intervals, int count, TCCIRState *ir, int max_vreg_pos);
+#endif
 void ra_build_bfi_hints(SSAInterval *intervals, int count,
                                TCCIRState *ir, int max_vreg_pos);
 void ra_build_outgoing_param_hints(SSAInterval *intervals, int count,
@@ -419,6 +433,8 @@ void ra_build_outgoing_param_hints(SSAInterval *intervals, int count,
 /* Defined in regalloc_scan.c. */
 void ra_alive_free(RaAliveInfo *info);
 int ra_alive_worth_building(TCCIRState *ir, const SSAInterval *intervals, int count);
+/* Defined in regalloc_entry.c. */
+void ra_remat_census(TCCIRState *ir, uint8_t *want, int **def_idx_out);
 void ra_alive_build(TCCIRState *ir, RaAliveInfo *info, int max_vreg_pos);
 void ra_widen_intervals_by_liveness(TCCIRState *ir, const RaVregIdx *vx, uint32_t *starts, uint32_t *ends,
                                     uint8_t *live_in_at_start);

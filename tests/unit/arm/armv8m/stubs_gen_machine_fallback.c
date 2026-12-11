@@ -56,3 +56,11 @@ int tcc_gen_machine_interleaved_word_copy(int base, int src_off, int dst_off, in
   (void)word_regs; (void)start_idx; (void)end_idx;
   return 0;
 }
+
+/* From arm-thumb-emit.c — does the immediate fit the instruction?  0 = no, so
+ * cmp_imm_swap.c leaves every comparison as it is. */
+int tcc_gen_machine_alu_takes_imm(int op, int value)
+{
+  (void)op; (void)value;
+  return 0;
+}

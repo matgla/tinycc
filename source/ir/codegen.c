@@ -10,7 +10,6 @@
 
 #define USING_GLOBALS
 #include "ir.h"
-#include "arm-thumb-callsite.h"
 #include "opt/flat/if_convert.h"
 #include "opt_utils.h"
 
@@ -214,10 +213,43 @@ void tcc_ir_register_allocation_params(TCCIRState *ir)
    * stored to stack since r0-r3 are caller-saved.
    * In both cases, we need to track which register each parameter arrives in.
    */
+#if defined(TCC_TARGET_X86_64)
+  /* SysV: the n-th INTEGER parameter arrives in rdi rsi rdx rcx r8 r9 (one
+   * 64-bit register each), the n-th float/double in xmm0-7; the classifier
+   * already marked the rest incoming_stack (params_mark_stack). */
+  {
+    static const int8_t gpr[6] = {TREG_RDI, TREG_RSI, TREG_RDX, TREG_RCX, TREG_R8, TREG_R9};
+    int ngp = 0, nxmm = 0;
+    for (int vreg = 0; vreg < ir->next_parameter; ++vreg)
+    {
+      IRLiveInterval *iv = tcc_ir_vreg_live_interval(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_PARAM, vreg));
+      if (!iv)
+        continue;
+      if (iv->incoming_stack)
+      {
+        iv->incoming_reg0 = iv->incoming_reg1 = -1;
+        stack_param_home(iv);
+        continue;
+      }
+      if (iv->incoming_reg0 >= 0)
+      {
+        nxmm += LS_IS_VFP_REG(iv->incoming_reg0);
+        ngp += !LS_IS_VFP_REG(iv->incoming_reg0);
+        continue;
+      }
+      if (iv->is_float && !iv->is_complex && nxmm < 8)
+        iv->incoming_reg0 = LS_VFP_REG_BASE + nxmm++;
+      else if (!iv->is_float && ngp < 6)
+        iv->incoming_reg0 = gpr[ngp++];
+      iv->incoming_reg1 = -1;
+    }
+    return;
+  }
+#endif
   int argno = 0;             // current GPR argument register (r0-r3)
   unsigned vfp_used = 0;     // bitmap of allocated VFP arg registers s0-s15
   int vfp_exhausted = 0;     // a VFP argument went to the stack: no later one back-fills (AAPCS C.2.vfp)
-  const int hard_float = (tcc_state && tcc_state->float_abi == ARM_HARD_FLOAT && !ir->is_variadic);
+  const int hard_float = (tcc_state && TCC_FP_ARGS_IN_FP_REGS(tcc_state) && !ir->is_variadic);
   for (int vreg = 0; vreg < ir->next_parameter; ++vreg)
   {
     const int encoded_vreg = TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_PARAM, vreg);
@@ -589,16 +621,32 @@ void tcc_ir_avoid_spilling_stack_passed_params(TCCIRState *ir)
     return;
 
   uint8_t *is_stack_passed = tcc_mallocz((size_t)param_count);
+#if defined(TCC_TARGET_X86_64)
+  int x86_gp = 0, x86_xmm = 0;
+#endif
   int argno = 0;
   unsigned vfp_used = 0;
   int vfp_exhausted = 0;
-  const int hard_float = (tcc_state && tcc_state->float_abi == ARM_HARD_FLOAT && !ir->is_variadic);
+  const int hard_float = (tcc_state && TCC_FP_ARGS_IN_FP_REGS(tcc_state) && !ir->is_variadic);
   for (int vreg = 0; vreg < param_count; ++vreg)
   {
     const int encoded_vreg = TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_PARAM, vreg);
     IRLiveInterval *interval = tcc_ir_vreg_live_interval(ir, encoded_vreg);
     if (!interval)
       continue;
+#if defined(TCC_TARGET_X86_64)
+    /* SysV, as tcc_ir_register_allocation_params counts it (which runs after
+     * this): six INTEGER registers, eight xmm, and what the classifier put on
+     * the stack.  The AAPCS recount below would call the 5th and 6th integer
+     * argument stack-passed and reset their allocation. */
+    if (interval->incoming_stack)
+      is_stack_passed[vreg] = 1;
+    else if (interval->is_float && !interval->is_complex)
+      is_stack_passed[vreg] = x86_xmm++ >= 8;
+    else
+      is_stack_passed[vreg] = x86_gp++ >= 6;
+    continue;
+#endif
 
     /* A word of an HFA or _Complex argument in its VFP register, or a scalar
      * a previous tcc_ir_register_allocation_params placed there. */
@@ -1169,8 +1217,9 @@ void tcc_ir_codegen_drop_return(TCCIRState *ir)
  * Lowering the saved SValue after that reads a slot that no longer exists:
  * pico-sdk's `uint32_t zero = 0; asm("stlb %0, [%1]" :: "r"(zero), "r"(lock))`
  * loaded both operands from below SP and the RP2350 kernel bus-faulted
- * releasing a spinlock.  So a plain input whose marker now names an immediate
- * or another vreg is rebuilt from the marker.  "+" operands keep the saved
+ * releasing a spinlock.  So a plain input whose marker now names an immediate,
+ * another vreg, or a symbol address that replaced the vreg (`p = &g` folded by
+ * const_var_prop) is rebuilt from the marker.  "+" operands keep the saved
  * value (it is also where the result is written), as do memory constraints
  * (the operand is an address), and nothing is touched unless the markers are
  * all where the front end put them. */
@@ -1206,7 +1255,13 @@ static void tcc_ir_asm_inputs_from_ir(TCCIRState *ir, const TCCIRInlineAsm *ia, 
     IROperand cur = tcc_ir_op_get_src1(ir, &ir->compact_instructions[markers[nb_reads - 1 - j]]);
     const int is_imm = irop_is_immediate(cur);
     const int vr = irop_get_vreg(cur);
-    if (!is_imm && (vr < 0 || vr == vals[i].vr))
+    /* A symbol address that replaced the operand's vreg (const_var_prop folds
+     * `p = &g` into the marker) is not an immediate and has no vreg either, so
+     * it must be rebuilt from the marker too: the saved SValue then names the
+     * definition of `p`, which is gone, and the operand is read from a register
+     * or slot nobody wrote. */
+    const int is_sym_addr = irop_is_sym(cur) && !cur.is_lval;
+    if (!is_imm && !is_sym_addr && (vr < 0 || vr == vals[i].vr))
       continue;
     CType type = vals[i].type;
     iroperand_to_svalue(ir, cur, &vals[i]);
@@ -1809,9 +1864,10 @@ static void tcc_ir_codegen_backpatch_jumps(TCCIRState *ir, uint32_t *ir_to_code_
   }
 
   /* Backpatch switch table entries.
-   * Table entries are 32-bit signed PC-relative offsets with Thumb bit.
-   * Reference point is table_start (PC at the 16-bit ADD Rt,PC instruction).
-   * Formula: table[i] = (target_addr | 1) - table_start
+   * Table entries are 32-bit signed offsets relative to table_start, with the
+   * Thumb bit on ARM (the PC at the 16-bit ADD Rt,PC instruction; x86_64's
+   * dispatch adds them to the table's address).
+   * Formula: table[i] = (target_addr | TCC_FUNC_ADDR_BIAS) - table_start
    * Must happen after all code is generated so forward targets are mapped. */
   for (int t = 0; t < ir->num_switch_tables; t++)
   {
@@ -1829,7 +1885,7 @@ static void tcc_ir_codegen_backpatch_jumps(TCCIRState *ir, uint32_t *ir_to_code_
         target_addr = ir_to_code_mapping[target_ir];
       else
         target_addr = ir_to_code_mapping[ir->next_instruction_index]; /* epilogue */
-      int32_t offset = (int32_t)((target_addr | 1) - ref_point);
+      int32_t offset = (int32_t)((target_addr | TCC_FUNC_ADDR_BIAS) - ref_point);
       write32le(cur_text_section->data + entry_addr, (uint32_t)offset);
     }
   }
@@ -2058,7 +2114,14 @@ TCC_DBG_ENV_FLAG(cg_dump_ir_cg, "DUMP_IR_CG")
 /* A/B levers for the two codegen walks priced in docs/remote_smoke_speedup_plan.md. */
 TCC_DBG_ENV_FLAG(cg_keep_fwd_dry, "TCC_KEEP_FWD_DRY")
 TCC_DBG_ENV_FLAG(cg_no_rehearsal, "TCC_NO_REHEARSAL")
+/* x86_64: backward targets only (level 1) -- a NOP before a forward target
+   inside a loop runs on its fall-through path every iteration (binary_search
+   2.4x slower at level 4), where ARM can widen an instruction instead */
+#ifdef TCC_TARGET_X86_64
+TCC_DBG_ENV_INT(cg_align_loops, "TCC_ALIGN_LOOPS", 1)
+#else
 TCC_DBG_ENV_INT(cg_align_loops, "TCC_ALIGN_LOOPS", 4)
+#endif
 /* TCC_NO_FUNC_ALIGN=1: leave a literal-reading body at the 2 mod 4 start it got. */
 TCC_DBG_ENV_FLAG(cg_no_func_align, "TCC_NO_FUNC_ALIGN")
 
@@ -2070,15 +2133,43 @@ TCC_DBG_ENV_FLAG(cg_no_func_align, "TCC_NO_FUNC_ALIGN")
  * parity the functions before them happened to leave.  Only before anything
  * of the body is emitted; the pad goes with the body if it is folded
  * (function.c).  -O0 keeps its layout. */
+/* x86_64 aligns every function start (cg_word_align_start); ARM pads only a
+   body that reads a literal pool */
+#ifdef TCC_TARGET_X86_64
+#define CG_ALIGN_START_ALWAYS 1
+#else
+#define CG_ALIGN_START_ALWAYS 0
+#endif
+
 static void cg_word_align_start(void)
 {
+#ifdef TCC_TARGET_X86_64
+  /* x86_64: functions start on 16 bytes, as gcc's -O2 (.p2align 4), so the
+   * loop heads tcc_gen_machine_align_branch_target pads land where it means */
+  if (ind != func_ind || TCC_OPT(tcc_state, optimize) == 0 || tcc_state->do_debug || cg_no_func_align() ||
+      TCC_OPT(tcc_state, optimize_size))
+    return;
+  if (cur_text_section->sh_addralign < 32)
+    cur_text_section->sh_addralign = 32;
+  if (!(ind & 31))
+    return;
+  {
+    const int pad = 32 - (int)(ind & 31);
+    gen_fill_nops(pad);
+    func_ind = ind;
+    func_align_pad = pad;
+    if (tcc_state->cur_func_sym && tcc_state->cur_func_sym->c)
+      elfsym(tcc_state->cur_func_sym)->st_value = ind + TCC_FUNC_ADDR_BIAS;
+  }
+  return;
+#endif
   if (!(ind & 2) || ind != func_ind || TCC_OPT(tcc_state, optimize) == 0 || tcc_state->do_debug || cg_no_func_align())
     return;
   gen_fill_nops(2);
   func_ind = ind;
   func_align_pad = 2;
   if (tcc_state->cur_func_sym && tcc_state->cur_func_sym->c)
-    elfsym(tcc_state->cur_func_sym)->st_value = ind + 1;
+    elfsym(tcc_state->cur_func_sym)->st_value = ind + TCC_FUNC_ADDR_BIAS;
 }
 
 /* Whether a body may read a literal pool: a symbol's address, a float or
@@ -2613,6 +2704,10 @@ static bool ir_codegen_before_ret_peephole(TCCIRState *ir, int i, const IROperan
   int dest_vr = irop_get_vreg(*dest_ir);
   if (dest_vr < 0)
     return false;
+  /* A value that lives in memory (an x87 long double, a complex double) has
+   * no return register to be computed into. */
+  if (irop_is_ldouble(*dest_ir) || (dest_ir->is_complex && irop_get_btype(*dest_ir) == IROP_BTYPE_FLOAT64))
+    return false;
 
   /* Find the next non-NOP instruction.  NOPs are skipped regardless of
    * is_jump_target — a branch landing on a NOP falls through without
@@ -3062,6 +3157,55 @@ static int ir_codegen_offer_cas_branch(TCCIRState *ir, const uint8_t *branch_tar
  * in a register: a stack-resident (-O0 VAR, spilled) or address-taken value is
  * re-read by the CMP, and a store through an alias may have changed it.
  * *cmp_idx_out gets the CMP's index. */
+/* `SETIF t ; [t2 <- t] ; d <- x OR t2` with t (and t2) read nowhere else: the OR of a flag,
+ * emitted as a conditional ORR at the OR (tcc_gen_machine_or_flag_mop) while the compare's
+ * flags are still live -- only NOPs and the one copy lie between, and neither is a jump
+ * target. */
+static int ir_codegen_setif_or(TCCIRState *ir, int i, int *copy_idx, int *or_idx, IROperand *x_out)
+{
+  IRQuadCompact *sq = &ir->compact_instructions[i];
+  IROperand sd = tcc_ir_op_get_dest(ir, sq);
+  int32_t t = irop_get_vreg(sd);
+  int n = ir->next_instruction_index;
+  if (sd.is_lval || t < 0 || TCCIR_DECODE_VREG_TYPE(t) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  *copy_idx = -1;
+  int j = ir_skip_nops_forward(ir, i + 1, n);
+  if (j >= n || ir->compact_instructions[j].is_jump_target)
+    return 0;
+  IRQuadCompact *q = &ir->compact_instructions[j];
+  if (q->op == TCCIR_OP_ASSIGN)
+  {
+    IROperand cs = tcc_ir_op_get_src1(ir, q), cd = tcc_ir_op_get_dest(ir, q);
+    if (cs.is_lval || irop_get_vreg(cs) != t || cd.is_lval || !tcc_ir_vreg_has_single_use(ir, t, -1))
+      return 0;
+    t = irop_get_vreg(cd);
+    if (t < 0 || TCCIR_DECODE_VREG_TYPE(t) != TCCIR_VREG_TYPE_TEMP)
+      return 0;
+    *copy_idx = j;
+    j = ir_skip_nops_forward(ir, j + 1, n);
+    if (j >= n || ir->compact_instructions[j].is_jump_target)
+      return 0;
+    q = &ir->compact_instructions[j];
+  }
+  if (q->op != TCCIR_OP_OR || tcc_ir_barrel_shift_at(ir, q) || !tcc_ir_vreg_has_single_use(ir, t, -1))
+    return 0;
+  IROperand a = tcc_ir_op_get_src1(ir, q), b = tcc_ir_op_get_src2(ir, q), d = tcc_ir_op_get_dest(ir, q);
+  IROperand x;
+  if (!b.is_lval && irop_get_vreg(b) == t)
+    x = a;
+  else if (!a.is_lval && irop_get_vreg(a) == t)
+    x = b;
+  else
+    return 0;
+  if (irop_is_immediate(x) || irop_is_sym(x) || x.is_lval || irop_get_vreg(x) < 0 || irop_get_vreg(x) == t ||
+      d.is_lval || irop_get_btype(d) != irop_get_btype(x))
+    return 0;
+  *or_idx = j;
+  *x_out = x;
+  return 1;
+}
+
 static int ir_codegen_cmp0_fuses(TCCIRState *ir, const uint8_t *branch_target_reset, int i, IROperand dest_ir,
                                  int window, int *cmp_idx_out)
 {
@@ -3845,8 +3989,11 @@ uint32_t tcc_ir_caller_save_mask_at(TCCIRState *ir, int call_idx)
   return mask;
 }
 
+void tcc_ir_restamp_ldouble(TCCIRState *ir);
+
 void tcc_ir_codegen_generate(TCCIRState *ir)
 {
+  tcc_ir_restamp_ldouble(ir); /* passes after the allocator substitute operands too */
   /* Fusions and the caches behind them are for -O1 and up (-fpeephole).  Each is a
    * look-ahead or bookkeeping on every operation; at -O0, which wants the compile
    * done, each operation is just lowered by itself.  Not with a volatile in the
@@ -3965,8 +4112,8 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       layout.capacity = 16;
       {
         const IROperand callee = tcc_ir_get_src1(ir, i);
-        thumb_call_layout_abi_flags(&layout,
-                                    irop_get_tag(callee) == IROP_TAG_SYMREF ? irop_get_sym_ex(ir, callee) : NULL);
+        tcc_gen_machine_call_layout_abi_flags(&layout,
+                                              irop_get_tag(callee) == IROP_TAG_SYMREF ? irop_get_sym_ex(ir, callee) : NULL);
       }
 
       TCCAbiArgLoc *heap_locs = NULL;
@@ -3977,7 +4124,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         layout.capacity = argc_hint;
       }
 
-      int argc = thumb_build_call_layout_from_ir(ir, i, call_id, argc_hint, &layout, NULL, NULL);
+      int argc = tcc_gen_machine_call_layout_from_ir(ir, i, call_id, argc_hint, &layout);
       int stack = (argc > 0) ? (int)layout.stack_size : 0;
       stack = (stack + 7) & ~7; /* 8-byte align (AAPCS) */
       if (stack > max_outgoing)
@@ -4104,7 +4251,9 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
 
       if (heap_locs)
         tcc_free(heap_locs);
-      if (layout.locs != inline_locs && layout.locs)
+      /* The backend may have replaced locs with its own array (ARM does), or
+       * left heap_locs in place (x86_64): free each block once. */
+      if (layout.locs != inline_locs && layout.locs && layout.locs != heap_locs)
         tcc_free(layout.locs);
     }
     ir->call_outgoing_size = max_outgoing;
@@ -4159,6 +4308,30 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
           func_var)
         ir->leaffunc = 0;
     }
+#ifdef TCC_TARGET_ARM_THUMB
+    /* The same trade for any leaf whose prologue pushes a callee-saved
+     * register: LR rides along for free (`push {r4, lr}` is as short as
+     * `push {r4}`, and `pop {r4, pc}` replaces `pop {r4}; bx lr`), and a
+     * saved LR is a scratch register the code generator takes without a
+     * save/restore of its own.  Without it a full register file made every
+     * spilled operand borrow r0-r3 around its use: jpeg's rgb_ycc_convert
+     * stored and reloaded r1 twice per pixel. */
+    if (ir->leaffunc && !ir->tail_call_only && TCC_OPT(tcc_state, optimize) >= 1 &&
+        !tcc_ir_opt_pass_disabled("cg:leaf_lr_save"))
+    {
+      uint32_t callee_saved = (uint32_t)ir->ls.dirty_registers & 0x0FF0u;
+      if (tcc_state->text_and_data_separation)
+        callee_saved &= ~(1u << 9);
+      /* Free only with an odd count: the push keeps SP 8-byte aligned, so LR
+       * beside an even set costs a pad register too -- `push {r3-r7, lr}` for
+       * `push {r4-r7}`, two more words on every entry and exit. */
+      int ncs = 0;
+      for (uint32_t m = callee_saved; m; m &= m - 1)
+        ncs++;
+      if (ncs & 1)
+        ir->leaffunc = 0;
+    }
+#endif
 
     /* The outgoing area sits at the bottom of the frame, so every local is
      * addressed past it: one call passing 2 KB of stack arguments puts every
@@ -4230,7 +4403,14 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
    * call may reference stack-relative addresses (struct copies, spilled values)
    * that would become invalid after the teardown. */
   if (ir->tail_call_only &&
-      (stack_size > 0 || tcc_state->need_frame_pointer || tcc_state->force_frame_pointer))
+      (stack_size > 0 || tcc_state->need_frame_pointer || tcc_state->force_frame_pointer
+#ifdef TCC_TARGET_X86_64
+       /* x86_64 emits every call as a CALL inside its rbp frame, never as
+        * the branch a tail-call-only body ends in: the function must keep
+        * its epilogue (pr43835 ran into ud2 after the forwarded call). */
+       || 1
+#endif
+       ))
   {
     ir->tail_call_only = 0;
     ir->leaffunc = 0;
@@ -4629,7 +4809,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         tcc_ir_branch_tidy(ir); /* no operand cache built yet on this path */
       /* The real pass alone lays this body out: nothing measured its pool,
        * so ask its IR. */
-      if (cg_may_read_pool(ir))
+      if (CG_ALIGN_START_ALWAYS || cg_may_read_pool(ir))
         cg_word_align_start();
       if (!ir->naked)
         tcc_gen_machine_prolog(ir->leaffunc, ir->ls.dirty_registers, stack_size, extra_prologue_regs);
@@ -4767,6 +4947,9 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
                                              dry_insn_save_info};
     int codegen_skip_cmp = -1;
     int codegen_skip_select = -1; /* SUBS+IT peephole: skip this SELECT (CMP already emitted SUBS+IT+MOVNE in its slot). */
+    int codegen_or_flag = -1, codegen_or_flag_cond = 0; /* this OR is a conditional ORR (ir_codegen_setif_or) */
+    int codegen_or_flag_copy = -1;                      /* ...and this copy of the flag is not emitted */
+    IROperand codegen_or_flag_x = IROP_NONE;            /* ...ORed with this */
     int codegen_subs_subsumes_cmp = -1; /* CMP+SUB-to-SUBS peephole: this SUB emits
                                          * flag-setting and the CMP before it was skipped. */
     int codegen_cas_jumpif = -1;     /* this JUMPIF is an inline CAS loop's exits (ir_codegen_offer_cas_branch) */
@@ -5596,6 +5779,14 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       case TCCIR_OP_ADC_GEN:
       case TCCIR_OP_ADC_USE:
       {
+        if (i == codegen_or_flag)
+        {
+          IROperand od = tcc_ir_op_get_dest(ir, cq);
+          tcc_gen_machine_or_flag_mop(machine_op_from_ir(ir, &codegen_or_flag_x), machine_op_from_ir(ir, &od),
+                                      codegen_or_flag_cond);
+          codegen_or_flag = -1;
+          break;
+        }
         MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1);
         /* `and; cmp #0; b{eq,ne}` -> `ands; b{eq,ne}`, as ADD/SUB above: a
          * seqlock's odd test, `x & 1` tested by a loop's back edge where no
@@ -6616,6 +6807,11 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         break;
       case TCCIR_OP_ASSIGN:
       {
+        if (i == codegen_or_flag_copy)
+        {
+          codegen_or_flag_copy = -1;
+          break;
+        }
         MopArgs a = DECODE(.dest = 2, .src1 = 1);
 
         /* A bare immediate destination (no deref) is malformed IR: you cannot
@@ -6903,6 +7099,23 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       }
       case TCCIR_OP_SETIF:
       {
+        if (cg_peep && !tcc_ir_opt_pass_disabled("cg:or_flag"))
+        {
+          int cj, oj;
+          IROperand x;
+          if (ir_codegen_setif_or(ir, i, &cj, &oj, &x))
+          {
+            IROperand od = tcc_ir_op_get_dest(ir, &ir->compact_instructions[oj]);
+            if (tcc_gen_machine_can_or_flag(machine_op_from_ir(ir, &x), machine_op_from_ir(ir, &od)))
+            {
+              codegen_or_flag = oj;
+              codegen_or_flag_cond = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_src1(ir, cq));
+              codegen_or_flag_copy = cj;
+              codegen_or_flag_x = x;
+              break;
+            }
+          }
+        }
         MopArgs a = DECODE(.dest = 1, .src1 = 1);
         SCRATCH_WRAP(tcc_gen_machine_setif_mop(a.src1, a.dest, cq->op));
         break;
@@ -7199,7 +7412,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
 
       /* After the discovery pass, before the rehearsal: both remaining
        * passes lay out from the aligned start. */
-      if (p0_pool_entries > 0)
+      if (CG_ALIGN_START_ALWAYS || p0_pool_entries > 0)
         cg_word_align_start();
       ir->call_outgoing_base = saved_call_outgoing_base;
       ir->call_nested_save_base = saved_call_nested_save_base;

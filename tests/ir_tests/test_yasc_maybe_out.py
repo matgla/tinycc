@@ -54,6 +54,9 @@ CLEAN = {
     "early_return": "void f(?out int *v, int c)\n{\n  if (!c)\n    return;\n  *v = 1;\n}\n",
     "defined_here": TRY_GET,
     "caller_initialised": TRY_GET + "int f(int c)\n{\n  int v = 0;\n  if (try_get(&v, c))\n    return v;\n  return v;\n}\n",
+    "caller_uninitialised": TRY_GET + "int f(int c)\n{\n  int v;\n  @discard(try_get(&v, c));\n  v = 5;\n  return v;\n}\n",
+    "caller_uninitialised_out_too": TRY_GET
+    + "void set(out int *v);\nint f(int c)\n{\n  int v;\n  @discard(try_get(&v, c));\n  set(&v);\n  return v;\n}\n",
     "caller_writes_after": TRY_GET + "int f(int c)\n{\n  int v = undefined;\n  @discard(try_get(&v, c));\n  v = 5;\n  return v;\n}\n",
     "forward_maybe": TRY_GET + "void f(?out int *v, int c)\n{\n  @discard(try_get(v, c));\n}\n",
     "forward_extern": "void f(?out int *v, int c)\n{\n  @discard(try_get(v, c));\n}\n",
@@ -90,11 +93,16 @@ BAD = {
         TRY_GET + "int f(int c)\n{\n  int v = undefined;\n  @discard(try_get(&v, c));\n  return v;\n}\n",
         [(14, "'v' may be used uninitialized: yasc wants a value on every path")],
     ),
-    "uninitialised_address": (
-        TRY_GET + "int f(int c)\n{\n  int v;\n  @discard(try_get(&v, c));\n  return v;\n}\n",
+    # a plain local needs no value before a `?out` call either; it may have none after
+    "uninitialised_read_after": (
+        TRY_GET + "int f(int c)\n{\n  int v;\n  if (try_get(&v, c))\n    return v;\n  return 0;\n}\n",
+        [(14, "'v' may be used uninitialized: yasc wants a value on every path")],
+    ),
+    "uninitialised_address_elsewhere": (
+        TRY_GET + "int g(int *p);\nint f(int c)\n{\n  int v;\n  @discard(try_get(&v, c));\n  return g(&v);\n}\n",
         [
             (
-                13,
+                15,
                 "the address of 'v' is taken where it may have no value: set it first, pass it to an 'out' "
                 "parameter, or declare it '= undefined'",
             )

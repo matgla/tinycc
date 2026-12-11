@@ -139,6 +139,7 @@ int ssa_opt_cmp_offset_fold(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int ssa_opt_sccp(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int ssa_opt_load_cse(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int ssa_opt_expose_cmp_loads(TCCIRState *ir) { (void)ir; return 0; }
+int ssa_opt_expose_sym_loads(TCCIRState *ir) { (void)ir; return 0; }
 int ssa_opt_load_combine(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int tcc_ir_ssa_opt_const_string_fold(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int tcc_ir_ssa_opt_const_string_fold_flat(TCCIRState *ir) { (void)ir; return 0; }

@@ -217,7 +217,7 @@ int tcc_ir_opt_eliminate_fallthrough(TCCIRState *ir)
           if (pq->op == TCCIR_OP_FUNCCALLVAL || pq->op == TCCIR_OP_FUNCCALLVOID)
           {
             Sym *callee = tcc_ir_op_src1_sym(ir, pq);
-            const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+            const char *name = ir_opt_helper_table_name(callee);
             if (!name || (!tcc_ir_is_pure_aeabi(name) &&
                           !ir_opt_is_pure_helper_name(name) &&
                           !ir_opt_is_flag_cmp_helper_name(name)))

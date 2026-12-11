@@ -33,7 +33,14 @@
 
 #include "gen_priv.h"
 
+/* Interned slice nodes: Syms from the pools tccgen_finish frees, so
+ * yasc_slices_reset drops the list. */
 static Sym *slice_nodes;
+
+void yasc_slices_reset(void)
+{
+  slice_nodes = NULL;
+}
 
 ST_FUNC int type_is_slice(CType *type)
 {
@@ -70,8 +77,9 @@ static void slice_type(CType *type, const CType *elem, int sentinel)
 }
 
 /* `[]` (or `[:0]`) before the declaration's type: wrap what the declarator
- * built before its first function or array derivation, as `!T` (type_decl) */
-void yasc_slice_wrap(CType *type, int sentinel)
+ * built before its first function or array derivation, as `!T` (type_decl).
+ * QUALS: the slice's own const and volatile (`const []T`) */
+void yasc_slice_wrap(CType *type, int sentinel, int quals)
 {
   const int bt = type->t & VT_BTYPE;
   int align;
@@ -88,6 +96,7 @@ void yasc_slice_wrap(CType *type, int sentinel)
   }
   CType elem = *type;
   slice_type(type, &elem, sentinel);
+  type->t |= quals;
 }
 
 /* "[]T" / "[:0]T" for type_to_str */
@@ -95,7 +104,9 @@ int yasc_slice_to_str(char *buf, int buf_size, CType *type, const char *varstr)
 {
   if (!type_is_slice(type))
     return 0;
-  const char *pre = slice_sentinel(type) ? "[:0]" : "[]";
+  char pre[32];
+  snprintf(pre, sizeof pre, "%s%s%s", (type->t & VT_CONSTANT) ? "const " : "",
+           (type->t & VT_VOLATILE) ? "volatile " : "", slice_sentinel(type) ? "[:0]" : "[]");
   pstrcpy(buf, buf_size, pre);
   type_to_str(buf + strlen(pre), buf_size - (int)strlen(pre), slice_elem(type), varstr);
   return 1;
@@ -111,19 +122,22 @@ ST_FUNC void yasc_slice_misuse(void)
 
 static void as_u64(void)
 {
-  vtop->type.t = VT_LLONG | VT_UNSIGNED;
+  vtop->type.t = VT_LLONG | VT_UNSIGNED | (vtop->type.t & VT_VOLATILE);
   vtop->type.ref = NULL;
 }
 
 /* vtop: a slice -> a value both halves can be read from twice: a variable
  * stays (each read loads the same value), anything else goes to an
  * anonymous local (SSA promotes it), as ubsan_fix does for 64-bit values --
+ * a volatile one too: it is read once, or ptr and len could come apart --
  * copies of one register pair on the value stack must not each extend it. */
 static void slice_fix(void)
 {
   TCCIRState *ir = tcc_state->ir;
-  const CType t = vtop->type;
-  if ((vtop->r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && vtop->sym && !vtop->sym->a.addrtaken)
+  CType t = vtop->type;
+  t.t &= ~VT_VOLATILE;
+  if ((vtop->r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && vtop->sym && !vtop->sym->a.addrtaken &&
+      !(vtop->type.t & VT_VOLATILE))
     return;
   int vr = ir ? tcc_ir_get_vreg_var(ir) : -1;
   loc = tcc_ir_frame_alloc(loc, 8, -8);
@@ -183,6 +197,18 @@ static void array_decay(CType *elem)
 /* stack: ptr (a pointer), len (unsigned) -> a slice of type T */
 static void make_slice(CType *t)
 {
+  /* a static initializer's: no code to build it, the address is a symbol's.
+     The constant keeps both halves (c.i: the addend, the length above it),
+     init_putv writes them */
+  if ((nocode_wanted & DATA_ONLY_WANTED) && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST &&
+      (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM))
+  {
+    const uint32_t len = (uint32_t)vtop->c.i;
+    vpop();
+    vtop->c.i = (uint32_t)vtop->c.i | (uint64_t)len << 32;
+    vtop->type = *t;
+    return;
+  }
   gen_cast_s(VT_LLONG | VT_UNSIGNED);
   vpushi(32);
   gen_op(TOK_SHL);
@@ -243,11 +269,14 @@ void yasc_slice_assign(CType *dt)
   }
   if ((st->t & VT_ARRAY) && !(st->t & VT_VLA) && st->ref && st->ref->c >= 0 && elem_converts(slice_elem(dt), &st->ref->type))
   {
-    /* an array holding a string exactly (a literal: its last element its
-       only zero) gives the string; any other array all its elements */
-    int n = st->ref->c, slen;
-    const char *s = try_get_constant_string(vtop, &slen);
-    int string = s && slen + 1 == n;
+    /* a character array holding a string exactly (a literal: its last
+       element its only zero) gives the string; any other array all its
+       elements */
+    int n = st->ref->c, slen = n - 1, string = 0;
+    if ((st->ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_BYTE)
+      string = (NOSTATIC_WANTED && (vtop->r & VT_SYM) && vtop->sym && vtop->sym->v >= SYM_FIRST_ANOM &&
+                (vtop->sym->ymod & SYM_STR_LITERAL)) ||
+               (try_get_constant_string(vtop, &slen) && slen + 1 == n);
     if (slice_sentinel(dt) && !string)
       tcc_error("%s to %s: only a string literal is known to end in a zero", b1, b2);
     if (string)

@@ -66,3 +66,5 @@ Nothing locks items 1–3.
 1. Find why `barrel_shift` skips a SHL whose ADD result feeds two loads. Check whether it prefers folding into a load's register offset and gives up when there are two.
 2. Fold `ADD base, #imm` → `STORE [addr]` into `STORE [base, #imm]` for word stores whose pointer is `align(1)`. Cortex-M33 allows unaligned STR.
 3. After item 2, re-measure item 3 before considering unrolling.
+
+**Fix complexity:** M (estimate by GLM-5.4 from the report and the code it names: Three independent items: why barrel_shift.c skips a SHL feeding two loads, a new ADD+STORE fold into [base,#imm] for align(1) pointers in the ARM backend, and a re-measure; causes not isolated.)

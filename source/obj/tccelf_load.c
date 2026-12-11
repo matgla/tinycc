@@ -557,6 +557,18 @@ ST_FUNC int tcc_load_object_file(TCCState *s1, int fd, unsigned long file_offset
       {
         if (sh->sh_type != s->sh_type && strcmp(s->name, ".eh_frame"))
         {
+          /* An empty marker note typed differently by another toolchain
+           * (Fedora's crt1.o has .note.GNU-stack as NOTE, glibc's
+           * libc_nonshared.a as PROGBITS -- atexit lives there): nothing to
+           * merge, as GNU ld lets it pass. */
+          if (sh->sh_size == 0 && !strncmp(s->name, ".note", 5) &&
+              (sh->sh_type == SHT_NOTE || sh->sh_type == SHT_PROGBITS))
+          {
+#ifdef TCC_TARGET_X86_64
+            s->sh_flags |= sh->sh_flags & SHF_EXECINSTR; /* .note.GNU-stack: "x" wins */
+#endif
+            goto next;
+          }
           tcc_error_noabort("section type conflict: %s %02x <> %02x", s->name, sh->sh_type, s->sh_type);
           goto the_end;
         }
@@ -569,6 +581,12 @@ ST_FUNC int tcc_load_object_file(TCCState *s1, int fd, unsigned long file_offset
           sm_table[i].link_once = 1;
           goto next;
         }
+#ifdef TCC_TARGET_X86_64
+        /* .note.GNU-stack: an object asking for an executable stack (its
+           code builds trampolines there) asks for the whole link */
+        if (!strcmp(s->name, ".note.GNU-stack"))
+          s->sh_flags |= sh->sh_flags & SHF_EXECINSTR;
+#endif
         /* stab section tracking removed - DWARF only */
         /* Track if this section was merged (original name differs from lookup name) */
         if (sh_name != lookup_name)

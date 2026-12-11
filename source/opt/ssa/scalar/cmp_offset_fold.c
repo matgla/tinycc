@@ -175,6 +175,10 @@ int ssa_opt_cmp_offset_fold(IRSSAOptCtx *ctx)
     int is_eq_ne = (tok == 0x94 || tok == 0x95);
     if (!is_signed_cmp && !is_eq_ne)
       continue;
+    /* An order needs the offset add not to wrap; under -fwrapv `x - 1 < x` is false for INT_MIN.
+     * Equality does not: x + K != x for every non-zero int32 K, wrapped or not. */
+    if (is_signed_cmp && tcc_state && TCC_OPT(tcc_state, opt_wrapv))
+      continue;
     int result = evaluate_compare_condition(delta, 0, tok);
     if (result < 0)
       continue;

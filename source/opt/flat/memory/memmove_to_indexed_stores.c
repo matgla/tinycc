@@ -211,7 +211,7 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int is_memmove_like = ir_opt_is_memcpy_or_memmove_name(name);
@@ -469,7 +469,7 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
             (sq->op == TCCIR_OP_FUNCCALLVOID || sq->op == TCCIR_OP_FUNCCALLVAL))
         {
           Sym *ms_callee = tcc_ir_op_src1_sym(ir, sq);
-          const char *ms_name = ms_callee ? get_tok_str(ms_callee->v, NULL) : NULL;
+          const char *ms_name = ir_opt_helper_table_name(ms_callee);
           int is_memset_like = ms_name && ir_opt_name_in(ms_name, "memset\0__aeabi_memset\0");
           if (is_memset_like)
           {

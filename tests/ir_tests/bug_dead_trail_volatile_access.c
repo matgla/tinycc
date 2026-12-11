@@ -15,11 +15,15 @@
  * turned `*(volatile int *)&x` into a plain access of x (f_vcast*). */
 #include <stdio.h>
 
+#ifdef __arm__
 static volatile unsigned *const SYST_CSR = (volatile unsigned *)0xE000E010;
 static volatile unsigned *const SYST_RVR = (volatile unsigned *)0xE000E014;
 static volatile unsigned *const SYST_CVR = (volatile unsigned *)0xE000E018;
 
 #define COUNTFLAG (1u << 16)
+#else
+#include "host_countflag.h" /* the flag off the board */
+#endif
 
 /* x is read (into c), then overwritten by a volatile load and never read
  * again: the write to x is dead, the load feeding it is not. */
@@ -114,6 +118,7 @@ __attribute__((noinline)) int f_plain(int k)
   return c;
 }
 
+#ifdef __arm__
 /* Run SysTick until it has wrapped (COUNTFLAG set), then stop it: a stopped
  * timer keeps the flag until something reads the CSR. */
 static int arm_countflag(void)
@@ -138,6 +143,7 @@ static int flag_left(void)
 {
   return (*SYST_CSR & COUNTFLAG) != 0;
 }
+#endif
 
 int main(void)
 {

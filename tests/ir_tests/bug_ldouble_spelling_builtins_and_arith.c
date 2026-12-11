@@ -46,7 +46,8 @@ int main(void)
   printf("%s\n", KIND(__builtin_inf()));
   printf("%s\n", KIND(__builtin_inff()));
   printf("%s\n", KIND(d_var + 1));
-  printf("sizeof %d %d\n", (int)sizeof(ld_var + d_var), (int)sizeof(__builtin_infl()));
+  printf("sizeof %d %d\n", sizeof(ld_var + d_var) == sizeof(long double),
+         sizeof(__builtin_infl()) == sizeof(long double));
   printf("%g %g\n", (double)(ld_var + d_var), (double)__builtin_infl());
   return 0;
 }

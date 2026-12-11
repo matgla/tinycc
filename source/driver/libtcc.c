@@ -2860,17 +2860,10 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
        data relocations directly from R_ARM_ABS32 entries without
        needing the full DYN infrastructure (which breaks GOT filling
        for local symbols) */
-#elif defined(s)
-    if (s->no_pie)
-    {
-      /* Explicitly disabled via -no-pie */
-    }
-    else
-    {
-      output_type |= TCC_OUTPUT_DYN;
-    }
 #else
-    output_type |= TCC_OUTPUT_DYN;
+    /* (this was `#elif defined(s)` -- no such macro, so -no-pie was ignored) */
+    if (!s->no_pie)
+      output_type |= TCC_OUTPUT_DYN;
 #endif
   }
 #endif
@@ -3979,6 +3972,10 @@ static void tcc_safe_defaults(TCCState *s)
       /* -Wno-error=X keeps X on as a warning, as it does for one on by default */
       if ((*f & WARN_NOE) && (p->flags & (WD_ALL | WD_SAFE | WD_SAFE_ERR)))
         *f |= WARN_ON;
+      /* switched on (-Wx, -Wall, -Wextra) and nothing said of its severity:
+         an error still */
+      if (*f == WARN_ON && (p->flags & WD_SAFE_ERR))
+        *f |= WARN_ERR;
       continue;
     }
     if (p->flags & (WD_ALL | WD_SAFE))
@@ -4185,9 +4182,12 @@ static const FlagDef options_f[] = {{offsetof(TCCState, char_is_unsigned), 0, "u
                                     {offsetof(TCCState, opt_iv_strength_red), 0, "iv-strength-red"},
                                     {offsetof(TCCState, opt_loop_unroll), 0, "loop-unroll"},
                                     {offsetof(TCCState, opt_reroll), 0, "reroll-blocks"},
+                                    {offsetof(TCCState, opt_unroll_loops), 0, "unroll-loops"},
                                     {offsetof(TCCState, opt_peephole), 0, "peephole"},
                                     {offsetof(TCCState, opt_jump_threading), 0, "jump-threading"},
                                     {offsetof(TCCState, opt_vrp), 0, "vrp"},
+                                    {offsetof(TCCState, opt_wrapv), 0, "wrapv"},
+                                    {offsetof(TCCState, opt_wrapv), FD_INVERT, "strict-overflow"},
                                     {offsetof(TCCState, opt_float_narrow), 0, "float-narrow"},
                                     {offsetof(TCCState, opt_inline_functions), 0, "inline-functions"},
                                     {offsetof(TCCState, opt_inline_small), 0, "inline-small-functions"},
@@ -4527,6 +4527,9 @@ static int set_flag(TCCState *s, const FlagDef *flags, const char *name)
   /* when called with options_W, look for -W[no-]error=<option> */
   if ((flags->flags & WD_ALL) && strstart("error=", &r))
     value = value ? WARN_ON | WARN_ERR : WARN_NOE, mask = WARN_ON;
+  else if (flags == options_W && value)
+    mask = WARN_ERR | WARN_NOE; /* -Wx, -Wall, -Wextra switch it on: what -W[no-]error= or the safe
+                                   default said of its severity stands */
 
   /* -Wall and -Wextra: the entry, then the group's members after it */
   int group = 0;
@@ -4590,6 +4593,8 @@ static const char dumpmachine_str[] =
 #if defined TCC_TARGET_YasOS
     "-yasos"
 #endif
+#elif defined TCC_TARGET_X86_64
+    "x86_64-pc-linux-gnu"
 #endif
     ;
 
@@ -5340,6 +5345,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         s->opt_iv_strength_red = 1; /* IV strength reduction for array loops */
         s->opt_loop_unroll = 1;     /* Full-unroll small constant-trip-count loops */
         s->opt_reroll = 1;          /* Re-roll runs of identical macro-unrolled blocks */
+#ifdef TCC_TARGET_X86_64
+        s->opt_unroll_loops = 1;    /* Partial unroll of small runtime-trip loops; off on ARM (docs/optimizations/loop_unroll_partial.md) */
+#endif
         s->opt_inline_functions = 1; /* Inline small static/inline functions (≤100 words) */
         /* Only raise to the -O2 default when the user did not ask for a limit.
          * The old `if (limit < 100) limit = 100` force-raised, so

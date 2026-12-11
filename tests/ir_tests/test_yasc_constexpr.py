@@ -174,6 +174,44 @@ def test_c_redefining_a_header_constexpr_warns(tmp_path):
     assert proc.returncode == 0 and "LIM redefined" in proc.stderr, proc.stderr
 
 
+LIBC_LIMITS = """\
+#ifndef YASC_MODULE_LIMITS_H
+#define YASC_MODULE_LIMITS_H
+#define CHAR_BIT 8
+#define SCHAR_MAX 127
+#define INT_MAX 2147483647
+#define PATH_MAX 128
+#ifdef __TINYC__
+#pragma tcc yasc_constexpr CHAR_BIT
+#pragma tcc yasc_constexpr SCHAR_MAX
+#pragma tcc yasc_constexpr INT_MAX
+#pragma tcc yasc_constexpr PATH_MAX
+#endif
+#endif
+"""
+
+
+@pytest.mark.parametrize("yasc", [True, False], ids=["yasc", "c"])
+def test_compiler_limits_h_keeps_libc_module_constants(tmp_path, yasc):
+    """The compiler's <limits.h> include_nexts the libc one; a libc
+    <limits.h> written by a yasc module has every limit as a constexpr
+    constant, so the compiler's never #undefs or redefines them."""
+    libc = tmp_path / "libc"
+    libc.mkdir()
+    (libc / "limits.h").write_text(LIBC_LIMITS)
+    src = tmp_path / "t.c"
+    src.write_text(("#pragma yasc\n" if yasc else "") + "#include <limits.h>\n"
+                   "_Static_assert(CHAR_BIT == 8 && SCHAR_MAX == 127 && INT_MAX == 2147483647, \"limits\");\n"
+                   "int f(void) { return PATH_MAX + CHAR_BIT; }\n")
+    proc = subprocess.run(
+        [str(TCC), "-nostdinc", "-isystem", str(ROOT / "include"), "-isystem", str(libc), "-ccompat",
+         "-Wno-missing-prototypes", "-c", str(src), "-o", str(tmp_path / "t.o")],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0 and not proc.stderr, proc.stderr
+
+
 # ---- the module boundary: an exported constant crosses as its `#define` ----
 
 MODULE = """module m export public {

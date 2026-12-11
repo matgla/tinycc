@@ -1435,6 +1435,11 @@ def test_volatile_access_not_duplicated(opt):
     failures = []
     for name, insns in sorted(cases):
         mult = copies if name[0] == "r" else 1
+        # `return r07_1_0();` is a tail call: at -O2 tcc_ir_opt_tail_recursion
+        # makes the body a loop instead of expanding it -- one access a trip,
+        # one trip a level
+        if name == "r07_1_0" and opt == "-O2":
+            mult = 1
         want_loads, want_stores = (int(x) * mult for x in name.rsplit("_", 2)[1:])
         # The volatile objects are globals: a value that crosses a block at -O0 has
         # a frame slot, and its loads and stores are not theirs.
@@ -2054,6 +2059,100 @@ def test_deref_indexed_struct_arg(opt):
 
 
 @pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_indexed_store_load_forwarded(opt):
+    """`out[k] = v; ... out[k]` through a PARAM base: the read is the stored
+    value (ssa:load_cse), unless another store in between may alias it."""
+    funcs = _disassemble(_compile("indexed_store_load_fwd", extra_cflags=[opt]))
+    fwd = [m for m, _ in funcs["fwd"]]
+    assert not any(m.startswith("ldr") for m in fwd), f"{opt}: fwd reloads the stored element: {funcs['fwd']}"
+    kept = funcs["kept"]
+    assert any(m.startswith("ldr") for m, _ in kept), f"{opt}: kept lost the reload after an aliasing store: {kept}"
+
+
+@pytest.mark.parametrize("opt", ["-O2", "-Os"])
+def test_licm_mla_invariant_product(opt):
+    """`r += d0 * 7 + a[i]`: the late LICM hoists d0 * 7 out of the loop's
+    MLA; past the loop's first load nothing multiplies d0 again."""
+    fn = _disassemble(_compile("licm_mla_product", extra_cflags=[opt]))["prod"]
+    first_load = next(k for k, (m, _) in enumerate(fn) if m.startswith("ldr"))
+    body = fn[first_load:]
+    assert not any(m.startswith(("mla", "mul", "rsb")) or "lsl #3" in (o or "") for m, o in body), \
+        f"{opt}: the invariant product is still computed in the loop: {fn}"
+
+
+@pytest.mark.parametrize("opt", ["-O2", "-Os"])
+def test_tail_recursion_becomes_a_loop(opt):
+    """tcc_ir_opt_tail_recursion: `return n * f(n - 1)`, `return f(b, a % b)`
+    and two `return k + f(...)` sites are loops; mixed operators and a
+    parameter whose address is taken keep their calls."""
+    funcs = _disassemble(_compile("tail_recursion", extra_cflags=[opt]))
+    for name in ("fact", "gcd", "steps"):
+        assert not any(m == "bl" for m, _ in funcs[name]), f"{opt}: {name} still calls itself: {funcs[name]}"
+    for name in ("mixed", "addr"):
+        assert any(m == "bl" for m, _ in funcs[name]), f"{opt}: {name} lost its call: {funcs[name]}"
+    fib_calls = sum(1 for m, _ in funcs["fib"] if m == "bl")
+    if opt == "-O2":
+        assert fib_calls == 1, f"{opt}: fib keeps {fib_calls} calls, want 1: {funcs['fib']}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_soft_double_union_pun_in_registers(opt):
+    """A soft-float double read back through a union as its integer bits (and
+    the bits returned as a double) is the same register pair: no store and
+    reload through the frame."""
+    fn = _disassemble(_compile("soft_double_union_pun", extra_cflags=[opt]))["neg"]
+    assert not any("sp" in (o or "") for _, o in fn), f"{opt}: neg goes through the frame: {fn}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_u64_mask_test_and_in_place_shift(opt):
+    """ra:and64_test_half: `(x & (1ull << 52)) != 0` tests one word, no ORRS
+    of both halves; ra:tmp_into_var: `m <<= 1` in a loop has no copy."""
+    funcs = _disassemble(_compile("u64_mask_and_copy", extra_cflags=[opt]))
+    for name in ("bit52", "bit3"):
+        assert not any(m.startswith("orrs") for m, _ in funcs[name]), f"{opt}: {name} tests both words: {funcs[name]}"
+    norm = funcs["norm"]
+    adds = next(k for k, (m, o) in enumerate(norm) if m.startswith("adds") and o and o.split(",")[0].strip() == (o.split(",")[1].strip() if "," in o else ""))
+    loop = norm[adds - 2:adds + 4]
+    assert not any(m == "mov" for m, _ in loop), f"{opt}: norm copies m in its loop: {norm}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_vrp64_ranges_fold_unreachable_returns(opt):
+    """ssa:vrp 64-bit ranges: each `return 77` sits behind a test the value's
+    unsigned range decides (masks, shifts, a guarded subtract, a phi hull)."""
+    funcs = _disassemble(_compile("vrp64_ranges", extra_cflags=[opt]))
+    names = ["mask_shift", "implicit_bit_sum", "edge_shift", "guarded_sub", "phi_hull", "phi_edge32", "phi_edge64"]
+    if opt != "-Os":   # -Os shifts by a variable count through __aeabi_llsr
+        names.append("variable_shift")
+    for name in names:
+        assert not any(o and "#77" in o for _, o in funcs[name]), f"{opt}: {name} keeps the dead return: {funcs[name]}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_or_flag_is_conditional_orr(opt):
+    """cg:or_flag: `x | (a != b)` is `it ne; orrne x, #1`, not ITE + two MOVs + ORR."""
+    funcs = _disassemble(_compile("or_flag_sticky", extra_cflags=[opt]))
+    for name in ("sticky_shift", "or_ne32"):
+        fn = funcs[name]
+        assert any(m.startswith("orrne") for m, _ in fn), f"{opt}: {name} has no conditional ORR: {fn}"
+        assert not any(m == "ite" for m, _ in fn), f"{opt}: {name} still materializes the flag: {fn}"
+
+
+def _lsls_after_first_access(fn):
+    """An `lsls` below the first load/store: an index shifted for an access.
+    One above it is the preheader's end pointer of a strength-reduced walk
+    (`end = base + (n << k)`), run once."""
+    seen = False
+    for m, _ in fn:
+        if m.startswith(("ldr", "str")):
+            seen = True
+        elif m == "lsls" and seen:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
 def test_indexed_zero_offset_fuse(opt):
     """The `[addr, #0]` STORE_INDEXED/LOAD_INDEXED mem_inline emits for an
     align(1) word memcpy through a pointer fuses into the shl+add address like
@@ -2065,7 +2164,7 @@ def test_indexed_zero_offset_fuse(opt):
         assert any(m.startswith(mnem) and re.search(r"\[r\d+, r\d+, lsl #2\]", o or "")
                    for m, o in fn), \
             f"{opt}: {name} has no [Rn, Rm, lsl #2] {mnem}: {fn}"
-        assert not any(m == "lsls" for m, _ in fn), \
+        assert not _lsls_after_first_access(fn), \
         f"{opt}: {name} still shifts the index separately: {fn}"
 
 
@@ -2078,10 +2177,12 @@ def test_shifted_address_shared_use(opt):
         f"{opt}: shared forms the address with a separate shift: {funcs['shared']}"
     assert not any(m == "lsls" for m, _ in funcs["shared"]), \
         f"{opt}: shared still shifts the index separately: {funcs['shared']}"
-    assert any(m.startswith("ldr") and re.search(r"\[r\d+, r\d+, lsl #3\]", o or "")
+    # a scaled index, or the post-indexed walk IV strength reduction makes of
+    # it (`ldr r, [p], #8`: 6 cycles/element on the M33 against 8)
+    assert any(m.startswith("ldr") and re.search(r"\[r\d+, r\d+, lsl #3\]|\[r\d+\], #8", o or "")
                for m, o in funcs["single"]), \
-        f"{opt}: single has no [Rn, Rm, lsl #3] ldr: {funcs['single']}"
-    assert not any(m == "lsls" for m, _ in funcs["single"]), \
+        f"{opt}: single has no [Rn, Rm, lsl #3] or [Rn], #8 ldr: {funcs['single']}"
+    assert not _lsls_after_first_access(funcs["single"]), \
         f"{opt}: single still shifts the index separately: {funcs['single']}"
 
 
@@ -3300,3 +3401,13 @@ def test_pure_via_sret_flag_does_not_hide_nested_fn():
     us = funcs["user"]
     assert _count_mnem_regex(us, r"^bl?(\.w)?\s") == 0, f"user calls the file-scope mk: {us}"
     assert _count_mnem_regex(us, r"#100\b") == 1, f"user lost its nested mk: {us}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_slot_fold_survives_param_read(opt):
+    """A parameter read by value between a local's zero-fill and its byte
+    fields is no read through a pointer: the bytes still fold into the word
+    store (one constant word, no STRB), as in 686_dead_local_slot_memcpy_src."""
+    funcs = _disassemble(_compile("slot_fold_param_read", [opt]))
+    text = " | ".join(f"{m} {a}" for m, a in funcs["pick"])
+    assert not _count_mnem_regex(funcs["pick"], r"^strb"), text
