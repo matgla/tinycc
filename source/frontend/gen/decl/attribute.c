@@ -635,7 +635,7 @@ ST_FUNC int tcc_attribute_supported(int t)
 /* Parse __attribute__((...)) GNUC extension. */
 void parse_attribute(AttributeDef *ad)
 {
-  int t, n;
+  int t, n, a;
   char *astr;
 
 redo:
@@ -737,9 +737,13 @@ redo:
       {
         n = MAX_ALIGN;
       }
-      ad->a.aligned = exact_log2p1(n);
-      if (n != 1 << (ad->a.aligned - 1))
+      /* A repeated aligned() may only raise the recorded alignment: gcc and
+         clang keep the largest (docs/bugs/aligned-attribute-repeated-last-wins.md). */
+      a = exact_log2p1(n);
+      if (n != 1 << (a - 1))
         tcc_error("alignment of %d is larger than implemented", n);
+      if (a > ad->a.aligned)
+        ad->a.aligned = a;
       break;
     case TOK_PACKED1:
     case TOK_PACKED2:
