@@ -2039,7 +2039,7 @@ static void thumb_adr_opcode(TCCState *s1, int token)
     if (asm_sym_here(esym))
     {
       int aligned_ind = ind & -4;
-      jump_addr = esym->st_value - aligned_ind - 4;
+      jump_addr = e.v + esym->st_value - aligned_ind - 4;
     }
     else
     {
@@ -2378,7 +2378,7 @@ static thumb_opcode thumb_single_memory_transfer_literal_opcode(TCCState *s1, in
     if (asm_sym_here(esym))
     {
       int aligned_ind = ind & -4;
-      jump_addr = esym->st_value - aligned_ind - 4;
+      jump_addr = e.v + esym->st_value - aligned_ind - 4;
     }
     else
     {
@@ -2459,7 +2459,7 @@ static thumb_opcode thumb_cache_preload_opcode(TCCState *s1, int token)
       if (asm_sym_here(esym))
       {
         int aligned_ind = ind & -4;
-        jump_addr = esym->st_value - aligned_ind - 4;
+        jump_addr = e.v + esym->st_value - aligned_ind - 4;
       }
       else
       {

@@ -1,6 +1,6 @@
 # asm `adr` / `ldr` literal to an already-defined `label+N` drops the N
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-08 (Sonnet review of `relocate`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** ready to verify · **Severity:** correctness (miscompile) · **Found:** 2026-12-08 (Sonnet review of `relocate`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 A backward PC-relative reference `5b + 4` addresses `5:`. The forward form is right (`out/fwd.c`).
@@ -55,3 +55,27 @@ none
 Add `e.v` in the three places, as the b/bl path does (`e.v + esym->st_value`).
 
 **Fix complexity:** S
+
+## Fix (ready to verify)
+
+- Problem: the three `asm_sym_here` branches in `source/backend/arch/arm/thumb/arm-thumb-asm.c`
+  (`thumb_adr_opcode`, `thumb_single_memory_transfer_literal_opcode`, `thumb_cache_preload_opcode`)
+  computed `jump_addr = esym->st_value - aligned_ind - 4` without the expression's addend `e.v`,
+  so a backward PC-relative reference `5b + N` to an already-defined label addressed `5:` instead of
+  `5: + N` (both loads read the word at the label).
+- Change: add `e.v` in all three places — `jump_addr = e.v + esym->st_value - aligned_ind - 4;` —
+  the same addend the b/bl path uses (`e.v + esym->st_value`). Forward references keep their
+  greloca / `R_ARM_THM_PC12` path, which already carried the addend; no-addend references are
+  unchanged (`e.v == 0`).
+- Test: tests/ir_tests/1003_asm_backward_sym_addend_ldr_adr.c (fails on the unfixed compiler at
+  -O0, -O1, -O2, -Os: `1111 900` vs expected `3322 900`). Its second function keeps the shapes that
+  were already correct — backward without addend, forward with and without addend — and passes on
+  the base, so a too-broad fix shows too.
+- Code size: finish.py totals -O1 7289802 -> 7289802 (+0, +0.000%), -O2 6214502 -> 6214502
+  (+0, +0.000%), -Os 6053738 -> 6053738 (+0, +0.000%); no function grew. The 9 "new" functions
+  finish.py lists are the new test file's own (three functions at three -O levels), absent from the
+  base CSV, hence outside the totals.
+- Not covered: forward `adr` to a not-yet-defined label computes a wrong PC immediate — a separate
+  known bug, docs/bugs/thumb-adr-forward-label-wrong-pc-immediate.md. The `pld`/`pli` literal form
+  shares the fixed branch (the report lists it as by-reading-only) but the new test does not execute
+  it; the full suite passes with it.

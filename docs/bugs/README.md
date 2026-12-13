@@ -317,7 +317,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ra_split_insert leaves computed-goto (IJUMP) target indices unremapped when it inserts spill-split copies](ra-split-insert-ijump-target-unremapped.md) (-O1 up)
 - [asm `cbz`/`cbnz` to a forward `label+N` drops the N (assembler stores no addend, R_ARM_THM_JUMP6 reads none)](asm-cbz-forward-label-addend-dropped.md) (every level)
 - [R_ARM_THM_PC12 literal load from a Thumb function symbol keeps the Thumb bit: reads one byte late](thm-pc12-literal-load-keeps-thumb-bit.md) (every level)
-- [asm `adr`/`ldr` literal to an already-defined `label+N` drops the N](asm-backward-adr-ldr-label-addend-dropped.md) (every level)
+- [asm `adr`/`ldr` literal to an already-defined `label+N` drops the N](asm-backward-adr-ldr-label-addend-dropped.md) (every level) (ready to verify)
 - [x86_64 inline asm rejects the SSE register constraint `x`](inline-asm-x86-x-constraint-rejected.md) (every level)
 - [x86_64 ssa:sum_idiom: a goto into the first body slot of a top-tested loop bypasses the exit test; entered with i >= bound the trip is lost](sum-idiom-jump-into-body-drops-trip.md) (-O2 only (x86_64))
 - [x86_64 ssa:sum_idiom NOPs the loop's CMP/JUMPIF although an outside goto targets the test: the loop is skipped](sum-idiom-jump-into-loop-test-skips-loop.md) (-O2 only (x86_64))
