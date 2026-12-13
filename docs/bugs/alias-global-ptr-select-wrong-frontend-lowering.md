@@ -209,3 +209,13 @@ int main(void)
     return 0;
 }
 ```
+
+## Rejected fix attempt (batch q30, 2026-12-13)
+
+- run `q30`: hidden tests 4/4, new suite failures 0, commits 1 (`~/bench-work/tinycc-agent/alias_global_ptr_selec/runs/q30/`)
+- run `q30-refix`: hidden tests 4/4, new suite failures 0, commits 2 (`~/bench-work/tinycc-agent/alias_global_ptr_selec/runs/q30-refix/`)
+- judge (Flash-Next 3.8) 2026-12-13 20:25:42: REJECTED: source/frontend/gen/sym/attr_merge.c:resolve_alias_symbol is modified to defer SHN_COMMON aliases, and the commit explicitly also fixes the separate report alias-of-tentative-variable-is-a-new-object.md (its scalar tentative alias case int gs; extern int gsali __attribute__((alias('gs'))); ... is included in the new test), so it fixes a sibling bug in the same commit rather than only the reported pointer-select bug.
+- judge (Flash-Next 3.8) 2026-12-13 22:03:03: REJECTED: Out of scope: source/frontend/gen/sym/attr_merge.c:resolve_alias_symbol and source/frontend/gen/init/alloc.c:finalize_tentative_definitions are changed to also fix the separate reports alias-of-tentative-variable-is-a-new-object.md and alias-of-tentative-under-fcommon-still-second-object.md (e.g. the scalar program int g; extern int a __attribute__((alias(g)));), not only the reported unsigned int *volatile p = c ? ali : tgt; bug.
+- verdict: drop: rejected by the judge again after its refix: Out of scope: source/frontend/gen/sym/attr_merge.c:resolve_alias_symbol and source/frontend/gen/init/alloc.c:finalize_tentative_definitions are changed to also fix the separate reports alias-of-tentat
+
+A new fix must answer the rejection above, not only pass the hidden tests.
