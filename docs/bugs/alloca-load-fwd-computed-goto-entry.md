@@ -1,6 +1,6 @@
 # tcc_ir_opt_alloca_load_fwd folds a VLA base slot into a vreg although a label that only `goto *p` reaches sits between the SP_SAVE and the LOAD
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (review of `tcc_ir_opt_alloca_load_fwd`) · **Reported by:** MiniMax-M4
+**Status:** ready to verify · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (review of `tcc_ir_opt_alloca_load_fwd`) · **Reported by:** MiniMax-M4
 
 ## Summary
 
@@ -96,3 +96,28 @@ Either bail out of the whole pass for a function that contains a computed goto
 refuse the rewrite when any label noted with `tcc_ir_label_note` resolves to an instruction index in `(i, j]`.
 
 **Fix complexity:** S
+
+## Fix (ready to verify)
+
+- Problem: `tcc_ir_opt_alloca_load_fwd` folds `VLA_SP_SAVE slot; LOAD v <- slot` into `VLA_SP_SAVE v` +
+  NOP and refuses only when the LOAD (or a NOP in between) carries `is_jump_target`, but a label that only
+  `goto *p` reaches is never marked, so a computed goto into the middle of the pair went unchecked and the
+  folded vreg was undefined at that entry.
+- Change: the precise variant of the Likely fix. For a function containing an IJUMP
+  (`ir_opt_fn_features(ir) & IR_FN_IJUMP`), sync the recorded label indices once (`tcc_ir_label_sync`, the
+  same `label_pos` data the CFG builder uses to place computed-goto block entries, `source/ir/cfg.c`) and skip
+  the rewrite when any label resolves to an instruction index in `(i, j]`. Functions without an IJUMP keep the
+  previous checks unchanged: every label they can reach is named by a JUMP/JUMPIF, a switch or an asm goto,
+  which set `is_jump_target`. A first attempt that bailed out of the whole pass on any IJUMP (as
+  `tcc_ir_opt_dead_vla_struct_elim` does) grew `main` of `tests/ir_tests/812_fuzz_hazard_profile_seed233.c`
+  by +24 B at every level where the old binary was right, so the per-pair window check replaced it.
+- Test: tests/ir_tests/1007_alloca_load_fwd_computed_goto_entry.c — the report's reproducer kept verbatim;
+  fails on the unfixed compiler at -O1, -O2 and -Os (prints 101 instead of 2), passes at all four levels on
+  the fixed one. A neighbour function without a computed goto checks the fold still fires where it is correct.
+- Code size: finish.py totals -O1 7289802 -> 7289802 (+0), -O2 6214502 -> 6214502 (+0),
+  -Os 6053738 -> 6053738 (+0); no function grew (finish.py: "no function grew").
+- Not covered: this report cross-references `alloca-load-fwd-nop-jump-target.md` (the `p07_nop_jump_target.c`
+  NOP variant), which was not in docs/bugs; it is now filed as
+  docs/bugs/alloca-load-fwd-nop-jump-target.md (found by reading, reproducer not in the tree). The window
+  check also blocks a label that resolves to a NOP inside the window, so the variant is likely covered, but
+  the p07 program itself was not verified.

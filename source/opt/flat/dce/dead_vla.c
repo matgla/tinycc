@@ -465,6 +465,18 @@ int tcc_ir_opt_alloca_load_fwd(TCCIRState *ir)
   if (n == 0)
     return 0;
 
+  /* A computed goto (goto *p) lands on a label that backpatching never marks
+   * is_jump_target, so a label can be an entry between the SP_SAVE and the
+   * LOAD that the flag checks below cannot see (a computed goto enters at a
+   * label no jump names, as the CFG builder treats it, ir/cfg.c).  Sync the
+   * label indices once and check each candidate pair's window against them.
+   * Functions without an IJUMP keep the existing checks: every label they can
+   * reach is named by a jump, a switch or an asm goto, which set the flag.
+   * (docs/bugs/alloca-load-fwd-computed-goto-entry.md) */
+  int has_ijump = (ir_opt_fn_features(ir) & IR_FN_IJUMP) != 0;
+  if (has_ijump)
+    tcc_ir_label_sync(ir);
+
   int changes = 0;
   for (int i = 0; i < n; i++)
   {
@@ -493,6 +505,21 @@ int tcc_ir_opt_alloca_load_fwd(TCCIRState *ir)
       continue;
     if (ld->is_jump_target)
       continue;
+
+    /* A label resolving into (i, j] is an entry the checks above cannot see:
+     * control would reach the window without running the SP_SAVE, and the
+     * folded vreg would be undefined there. */
+    if (has_ijump)
+    {
+      int blocked = 0;
+      for (int k = 0; k < ir->label_count && !blocked; k++)
+      {
+        int p = ir->label_pos[IR_LABEL_WORDS * k + 1];
+        blocked = p > i && p <= j;
+      }
+      if (blocked)
+        continue;
+    }
 
     IROperand ld_src = tcc_ir_op_get_src1(ir, ld);
     IROperand ld_dest = tcc_ir_op_get_dest(ir, ld);
