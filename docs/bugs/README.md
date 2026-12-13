@@ -104,7 +104,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A full-width bit-field loses VT_BITFIELD under #pragma pack or a packed attribute after }, so it is byte-aligned](full-width-bitfield-ignores-pragma-pack-and-trailing-packed.md) (every level)
 - [An inline asm output to a char, short or bit-field lvalue is stored as a whole 32-bit word](asm-output-narrow-lvalue-stored-as-word.md) (every level (nar.c); -O0 only for mc2.c)
 - [asm goto with outputs: the output is stored only on the fall-through path, not on the label edge](asm-goto-output-not-stored-on-jump-edge.md) (every level)
-- [`.balign`/`.align`/`.p2align` in a code section pad with 0x0000 (`movs r0, r0`), clobbering flags](asm-balign-pads-code-with-zeros.md) (every level (depends on code offset; -O1 up in the reproducer))
+- [`.balign`/`.align`/`.p2align` in a code section pad with 0x0000 (`movs r0, r0`), clobbering flags](asm-balign-pads-code-with-zeros.md) (every level (depends on code offset; -O1 up in the reproducer)) (ready to verify)
 - [#line N "name": escape sequences in the file name are kept, so __FILE__ has doubled backslashes](line-directive-filename-escapes-not-processed.md) (every level (preprocessor))
 - [tccpp: _Pragma("pop_macro") in a replacement list acts after the rest of the list is expanded (prints 2, hosts 1)](pragma-operator-in-macro-acts-after-whole-list-expanded.md) (every level)
 - [In #if, a hex/octal constant above INT_MAX is unsigned: -1 < 0x80000000 is false](pp-hex-octal-constant-over-int-max-unsigned.md) (every level)
@@ -633,6 +633,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [The C header macro of a builtin alias casts to a type that contains `view`: C cannot compile it](yasc-alias-c-header-cast-has-view.md) (front end)
 - [The C header macro of an alias whose parameter has the target's name replaces the callee (`#define f(sub) sub(sub)`)](yasc-alias-c-header-param-named-like-target.md) (front end)
 - [licm_global_load runs a guarded out-of-bounds read of a global in front of the loop, and the program faults](licm-global-load-speculates-out-of-bounds-read.md) (-O1 up)
+- [`.balign`/`.align`/`.p2align` in a code section pad with the Thumb nop encoding (0xbf00) on the non-Thumb targets too (x86_64-tcc needs 0x90, ARM mode 0xe1a00000)](asm-balign-code-pad-non-thumb-targets.md) (found by reading; non-Thumb targets)
 
 ## Open reports — found by the formal checks (2026-12-02)
 

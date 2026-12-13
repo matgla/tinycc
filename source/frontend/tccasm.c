@@ -661,7 +661,7 @@ static void asm_skip_conditional(int to_else)
 
 static void asm_parse_directive(TCCState *s1, int global)
 {
-  int n, offset, v, size, tok1;
+  int n, offset, v, size, tok1, nop_pad = 0;
   Section *sec;
   uint8_t *ptr;
 
@@ -712,6 +712,15 @@ static void asm_parse_directive(TCCState *s1, int global)
       next();
       v = asm_int_expr(s1);
     }
+    else if ((tok1 == TOK_ASMDIR_align || tok1 == TOK_ASMDIR_balign) &&
+             (sec->sh_flags & SHF_EXECINSTR))
+    {
+      /* No fill value and an executable section: pad with nop, not zero.
+         0x0000 executes as movs r0, r0 and clobbers the flags; GAS pads
+         Thumb code with nop (0xbf00).  .skip/.space/.org and an explicit
+         fill keep their zero fill. */
+      nop_pad = 1;
+    }
   zero_pad:
     if (sec->sh_type != SHT_NOBITS)
     {
@@ -719,7 +728,19 @@ static void asm_parse_directive(TCCState *s1, int global)
       ptr = section_ptr_add(sec, size);
       if (ptr != NULL)
       {
-        memset(ptr, v, size);
+        if (nop_pad)
+        {
+          int i = 0;
+          if (size > 0 && (ind & 1))
+            ptr[i++] = 0;  /* keep the nops halfword aligned */
+          for (; i + 1 < size; i += 2)
+          {
+            ptr[i] = 0x00;
+            ptr[i + 1] = 0xbf;
+          }
+        }
+        else
+          memset(ptr, v, size);
       }
     }
     ind += size;

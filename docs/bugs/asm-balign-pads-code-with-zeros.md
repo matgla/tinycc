@@ -1,6 +1,6 @@
 # `.balign`/`.align`/`.p2align` in a code section pad with zero bytes, which execute as `movs r0, r0` and clobber the flags
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-07 (Sonnet review of `asm_parse_directive`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** ready to verify · **Severity:** correctness (miscompile) · **Found:** 2026-12-07 (Sonnet review of `asm_parse_directive`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 An alignment directive without a fill value, in an executable section, writes 0x00 bytes. In Thumb 0x0000 is
@@ -57,3 +57,24 @@ For align/balign/p2align with no fill argument in an `SHF_EXECINSTR` section, em
 first if `ind` is odd). Leave `.skip`, `.space`, `.org` and explicit fills as they are.
 
 **Fix complexity:** S
+
+## Fix (ready to verify)
+
+- Problem: `asm_parse_directive` (source/frontend/tccasm.c) filled every alignment padding without an explicit fill
+  value with 0x00 bytes, executable sections included. In Thumb 0x0000 executes as `movs r0, r0`: it sets N and Z from
+  r0, so flags living across the directive are lost and the following conditional branch goes the wrong way.
+- Change: `.align`/`.balign`/`.p2align` with no fill argument in a section with `SHF_EXECINSTR` now pad with Thumb
+  `nop` (`0xbf00` halfwords, one `0x00` byte first when `ind` is odd so the nops stay halfword aligned), like GAS.
+  `.skip`/`.space`/`.org`, explicit fill values and non-executable sections keep their zero fill; `size == 0`
+  (`.balign 1`, already aligned) writes nothing.
+- Test: tests/ir_tests/1007_asm_balign_pads_code_with_zeros.c — the report's reproducer unchanged (fails on the
+  unfixed compiler at -O1, -O2, -Os; -O0 passes there because the reproducer's code lands so that no padding is
+  emitted) plus a neighbouring case: `.balign` with no fill in a data section still pads with zero bytes.
+- Code size: finish.py totals -O1 7289802 -> 7289802 (+0), -O2 6214502 -> 6214502 (+0), -Os 6053738 -> 6053738 (+0);
+  no existing function grew (the 4 "new" functions are the new regression test's own). The fix only changes padding
+  bytes the assembler emits, never generated code.
+- Not covered: the fix hardcodes the Thumb nop encoding, as the report's likely fix says. On this tree's non-Thumb
+  target configurations (x86_64-tcc, the legacy ARM-mode DEF variants) code-section padding now gets `0xbf00`, which
+  is wrong there just as zero was — reported separately as
+  docs/bugs/asm-balign-code-pad-non-thumb-targets.md. `.org`/`.skip`/`.space` keep zero fill per the report (GAS
+  zero-fills those too).

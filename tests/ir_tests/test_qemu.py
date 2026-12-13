@@ -2635,6 +2635,7 @@ TEST_FILES = [
     ("1007_alloca_load_fwd_computed_goto_entry.c", 0),
     ("1007_alloca_size_not_converted.c", 0),
     ("1003_asm_backward_sym_addend_ldr_adr.c", 0),
+    ("1007_asm_balign_pads_code_with_zeros.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
