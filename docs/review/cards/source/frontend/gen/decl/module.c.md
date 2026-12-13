@@ -44,50 +44,60 @@
 
 - hash: 003bf2300e
 - status: draft
-- report: alias-target-shadowed-by-local.md, alias-redeclaration-silently-ignored.md, yasc-alias-of-token-alias-undefined-symbol.md, yasc-alias-target-shadowed-by-local.md, yasc-alias-redeclaration-silently-ignored.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: returns-twice-attribute-ignored-name-list.md, yasc-alias-comment-read-as-target.md, yasc-alias-drops-nullability-for-importers.md, yasc-alias-c-header-calls-asm-label.md, yasc-alias-c-header-cast-has-view.md, yasc-alias-c-header-param-named-like-target.md, yasc-alias-of-token-alias-undefined-symbol.md, yasc-alias-redeclaration-silently-ignored.md, yasc-alias-target-shadowed-by-local.md, yasc-alias-variadic-arg-not-converted.md, prune-drops-static-named-only-through-yasc-alias.md, yasc-alias-call-splits-at-comma-in-conditional.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: reports
 
-**Says.**  Reads `= TARGET[(args)]` of an `alias`, checks it, and makes the name either share the target's symbol (`ad->asm_label`) or read as the target token at each use; for an exported alias it builds the C macro text.
+**Says.**  Reads `= TARGET` after an alias declarator, checks it, and gives the alias the target's linker symbol or a token alias, plus the C header macro when exported.
 
 **Needs.**
-1. The target token means at every use what it meant at the declaration.
-2. A name sharing a symbol shares one that is really emitted, including when the target is itself an alias.
-3. A redeclaration of the alias name agrees with the earlier meaning.
-4. Types agree: return, and each argument after reordering.
-5. The argument list names each parameter once, and its indices stay in bounds.
-6. Reordered arguments are each evaluated once and stay one argument each.
-7. Builtin arguments without a declaration are converted as a call would convert them.
-8. The target's own asm label is carried over.
-9. A static target gets no external reference.
-10. The C header macro calls the same function (no parameter name may capture the target name).
-11. An exported alias does not name a private symbol.
+1. The alias is at file scope, is not a typedef or inline, and has a function declarator (word and attribute forms aside).
+2. Every parameter is named and there are at most YASC_BORROWS_MAX_PARAMS of them.
+3. The word or attribute form is told apart, and its text taken, from the code of this declaration only.
+4. The argument list passes each parameter once.
+5. The alias's C types agree with the target's, argument by argument with a list.
+6. The alias's yasc contract (`?`, ownership) agrees with the target's.
+7. A call of the alias behaves as a call of the target, including every rule keyed on the target's name.
+8. The shared symbol is one that will exist: not static, not a token alias, emitted if inline.
+9. An exported alias does not name a private function.
+10. A builtin's arguments are converted as a call of the alias would convert them.
+11. The C header macro names something C declares.
+12. The C header macro's cast types are valid C.
+13. A second alias of the name, or a local named like the target, does not change the meaning.
+14. A C header macro parameter does not capture the target's name.
 
 **Checked by.**
-1. NOTHING (broken: alias-target-shadowed-by-local.md)
-2. NOTHING (broken for token-alias intermediates: yasc-alias-of-token-alias-undefined-symbol.md)
-3. NOTHING (module.c:1591 compares the target only; broken: alias-redeclaration-silently-ignored.md)
-4. module.c:2874, 2883, 2891, 2898
-5. module.c:2796, 2837, 2840, 2851
-6. module.c: yasc_tok_alias_use (parenthesizes each argument, errors on a wrong count)
-7. module.c:2929
-8. module.c:2909
-9. module.c:2905 (direct static target only)
-10. NOTHING
-11. module.c:2901
+1. 2754, 2782-2787
+2. 2794, 2796
+3. NOTHING (yasc-alias-comment-read-as-target.md)
+4. 2835-2854
+5. 2874, 2883-2899 (`generic` skips it by design; an undeclared builtin has nothing to compare, its result type is the builtin's, as documented)
+6. NOTHING for `?` (yasc-alias-drops-nullability-for-importers.md); ownership words: 2874
+7. NOTHING (second way of returns-twice-attribute-ignored-name-list.md)
+8. static: 2905; token alias: NOTHING (known report); non-static inline: the program ran correctly, no line here
+9. 2901
+10. 2920-2932; a target's `...`: NOTHING (known report)
+11. NOTHING for asm labels (yasc-alias-c-header-calls-asm-label.md)
+12. NOTHING (yasc-alias-c-header-cast-has-view.md)
+13. NOTHING (known reports)
+14. NOTHING (yasc-alias-c-header-param-named-like-target.md)
 
 **Tried.**
-- 1: shadow.c, shadow2.c: o0; param.c: rejected with "function pointer expected".
-- 2: chain.c (alias of a mapped alias), chainst.c (alias of an alias of a static): link fails, "undefined symbol". asm.c (alias of a symbol alias with an asm label): same.
-- 3: dup.c, dupself.c: o0 against the stated expectation.
-- 6: nested.c (nested call, compound literal): the "o0" is my own wrong expectation (6); tcc's 8 is correct. At -O1 nested.c fails to link (`undefined symbol 'px'`: the static target of `xp` is pruned), the static-target pruning bug reported by the batch packs module__yasc_tok_alias_add / module__yasc_tok_alias_use (verifier).
-- 7: casts.c did not compile (declared builtin, types must match): the cast path (2920-2933) was not run.
-- 10: nothing run.
+- 7: sjr.yc (alias of setjmp): hit at -O1, -O2, -Os; sjc.yc, sjd.yc, sj.yc: same.
+- 3: cm.yc: o0; cm_rej.yc: error (the same report); cm_ctl.yc, without the comment: missed, prints 8.
+- 6: nul.yc (diag): o0, the missing diagnostic; nm.yc + nu.yc / nuc.yc compiled directly.
+- 11, 12, 14: hm.yc, hc.yc, hc2.yc, pn.yc: headers written with -fmodule-header, then read by gcc and armv8m-tcc -ccompat (not judged; plain armv8m-tcc imports the module and never reads the macro).
+- 4, 5, 8, 10: v_args.yc (reordered arguments, variadic, `auto`, declared and undeclared builtin, `@assert`, static target, attribute alias): same, 99 of 161 lines ran.
+- Non-static `inline` target called through the alias (inl.yc): same.
+- Alias dropping `drop ... owned` or adding an `owned` result (own2.yc, own.yc): refused.
+- Alias dropping `?` used inside the declaring unit (same.yc): the target's `?` still applies; only importers lose it.
+- `alias ... = __atomic_load_n;` (atom.yc): "not declared". Not reported: the docs define builtins as `__builtin_*` and `alloca`.
 
 **Open.**
-- Condition 2: chain.c and chainst.c are valid programs that fail to link at every level; filed by the verifier as yasc-alias-of-token-alias-undefined-symbol.md.
-- Condition 10, from reading only: lines 2950-2972 emit `#define f(sub) sub(sub)` for a parameter named like the target, so the macro parameter replaces the callee.
-- Not run: C header text (2938-2982), builtin casts, `auto`, `@assert`, word and attribute aliases, module export checks.
+- Not run: 2806-2807 (`constexpr if`), the error branches of the argument list (2828-2863), 2884-2895 (argument type and count errors).
+- Whether two modules' builtin-alias cast typedefs (`__yasc_alias_%d_%d`) can collide.
+- Targets declared without a prototype (2874-2901), and types longer than the 256-byte `buf1`, `buf2` and `tb`, were not tried.
+- The header lines (2936-2982) never run under the judge; the direct compiler runs above cover the plain, cast and asm-label forms, not a reordered or variadic one.
 
 ## `yasc_import`
 

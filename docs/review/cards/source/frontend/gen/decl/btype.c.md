@@ -2,57 +2,66 @@
 
 ## `parse_btype_body`
 
-- hash: 9d7b4eadeb
+- hash: adb308a012
 - status: draft
-- report: mode-qi-int-takes-plain-char-unsignedness.md, alignas-last-specifier-wins-not-strictest.md, alignof-of-local-ignores-declared-alignment.md, typeof-array-qualifier-written-before-stays-on-array.md, vector-size-qualifier-goes-to-element.md, packed-enum-attribute-ignored.md, vla-address-of-gives-slot-address.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: bitint-width-then-unsigned-rejected.md, plain-complex-is-complex-int.md, typedef-aligned-applies-to-pointer.md, typeof-typedef-loses-alignment.md, mode-before-long-or-typedef-name-lost.md, yasc-errunion-slice-prefixes-drop-each-other.md, overaligned-local-slot-not-aligned.md, mode-qi-int-takes-plain-char-unsignedness.md, alignas-last-specifier-wins-not-strictest.md, alignof-of-local-ignores-declared-alignment.md, typeof-array-qualifier-written-before-stays-on-array.md, vector-size-qualifier-goes-to-element.md, packed-enum-attribute-ignored.md, vla-address-of-gives-slot-address.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: reports
 
-**Says.**  Reads the declaration specifiers into `type` and `ad`, and returns non-zero if it consumed any.
+**Says.**  Reads a run of declaration specifiers into `type` and `ad` and returns whether there was any.
 
 **Needs.**
-1. Specifiers give the same type in any order.
-2. signed/unsigned conflicts are rejected, and only real conflicts.
-3. Only plain `char` takes the target's unsignedness.
-4. `mode()` sets the width and keeps the signedness, wherever it is written.
-5. Of several alignment specifiers the strictest wins, and `_Alignas(0)` does nothing.
-6. Qualifiers on an array type (typedef, typeof) reach the element, without altering the shared typedef.
-7. Qualifiers on a `vector_size` type qualify the vector, and storage class is kept.
-8. A typedef name is a type only if no type specifier came before it, and a label is not a type.
-9. Storage classes do not leak from typeof/_Atomic(T), and conflicting ones are rejected.
-10. A `_BitInt` container follows the final signedness.
+1. Base type words give the same type in any order.
+2. `signed` with `unsigned` is refused, and nothing else is refused as that.
+3. `_Complex` takes the written base type, or double when none is written.
+4. Qualifiers written before or after an array typedef or `typeof` go to the element, on a copy.
+5. A typedef name is read as a type only when no type specifier came before it.
+6. The typedef's attributes reach the declaration only as far as they belong to the declared type.
+7. A type name inside `typeof` / `_Atomic()` keeps everything the type had.
+8. `mode` decides the final basic type wherever it stands.
+9. Plain `char` gets the target's signedness; `signed char` and `_BitInt` do not.
+10. Storage classes written before or after the type survive; two different ones are refused.
+11. `vector_size` wraps the finished base type once and keeps the storage flags.
+12. yasc words are keywords only in yasc files and only in their positions.
+13. yasc prefixes (`[]`, `!`) keep what the inner type said.
 
 **Checked by.**
-1. 212-224, 242-254, 321 (valid orders tried); `_BitInt` before `unsigned` is broken, see 2.
-2. 437, 465. Wrong for `_BitInt(N) unsigned`: bitint_type() puts VT_DEFSIGN in t (291), so 465 sees "signed".
-3. 901 tests only the absence of VT_DEFSIGN. Wrong for `int __attribute__((mode(QI)))`.
-4. 504-508, broken together with 901.
-5. NOTHING (239 overwrites).
-6. 871-875 for typedef, 39-43 for a qualifier written after. NOTHING for a qualifier written before typeof(array) (356-358, 225-226).
-7. 938-941 keeps storage only. NOTHING for qualifiers: 939 passes them to the element.
-8. 818, 851, 855.
-9. 387, 533, 485.
-10. 908-913.
+1. 214, 221, 242-253, 321-323, 358-366
+2. 451, 479 (479 also refuses `_BitInt(N) unsigned`: report)
+3. 299, 226 for a written base; NOTHING for none (report)
+4. 423, 444 via `parse_btype_qualify` 39-44, 888-889; qualifiers before `typeof`: typeof-array-qualifier-written-before-stays-on-array.md
+5. 832-833, 865-866
+6. NOTHING (892: report)
+7. NOTHING (551: report)
+8. NOTHING (226, 884: report; variables repaired by `decl.c: decl`)
+9. 915 (`signed` sets VT_DEFSIGN at 453); wrong for a `mode(QI)` int: mode-qi-int-takes-plain-char-unsignedness.md
+10. 499, 885-886, 547, 401
+11. 950-955 (qualifiers: vector-size-qualifier-goes-to-element.md)
+12. 650, 691, 711, 783, 821 (by reading; hardly run)
+13. NOTHING (149-159, 124-129: report)
 
-**Tried.**  One line per judged program (out/). "o0" means tcc -O0 already differs from the hosts: not a "hit", so no report file. "same" does not prove a condition.
-- bitu.c (2): error, not judged further: `_BitInt(7) unsigned c` gives "signed and unsigned modifier"; gcc -std=c2x prints 100.
-- b.c (3, 4): o0. The only differing line is `int __attribute__((mode(QI))) q = -1` (255, host -1); its enum and `mode` before typedef lines match. Report mode-qi-int-takes-plain-char-unsignedness.md.
-- al.c (5): o0. Globals with `_Alignas(16) _Alignas(4)` or `_Alignas(16) _Alignas(0)` are not all 16-aligned (&15 = 0, 4, 5, 6; host all 0). Report alignas-last-specifier-wins-not-strictest.md.
-- c.c (5, 6, 7): o0. `__alignof__` of the `_Alignas` locals is 1 (host 16); `&x[0]` of `const __typeof__(int[3])` picks `int *`; the volatile vector `_Generic` picks default. Reports: alignas-last-specifier-wins-not-strictest.md and alignof-of-local-ignores-declared-alignment.md (lines 1-2: even a single `_Alignas(16)` local gives 1), typeof-array-qualifier-written-before-stays-on-array.md (line 3), vector-size-qualifier-goes-to-element.md (line 4).
-- vec.c (7): o0. `volatile`/`const int __attribute__((vector_size(16)))` do not match `volatile v4 *`/`const v4 *`; a volatile typedef `v4` does. Report vector-size-qualifier-goes-to-element.md.
-- pe.c (3): o0. A packed enum has sizeof 4 (host 1) with right values, so it never made a byte type and says nothing about line 901. `packed` on an enum is ignored: report packed-enum-attribute-ignored.md.
-- fe.c (3): same. `enum E : signed char` holding -1, direct, through a typedef and through typeof.
-- a.c (1, 6, 10): o0. Two causes seen: the host's wider `long double` in a sizeof (my program's fault), and a wrong sum in f, cut down in v2.c. The sum: report vla-address-of-gives-slot-address.md.
-- v2.c (6): o0. f of a.c printing parts separately: the sizeofs match, the two sums are wrong or differ. Report vla-address-of-gives-slot-address.md (`(*pc)[i]` reads the base pointer's slot).
-- v3.c (6): o0. v2.c without `volatile` on the objects (`const V *` kept): same output, so those qualifiers are not the cause. Report vla-address-of-gives-slot-address.md.
-- v6.c (6): o0. Reading through `V *pc = &a` (VLA typedef, no qualifier) gives garbage. Report vla-address-of-gives-slot-address.md.
-- v7.c: o0. The same with `int (*pc)[n]` and no typedef: the fault is outside this function: `&a` of a VLA gives its slot address (unary_take_address). Report vla-address-of-gives-slot-address.md.
-- v1.c, v4.c, v5.c (6): same. VLA typedefs, qualified and plain, 1-D and 2-D, without a pointer to the VLA.
-- d.c (1, 4, 6, 9): same.
-- e.c (1, 9, 10): same.
-- lb.c (8): same. A typedef name reused as a variable after `unsigned` and after itself, and as a label.
+**Tried.**
+2. `bitint_after.c` (`_BitInt(12) unsigned a`): error at every level, gcc and clang accept it.
+3. `plain_complex.c` (`_Complex x`, `__complex__ y`): 8 bytes, not 16.
+6. `td_ptr_align.c`, `x.c` (`A *p`, `A (*f)(void)` members): 16-aligned.
+7. `typeof_align.c` (`__typeof__(A)` member): alignment lost.
+8. `mode_other.c` (`mode` before a typedef name / `long` on members and parameters): ignored; `mode_pre.c` (variables): same.
+13. `y_es_diag.c` (`![]int`, o0), `y_se.c` (`[]!int`, compiled only): accepted, a prefix dropped.
+1. `long unsigned long`, `int long unsigned`, `double long`, `_Complex long double`, `int short signed`: same.
+4. `const` array typedef, `volatile` after `typeof(int[3])`, `_Atomic(int *) const`, `const` VLA typedef: same.
+5. `unsigned T`, label `T:` with `T` a typedef: same.
+`misc2.c`: hit (-O1 only), the `_Alignas(16)` local is not aligned: overaligned-local-slot-not-aligned.md, not this function.
+Invalid programs, prove nothing: `bi_s.c`, `bi_u.c` (no main), `mode_fn.c`, `mode_ptr.c` (clang refuses `mode` there), `yasc1.c`, `y_in.c`
+(`in` on a parameter that is no view is refused), `y_es.c`, `y_es_ctl.c` (an error union cannot hold a slice).
 
-**Open.**  Weak on the yasc paths: slices, error unions, takes, handles, alias, '@' words and parameter words (most of 539-815) never ran, nor did btype_yasc_slice/errunion. Whether the lost vector or typeof-array `volatile` removes accesses at -O1+ was not shown. No miscompile between levels was found. All o0 programs confirmed at -O0 and -O1 on QEMU; seven reports filed in the pack (see Tried).
+**Open.**  Lines 406-459 (`constexpr`, `const?`), 553-635 (`@` words) and 646-855 (yasc words, `error`) were read only
+in part and hardly run. `_Alignas` of typedefs not attacked. Volatile/const written before `!T` seems dropped at line
+161 (not tested). 
+Lines no `same` program ran: 195-197, 215-216, 222, 238-240 (`_Alignas`; `misc2.c` ran it), 305-319 (decimal), 332-384 (half and `_FloatN`
+types, enum, struct in part), 407-437, 457-458, 476-477, 510-513, 527-539, 553-643 (`@` words), 652-846 (yasc words, `error`), 872-881,
+906-911, 940-942 (handles), 952-955 (vector_size; `misc2.c` ran it).
+From the first review: several alignment specifiers keep the last, not the strictest (line 239,
+alignas-last-specifier-wins-not-strictest.md); whether the lost vector or typeof-array `volatile` removes accesses at -O1 up was not shown.
 
 ## `sym_to_attr`
 

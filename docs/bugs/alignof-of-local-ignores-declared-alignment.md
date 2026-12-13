@@ -36,3 +36,25 @@ none
 Take `vtop[1].sym` also for a VT_LOCAL lvalue that names a declared object (not only VT_SYM).
 
 **Fix complexity:** S
+
+## Second way
+(of alignof-of-local-ignores-declared-alignment.md: the same `if (vtop[1].r & VT_SYM)`, primary.c:541, reached by a
+global.) A `const` scalar global with a known initializer is folded to its value (primary.c:2212-2283): `r` becomes
+`VT_CONST` without `VT_SYM`, only `vtop->sym` stays. `__alignof__` then skips the declared alignment, as it does for a
+local.
+
+```c
+#include <stdio.h>
+const int al __attribute__((aligned(16))) = 3;
+int al2 __attribute__((aligned(16))) = 3;
+int main(void) { printf("%d %d\n", (int)__alignof__(al), (int)__alignof__(al2)); return 0; }
+```
+
+| | output |
+|---|---|
+| gcc, clang | `16 16` |
+| tcc -O0, -O1, -O2, -Os | `4 16` |
+
+Programs: `out/f2.c` (judge `o0`, its `align` line), `out/al.c`.
+A fix that only adds the `VT_LOCAL` lvalue leaves this one open: take `vtop[1].sym` too when the operand was a plain name
+folded to `VT_CONST`.

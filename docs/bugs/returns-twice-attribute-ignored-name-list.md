@@ -51,3 +51,38 @@ Parse `returns_twice` into a function flag and test it in `tcc_ir_calls_returns_
 Calls through a function pointer of such a type would need the flag on the type.
 
 **Fix complexity:** M
+
+## Second way
+
+**Found:** 2026-12-13 (Sonnet review of `yasc_alias_decl`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+
+A yasc alias of setjmp has another C name too. `alias int my_setjmp(inout jmp_buf env) = setjmp;` shares setjmp's linker
+symbol through `ad->asm_label` (source/frontend/gen/decl/module.c:2909), while the alias's own `Sym` is named
+`my_setjmp`. `tcc_ir_calls_returns_twice` (source/ir/frame.c:595) tests `get_tok_str(sym->v)`, so the caller is optimized
+as if the call returned once. Here the source does say which function is called: it names `setjmp` as the target.
+
+```c
+#pragma yasc
+module sjr;
+export public { int main(void); }
+#include <stdio.h>
+#include <setjmp.h>
+alias int my_setjmp(inout jmp_buf env) = setjmp;
+...
+  int a = g(n), b = g(n + 1), /* ... */ l = g(n + 10);      /* 11 values */
+  if (my_setjmp(buf) != 0) { printf(/* a..l */); return; }
+  int p = g(1), /* ... */ z = g(11);                        /* 11 more, used below */
+  longjmp(buf, 1);
+```
+(complete: `module__yasc_alias_decl__r2/out/sjr.yc`; `sjc.yc` is the same with `setjmp(buf)` called directly)
+
+| build | output |
+|---|---|
+| stated; `sjc.yc` at every level; `sjr.yc` at -O0 | `100 101 102 103 104 105 106 107 108 109 110` |
+| `sjr.yc`, tcc -O1, -O2, -Os | `100 101 102 103 104 105 106 11 10 9 110` |
+
+Judge: `sjr.yc` hit, `sjc.yc` same.
+
+Parsing the `returns_twice` attribute does not fix this way: neither newlib's `setjmp` declaration nor the alias carries
+it. Fix: in `tcc_ir_calls_returns_twice` test the name of the symbol's `asm_label` when it has one (this also covers the
+`rt_noattr.c` form above, a C `__asm__("setjmp")` rename without the attribute).

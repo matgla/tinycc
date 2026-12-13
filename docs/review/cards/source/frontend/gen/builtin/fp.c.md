@@ -4,48 +4,55 @@
 
 - hash: af3505255d
 - status: draft
-- report: copysign-fold-unsigned-read-as-signed.md, isinff-fold-double-not-narrowed.md, islessgreater-integer-operand-not-converted.md, get-const-double-ignores-unsigned.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: isinff-fold-double-not-narrowed.md, islessgreater-integer-operand-not-converted.md, get-const-double-ignores-unsigned.md, float16-operand-to-fp-classify-builtins-not-converted.md, isnanl-isinfl-integer-argument-not-converted.md, copysign-float-magnitude-returns-float.md, islessgreater-static-initializer-crashes.md, builtin-nan-requires-single-string-literal.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: fact
 
-**Says.**  Parses an FP classification, sign, constant or comparison builtin and pushes its folded constant or the code computing it.
+**Says.**  Parses the FP builtins signbit, isinf, copysign, isnan, inf, nan, huge_val and the is* comparisons and leaves their result on vtop, as a constant or as emitted code.
 
 **Needs.**
-1. A folded operand is first converted to the builtin's parameter type (`f` variants).
-2. An integer operand of a folded copysign is converted with its signedness.
-3. Operands of islessgreater reach the AEABI helpers converted to the common FP type, integers included.
-4. A value substituted for an inlined parameter is still the parameter's value (not reassigned or aliased).
-5. Constants are read from the CValue member that matches their type (long double).
-6. signbit tests the sign bit for -0.0 and NaN, on constant and runtime paths.
-7. islessgreater may use each operand twice without repeating side effects.
-8. A volatile operand of islessgreater is read once.
-9. The signbit temporary is not reused while its value is still needed.
-10. A runtime libcall gets arguments of the helper's parameter type.
+1. Each operand is converted to the builtin's parameter or common real type, whatever its own type, on both the constant and the runtime path.
+2. The result type is the one the builtin declares.
+3. Constant operands give the run-time answer and emit no code (usable in static initializers).
+4. A constant substituted for an inlined parameter is still the parameter's value.
+5. Constant extraction reads the union member the constant was stored in.
+6. NaN operands make every ordered comparison false, and signed zero and NaN sign are kept by signbit and copysign.
+7. A valid argument form is accepted (nan strings).
+8. Operands of islessgreater are evaluated once, although they are used by two calls.
+9. The signbit temp is not reused while its value is still to be read.
 
 **Checked by.**
-1. NOTHING for isinff (358-389): see report. signbitf and isnanf are unaffected, as narrowing keeps sign and NaN.
-2. NOTHING (463-478; fold_math.c: get_const_double, get_const_float): see report.
-3. NOTHING (876-895 converts only VT_FLOAT, and only when the other side is double). WRONG: islessgreater-integer-operand-not-converted.md.
-4. NOTHING seen in this function; relies on the inliner (fold_math.c: inline_subst_const_arg).
-5. On ARM long double has bt VT_DOUBLE (lines 260, 701 never ran). 561 checks; 769-770 read c.d for VT_LDOUBLE.
-6. 245, 255, 336-343.
-7. 899-908 reuse the evaluated SValues.
-8. NOTHING (899-908 load the saved lvalue twice).
-9. 316, with gen_op at 343 consuming the lvalue at once.
-10. 435-448, 494-519, 581-587, 801-817. islessgreater: NOTHING (item 3).
+1. fp.c:296-312, 435-448, 581-587, 494-519, 801-816, 880-896, only for float/double. NOTHING for _Float16 and integers (reports).
+2. copysign: NOTHING (fp.c:461 takes the argument's type). Others: fp.c:418, 567, 773, 450, 589.
+3. fp.c:232, 359, 463, 538, 763; isless family: gen_op (fp.c:862). islessgreater: NOTHING (report). isinff narrowing: NOTHING (known report).
+4. call.c: inline_body_writes_ident test before recording inline_const_args (incomplete: see Open).
+5. ARM: VT_LDOUBLE_T is (VT_DOUBLE | VT_LONG) per tcc.h:3239, so c.d is what was stored. x86_64 long double: NOTHING at fp.c:761-770 (reads c.d), see Open.
+6. gen_op and the __aeabi_*cmpun calls (fp.c:819, 903); fp.c:237-256.
+7. NOTHING (fp.c:653, report).
+8. fp.c:899-908 reuses the SValues; no re-parse, but a volatile or memory lvalue is read twice (see Open).
+9. get_temp_local_var (not reviewed); the '&' at fp.c:343 reads the temp before the next builtin stores.
 
 **Tried.**
-- 3: `out/lg.c`: `islessgreater(1.0f, 1)`, `(1.0, 1)`, `(2, 2.0)` with parameters give 1, want 0, at -O0 as well (judge: o0). Report islessgreater-integer-operand-not-converted.md.
-- 4: `out/mod.c`: parameter negated, written through a pointer, incremented, reassigned in always_inline functions: same.
-- 8: `out/q.c`: volatile operand, output only: same. The number of reads is not observable there, and the code was not inspected.
-- signbit, islessgreater with volatile, const, `*p++` and expression operands (`out/q.c`): same.
-- constant long double NaN and -0.0 (`out/ld2.c`): same.
-- `out/ai.c` / `out/k.c`: copysign of an unsigned constant, hit / o0: copysign-fold-unsigned-read-as-signed.md. `out/ai2.c` / `out/k2.c`: isinff of a double constant, hit / o0: isinff-fold-double-not-narrowed.md.
+- 1: out/j.c, out/n.c (_Float16): o0, float16-operand-to-fp-classify-builtins-not-converted.md. out/d.c (integers): o0, isnanl-isinfl-integer-argument-not-converted.md.
+- 2: out/c.c: o0, copysign-float-magnitude-returns-float.md.
+- 3: out/g.c, out/m.c (file scope: crash), out/l.c (local static: refused): error, islessgreater-static-initializer-crashes.md.
+- 7: out/f.c, out/o.c: error, builtin-nan-requires-single-string-literal.md.
+- 1, 2, 3, 5, 6: out/p.c, out/q.c (added at verification): every builtin with float, double, long double and mixed operands, constant and
+  runtime: same (p.c ran 273 of the 314 lines).
+- isunordered of long double constants (nanl, (long double)nan): same on ARM (hardly covered the function).
+- signbit of constant negative NaN, -0.0L, copysign(nan, -1): same.
+- isless family and islessgreater with runtime NaN, compare results mixed with x > y, signbit, isnan: same (123 of 314 lines).
+- isless / isgreater / isunordered in static initializers: same.
+- Inlined constants: float parameter given 1e300 / int, double given int / unsigned, then isinf, signbit, isunordered, isnan, copysignf: same.
+- nan/nanf payloads, huge_val, infl (out/k.c): judged o0, not a bug: the one difference, nanl("017") cast to double, is the host's 80-bit long double.
+- isinf(-inf) (out/e.c): unclean, constant and runtime give -1 or 1 and the hosts disagree; only "nonzero" is portable.
 
 **Open.**
-- islessgreater with an integer operand is wrong at every level: islessgreater-integer-operand-not-converted.md (written at verification).
-- The folded signbit gives 1 and the runtime one 0x80000000; folded isinf(-inf) gives -1 and the libcall 1. Only "nonzero" is portable, so not pursued.
-- x87 long double branches (280-286, 429-430, 590) were not run.
+- No counted program ran 260, 403-407, 638, 665, 701, 746 (the VT_LDOUBLE arms: on ARM long double is VT_DOUBLE | VT_LONG) and 445-447, 513-515.
+- x86_64-tcc was not run: isunordered of constant long doubles reads c.d of an x87 constant (fp.c:769-770), which looks wrong from the code but is unconfirmed. TYPE_IS_X87_LDOUBLE paths were not judged.
+- islessgreater reads a volatile operand twice (same family as abs-builtin-volatile-operand-read-twice.md); no observable program.
+- inline_const_args after a parenthesised write `(x) = v` (inline-body-writes-ident-misses-parenthesised-write.md, reported for asm only) would also feed these folds; not run.
+- gen_cast, get_temp_local_var and gen_builtin_libcall's handling of pending compares were not reviewed in depth.
 
 ## `unary_builtin_alloca`
 

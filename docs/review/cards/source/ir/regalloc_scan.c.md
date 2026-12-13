@@ -4,58 +4,71 @@
 
 - hash: 6a0e0bef70
 - status: draft
-- report: zero-half64-drops-live-half-in-64bit-merge.md, and64-narrow-wrong-value-in-64bit-mix.md
-- by: claude-sonnet-5-5, 2026-12-03
+- report: ret-share-owner-evicted.md, hardfloat-prolog-double-param-clobbered.md, deferred-param-loop-phi-coalesce.md, loop-phi-coalesce-exit-block-reads-old-value.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: fact
 
-**Says.**  Sorts the intervals by start and assigns each a register (or pair), a frame slot or a spill-pool slot, by linear scan with
-coalescing, hints, eviction and sharing; returns the dirty-register masks.
+**Says.**  Gives each interval a register (or pair) or a spill slot so that two values live at once never share a
+location, and returns the masks of registers it used.
 
 **Needs.**
-1. No two live values share a register, except the deliberate shares (coalesced class, alive_share, reg_share in a return tail).
-2. A register is only freed when no surviving interval still holds it (co-holders, borrowers, loop-phi partners).
-3. A call-crossing value gets a callee-saved register, or a caller-saved one marked `caller_save` (saved around the calls).
-4. Pairs: two distinct registers, even-aligned where the target says so; FP doubles on an even pair; pair result of a call/return in r0:r1 only if no call lies between.
-5. Allowed set = target map minus R10 (static chain), minus the anchor register, plus R7 only if no frame pointer can be forced.
-6. An evicted victim is spilled for its WHOLE range, is not precolored/loop_phi_locked/caller_save, and is the only holder of its register(s).
-7. Boundary reuse (partner->end == cur->start) only where the emitter reads all sources before it writes the destination.
-8. Return-tail share: partner is not read in [start,end] (or by a class member) and the tail is closed.
-9. Spill slots: reused only after the owner's end; no reuse in functions that return twice; sizes match; address-taken/volatile locals always in memory.
-10. A precolored interval's register is not held by another active interval when it starts.
-11. A float live across a real call is in memory (no callee-saved VFP register).
-12. dirty_int/dirty_fp contain every register handed out (also through shares and boundary reuse).
-13. Phi/loop coalescing moves the partner's ownership with the end extended and the interval locked against eviction.
+1. A register or pair is freed or handed on only when no other interval still lives in it.
+2. A victim of eviction is the only holder of its register, including holders not listed in `active`.
+3. A return-block share is used only where control cannot leave [cur->start, cur->end] except by returning.
+4. A return-block share never reads a partner value (any vreg the register stands for) after cur's definition.
+5. A boundary hand-over (end == cur->start) happens only where cur is defined by that instruction and the emitter
+   reads the sources before it writes the destination.
+6. A loop-phi coalesce is taken only if no path reads the partner after cur's definition has written the register.
+7. A value live across a real call is in a callee-saved register, saved around the call, or in memory.
+8. A pair's two registers are distinct, and consumers that rely on r0 < r1 get r0 < r1.
+9. A precolored register is not already taken when it is assigned.
+10. A reused spill or address-taken slot has no live previous owner, on every entry (setjmp, computed goto).
+11. A memory-forced value gets a slot as wide as its accesses.
+12. A register used at entry is not one that still holds another parameter's incoming value.
 
 **Checked by.**
-1. 1640-1673 survivor mask on expiry; 2463, 2580, 2906-2907 `ra_reg_has_other_holder`; 2261/2817 share only through `ra_alive_reg_shareable`; interlock alive_share vs reg_share 2261, 2607 (flags 1437-1439).
-2. 1640-1673 (survivor_int / survivor_fp), 1661 (`!reg_shared`), 2856-2866 (co_held scan), 2156, 2312-2313, 2331.
-3. 2467-2473, 2530-2535, 2566-2570, 2675-2681, 2686-2733 (caller_save, cost gate 2687-2701, keep 3 free 2713), 1990-1996, 2029-2035, 2237-2245, 2407-2411, 2848-2853 (only for a short victim: see Open).
-4. 1828-1830 (even FP pair), 2068-2076, 2096-2173 (callee pair fallback), 1884 (`!crosses_call`), 1895-1925.
-5. 1498-1499, 1511-1512, 1525-1526, 1537-1539.
-6. 2844, 2855, 2856-2866, 2870, 2899-2913 (victim -> pool slot, r0 = -1); pair victims 2305-2313, 2347-2364.
-7. NOTHING in this function: lines 2207-2253 (pair boundary reuse), 2456-2458 (single INT hint boundary), 2578-2584 (pref_reg boundary) rely on the emitters (comment at 2192-2206 claims ADD/SUB/AND/OR/XOR/shift/ASSIGN are alias safe). Only the op list at 2209-2211 is checked here.
-8. 2607-2611 (`ra_ret_tail_closed`), 2638-2651 (`ra_instr_touches_vreg` over the range and over class members 2625-2635).
-9. 1616 (`no_reuse`), 1695 (`ra_spill_pool_expire`), 1679-1693 and 1717 (addrtaken free list), 1716-1727.
-10. NOTHING in this function: 1730-1744 takes `cur->precolored` without testing int_free or evicting a holder. The caller (ra_build_intervals) has to start every precolored interval at 0 with distinct registers.
-11. 1762-1822 (`!crosses_real_call` before an FP register is taken; else pool slot 1820). Not run by the judge (soft float).
-12. 1738-1739, 1809, 1814, 1836, 2177, 2248 (boundary reuse), 2274 (pair share), 2657, 2806, 2826; the donor/eviction paths (1909-1925, 2054-2060, 2415-2420) free registers only.
-13. 2536-2549 (end extended 2540, `loop_phi_locked` 2548), 1799-1804 for FP.
+1. 1668-1696 (expiry), 1935-1937, 2015-2017, 2492, 2609: `survivor_*`, `ra_reg_has_other_holder`.
+2. 2185, 2341-2342, 2360, 2886-2894 look only at `active`; a `reg_shared` owner of the register: NOTHING
+   (ret-share-owner-evicted.md). 1668-1696 has the same blind spot if the partner expired before cur.
+3. 2638: `ra_ret_tail_closed`.
+4. 2654-2680 (partner and coalesce members); the vreg absorbed by a loop-phi coalesce into `a`: NOTHING.
+5. 2423-2424 (pair_extract), 2238-2240 (pair boundary op list, no dest check), 1931, 2006, 2485, 2607: NOTHING that
+   cur is defined at cur->start.
+6. `ra_safe_loop_phi_coalesce`, `ra_safe_exit_phi_coalesce` (textual; open reports); an inner back-edge that
+   re-executes cur's def, and partner writes after a second parallel copy: NOTHING.
+7. 1840, 1970, 2019, 2099, 2186-2190, 2495, 2519, 2594, 2704, 2716; hard DOUBLE path 1854-1873: NOTHING, but nothing in
+   the tree assigns LS_REG_TYPE_DOUBLE, so it does not run.
+8. 2037-2045, 2069 keep order; pair_victim with two singles (2381) can cross them: NOTHING.
+9. `sort_by_start` lines 46-47 (precolored first at equal start).
+10. 1645 `spool.no_reuse`, 1746; computed goto: NOTHING here (ends from `ra_build_intervals`).
+11. 1740-1744 by type at -O0; an INT, addrtaken or volatile one takes one GPR slot (1749) and nothing here checks the width.
+12. NOTHING (hardfloat-prolog-double-param-clobbered.md: the fault is in the prologue's order).
 
 **Tried.**
-- 7: select/bitfield/div/mod functions at high pressure (a3.c), 64-bit ADD/SUB/shift chains with 8 live pairs (c1.c, c2.c, b4.c): same.
-- 7, 4: return-pair and call-result pairs (b2.c rp, rp2, rp3), 6-8 live 64-bit values with and without calls (a2.c, c1.c, c2.c): same.
-- 3: 12 call-crossing values in a hot loop / around one call, to reach caller_save (b1.c, c3.c): same, but caller_save lines 2691-2731 and the callee pair eviction 2120-2173 did not run (a1..c3).
-- 6, 1, 2: eviction, swap and pair_victim ran in c1.c, c2.c, b4.c and in generated programs g_*.c (about 20-40 random functions each, 4-10 params, int/64-bit/mixed, loops, early returns, calls): same.
-- 8: early-return tails with a still-live parameter in r0 (d1.c r1..r8, d2.c): same; the class-member branch 2627-2635 did not run.
-- 10: parameters of mixed widths up to 10 in every program, no failure.
-- 1..13 together: 24 random files, two of them hit (see reports); both hits go away with a pass switched off that is not an `ra:*` knob (zero_half64, and64_narrow); with all `ra:*` knobs off they stay, so they are not caused by the knobs in this function. I did not rule out that the allocation this function makes is what those two passes mishandle (zero_half64's post-RA producer rule depends on which registers the pair holds).
+- 2: out/retshare.c, out/b4.c: hit, ret-share-owner-evicted.md.
+- 12: out/hfprolog.c, out/h1.c, out/h2.c (float-abi hard): hit, hardfloat-prolog-double-param-clobbered.md.
+- 1, 5, 6 for VFP registers: out/h5.c (h1.c without its double parameter, added at verification): same; FP coalescing
+  1791-1809, 1822-1826 and the FP register path 1840-1850 ran, the loop-phi take-over 1829-1834 did not.
+- 2 (other eviction paths): only the single spill victim was reached; pair_victim and call-pair eviction of a
+  shared owner not built.
+- 4: not built (the return hint is lost on SSA-renamed vregs, so the share is hard to reach).
+- 5: entry, return-pair and 64-bit op shapes (e1.c, d1.c): same.
+- 6: inner-loop shapes a1.c-a5.c: same; the coalesce was rarely even attempted, the second-parallel-copy case not
+  built.
+- 8: d2.c, d3.c (two-single pair_victim ran in d3.c): same; whether the registers crossed was not checked.
+- 10, 11: g1.c volatile 64-bit and address-taken locals: same; computed goto not tried.
 
-**Open.**
-- Lines that never ran in the judge (soft-float, no hard-float level): FP coalescing 1762-1805 and FP register path 1808-1843; also 1512, 1560-1561, 1598 (hi_callee_pref peak), 1709-1726 (-O0 direct memory path), 2120-2173, 2207-2252, 2261-2282 (alive_share), 2401-2419 (pair_extract), 2514-2549 (loop phi coalescing: never reached, graph coalescing probably takes the cases first), 2608-2659 (class-member and conflict branches), 2691-2731 (caller_save), 2743-2748 (sym MLA order), 2818-2829.
-- 6/3: the outliving-victim branch (2873-2886) has no `callee_saved` test for a victim in a caller-saved register when cur crosses calls; I argued it cannot happen (the victim covers cur's range, so it crosses the same calls and sits in a callee-saved register or is `caller_save`), but a call exactly at cur->start was not tried.
-- 10: the precolored path trusts its caller; not checked in ra_build_intervals.
-- The two hits are not located to a line (see the report files); h2.c is not reduced.
-- The generated-program budget (40) was used up, partly by the reduction of h1.c to m1.c.
+**Open.**  The function is over 800 lines; d3.c ran the most, 513 of 836.
+- No counted program ran (lines from the judge): 1760-1772 (precolored), 1829-1834 (FP loop-phi coalescing), 1854-1873
+  (hard DOUBLE, dead), 2149-2201 (call-crossing pair eviction), 2262-2273 (pair boundary reuse under a call), 2299-2311 (alive_share of a pair), 2407-2412
+  (complex double), 2430-2448 (pair_extract), 2493-2512 (hint under a call, boundary), 2560-2578 and 2835-2836 (INT loop-phi coalescing), 2641-2688 (the return share; retshare.c and b4.c
+  ran it, a hit gives no count), 2698-2701, 2717-2760 (caller_save), 2772-2777 (symbol MLA order). The x86_64 paths were not run.
+- 8: pair_victim with two singles (2381-2382) does not order r0 < r1, although the comment at 2037-2045 says code downstream relies on it.
+  d3.c ran the path; whether the registers crossed was not looked at.
+- 2: the outliving-victim branch (2873-2895) does not test that a victim's register is callee-saved when cur crosses calls; argued
+  impossible (the victim crosses the same calls), a call exactly at cur->start was not tried.
+- 9: the precolored path does not test int_free; it trusts the sort and ra_build_intervals, which was not checked.
+- 10: computed goto not tried. Nested-function static chain and the rodata anchor not tried.
 
 ## `ra_safe_loop_phi_coalesce`
 

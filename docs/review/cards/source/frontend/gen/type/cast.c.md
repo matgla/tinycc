@@ -2,49 +2,53 @@
 
 ## `gen_cast`
 
-- hash: bff9e5e0d7
+- hash: d90751a1b3
 - status: draft
-- report: complex-to-bool-cast-tests-real-part-only.md, complex-const-cast-to-integer-type-wrong.md
-- by: claude-sonnet-5-5, 2026-12-03
+- report: weak-address-cast-to-bool-folds-true.md, complex-const-from-ull-converted-as-signed.md, complex-const-from-half-bf16-uses-bit-image.md, half-const-from-double-rounds-twice.md, int64-to-bf16-rounds-twice.md, void-cast-of-volatile-complex-reads-real-part-only.md, complex-const-cast-to-integer-type-wrong.md, complex-to-bool-cast-tests-real-part-only.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: rewrites+reports
 
-**Says.**  Converts the value on top of the vstack to `type`: folds constants, emits CVT_ITOF/FTOI/FTOF, extension/truncation
-shifts and complex component-wise conversions, then retags the vtop.
+**Says.**  Converts `vtop` to `type`: folds a constant into the destination's CValue, or emits the conversion (IR op, helper call, shifts, component copies), then relabels the value.
 
 **Needs.**
-1. A narrow/wide integer conversion yields the value mod 2^n with the destination's signedness (extension of char/short,
-   high word of 64-bit, truncation of 64-bit).
-2. A pointer widened to 64 bits is zero-extended.
-3. Float to integer converts in range exactly, truncating toward zero; float to narrow int goes through int then narrows.
-4. Anything to _Bool is `!= 0` (floats: NaN true, 0.5 true; 64-bit: high word counts; complex: either part).
-5. Constant folding gives the same value as the runtime path (int to float rounds once, signedness of the source honoured).
-6. Constant complex casts convert both parts into the destination's class (float, int, _Bool, int-complex) and set the field the consumer reads.
-7. Runtime complex casts are component-wise (complex to complex, to real, from real).
-8. The 64-bit source of a narrowing keeps its own vreg for other users.
-9. Volatile access survives the retag.
+1. A pending compare/jump, delayed char/short, bit-field or byte-reversed operand is a real value before it is converted.
+2. A folded constant equals the runtime conversion: signedness, width, saturation.
+3. A folded floating result is rounded once.
+4. A constant is read and written in the CValue field of its own type (complex, half, bf16, integer, _Bool).
+5. An address folds to true only if it cannot be null.
+6. A complex operand or result is converted part by part, both parts where the result depends on them.
+7. A complex temp slot stays held while its value is live.
+8. A volatile lvalue is read on a void cast, and stays marked when the qualifier is stripped.
+9. Narrowing and widening produce the extended value of the destination type and leave the source vreg intact.
+10. A value entering a `_BitInt` is reduced.
+11. Casts to or from error unions, slices, incomplete enums, rodata-relative pointers are refused.
 
 **Checked by.**
-1. cast.c 1117-1125 (SHL/SAR/SHR), 908 and 1108 (same-size / widening rely on the invariant that a char/short register is already extended).
-2. NOTHING (line 961 uses `sbt & VT_UNSIGNED`, absent for VT_PTR).
-3. cast.c 886-897 (FTOI to int then `goto again`).
-4. cast.c 836 (gen_test_zero) for real values; complex: NOTHING (250-255 tests the real element only); complex const to _Bool: NOTHING.
-5. cast.c 739-760, 802-818.
-6. NOTHING (641-727 sets c.f/c.d/c.ld only; cplx_const_set packs doubles).
-7. cast.c 250-297 for conversion; 388 selects it.
-8. cast.c 985-1003 (fresh low32 temp, prevent_coalescing).
-9. cast.c 1132.
+1. 544-553, 1100, 1089 (gen_op), 1205 (gv).
+2. 994-1070; NOTHING for line 904 (unsigned 64-bit to complex).
+3. 1007-1010 for float/double from integers; NOTHING for half from double (401-404) and bf16 from 64-bit integers (464, 487).
+4. NOTHING for half/bf16 with complex (712-926); integer complex: known report.
+5. NOTHING (1074-1080: weak).
+6. 586-597, 330-376; _Bool: known report.
+7. 232-235 (runtime conversions); 738/779 constant llong: known report.
+8. 687-690, 1383-1384; NOTHING for a volatile _Complex or vector cast to void (broken).
+9. 1199-1263, 1368-1376, 1236-1260.
+10. 1387-1397 (gen_bitint_convert).
+11. 505-531, 555.
 
 **Tried.**
-2. out/a1.c: `(unsigned long long)p`, `(long long)p` with p = 0x80000000, 0x90000000: tcc sign-extends, hosts do not. Reported.
-4. out/c1.c (runtime complex to _Bool and `z ? :`), c2/c3/c4.c (constants): wrong. Reported. Real floats, long long, int 256, NaN, 0.5, pointer to _Bool: all same (a1.c).
-6. out/c2.c, c3.c, c4.c: wrong, reported.
-3, 5. out/a1.c, b1.c: float/double/long double to uchar/schar/ushort/short/uint/ull/ll in range, int/ll/ull/bitfield to float/double/long double: same.
-1, 8. out/b1.c: char, short, bitfield, ll chains and narrowings: same. (b1 differs only in long double precision of the host, not a bug.)
+- 8: `out/voidvol.c`, disassembly only: a volatile double is loaded; a volatile `_Complex` loses its imaginary read and a volatile vector both (void-cast-of-volatile-complex-reads-real-part-only.md).
+- 1: compares and `&&`/`||` cast to long long, char, _Bool, float, complex: same.
+- 9: llong/short/signed char/pointer mixes: same.
+- 2: static initializers of _Bool, long double, _BitInt, complex from constants: same (sinit.c).
+- enum with `_Bool` underlying type from 5 and 3: no difference (line 1089 ran).
+- runtime conversions among _Complex float/double/int/short/long long: only the known `_Complex unsigned char` argument bug (complex-narrow-int-argument-size-differs-caller-callee.md; `out/cplx2.c`, `ri1.c`, `ri3.c`, `ri4.c`).
 
-**Open.**  Not reviewed: x86_64 paths (lines 1014-1070, 1072-1106), gen_cast_vector and vector casts, the transparent-union and error-union/slice
-entry (306-338), the complex float to complex float constant and runtime copies (396-474) beyond one runtime program, the int complex to
-int complex constant branches (571-624), long double on a target where long double is wider than double, the `ALLOW_SUBTYPE_ACCESS`
-non-IR branch (925-953). The judge reports "o0" for all three bugs, since tcc -O0 itself is wrong: they were checked against the hosts only.
+**Open.**
+- Lines 619-671 look unreachable: 586 takes every non-constant case that 598 would.
+- Vector casts, transparent unions, error union and slice refusals, DATA_ONLY exits: hardly or not run: no program ran 506-534 (error unions, slices, transparent unions), 598-671 or 1077-1079 other than by the weak-symbol fold.
+- x86_64 arms (`PTR_SIZE == 8`: 1264-1366) and the non-IR `ALLOW_SUBTYPE_ACCESS` narrowing not reviewed (also open in the 2026-12-03 card).
+- A pointer cast to a 64-bit integer is sign-extended, as gcc does (clang zero-extends; implementation-defined): no bug.
 
 ## `gen_cvt_itof1`
 

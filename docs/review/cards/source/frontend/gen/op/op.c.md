@@ -4,56 +4,76 @@
 
 - hash: 3f19649375
 - status: draft
-- report: bitfield-trunc-mask-on-float-result.md, complex-eq-real-operand-no-imag.md, complex-div-result-used-as-address.md, complex-narrow-int-arith-wrong.md, complex-int-with-floating-operand-not-converted.md, bitint-bitfield-result-masked-to-field-width.md, const-complex-double-division-static-init-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: complex-int-const-division-not-folded.md, static-init-pointer-negative-offset-not-constant.md, bitfield-trunc-mask-on-float-result.md, complex-add-result-drops-long-double-type.md, complex-div-result-used-as-address.md, complex-eq-real-operand-no-imag.md, complex-int-arith-result-takes-unsigned-from-either-operand.md, complex-int-with-floating-operand-not-converted.md, complex-llong-const-op-const-lowered-as-scalar.md, complex-double-division-static-initializer-not-constant.md, const-real-times-complex-folds-to-nan.md, complex-narrow-int-arith-wrong.md, bitint-unsigned-narrower-than-int-outranks-int.md, complex-narrow-int-argument-size-differs-caller-callee.md, cond-complex-double-loses-imaginary-part.md, load-cse-slot-write-keeps-indexed-loads.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: reports
 
-**Says.** Replaces the two top values of the value stack with the result of binary `op`, after type-dependent lowering (complex, vector, function, pointer, arithmetic).
+**Says.**  It replaces the two top values of the value stack with the result of `op`, converting the operands and choosing
+the lowering by their types (complex, vector, pointer, float, integer, bit-field, bit-precise).
 
 **Needs.**
-1. An integer `_Complex` operand meeting a floating one is converted to the floating complex type.
-2. Complex operands of different floating element sizes are widened before decomposition.
-3. A real operand of a complex ==/!= has imaginary part 0.
-4. A constant `_Complex double` divisor/dividend reaches the helper with both halves.
-5. Step 4 keeps constant expressions constant.
-6. Constant integer-complex `+ - * /` is evaluated per component.
-7. The bit-field mask applies only where the result type is the bit-field's own width: integer result, not `_BitInt`, no 64-bit operand.
-8. Function operands decay to pointers.
-9. Pointer arithmetic: only `ptr - ptr` or `ptr +- int`; a 64-bit index is narrowed; the element size is signed for the difference.
-10. The result of `p +- n` has the pointer type without array/VLA.
-11. Unsigned common type selects the unsigned `/ % >> < > <= >=`.
-12. A shift takes its type from the left operand; the count is an int.
-13. A comparison yields int.
-14. A `_BitInt` result that can leave its range is reduced.
-15. Vectors are dispatched before scalar typing.
+1. A function designator operand becomes a pointer before the operands are typed.
+2. The result type and signedness are those of the usual arithmetic conversions (shifts: the promoted left operand).
+3. A real operand of a complex `==`/`!=` takes part as (value, 0).
+4. Complex floating operands of different element sizes are brought to one size before the parts are read.
+5. A scalar operand of a complex floating `/` is converted to the complex type.
+6. A complex result, or a constant operand wider than a register pair, is a memory object for whoever reads it next.
+7. The "both operands constant" shortcut is taken only for operators and types that are then really folded.
+8. An integer complex operand meeting a floating one is converted to the floating complex type.
+9. A wide unsigned bit-field width truncates only an integer result of that width.
+10. Pointer minus pointer is the signed byte difference divided exactly by the element size, run-time sizes included.
+11. A pointer offset keeps its sign and value (64-bit index, negative constant next to a symbol).
+12. `/ % >> < > <= >=` use the unsigned forms exactly when the converted type is unsigned.
+13. A bit-precise result that can leave its N bits is reduced.
+14. A comparison has type `int`.
 
 **Checked by.**
-1. NOTHING (new: complex-int-with-floating-operand-not-converted.md)
-2. 1015-1038
-3. NOTHING for non-constants (complex-eq-real-operand-no-imag.md); 995-1003 for constants
-4. 1116-1143
-5. NOTHING (new: const-complex-double-division-static-init-rejected.md)
-6. NOTHING (1150-1163 leaves a const pair to gen_opic)
-7. 1182-1205 for 64-bit operands, 1347 for comparisons; NOTHING for float results (report) and `_BitInt` fields (new: bitint-bitfield-result-masked-to-field-width.md)
-8. 1215-1229
-9. 1246-1274, 1251
-10. 1296-1300
-11. 1318-1333
-12. 1314, 1184, 1198; op.c: combine_types (line 1231)
-13. 1352-1355
-14. 1369-1370
-15. 1209-1213
+1. op.c 1215-1229.
+2. op.c 1231 (`combine_types`; narrow unsigned `_BitInt`: bitint-unsigned-narrower-than-int-outranks-int.md). NOTHING for the
+   complex integer branch, which types its own result (complex.c: `gen_complex_int_arith`, report).
+3. NOTHING (op.c 988-1003 and 1045-1048 only set the flag; report).
+4. op.c 1015-1038. The long double flag: NOTHING (report).
+5. op.c 1092-1109.
+6. Constant divisor: op.c 1111-1144 (not in a static initializer: report). Result of `/`: NOTHING (report).
+7. NOTHING: op.c 1155 relies on `gen_opic`, which has no complex `/` or `TOK_UDIV` (new report) and cannot
+   fold `_Complex long long` (report).
+8. NOTHING (report).
+9. op.c 1181-1206 for the width; a floating result: NOTHING (report).
+10. op.c 1250-1256.
+11. 64-bit index: op.c 1271-1273. Negative constant next to a symbol: NOTHING (new report).
+12. op.c 1318-1334.
+13. op.c 1369-1370.
+14. op.c 1352-1355.
 
 **Tried.**
-- 1: out/b.c, out/h.c `o0` (wrong); out/i.c (float, `-`, `==`) same; out/m.c control same.
-- 5: out/e.c rejected by tcc, gcc accepts.
-- 6: out/a.c constant `*`, `-`, `+` on `_Complex int` same (constant `/` removed: hosts disagree).
-- 7: out/c.c `o0` (wrong); out/j.c (wider `_BitInt(50)` partner) same.
-- 2, 4: out/d.c, out/l.c same.
-- 9, 14: out/f.c same.
-- 8, 12, 15: out/k.c unclean (hosts disagree on wide bit-field width); proves nothing.
+- 7: `d.c` `(10+4i)/(1+1i)`, `a.c` `/(2+0i)`, `f.c` unsigned: o0, a HardFault at every level; `e.c` static: error (new). `+ - *` of constant int, float and double complex: same.
+- 11: `&a[3] + -1` and four variants in static initializers (`v1.c`, `v2.c`, `w1.c`-`w4.c`): error (new). The same at run time, and `ll + p`, `p - ll`,
+  `p + u`, `_BitInt` indices: same.
+- 2: `u1.c`, `u2.c`, `u3.c` o0: complex-int-arith-result-takes-unsigned-from-either-operand.md. `i.c`, `k.c` o0:
+  bitint-unsigned-narrower-than-int-outranks-int.md (also `unsigned _BitInt(40)` against `long long`).
+- 3: `p.c` o0 (`(3.0 + 0.0i) == d`): complex-eq-real-operand-no-imag.md.
+- 6: `l1.c` (a quotient converted to `_Complex float`), `l2.c`, `l3.c`, `l.c` o0: complex-div-result-used-as-address.md; `l.c` also has
+  `c ? z / 2.0i : 4.0i / z`: cond-complex-double-loses-imaginary-part.md.
+- `q4.c`, `r1.c`, `r2.c`, `r4.c`, `o.c` o0: not this function. The `_Complex short` parameter before `x` shifts `x` by a register
+  (complex-narrow-int-argument-size-differs-caller-callee.md); with `_Complex int` in its place -O0 is right.
+- `o_int.c` (`o.c` with that change, verifier): hit, `-a * -1` has imaginary part 12 for 4 at -O1 up. Not this function: a LOAD_INDEXED of the
+  complex slot survives a SUB that writes it (load-cse-slot-write-keeps-indexed-loads.md).
+- 1: `*p == f1`, `*p == *q`: same.
+- 5: int and float scalars over and under a complex, constant `_Complex float` divisors at run time and static: same.
+- 10: 12-byte struct, VLA rows, negative differences: same.
+- 12, 13: shifts by `long long`, mixed signed/unsigned compare and divide, `_BitInt(8)`, `_BitInt(37)`: same.
+- Vectors (dispatch at 1209): multiply, shift, divide, compare: same. This does not review `gen_op_vector`.
 
-**Open.** Not run: 1217-1229 and vector lines in a judged "same" program, the bounds-check branch 1283-1289, pointer to VLA, SHL on a signed `_BitInt`. Wide bit-field `/ %` and comparisons against negative values differ between gcc and clang, so not judged. The new bugs were compared at -O0 only by the judge; the verifier ran b.c, h.c, c.c at -O0/-O1/-O2/-Os on QEMU: wrong the same way at every level. The `_BitInt` bit-field report is a second way of bitfield-trunc-mask-on-float-result.md (same `bf_trunc_size` mask); the static-initializer rejection (e.c) is not a miscompile and was not accepted as a report.
+**Open.**
+- The 40-program limit was exceeded: 44 were run.
+- Lines no `same` program ran: 991, 995-996, 1000-1003 (a real operand of complex integer `==`), 1045-1051 (complex floating `==`; `p.c` ran
+  it), 1126-1140 (constant complex double divisor; `l.c` ran it), 1203, 1233-1234, 1249, 1262, 1308 (the operand errors), 1244, 1283-1289, 1331.
+- Wide bit-field `/` and comparisons with a negative value: gcc and clang disagree (`j.c` unclean), not judged.
+- SHL on a signed `_BitInt` was not run.
+- `_Float16`/`bf16`/half operands, `long double _Complex` beyond one division, `-fbounds-check` (op.c 1278-1292, not
+  built by the judge) and the x86_64 path were not attacked.
+- Seen and not judged: op.c 1062, 1077, 1092 and 1150 test `is_float`, which excludes half, so `_Complex int` with `_Float16`
+  takes the integer branch.
 
 ## `fe_check_sign_compare`
 

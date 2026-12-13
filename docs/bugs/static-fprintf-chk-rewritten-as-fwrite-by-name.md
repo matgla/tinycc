@@ -136,3 +136,34 @@ int main(void)
     return 0;
 }
 ```
+
+## Second way
+
+(for docs/bugs/static-fprintf-chk-rewritten-as-fwrite-by-name.md; found 2026-12-13, Sonnet review of
+`unary_funcall_body`; reported by Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification))
+
+The fputs lowering has the same missing test, shown here by a program, and it is active at -O0 too. A `static` function
+of the unit named `fputs` (no `<stdio.h>`) whose result is dropped is replaced by `strlen` + `fwrite` and never called.
+
+```c
+#include <stddef.h>
+int printf(const char *, ...);
+static int calls;
+static int fputs(const char *s, int fd) { calls += fd; return 0; }
+__attribute__((noinline)) void go(const char *s) { fputs(s, 5); }
+int main(void)
+{
+  go("abc");
+  printf("%d\n", calls);
+  return 0;
+}
+```
+
+| build | output |
+|---|---|
+| gcc, clang (hosts) | `5` |
+| tcc -O0, -O1, -O2, -Os | `0` (judge verdict `o0`; every level run on QEMU) |
+
+Cause: source/frontend/gen/builtin/call.c: `unary_funcall_body`, lines 2418-2420: no `libcall_by_name_ok` (cleared for
+a static callee at 1870-1872, tested only at 2260 and 2503). The sprintf lowering at lines 2345-2346 lacks it as well
+(by reading; no program). Fix with the printf-family gate (line 2407): add `libcall_by_name_ok` to all three.

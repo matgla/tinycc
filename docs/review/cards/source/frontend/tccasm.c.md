@@ -54,51 +54,67 @@ asm_check_constraints, tcc_ir_asm_add.
 
 ## `asm_parse_directive`
 
-- hash: 1f029d66f8
+- hash: cb545d905a
 - status: draft
-- report: asm-balign-pads-code-with-zeros.md, asm-macro-substitutes-bare-identifier.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: asm-balign-zero-crashes-compiler.md, asm-set-to-later-label-evaluates-to-zero.md, asm-org-thumb-function-symbol-off-by-one.md, asm-previous-ignores-text-data-bss.md, asm-elseif-and-other-if-forms-misassembled-in-skipped-block.md, asm-type-function-then-c-declaration-redefinition.md, asm-align-omitted-fill-and-max-skip-rejected.md, asm-section-entsize-group-args-rejected.md, asm-org-fill-argument-rejected.md, asm-macro-default-arguments-rejected.md, asm-common-gas-directives-unknown.md, asm-file-directive-breaks-later-strings.md, asm-nested-macro-endm-not-found.md, asm-type-hash-function-rejected.md, asm-long-symbol-plus-constant-rejected.md, asm-macro-arg-not-substituted-in-string.md, asm-balign-pads-code-with-zeros.md, asm-nested-rept-endr-not-found.md, asm-popsection-wrong-section-prev-pointer-not-stack.md, asm-int-expr-truncates-sizes-and-counts.md, asm-data-text-subsection-number-end-of-line-expected.md, asm-global-non-identifier-segfault.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: reports
 
-**Says.** Parses one assembler directive and emits its bytes, symbols, section switches or token replays into the current section.
+**Says.**  Consumes one assembler directive and applies it: emits bytes/relocations at `ind`, switches sections, changes symbol attributes, or controls macro/rept/conditional expansion.
 
 **Needs.**
-1. Alignment padding that can be executed has no effect (nop in code).
-2. Alignment, .skip, .space, .fill and .org emit the byte count and fill value GAS does.
-3. Data directives emit the right width, and `symbol+constant` keeps its addend.
-4. Emission respects nocode_wanted and the dry run in every directive.
-5. The code generator's size estimates (branches, literal pool) hold when a directive emits many bytes.
-6. .rept and .macro match their own .endr / .endm when nested.
-7. .macro substitutes only `\arg`, not a bare identifier with the same name.
-8. .text/.data/.bss with a subsection number consume exactly that number.
-9. .org accepts a fill value.
-10. A symbol operand of .global/.weak/.type/.size is an identifier.
+1. Alignment padding is never negative, for every accepted `n` (0 included).
+2. Every GAS operand form of an accepted directive is parsed to the end of the line.
+3. A symbol assigned by `.set`/`=` gets the expression's value, also when its symbol is defined later.
+4. `.org` measures a symbol's offset without the Thumb bit and never moves backwards.
+5. `.previous` returns to the section left by the last switch of any kind.
+6. `.popsection` returns to the section of the matching push.
+7. Skipping a conditional block stops at its own `.else`/`.endif`, whatever conditional forms are nested or chained.
+8. `.type`/`.globl`/`.weak` leave the symbol usable by the C code that declares it before or after.
+9. A new section gets the flags and type GAS would give it from the arguments or the name.
+10. Data directives emit the operand's value at the directive's width, with a relocation for a symbol, or an error.
+11. A NOBITS section gets no bytes but `ind` advances by the size.
+12. `.rept`/`.macro` collect the body up to the matching terminator.
+13. `.incbin` writes the requested bytes at `ind` of the current section.
+14. The directives GAS programs commonly use are recognised.
+15. A directive leaves the lexer flags as it found them.
+16. Padding that can be executed has no effect (nop in code).
 
 **Checked by.**
-1. NOTHING (704, 717): broken, asm-balign-pads-code-with-zeros.md.
-2. 683-703, 807-820 for count and explicit fill; 936-954 for .org count.
-3. 749-765 for width; addend: NOTHING (gen_expr32 passes it to a REL relocation).
-4. NOTHING in 711-720 and 751; `ir/codegen.c` skips INLINE_ASM in the dry run, so only that guarantees it there.
-5. NOTHING.
-6. NOTHING (831, 878).
-7. NOTHING (882-920 drop the `\`, the expansion at 1556-1575 replaces any equal token): broken, asm-macro-substitutes-bare-identifier.md.
-8. NOTHING (1028-1029: extra next()).
-9. NOTHING (935-954).
-10. open report asm-global-non-identifier-segfault.md for .global; .type is the same path.
+1. NOTHING for `.balign 0` (695 accepts it; 697 computes a negative size). Report.
+2. NOTHING (679, 710-714, 931-933, 867-877, 1162-1168). Reports.
+3. NOTHING (598-603 in set_symbol). Report.
+4. 929 (backwards); Thumb bit NOTHING (927). Report.
+5. NOTHING (only 1170). Report.
+6. NOTHING: open report asm-popsection-wrong-section-prev-pointer-not-stack.md.
+7. 649-657 for `.if/.ifdef/.ifndef` only. Report.
+8. NOTHING for `.type %function` followed by a C declaration (1099-1100). Report.
+9. NOTHING: 1133, 1157-1160 use only the `w`/`x` letters, and the section type argument is skipped (1167).
+10. 753-769, 978: word/quad/short/byte paths; `sym + constant` NOTHING (756 -> gen_expr32). Report. Widths over 32 bits: open report asm-int-expr-truncates-sizes-and-counts.md.
+11. 716, 752; strings and `.fill` through g(), with no test here (v_bss.c: same).
+12. `.macro` 883; `.rept` 836; nesting: open report asm-nested-rept-endr-not-found.md, `.macro` in `.macro` NOTHING (883). Report.
+13. 1372-1381, 1390.
+14. NOTHING (`.zero`, `.2byte`, `.4byte`, `.comm`, `.local`, `.equ`, ...). Report.
+15. NOTHING for `.file` (1020 clears PARSE_FLAG_TOK_STR and never restores it). Report. `.macro` restores its flag (902).
+16. NOTHING (709, 722): open report asm-balign-pads-code-with-zeros.md.
 
-**Tried.** (programs in out/)
-1. h_al0_3.c, h_al0_5.c: hit. al0.c, alhit.c, h_al0_1/2/4/6.c, h_al1_3/5.c: o0, the same bug (asm-balign-pads-code-with-zeros.md) with the padding already at -O0. al1.c, h_al1_1/2/4/6.c: missed, no padding, prove nothing.
-2. dir.c: .data bytes read by objdump look as GAS would emit them Re-judged by the verifier: same (212 lines ran).
-3. addend.c (`.long tab+4`): compile error "non-zero addend on REL architecture". Compiled directly, not judged.
-4. No program: dead-code and dry-run paths were not attacked.
-5. sp.c (.space 3000 over a branch): no difference, proves little (judge: missed). pool.c (.space 5000 in a loop with constants): compiler_error "literal pool out of range for LDR(T1)" at -O0; gcc would likely also fail to assemble it for ARM (not checked).
-6. nest.c (nested .rept): rejected, "we at end of file, .endr not found". Nested .macro not tried.
-7. mbare.c: o0, hosts print 1 9 5, tcc 1 5 5 at -O0 and -O1: asm-macro-substitutes-bare-identifier.md.
-8. textn.c (`.data 0`): rejected, "end of line expected".
-9. `.org tab+48, 6`: "end of line expected".
+**Tried.**
+- 9: `.section .data.mine` without flags: object flags are `A` (GNU as: `WA`), but a write from C worked on QEMU; `.noinit,"aw",%nobits` comes out PROGBITS. No wrong output seen, so no report.
+- 14: m.c, v_comm.c, v_local.c: error (report).
+- 2: `.type f, #function` (v_typehash.c): error (report).
+- 11: `.fill` and `.asciz` in `.bss` (v_bss.c): same.
+- 12: nested `.macro` (v_nmac.c): error (report).
+- 10: `.long tab_x + 4` (v_addend.c): error (report).
+- 9: l.c (`.section .data.mine` without flags): tcc prints `7` as it should; the o0 is the program's own `\\n` in the printf text, not a bug.
+- 15: `.file` then `.asciz` (v_file.c): error; `.file` then `.ident` (v_file2.c): compiler crash (report).
+- 10, 12, 13: `.fill`, `.rept`, `.string`/`.ascii`/`.asciz`, `.quad`, `.hword`, `.ident`, `.size`, `.weak`, `.hidden`, `.pushsection`/`.popsection`, `.macro` with `.if`/`.else` (v_cov.c): same (258 of 445 lines ran).
 
-**Open.** Items 3, 6, 8 and 9 are real defects against GAS but not "hit"s (same at -O0 or a compile error), so no report was written.
-Not attacked: .set, .weak, .hidden, .type, .size, .section flags, .previous/.popsection nesting, .incbin, .file, .thumb_func, .if/.ifdef, data in NOBITS sections.
+**Open.**
+- The whole function was read. No program ran: `.incbin` (1305-1392), `.symver`, the x86 and RISC-V cases, `.text N` subsections (1011, open report), the `.fill` range errors.
+- `.incbin` (13): skip and count by reading only.
+- Emission in a dry run or under nocode_wanted: 716-725 and 752 test neither; `ir/codegen.c` skips INLINE_ASM in the dry run, by reading only.
+- `.space` of thousands of bytes between a literal load and its pool: see asm-literal-pool-not-flushed-before-large-inline-asm.md.
+- `.fill` with a negative repeat is a hard error here, a warning in GNU as.
 
 ## `tcc_assemble_internal`
 

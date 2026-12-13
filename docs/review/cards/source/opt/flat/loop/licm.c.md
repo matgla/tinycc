@@ -112,50 +112,55 @@ tried.
 
 - hash: 0587002b8e
 - status: draft
-- report: licm-global-load-confines-loaded-pointer-to-table.md, licm-global-load-confines-address-difference.md, licm-global-load-asm-goto-backedge-outside-range.md, licm-global-load-hoists-volatile-access.md, licm-global-load-ignores-alias-symbol.md, licm-global-load-ignores-asm-goto-entry.md, load-cse-confines-address-difference-to-symbol.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: licm-global-load-speculates-out-of-bounds-read.md, licm-global-load-asm-goto-backedge-outside-range.md, licm-global-load-confines-loaded-pointer-to-table.md, licm-global-load-hoists-volatile-access.md, licm-global-load-ignores-alias-symbol.md, licm-global-load-ignores-asm-goto-entry.md, load-cse-confines-address-difference-to-symbol.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: rewrites
 
-**Says.**  For each loop with a usable preheader it loads every global the loop reads and does not seem to write into a new temp before
-the header, rewrites the reads to that temp, and returns the number of operands rewritten.
+**Says.**  Replaces reads of named globals that the loop does not write with a temp loaded once in front of the loop header.
 
 **Needs.**
-1. The inserted load runs on every entry of the loop: the preheader falls into the header.
-2. There is no other entry (jump, switch, computed goto, asm goto).
-3. The write scan sees every instruction of the natural loop.
-4. A write placed in symbol X cannot change any other object.
-5. An address followed through temps is built from the temps' values, not from memory they point at.
-6. The other operand of an address ADD/SUB is a displacement, not an address.
-7. No other symbol names the loaded object.
-8. The access is not volatile (nor an atomic that must be re-read).
-9. No call in the loop writes the global, including through a call's own destination or a hidden return pointer.
-10. The new temp has the width, signedness and type (64-bit, float, complex) of every read it replaces.
-11. Reading before the loop, even if the loop would not read, cannot fault.
-12. Indices of loops processed later stay right after an insertion.
+1. The preheader falls through into the header and is on every entry to the loop.
+2. No jump, switch table or computed goto from outside enters the loop.
+3. No `asm goto` or non-local goto enters the loop or bypasses the inserted loads.
+4. The loop's index range holds every block of the loop.
+5. No VLA in the loop.
+6. Every direct store, call, asm and other write in the loop is in the write set or makes it unknown.
+7. A callee treated as const writes no memory.
+8. A store through an address is attributed to the object it really writes.
+9. Symbol identity equals object identity (alias, weak, global_base_share).
+10. The read itself is not volatile.
+11. Reads merged into one temp have the same object, offset, width, signedness and kind (complex).
+12. The hoisted read is safe to execute when the loop would not have executed it.
+13. Inserting instructions keeps the other loops' indices right where they are still used.
 
 **Checked by.**
-1. 420 (index only); 429-440 rejects an outside jump into the loop. Whether a preheader ending in a jump elsewhere can occur: NOTHING.
-2. 429-440; asm goto: NOTHING (report).
-3. 315, 456 (the range only); asm-goto back edge: NOTHING (report).
-4. 341-347; 332-334 (constant index refused).
-5. NOTHING (new report).
-6. NOTHING (new report).
-7. NOTHING (report).
-8. 468 on the symbol's type only (report). Atomic: NOTHING.
-9. 352-354 (callee purity). 355 skips the call's dest: NOTHING.
-10. 475, 515-517, 531-534 (btype and signedness). Complex: NOTHING seen.
-11. 470 (weak only). Out-of-range constant offset behind a condition: NOTHING.
-12. 542. Loops before `li` are not shifted, though 423-427 reads them.
+1. 420 (and loop_detect.c: preheader skips jumps only)
+2. 433-438
+3. NOTHING for asm goto (report); non-local goto: 433-436, as it is a JUMPIF in the IR
+4. NOTHING (report asm-goto-backedge-outside-range)
+5. 439
+6. 321-326, 337-348, 359-366
+7. 353 (func_purity.c: tcc_ir_get_func_purity)
+8. 332-334, 347 with 247-278: NOTHING for a second address in the chain (load-cse-confines-address-difference-to-symbol.md, Second way) or a loaded pointer (report)
+9. 344, 470: weak only; alias NOTHING (report). global_base_share: 332 refuses its constant index
+10. 468: the symbol's type only (report)
+11. 475, 515 (btype, addend, signedness); complex: NOTHING
+12. NOTHING (licm-global-load-speculates-out-of-bounds-read.md)
+13. 542 shifts only later loops; earlier ones stay stale and are read at 426: NOTHING
 
 **Tried.**
-- 5: struct-array pointer member `st[i].p[k]` and `*st[i].p`: hit (out/e.c, out/k.c). `int *tab[4]`: same, loaded by LOAD_INDEXED, walk stops.
-- 6: `uintptr_t` difference plus destination: hit (out/o.c). Simpler forms (out/h.c, j.c, l.c, m.c, n.c) did not reach the rewrite.
-- 9: const callee result stored to a global or through `&g` (out/c.c, i.c): same, call writes a temp first. Struct return into a global (out/p.c): same.
-- 10: `_Complex float`, `_Complex double`, `long long`, `double` reads summed in a loop (out/d.c): same.
+- 12: out/spec.c (a guarded read far outside the array): hit, licm-global-load-speculates-out-of-bounds-read.md.
+- 8: out/rebase.c (`a + (dst - a)` on uintptr_t): hit, the known load-cse-confines-address-difference-to-symbol.md (Second way).
+- 7: const scalar functions whose results are stored to globals: same. Statics that only store a global: inferred impure. Store through a stack-passed pointer: inferred impure.
+- 8 (VAR or escaped local pointer as store destination): front end loads the pointer into a temp, write set unknown; no diff.
+- 11: _Complex float/double reads in a loop: same (rewrite ran). _Complex int/char: hoist code hardly ran.
+- 3: nested-function goto to a label at the loop: the IR has a JUMPIF to it, no diff.
+- 6: va_arg on a global va_list, block-scope extern, struct member store through `&s`: same.
+- 13: not attacked; by reading, a stale earlier range only lets an inner preheader pass the nesting test, where the fresh load still sits in front of its loop.
 
-**Open.**
-Conditions 1, 11, 12 and the atomic part of 8 were not run. Condition 12 looks only more or less conservative (read, not tested).
-Purity inference (`tcc_ir_get_func_purity`), including weak or indirect callees, was not reviewed.
+**Open.**  No counted program ran 408-410 (null arguments), 427, 438, 469, 512 and 527 (early exits and the volatile or missing symbol skips).
+10 of the 17 programs did not get past the preheader or write-set gates (`missed`). The late pass (ssa:licm_global_load) declined most probes: a rotated loop with a guard jump has no accepted preheader, so most programs were do-while. LOAD_POSTINC redefining a pointer seen by `glh_single_def_of`, and `-minline-atomics`, were not tried.
+Atomic reads (10) were not tried. Purity inference (`tcc_ir_get_func_purity`), with weak or indirect callees, was not reviewed.
 
 ## `licm_run`
 

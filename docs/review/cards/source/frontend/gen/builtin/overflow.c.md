@@ -2,55 +2,69 @@
 
 ## `unary_builtin_overflow`
 
-- hash: d8b45a8499
+- hash: 51eae68d3b
 - status: draft
-- report: ovf-exact-narrow-signed-result-undefined.md, ovf-64bit-operand-reread-after-store-through-result.md, ovf-bool-operand-unsigned-64bit-product-flag-lost.md, lexpand-coalesce-destroys-shared-vreg.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: ovf-result-type-int-not-bool.md, ovf-p-bitfield-third-argument-wrong-bits.md, ovf-p-64bit-not-a-constant-expression.md, ovf-p-volatile-third-argument-not-read.md, lexpand-coalesce-destroys-shared-vreg.md, ovf-64bit-operand-reread-after-store-through-result.md, ovf-bitint-result-checked-at-container-width.md, ovf-bool-operand-unsigned-64bit-product-flag-lost.md, mul-const-int64-max-hangs-compiler.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
 - kind: fact
 
-**Says.**  Emits the code of the `__builtin_*_overflow[_p]` builtins: stores the wrapped result (not for `_p`) and leaves the overflow flag.
+**Says.**  Parses `__builtin_*_overflow[_p]`, emits the arithmetic, stores the truncated result (non-`_p`) and leaves the overflow flag on the value stack.
 
 **Needs.**
-1. Operands are integers and the third argument is a pointer to a writable, non-bool, non-enum integer.
-2. Typed builtins convert both operands to the result type.
-3. Both operand values are read before the store, which may overwrite either of them.
-4. A signed operand into an unsigned 64-bit product is multiplied as signed, or takes the exact path.
-5. A path is taken only if the operand widths and signedness fit its arithmetic (64-bit operand into a narrow result, mixed signedness into a 64-bit one).
-6. In the widen-and-compare paths the true value cannot wrap back into the result's range.
-7. The stored value and every saved operand copy are defined when read.
-8. A flag kept across a later compare is not left in the CPU flags.
-9. The signed-mul division check never divides by zero or computes LLONG_MIN / -1.
-10. The exact path's spill slots A and B are not reused while still to be read.
-11. `_p` with a bit-field third argument checks against the field's width.
-12. `_p` evaluates the third argument's side effects, volatile reads included.
-13. The flag has type `_Bool`.
+
+1. The third argument is a pointer to a non-const integer type other than `_Bool` and enum (non-`_p`).
+2. Operands are integers (generic and `_p` forms).
+3. Typed forms convert their operands to the result type before the operation.
+4. The flag has type `_Bool`.
+5. Signed or unsigned reading of the result follows the result type (generic) or the builtin's name (typed).
+6. A 64-bit operand, or a signedness mix in a 64-bit result, is checked on the exact value.
+7. The 32-bit add/sub shortcut is taken only when both operands convert to the result type unchanged.
+8. In the narrow path the wide type holds the exact result, or a wrapped one that cannot look in range.
+9. The signed-into-unsigned 64-bit multiply shortcut accepts exactly the operands `ovf_needs_exact` passed to it.
+10. Operands are values, not lvalues, before the store through the result pointer.
+11. A duplicated or saved value keeps a definition while another stack entry names it.
+12. The result is checked at the precision of the result type (`_BitInt`, bit-field).
+13. `_p`: the third argument is evaluated for side effects only, volatile reads included; its value is not used.
+14. `_p` on constants is a constant expression.
+15. The internal signed arithmetic is not trapped by `-fsanitize=undefined`.
+16. The exact path's sum, difference and magnitude-product tests are correct for every signedness mix and width.
 
 **Checked by.**
-1. 384, 392-398 (third argument of `_p`: NOTHING)
-2. 466, 472
-3. 576-582 for fits32 and LP64, 910-917 for narrow_all; NOTHING for 64-bit operands that need no cast (565-568). FAILS.
-4. 503, 555-556; the two disagree for `_Bool` (VT_BOOL > VT_INT, while 367-368 only excludes VT_LLONG). FAILS.
-5. 503, 529-533, 1019
-6. 887-903, by arithmetic on the operand ranges
-7. NOTHING (585-587: open lexpand report; 205-209: new report)
-8. 55, vcheck_cmp in vrott/vswap
-9. 761-782
-10. 137 covers only the allocation of A; after 141 NOTHING
-11. NOTHING (997, 1047 use the declared type)
-12. NOTHING (1001 pops the unloaded value)
-13. NOTHING (flag is the int result of a compare)
+
+1. overflow.c:392-398
+2. overflow.c:384-385 (lines 476, 1033)
+3. overflow.c:466, 472 (`ovf_convert_operands`)
+4. NOTHING (ovf-result-type-int-not-bool.md)
+5. overflow.c:465, 471, 478, 1028
+6. overflow.c:354-371, 503-512, 1049
+7. overflow.c:521-534
+8. overflow.c:504-520 sends 64-bit operands away; 930-933, 1063 widen by the result's signedness (argued by hand, no line states it)
+9. NOTHING for `_Bool` (ovf-bool-operand-unsigned-64bit-product-flag-lost.md)
+10. overflow.c:583-589, 940-947 for 32 bits and narrower; NOTHING for 64-bit (ovf-64bit-operand-reread-after-store-through-result.md)
+11. overflow.c:137 in `ovf_exact` for slot B only; NOTHING for the copies at 592-594, 952-961 (lexpand-coalesce-destroys-shared-vreg.md)
+12. NOTHING (ovf-bitint-result-checked-at-container-width.md, ovf-p-bitfield-third-argument-wrong-bits.md)
+13. NOTHING for a volatile operand: overflow.c:1031 pops the unloaded lvalue (ovf-p-volatile-third-argument-not-read.md); other side effects are emitted by the parse
+14. NOTHING for the exact path (ovf-p-64bit-not-a-constant-expression.md)
+15. NOTHING
+16. overflow.c:164-216, 233-318 (traced by hand, stack indices included; run only in part, see Open)
 
 **Tried.**
-- 3: `out/alias64.c`, `__builtin_add_overflow(*p,*q,p)` on `long long`: flag 0, hosts 1; add, sub, signed mul broken. Wrong at -O0 too (judge "o0"): ovf-64bit-operand-reread-after-store-through-result.md. `out/loop.c` meets it with a local: `__builtin_mul_overflow(k,v,&k)`.
-- 4: `out/boolmul.c`, `(int)-1 * (_Bool)1` and `(_Bool)1 * (signed char)-3` into `unsigned long long`: flag 0, hosts 1. Wrong at -O0 too (judge "o0"): ovf-bool-operand-unsigned-64bit-product-flag-lost.md.
-- 7: `out/k1.c`, `out/k3.c`: hit; `out/narrow.c`, `out/narrow2.c`, `out/h1-4.c`, `out/n16.c`: o0, same bug (ovf-exact-narrow-signed-result-undefined.md).
-- 5: `out/exact.c`, 8 mixed type combinations: o0; every difference is in the stored value of f4 (`short`) and f7 (`signed char`), flags all agree: condition 7.
-- 11: `out/bfp.c`: rejected, clang has no `_overflow_p`. Not tested.
-- 10, 12, 13: not run.
+
+- 15: `out/t_san.c`, u32*u32 into int and LLONG_MAX*3 into long long under `-fsanitize=undefined`: same.
+- 8, 16: random mixes of 8 operand types and `long`, three ops (`out/mix1b.c`, `out/mix2b.c`, `out/mix0_1b.c`): same.
+- 3, 7, 10: `out/alias2.c`, result aliasing an operand (32-bit and narrower), packed-member results, compare and `&&` operands: same.
+- 13: `out/p2.c`, `_p` over random types, `n++` / volatile / `&&` third arguments: no difference (verdict `missed`, low line coverage, so it proves little).
+- 13: `out/vp.c`, disassembly: the volatile third argument is not read (gcc reads it).
+- 8, 10, 16, the sweeps that ended `o0` (`out/mix0_0.c`, `mix1.c`, `mix2.c`, `alias.c`, `k.c`, `f7.c`), compared line by line with gcc at -O0, -O1, -O2 and -Os (verification): every differing row is lexpand-coalesce-destroys-shared-vreg.md: the flag of a 64-bit-result multiply with a narrow or constant operand (f4 and f6 of mix0_0, f6 of mix1, f3 of mix2, k; the copy read by the check has no definition in the IR of the mix1, mix2 and k shapes), or a stored `short`/`signed char` result (alias row 10, f7). All other rows agree at every level.
+- 8, 16 with `signed char` and `short` results: `out/flag0.c`, 40 random type triples, flags only: same at every level.
+- `out/mix0.c`, `mix0_1.c`, `hang2.c`: the compiler hangs on a multiply by INT64_MAX (mul-const-int64-max-hangs-compiler.md).
 
 **Open.**
-- 11 and 13 come from reading only.
-- The typed builtins and the `_p` paths hardly ran.
+
+- The known lexpand/coalescing bug masks the flag of 64-bit multiplies with a narrow operand and the stored value of `signed char`/`short` results; redo those rows after it is fixed.
+- No line coverage for the programs judged `o0`. The typed builtins ran only as umul (`alias.c`, `alias2.c`) and one unevaluated sadd, and `_p` only in `p2.c`, `t_bf*.c`, `bf.c`.
+- yasc mode, hard-float, x86_64 (`PTR_SIZE == 8` branches) and `-g` not tried.
+- Volatile 64-bit operands: read more than once by construction (same condition as 10); not run.
 
 ## `ovf_exact`
 

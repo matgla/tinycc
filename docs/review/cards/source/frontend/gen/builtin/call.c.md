@@ -917,3 +917,72 @@
 7. Same programs, all "same"; no out-of-line clone with ABI-sensitive arguments was forced.
 
 **Open.** The reviewer identified several paths no program targeted: alias or redeclaration naming the inline function (Path 1), loss of callee attributes such as `format(printf,…)` after cloning (Path 7 in the analysis), spliced-range mismatch with identifier-heavy bodies (Path 3), fixed/variadic boundary with unnamed parameters (Path 4), out-of-line clone with struct or hard-float arguments (Path 5), and clone emission side effects (Path 6). None were exercised. The function was reached (155–167 of 184 lines) but no path was broken and no report was produced.
+
+## `unary_funcall_body`
+
+- hash: 6ef60c61c4
+- status: draft
+- report: fnptr-named-like-libc-rewritten.md, folded-call-drops-argument-side-effects.md, format-sret-call-arguments-off-by-one.md, reverse-funcargs-complex-const-arg.md, static-fprintf-chk-rewritten-as-fwrite-by-name.md, inline-expansion-drops-volatile-parameter.md, inline-label-addr-complex-sig-not-refused.md, inline-alloca-body-in-caller-frame.md, const-eval-inline-body-addr-of-label-fails.md, inline-body-writes-ident-misses-parenthesised-write.md, stmtexpr-side-effect-lost-in-inlined-call.md, chk-call-saved-arg-temp-slot-reused.md, multi3-store-misaligned-result.md, gnu89-extern-inline-replaced-body-still-inlined.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
+- kind: rewrites+reports
+
+**Says.** Parses a call's arguments for the callee at vtop and leaves its result there, as a call, a folded constant, a library rewrite or an inline expansion of the body.
+
+**Needs.**
+1. The callee is a function or a pointer to one.
+2. A by-name fold or rewrite applies only to a direct call of the library function (not a variable, not a user's own function).
+3. Inlining or evaluating `call_func_sym`'s body happens only when the value called is that function.
+4. Truncating or NOPing argument IR removes no side effect.
+5. FUNCPARAMVAL indices are 0-based source positions, the sret pointer being param 0.
+6. Per-argument checks get the source position, without the sret pointer.
+7. Both argument orders prepare each argument the same way.
+8. An NRVO destination has the result's size and alignment, and only the call that is the whole right side takes it.
+9. The callee cannot observe or keep a partial write of an NRVO destination (alias, longjmp).
+10. A function pointer held in memory is loaded before the call.
+11. A nested callee's static chain is set right before the call, only when a call is emitted.
+12. An expansion matches the parameter count, ends recursion, and frees the body's storage on every exit.
+13. An expanded parameter holds the argument converted to the parameter's type.
+14. printf/fputs rewrites that change the return value run only when it is unused.
+15. A char/short/_Bool result is extended as the ABI requires.
+16. `saved_args` is indexed within its capacity and used only when complete.
+
+**Checked by.**
+1. 1528-1545.
+2. NOTHING for a function pointer variable (new report). Static user function: 1870-1872, used at 2260 and 2503 only; NOTHING at 2345, 2407 and 2418 (static-fprintf-chk-rewritten-as-fwrite-by-name.md; `static_fputs.c` is its second way).
+3. NOTHING in this function (1910 looks at the symbol only); relies on computed values carrying no `sym`.
+4. 2296 (abs), 2366-2379, 2422-2435, 2902-2914. NOTHING at 2331 and 2519 (new report).
+5. 1779, 2138, 2233.
+6. 2020 only; NOTHING at 2012, 2038, 2180 (new report).
+7. NOTHING (2186-2242; new report).
+8. 1687-1690, 1631-1632; `infix.c: nrvo_rhs_is_direct_call`.
+9. NOTHING.
+10. 3356-3366, 3392-3402.
+11. `nested.c: nested_call_begin`; 3367, 3403; undone at 2333, 2930.
+12. 2767, 2877 (count); 2560, 1933 (recursion); 3264 (frame objects). VLA restore on return: not in this function.
+13. 2982-2994.
+14. 2408, 2419; `block.c` does not set `discarded_call_vtop` for a statement expression's statements.
+15. 3506-3511.
+16. 2054, 2211-2212, 2260, 2271, 2526.
+
+**Tried.**
+- 2: `fp_name.c` hit, `fp_name2.c`, `fp_local.c` o0: fnptr-named-like-libc-rewritten.md; `fp_more.c`: same. `static_fputs.c` o0 at
+  every level: static-fprintf-chk-rewritten-as-fwrite-by-name.md.
+- 4: `side_eval.c` hit, `side2.c`, `arg_side.c` o0: folded-call-drops-argument-side-effects.md.
+- 6: `fmt_sret.c` (missing warning), `fmt_sret2.c` (false warning) o0: format-sret-call-arguments-off-by-one.md; `fmt_ctl.c` same.
+- 7: `rev2.c` o0 at every level: reverse-funcargs-complex-const-arg.md; `rev2_ctl.c`, `rev1.c` same.
+- 3: `ternary.c` (ternary, assignment, statement expression, _Generic, choose_expr as callee): same.
+- 9: `nrvo_alias.c`, `nrvo2.c` (callee reads the destination through a pointer), `nrvo3.c` (longjmp), `nrvo_inl.c` (inline bodies reading the destination), `hf.c` (hard-float): all same. Attacked, not guarded.
+- 12: `vla_inl.c` (always_inline body returning inside a VLA scope), `cleanup_inl.c`: same.
+- 13: `inl_param.c` (packed 64-bit, bitfields, narrowing): same.
+- 14: `stmtexpr_fmt.c`: same.
+- 4, other paths: `side_str.c`, `side_noinl.c` (string builtins), `call_misc.c` (printf/fputs/sprintf arguments): same.
+
+**Open.**
+- Lines no `same` program ran (the judge lists lines only for `same`; the hit/o0 programs ran a few of them, e.g. 2277-2303 and
+  2515-2519): method self argument, default and yasc arguments, fortify/objsize hooks 2014-2036, 2047, 2152-2184, 2200-2202, 2249-2254;
+  `__multi3` 2312-2314; refusals of the expansion 2561-2567, 2646-2648, 2682-2717, 2746-2747, 2799-2827; guard heads 2872-2884;
+  inline parameters 2977-3078 in part (K&R conversion 2989-2993, constant record 3002-3007); 3142-3144, 3192-3194, 3250-3298 in
+  part; 3359-3365 (indirect call through memory); results 3448-3499 in part, 3508-3509.
+- Not attacked: yasc paths (1560, 1809-1810, 2025-2032, 2743-2755), `-b` bcheck, va_arg_pack clone, `__multi3`, guard heads (2871-2886), self-recursion records (3237-3247), the -W/facts note calls (1609-1624, 3245-3260).
+- Weak callee replaced in another unit versus `try_inline_const_eval`: the gate is outside this function; not checked.
+- The inline-expansion policy conditions (2638-2776) were read only for correctness gates, not exercised one by one.
