@@ -717,7 +717,12 @@ static int resolve_alias_symbol(Sym *alias_sym, int target_tok, int report_error
     goto not_found;
 
   esym = elfsym(target_sym);
-  if (!esym || esym->st_shndx == SHN_UNDEF)
+  /* A tentative definition waits in COMMON until the end of the TU gives it a
+   * section (finalize_tentative_definitions, which runs before
+   * resolve_pending_aliases).  While it waits there is no address to alias to:
+   * copying COMMON would make the alias a common symbol of its own, a second
+   * object.  Leave it pending, and resolve it once the target is placed.  */
+  if (!esym || esym->st_shndx == SHN_UNDEF || esym->st_shndx == SHN_COMMON)
     goto not_found;
 
   put_extern_sym2(alias_sym, esym->st_shndx, esym->st_value, esym->st_size, 1);

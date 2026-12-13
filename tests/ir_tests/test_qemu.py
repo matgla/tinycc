@@ -2631,6 +2631,7 @@ TEST_FILES = [
     ("1006_add_reassoc_computed_goto_join.c", 0),
     ("1006_addr_taken_param_expr_equal.c", 0),
     ("1000_addrof_fold_load_source.c", 0),
+    ("1007_alias_of_tentative_global.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

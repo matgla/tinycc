@@ -658,7 +658,7 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [bitfield_unit_narrow deletes a word that is still the base of an indexed store](bitfield-unit-narrow-misses-store-indexed-base.md) (-O1 up, plain C)
 - [global_sl_fwd forwards a store over a `case` label the switch table jumps to](global-sl-fwd-misses-switch-table-targets.md) (-O1 up, plain C)
 - [global_sl_fwd forwards a store over a write through an `alias` of the variable](global-sl-fwd-ignores-alias-symbol.md) (-O1 up)
-- [`alias` of a tentatively defined variable makes a second object](alias-of-tentative-variable-is-a-new-object.md) (every level, -O0 included)
+- [`alias` of a tentatively defined variable makes a second object](alias-of-tentative-variable-is-a-new-object.md) (every level, -O0 included) (ready to verify)
 - [sret_nrvo merges two live objects whose addresses are compared](sret-nrvo-merged-objects-compare-equal.md) (-O1 up)
 - [The write summary claims bytes that a function reads first or never writes: the caller's initialisation goes](func-write-summary-misses-reads-and-rewrites.md) (-O1 up, plain C)
 - [dead_init_via_call deletes a store that `x[i]` reads before the call](dead-init-via-call-ignores-indexed-read.md) (-O1 up, plain C)
