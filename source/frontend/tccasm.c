@@ -661,7 +661,7 @@ static void asm_skip_conditional(int to_else)
 
 static void asm_parse_directive(TCCState *s1, int global)
 {
-  int n, offset, v, size, tok1, nop_pad = 0;
+  int n, offset, v, size, tok1, is_align = 0, nop_pad = 0;
   Section *sec;
   uint8_t *ptr;
 
@@ -683,6 +683,13 @@ static void asm_parse_directive(TCCState *s1, int global)
     if (tok1 == TOK_ASMDIR_align)
       tok1 = TOK_ASMDIR_p2align;
 #endif
+    /* The alignment family is .align/.balign/.p2align: named once here, in
+       the spelling the user wrote and before the p2align -> align rewriting
+       below, so both places that need to know it (the size computation and
+       the nop padding at zero_pad) read one answer and no spelling can be
+       left out of a condition.  .skip/.space are not alignment. */
+    is_align = tok1 == TOK_ASMDIR_align || tok1 == TOK_ASMDIR_balign ||
+               tok1 == TOK_ASMDIR_p2align;
     if (tok1 == TOK_ASMDIR_p2align)
     {
       if (n < 0 || n > 30)
@@ -690,7 +697,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       n = 1 << n;
       tok1 = TOK_ASMDIR_align;
     }
-    if (tok1 == TOK_ASMDIR_align || tok1 == TOK_ASMDIR_balign)
+    if (is_align)
     {
       if (n < 0 || (n & (n - 1)) != 0)
         tcc_error("alignment must be a positive power of two");
@@ -712,13 +719,12 @@ static void asm_parse_directive(TCCState *s1, int global)
       next();
       v = asm_int_expr(s1);
     }
-    else if ((tok1 == TOK_ASMDIR_align || tok1 == TOK_ASMDIR_balign) &&
-             (sec->sh_flags & SHF_EXECINSTR))
+    else if (is_align && (sec->sh_flags & SHF_EXECINSTR))
     {
       /* No fill value and an executable section: pad with nop, not zero.
          0x0000 executes as movs r0, r0 and clobbers the flags; GAS pads
-         Thumb code with nop (0xbf00).  .skip/.space/.org and an explicit
-         fill keep their zero fill. */
+         Thumb code with nop (0xbf00) for .align/.balign/.p2align alike.
+         .skip/.space/.org and an explicit fill keep their zero fill. */
       nop_pad = 1;
     }
   zero_pad:

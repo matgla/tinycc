@@ -63,16 +63,36 @@ first if `ind` is odd). Leave `.skip`, `.space`, `.org` and explicit fills as th
 - Problem: `asm_parse_directive` (source/frontend/tccasm.c) filled every alignment padding without an explicit fill
   value with 0x00 bytes, executable sections included. In Thumb 0x0000 executes as `movs r0, r0`: it sets N and Z from
   r0, so flags living across the directive are lost and the following conditional branch goes the wrong way.
-- Change: `.align`/`.balign`/`.p2align` with no fill argument in a section with `SHF_EXECINSTR` now pad with Thumb
+- Change: `.align`/`.balign`/`.p2align` with no fill argument in a section with `SHF_EXECINSTR` pad with Thumb
   `nop` (`0xbf00` halfwords, one `0x00` byte first when `ind` is odd so the nops stay halfword aligned), like GAS.
   `.skip`/`.space`/`.org`, explicit fill values and non-executable sections keep their zero fill; `size == 0`
   (`.balign 1`, already aligned) writes nothing.
+- Reviewer's finding, and what the first version of this fix missed: the nop-fill test was a **second copy** of the
+  token test `tok1 == TOK_ASMDIR_align || tok1 == TOK_ASMDIR_balign`, written next to the one that already sits at
+  the size computation, and that copy named only two of the three spellings. `.p2align` reached it **only** through
+  the `p2align -> align` rewriting above it — the same rewriting the ARM `.align N` spelling is sent through — so the
+  fill rule was right by accident of that rewriting rather than by the condition. The finding's case
+  (`.p2align` between `cmp` and `bne`) already printed `1 0` on the first version (objdump: `bf00` pad), but the
+  missing condition sat in that second place; a spelling left out of a copy is one rewriting change away from being
+  wrong again.
+- Root repair: name the alignment family once, where the spelling is recognised and *before* any rewriting
+  (`is_align = align || balign || p2align` at the top of the directive case), and let both places that need to know
+  it — `.p2align`'s own size computation and the nop fill at `zero_pad` — read that one answer. `.skip`/`.space` are
+  not in the family, so their zero fill and `.org`'s (which jumps to `zero_pad` with `is_align == 0`) are unchanged.
+  Same bytes as the first version over a `.p2align`/`.balign`/`.align`/`.skip`/`.fill`/`.rept`/parenthesised-argument
+  probe matrix; `arm-none-eabi-as` on the same probe confirms the rule GAS follows: nops for the three alignment
+  spellings, zero for `.skip`/`.org`/`.fill` and for an explicit fill.
 - Test: tests/ir_tests/1007_asm_balign_pads_code_with_zeros.c — the report's reproducer unchanged (fails on the
   unfixed compiler at -O1, -O2, -Os; -O0 passes there because the reproducer's code lands so that no padding is
-  emitted) plus a neighbouring case: `.balign` with no fill in a data section still pads with zero bytes.
+  emitted), plus the finding's case: `fp` with `.p2align 2` and `fa` with `.align 2` (the ARM spelling of p2align)
+  between `cmp` and `bne`. Each function starts at offset 0 of its own section, so the `cmp` lands at 4 and the
+  2-byte pad is emitted at **all four** -O levels (verified in the objdump: `bf00` at -O0/-O1/-O2/-Os), which is why
+  the test now also catches the bug at -O0. `bench/basecheck.py`: base FAILS at -O0 (line 3, `fp`), -O1, -O2, -Os;
+  this tree PASSES at all four. The neighbouring data-section case is kept: `.balign` with no fill in a data section
+  still pads with zero bytes.
 - Code size: finish.py totals -O1 7289802 -> 7289802 (+0), -O2 6214502 -> 6214502 (+0), -Os 6053738 -> 6053738 (+0);
-  no existing function grew (the 4 "new" functions are the new regression test's own). The fix only changes padding
-  bytes the assembler emits, never generated code.
+  no existing function grew (the 6 "new" functions are the regression test's own). The fix only changes padding bytes
+  the assembler emits, never generated code.
 - Not covered: the fix hardcodes the Thumb nop encoding, as the report's likely fix says. On this tree's non-Thumb
   target configurations (x86_64-tcc, the legacy ARM-mode DEF variants) code-section padding now gets `0xbf00`, which
   is wrong there just as zero was — reported separately as
