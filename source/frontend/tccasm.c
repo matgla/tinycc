@@ -1085,6 +1085,8 @@ static void asm_parse_directive(TCCState *s1, int global)
     }
     if (is_align)
     {
+      if (n == 0)
+        n = 1;  /* GAS: an alignment of 0 aligns to 1 byte, i.e. no padding */
       if (n < 0 || (n & (n - 1)) != 0)
         tcc_error("alignment must be a positive power of two");
       offset = (ind + n - 1) & -n;
