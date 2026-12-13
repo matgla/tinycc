@@ -383,7 +383,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wtainted-format misses a flow through a long call chain: tu_solve stops after 64 rounds and reports from unconverged summaries](taint-solve-round-cap.md) (every level (-O0 from a 66-function chain, -O1 up from ~100))
 - [Constant conversion to _Float16 (tcc_float_to_half_bits) gives infinity when rounding carries out of the mantissa](half-const-fold-carry-to-inf.md) (every level (front end constant folding))
 - [An always_inline body writing a parenthesised parameter, (x) = 7, ++(x), &(x), keeps the constant argument for inline-asm operands](inline-body-writes-ident-misses-parenthesised-write.md) (-O1 up)
-- [Inline asm `isb 15` / `dsb 15` / `dmb 15` crashes the compiler: get_tok_str(tok, NULL) on a number token](asm-barrier-numeric-option-segfault.md) (every level (assembler))
+- [Inline asm `isb 15` / `dsb 15` / `dmb 15` crashes the compiler: get_tok_str(tok, NULL) on a number token](asm-barrier-numeric-option-segfault.md) (every level (assembler)) (ready to verify)
 - [Inline asm `dmb ish` / `dsb ishst` / `dmb #15` rejected: only `sy` is recognised as a barrier option](asm-barrier-option-ish-rejected.md) (every level (assembler))
 - [Inline atomics (-minline-atomics): decode_strd_ldrd_imm takes STREXB/STREXH/STLEX* for STRD, the STR/LDR cache records Rt as holding Rn+imm8*4 and a later load of that word is elided](strexb-decoded-as-strd-bogus-cache-entry.md) (-O1 up (-minline-atomics))
 - [lib/builtin.c floor(-0.0)/floorf(-0.0f) return -1 instead of -0](floor-negative-zero-returns-minus-one.md) (every level (runtime library; -O0, -O1, -O2 run))
@@ -634,6 +634,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [The C header macro of an alias whose parameter has the target's name replaces the callee (`#define f(sub) sub(sub)`)](yasc-alias-c-header-param-named-like-target.md) (front end)
 - [licm_global_load runs a guarded out-of-bounds read of a global in front of the loop, and the program faults](licm-global-load-speculates-out-of-bounds-read.md) (-O1 up)
 - [`.balign`/`.align`/`.p2align` in a code section pad with the Thumb nop encoding (0xbf00) on the non-Thumb targets too (x86_64-tcc needs 0x90, ARM mode 0xe1a00000)](asm-balign-code-pad-non-thumb-targets.md) (found by reading; non-Thumb targets)
+- [Inline asm `ite 5` / `vmrs r0, 5` / `vmsr 5, r0` crash the compiler: get_tok_str(tok, NULL) on a numeric operand token](asm-ite-vmrs-vmsr-numeric-operand-segfault.md) (every level (assembler))
 
 ## Open reports — found by the formal checks (2026-12-02)
 

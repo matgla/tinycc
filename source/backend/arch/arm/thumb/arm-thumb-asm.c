@@ -1965,6 +1965,14 @@ static void thumb_cps_opcode(int enable)
 {
   int faultmask = 0;
   int interruptmask = 0;
+  /* The operand is the name i/f/if; a value token must not reach
+     get_tok_str(tok, NULL), which reads the value through the NULL CValue
+     (docs/bugs/asm-barrier-numeric-option-segfault.md), and GNU as rejects
+     it too ("cpsid 1"). */
+  if (TOK_HAS_VALUE(tok))
+  {
+    tcc_error("cpsid/cpsie: operand must be 'i', 'f' or 'if'");
+  }
   const char *target = get_tok_str(tok, NULL);
   if (strchr(target, 'i'))
   {
@@ -1982,36 +1990,49 @@ static void thumb_cps_opcode(int enable)
   thumb_emit_opcode(th_cps(!enable, interruptmask, faultmask));
 }
 
-static void thumb_synchronization_barrier_opcode(int token)
+/* Parse the optional option operand of dmb/dsb/isb. Absent or named "sy" it
+   is the full-system option 0xf; a numeric constant is parsed and
+   range-checked 0..15 (GNU as accepts the option as a number). A value token
+   must not reach get_tok_str(tok, NULL): that reads the value through the
+   NULL CValue (docs/bugs/asm-barrier-numeric-option-segfault.md). Any other
+   name is left in the token stream as before. */
+static uint32_t thumb_barrier_option(TCCState *s1, int token)
 {
-  uint32_t fullsystem = 0xf;
-  thumb_opcode op;
+  if (TOK_HAS_VALUE(tok))
+  {
+    Operand op = {};
+    parse_operand(s1, &op);
+    if (!thumb_operand_is_immediate(op.type) || op.e.sym || op.e.v < 0 || op.e.v > 15)
+      tcc_error("%s: option must be a constant in range 0..15", get_tok_str(token, NULL));
+    return (uint32_t)op.e.v;
+  }
   const char *target = get_tok_str(tok, NULL);
   if (strcmp(target, "sy") == 0 || strcmp(target, "SY") == 0)
   {
     next();
   }
+  return 0xf;
+}
+
+static void thumb_synchronization_barrier_opcode(TCCState *s1, int token)
+{
+  uint32_t option = thumb_barrier_option(s1, token);
+  thumb_opcode op;
   switch (token)
   {
   case TOK_ASM_dmb:
-    op = th_dmb(fullsystem);
+    op = th_dmb(option);
     break;
   case TOK_ASM_isb:
-    op = th_isb(fullsystem);
+    op = th_isb(option);
     break;
   }
   thumb_emit_opcode(op);
 }
 
-static void thumb_dsb_opcode()
+static void thumb_dsb_opcode(TCCState *s1)
 {
-  uint32_t fullsystem = 0xf;
-  const char *target = get_tok_str(tok, NULL);
-  if (strcmp(target, "sy") == 0 || strcmp(target, "SY") == 0)
-  {
-    next();
-  }
-  thumb_emit_opcode(th_dsb(fullsystem));
+  thumb_emit_opcode(th_dsb(thumb_barrier_option(s1, TOK_ASM_dsb)));
 }
 
 static void thumb_adr_opcode(TCCState *s1, int token)
@@ -4296,9 +4317,9 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     return thumb_emit_opcode(th_csdb());
   case TOK_ASM_dmb:
   case TOK_ASM_isb:
-    return thumb_synchronization_barrier_opcode(token);
+    return thumb_synchronization_barrier_opcode(s1, token);
   case TOK_ASM_dsb:
-    return thumb_dsb_opcode();
+    return thumb_dsb_opcode(s1);
   case TOK_ASM_lda:
   case TOK_ASM_ldab:
   case TOK_ASM_ldaex:
