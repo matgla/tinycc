@@ -2651,6 +2651,7 @@ TEST_FILES = [
     ("1009_asm_memory_operand_struct_local.c", 0),
     ("1009_asm_movw_lower16_operator.c", 0),
     ("991_asm_neg_negs_cpy.c", 0),
+    ("1007_alignas_strictest_wins.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

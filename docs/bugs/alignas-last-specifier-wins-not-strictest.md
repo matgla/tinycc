@@ -1,6 +1,6 @@
 # Several `_Alignas` on one declaration: the last one wins, not the strictest; `_Alignas(0)` clears an earlier one
 
-**Status:** open · **Severity:** correctness (wrong code at every level) · **Found:** 2026-12-07 (Sonnet review of `parse_btype_body`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** ready to verify · **Severity:** correctness (wrong code at every level) · **Found:** 2026-12-07 (Sonnet review of `parse_btype_body`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 C11 6.7.5p6: with several alignment specifiers the strictest one applies, and `_Alignas(0)` has no effect.
@@ -39,3 +39,23 @@ none
 `{ int a = btype_alignas(); if (a > ad->a.aligned) ad->a.aligned = a; }`
 
 **Fix complexity:** S
+
+## Fix (ready to verify)
+
+- Problem: `parse_btype_body` (source/frontend/gen/decl/btype.c, `case TOK_ALIGNAS`)
+  stored each `_Alignas` with `ad->a.aligned = btype_alignas()`, overwriting the
+  previous one, so the last specifier won and `_Alignas(0)` cleared an earlier one.
+- Change: the new alignment is stored only when it is stricter than the one already
+  in `ad->a.aligned` (`if (a > ad->a.aligned) ad->a.aligned = a;`), per C11 6.7.5p6;
+  `exact_log2p1(0) == 0` never raises an existing alignment, so `_Alignas(0)` has no effect.
+- Test: tests/ir_tests/1007_alignas_strictest_wins.c (fails on the unfixed compiler at
+  -O0, -O1, -O2 and -Os with `4 1` instead of `16 16`; passes at all four after the fix).
+  It keeps the report's reproducer unchanged and adds neighbouring cases (stricter last,
+  three specifiers, `_Alignas(0)` alone, an over-aligned global) that the fix must keep.
+- Code size: finish.py totals +0 at -O1/-O2/-Os, no function grew (the change is a
+  front-end parse-time comparison; layout is only affected where the old binary was wrong).
+- Not covered: `__attribute__((aligned(N)))` has the same overwrite shape in
+  parse_attribute (attribute.c); already reported as
+  docs/bugs/aligned-attribute-repeated-last-wins.md. The report also cites
+  docs/bugs/alignof-of-local-ignores-declared-alignment.md for the `__alignof__` of a
+  local, which is out of scope here.

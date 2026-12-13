@@ -45,7 +45,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`return x;` reads the value after the `__attribute__((cleanup))` calls ran](cleanup-attribute-runs-before-return-value-is-read.md) (every level)
 - [`return vlai;` of a `_Complex double` loses the imaginary part](vla-complex-return-loses-imaginary-part.md) (every level)
 - [int __attribute__((mode(QI))) becomes unsigned char on ARM (takes plain char's signedness)](mode-qi-int-takes-plain-char-unsignedness.md) (every level)
-- [Several _Alignas on one declaration: the last wins instead of the strictest, _Alignas(0) clears an earlier one](alignas-last-specifier-wins-not-strictest.md) (every level)
+- [Several _Alignas on one declaration: the last wins instead of the strictest, _Alignas(0) clears an earlier one](alignas-last-specifier-wins-not-strictest.md) (every level) (ready to verify)
 - [__alignof__ of a local declared _Alignas(16) gives the type's alignment, not 16](alignof-of-local-ignores-declared-alignment.md) (every level)
 - [const __typeof__(int3): the qualifier stays on the array type, the element is not const](typeof-array-qualifier-written-before-stays-on-array.md) (every level)
 - [volatile/const int __attribute__((vector_size(N))): the qualifier goes to the element, the vector is unqualified](vector-size-qualifier-goes-to-element.md) (every level)

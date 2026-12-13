@@ -236,7 +236,13 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       u = VT_INT;
       goto basic_type;
     case TOK_ALIGNAS:
-      ad->a.aligned = btype_alignas();
+      /* C11 6.7.5p6: with several alignment specifiers the strictest applies,
+         and _Alignas(0) has no effect (exact_log2p1(0) == 0). */
+      {
+        int a = btype_alignas();
+        if (a > ad->a.aligned)
+          ad->a.aligned = a;
+      }
       continue;
     case TOK_LONG:
       if ((t & VT_BTYPE) == VT_DOUBLE)
