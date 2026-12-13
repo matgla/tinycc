@@ -1039,7 +1039,7 @@ static void asm_skip_cond_rest(void)
 
 static void asm_parse_directive(TCCState *s1, int global)
 {
-  int n, offset, v, size, tok1, is_align = 0, nop_pad = 0;
+  int n, offset, v, size, tok1, is_align = 0, nop_pad = 0, fill_given = 0, max_skip = 0;
   Section *sec;
   uint8_t *ptr;
 
@@ -1054,12 +1054,20 @@ static void asm_parse_directive(TCCState *s1, int global)
   case TOK_ASMDIR_space:
     tok1 = tok;
     next();
-    n = asm_int_expr(s1);
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM64)
     /* GAS on ARM: `.align N` is 2^N bytes (`.align 2` is word alignment,
-       `.align 7` the 128 bytes a vector table needs); .balign stays bytes. */
+       `.align 7` the 128 bytes a vector table needs); .balign stays bytes.
+       A bare `.align` (no operand) is valid and aligns to 4 bytes, the
+       same as `.align 2`. */
+    if (tok1 == TOK_ASMDIR_align
+        && (tok == TOK_LINEFEED || tok == ';' || tok == CH_EOF))
+      n = 2;
+    else
+      n = asm_int_expr(s1);
     if (tok1 == TOK_ASMDIR_align)
       tok1 = TOK_ASMDIR_p2align;
+#else
+    n = asm_int_expr(s1);
 #endif
     /* The alignment family is .align/.balign/.p2align: named once here, in
        the spelling the user wrote and before the p2align -> align rewriting
@@ -1095,16 +1103,41 @@ static void asm_parse_directive(TCCState *s1, int global)
     if (tok == ',')
     {
       next();
-      v = asm_int_expr(s1);
+      if (is_align && (tok == ',' || tok == ';' || tok == TOK_LINEFEED || tok == CH_EOF))
+      {
+        /* An empty fill argument (`.p2align N,,M`, which GCC emits
+           routinely) is the fill omitted: the padding keeps its default
+           value, zero or nop as below. */
+      }
+      else
+      {
+        v = asm_int_expr(s1);
+        fill_given = 1;
+      }
+      if (is_align && tok == ',')
+      {
+        /* The third argument, max skip: if aligning would need to skip
+           more than this many bytes, the address is left unaligned.  An
+           empty one is the argument omitted, as for the fill. */
+        next();
+        if (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
+          max_skip = asm_int_expr(s1);
+      }
     }
-    else if (is_align && (sec->sh_flags & SHF_EXECINSTR))
+    if (!fill_given && is_align && (sec->sh_flags & SHF_EXECINSTR))
     {
       /* No fill value and an executable section: pad with nop, not zero.
          0x0000 executes as movs r0, r0 and clobbers the flags; GAS pads
-         Thumb code with nop (0xbf00) for .align/.balign/.p2align alike.
+         Thumb code with nop (0xbf00) for .align/.balign/.p2align alike,
+         an empty fill argument counting as no fill.
          .skip/.space/.org and an explicit fill keep their zero fill. */
       nop_pad = 1;
     }
+    /* A max-skip the padding would exceed leaves the address unaligned;
+       GAS counts only a positive limit, 0 or less is no limit.  The
+       section alignment above is raised whatever the padding does. */
+    if (max_skip > 0 && size > max_skip)
+      size = 0;
   zero_pad:
     if (sec->sh_type != SHT_NOBITS)
     {

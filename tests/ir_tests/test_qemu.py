@@ -2667,6 +2667,7 @@ TEST_FILES = [
     ("1010_asm_section_entsize_group_args.c", 0),
     ("1010_asm_set_to_later_label.c", 0),
     ("1011_asm_set_target_outside_unit.c", 0),
+    ("1008_asm_align_omitted_fill_max_skip.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
