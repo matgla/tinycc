@@ -869,6 +869,10 @@ static inline int constraint_priority(const char *str)
     case 'M': // integer constant for shifts [ARM]
     case 'I': // integer valid for data processing instruction immediate
     case 'J': // integer in range -4095...4095
+    case 'K': // integer valid for data processing instruction immediate when
+              // inverted (one's complement) [ARM Thumb-2]
+    case 'L': // integer valid for data processing instruction immediate when
+              // inverted (two's complement) [ARM Thumb-2]
     case 'n': // immediate integer operand with a known numeric value
 
     case 'i': // immediate integer operand, including symbolic constants

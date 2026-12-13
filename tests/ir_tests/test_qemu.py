@@ -2670,6 +2670,7 @@ TEST_FILES = [
     ("1008_asm_align_omitted_fill_max_skip.c", 0),
     ("1008_asm_balign_zero_no_pad.c", 0),
     ("1008_asm_gas_directives_unknown.c", 0),
+    ("1008_asm_constraint_k_l_unknown.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

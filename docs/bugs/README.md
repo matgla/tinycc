@@ -348,7 +348,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [asm_compute_constraints: non-early-clobber `"=b"` output clobbers the base register of an `"m"` memory input](asm-mem-base-clobbered-by-non-early-b-output.md) (-O1 up)
 - [ivsr: iv_limit_reg_invariant skips address-taken check for PARAM trip limits, freezing end pointer from initial n](ivsr-param-limit-addrtaken-skipped.md) (-O2`/`-Os` print `15` (the loo)
 - [CMP+SELECT(1,0) SUBS peephole compares with the address of `*(int *)ADDR` instead of the value read (-O1 up)](subs-eq-select-compares-against-deref-address.md) (-O1 up)
-- [ARM inline asm rejects the "K" and "L" immediate constraints as unknown (constraint_priority lacks them)](asm-constraint-k-l-unknown.md) (every level (front end))
+- [ARM inline asm rejects the "K" and "L" immediate constraints as unknown (constraint_priority lacks them)](asm-constraint-k-l-unknown.md) (every level (front end)) (ready to verify)
 - [Inline asm mla/umull/... accept an immediate as a register operand (its low bits become the register); udf #70000 truncated to 16 bits](asm-math-opcode-operand-kind-unchecked.md) (every level (inline assembler))
 - [Inline asm `teq Rn, Rm` (register form) is rejected: the TEQ case always uses the immediate encoder](asm-teq-register-form-rejected.md) (every level (inline assembler))
 - [-fstack-usage / -Wstack-usage count STR.W/LDR.W SP,#imm12 with imm12 bits 11 and 8 set as a write-back push/pop](su-sp-delta-matches-ldr-str-imm12.md) (every level)
@@ -947,6 +947,7 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [UBSan runtime report line cut at 255 characters (long source paths)](ubsan-report-line-cut-at-255-chars.md) (runtime library, wrong diagnostic text)
 - [The address-of-label expansion route does not refuse `_Complex`: a complex return loses its imaginary part, a complex parameter crashes codegen](inline-label-addr-complex-sig-not-refused.md) (-O1, -O2, -Os, plain C)
 - [`asm_int_expr` narrows every directive operand to `int`: sizes and counts above 32 bits are silently truncated](asm-int-expr-truncates-sizes-and-counts.md) (every level, integrated asm)
+- [The "I"/"J"/"K"/"L" asm constraints accept any constant: no encodability check (GCC: "impossible constraint in 'asm'")](asm-k-l-i-j-constant-range-unchecked.md) (every level (front end diagnostics))
 
 ## Open reports — code-size corpus gaps (2026-12-04)
 
