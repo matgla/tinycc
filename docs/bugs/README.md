@@ -47,7 +47,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`return vlai;` of a `_Complex double` loses the imaginary part](vla-complex-return-loses-imaginary-part.md) (every level)
 - [int __attribute__((mode(QI))) becomes unsigned char on ARM (takes plain char's signedness)](mode-qi-int-takes-plain-char-unsignedness.md) (every level)
 - [Several _Alignas on one declaration: the last wins instead of the strictest, _Alignas(0) clears an earlier one](alignas-last-specifier-wins-not-strictest.md) (every level) (ready to verify)
-- [__alignof__ of a local declared _Alignas(16) gives the type's alignment, not 16](alignof-of-local-ignores-declared-alignment.md) (every level)
+- [__alignof__ of a local declared _Alignas(16) gives the type's alignment, not 16](alignof-of-local-ignores-declared-alignment.md) (every level) (ready to verify)
 - [const __typeof__(int3): the qualifier stays on the array type, the element is not const](typeof-array-qualifier-written-before-stays-on-array.md) (every level)
 - [volatile/const int __attribute__((vector_size(N))): the qualifier goes to the element, the vector is unqualified](vector-size-qualifier-goes-to-element.md) (every level)
 - [enum __attribute__((packed)) is ignored: sizeof 4 instead of GCC's 1 (layout mismatch)](packed-enum-attribute-ignored.md) (every level)
@@ -661,6 +661,10 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A quietly loaded module replays its c_header over its own C header: `import z;` (z #includes x.h) fails with redefinition of x's c_header function](module-quiet-replay-over-own-c-header-redefines.md) (every level (front end))
 - [The importer's `#pragma pack` re-lays out an imported module's structs: member offsets differ from the module's own compile](module-import-under-pragma-pack-changes-layout.md) (every level (front end))
 - [After a file-scope error inside #pragma pack(push), error recovery restores the file-start pack state: false 'out of pack stack' and wrong layouts follow](recover-file-scope-error-resets-pack-stack.md) (every level (front end, error recovery))
+- [__alignof__ of a local array declared _Alignas(16) gives the element's alignment (1), not 16 (the global array gives 16)](alignof-of-array-local-ignores-declared-alignment.md) (every level)
+- [__alignof__ of an expression derived from an _Alignas(16) global (&g, g.m0, ga + 0) gives the object's alignment (16), not the expression type's alignment (4, 1, 4)](alignof-of-global-derived-expression-keeps-object-alignment.md) (every level)
+- [__alignof__(s.m) of a member declared _Alignas(8) / aligned(8) gives the type's alignment (1), not 8 (the struct's own alignment is right)](alignof-of-aligned-member-ignored.md) (every level)
+- [aligned(N) on a function parameter is silently ignored: __alignof__(p) gives 1 (clang gives 16; gcc rejects the declaration)](aligned-attribute-on-parameter-ignored.md) (every level)
 
 ## Open reports — found by the formal checks (2026-12-02)
 

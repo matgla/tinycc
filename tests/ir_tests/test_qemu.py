@@ -2653,6 +2653,7 @@ TEST_FILES = [
     ("991_asm_neg_negs_cpy.c", 0),
     ("1007_alignas_strictest_wins.c", 0),
     ("1007_aligned_repeated_last_wins.c", 0),
+    ("1007_alignof_local_declared.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

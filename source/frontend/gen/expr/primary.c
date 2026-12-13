@@ -540,6 +540,11 @@ tok_next:
       s = NULL;
       if (vtop[1].r & VT_SYM)
         s = vtop[1].sym; /* hack: accessing previous vtop */
+      else if ((vtop[1].r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && vtop[1].sym &&
+               vtop[1].type.t == vtop[1].sym->type.t && vtop[1].type.ref == vtop[1].sym->type.ref)
+        s = vtop[1].sym; /* the local object itself: its _Alignas / aligned attribute counts
+                            too.  A member or element access keeps the base's sym on its
+                            lvalue, but its type is the member's, not the object's. */
       if (s && s->a.aligned)
         align = 1 << (s->a.aligned - 1);
       vpushs(align);
