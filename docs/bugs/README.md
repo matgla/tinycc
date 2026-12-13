@@ -168,7 +168,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A constant real * _Complex with an infinite part folds to NaN (run time gives the right value)](const-real-times-complex-folds-to-nan.md) (every level)
 - [__builtin_bswap32/64 of a comparison or && / || reverses the compare's operand register, not its 0/1](bswap-pending-compare-reaches-rev.md) (every level)
 - [ssa:fold fold_rev64 zero-extends a negative IMM32 operand of REV64](fold-rev64-imm32-zero-extended.md) (-O1 up)
-- [__builtin_alloca takes a floating size without converting it to size_t](alloca-size-not-converted.md) (every level)
+- [__builtin_alloca takes a floating size without converting it to size_t](alloca-size-not-converted.md) (every level) (ready to verify)
 - [Leaving a nested VLA scope also frees an alloca block made in the enclosing VLA scope](vla-scope-exit-frees-alloca.md) (every level)
 - [__builtin_apply / __builtin_return keep only r0 of the result: double and long long results are lost](builtin-return-only-int-register.md) (every level)
 - [__builtin_apply ignores its size argument and forwards no stack arguments](builtin-apply-drops-stack-args.md) (every level)

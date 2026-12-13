@@ -48,7 +48,9 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       ssp_note_frame_use(1);
     if ((tcc_state->warn_alloca & WARN_ON) && diag_stack_site())
       tcc_warning_c(warn_alloca)("%i:use of '%s'", file->line_num, get_tok_str(tok, NULL));
-    parse_builtin_params(0, "e"); /* size argument on vtop */
+    /* The size argument is converted to size_t: a float/double argument must
+     * not reach VLA_ALLOC with its raw IEEE bits as the byte count. */
+    parse_builtin_params(0, "l"); /* size argument on vtop */
     if (tcc_state->ir)
     {
       tcc_state->force_frame_pointer = 1;
