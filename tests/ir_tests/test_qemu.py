@@ -2637,6 +2637,7 @@ TEST_FILES = [
     ("1003_asm_backward_sym_addend_ldr_adr.c", 0),
     ("1007_asm_balign_pads_code_with_zeros.c", 0),
     ("1007_asm_barrier_numeric_option.c", 0),
+    ("1007_asm_barrier_option_names.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

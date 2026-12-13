@@ -384,7 +384,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Constant conversion to _Float16 (tcc_float_to_half_bits) gives infinity when rounding carries out of the mantissa](half-const-fold-carry-to-inf.md) (every level (front end constant folding))
 - [An always_inline body writing a parenthesised parameter, (x) = 7, ++(x), &(x), keeps the constant argument for inline-asm operands](inline-body-writes-ident-misses-parenthesised-write.md) (-O1 up)
 - [Inline asm `isb 15` / `dsb 15` / `dmb 15` crashes the compiler: get_tok_str(tok, NULL) on a number token](asm-barrier-numeric-option-segfault.md) (every level (assembler)) (ready to verify)
-- [Inline asm `dmb ish` / `dsb ishst` / `dmb #15` rejected: only `sy` is recognised as a barrier option](asm-barrier-option-ish-rejected.md) (every level (assembler))
+- [Inline asm `dmb ish` / `dsb ishst` / `dmb #15` rejected: only `sy` is recognised as a barrier option](asm-barrier-option-ish-rejected.md) (every level (assembler)) (ready to verify)
 - [Inline atomics (-minline-atomics): decode_strd_ldrd_imm takes STREXB/STREXH/STLEX* for STRD, the STR/LDR cache records Rt as holding Rn+imm8*4 and a later load of that word is elided](strexb-decoded-as-strd-bogus-cache-entry.md) (-O1 up (-minline-atomics))
 - [lib/builtin.c floor(-0.0)/floorf(-0.0f) return -1 instead of -0](floor-negative-zero-returns-minus-one.md) (every level (runtime library; -O0, -O1, -O2 run))
 - [A forward goto with no pending cleanup is never patched when another goto to the same label started a cleanup chain](label-fwd-goto-without-cleanups-not-patched.md) (every level (-O0 wrong output, -O1/-O2/-Os endless loop))

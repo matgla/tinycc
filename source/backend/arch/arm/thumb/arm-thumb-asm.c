@@ -1990,14 +1990,38 @@ static void thumb_cps_opcode(int enable)
   thumb_emit_opcode(th_cps(!enable, interruptmask, faultmask));
 }
 
-/* Parse the optional option operand of dmb/dsb/isb. Absent or named "sy" it
-   is the full-system option 0xf; a numeric constant is parsed and
-   range-checked 0..15 (GNU as accepts the option as a number). A value token
-   must not reach get_tok_str(tok, NULL): that reads the value through the
-   NULL CValue (docs/bugs/asm-barrier-numeric-option-segfault.md). Any other
-   name is left in the token stream as before. */
+/* The barrier options GNU as accepts for dmb/dsb/isb, by name (matched
+   case-insensitively) and encoding; the st variants order stores only.
+   Values verified against arm-none-eabi-as (dmb ish -> f3bf 8f5b,
+   dsb ishst -> f3bf 8f4a, dmb sy -> f3bf 8f5f, ...). */
+static const struct
+{
+  const char *name;
+  uint32_t option;
+} thumb_barrier_options[] = {
+    {"sy", 0xf},    /* full system */
+    {"st", 0xe},    /* full system, stores only */
+    {"ish", 0xb},   /* inner shareable */
+    {"ishst", 0xa}, /* inner shareable, stores only */
+    {"nsh", 0x7},   /* non-shareable */
+    {"nshst", 0x6}, /* non-shareable, stores only */
+    {"osh", 0x3},   /* outer shareable */
+    {"oshst", 0x2}, /* outer shareable, stores only */
+};
+
+/* Parse the optional option operand of dmb/dsb/isb. Absent it is the
+   full-system option 0xf; an option name in any case is taken from the table
+   above; a numeric constant is parsed and range-checked 0..15 (GNU as accepts
+   the option as a number, docs/bugs/asm-barrier-numeric-option-segfault.md).
+   A value token must not reach get_tok_str(tok, NULL): that reads the value
+   through the NULL CValue. Any other token is left in the token stream for
+   the end-of-line check. */
 static uint32_t thumb_barrier_option(TCCState *s1, int token)
 {
+  uint32_t option = 0xf; /* sy */
+  const char *target;
+  size_t i;
+
   if (TOK_HAS_VALUE(tok))
   {
     Operand op = {};
@@ -2006,12 +2030,20 @@ static uint32_t thumb_barrier_option(TCCState *s1, int token)
       tcc_error("%s: option must be a constant in range 0..15", get_tok_str(token, NULL));
     return (uint32_t)op.e.v;
   }
-  const char *target = get_tok_str(tok, NULL);
-  if (strcmp(target, "sy") == 0 || strcmp(target, "SY") == 0)
+  if (tok >= TOK_IDENT)
   {
-    next();
+    target = get_tok_str(tok, NULL);
+    for (i = 0; i < sizeof(thumb_barrier_options) / sizeof(thumb_barrier_options[0]); i++)
+    {
+      if (mc_ieq(target, thumb_barrier_options[i].name))
+      {
+        option = thumb_barrier_options[i].option;
+        next();
+        break;
+      }
+    }
   }
-  return 0xf;
+  return option;
 }
 
 static void thumb_synchronization_barrier_opcode(TCCState *s1, int token)
