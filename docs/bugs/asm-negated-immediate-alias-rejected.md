@@ -1,6 +1,6 @@
 # Inline asm refuses immediates GNU as encodes through the complementary instruction (`add r0, r1, #-4`, `mov r0, #-2`, `and r0, r1, #0xffffff00`)
 
-**Status:** open · **Severity:** rejects valid program · **Found:** 2026-12-13 (Sonnet review of `thumb_generate_opcode_for_data_processing`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** ready to verify · **Severity:** rejects valid program · **Found:** 2026-12-13 (Sonnet review of `thumb_generate_opcode_for_data_processing`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 When an immediate does not fit but its negation or complement does, GNU as emits the paired instruction. tcc passes
@@ -44,3 +44,42 @@ In the assembler only: if the encoder returns size 0 for an immediate, retry wit
 `~imm` (keeping the flag behaviour).
 
 **Fix complexity:** M
+
+## Fix (ready to verify)
+
+- Problem: `thumb_generate_opcode_for_data_processing` and `thumb_process_generic_data_op` handed an
+  immediate only to the encoder of the written mnemonic, so an immediate that only the complementary
+  instruction can hold ended the compile with "instruction cannot be encoded" — `add r0, r1, #-4`,
+  `add sp, #-8`, `mov r0, #-2`, `and r0, r1, #0xffffff00`, `cmp r0, #-5`, `adc r0, r1, #-2` and the
+  rest of the list above.
+- Change: `th_generic_op_data` gained the pair (`generate_imm_alias_opcode` +
+  `generate_imm_alias_complement`) and `thumb_data_proc_imm()` now tries the primary encoder and, only
+  when it answers size 0, the paired encoder with the transformed immediate: negation for `add`/`sub`
+  (both spellings and the SP forms) and `cmp`/`cmn`, bitwise complement for `adc`/`sbc`, `mov`/`mvn`,
+  `and`/`bic` and `orr`/`orn` (`SBC Rd,Rn,#imm` is `Rn - imm + C - 1 = Rn + ~imm + C`; MVN/BIC/ORN
+  complement their immediate operand in the encoding itself). `movw` is excluded (its 16-bit field is
+  not a complemented one — gas refuses `movw r0, #-2` too), and `rsb`, `eor`, `tst` have no pair, as
+  gas refuses them too. The flags behaviour is the one the written mnemonic asked for, so `adds` still
+  sets flags and `add` still does not. Emitted encodings were compared with `arm-none-eabi-as
+  -mcpu=cortex-m33`: `sub.w/add.w #4`, `sub.w #200`, `sub.w r3,sp,#8`, `mvn.w #1`, `mvn.w #0xff`,
+  `bic.w/and.w #0xff`, `orn/orr.w #0xff`, `sbc.w/adc.w #1`, `cmn.w/cmp.w #5` match byte for byte;
+  tcc keeps its shorter forms where it has them (`sub sp,#8` vs `sub.w sp,sp,#8`, `cmp #5` vs
+  `cmp.w`, `subs/adds` T16 vs `.W`, `movs #0xff` vs `movs.w`) and leaves the flags alone for `mvn`
+  where gas sets them with `movs.w`.
+- Test: `tests/ir_tests/1010_asm_negated_immediate_alias.c` (fails on the unfixed compiler at -O0,
+  -O1, -O2 and -Os: `1010_asm_negated_immediate_alias.c:41: error: instruction cannot be encoded:
+  immediate out of range or invalid operand combination`, the report's reproducer; passes on the fixed
+  compiler at all four). It also checks the flags identity (`adds r,a,#-4` == `subs r,a,#4` in value
+  and carry, `cmp #V` keeps C = (a >= V), `cmn #V` keeps C = carry of a+V) and keeps the already
+  correct shapes (`add #4`, `add #-1`, `and #0xff`, `orn #0xff`, `cmp #-1`, `rsb #5`, `eor #0xff`)
+  encoded as written. Because the base rejects the program instead of producing a wrong value,
+  `bench/basecheck.py` prints `base: ERROR` rather than `base: FAIL`, and finish.py's summary says
+  "NOT FAILING ON THE BASE" for it — the compile error is the failure.
+- Code size: finish.py — `-O1 7293692 -> 7293692 (+0)`, `-O2 6218454 -> 6218454 (+0)`,
+  `-Os 6057684 -> 6057684 (+0)`, smaller 0, bigger 0, "no function grew". The fix only adds a second
+  encoder call where the first one answered size 0, so no program that compiled before is encoded
+  differently. IR suite 19834 passed / 2 xfailed (both pre-existing), golden IR ok, ASan+LSan suite
+  19759 passed.
+- Not covered: `addw`/`subw` (the `.w`-only spellings, reached through `th_addw()`/`th_subw()` in the
+  same switch case) still refuse a negative immediate while gas assembles `addw r0, r1, #-8` as
+  `subw #8` — reported as `docs/bugs/asm-addw-negative-immediate-rejected.md`. Nothing else known.

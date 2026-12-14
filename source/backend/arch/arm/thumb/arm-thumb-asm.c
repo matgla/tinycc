@@ -1991,14 +1991,53 @@ typedef struct th_generic_op_data
   thumb_generate_generic_reg_opcode generate_reg_opcode;
   int regular_variant_token;
   int flags_variant_token;
+  /* The immediate alias pair: the encoder of the complementary mnemonic and the
+     immediate transform that makes it compute the same value.  Null when the
+     mnemonic has no pair (rsb, eor).  See thumb_data_proc_imm(). */
+  thumb_generate_generic_imm_opcode generate_imm_alias_opcode;
+  bool generate_imm_alias_complement;
 } th_generic_op_data;
+
+/* GNU as encodes an immediate the written mnemonic cannot hold with its
+ * complementary instruction: `add r0, r1, #-4` is `sub r0, r1, #4`, `mov r0,
+ * #-2` is `mvn r0, #1`, `and r0, r1, #0xffffff00` is `bic r0, r1, #0xff`
+ * (docs/bugs/asm-negated-immediate-alias-rejected.md).  The transform is the one
+ * that makes the pair compute the same value and leave the same flags: negation
+ * for the arithmetic pairs (add/sub, cmp/cmn) and bitwise complement for
+ * adc/sbc -- SBC Rd, Rn, #imm is Rn - imm + C - 1 = Rn + ~imm + C, so ADC #V
+ * is SBC #~V -- and for the bitwise pairs, whose second instruction's immediate
+ * operand the encoding itself complements (MVN #imm is ~imm, BIC #imm is
+ * Rn & ~imm, ORN #imm is Rn | ~imm).  The flags behaviour stays the one the
+ * written mnemonic asked for, so `adds` still sets flags and `add` still does
+ * not.  Without a pair the primary's invalid opcode is returned as it was, and
+ * the caller reports it the same way. */
+static thumb_opcode thumb_data_proc_imm(thumb_generate_generic_imm_opcode primary, thumb_generate_generic_imm_opcode pair,
+                                        bool pair_complement, uint32_t rd, uint32_t rn, uint32_t imm,
+                                        thumb_flags_behaviour flags, thumb_enforce_encoding encoding)
+{
+  thumb_opcode op = primary(rd, rn, imm, flags, encoding);
+  if (is_valid_opcode(op) || !pair)
+    return op;
+  return pair(rd, rn, pair_complement ? ~imm : -imm, flags, encoding);
+}
+
+/* th_mov_imm takes no source register; wrapped so that MVN can name it as its
+ * pair through the same signature as every other immediate encoder. */
+static thumb_opcode th_mov_imm_pair(uint32_t rd, uint32_t rn, uint32_t imm, thumb_flags_behaviour flags,
+                                    thumb_enforce_encoding encoding)
+{
+  (void)rn;
+  return th_mov_imm((uint16_t)rd, imm, flags, encoding);
+}
 
 thumb_opcode thumb_process_generic_data_op(th_generic_op_data data, int token, thumb_shift shift, Operand *ops)
 {
   thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, data.flags_variant_token, true);
   thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
   if (thumb_operand_is_immediate(ops[2].type))
-    return data.generate_imm_opcode(ops[0].reg, ops[1].reg, ops[2].e.v, setflags, encoding);
+    return thumb_data_proc_imm(data.generate_imm_opcode, data.generate_imm_alias_opcode,
+                               data.generate_imm_alias_complement, ops[0].reg, ops[1].reg, (uint32_t)ops[2].e.v, setflags,
+                               encoding);
 
   if (thumb_operand_is_register(ops[2].type))
   {
@@ -2177,6 +2216,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_adc_reg,
             .regular_variant_token = TOK_ASM_adc,
             .flags_variant_token = TOK_ASM_adcs,
+            .generate_imm_alias_opcode = th_sbc_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   }
@@ -2188,6 +2229,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_and_reg,
             .regular_variant_token = TOK_ASM_and,
             .flags_variant_token = TOK_ASM_ands,
+            .generate_imm_alias_opcode = th_bic_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   case TOK_ASM_orns:
@@ -2198,6 +2241,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_orn_reg,
             .regular_variant_token = TOK_ASM_orn,
             .flags_variant_token = TOK_ASM_orns,
+            .generate_imm_alias_opcode = th_orr_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   case TOK_ASM_orrs:
@@ -2208,6 +2253,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_orr_reg,
             .regular_variant_token = TOK_ASM_orr,
             .flags_variant_token = TOK_ASM_orrs,
+            .generate_imm_alias_opcode = th_orn_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   case TOK_ASM_adds:
@@ -2218,13 +2265,14 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
 
     if (thumb_operand_is_immediate(ops[2].type))
     {
+      const uint32_t imm = (uint32_t)ops[2].e.v;
       if (ops[1].reg == R_SP)
       {
         if (token == TOK_ASM_addw)
         {
           return th_addw(ops[0].reg, R_SP, ops[2].e.v);
         }
-        return th_add_imm(ops[0].reg, R_SP, ops[2].e.v, setflags, encoding);
+        return thumb_data_proc_imm(th_add_imm, th_sub_imm, false, ops[0].reg, R_SP, imm, setflags, encoding);
       }
       if (token == TOK_ASM_addw)
       {
@@ -2237,7 +2285,7 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       }
       if (token == TOK_ASM_adds && thumb_conditional_scope > 0)
         encoding = ENFORCE_ENCODING_32BIT;
-      return th_add_imm(ops[0].reg, ops[1].reg, ops[2].e.v, setflags, encoding);
+      return thumb_data_proc_imm(th_add_imm, th_sub_imm, false, ops[0].reg, ops[1].reg, imm, setflags, encoding);
       break;
     }
 
@@ -2257,6 +2305,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_bic_reg,
             .regular_variant_token = TOK_ASM_bic,
             .flags_variant_token = TOK_ASM_bics,
+            .generate_imm_alias_opcode = th_and_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   }
@@ -2272,7 +2322,12 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   {
     if (thumb_operand_is_immediate(ops[2].type))
     {
-      return th_cmp_imm(ops[1].reg, ops[2].e.v, FLAGS_BEHAVIOUR_SET, encoding);
+      /* cmp #V is cmn #-V: a negative compare value only fits CMN. */
+      const uint32_t imm = (uint32_t)ops[2].e.v;
+      thumb_opcode op = th_cmp_imm(ops[1].reg, imm, FLAGS_BEHAVIOUR_SET, encoding);
+      if (is_valid_opcode(op))
+        return op;
+      return th_cmn_imm(ops[1].reg, -imm, FLAGS_BEHAVIOUR_SET, encoding);
     }
     return th_cmp_reg(0, ops[1].reg, ops[2].reg, FLAGS_BEHAVIOUR_SET, shift, encoding);
   }
@@ -2282,7 +2337,12 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
 
     if (thumb_operand_is_immediate(ops[2].type))
     {
-      return th_cmn_imm(ops[1].reg, ops[2].e.v, FLAGS_BEHAVIOUR_SET, encoding);
+      /* cmn #V is cmp #-V. */
+      const uint32_t imm = (uint32_t)ops[2].e.v;
+      thumb_opcode op = th_cmn_imm(ops[1].reg, imm, FLAGS_BEHAVIOUR_SET, encoding);
+      if (is_valid_opcode(op))
+        return op;
+      return th_cmp_imm(ops[1].reg, -imm, FLAGS_BEHAVIOUR_SET, encoding);
     }
 
     if (thumb_operand_is_register(ops[2].type))
@@ -2345,6 +2405,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_mvn_reg,
             .regular_variant_token = TOK_ASM_mvn,
             .flags_variant_token = TOK_ASM_mvns,
+            .generate_imm_alias_opcode = th_mov_imm_pair,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   }
@@ -2368,7 +2430,15 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
     {
       if (token == TOK_ASM_cpy)
         expect("cpy operands must be registers");
-      return th_mov_imm(ops[1].reg, ops[2].e.v, setflags, encoding);
+      /* mov #V is mvn #~V.  movw has no pair: its 16-bit field is not a
+         complemented one and gas refuses `movw r0, #-2` too. */
+      const uint32_t imm = (uint32_t)ops[2].e.v;
+      if (token == TOK_ASM_movw)
+        return th_mov_imm(ops[1].reg, imm, setflags, encoding);
+      thumb_opcode op = th_mov_imm(ops[1].reg, imm, setflags, encoding);
+      if (is_valid_opcode(op))
+        return op;
+      return th_mvn_imm(ops[1].reg, 0, ~imm, setflags, encoding);
     }
     if (token == TOK_ASM_cpy && shift.type != THUMB_SHIFT_NONE)
       expect("cpy operands must be registers");
@@ -2433,6 +2503,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_sbc_reg,
             .regular_variant_token = TOK_ASM_sbc,
             .flags_variant_token = TOK_ASM_sbcs,
+            .generate_imm_alias_opcode = th_adc_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   }
@@ -2444,13 +2516,14 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
 
     if (thumb_operand_is_immediate(ops[2].type))
     {
+      const uint32_t imm = (uint32_t)ops[2].e.v;
       if (ops[1].reg == R_SP)
       {
         if (token == TOK_ASM_subw)
         {
           return th_subw(ops[0].reg, R_SP, ops[2].e.v);
         }
-        return th_sub_imm(ops[0].reg, R_SP, ops[2].e.v, setflags, encoding);
+        return thumb_data_proc_imm(th_sub_imm, th_add_imm, false, ops[0].reg, R_SP, imm, setflags, encoding);
       }
       if (token == TOK_ASM_subw)
       {
@@ -2463,7 +2536,7 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       }
       if (token == TOK_ASM_subs && thumb_conditional_scope > 0)
         encoding = ENFORCE_ENCODING_32BIT;
-      return th_sub_imm(ops[0].reg, ops[1].reg, ops[2].e.v, setflags, encoding);
+      return thumb_data_proc_imm(th_sub_imm, th_add_imm, false, ops[0].reg, ops[1].reg, imm, setflags, encoding);
       break;
     }
 
