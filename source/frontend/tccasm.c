@@ -62,6 +62,113 @@ typedef struct AsmMacro
 
 static AsmMacro *asm_macros = NULL;
 
+/* An assignment whose expression names a symbol that is not defined yet
+   (`.set a, b` or `a = b` with `b` defined later).  It cannot be evaluated
+   where it is written: GAS resolves it once the assembly is complete, so `a`
+   follows `b`'s final value.  Keep the assignment until the end of the
+   assembly unit and resolve it there, before tccelf_end_file reads the
+   symbols; see asm_resolve_pending_sets and
+   docs/bugs/asm-set-to-later-label-evaluates-to-zero.md.
+   The symbols are named by their token: a later definition of the same name
+   may push a new Sym, and the assignment must follow it. */
+typedef struct PendingSet
+{
+  int alias, target;  /* the symbol being assigned, the one the expression names */
+  long addend;        /* the expression's constant part */
+  unsigned char done; /* another definition of the alias took it already */
+  struct PendingSet *next;
+} PendingSet;
+
+static PendingSet *pending_sets = NULL;
+
+static void pending_sets_cancel(int alias)
+{
+  PendingSet *p;
+
+  for (p = pending_sets; p; p = p->next)
+    if (p->alias == alias)
+      p->done = 1; /* a newer assignment of the same symbol wins */
+}
+
+static void pending_set_add(Sym *alias, Sym *target, long addend)
+{
+  PendingSet *p = tcc_mallocz(sizeof(PendingSet));
+
+  pending_sets_cancel(alias->v);
+  p->alias = alias->v;
+  p->target = target->v;
+  p->addend = addend;
+  p->next = pending_sets;
+  pending_sets = p;
+}
+
+static void pending_sets_free(void)
+{
+  PendingSet *p, *next;
+
+  for (p = pending_sets; p; p = next)
+  {
+    next = p->next;
+    tcc_free(p);
+  }
+  pending_sets = NULL;
+}
+
+/* At the end of an assembly unit: give every pending assignment the value its
+   target has now.  An alias may name another alias, so repeat until nothing
+   more resolves.  A target the unit never defines keeps the value the
+   assignment was given before, the expression with that symbol read as 0. */
+static void asm_resolve_pending_sets(void)
+{
+  PendingSet *p;
+  int progress = 1;
+
+  while (progress)
+  {
+    progress = 0;
+    for (p = pending_sets; p; p = p->next)
+    {
+      ElfSym *ae, *te;
+      Sym *alias, *target;
+
+      if (p->done)
+        continue;
+      alias = sym_find(p->alias);
+      ae = elfsym(alias);
+      if (!ae || (alias->type.t & VT_EXTERN) == 0)
+      {
+        p->done = 1; /* a real definition of the name took it: it wins */
+        continue;
+      }
+      target = sym_find(p->target);
+      te = elfsym(target);
+      if (!te || te->st_shndx == SHN_UNDEF)
+        continue;
+      ae->st_shndx = te->st_shndx;
+      ae->st_value = p->addend + te->st_value;
+      p->done = 1;
+      progress = 1;
+    }
+  }
+
+  for (p = pending_sets; p; p = p->next)
+  {
+    ElfSym *ae;
+    Sym *alias;
+
+    if (p->done)
+      continue;
+    alias = sym_find(p->alias);
+    ae = elfsym(alias);
+    if (!ae || (alias->type.t & VT_EXTERN) == 0)
+      continue;
+    ae->st_shndx = SHN_ABS;
+    ae->st_value = p->addend;
+  }
+
+  pending_sets_free();
+}
+
 static AsmMacro *asm_macro_find(int name)
 {
   AsmMacro *m;
@@ -91,6 +198,7 @@ static void asm_macros_free(void)
 ST_FUNC void tcc_asm_cleanup(void)
 {
   asm_macros_free();
+  pending_sets_free();
   /* an unbalanced .pushsection ends with the unit: its saved sections are
      Sections of this TCCState, which tcc_delete is about to free. */
   while (pushed_sections)
@@ -729,8 +837,20 @@ static Sym *set_symbol(TCCState *s1, int label)
   esym = elfsym(e.sym);
   if (esym)
     n += esym->st_value;
+  if (e.sym && (!esym || esym->st_shndx == SHN_UNDEF))
+  {
+    /* The expression names a symbol with no value yet: folding it here made
+       LABEL the absolute value 0.  Define LABEL as an undefined symbol
+       instead (`.global` and references to it keep working) and let the
+       pending assignment give it the target's value at the end of the unit. */
+    sym = asm_new_label1(s1, label, 2, SHN_UNDEF, 0);
+    elfsym(sym)->st_other |= ST_ASM_SET;
+    pending_set_add(sym, e.sym, n);
+    return sym;
+  }
   sym = asm_new_label1(s1, label, 2, esym ? esym->st_shndx : SHN_ABS, n);
   elfsym(sym)->st_other |= ST_ASM_SET;
+  pending_sets_cancel(sym->v);
   return sym;
 }
 
@@ -1978,6 +2098,7 @@ ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess)
   nocode_wanted = 0;
   ret = tcc_assemble_internal(s1, do_preprocess, 1);
   cur_text_section->data_offset = ind;
+  asm_resolve_pending_sets();
   tcc_debug_end(s1);
   return ret;
 }
@@ -2010,6 +2131,7 @@ static void tcc_assemble_inline(TCCState *s1, const char *str, int len, int glob
   s1->asm_inline = 1; /* an error in the text: recover.c may go on */
   tcc_assemble_internal(s1, 0, global);
   s1->asm_inline = 0;
+  asm_resolve_pending_sets();
   tcc_close();
 
 #ifndef TCC_TARGET_RISCV64
