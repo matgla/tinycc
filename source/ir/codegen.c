@@ -1219,10 +1219,57 @@ void tcc_ir_codegen_drop_return(TCCIRState *ir)
  * loaded both operands from below SP and the RP2350 kernel bus-faulted
  * releasing a spinlock.  So a plain input whose marker now names an immediate,
  * another vreg, or a symbol address that replaced the vreg (`p = &g` folded by
- * const_var_prop) is rebuilt from the marker.  "+" operands keep the saved
- * value (it is also where the result is written), as do memory constraints
- * (the operand is an address), and nothing is touched unless the markers are
- * all where the front end put them. */
+ * const_var_prop) is rebuilt from the marker.  A memory constraint is rebuilt
+ * too when its saved value names the object only through a TEMP the passes
+ * deleted (a member of a local struct: see the loop below); one that names a
+ * frame slot, a VAR's home or a symbol keeps the saved value, as do "+"
+ * operands (it is also where the result is written).  Nothing is touched unless
+ * the markers are all where the front end put them. */
+/* The object a memory-constraint marker reads, as an operand that names it
+ * directly.  Returns 0 when the marker names none.
+ *
+ * An "m" operand is the OBJECT: the asm text needs its address, and a value in
+ * a register cannot be printed as one.  Three forms of a marker do name it: a
+ * direct slot read (`StackLoc[-8]`, what lea_fold leaves); a read through a
+ * register the address is live in (`T5***DEREF***`, what propagation leaves when
+ * it rewrote the address onto another vreg); and the value a pass materialised
+ * out of the object (`T5 <-- StackLoc[-8]` then `ASM_INPUT T5`) -- there the
+ * object is what that load reads, so follow that one definition.  A spilled
+ * address is not one either: the operand would have to load the pointer and then
+ * deref it, which an "m" operand cannot express. */
+static int asm_input_memory_source(TCCIRState *ir, IROperand cur, int marker_idx, IROperand *out)
+{
+  if (irop_get_tag(cur) == IROP_TAG_STACKOFF && !irop_is_llocal(cur))
+  {
+    *out = cur;
+    return 1;
+  }
+
+  if (irop_get_tag(cur) != IROP_TAG_VREG || irop_get_vreg(cur) < 0)
+    return 0;
+
+  if (cur.is_lval)
+  {
+    const IRLiveInterval *interval = tcc_ir_vreg_live_interval(ir, irop_get_vreg(cur));
+    if (!interval || interval->allocation.r0 == PREG_NONE || (interval->allocation.r0 & PREG_SPILLED))
+      return 0;
+    *out = cur;
+    return 1;
+  }
+
+  const int def = tcc_ir_find_defining_instruction(ir, irop_get_vreg(cur), marker_idx);
+  if (def < 0)
+    return 0;
+  const IRQuadCompact *q = &ir->compact_instructions[def];
+  if (q->op != TCCIR_OP_LOAD && q->op != TCCIR_OP_ASSIGN)
+    return 0;
+  IROperand src = tcc_ir_op_get_src1(ir, q);
+  if (irop_get_tag(src) != IROP_TAG_STACKOFF || irop_is_llocal(src))
+    return 0;
+  *out = src;
+  return 1;
+}
+
 static void tcc_ir_asm_inputs_from_ir(TCCIRState *ir, const TCCIRInlineAsm *ia, SValue *vals)
 {
   int reads[MAX_ASM_OPERANDS], nb_reads = 0;
@@ -1250,21 +1297,44 @@ static void tcc_ir_asm_inputs_from_ir(TCCIRState *ir, const TCCIRInlineAsm *ia, 
   for (int j = 0; j < nb_reads; ++j)
   {
     const int i = reads[j];
-    if (i < ia->nb_outputs || strpbrk(ia->operands[i].constraint, "mQoV<>"))
+    if (i < ia->nb_outputs)
       continue;
-    IROperand cur = tcc_ir_op_get_src1(ir, &ir->compact_instructions[markers[nb_reads - 1 - j]]);
-    const int is_imm = irop_is_immediate(cur);
-    const int vr = irop_get_vreg(cur);
+    const int mark_idx = markers[nb_reads - 1 - j];
+    IROperand mark = tcc_ir_op_get_src1(ir, &ir->compact_instructions[mark_idx]);
+    const int is_imm = irop_is_immediate(mark);
+    const int vr = irop_get_vreg(mark);
     /* A symbol address that replaced the operand's vreg (const_var_prop folds
      * `p = &g` into the marker) is not an immediate and has no vreg either, so
      * it must be rebuilt from the marker too: the saved SValue then names the
      * definition of `p`, which is gone, and the operand is read from a register
      * or slot nobody wrote. */
-    const int is_sym_addr = irop_is_sym(cur) && !cur.is_lval;
-    if (!is_imm && !is_sym_addr && (vr < 0 || vr == vals[i].vr))
+    const int is_sym_addr = irop_is_sym(mark) && !mark.is_lval;
+    IROperand src = mark;
+    if (strpbrk(ia->operands[i].constraint, "mQoV<>"))
+    {
+      /* A memory constraint hands the asm the OBJECT, so its saved SValue is
+       * right whenever it names one directly: a frame slot, a VAR's home, a
+       * symbol.  A member of a local struct or union names none of those: the
+       * front end lowers `p.a` through an address temp (`T2 <-- Addr[StackLoc
+       * [-12]]`) and saves the operand as that temp's deref.  Propagation
+       * rewrites the marker and drops the temp's definition, and lowering the
+       * saved value then reads through a register nobody set: `ldr r0, [r0]`
+       * used the register holding `x` instead of `&p.a` (docs/bugs/
+       * asm-memory-operand-loses-its-address.md).  Such an operand follows its
+       * marker like every other input does -- except where the marker knows
+       * only the VALUE (a folded constant is not an address), still names the
+       * same temp, or reaches no object at all. */
+      if (!(vals[i].r & VT_LVAL) || TCCIR_DECODE_VREG_TYPE(vals[i].vr) != TCCIR_VREG_TYPE_TEMP)
+        continue;
+      if (is_imm || vr == vals[i].vr)
+        continue;
+      if (!asm_input_memory_source(ir, mark, mark_idx, &src))
+        continue;
+    }
+    else if (!is_imm && !is_sym_addr && (vr < 0 || vr == vals[i].vr))
       continue;
     CType type = vals[i].type;
-    iroperand_to_svalue(ir, cur, &vals[i]);
+    iroperand_to_svalue(ir, src, &vals[i]);
     vals[i].type = type;
   }
 }

@@ -2646,6 +2646,7 @@ TEST_FILES = [
     ("1008_asm_macro_arg_in_string.c", 0),
     ("1009_asm_add_pc_register.c", 0),
     ("1009_asm_macro_default_arguments.c", 0),
+    ("1009_asm_memory_operand_struct_local.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
