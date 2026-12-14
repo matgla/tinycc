@@ -60,6 +60,7 @@ CURRENT_DIR = Path(__file__).parent
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
     ("bug_deref_indexed_barrel_shift.c", 0),
+    ("bug_nested_trampoline_keeps_r10.c", 0),  # the chain travels in ip: r10 stays the caller's
     ("bug_asm_goto_edges.c", 0),
     ("bug_asm_goto_branch_thread.c", 0),
     ("bug_asm_goto_slot_back_edge.c", 0),

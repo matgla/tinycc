@@ -57,7 +57,8 @@ int nested_chain_level(const NestedFunc *callee)
 /* A call of `fs` the function being compiled emits.  For a nested callee it
  * counts the call in nb_real_calls (gen_function must know a real call
  * survives) and returns the SET_CHAIN level, or -1 when none is needed: not
- * nested, or a sibling (level 1, our incoming chain, already in R10). */
+ * nested.  A sibling (level 1) takes our incoming chain: on ARM it travels in
+ * IP, so it is set like any other (x86_64 keeps it in the register). */
 int nested_call_begin(Sym *fs, NestedFunc **nf_out)
 {
   NestedFunc *nf = NULL;
@@ -68,8 +69,11 @@ int nested_call_begin(Sym *fs, NestedFunc **nf_out)
     if (nf)
       nf->nb_real_calls++;
     level = nested_chain_level(nf);
+#ifdef TCC_TARGET_X86_64
+    /* a sibling's chain is our own, already in the register */
     if (level == 1)
       level = -1;
+#endif
   }
   if (nf_out)
     *nf_out = nf;

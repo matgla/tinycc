@@ -4060,13 +4060,16 @@ static void emit_chain_level(int reg, int level)
     load_from_base(reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4 /* abs */, 1 /* negative */, reg);
 }
 
-/* Write the pending chain to R10, just before the branch. */
+/* Write the pending chain to IP, just before the branch.  A nested function
+ * takes it there and moves it to R10 itself, after pushing the caller's: R10
+ * is callee-saved, and whoever calls through a trampoline may hold a value in
+ * it. */
 ST_FUNC void tcc_gen_machine_flush_chain(void)
 {
   const int level = pending_chain_level;
   pending_chain_level = -1;
   if (level >= 0)
-    emit_chain_level(architecture_config.static_chain_reg, level);
+    emit_chain_level(R_IP, level);
 }
 
 /* Reload static chain register from the chain save slot (frame offset -4).
@@ -4090,7 +4093,7 @@ ST_FUNC void tcc_gen_machine_restore_chain(void)
 /* The trampoline a nested function's address names, written into a 16-byte
  * block of the frame that takes the address (each activation has its own, so
  * a recursive parent's pointers keep their frames):
- *   +0:  ldr.w sl, [pc, #4]   ; the static chain, from +8
+ *   +0:  ldr.w ip, [pc, #4]   ; the static chain, from +8
  *   +4:  ldr.w pc, [pc, #4]   ; the nested function, from +12
  *   +8:  .word chain          ; emit_chain_level(level)
  *   +12: .word target         ; Thumb bit set
@@ -4104,7 +4107,7 @@ ST_FUNC void tcc_gen_machine_init_trampoline_mop(MachineOperand dest, IROperand 
     tcc_error("internal error: INIT_CHAIN_SLOT without a nested function symbol");
   const int level = (int)(packed & 0xff);
   const int frame_offset = (int)(packed >> 8);
-  const uint32_t chain_reg = (uint32_t)architecture_config.static_chain_reg;
+  const uint32_t chain_reg = R_IP;
   /* ldr.w Rt, [pc, #4]: halfwords F8DF, (Rt << 12) | 4, stored little-endian */
   const uint32_t ldr_chain = 0xF8DFu | ((chain_reg << 12 | 4u) << 16);
   const uint32_t ldr_pc = 0xF8DFu | ((15u << 12 | 4u) << 16);
