@@ -992,6 +992,12 @@ static void gen_function_body(Sym *sym)
     size_t newoff = section_add(cur_text_section, 0, 1 << (sym->a.aligned - 1));
     gen_fill_nops(newoff - ind);
   }
+#ifdef TCC_TARGET_ARM
+  /* A Thumb instruction is halfword-aligned, whatever odd-sized data came
+   * before it in the section. */
+  if (ind & 1)
+    g(0);
+#endif
   /* What earlier functions left in .text, out of memory while this compiles */
   text_window_spill(tcc_state);
   /* Its own section once the object is written (split_text_by_function): it
