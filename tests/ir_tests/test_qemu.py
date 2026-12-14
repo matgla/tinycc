@@ -3115,6 +3115,11 @@ def _generate_matrix_params(test_list):
 
 
 _MATRIX_PARAMS, _MATRIX_IDS = _generate_matrix_params(TEST_FILES)
+# Features that are not written yet, each with its open report.  strict: the test
+# fails once the feature works, so the mark goes with the report.
+_UNWRITTEN = {"bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md"}
+_MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_UNWRITTEN[p[0]]))
+                  if isinstance(p[0], str) and p[0] in _UNWRITTEN else p for p in _MATRIX_PARAMS]
 
 
 # Tests too slow under instrumentation (ASan / valgrind) — skip to avoid timeouts.

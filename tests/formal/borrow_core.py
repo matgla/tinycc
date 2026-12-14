@@ -220,8 +220,14 @@ def oracle(f, p, loose=False):
     return err
 
 
+def asan_built(tcc):
+    """ASan reserves terabytes of address space: no RLIMIT_AS for such a compiler"""
+    return b"__asan_init" in Path(tcc).read_bytes()
+
+
 def limits():
-    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    if not asan_built(TCC):
+        resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
 
 
 def compile_chunk(f, chunk, flags, tmp):
@@ -232,7 +238,7 @@ def compile_chunk(f, chunk, flags, tmp):
     r = subprocess.run([TCC, *LIBC, '-Wno-missing-prototypes', '-Wno-unused', '-Wno-param-access', *flags, '-c', '-fmax-errors=0',
                         str(path), '-o', str(path.with_suffix('.o'))],
                        capture_output=True, text=True, timeout=60, preexec_fn=limits)
-    assert r.returncode in (0, 1), r.stderr
+    assert r.returncode in (0, 1) and 'Sanitizer' not in r.stderr, r.stderr[-4000:]
     got = [[] for _ in chunk]
     for m in re.finditer(r'p\.yc:(\d+)(?::\d+)?: (?:error|warning): (.*)', r.stderr):
         i = int(m[1]) - 1 - HEAD.count('\n')

@@ -839,7 +839,7 @@ UT_TEST(test_aapcs_alignment_struct_operand_uses_member_walk)
   ct.t = VT_STRUCT;
   ct.ref = &root;
 
-  IROperand op;
+  IROperand op = {0};
   op.btype = IROP_BTYPE_STRUCT;
   op.u.s.ctype_idx = (uint16_t)tcc_ir_pool_add_ctype(ir, &ct);
 

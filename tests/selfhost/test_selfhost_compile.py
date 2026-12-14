@@ -87,6 +87,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/ir/gen/state.c",
     "source/ir/gen/util.c",
     "source/ir/gen/vla.c",
+    "source/ir/tir.c",
     # source/backend/arch/arm/
     "source/backend/arch/arm/arm-link.c",
     "source/backend/arch/arm/arm.c",

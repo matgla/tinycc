@@ -76,6 +76,9 @@ jobs:
           # `shell: bash` runs with -eo pipefail, so a failing make still fails
           # the step even though its output is teed to a log we upload on failure.
           # (the x86_64 gate is the x86_64 job's)
+          # ASan's frames are several times bigger: the 10000-level nesting
+          # tests (bug_struct_nesting_deep.c) need more than 8 MiB of stack.
+          ulimit -s 65536
           make test CI=1 TEST_X86_64=0 -j$(nproc) 2>&1 | tee /tmp/make-test.log
 
       - name: Float ABI matrix (softfp / hard)

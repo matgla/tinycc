@@ -103,7 +103,10 @@ def functions(obj):
     return out
 
 
-def limit(mem):
+def limit(tcc, mem):
+    """No address-space limit for an ASan compiler: it reserves terabytes."""
+    if b"__asan_init" in pathlib.Path(tcc).read_bytes():
+        return None
     return lambda: resource.setrlimit(resource.RLIMIT_AS, (mem << 20, mem << 20))
 
 
@@ -117,7 +120,7 @@ def run(job):
         env = dict(os.environ, TCC_IR_SAVE=str(save))
         try:
             p = subprocess.run(base + ["-c", str(src), "-o", tmp + "/a.o"], env=env, capture_output=True, text=True,
-                               errors="replace", timeout=args.timeout, preexec_fn=limit(args.mem))
+                               errors="replace", timeout=args.timeout, preexec_fn=limit(args.tcc, args.mem))
         except subprocess.TimeoutExpired:
             return src, opt, [("(file)", "timeout", "")]
         if p.returncode != 0 or not save.is_dir():
@@ -131,7 +134,7 @@ def run(job):
             obj = tmp + "/" + name + ".o"
             try:
                 q = subprocess.run(base + ["-c", str(f), "-o", obj], env=env, capture_output=True, text=True,
-                                   errors="replace", timeout=args.timeout, preexec_fn=limit(args.mem))
+                                   errors="replace", timeout=args.timeout, preexec_fn=limit(args.tcc, args.mem))
             except subprocess.TimeoutExpired:
                 res.append((name, "rejected", "timeout"))
                 continue
