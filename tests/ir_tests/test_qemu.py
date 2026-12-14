@@ -2642,6 +2642,7 @@ TEST_FILES = [
     ("1008_asm_expr_shift_count_out_of_range.c", 0),
     ("1008_asm_file_directive_keeps_strings.c", 0),
     ("1008_asm_goto_output_jump_edge.c", 0),
+    ("1008_asm_long_symbol_plus_const.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

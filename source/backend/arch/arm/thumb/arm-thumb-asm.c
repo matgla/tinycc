@@ -199,9 +199,15 @@ ST_FUNC void gen_expr32(ExprValue *pe)
 {
   if (pe->sym)
   {
-    /* Emit relocation for symbol reference */
-    greloca(cur_text_section, pe->sym, ind, R_ARM_ABS32, pe->v);
-    gen_le32(0); /* Placeholder, will be filled by relocation */
+    /* ARM's ELF is REL: the addend lives in the section word itself and the
+       relocation entry must carry 0 (put_elf_reloca refuses a non-zero addend
+       on REL).  So the constant part of the expression goes into the word and
+       the relocation to the symbol is emitted with addend 0; the linker's
+       R_ARM_ABS32 adds the symbol value to the word already there (add32le
+       in relocate()), and the YAFF writer carries the word as the entry's
+       `from` addend. */
+    greloca(cur_text_section, pe->sym, ind, R_ARM_ABS32, 0);
+    gen_le32(pe->v);
   }
   else
   {

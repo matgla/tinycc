@@ -611,7 +611,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [After `.file "x"` every string in the same asm is refused; `.ident "..."` then crashes the compiler](asm-file-directive-breaks-later-strings.md) (every level) (ready to verify)
 - [A `.macro` defined inside a `.macro` body ends the outer macro at the inner `.endm`](asm-nested-macro-endm-not-found.md) (every level)
 - [`.type f, #function` is refused](asm-type-hash-function-rejected.md) (every level)
-- [Assembler `.long sym + 4` / `ldr r0, =sym + 4` is refused: "non-zero addend on REL architecture"](asm-long-symbol-plus-constant-rejected.md) (every level)
+- [Assembler `.long sym + 4` / `ldr r0, =sym + 4` is refused: "non-zero addend on REL architecture"](asm-long-symbol-plus-constant-rejected.md) (every level) (ready to verify)
 - [`__builtin_nan` refuses adjacent string literals and an argument that is not a literal](builtin-nan-requires-single-string-literal.md) (every level (rejects valid))
 - [`__builtin_copysign` with a `float` first argument has type `float`, not `double`](copysign-float-magnitude-returns-float.md) (every level)
 - [A `_Float16` operand of signbit / isinf / isnan / islessgreater is tested as its raw 16-bit image](float16-operand-to-fp-classify-builtins-not-converted.md) (every level)
