@@ -2323,8 +2323,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   {
     /* neg{s} Rd, Rm is the GNU as alias of rsb{s} Rd, Rm, #0.  With two
        operands the parser copies the source into ops[2], so rd is ops[0] and
-       rm is ops[2].  GAS rejects a shift on neg ("garbage following
-       instruction"). */
+       rm is ops[2]; a third operand is refused in thumb_data_processing_opcode.
+       GAS rejects a shift on neg ("garbage following instruction"). */
     if (!thumb_operand_is_register(ops[0].type) || !thumb_operand_is_register(ops[2].type))
     {
       expect("operands must be registers");
@@ -2361,7 +2361,9 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       encoding = ENFORCE_ENCODING_32BIT;
 
     /* cpy is the GNU as alias of mov Rd, Rm: registers only (GAS: "ARM
-       register expected" for an immediate, and no shift operand either). */
+       register expected" for an immediate, and no shift operand either), and
+       two operands only -- a third is refused in thumb_data_processing_opcode,
+       where it would otherwise be mov's implicit-destination form. */
     if (thumb_operand_is_immediate(ops[2].type))
     {
       if (token == TOK_ASM_cpy)
@@ -3870,6 +3872,15 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
     expect("at least two operands");
     return;
   }
+  /* The duplication below is what lets `adds Rd, #imm` and friends name an
+     implicit destination.  It also hands a third operand to the encoder as the
+     source register, which is wrong for a mnemonic with a fixed operand list:
+     neg{,s} and cpy are GNU as aliases spelled `Rd, Rm` and nothing else, so
+     `neg r0, r1, r2` would assemble `rsb r0, r2, #0` and `cpy r0, r1, r2`
+     `mov r1, r2` -- both silently another instruction, and the output of the
+     cpy one never written.  GAS refuses them ("garbage following instruction"). */
+  if (nb_ops > 2 && (token == TOK_ASM_neg || token == TOK_ASM_negs || token == TOK_ASM_cpy))
+    tcc_error("'%s' takes two operands", get_tok_str(token, NULL));
   else if (nb_ops == 2)
   {
     memcpy(&ops[2], &ops[1], sizeof(ops[1]));

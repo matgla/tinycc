@@ -2862,6 +2862,9 @@ TAGGED_TEST_FILES = [
     # a 64-bit constant asm input with no free register pair: an error, not a
     # silently half-loaded operand (asm-input-int64-immediate-loses-high-word.md)
     "bug_asm_int64_no_reg_pair_errors.c",
+    # neg/negs/cpy with a third operand: an error, not a silently different
+    # instruction (asm-neg-negs-cpy-mnemonics-unknown.md)
+    "bug_asm_neg_negs_cpy_third_operand_errors.c",
 ]
 
 
