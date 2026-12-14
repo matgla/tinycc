@@ -151,3 +151,65 @@
 **Tried.**  Nothing missing found by reading; a1-a4 did not reach it; a5.c (`if (c > 3) x = -x;` and similar negate arms): same, 21 of 28 lines.
 
 **Open.**  Whether the SUB's own sources could be the register that the SELECT dest/else shares (left to tcc_gen_machine_can_predicate_alu in the caller).
+
+## `tcc_ir_opt_post_ra_forward_diamond`
+
+- hash: 7c20eaf23f
+- status: draft
+- report: post-ra-forward-diamond-drops-live-pointer-copy.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
+- kind: rewrites
+
+**Says.**  Turns `JUMPIF c -> T; coalesced copies; JUMP M; T:` into `JUMPIF !c -> M`, NOPs the copies and the JUMP, redirects
+jumps and switch entries that landed there, and sets phi_pinned on the copies' vregs; returns the number of rewrites.
+
+**Needs.**
+1. T and M are real instruction indices, M forward of the JUMP.
+2. The region is only ASSIGNs and one JUMP, and T is the instruction after it.
+3. Each ASSIGN's dest and src are in the same register(s) at that point, neither spilled.
+4. Those registers are in the same register file (core or VFP).
+5. Each ASSIGN is a pure copy: no memory read or write, no width or int/float conversion.
+6. No later step moves one side of a removed copy without the other.
+7. The inverted condition is the exact negation, unordered floats included.
+8. Every JUMP, JUMPIF and switch entry into the region is redirected to M.
+9. No other way into the region exists (label address, `asm goto`).
+
+**Checked by.**
+1. 847, 863, 870.
+2. 854-875 (a NOP in the region stops the match).
+3. 888-914, doubtful: takes the last ls.intervals entry per vreg, not the one covering the index (open report).
+4. NOTHING (LSLiveInterval.reg_type is not compared).
+5. NOTHING explicit: 874-914 look at vreg and register only, not is_lval or btype; 914 rejects a 32/64-bit mix through r1.
+6. 933-934, honoured at regalloc.c:673 and 711 and codegen.c:1952, 2349, 3707. The return and argument peepholes in
+   codegen.c do not test it; from reading, their `li->start == i` test keeps them off these vregs.
+7. 937 (`invert_condition`; ARM condition pairs are complements).
+8. 963-976, 978-985.
+9. NOTHING: a real gap, masked in a default build by other passes with the same gap (Open).
+
+**Tried.**
+- 4: out/fl.c, hard-float union float-to-unsigned in one arm: same (not confirmed that a VFP/core pair reached the test).
+- 5: out/a.c, out/b.c, deref, self-pointer store and narrowing casts: missed, these become LOAD/STORE or never form the region.
+- 6: out/p.c, out/q.c, out/fl.c, phi copies over calls, 64-bit, loops, high register pressure: same.
+- 7: out/q.c f4 with a NaN operand: same.
+- 9: wrong by default at -O1, -O2, -Os, each time through another pass first. `TCC_DISABLE_PASS` at -O1:
+  out/l1.c, l3.c, l4.c right with `select` off (`select-ignores-label-address.md`); out/u1.c right with `jt:invert` off
+  (`jumpif-invert-ignores-label-address.md`); out/c.c, d.c, as.c, l5.c (also wrong at -O0: `select`), s1.c, s2.c, t1.c,
+  t2.c, u2.c are right only with several passes off, see Open. No single pass off repairs them.
+- 9: 123 generated shapes (verification; copies of int, 64-bit, float and pointer values in the arm, over calls and in
+  loops, entered by `goto *` or `asm goto`), -O1 and -O2: the code of a default build is the same with and without this
+  pass, so none shows the gap by default.
+
+**Open.**
+- Condition 9 is not checked and the gap is real, but no program was found where it changes a default build, so there is no
+  report. With `TCC_DISABLE_PASS=select,ssa:cfg_cleanup,jt:invert`, out/l5.c (`goto *p`) and out/as.c (`asm goto`) print
+  `110 130 130 23` instead of `110 130 110 13` at -O1, -O2 and -Os, and are right when `ra:fwd_diamond` is off too (out/c.c,
+  d.c the same at -O1). The redirect loops (963-985) know JUMP, JUMPIF and switch entries only, then 988-990 NOP the JUMP
+  that the label is on, and control falls into the then-body. Whoever fixes `select-ignores-label-address.md` and
+  `jumpif-invert-ignores-label-address.md` must fix this pass as well (skip the diamond when a taken label or an `asm goto`
+  target lies in [i+1 .. jump_idx]); l5.c and as.c then become its regression tests.
+- `tcc_ir_opt_jumpif_invert` has a second caller with the same gap, `ssa:cfg_cleanup` (regalloc_entry.c:736): l5.c with
+  `select,jt:invert,ra:fwd_diamond` off is wrong, with `ssa:cfg_cleanup` off too it is right. The jumpif-invert report names
+  only the post-RA call.
+- No program ran the redirect bodies (972-975, 981, 984): condition 8 is by reading only. Not run either: the early exits at
+  860 (more than 8 copies), 864, 871, 879, 904 (a copy without a vreg is at 882; 904 is a spilled source) and 939. out/w.c,
+  meant for the switch case, did not get the rewrite.

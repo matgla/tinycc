@@ -64,3 +64,5 @@ Not tried. Count the labels of `label_pos` whose address is taken in `jt_cnt`, o
 same look. Same class: `jumpif-invert-ignores-label-address.md`.
 
 **Fix complexity:** S
+
+**Related:** `tcc_ir_opt_post_ra_forward_diamond` (if_convert.c) has the same gap, hidden today by this bug: fix both together (its review card, Open).

@@ -52,4 +52,76 @@ declaration at its own block start (`i > bb->start_idx`) so the edge is the only
 The scalar check's twin (`un_declare` on edges, lifetime.c:7943-7944) has the same forward-edge test; whether it
 misses `int x = undefined;` at the start of a do-while body was not tried.
 
-**Fix complexity:** S
+**Fix complexity:** M (see the second way: a `switch` needs more than the back-edge fix)
+
+## Second way
+
+**Found:** 2026-12-13 (Sonnet review of `un_check`) · **Reported by:** Sonnet 5.5 (Claude Code) (programs), claude-opus-5-5 (verification, `out/s3.c`, `out/s4.c`)
+
+No loop is needed, and the scalar check has the same test. The `switch` dispatch is emitted after the case bodies, so
+every edge from it goes to a block that starts earlier. A declaration that is the first thing in a `case` (or after a
+label reached only by a backward `goto`) is applied on no edge at all: the variable is never uninitialised, and a read
+of it is silent even on the first entry. This holds for aggregates (`un_agg_check`, source/ir/lifetime.c:8223) and, by
+the twin test at line 7944, for scalars (`un_check`), so -Wuninitialized in plain C misses it too.
+
+`out/s1.c` (judge `o0`; gcc -O1 warns at line 10 with -Wmaybe-uninitialized):
+```c
+// diag: -Wuninitialized -Wmaybe-uninitialized
+volatile int g;
+__attribute__((noinline)) int f(int k)
+{
+  switch (k)
+  {
+  case 1:
+  {
+    int x;
+    g = x; // expect-warning: 'x' is used uninitialized
+    return 1;
+  }
+  default:
+    return 2;
+  }
+}
+int main(void) { return f(0); }
+```
+`out/s3.c`, function `f`, the aggregate form (judge `o0`):
+```c
+// diag: -Wlifetime
+#pragma yasc
+volatile int g;
+int f(int k);
+int f(int k)
+{
+  switch (k)
+  {
+  case 1:
+  {
+    char b[4] = undefined;
+    g = b[0]; // expect-error: read before anything is written
+    return 1;
+  }
+  default:
+    return 2;
+  }
+}
+int main(void) { return f(0); }
+```
+| | s1.c line 10 | s3.c, the read in `f` |
+|---|---|---|
+| expected | `'x' is used uninitialized` | `'b' is read before anything is written to it` |
+| tcc -O0, -O1, -O2, -Os | **nothing** | **nothing** |
+| control: `g = 0;` before the declaration (`ctl` in out/d2.c and out/s3.c) | reported | reported |
+
+Also silent (judge `o0`): `int x = undefined;` in a case under `#pragma yasc` (`out/s2.c`), `switch (k) { int x; case 1:
+g = x; ... }` (`f` in `out/d2.c`), a label reached by a backward `goto` (`h` in `out/t1.c`). The loop form of the report
+above does exist for scalars: `do { int b; g = b; b = 1; } while (--n);` (`out/d3.c`, `out/d1.c`) is taken as "may be
+used" instead of "is used", so with `-Wuninitialized` alone nothing is printed; gcc says "is used uninitialized".
+
+The likely fix above (drop the `>` test) is not enough of a rule: in `char b[4] = undefined; do { if (n == 3) b[0] = 1;
+else g = b[0]; } while (--n);` (`out/s4.c`, no diagnostic today, correct) the declaration has the same event index as
+the loop header, and applying it on the back edge would forget the write (read from the source, not tried). The event
+must tell "declared before the label" from "declared after it": record it in the front end, or give the declaration a
+marker instruction of its own, and use it in both checks.
+
+Missing condition: a declaration at a block's first instruction must be applied on every edge that enters the declared
+scope from outside it, whatever the order of the two blocks. **Fix complexity:** M

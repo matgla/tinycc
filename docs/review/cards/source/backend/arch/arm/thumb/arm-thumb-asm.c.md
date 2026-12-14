@@ -1492,3 +1492,56 @@
 - 6: cbz forward 140 bytes (bi1, judge `error`): linker error, correct (GNU as: branch out of range); cbz r8: error (correct); backward cbz: error.
 
 **Open.**  `b 8` (absolute operand) silently branches to pc+4: unclear what GNU as does, not filed. IT-block interplay beyond `it eq; beq` not explored; th_* encoders not reviewed. cbz addend dropped is the open report.
+
+## `thumb_generate_opcode_for_data_processing`
+
+- hash: a63a291599
+- status: draft
+- report: asm-symbolic-immediate-dropped-operand.md, asm-negated-immediate-alias-rejected.md, asm-add-pc-register-rejected.md, asm-movw-lower16-operator-rejected.md, asm-data-processing-operand-kind-unchecked.md, asm-neg-negs-cpy-mnemonics-unknown.md, asm-teq-register-form-rejected.md, asm-shift-by-register-encoded-as-immediate.md, asm-shift-by-zero-encodes-shift-by-32.md, thumb-asm-three-operand-mov-not-rejected.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
+- kind: fact
+
+**Says.**  Returns the Thumb encoding of one data-processing instruction from its mnemonic, shift and three normalised operands (size 0 if none).
+
+**Needs.**
+1. A mnemonic without S leaves NZCV unchanged outside an IT block.
+2. An S mnemonic sets NZCV, also inside an IT block (no 16-bit implicit-S form there).
+3. An instruction inside an IT block is not given a form whose flag behaviour differs from the written one.
+4. Every operand used as a register is a register, and one used as an immediate is a known immediate.
+5. The operand count and any shift are legal for the mnemonic.
+6. An immediate GNU as can encode (also through the paired instruction) is encoded with the same value.
+7. SP and PC operands select a form that means the same, or are refused.
+8. A case never runs into the next case's encoder.
+9. `mov pc, rm` writes PC with the 16-bit form.
+
+**Checked by.**
+1. thumb.c: thop_emit (706, implicit_s refused under FLAGS_BEHAVIOUR_BLOCK); arm-thumb-asm.c 2181-2184, 2368-2371, 1954
+2. thumb.c: thop_emit (701); arm-thumb-asm.c 2185, 2193, 2288, 2372, 2384, 1955
+3. arm-thumb-asm.c 4228-4229 (scope count), 1915-1925
+4. NOTHING (only generic ops, 1947-1950; report asm-data-processing-operand-kind-unchecked, asm-symbolic-immediate-dropped-operand)
+5. NOTHING (reports: three-operand mov, shift by register / zero, operand-kind)
+6. NOTHING (report asm-negated-immediate-alias-rejected)
+7. thop_shapes_def.h register constraints, 2168, 2355 (`add pc, rm` is taken by the caller first: report asm-add-pc-register-rejected). NOTHING for SP/PC in sdiv, clz, mul: accepted (report asm-data-processing-operand-kind-unchecked)
+8. NOTHING for add/cmn/sub with another operand kind (report asm-data-processing-operand-kind-unchecked)
+9. arm-thumb-asm.c 2300-2301
+
+**Tried.**  All `same` through the judge:
+- out/flags.c: CMP, then non-S add/sub/and/orr/eor/mvn/mul/bic/rsb and register-shifted mov, then `it ne`.
+- out/itforms.c, out/aliasmov.c: add/subs/mov/movs inside IT blocks, `mov rX, rm, lsl #2` in IT, cmn/tst/rrx.
+- out/extrot.c: extends with rotation, rev16, rbit, clz, shifted register operands.
+- out/spops.c: add/sub with SP as source and destination (the first run's difference was my wrong expectation).
+- out/misc.c (verdict `same`): addw/subw, bfc, mul/muls, div, adcs/sbc, `moval pc, r12` in IT.
+- out/rest.c: cmn register, `subseq.w`, teq/tst, uadd8/usub8/sel, sxth/rev/revsh.
+- out/cmpneg.c, out/subpc.c: `cmp #-1`, `sub rX, pc, #imm`.
+- out/v_cov.c (verification): `addw`/`subw rd, sp, #imm`, `addseq`/`subseq rd, rn, #imm` in IT (32-bit, flags set).
+- About 70 single instructions compared with arm-none-eabi-as by objdump; the differences are the reports above. tcc's
+  `ands.w r0, r1, r0` and `rsbs.w r0, r1, #0` are only longer than GNU as's 16-bit forms.
+
+Wrong or refused, with the report that explains each: out/fwdset.c, out/v_fwdldr.c (asm-symbolic-immediate-dropped-operand);
+out/nonreg.c (asm-data-processing-operand-kind-unchecked); out/addneg.c, movneg.c, andinv.c
+(asm-negated-immediate-alias-rejected); out/addpc.c (asm-add-pc-register-rejected; out/v_addpc_word.c, the same branch as
+`.short`, prints the expected 7); out/lower.c, v_halves.c (asm-movw-lower16-operator-rejected); out/v_neg.c
+(asm-neg-negs-cpy-mnemonics-unknown); out/fwdequ.c (`.equ`: asm-common-gas-directives-unknown.md).
+
+**Open.**  No program ran 2214 and 2308 (the two `expect` errors, for clz and bfc) and 2412 (the final return: unreachable,
+every token `asm_opcode` sends here has a case). `.n` was compared for `mov.n`, `adds.n`, `add.n` only.

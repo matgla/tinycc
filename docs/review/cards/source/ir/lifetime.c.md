@@ -5093,3 +5093,105 @@ The a1-a4 programs cited by the first version of this card are not in out/.
 - `(unsigned long)p | 0` round trip: reported (e1.c w3).
 
 **Open.**  Inlined callees at -O1+ (call result borrow) and the yasc `borrows` annotations were not attacked; ASSIGN of struct values holding pointers not tried. 12 of 40 programs used. The root causes of the three reports were read from the code and the -O0 IR, not confirmed by a patch. (Verified 2026-12-11 by claude-opus-5-5: verdicts in fsec/r1.verdicts.)
+
+## `tcc_ir_view_escape_check`
+
+- hash: 95e1f3c68e
+- status: draft
+- report: view-escape-loaded-pointer-followed-into-temp-only.md, view-escape-store-through-global-or-loaded-pointer-not-reported.md, view-escape-pointer-difference-false-error.md, view-escape-returned-owned-handle-false-error.md, view-escape-move-on-one-path-hides-stored-view.md, view-escape-limits-silent.md, view-escape-address-taken-copy-not-followed.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
+- kind: reports
+
+**Says.**  Reports a view parameter, or a view of an owned variable, that is returned or stored where it outlives the function, and misused `borrows(member)` members.
+
+**Needs.**
+1. Every view parameter and owned variable is a source, or the check says it is not followed.
+2. Every `borrows(member)` entry the function touches is tracked.
+3. Every variable that may receive a source is followed.
+4. A pointer read through a source is followed wherever it goes (temp, variable, call argument).
+5. A value that is not a pointer into the source carries no bits.
+6. Every destination that outlives the function counts as one.
+7. A move excuses a stored view only on the paths that move.
+8. An owned or view result is recognised for every owning type (pointer, handle).
+9. Facts join over every way into a block (computed goto, asm goto, switch, setjmp).
+
+**Checked by.**
+1. NOTHING (caps at 10458, 10482; report limits-silent)
+2. NOTHING (10504; report limits-silent)
+3. NOTHING (round cap 10562, report limits-silent; address-taken 10631, report address-taken-copy)
+4. NOTHING (10614, 10597; report loaded-pointer). Stored directly or returned directly works (10301; ran).
+5. NOTHING for SUB of two pointers (report pointer-difference).
+6. NOTHING for global-derived and loaded destinations (10251-10256; report store-through-global-or-loaded-pointer). Direct global and direct parameter are handled in `ve_block`.
+7. NOTHING (10727; report move-on-one-path)
+8. NOTHING (10507; report returned-owned-handle)
+9. NOTHING here (relies on `cfg.c: tcc_ir_cfg_build` successors; not read, not attacked).
+
+**Tried.**
+- 1-3: 31 owned variables, 28 parameters, 17 member entries, a chain of 10 copies in a loop (`out/r/owncap.c`, `parcap.c`, `entcap.c`, `rounds.c`; `out/c.c`, `e.c`, `i.c`, `n.c`): silent (o0); one less (`c2.c`, `owncap_ctl.c`, `i2.c`, `entcap_ctl.c`): reported. A copy whose address is taken (`out/v/addr2.c`): silent.
+- 4: `out/v/load.c` (`h2.c`-`h4.c`): silent into a variable or a borrowing call. 6: `out/v/dest.c` (`g.c`, `k.c`): silent.
+- 5: `out/a.c`, `out/v/diff2.c`: false error. 7: `out/b.c`: silent; `out/v/moved2.c`: reported. 8: `out/d.c`: false error.
+- 9: nothing.
+- Return of a loaded pointer (`return s->name`, `return *pp`): reported correctly.
+- `g = id(k ? p : q)`, `g = s->name + n`: reported correctly.
+- `out[1] = p`, `out[i] = p`, `t->v[i & 3] = p` through a parameter: reported correctly.
+- Owned pointer stored in a global and returned: silent, correct.
+- A view parameter whose own address is taken (`r = &p; g = p`): reported correctly.
+
+**Open.**  Lines that ran in no program: the overflow warning (10718-10720) and the `?`/parameter kinds of the owned
+report (10728-10737, a view of an owned variable stored through a parameter). `ve_block` and the other helpers were read only where the probes led; the borrows(member) dead/alias logic
+(10092-10185) was not attacked. Line 10512 (`c.allowed`) takes only pointer results, so a view handle result is
+unchecked: no program, as `int borrows(a) f(...)` does not parse. Condition 9 not attacked. A temp set twice with
+`multi` and the `ovar`/origin join (10578-10592, `borrows(member)` from locals) did not run.
+
+## `un_check`
+
+- hash: 2fc0e82c5f
+- status: draft
+- report: ua-decl-not-reapplied-on-loop-back-edge.md, yasc-undefined-address-to-inlined-in-param-not-reported.md, switch-value-diagnostic-reported-after-switch-body.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
+- kind: fact
+
+**Says.**  Forward "may be uninitialised / may be set" dataflow over the raw IR, 32 variables at a time, that emits the
+uninitialised-read and (yasc) address-without-value diagnostics, then frees the `un_*` records.
+
+**Needs.**
+1. Every variable is uninitialised from its declaration on every path into its scope.
+2. A re-entry of the scope forgets the previous value; a loop that does not re-enter it keeps it.
+3. Every read of a followed variable reaches `un_read`.
+4. Every write of it (incl. asm outputs) sets it on the edges where it happens, and only there.
+5. The CFG has every edge (switch, computed goto, asm goto).
+6. Join is union of both bits, iterated to a fixpoint.
+7. A C variable whose address is taken (or captured) is not followed.
+8. yasc: `&v` that reaches something which may read it needs a value, inlined callee or not.
+9. yasc: `&v` to `out` sets it, to `?out` may set it, inlined or not.
+10. A temp holding `&v` is trusted only with one definition.
+11. Chunks of 32 are independent and cover all variables.
+12. A report names the line of the source read.
+
+**Checked by.**
+1. 7925 (entry), 7944 (edges, forward only: broken for switch cases and backward goto, second way in ua-decl-not-reapplied-on-loop-back-edge), 7736.
+2. 7944; loop back edge: NOTHING (`ua-decl-not-reapplied-on-loop-back-edge`).
+3. 7739-7743.
+4. 7744-7750; asm goto label edges: NOTHING here (known `asm-goto-output-not-stored-on-jump-edge`).
+5. 7900: `cfg.c: tcc_ir_cfg_build`.
+6. 7930-7949.
+7. 7801, 7824-7826.
+8. 7647, 7666 for real calls; inlined `in` / `inout` with `= undefined`: NOTHING (report).
+9. 7693, 7685: `lifetime.c: un_note_outparams`.
+10. 7859-7860.
+11. 7912, 7940-7951, `un_bit` / `un_var_bit`.
+12. NOTHING: it trusts `q->line_num`, wrong for the switch value (report).
+
+**Tried.**
+- 1: declaration first in a switch case or after a backward goto's label (`out/s1.c`, `s2.c`, `d2.c`, `t1.c`, `t4.c`; aggregate twin `s3.c`): never applied (o0); a statement before it: reported.
+- 8: inlined `in` / `inout` (`out/i1.c`, `i3.c`): hit; a real call (`i4.c`): same.
+- 12: switch value (`out/sl.c`, `m.c`): line after the switch body (o0).
+- 2: do-while with the declaration at the loop head (`out/d1.c`, `d3.c`): definite read demoted to "maybe".
+- 4: asm `=r`, `+r`, `=m` (`out/t2.c`): as expected; the asm-goto label path warns falsely (known report's cause).
+- 3, 5: compound ops, `++`, long long, double, pointer, function pointer, index, `?:`, `&&` (`out/m.c`): only the
+  switch line differed. Computed goto, dense switch (`out/t3.c`): same.
+- 9: inlined `out` / `?out`, ternary of two addresses (`out/i2.c`): same.
+- 11: 70 variables, reads in the second and third chunk (`out/c40.c`): same; no `&v` / `out` in that program.
+
+**Open.**  `&v` temps across chunks (7647-7663) with more than 32 yasc variables; `*t = value` partial stores through a
+cast address (7652-7663 counts them as a full set); asm goto edges in yasc; `tcc_ir_cfg_build` itself not read.

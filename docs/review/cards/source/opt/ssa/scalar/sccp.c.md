@@ -1274,3 +1274,59 @@ search the front end for one. The nonlocal goto case needs a gcc-only comparison
 - d1: `(char*)a + i*j` (MLA path), `a+i*j`, `&a[i]` plus `p+1`: hit (want `19 931 651 10`, -O1 up `1 731 651 10`); known_bits off fixes it, sccp off does not. t1 (`T1 <-- Addr[StackLoc] ADD T0`): known-bits-call-ignores-indexed-stack-address.md; t2 (`V0 <-- Addr[StackLoc] ADD T1`, passed as V0): known-bits-var-address-lost-over-call.md. (t1 stores an int into a char array, an aliasing liberty; t2 alone shows the bug.)
 
 **Open.**  Lines 504-505 (MLA accum role), 513-514 (odd local encoding), 533-535 (STORE_INDEXED with a non-STACKOFF local base), and 523/526-527 (FLOOD of an op with no dest) never ran in any program, so Need 5 and 4 are only read, not run. c2, a2, a4 (pointer-to-pointer, va_list, ternary-selected addresses) were "missed": sccp never reached a call there, so those shapes are untested for this function. Need 7 is unchecked. Every hit is a known known_bits bug (above); none is in this function.
+
+## `ssa_opt_sccp`
+
+- hash: f33ab667af
+- status: draft
+- report: sccp-cmp-takes-store-through-var-pointer-as-var-write.md, ptr-local-fwd-takes-deref-as-slot-template.md, sccp-const-phi-deleted-while-store-base-reads-it.md, sccp-constant-address-loses-dereference.md, sccp-computed-goto-back-edge.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
+- kind: fact
+
+**Says.**  Runs SCCP over the TEMPs to a fixpoint, then rewrites constant phi uses, constant defs and constant CMP/TEST_ZERO operands; returns the number of rewrites.
+
+**Needs.**  Every condition that must hold for the result to be right, one per line, numbered.
+
+1. A TEMP with no def site starts BOTTOM, not TOP.
+2. A reachable def never leaves a used TEMP at TOP in a way that drops an operand of a constant phi.
+3. Every way into a block that can run gets an executable edge (fall-through, empty block, goto *p, asm goto, switch, longjmp, nonlocal goto).
+4. A phi in the entry block also accounts for the value on function entry.
+5. The loop stops only at a fixpoint: every cell and edge that depends on a changed one is re-evaluated.
+6. An instruction index or vreg position used here is inside the CFG map and the cell array.
+7. A deleted constant phi has every use rewritten to the immediate.
+8. A substituted immediate is read with the same width and signedness as the value it replaces.
+9. A def rewritten to `ASSIGN #k` is the TEMP's only def and has no effect besides the value.
+10. Phase 1.5: the definition accepted for a VAR operand writes V's own slot (not memory V points to).
+11. Phase 1.5: that definition covers the same bytes the CMP reads (offset and width).
+12. Phase 1.5: nothing between the definition and the CMP writes V.
+13. Phase 1.5: a volatile VAR is never replaced.
+14. Phase 1.5 cases A/B: the stack load resolves to the value on every path.
+
+**Checked by.**
+
+1. sccp.c:2115-2119.
+2. sccp.c: sccp_visit_instr (falls to BOTTOM for unhandled defs); sccp_force_stuck_phis_bottom, 2130/2210.
+3. sccp.c:2129-2142, 1698-1713; cfg.c: cfg_build_edges. An all-NOP entry block adds no edge at 2133, which only makes the rest unvisited.
+4. NOTHING in this function (rests on SSA construction).
+5. sccp.c:2145-2213 (final re-sweep).
+6. sccp.c:2164, 2188, 1937, 1403 (index), 70 (cell position).
+7. sccp.c:1791-1818 (open: STORE base, constant address).
+8. sccp.c:1732-1734.
+9. sccp.c:1876, 1882.
+10. NOTHING: broken, sccp-cmp-takes-store-through-var-pointer-as-var-write.md.
+11. NOTHING.
+12. sccp.c:1999-2003, 2020-2025 (calls, indexed/postinc/block/opaque writes, non-stack STORE). Doubtful: 2022 continues past any stack-slot STORE; a non-STORE op with a deref dest does not stop the scan.
+13. sccp.c:1991-1994.
+14. sccp.c: sccp_resolve_stack_load_raw (not reviewed here; open reports on its forwarding).
+
+**Tried.**
+
+- 2/3: nlg.c (nonlocal goto), j.c (setjmp/longjmp, computed goto loop): same.
+- 4: entry.c (label at function start, do-while over a parameter): same.
+- 8: i.c (u64 all-ones phi, unsigned 0x80000000 phi widened, switch on a constant phi): same.
+- 10: a.c, b.c, e.c: hit (ssa:sccp off gives the right output).
+- c.c, d.c: hit, but by ptr_local_fwd (ptr-local-fwd-takes-deref-as-slot-template.md); g.c, h.c, its controls: same.
+- 11: part.c (partial writes through casts of &x), un.c (union, half of a long long): same; the writes went through TEMP pointers, which stop the scan.
+- 12: k.c (memset, memcpy, *(&x) on an address-taken int), vp1.c-vp6.c (stores through pointer variables): same.
+
+**Open.**  out/sh/s1.c-s6.c are unclean (obj read and written in one argument list): they prove nothing. No program ran the mem-dep re-evaluation loop (2186-2192), the entry block with trailing NOPs (2132) or the edge-matrix exit (2095). Condition 11 was not reached by a direct VAR store of another width. sccp_visit_instr, sccp_resolve_var and the stack-load walkers were read only where the driver depends on them. Not checked: whether a post-increment's in-place update of a TEMP can exist when this pass runs; the 100000 edge-matrix limit (only skips). While probing, a separate bug in ptr_local_fwd was found (out/d.c, ptr-local-fwd-takes-deref-as-slot-template.md).

@@ -65,3 +65,5 @@ int main(void){
 ## Verified
 
 claude-opus-5-5 judged the program again on 2026-12-03: same output.
+
+**Related:** `tcc_ir_opt_post_ra_forward_diamond` (if_convert.c) has the same gap, hidden today by this bug: fix both together (its review card, Open).

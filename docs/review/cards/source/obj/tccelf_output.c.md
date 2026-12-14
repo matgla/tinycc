@@ -51,52 +51,65 @@
 
 - hash: ab07f26ab8
 - status: draft
-- report: weak-undefined-call-gets-plt-address.md, constructor-destructor-priority-rejected.md, weak-undefined-called-function-gets-plt-address.md
-  tccelf_layout__sort_sections/orphan-code-section-placed-in-ram-out-of-branch-range.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: start-stop-dot-section-defined-twice.md, link-oformat-binary-relocation-error-exits-0.md, weak-undefined-called-function-gets-plt-address.md, orphan-code-section-placed-in-ram-out-of-branch-range.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
 - kind: reports
 
-**Says.**  Runs the link steps (runtime, GC, GOT/PLT, layout, symbol and section relocation) and writes the image to `filename`; returns the writer's result or -1.
+**Says.**  Finishes the link of an executable or library (runtime, GC, folding split sections, veneers, GOT/dynamic, layout, relocation), writes the file and returns 0, or -1 on failure.
 
-**Needs.**
-1. COMMON symbols from every loaded object are in .bss, suitably aligned, before sizes are fixed.
-2. Linker-provided bounds (`__start_X`, `__stop_X`, `__init_array_end`, `_etext`) match the final section contents, after GC and coalescing.
-3. A weak undefined symbol that nothing can supply is 0 everywhere, and no PLT entry is made for it.
-4. Every GOT/PLT slot that code reads at run time is filled (or has a loader that fills it).
-5. Every section and relocation is complete before layout: split sections folded, veneers sized.
-6. Every direct branch reaches its target, including into sections the script does not name.
-7. For `AT>` sections, the load addresses agree with what the startup code copies.
-8. Symbols are relocated before section relocations and GOT fill; an error stops before writing.
-9. Errors found after `relocate_syms` (relocation overflow) do not leave an output file.
+**Needs.**  Every condition that must hold for the result to be right, one per line, numbered.
+
+1. The `spill_path` buffer holds the file name, ".text.tmp" and the NUL.
+2. The linker script is loaded before anything asks whether it defines a name.
+3. Runtime objects are in before commons are allocated and before GC, and commons have BSS space before layout.
+4. A linker-provided name is defined once, whatever the input section names are.
+5. Boundary symbols have the bounds of the final sections (`_etext`, `_edata`, `_end`, `__start_X`, `__stop_X`).
+6. Sections a program reaches only through `__start_X` / `__stop_X`, or through a table in them, survive GC.
+7. Split sections are folded, with symbols and relocations moved, before the GOT is built and before layout.
+8. Every branch that cannot reach its target has a veneer, sized in before layout.
+9. Inputs of a NOLOAD output section are NOBITS before layout, and no other section is.
+10. A GOT exists whenever `.dynamic` does, and `.dynamic` has the same size in both fill passes.
+11. `sec_order` covers every section that exists when `reorder_sections` runs, and every section to be output exists when names are allocated.
+12. Every error reported while relocating makes the link fail, in every output format.
+13. A LOAD segment whose section has a load address gets `p_paddr` = LMA, and no segment mixes it with sections that need another.
+14. A weak undefined symbol that nothing supplies is 0 everywhere, with no PLT entry.
 
 **Checked by.**
-1. 1319 (for aggressive GC, lazy loading at 1336-1338 comes later: NOTHING, not run).
-2. NOTHING in this function: 1319 sets them before 1344 and 1359 change section contents.
-3. NOTHING (1389/1432 take the dynamic path with no DLL loaded): report.
-4. 1601/1603 fill local entries; imports in a bare-metal ELF with no loader: NOTHING.
-5. 1359, 1366-1368, 1465, 1513.
-6. 1366-1367, only under a script; orphan code sections: NOTHING.
-7. 1534-1561.
-8. 1579-1589.
-9. `tccelf_output.c: tcc_write_elf_file` / `tcc_output_elf` (lines 83, 247).
+
+1. 1355 (`+ 10`: nine characters and the NUL).
+2. 1288-1294.
+3. Order of 1315, 1319, 1334-1345.
+4. NOTHING: broken, start-stop-dot-section-defined-twice.md.
+5. With a script 1528-1529 (the loader creates the names, values come from the layout); without one 1522. `__start_X` / `__stop_X` are set at 1319, before folding and veneers: NOTHING re-sets them.
+6. `gc_sections` (1344): a relocation to `__start_X` marks X; not this function's own check.
+7. 1359 before 1423 / 1458 and 1513.
+8. 1366-1368 for the order. Reach: `arm-link.c: arm_add_range_veneers`, with open gaps (orphan-code-section-placed-in-ram-out-of-branch-range.md, range-veneer-drops-branch-addend.md).
+9. 1381-1385.
+10. 1423 before 1568; 1500 and 1596.
+11. NOTHING (1509 sizes it from `nb_sections` before `layout_sections`; nothing re-checks at 1608).
+12. ELF: `tcc_output_elf` line 83; YAFF: `tccyaff.c` 2034. Binary: NOTHING, broken: link-oformat-binary-relocation-error-exits-0.md.
+13. 1534-1557. A segment that starts before `vma`, or `vma` = 0 (1551): NOTHING.
+14. NOTHING (the dynamic path at 1389 is taken with no DLL loaded): weak-undefined-called-function-gets-plt-address.md.
 
 **Tried.**
-- 1: `out/common.c` (-fcommon, aligned 64/256): the values and alignments printed before its weak call matched; the
-  weak call then faults (o0), weak-undefined-call-gets-plt-address.md.
-- 2: `out/ss.c`, `out/table.c`: `__start_`/`__stop_` counts were right for read-only and writable custom sections under --gc-sections (table.c judged unclean only for host ordering).
-- 3: `out/weakfn.c`, `out/probe.c` o0 (report); `out/weakobj.c`, `out/weakptr.c` (no call) same.
-- 4: no separate attack beyond 3.
-- 6: `out/nm.c` (functions in `.mytext` and `hot_code`): link error "can't relocate value ... (branch out of range)". Judged `error`; filed at verification as
-  tccelf_layout__sort_sections/orphan-code-section-placed-in-ram-out-of-branch-range.md.
-- 7: `out/align.c` (.data aligned 1024/4096): same.
+
+- 4: `section("data")` (`secdata.c`, `names.c`); `section("mytab")` with `section(".mytab")` (`secdot.c`): refused by tcc at every level (new report).
+- 5: `_etext` / `_edata` / `_end` above a function, a data and a bss object (`bounds.c`); `__start_` / `__stop_` over data, const pointer tables and a string section (`sects.c`, `fns2.c`, `names2.c`): same. `__stop_` of a code section that gets veneers or is folded: not run.
+- 6: a table reached only through `__start_regtab`, with the only references to its functions (`fns2.c`): same.
+- 8: RAM <-> flash calls, tail calls, function pointers, static and weak callees, libc / 64-bit division / double / ubsan helpers, hard float (`ram.c`, `ram2.c`, `hard.c`): same. `fns.c` hit the known orphan-code report.
+- 9: `.bss.mine`, `.bss.big` aligned(128), with `-fcommon` (`bss.c`): same.
+- 11: `-g`, `-fdata-sections -ffunction-sections`, constructors and destructors (`dsec.c`, `ram2.c`): same. No program adds a section after layout, so this is barely attacked.
+- 12 (verification, command line): a literal load out of range fails for ELF and YAFF output, exits 0 for binary (`v_binary_reloc_error.txt`).
+- 13: writable, const, zero and aligned custom sections next to `.data` (`sects.c`): same. The script is fixed, so `vma` = 0 and other segment mixes were not reachable.
 
 **Open.**
-- `out/nm.c`: orphan code sections are placed in RAM, out of branch range of flash; the placement is in `layout_sections`, and the veneer step does not cover it. Worth a separate look.
-- `out/ss.c` (o0): writable orphan section `rwset` reads 0, because it lies after `__data_end__` and boot.S does not copy it. `.got` lies there too. A property of the test linker script: GNU ld with the same script also puts `rwset` at 0x80000000 outside
-  `__data_start__..__data_end__` (checked at verification), so no report.
-- `out/ctor.c` (`error`): `constructor(101)` is rejected by the front end ("')' expected"); not this function; filed at
-  verification as constructor-destructor-priority-rejected.md (`out/ctor_prio.c`). `out/table.c`: unclean (hosts disagree).
-- Not run: aggressive GC, YAFF, shared library, `-static` under the judge, non-script link, error paths (see the judge's unrun lines: 1328-1329, 1336-1338, 1443, 1454-1460).
+- The judge has one link shape (ARM ELF, mps2-an505 script, `--gc-sections`, dynamic sections built); 38 of 166 lines never
+  ran in it: no `-T` script (1522), `-static` (1454-1460), YAFF (1283, 1328-1329), shared library / PIE (1443, 1483-1490),
+  aggressive GC (1336-1338), DT_NEEDED / RPATH (1472-1478), `-symbolic` (1495), the bench timers and the error exits (1291,
+  1360, 1428, 1582-1584). The links of the two reports without `-T`, with `-static` and with YAFF output only show the errors.
+- Aggressive GC loads sections (1336-1338) after `resolve_common_syms` (1319) allocated commons and set the
+  `__start_X` / `__stop_X` bounds: conditions 3 and 5 there are not checked by anything and were not run.
+- Imports in a bare-metal ELF with no loader (GOT/PLT slots nobody fills): nothing checks it, not run.
 
 ## `gc_sections`
 
