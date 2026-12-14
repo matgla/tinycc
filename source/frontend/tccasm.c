@@ -1944,12 +1944,111 @@ static void asm_check_operands(ASMOperand *operands, int nb_operands, int nb_out
   }
 }
 
+/* Does this asm's text branch to the label operand at index IDX?  `%l[..]' is
+   the only way a statement can name one of its own labels, so a label its text
+   does not name cannot be reached from the asm: no output store is missing on
+   such an edge, and no stub is laid out for it (asm_out_edge_stubs).  The walk
+   is the one asm_check_operands does, stopped at the operand it resolves to. */
+static int asm_text_reaches_label(ASMOperand *operands, const char *str, int idx)
+{
+  for (; *str; str++)
+  {
+    if (*str != '%')
+      continue;
+    if (str[1] == '%')
+    {
+      str++;
+      continue;
+    }
+    str++;
+    if (*str == 'c' || *str == 'n' || *str == 'b' || *str == 'w' || *str == 'h' || *str == 'k' || *str == 'q' ||
+        *str == 'l' ||
+#ifdef TCC_TARGET_RISCV64
+        *str == 'z' ||
+#endif
+        *str == 'P')
+      str++;
+    if (find_constraint(operands, idx + 1, str, NULL) == idx)
+      return 1;
+    str--;
+  }
+  return 0;
+}
+
+/* Define the assembler symbol NAME — created with the statement that references
+ * it (asm_instr) — at the current code position.  Not asm_new_label: a symbol
+ * this compiler already laid out once must keep its ELF identity, or the
+ * relocation the branch to it got would name another symbol. */
+static void asm_def_label_here(int name)
+{
+  Sym *sym = asm_label_find(name);
+  ElfSym *esym;
+  if (!sym)
+    return;
+  if (!sym->c)
+    put_extern_sym2(sym, SHN_UNDEF, 0, 0, 1);
+  esym = elfsym(sym);
+  if (!esym)
+    return;
+  esym->st_shndx = cur_text_section->sh_num;
+  esym->st_value = ind + TCC_FUNC_ADDR_BIAS;
+}
+
+/* One `b <name>` line, assembled at the current position.  The target is a
+ * symbol this compiler defines later, so the assembler leaves a relocation. */
+static void asm_branch_to(int name)
+{
+  char line[64];
+  int n = snprintf(line, sizeof line, "b %s\n", get_tok_str(name, NULL));
+  tcc_assemble_inline(tcc_state, line, n, 0);
+}
+
+/* An `asm goto` with outputs stores them after the asm body, but its branches
+ * to the labels leave from inside that body: on such an edge the C variable
+ * kept the value the asm never wrote (docs/bugs/
+ * asm-goto-output-not-stored-on-jump-edge.md).  Route each label edge the asm
+ * can take (asm_text_reaches_label) through a stub that repeats the stores
+ * before reaching the label, and let the fall-through jump over the stubs:
+ *
+ *     <asm body>  b <stub_k>      (the user's own branch, %l[L])
+ *     b <join>                    (fall-through)
+ *   <stub_k>: <output stores>  b <label_k>
+ *   <join>:   <output stores>     (the C code after the statement)
+ *
+ * A label its text never names has no stub: nothing branches to it from the
+ * asm, and a statement with no stub emits exactly what it did before.
+ * The registers the asm wrote are untouched between its body and a stub: only
+ * branches come between them, and the constraint solver already kept the
+ * registers of live values out of the outputs. */
+static void asm_out_edge_stubs(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
+                               uint8_t *clobber_regs, int out_reg, int out_join)
+{
+  asm_branch_to(out_join);
+  for (int k = 0; k < nb_labels; k++)
+  {
+    const ASMOperand *op = &operands[nb_operands + k];
+    if (!op->label_goto)
+      continue; /* its name was not set: no stub for this label (asm_instr) */
+    asm_def_label_here(op->is_label); /* where the asm's branch lands */
+    /* A fresh start: the stores of the other edge are not this path's history.
+     * A strldr cache entry from the fall-through copy would let this one be
+     * dropped, and the label's path would store nothing. */
+    tcc_gen_machine_mov_equiv_reset();
+    tcc_gen_machine_strldr_cache_reset();
+    asm_gen_code(operands, nb_operands, nb_outputs, 1, clobber_regs, out_reg);
+    asm_branch_to(op->label_goto);
+  }
+  asm_def_label_here(out_join);
+  tcc_gen_machine_mov_equiv_reset();
+  tcc_gen_machine_strldr_cache_reset();
+}
+
 /* Lower a fully parsed GCC-style inline asm block.
  * This is shared between the classic front-end path and IR codegen.
  */
 ST_FUNC void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
                                  uint8_t *clobber_regs, const uint8_t *reserved_regs, const char *asm_str, int asm_len,
-                                 int must_subst)
+                                 int must_subst, int out_join)
 {
   int out_reg;
   Section *sec;
@@ -1988,6 +2087,12 @@ ST_FUNC void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_o
     tcc_warning("inline asm tries to change current section");
     use_section1(tcc_state, sec);
   }
+
+  /* the label edges this asm can take run through the output stubs; the
+   * fall-through jumps over them to the stores below (OUT_JOIN is that jump's
+   * target, 0 when the statement laid out no stub) */
+  if (out_join && nb_labels > 0 && nb_outputs > 0)
+    asm_out_edge_stubs(operands, nb_operands, nb_outputs, nb_labels, clobber_regs, out_reg, out_join);
 
   /* store output values */
   asm_gen_code(operands, nb_operands, nb_outputs, 1, clobber_regs, out_reg);
@@ -2110,6 +2215,7 @@ ST_FUNC void asm_instr(void)
 
   ASMOperand operands[MAX_ASM_OPERANDS];
   int nb_outputs, nb_operands, i, must_subst, out_reg, nb_labels;
+  int out_stub = 0; /* one label's edge will run through an output stub */
   uint8_t clobber_regs[NB_ASM_REGS];
   Section *sec;
 
@@ -2181,6 +2287,7 @@ ST_FUNC void asm_instr(void)
             if (tok < TOK_UIDENT)
               expect("label identifier");
             operands[nb_operands + nb_labels++].id = tok;
+            operands[nb_operands + nb_labels - 1].label_goto = 0; /* a stub names it below */
 
             csym = label_find(tok);
             if (!csym)
@@ -2202,6 +2309,26 @@ ST_FUNC void asm_instr(void)
               asmname = operands[nb_operands + nb_labels - 1].id;
               if (!csym->c)
                 csym->c = ASM_CHECK_LABEL_ID(++asmgoto_check_n);
+            }
+            else if (nb_outputs && asm_text_reaches_label(operands, astr.data, nb_operands + nb_labels - 1))
+            {
+              /* The asm's branch to this label must not land on the label:
+                 the outputs have to be stored on that edge first, and the
+                 stores tcc emits after the asm body are on the fall-through
+                 path only.  Name the edge after a stub tcc lays out between
+                 them (tcc_asm_emit_inline) and give the label itself a name
+                 for the stub to branch to. */
+              if (!csym->c)
+                put_extern_sym2(csym, SHN_UNDEF, 0, 0, 1);
+              asmname = asm_get_prefix_name(tcc_state, "LGo.", ++asmgoto_n);
+              Sym *stub = asm_label_find(asmname);
+              if (!stub)
+                stub = asm_label_push(asmname);
+              if (!stub->c)
+                put_extern_sym2(stub, SHN_UNDEF, 0, 0, 1);
+              operands[nb_operands + nb_labels - 1].label_goto = asm_get_prefix_name(tcc_state, "LGt.", ++asmgoto_n);
+              get_asm_sym(operands[nb_operands + nb_labels - 1].label_goto, csym);
+              out_stub = 1;
             }
             else
             {
@@ -2300,8 +2427,22 @@ ST_FUNC void asm_instr(void)
       return;
     }
 #endif
+    /* The name the fall-through path jumps over the output stubs to, when this
+     * `asm goto' branches to one of its labels (asm_text_reaches_label) and so
+     * runs through one. */
+    int out_join = 0;
+    if (out_stub)
+    {
+      out_join = asm_get_prefix_name(tcc_state, "LGj.", ++asmgoto_n);
+      Sym *jsym = asm_label_find(out_join);
+      if (!jsym)
+        jsym = asm_label_push(out_join);
+      if (!jsym->c)
+        put_extern_sym2(jsym, SHN_UNDEF, 0, 0, 1);
+    }
+
     int inline_asm_id = tcc_ir_add_inline_asm(tcc_state->ir, astr.data, asm_len, must_subst, operands, nb_operands,
-                                              nb_outputs, nb_labels, clobber_regs);
+                                              nb_outputs, nb_labels, clobber_regs, out_join);
 
     /* A memory operand ("m" and kin) hands the asm the OBJECT, not a value:
      * its marker below must not be answered from a tracked store, nor the

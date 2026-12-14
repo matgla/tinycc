@@ -103,7 +103,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A long long bit-field of at most 32 bits in a union keeps type long long (struct form becomes int)](union-long-long-bitfield-not-promoted-to-int.md) (every level)
 - [A full-width bit-field loses VT_BITFIELD under #pragma pack or a packed attribute after }, so it is byte-aligned](full-width-bitfield-ignores-pragma-pack-and-trailing-packed.md) (every level)
 - [An inline asm output to a char, short or bit-field lvalue is stored as a whole 32-bit word](asm-output-narrow-lvalue-stored-as-word.md) (every level (nar.c); -O0 only for mc2.c)
-- [asm goto with outputs: the output is stored only on the fall-through path, not on the label edge](asm-goto-output-not-stored-on-jump-edge.md) (every level)
+- [asm goto with outputs: the output is stored only on the fall-through path, not on the label edge](asm-goto-output-not-stored-on-jump-edge.md) (every level) (ready to verify)
 - [#line N "name": escape sequences in the file name are kept, so __FILE__ has doubled backslashes](line-directive-filename-escapes-not-processed.md) (every level (preprocessor))
 - [tccpp: _Pragma("pop_macro") in a replacement list acts after the rest of the list is expanded (prints 2, hosts 1)](pragma-operator-in-macro-acts-after-whole-list-expanded.md) (every level)
 - [In #if, a hex/octal constant above INT_MAX is unsigned: -1 < 0x80000000 is false](pp-hex-octal-constant-over-int-max-unsigned.md) (every level)

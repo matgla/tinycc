@@ -1378,7 +1378,7 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
   }
 
   tcc_asm_emit_inline(ops, nb_operands, ia->nb_outputs, nb_labels, clobber_regs, reserved_regs, ia->asm_str,
-                      ia->asm_len, ia->must_subst);
+                      ia->asm_len, ia->must_subst, ia->out_join);
 }
 
 static void tcc_ir_codegen_inline_asm_ir(TCCIRState *ir, IROperand dest_irop)

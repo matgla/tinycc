@@ -2002,7 +2002,13 @@ typedef struct ASMOperand
                        prolog loads (and the body sees) both words of it */
   int is_memory;    /* true if memory operand */
   int is_rw;        /* for '+' modifier */
-  int is_label;     /* for asm goto */
+  int is_label;     /* for asm goto: the name the asm's branch to this label
+                       uses.  A label the asm text names with %l and the
+                       statement has outputs gets an output stub instead
+                       (tcc_asm_emit_inline); otherwise this is the label. */
+  int label_goto;   /* that stub's other end: the name that does reach the user
+                       label, so the stub can branch to it after the stores;
+                       0 when the label has no stub */
   int label_sym;    /* ELF symbol identity, including block-scoped labels. */
   int label_jind;   /* Original IR label position, resolved at its definition. */
   int addr_read;    /* IR: a memory output addressed through a register; its
@@ -5017,7 +5023,7 @@ ST_FUNC void tcc_asm_set_fpu(const char *name);
  * Used by IR codegen to lower TCCIR_OP_INLINE_ASM without relying on front-end load/store helpers. */
 ST_FUNC void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
                                  uint8_t *clobber_regs, const uint8_t *reserved_regs, const char *asm_str, int asm_len,
-                                 int must_subst);
+                                 int must_subst, int out_join);
 #endif
 
 /* ------------ tccpe.c -------------- */

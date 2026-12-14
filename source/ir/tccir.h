@@ -357,6 +357,9 @@ typedef struct TCCIRInlineAsm
   uint8_t clobber_regs[NB_ASM_REGS];
   ASMOperand *operands; /* length (nb_operands + nb_labels) */
   SValue *values;       /* length nb_operands; operands[i].vt points into this */
+  int out_join;         /* the name the fall-through path jumps over the
+                         * per-label output stubs to, 0 when the statement lays
+                         * out none (tcc_asm_emit_inline) */
 } TCCIRInlineAsm;
 #endif
 
@@ -1433,7 +1436,7 @@ int tcc_ir_put(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2, SValue *d
 
 #ifdef CONFIG_TCC_ASM
 int tcc_ir_add_inline_asm(TCCIRState *ir, const char *asm_str, int asm_len, int must_subst, ASMOperand *operands,
-                          int nb_operands, int nb_outputs, int nb_labels, const uint8_t *clobber_regs);
+                          int nb_operands, int nb_outputs, int nb_labels, const uint8_t *clobber_regs, int out_join);
 void tcc_ir_put_inline_asm(TCCIRState *ir, int inline_asm_id);
 #endif
 int tcc_ir_asm_goto_target(TCCIRState *ir, const IRQuadCompact *q, int label);
