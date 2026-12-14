@@ -602,7 +602,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`.section name,"aMS",%progbits,1` and `"axG",%progbits,grp,comdat` are refused](asm-section-entsize-group-args-rejected.md) (every level)
 - [`.org new-lc, fill` is refused](asm-org-fill-argument-rejected.md) (every level)
 - [`.zero`, `.2byte`, `.4byte`, `.comm`, `.local`, `.equ` and other common GNU directives are unknown in the assembler](asm-common-gas-directives-unknown.md) (every level)
-- [A `.macro` defined inside a `.macro` body ends the outer macro at the inner `.endm`](asm-nested-macro-endm-not-found.md) (every level)
+- [A `.macro` defined inside a `.macro` body ends the outer macro at the inner `.endm`](asm-nested-macro-endm-not-found.md) (every level) (ready to verify)
 - [`.macro m a:vararg` is refused: the `vararg` attribute is not implemented](asm-macro-vararg-attribute-unsupported.md) (every level)
 - [A `.macro` argument next to other text is substituted as tokens, not as text](asm-macro-argument-not-concatenated-with-adjacent-text.md) (every level)
 - [A `\arg` in a `.macro` parameter's default value is refused ("stray '\' in program")](asm-macro-default-value-backslash-argument-rejected.md) (every level)

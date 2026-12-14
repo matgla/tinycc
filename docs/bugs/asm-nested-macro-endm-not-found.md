@@ -1,6 +1,6 @@
 # A `.macro` defined inside a `.macro` body ends the outer macro at the inner `.endm`
 
-**Status:** open · **Severity:** rejects valid program · **Found:** 2026-12-13 (review of `asm_parse_directive`) · **Reported by:** claude-opus-5-5 (program, verification)
+**Status:** ready to verify · **Severity:** rejects valid program · **Found:** 2026-12-13 (review of `asm_parse_directive`) · **Reported by:** claude-opus-5-5 (program, verification)
 
 ## Summary
 GNU as nests macro definitions: each `.endm` closes the innermost open `.macro`. tcc collects the body up to the first
@@ -54,3 +54,24 @@ zero. The expansion already assembles an inner `.macro` as a definition; it keep
 arguments.
 
 **Fix complexity:** S
+
+## Fix (ready to verify)
+
+- Problem: `asm_parse_directive`'s `case TOK_ASMDIR_macro` collected the body with
+  `while (next(), tok != TOK_ASMDIR_endm)`, stopping at the first `.endm` with no nesting depth, so a `.macro`
+  defined inside a `.macro` body ended the outer macro at the inner `.endm` and left the rest as stray `\arg` text.
+- Change: `source/frontend/tccasm.c` — the body-collection loop now counts a `depth`: a `TOK_ASMDIR_macro` token
+  increments it, a `TOK_ASMDIR_endm` token decrements it while `depth > 0`, and the loop runs while
+  `tok != TOK_ASMDIR_endm || depth > 0`, so the body ends only at the `.endm` that would take the depth below zero
+  (the matching one). The inner `.macro` is kept in the body as a raw definition and assembled as one on expansion,
+  which already worked.
+- Test: tests/ir_tests/1010_asm_nested_macro_endm.c — the report's reproducer unchanged (`.data` = `05 06`), plus an
+  inner macro invoked from inside the same body, and a three-level nesting. Fails on the unfixed compiler at every
+  level (`error: stray '\' in program`, compile rejected); passes at -O0/-O1/-O2/-Os on the fixed one. basecheck
+  reports `base: ERROR` at each level because the base rejects the file outright (no output to compare); the base
+  failure is shown by hand: base rc=1 with three `stray '\'` diagnostics, fixed rc=0.
+- Code size: -O1 7293692 -> 7293692 (+0), -O2 6218454 -> 6218454 (+0), -Os 6057684 -> 6057684 (+0); no function
+  grew (finish.py: "no function grew"; the one "new" function is the new test program's `main`). The change is in the
+  assembler frontend, which code size does not measure.
+- Not covered: the sibling missing-depth-count in the `.rept` loop (`case TOK_ASMDIR_rept`, same function) is
+  already reported as asm-nested-rept-endr-not-found.md and is not fixed here.

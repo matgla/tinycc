@@ -1119,10 +1119,11 @@ static void asm_parse_directive(TCCState *s1, int global)
       if (tok == ',')
         next();
     }
-    /* collect macro body until .endm */
+    /* collect macro body until the .endm that matches this .macro */
     m->body = tok_str_alloc();
     {
       int saved_parse_flags = parse_flags;
+      int depth = 0; /* nested .macro definitions inside the body */
       parse_flags |= PARSE_FLAG_ACCEPT_STRAYS; /* allow \arg syntax */
       /* Keep a string of the body as its raw text (TOK_PPSTR): the \arg inside
        * it must still be spelled \arg when the expansion substitutes it, and a
@@ -1130,10 +1131,17 @@ static void asm_parse_directive(TCCState *s1, int global)
        * next() parses the PPSTR back into a string token when the expanded
        * body is read (tcc_assemble_internal sets PARSE_FLAG_TOK_STR). */
       parse_flags &= ~PARSE_FLAG_TOK_STR;
-      while (next(), tok != TOK_ASMDIR_endm)
+      /* GNU as nests macro definitions: a .macro inside the body opens a level
+       * of its own and every .endm closes the innermost open .macro, so the
+       * body ends only at the .endm that would take the depth below zero. */
+      while (next(), tok != TOK_ASMDIR_endm || depth > 0)
       {
         if (tok == CH_EOF)
           tcc_error("unexpected end of file in .macro");
+        if (tok == TOK_ASMDIR_macro)
+          depth++;
+        else if (tok == TOK_ASMDIR_endm && depth > 0)
+          depth--;
         if (tok == '\\')
         {
           /* GAS-style \arg - peek next token.  The '\' is stored together
