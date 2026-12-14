@@ -83,3 +83,43 @@ int main(void) {
 
 Judge verdict `o0`; -O1/-O2 run on QEMU with `tcc_run`. `__extension__` and the uses inside a function body
 (`out/e.c`, judged `same`) are right. Mechanism read from the code, consistent with element 0 being read.
+
+## Second way: `&(a[N])` one past the end traps under -fsanitize=bounds and warns under -Warray-bounds (Sonnet review of `unary`, 2026-12-14)
+
+**Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+
+The same dropped flag: `unary()` copies `unary_addr_operand` into its local `addr_operand` and clears the global
+(`unary.c:1325-1328`), so the `unary()` that parses the inside of `&( ... )` (the `'('` case, line 1457, `unary_paren`)
+gets `addr_operand == 0`. Besides `indir_keep_lvalue` (the constant fold above), that local also tells the subscript
+and `*` checks that one past the end is allowed: `unary_subscript` calls `ubsan_subscript(0)` (line 1194), the
+-Warray-bounds warning (line 1234) and the `-Warray-bounds=2` site (`tcc_ir_ab_site_end`, line 1226, read from the
+code, not run) fire, and `fe_check_deref_bounds(0)` runs at line 1367 for `&(*(a + N))`. `&a[N]` is right.
+
+`out/endparen.c` (`out/endctl.c` is the same with `&a[n]`: judged "same", prints `10` at every level):
+
+```c
+// flags: -fsanitize=bounds
+#include <stdio.h>
+static int a[4] = { 1, 2, 3, 4 };
+__attribute__((noinline)) int sum(int n)
+{
+  int *p, *end = &(a[n]);
+  int s = 0;
+  for (p = a; p < end; p++)
+    s += *p;
+  return s;
+}
+int main(void) { printf("%d\n", sum(4)); return 0; }
+```
+
+| build | result |
+|---|---|
+| gcc, clang | rc 0, `10` |
+| tcc -O0, -O1, -O2, -Os | rc 1, no output (bounds trap, UDF HardFault) |
+
+`out/warnparen.c` (`// diag: -Warray-bounds`): `return &(a[4]);` and `return &(*(a + 4));` each give
+`array subscript 4 is above array bounds of 'int[4]'`; `return &a[4];` gives none. Judge verdict `o0` for both programs.
+
+So a fix that only keeps the element offset in the folded value (the alternative above) leaves this one: the flag
+itself must reach the `unary()` that parses the whole parenthesized operand (not `&(a[n] + 0)` or `&(x, a[n])`). (Postfix operators after the `)`, as in
+`&(a)[4]`, run in the outer `unary()`, whose `addr_operand` is still set; from the code, not run.)

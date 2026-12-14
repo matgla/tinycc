@@ -4,45 +4,53 @@
 
 - hash: b50dd6c305
 - status: draft
-- report: asm-cbz-forward-label-addend-dropped.md, thm-pc12-literal-load-keeps-thumb-bit.md, asm-backward-adr-ldr-label-addend-dropped.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: asm-cbz-to-forward-thumb-function-rejected.md, asm-cbz-forward-label-addend-dropped.md, thm-pc12-literal-load-keeps-thumb-bit.md, weak-undefined-called-function-gets-plt-address.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
 - kind: reports
 
-**Says.**  Patches the instruction or word at `ptr` (runtime address `addr`) for one REL relocation against `val`.
+**Says.**  Patches the word or halfword(s) at `ptr` (address `addr`) for one ARM ELF relocation of symbol value `val`, decoding the REL addend from the field, or reports a link error.
 
-**Needs.**
-1. The REL addend already in the field is decoded and kept.
-2. The Thumb bit of `val` is kept for code pointers and branches, and dropped for data accesses through a function symbol.
-3. A result outside the field's range or alignment is an error, never truncated.
-4. Opcode, register and condition bits survive the patch.
-5. PC bias and Align(PC,4) match the instruction.
-6. An unresolved weak reference behaves as address 0 (or a harmless branch).
-7. Every relocation type that reaches it is handled.
-8. A GOT-slot relocation's addend is applied by the emitted code or by the linker.
-9. R_ARM_GOT_PREL's PC bias fits the code that uses the literal.
+**Needs.**  Every condition that must hold for the result to be right, one per line, numbered.
+
+1. The addend held in the field is decoded (sign included) and added, for every relocation type.
+2. Only the offset/immediate bits of the field change.
+3. The Thumb bit of `val` is kept for address-forming relocations and dropped where the field addresses data or a CBZ target.
+4. A target outside the encoding's range or alignment is an error, never truncated.
+5. A branch to an undefined weak symbol becomes something that falls through (AAELF: next instruction).
+6. A relocation type that is not applied is refused.
+7. In a DYN output, R_ARM_RELATIVE is emitted only for a target that moves with the image.
+8. PC-relative bases are right: Align(P,4) for literal and ADR forms, P for branches.
+9. A call compiled without the R9 reload never binds to an import.
 
 **Checked by.**
-1. 313, 354, 390, 433, 478, 549, 577, 623; JUMP6 (286): NOTHING (report).
-2. 555/586/623 keep it; 359 and 395 do not drop it: NOTHING (report).
-3. 288, 330, 360, 396, 441, 506, 595; line 507 lets an out-of-range branch to the PLT with `!(val & 2)` through: NOTHING.
-4. 297, 340-341, 377, 413, 450, 517, 555, 586 (by reading).
-5. 320, 358, 394; branches use the -4 stored by the assembler.
-6. 281, 304, 348, 384, 421, 465 only skip the patch (BL/ADR keep the addend, not 0): NOTHING.
-7. arm-link.c: gotplt_entry_type returns -1 for unknown types; that the caller then errors was not checked.
-8. arm-thumb-emit.c: th_emit_sym_addend (by reading); 656, 673, 678 overwrite the field.
-9. NOTHING (by reading, 678 overwrites the literal with a fixed -8).
 
-**Tried.**
-- 1: `cbz 7f+2` (o0, new); forward `ldr/ldrd/adr/beq/b.w label+N` (same).
-- 2: `ldr.w r, later_function` (o0, new).
-- 3 (line 507): not run; needs a PLT more than 16 MB away.
-- 6: not run; calling an unresolved weak function is not a valid program.
-- 9: `-fpic` globals through a pragma (same; did not show that GOT_PREL was emitted).
-- Beside this function: backward `ldr/adr 5b+N` drops N in the assembler (o0, asm-backward-adr-ldr-label-addend-dropped.md).
+1. PC24 253-260; ALU 310-315; PC12 354-356; PC8 390-392; JUMP19 427-438; PC22 471-491; MOVW/MOVT 549-552, 562-565, 577-581; PREL31 592-594; ABS32/REL32/GOTPC/GOTOFF/RODATA_OFF add32le. NOTHING for JUMP6 (known report), GOT32 (656), GOT_SBREL12 (673), GOT_PREL (678: fixed -8, the word is overwritten).
+2. ALU 340-341; PC12 369-377; PC8 405-413; JUMP19 450-451; PC22 517-518; MOVW/MOVT 555, 568, 586; PREL31 597; SBREL12 673. JUMP6 297 ORs into the field without clearing it (same known report).
+3. Kept: ALU 321 (adr), branches drop it by shifting. NOTHING for JUMP6 (new report: 286-288), PC12 and PC8 (known report).
+4. PC24 264; JUMP6 288; ALU 330; PC12 360; PC8 396; JUMP19 441; PREL31 595; SBREL12 663; RODATA_OFF 643-644. PC22 506-507 only when the target is not in the PLT or has `val & 2` set: NOTHING for an out-of-range PLT target with `val & 2` clear.
+5. NOTHING: 282, 305, 422 and 466 leave the instruction as assembled, which for a branch with addend -4 is a branch to itself (read from the code, see Open).
+6. NOTHING: `default` (701-703) only logs.
+7. 611 keeps the value for SHN_ABS with a dynamic index; NOTHING for `esym_index == 0` (618: absolute or weak undefined symbol).
+8. 320, 358, 394 align; 260, 286, 438, 491 use P.
+9. 532-538.
 
-**Open.**  ARM-state cases (244-276), MOVW/MOVT (541-588), PREL31, ABS32 with TCC_OUTPUT_DYN (602-621), RODATA_OFF,
-GOT_SBREL12, YASOS veneer/local-call and hot_text_fill_veneer never ran. Line 593 `(x * 2) / 2` relies on signed
-overflow to sign-extend; a host compiler may drop it (affects only the range check).
+**Tried.**  For each NOTHING without a report: what was run and did not break it.
+
+- 1, GOT32/GOT_PREL/SBREL12 addend: not attacked with an addend; `out/pic.c` (-fPIC, statics, tables, weak address) same, but lines 650-679 did not run under it.
+- 4, PLT target out of range: not run (needs more than 16 MB between a call and the PLT).
+- 5: `out/wbl.c`, `out/wbls.c` (-static), `out/wbw.c`, `out/whid.c` (hidden) are o0 (fault). In the linked images I disassembled (`out/w.s`, `q.s`, `h.s`, plain, hidden and -static) the branch goes to a PLT stub, so this is the known weak-PLT report's redirect and lines 282-466 were not reached. GNU ld writes `nop.w` for `bl`/`b.w`.
+- 6: not run; no tcc asm input found or tried that emits an unhandled type, and the judge cannot link GNU objects.
+- 7: not run; the judge builds no shared output.
+- Literal, ADR and branch addends (conditions 1, 8): `out/addend.c`, `out/adrfn.c`, `out/neg.c` (negative offsets across sections), `out/brx.c` (cbz at 126, backward b.w/bne.w to a Thumb function) all same.
+- `out/wbcc.c` (`beq` to a weak undefined, -static): tcc link error "conditional branch target out of range"; GNU ld also refuses `beq.w` to an undefined weak at this text address, so not filed. Why it differs from the small `q.s` link (which succeeds) was not found.
+
+**Open.**
+
+- When the weak-PLT report is fixed by skipping the PLT, the early returns at 282/422/466 will be reached and `bl`/`b.w` to a weak symbol must be rewritten to `nop.w`, or the failure becomes a hang (condition 5).
+- Barely or never run: ARM-state branches 244-276 (no ARM state on the target), MOVW/MOVT 541-588 (tcc asm rejects `:lower16:`; only foreign objects), PREL31, ABS32 DYN path, GOT*, RODATA_OFF, hot veneer (521-523, `hot_text_fill_veneer`), LOCAL_CALL, V4BX.
+- (carried over from the 12-08 card) Line 593 `(x * 2) / 2` relies on signed overflow to sign-extend the PREL31
+  field; a host compiler may drop it (affects only the range check).
+- `out/whid.c` shows a hidden weak undefined also gets a PLT entry, with -static too in the reduced link; this belongs in the weak report (`build_got_entries`), not in this function.
 
 ## `code_reloc`
 

@@ -2,94 +2,59 @@
 
 ## `canonicalize_zig_counter`
 
-- hash: e34aac4774
+- hash: ed93e5d2f1
 - status: draft
-- report: zig-counter-init-clobbered-through-pointer.md, zig-counter-header-copy-loses-pointer-write.md, zig-counter-step-skipped-on-exit-path.md
-- by: MiniMax-M4 (high), 2026-12-04
+- report: zig-counter-value-copy-read-before-loop.md, zig-counter-jump-to-header-skips-init.md, zig-counter-carrier-read-by-nested-function.md, zig-counter-header-copy-loses-pointer-write.md, zig-counter-init-clobbered-through-pointer.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
 - kind: rewrites
 
-**Says.**  Rewrites a loop whose counter the Zig C backend spells with two locals (`B = init` before the loop, `A = B` at
-the header, `B = A` at the latch) into `A = init; loop: if (!(A < n)) ...; A += step`, with the exit test first in the
-loop; returns 1 when it rewrote, 0 otherwise.
+**Says.**  Rewrites a two-variable Zig loop counter (`B=init; loop: A=B; test; ...; A+=step; B=A`) into a one-variable
+top-tested loop on A; returns 1 if rewritten (the caller ignores the value).
 
 **Needs.**
-
-1. The first real instruction of the loop is a copy `A <- B` between two distinct plain 32-bit VARs, and it reads B's own
-   value.
-2. Every instruction between that copy and the CMP computes a value equal to A: a copy of A or of such a copy, or an AND
-   with all ones.
-3. The CMP reads one of those values and compares it with an immediate.
-4. The next real instruction after the CMP is a JUMPIF whose target lies outside the loop.
-5. The loop's last three real instructions are `A <- A + #step`, `B <- A`, `JUMP`.
-6. B is initialised with an immediate by an ASSIGN in the same straight line as the header (no JUMP, JUMPIF or jump
-   target between the init and the loop).
-7. A is neither defined nor read between that init and the loop.
-8. No instruction of the function but the init, the header copy and the latch copy names B.
-9. Neither A nor any value copied from it is read after the loop.
-10. Inside the loop A is defined only by the header copy and the increment.
-11. No jump enters the loop behind the header copy, and no jump lands between the header copy and the exit test.
-12. The value steps may be moved behind the exit test: nothing reads them on the exit path or after the loop, and they
-    have no other effect there.
-13. A step spelled `V <- A [STORE]` writes a variable, so that turning it into an ASSIGN changes nothing.
+1. Every arrival at the header has `A == B`: entries from outside pass the init.
+2. No entry lands between the header and the exit test, or elsewhere inside the loop from outside.
+3. A is written inside the loop only by the header copy and the increment, by any means.
+4. Nothing observes B except the init, the header copy and the latch copy.
+5. Nothing between the init and the loop reads or writes A.
+6. The init is a constant write of B that runs on the way to the header.
+7. Each value step yields exactly A's 32-bit value (copy, or AND with all ones; no narrower source read, no fused shift).
+8. No step destination is observed after the loop exits (its last write is lost).
+9. The exit test reads A or a copy of it, against a constant, and its JUMPIF leaves the loop.
+10. The CMP's flags have no reader other than that JUMPIF.
+11. The latch is `A += imm; B = A; JUMP`, and the path from it reaches the header without changing A.
+12. A, B and the deleted copies are not volatile.
 
 **Checked by.**
-
-1. 146, with `is_var_copy` (49-62).
-2. 158-168, with `cz_value_step` (79-118).
-3. 171-177.
-4. 179-182.
-5. 185-198.
-6. 201-218.
-7. 222-227 for instructions that name A; a store through a pointer to A's slot is not seen: report
-   zig-counter-init-clobbered-through-pointer.md.
-8. 236-237.
-9. 240-242 for instructions that name the vreg; a read through a pointer to its slot is not seen: report
-   zig-counter-step-skipped-on-exit-path.md.
-10. 243-245 for instructions whose dest vreg is A; a store through a pointer is not seen: report
-    zig-counter-header-copy-loses-pointer-write.md.
-11. 250-260, for JUMP and JUMPIF only.
-12. NOTHING.
-13. NOTHING.
+1. NOTHING: line 264 lets an outside jump to `h` through (zig-counter-jump-to-header-skips-init.md).
+2. Lines 258-268 for JUMP/JUMPIF; label-address loops by `loop_cand.c: lcs_mark_headers`; switch table and asm goto: NOTHING.
+3. Lines 243-245 for named defs; pointer writes: NOTHING (zig-counter-header-copy-loses-pointer-write.md).
+4. Lines 236-237 for named uses; nested-function capture: NOTHING (zig-counter-carrier-read-by-nested-function.md).
+5. Lines 222-227 for named uses; pointer: NOTHING (zig-counter-init-clobbered-through-pointer.md).
+6. Lines 202-218.
+7. Lines 83, 87-102 and 103-118. The source's btype is not tested: NOTHING.
+8. Lines 238-242 only for reads at `i > end`, lines 252-254 for address-taken; reads placed before the loop: NOTHING
+   (zig-counter-value-copy-read-before-loop.md).
+9. Lines 172-182.
+10. NOTHING.
+11. Lines 186-198; line 186 does not test the JUMP's target: NOTHING.
+12. NOTHING: `is_var_copy` (lines 50-59) and the init test ignore volatile.
 
 **Tried.**
+- 2: `goto *p` to the header from outside (`out/p11.c`): pass not reached, the loop is excluded as a candidate.
+- 3: asm output writing A inside the loop (`out/p4.c`): refused (line 245), same.
+- 7: `(unsigned char)A`, `(signed char)A`, `*(unsigned char *)&A` as the step (`out/p3.c`, `out/p8.c`): the casts in
+  p8 arrive as UBFX/SBFX, which line 83 refuses; missed, so the source-btype question is only partly attacked.
+- 10: nothing run; no C shape found that gives one CMP two readers this early.
+- 11: back edge through an inner block (`out/p12.c`): missed (refused by line 191), proves nothing.
+- 12: `volatile int B` (`out/p13.c`): same output, but the IR after `ssa:loop_unroll` has lost every write and read of B
+  (kept with the pass off). A real as-if violation with no printable effect, so no report filed.
 
-- 12: `a9v.c`, `a9w.c`, `a12.c` (a step into a local, or into an inlined function's copy, read through a pointer after the
-  loop) - tcc keeps such a local in a register and does not write its home slot, so the read after the loop is not a
-  discriminator. `a13.c` and `a13c.c` (a step that writes a parameter's slot) break it: report. `a13b.c` reads the same
-  parameter directly and the pass refuses (57 of 112 lines ran): line 240 is the guard for named readers.
-- 13: in `a13.c` and `a13c.c` the step is a `STORE` to a PARAM's slot and is turned into an ASSIGN; the wrong values 9
-  and 6 are the last body value, so the ASSIGN did reach the slot and the loss comes from the reordering, not from the
-  conversion. No C program I wrote makes a step whose dest is not a variable's slot.
-- 11: `a4.c` and `a4b.c` (`goto *p` to a label inside the loop, from inside and from before it): the loop is not a
-  candidate at all (0 of 112 lines ran), so the hole cannot be reached from C. `asm goto` cannot be written for the host
-  and for the ARM target at once.
-- 2: `c3.c` (`c = a & 0xffff`): the pass refuses (11 of 112 lines ran).
-- 3, 5, 6: `d1.c` (variable limit), `d2.c` (variable step), `d3.c` (variable init): the pass refuses (16, 28 and 36 lines).
-- 8: `c1.c` (b read after the loop) and `c2.c` (b written through a pointer inside the loop, its address handed to a
-  call): the pass refuses (51 and 46 lines), the `&b` LEA is what line 236 sees.
-- 7: `a1.c`, `a1b.c`, `a2.c` (the address forwarded by an earlier pass, so the access names A and 222 refuses) and
-  `a1d.c` (report).
-- 9, 10: `a23c.c` and `a11.c` hit known bugs, see Open.
-- `b0.c`, `b1.c` (plain shape) and `d4.c` (a second exit in the body): the rewrite runs (85 of 112 lines) and is right.
-
-**Open.**
-
-- `a23c.c` (A read through a pointer after the loop, loop eliminated, `7 5 45` for `7 10 45`) and `a11.c` (the reader is
-  the test of an enclosing loop, `7 9 3` for `7 3 1`) hit the known bugs loop-elim-ignores-address-of-iv and
-  loop-unroll-drops-final-counter-value: both scans live in `try_eliminate_loop` and the unroller, and line 240 has the
-  same two weaknesses (it does not see a reader that does not name the vreg, and it does not see a reader that stands
-  before the loop but is reached over an enclosing loop's back edge). No report written for them.
-- `ns < CZ_MAX_SLOTS` at 286 can never be false: header + at most 8 steps (`CZ_MAX_CHAIN`) + CMP + JUMPIF is 11 slots
-  and `CZ_MAX_SLOTS` is 12, so the reordering always runs.
-- `goto *p` and `asm goto` into the chain: not looked at in the pass, unreachable from C because the loop is not a
-  candidate.
-- The TEMP-mask path of `cz_value_step` (103-118): no C program I wrote produces a TEMP mask; the single-def scan
-  covers the whole function and does not ask whether the def dominates the AND.
-- A vreg-backed STACKOFF with a nonzero offset: `irop_set_vreg` at 262-267 keeps the offset of the init's dest and of
-  the CMP's src, so a member of a struct would be written or read at the wrong place. `a5.c` shows a struct member's slot
-  is a bare `StackLoc` without a vreg, so the pass does not fire; not reachable from C.
-- Lines 262-306 (the rewrite and the reordering) were read and are exercised by the programs above; no separate program
-  was written for the jump-target flags of the moved quads.
+**Open.**  Switch-table and `asm goto` entries were not tested. The `CZ_MAX_SLOTS` overflow path (line 294, rewrite
+applied without the reorder) was not run. The unroller's handling of the loop after the rewrite was not reviewed.
+No program ran (judge coverage, 2026-12-14): the STORE-to-ASSIGN conversion of a parameter-bound step (lines 282-283),
+the refusals for a non-immediate or non-ASSIGN init (214, 218), a use of A between the init and the loop (224-226), an
+address-taken step (253-254) and a jump into the loop or into the reordered run (265-267).
 
 ## `mx_unroll`
 

@@ -909,35 +909,42 @@
 
 ## `asm_opcode`
 
-- hash: 10383eb76f
+- hash: 12a7646a7a
 - status: draft
-- report: thumb-asm-three-operand-mov-not-rejected.md
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- report: asm-vcmpe-assembled-as-vcmp.md, asm-conditional-vcvt-rejected.md, asm-ubfx-uxtab-mnemonics-unknown.md, asm-vcmp-zero-form-rejected.md, asm-vcvt-half-fixed-forms-rejected.md, asm-vldr-vstr-vabs-vsqrt-rejected.md, asm-conditional-bl-bx-blx-condition-dropped.md, asm-width-suffix-on-al-ending-mnemonic-rejected.md, asm-uppercase-mnemonic-rejected.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
 - kind: fact
 
-**Says.** Dispatches a Thumb-2 instruction token to the appropriate encoding helper after stripping condition-code and width-qualifier suffixes, handling GAS aliases (bhs/blo), IT blocks, VFP instructions, and all data-processing, branch, memory-transfer, and system instructions.
+**Says.**  Assembles one Thumb mnemonic: splits off condition and width, counts down the IT block, and dispatches to the parser/encoder that emits the instruction.
 
 **Needs.**
-1. The token must correspond to a known instruction mnemonic or a recognized alias/suffix form.
-2. Suffix parsing must not mis-split a valid mnemonic that ends in condition-like text when a width qualifier is present (e.g. `smlal.w` must not become base `sml` + condition `al`).
-3. Branch target expressions must propagate all constant addends into the emitted offset or relocation addend.
-4. Data-processing and math instruction operands must have the correct type (register where the instruction requires a register); a three-operand `mov` must be rejected.
-5. Immediate shift and rotate amounts must be normalized per Thumb semantics (shift by 0 must not become shift by 32 or `rrx`).
+1. Empty lines and EOF emit nothing.
+2. A real mnemonic is never split into base + condition.
+3. A suffixed mnemonic splits into the right base, condition and width.
+4. An IT instruction reaches the IT handler; every other instruction sees `thumb_conditional_scope > 0` exactly when it is inside an IT block.
+5. A condition that cannot be honoured (non-branch outside IT, or different from the IT slot) is refused.
+6. Every mnemonic of the target reaches an encoder.
+7. The `vmov`/`vadd`/.../`vcvt` prefix tests select the instruction the whole mnemonic names, and handle all its forms.
+8. A mnemonic reaching a `switch` case is one the called function handles.
+9. An unknown mnemonic is refused.
 
 **Checked by.**
-1. L4414–4420 (default case prints unknown token and calls `expect("known instruction")`); the switch cases at L4211–4413 guarantee known tokens dispatch to the correct helper.
-2. NOTHING (L1751 `thumb_token_is_known_mnemonic` protects only exact predefined mnemonic tokens, not suffixed forms like `smlal.w`).
-3. NOTHING (`greloca` calls at L3958, L3963, L3968 pass addend 0, discarding `e.v`).
-4. L3732 checks `ops[0].type != OP_REG32`; NOTHING for ops[1]/ops[2] register-kind validation in math and data-processing paths.
-5. NOTHING (no visible normalization in the shown code; depends on `th_shift_imm_normalize` which is not in the pack).
+1. 4191-4197.
+2. 1757 (range `TOK_ASM_nop..TOK_BUILTIN_END`), only for the unsuffixed spelling.
+3. 1772-1801; fails for `.w` on bases ending like a condition (`umaal.w`, `smmls.w`: width-suffix report) and for upper case (report).
+4. 4228 (token order in thumb-tok.h), 4234-4235, 1883 (length = slots + 1).
+5. NOTHING (bl/bx/blx report; other instructions too, but GNU as refuses those programs).
+6. NOTHING (`ubfx`, `uxtab`/`uxtah`/`sxtab`/`sxtah`; vldr/vabs report).
+7. NOTHING (`vcmpe`, `vcmp #0`, conditional `vcvt`, `vcvtb`/fixed-point).
+8. The case lists, 4270-4472.
+9. 4473-4479.
 
 **Tried.**
-- Condition 2: No program tried a width-qualified mnemonic such as `smlal.w`. r2_1, r2_2, r2_4, r2_6 ran 48 of 109 lines of `asm_opcode` (same verdict) without exercising the suffix parser on suffixed valid mnemonics.
-- Condition 3: No program tried `b label+N` or `cbz r, label+N` with a constant addend. The open reports `asm-cbz-forward-label-addend-dropped.md` and the branch-addend path in the reviewer's analysis remain untested.
-- Condition 4: r1_2 (second batch) produced o0 (host `5 -3`, tcc `9 4`) — explained by `thumb-asm-three-operand-mov-not-rejected.md` in this pack. The math operand-kind issue (`mla r, r, #4`) was not tested.
-- Condition 5: No program tried `lsr #0`, `asr #0`, or `ror #0`.
+- 5: not run through the judge: a program relying on it is invalid for GNU as.
+- 2, 8: every DEF_ASM_BASE name has a case, prefix test or DSP entry (script); about 190 one-line forms, including IT blocks, compared byte for byte with GNU as: apart from `umaal.w`/`smmls.w` the only difference was `stmfd sp!` as 32-bit `stmdb` where as gives 16-bit `push` (equivalent).
+- 4: `it`, `itt`, `ite`, `ittee` followed by an unconditional `adds` in that comparison: same bytes as GNU as.
 
-**Open.** The suffix mis-splitting of width-qualified mnemonics (condition 2), branch addend propagation (condition 3), math operand-kind validation (part of condition 4), and shift normalization (condition 5) were not exercised by any program; these are listed as NOTHING above. The correctness of `thumb_conditional_scope` tracking was tested (r2_1–r2_4, r2_6 ran IT-block paths, same verdict) and the reviewer's analysis concludes the decrement-before-dispatch structure is self-consistent for normal IT blocks. The `adr` forward-label defect was hit (r2_5, o0) and is explained by `thumb-adr-forward-label-wrong-pc-immediate.md` in this pack.
+**Open.**  Operand checks inside the callees were not reviewed (several open reports). IT state is global and not reset at the end of an asm statement or file; an unfinished IT block was not tried (invalid input). `vmla`/`vfma` and other FPv5 arithmetic are refused (noted as follow-up in the vldr report); `bxns`/`blxns`/`sg` have no token (not tried).
 
 ## `asm_sym_here`
 

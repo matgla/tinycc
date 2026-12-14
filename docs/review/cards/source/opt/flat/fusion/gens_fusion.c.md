@@ -148,52 +148,63 @@ when the address has that one use and nothing between the SHL and the memory op 
 
 ## `ir_gen_mla_fusion`
 
-- hash: ba5c88f7b5
+- hash: af579e7fcd
 - status: draft
-- report: mla-fusion-accum-written-between.md, mla-fusion-dest-read-between.md, mla-fusion-loop-join-between.md, mla-fusion-mul-result-two-defs.md
-- by: Claude Sonnet 5.5 (high), 2026-12-04
+- report: mla-fuse-ssa-drops-deref-of-product.md, mla-fusion-accum-written-between.md, mla-fusion-dest-read-between.md, mla-fusion-long-store-back-matches-vregless-accum-and-dest.md, mla-fusion-loop-join-between.md, mla-fusion-exit-between.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
 - kind: rewrites
 
-**Says.**  At an ADD whose one operand is the single-use result of a MUL/SMULL/UMULL in the same straight line (-O2, -Os), it rewrites the MUL into an MLA (or SMLAL/UMLAL when the sum is stored straight back to the 64-bit accumulator) that writes the ADD's destination at the MUL's position, takes the other ADD operand as accumulator, and turns the ADD (and the store) into NOPs.
+**Says.** Rewrites `MUL`/`UMULL`/`SMULL` + `ADD` into one `MLA` at the MUL's position (64-bit: only with the following STORE back to the accumulator), and NOPs the ADD (and that STORE).
 
-**Needs.**  Every condition that must hold for the result to be right, one per line, numbered.
+**Needs.**
 
-1. The MUL's result vreg has exactly one use, the ADD (every operand slot counted).
-2. The MUL's result vreg has exactly one definition, the MUL, so that no path reaches the ADD with another value of it.
-3. The ADD runs exactly once after each run of the MUL: no jump target (loop head, join) between them, the ADD is not a jump target, no branch between.
-4. The accumulator has the same value at the MUL (where the MLA reads it) as at the ADD: nothing between writes its vreg, its home slot (`P <-- T [STORE]`), or its address (store through `&p`, call).
-5. The ADD's destination (for the long form also the accumulator pair stored back) is neither read nor written by any instruction between the MUL and the ADD, because the MLA defines it at the MUL.
-6. The operands can be encoded in an MLA: no symbol references, no non-lvalue STACKOFF accumulator, no immediate multiplicand (32-bit form); multiplicands and accumulator are not memory reads whose value could differ at the new place.
-7. 32-bit form: MUL and ADD are plain 32-bit ops (no 64-bit or narrow operand folded in without its extension).
-8. Long form: the sum is stored back into the accumulator pair (SMLAL/UMLAL accumulate in place); the store is the next instruction, not a jump target, takes the ADD's only result; signedness of the MLAL comes from the MUL.
-9. Long form: a multiplicand that is (a copy of) the accumulator's low half is replaced by the accumulator operand only while the copy still equals the accumulator's current low half.
+1. The ADD operand that names the product is the plain value, not a load through it.
+2. The MUL found is the only definition of the product.
+3. Nothing but this ADD reads the product.
+4. No path enters between the MUL and the ADD, or at the ADD, without running the MUL.
+5. Every run of the MUL reaches the ADD: no branch, asm goto, non-local goto or longjmp leaves in between.
+6. The ADD's destination (64-bit: the accumulator pair) is not read or written between the MUL and the ADD.
+7. The accumulator has the same value at the MUL as at the ADD.
+8. A memory-read accumulator or MUL input is not moved past a write of that memory.
+9. The MUL's inputs are read at the same point as before.
+10. 64-bit form: product, accumulator, sum and store are all 64 bit, and signedness follows the MUL.
+11. 64-bit form: the STORE's destination is the accumulator's own home.
+12. 64-bit form: a MUL input replaced by the accumulator has the same value and width as the accumulator's low half.
+13. 32-bit form: MUL inputs that are immediates are not left where MLA needs a register.
+14. Moving the operands to a new 4-slot block keeps them unchanged.
 
-**Checked by.**  For each number: the line that tests it, or the caller that guarantees it (`file.c: function`), or
-NOTHING.
+**Checked by.**
 
-1. 283 (`ir_opt_du_uses != 1`; du counts src1, src2, dest-as-address and the MLA accumulator; a slot-3 operand of SELECT/LOAD_INDEXED/STORE_INDEXED is not counted, see Open).
-2. NOTHING. 227 and 237 use `ir_opt_du_def`, which gives only the last def; `ir_opt_du_is_single_def` is never asked. Report mla-fusion-mul-result-two-defs.md (b4_two_def_mul_result.c, hit).
-3. NOTHING. 286 `ir_xform_same_block` tests branches only; `xform.c` leaves IR_HZ_JOIN/JOIN_END out as a legacy gap; 308 tests `q->is_jump_target` only for an lvalue accumulator that 292-294 already refused. Report mla-fusion-loop-join-between.md (b3_loop_join.c, hit).
-4. NOTHING. 297-302 sees only the last def before the ADD; a STORE into a PARAM is no def in `du_chains.c`, a store through `&p` or a call is none either. Report mla-fusion-accum-written-between.md (b1_accum_param_written.c, b1b_long_accum_written.c, b1c_accum_param_address_taken.c, all hit).
-5. NOTHING. Nothing looks at `add_dest` between 286 and 345. Report mla-fusion-dest-read-between.md (b2_dest_read_between.c, b2b_long_dest_read_between.c, hit).
-6. 249-253 (SYMREF, non-lval STACKOFF accumulator), 281-282 (lvalue non-local multiplicand, immediate multiplicand), 292-295 (`ir_gen_operand_derived_from_memory`: any LOAD or lvalue in the operand's def chain refuses; a stack-passed parameter or a VAR operand refused too).
-7. NOTHING. The code never looks at operand widths. See Tried.
-8. 313-333: the store must be the next non-NOP (315-318), `src1` of the store is the ADD's dest (321), the store's dest vreg equals the accumulator's (321), the ADD dest has one use (313), `long_mla && store_idx < 0` returns 0 (332); 336 sets `is_unsigned` from the MUL op.
-9. NOTHING. 339-342 follows ASSIGN/LOAD copies to the accumulator vreg (149-170) without checking that the accumulator was not rewritten after the copy.
+1. NOTHING (lines 225-244 look at the vreg only; report mla-fuse-ssa-drops-deref-of-product.md, second site)
+2. line 249
+3. line 286 (`du_chains.c: ir_opt_du_build_mode` counts src1, src2, address dest and MLA accumulator)
+4. NOTHING for a jump target (line 289 lets joins through; report mla-fusion-loop-join-between.md)
+5. JUMP/JUMPIF/IJUMP/SWITCH_TABLE: line 289. asm goto and calls that do not return: NOTHING (new report mla-fusion-exit-between.md)
+6. NOTHING (report mla-fusion-dest-read-between.md)
+7. lines 300-305 see only the vreg's last def (report mla-fusion-accum-written-between.md)
+8. lines 295-298 (refuse memory-derived operands); lines 310-312 for the accumulator
+9. lines 348-359 (the MLA keeps the MUL's position)
+10. line 339 for signedness; widths: NOTHING
+11. line 324, which holds for -1 == -1 (report mla-fusion-long-store-back-matches-vregless-accum-and-dest.md); a deref through the accumulator vreg: NOTHING
+12. NOTHING (`ir_gen_operand_aliases_accum_low` follows the last textual def only, checks neither width nor a write in between)
+13. line 285
+14. lines 353-359 (`pool_ensure` first, operands copied by value)
 
-**Tried.**  For each NOTHING without a report: what was run and did not break it.
+**Tried.**
 
-- 7: `v8.c` (IR only): `(unsigned long long)(a*b)+c`, `(long long)(a*b)+c`, `unsigned char r = a*b+c`, `(signed char)(a*b+c)`, `unsigned short` and `unsigned char` operands, `c + t` with `t = a*b`: a copy, SHL/SAR pack or narrowing op always stands between the MUL and the ADD, or the operands come through `[LOAD]` (refused); only the 32-bit forms fused. c1.c (judge, "same"): immediate accumulators 0x12345678 and -1, `a*b + c*d`, `a*b + a`, `a = a*b + c`, `c + a*a + b*b`, `a*b + a*b` (dup_mul refuses), `a*b + (a*b ^ c)`.
-- 9: `c4.c` (judge, "same"): `acc += (ull)(unsigned)acc * u2(b)`, a copy of the low half taken before `acc ^= k`, signed variant: the low half comes through `T <-- P0 [LOAD]`, which 292-293 refuse, so 339-342 never ran; no program found that reaches it.
-- 8: `c3.c` (judge, "same", store path 316-323 ran): `acc += (ll)e1(a)*e2(b)`, unsigned, three SMLAL in a row with `-=`, `(ull)(ll)e1(a) * e2(b)`, negative and large values.
+- 5: out/a3.c (asm goto) hit; out/a8.c (non-local goto) hit; out/a4.c, out/a9.c (longjmp) same.
+- 10: out/a2.c `(unsigned)((unsigned long long)a*b)` in 32-bit and 64-bit sums, narrow `short`/`signed char` products: same.
+- 10: out/a7.c, out/b1.c `c += (unsigned)(umull)` with 32-bit and 64-bit `c`, signed and unsigned store-back: same.
+- 11: out/a7.c `*p = p + product - p`: same, store-back lines not reached in that program.
+- 12: out/a1.c, out/a5.c (ternary with `(unsigned)acc` as last arm), out/a6.c, out/b1.c `al`/`al2`: same; lines 343-345 never ran.
 
-**Open.**  Whole function read (lines 206-363, helpers 149-204); no part skipped.
-- A VAR accumulator is always refused in my runs (gdb: `ir_gen_operand_derived_from_memory` returned 1 at once for it; I did not find which test) and so is a stack-passed parameter (5th and later); so the "VAR whose last def is after the ADD" hole of 297-302 was not exercised. A PARAM or TEMP accumulator is the case that fuses.
-- du counts only src1, src2, a store/lvalue dest and the MLA accumulator as uses. SELECT, LOAD_INDEXED and STORE_INDEXED have a slot-3 operand that is not counted; at this stage (before select and indexed fusion) none of them exists, but `indexed_load_fusion`/`indexed_store_fusion` run in the same `run_gens` loop with a stale du; I did not build a program for it.
-- Lines never run in my judged programs: 251-253 (SYMREF and STACKOFF refusals), 287 (a branch between MUL and ADD), 301 (the `adef >= mul_idx` refusal: a VAR accumulator never got that far), 308-309, 333, 340-342.
-- Mixed-signedness long forms (`(ll)(unsigned)x * (int)y`) and `mla_fusion` after `ir_gen_rotate_fusion` changes in the same loop (stale du) not tried.
-- `TCC_DISABLE_PASS=gen:mla_fusion` has no effect (the entry is a plain table row, not an OPT_GEN macro); `-fno-mla-fusion` switches the generator off.
-- About 35 programs judged; 7 hits (4 distinct causes), the rest "same", "missed", "unclean" or "rejected" (t8.c, t13.c: my own invalid programs).
+**Open.**
+
+- Condition 12 was not attacked in fact: the replacement (lines 343, 345) never ran, because reads of a variable are LOADs at this stage and lines 295-298 refuse them.
+- Condition 5 with longjmp: two "same" results do not show it is safe.
+- The `dup_mul` scan (lines 263-282) was taken as a heuristic and not reviewed for correctness; lines 275-279 ran in only some programs.
+- A nested function or asm that writes the product variable itself was not tried.
+- Never ran in any program (judge coverage): 254-256 (SYMREF / non-lvalue STACKOFF refusals), 290 (the `ir_xform_same_block` refusal), 319 (NOP skip before the store-back), 343-345 (accumulator substitution).
 
 ## `ir_gen_rotate_fusion`
 

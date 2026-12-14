@@ -4,44 +4,53 @@
 
 - hash: 90bf5c0c97
 - status: draft
-- report: neg-plus-float-vector-half-lose-signed-zero.md, address-of-generic-const-element-loses-offset.md, paren-address-of-const-element-loses-offset.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: paren-address-of-const-element-loses-offset.md, paren-flexible-member-subscript-bounds-checked.md, complex-narrow-int-unary-plus-minus-promotes-to-complex-int.md, neg-plus-float-vector-half-lose-signed-zero.md, extension-prefix-op-stale-copies.md, unary-plus-float-keeps-lvalue.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
 - kind: reports
 
-**Says.**  Parses one unary/postfix expression, applies the prefix and postfix operators to the value stack and turns special lvalues into rvalues.
+**Says.**  Parses one unary expression (prefix operators, else `unary_primary`) and its postfix operators, leaving its value or lvalue on `vtop`.
 
 **Needs.**
-1. `-x` on any floating operand (scalar, complex, vector, half) flips the sign and is not `0 - x`.
-2. `+x` on any floating operand leaves the value, signed zero included.
-3. `-x` / `~x` / `+x` on integers have the promoted (or bit-precise) type of the operand.
-4. `!x` is the exact negation of x's truth value, NaN compares included.
-5. The operand of `&` stays an lvalue with its offset, however it is wrapped.
-6. The `&` flag does not leak into subexpressions (indices, arguments).
-7. `+x` yields an rvalue: a later write to x cannot change it.
-8. `~` on complex is conjugation, `-` on complex negates both parts.
-9. A `__rodata_relative` / self-relative lvalue becomes its pointer before any use except `&`.
-10. Prefix and postfix `++`/`--` apply to the final lvalue and give the new / old value.
+1. Everything `&` allows its operand (lvalue kept, one past the end) holds when the operand is parenthesized.
+2. A flexible-like member stays unchecked when the member access is parenthesized.
+3. Unary `-` / `+` give the operand's promoted type; a complex or bit-precise type is not converted to `int`.
+4. Unary `-` / `+` on floating operands (scalar, vector, half) keep signed zero.
+5. `~` of a complex is the conjugate, of anything else xor with -1 in the operand's type.
+6. `!` is the exact negation, also of a pending float comparison with NaN.
+7. `+` gives a value, not the operand's lvalue.
+8. `+` of a pointer is refused.
+9. A `__rodata_relative` / self-relative lvalue is read as its pointer unless it is the operand of `&`, and is never written.
+10. `&` of a reverse-order or self-relative object is refused; a packed member's address is marked.
+11. The `&` flag does not leak into nested expressions.
 
 **Checked by.**
-1. 1388-1392 for scalar float, double and complex; NOTHING for vector and `_Float16` (bug).
-2. 1427 for scalar float; NOTHING for vector and `_Float16` (bug).
-3. 1398, 1415, 1429 (`vpushi_of`), vstack.c: vpushi_of; `_BitInt` bit-fields are an open report.
-4. vstack.c: gen_test_zero (vstack.c:335-343); NOTHING here shows a VT_CMP of floats is safe to invert.
-5. 1319-1322 for the direct operand only; NOTHING for parentheses (known), `_Generic`, `__builtin_choose_expr` (bug).
-6. 1321.
-7. NOTHING for float operands (1427 leaves the lvalue on vtop).
-8. 1388, 1407.
-9. 1487-1496, 1537-1545.
-10. 1377-1381, 1497-1503 (attribute.c: inc).
+1. NOTHING (lines 1325-1328, 1457; reports 1 and paren-address-of-const-element).
+2. NOTHING (line 1487 is local to one `unary()`; report 2).
+3. Bit-precise: lines 1404, 1423, 1435 (`vpushi_of`). Complex under `-` / `+`: NOTHING (report 3).
+4. Line 1396-1398 for scalar `-`; vector and `_Float16`: NOTHING (neg-plus-float-vector-half report).
+5. Lines 1415-1424.
+6. `vstack.c: gen_test_zero` (inverts `cmp_op`; its correctness for floats is left to the backend's condition codes).
+7. NOTHING for floating operands (line 1433 skips the operation, the lvalue stays; unary-plus-float-keeps-lvalue.md).
+8. Line 1431.
+9. Lines 1493-1502, 1543-1551.
+10. Lines 1446-1452 and `unary_take_address` line 149.
+11. Lines 1325-1328, 1542.
 
 **Tried.**
-- 4: out/c.c, `!` of double and float compares with NaN, in values and branches: same.
-- 5: out/e.c, `&_Generic` / `&choose_expr` of a const element in a function body: same. `&__extension__` (out/b.c): right.
-- 7: out/d.c, `+*p` from a statement expression and comma, then a write: same (attacked, not guarded).
-- 3: out/f.c unclean (hosts disagree on 64-bit bit-fields), proves nothing.
-- 3, 8, 10: out/i.c, integer vectors, complex double, `-(*p)++`, `~++*p`: same.
+- 6: `!(a<b)` and the other comparisons, float and double with NaN, long long, `&&` of them: same.
+- 7: `__typeof__(+const_float)` assigned to, `+volatile_double`, `sizeof(+x)`: same. No valid program found where a later store changes the value of `+x`.
+- 4 (scalar): -0.0 in static initializers and at run time: same.
+- 3 (bit-precise, not bit-fields), int vectors, `++` / `--` on `_BitInt`, float and pointer: no difference that is unary's.
+- 3 (complex): `out/cplx.c`, `out/cplxplus.c` (o0): `sizeof(-c)`/`sizeof(+c)` 8 is report 3; their other wrong lines
+  (parts of the argument after a `_Complex char`) are complex-narrow-int-argument-size-differs-caller-callee.md.
+- Known bugs met, not unary's or already open: `_BitInt` bit-field under `-` / `~` gives `int` (bitint-bitfield-promoted-to-int.md, out/notneg.c); `_Complex char` argument shifts the next one (complex-narrow-int-argument-size-differs-caller-callee.md, out/cplxarg2.c, cplxarg3.c); `unsigned short` vector element with a variable index is sign-extended at -O1/-O2/-Os (flat-deref-indexed-scaled-load-drops-unsigned.md: `ldrsh.w r1, [r5, r4, lsl #1]` at -O1, and `-fno-indexed-memory`
+  makes out/vrd.c, vecbit.c, vloopneg.c, vloopxor.c right; verified 2026-12-14).
 
-**Open.**  The yasc paths (1309-1314, 1332-1351, 1505-1508) and 9 (rodata-relative, self-relative) never ran. `+f` of a float stays an lvalue, so `&+f` or `+f = 1` are likely accepted (not run). `-Wunused-value` / `-Warray-bounds` bookkeeping not checked.
+**Open.**
+- Never run: the yasc prefix paths (lines 1315-1357), self-relative and `__rodata_relative` handling (1495-1502, 1546-1551), slice members (1513-1515). Conditions 9 and the self-relative half of 10 are unattacked: weak there.
+- `-Warray-bounds=2` through `&(a[i])` reads the same dropped flag as report 1; not run.
+- `-Wunused-value` / `uv_effects` bookkeeping not checked.
+- (carried over from the 12-08 card) `&+f` and `+f = 1` on a float are accepted (unary-plus-float-keeps-lvalue.md); not run here.
 
 ## `unary_member`
 

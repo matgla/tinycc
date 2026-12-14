@@ -103,43 +103,60 @@
 
 - hash: f927fc4974
 - status: draft
-- report: quiet-module-replay-skips-dependencies.md, own-import-of-loaded-module-not-recorded.md, module-c-header-twice-when-import-precedes-header.md, module-own-import-of-loaded-module-not-recorded.md, module-quiet-replay-skips-dependencies.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: module-quiet-replay-over-own-c-header-redefines.md, module-import-under-pragma-pack-changes-layout.md, recover-file-scope-error-resets-pack-stack.md, module-c-header-twice-when-import-precedes-header.md, module-quiet-replay-skips-dependencies.md, module-own-import-of-loaded-module-not-recorded.md, module-failed-import-reported-as-cycle.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
 - kind: reports
 
-**Says.**  Loads a module's interface into the unit once (imports, headers, c_header blocks, declarations) and returns its record.
+**Says.**  Returns module NAME's YascLoaded, reading its interface into the unit on the first import (dependencies, headers, c_header text, export tokens).
 
 **Needs.**
-1. A module is parsed once; a repeated import returns the same record.
-2. A cycle or self-import is diagnosed, not recursed into.
-3. The unit's own import above the export section is recorded in its interface.
-4. A quietly loaded module imported for real gives all the macros a first real import would, dependencies included.
-5. c_header text reaches a unit exactly once, whichever of `import` and the module's C header comes first.
-6. A failed or stopped import leaves no state that changes a later one.
-7. A damaged or foreign interface is rejected before use.
-8. The caller's token, include stack and line number are as before.
-9. The constexpr names collected from the blocks go to this module's record.
+
+1. Each module's declarations enter the unit once; a later import returns the same object.
+2. A module's c_header text enters the unit exactly once: from the import, from a later replay, or from its own C header.
+3. A quietly loaded module imported for real gives the macros of itself and of its quiet dependencies.
+4. An import cycle or self-import is diagnosed, not recursed; a part may name the umbrella after its export section.
+5. Only a real cycle is called a cycle.
+6. The unit's own imports above its export section are recorded in its interface.
+7. A missing or stale interface is built or refused; one of another format, compiler, ABI or module is refused.
+8. A damaged interface cannot read out of bounds.
+9. The interface is parsed under the state the module was compiled in (pack, yasc mode), not the importer's.
+10. The importer's current token, line number, include stack and import flags are restored.
+11. Per-unit counters and pending lists are clean for the next unit after a longjmp out of an import.
+12. Name lists of re-exports are paired with the right re-exported module.
+13. The words read back give the token values that were written.
 
 **Checked by.**
-1. 7798-7806
-2. 7807-7808, 7825-7846
-3. 7849-7850, not reached for a loaded module (report)
-4. 7803-7804, the module itself only (report)
-5. 7976 for header first; NOTHING for import (direct or as a dependency) first
-6. 7852, 8122-8123 for memory; the 'L' mark is module-failed-import-reported-as-cycle.md
-7. 7879-7892, 8024, 8083
-8. 8088-8089, 8094-8095, 8115-8119
-9. 7975, 8057-8060 (nothing reads another interface between); the replay path 7738-7745 was not attacked
+
+1. module.c: yasc_import 7798-7806, 7855, 8120 (self: 7817-7823).
+2. 7976 (first load through the header), 7981 (once per load). NOTHING for replay over the module's own header (7803, 8055: new report) and for header after import (known report).
+3. NOTHING (known report).
+4. 7807-7846.
+5. NOTHING (known report: the 'L' mark is not undone on failure).
+6. 7849, only on first load (known report).
+7. 7854, 7879-7892. Staleness through a changed dependency: not examined (yasc_ymi_fresh checks the source stamp).
+8. yr_u32 7049, yr_bytes 7059, 7480, 8024, 8311. NOTHING for the counts at 8006-8008 (`*np * sizeof` can wrap) and for `(cv.str.size + 3) & ~3u` near UINT_MAX in yr_tokens; only a corrupt file reaches them.
+9. NOTHING for pack (new report).
+10. 8088-8089, 8116-8119, 7919/7926, 7921/7925.
+11. module.c: yasc_module_reset (depth, quiet); 7797 (reexp edge). yasc_cx_pending after a longjmp: not checked.
+12. 7939, matched by module name.
+13. yr_tokens 7495-7809, read against the writer only in part.
 
 **Tried.**
-- 5: `import f; #include <f.h>` and `import g(re-exports f); #include <f.h>`, f with a static inline function in a
-  c_header block and a header written by -fmodule-header: both give "redefinition of 'f_fn'"; the include-first order
-  compiles. Run with armv8m-tcc only (out/r/c.c, out/r/b.c): the judge forbids non-standard headers (out/t5.c, t6.c, t7.c rejected); reported from the compiler's error (module-c-header-twice-when-import-precedes-header.md).
+
+- 2: `import z;` with z including x.h, and `import z; import y;` through a nested header: both "redefinition" (out/r1, out/r3).
+- 9: `import m *;` under pack(1): other sizeof and store offset (out/r2); utmpx and siginfo_t likewise.
+- judge, own modules (out/p1-p3): no verdict, only one file is copied and `/` is refused in flags, so no -fmodule-dir.
+- judge, libc modules (out/p4-p9, q1, q2): no verdict, `error` from the judge setup (float-ABI mismatch of prebuilt .ymi; newlib headers against sys._time's LITTLE_ENDIAN). q1.c is invalid yasc besides (`(int *)` plain pointer, seen with the POSIX libc headers).
+- 1, 10 (verifier): out/j1.c `import stdio; import string; import string;` with qualified calls: same, 202 of 251 lines of yasc_import ran (the second `import string` takes case 'D').
+- 11 (verifier): p7.c/q2.c, a failed import under `pack(push, 1)`, are followed by a false "out of pack stack" at the `pop`: file-scope error recovery restores the pack state of the file's start (recover-file-scope-error-resets-pack-stack.md; not yasc_import's code).
 
 **Open.**
-- Condition 5: reported without a judge verdict (module-c-header-twice-when-import-precedes-header.md).
-- Not run: replay reached through `#pragma yasc import` (7804 with via ""), re-export name lists (7937-7950),
-  C-text and header pieces (8000-8018), self-namespace (7817-7823), damaged interfaces.
+
+- Judge coverage (out/j1.c only; the own-module programs cannot be judged): not run 7807-7808 (cycle), 7817-7823 (self-namespace), 7829-7845 (part/umbrella and cycle branches), 7860-7866, 7872-7874, 7880-7892 (interface refusals), 7908, 7978-7979 (blocks skipped for a header-first load: run only by armv8m-tcc in out/r1, r3), 8000-8018 (C-text and header pieces), 8025, 8084, 8091.
+- Carried over from the 12-08 card: the constexpr names collected from the c_header blocks on the replay path (7738-7745) were not attacked.
+- Not exercised: reexp name lists, self-import branches, gen_deps, file->sys, `_Pragma("yasc import x")` inside a macro expansion (a live macro_ptr under the nested parse).
+- `#line` at 7984 does not escape `"` or `\` in the source path.
+- yr_tokens rebuilds long double from a double: precision is lost on a host target with 80-bit long double (not run).
 
 ## `yasc_import_decl`
 
