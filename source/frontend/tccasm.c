@@ -1186,7 +1186,14 @@ static void asm_parse_directive(TCCState *s1, int global)
     }
     if (n < ind)
       tcc_error("attempt to .org backwards");
+    /* optional fill byte: `.org N, fill`; without one the padding is zero
+     * (never a nop: `.org` is not an alignment directive) */
     v = 0;
+    if (tok == ',')
+    {
+      next();
+      v = asm_int_expr(s1);
+    }
     size = n - ind;
     goto zero_pad;
   }

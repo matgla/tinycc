@@ -600,7 +600,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [After `.type f, %function` in asm, a later C declaration of `f` is refused as a redefinition](asm-type-function-then-c-declaration-redefinition.md) (every level)
 - [`.p2align 4,,7` / `.balign 8,,7` / `.balign 8,0,7` / a bare `.align` are refused](asm-align-omitted-fill-and-max-skip-rejected.md) (every level)
 - [`.section name,"aMS",%progbits,1` and `"axG",%progbits,grp,comdat` are refused](asm-section-entsize-group-args-rejected.md) (every level)
-- [`.org new-lc, fill` is refused](asm-org-fill-argument-rejected.md) (every level)
+- [`.org new-lc, fill` is refused](asm-org-fill-argument-rejected.md) (every level) (ready to verify)
 - [`.zero`, `.2byte`, `.4byte`, `.comm`, `.local`, `.equ` and other common GNU directives are unknown in the assembler](asm-common-gas-directives-unknown.md) (every level)
 - [A `.macro` defined inside a `.macro` body ends the outer macro at the inner `.endm`](asm-nested-macro-endm-not-found.md) (every level) (ready to verify)
 - [`.macro m a:vararg` is refused: the `vararg` attribute is not implemented](asm-macro-vararg-attribute-unsupported.md) (every level)
