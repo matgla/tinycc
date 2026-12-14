@@ -598,7 +598,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`.set a, b` with `b` defined later silently makes `a` the absolute value 0](asm-set-to-later-label-evaluates-to-zero.md) (every level)
 - [`.org func + N` places the location one byte too far when `func` is a Thumb function](asm-org-thumb-function-symbol-off-by-one.md) (every level) (ready to verify)
 - [`.set lbl, func + N` gives `lbl` one byte too far when `func` is a Thumb function](asm-set-thumb-function-symbol-off-by-one.md) (every level)
-- [`.previous` ignores `.text`/`.data`/`.bss` switches (and `.popsection`) and returns to the wrong section](asm-previous-ignores-text-data-bss.md) (every level)
+- [`.previous` ignores `.text`/`.data`/`.bss` switches (and `.popsection`) and returns to the wrong section](asm-previous-ignores-text-data-bss.md) (every level) (ready to verify)
 - [`.ifc` and `.ifnc` are refused: their string comparison is not evaluated, only their nesting is counted](asm-ifc-ifnc-string-comparison-not-evaluated.md) (every level)
 - [After `.type f, %function` in asm, a later C declaration of `f` is refused as a redefinition](asm-type-function-then-c-declaration-redefinition.md) (every level)
 - [`.p2align 4,,7` / `.balign 8,,7` / `.balign 8,0,7` / a bare `.align` are refused](asm-align-omitted-fill-and-max-skip-rejected.md) (every level)

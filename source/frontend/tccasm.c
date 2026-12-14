@@ -1307,6 +1307,9 @@ static void asm_parse_directive(TCCState *s1, int global)
       snprintf(sname, sizeof(sname), "%s%d", get_tok_str(tok1, NULL), n);
     else
       snprintf(sname, sizeof(sname), "%s", get_tok_str(tok1, NULL));
+    /* Every section switch records the section it leaves, so a later
+       .previous returns to it (.section/.pushsection do the same). */
+    last_text_section = cur_text_section;
     use_section(s1, sname);
   }
   break;
@@ -1498,6 +1501,9 @@ static void asm_parse_directive(TCCState *s1, int global)
   break;
   case TOK_ASMDIR_popsection:
     next();
+    /* A section switch like any other: record the section the pop leaves,
+       so a later .previous returns to it. */
+    last_text_section = cur_text_section;
     pop_section(s1);
     break;
 #ifdef TCC_TARGET_I386
