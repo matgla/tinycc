@@ -2640,6 +2640,7 @@ TEST_FILES = [
     ("1007_asm_barrier_option_names.c", 0),
     ("1008_asm_elseif_and_if_forms_in_skipped_block.c", 0),
     ("1008_asm_expr_shift_count_out_of_range.c", 0),
+    ("1008_asm_file_directive_keeps_strings.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

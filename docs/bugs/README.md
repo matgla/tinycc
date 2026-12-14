@@ -608,7 +608,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`.org new-lc, fill` is refused](asm-org-fill-argument-rejected.md) (every level)
 - [`.macro m a, b=2` (defaults, `:req`) and omitted macro arguments are refused](asm-macro-default-arguments-rejected.md) (every level)
 - [`.zero`, `.2byte`, `.4byte`, `.comm`, `.local`, `.equ` and other common GNU directives are unknown in the assembler](asm-common-gas-directives-unknown.md) (every level)
-- [After `.file "x"` every string in the same asm is refused; `.ident "..."` then crashes the compiler](asm-file-directive-breaks-later-strings.md) (every level)
+- [After `.file "x"` every string in the same asm is refused; `.ident "..."` then crashes the compiler](asm-file-directive-breaks-later-strings.md) (every level) (ready to verify)
 - [A `.macro` defined inside a `.macro` body ends the outer macro at the inner `.endm`](asm-nested-macro-endm-not-found.md) (every level)
 - [`.type f, #function` is refused](asm-type-hash-function-rejected.md) (every level)
 - [Assembler `.long sym + 4` / `ldr r0, =sym + 4` is refused: "non-zero addend on REL architecture"](asm-long-symbol-plus-constant-rejected.md) (every level)
@@ -650,6 +650,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ptr_local_fwd clones `V***DEREF***` as V's slot access: `**pp` dereferences one level too many](ptr-local-fwd-takes-deref-as-slot-template.md) (-O1 up)
 - [Sections `data` and `.data` (or `mytab` and `.mytab`) in one link fail with "'__start_data' defined twice"](start-stop-dot-section-defined-twice.md) (every level)
 - [Link with `-Wl,-oformat=binary` reports a relocation error, writes the bad image and exits 0](link-oformat-binary-relocation-error-exits-0.md) (every level (link step))
+- [`.ident 5` / `.size 5` crash the compiler: get_tok_str(tok, NULL) on a numeric token in asm_parse_directive](asm-ident-size-numeric-token-segfault.md) (every level (assembler))
 
 ## Open reports — found by the formal checks (2026-12-02)
 

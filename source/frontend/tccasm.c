@@ -1134,10 +1134,17 @@ static void asm_parse_directive(TCCState *s1, int global)
   case TOK_ASMDIR_file:
   {
     const char *p;
+    const int saved_parse_flags = parse_flags;
+    /* the file name is read raw (TOK_PPSTR, quotes included), so the flag is
+     * off for the name only; from the next token on the lexer must be back to
+     * normal, or every later string of this asm text stays TOK_PPSTR:
+     * .asciz/.ascii/.string and the flags of .section are then refused, and
+     * .ident passes TOK_PPSTR to get_tok_str(tok, NULL) and crashes. */
     parse_flags &= ~PARSE_FLAG_TOK_STR;
     next();
     if (tok == TOK_PPNUM)
       next();
+    parse_flags = saved_parse_flags;
     if (tok == TOK_PPSTR && tokc.str.data[0] == '"')
     {
       tokc.str.data[tokc.str.size - 2] = 0;
