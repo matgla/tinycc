@@ -72,6 +72,88 @@ ST_FUNC void tcc_asm_cleanup(void)
   last_text_section = NULL;
 }
 
+/* GAS reads a macro parameter reference as '\' followed by the parameter's
+   name: the name is the identifier characters that follow the backslash. */
+static int asm_macro_name_char(int c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/* The text one macro argument stands for, as GAS substitutes its text: the
+   spelling of the tokens the call wrote for it (arg is that token string). */
+static void asm_macro_arg_text(TokenString *arg, CString *out)
+{
+  const int *arg_ptr = tok_str_buf(arg);
+  int t;
+  CValue cv;
+
+  for (;;)
+  {
+    tok_get(&t, &arg_ptr, &cv);
+    if (t == TOK_EOF)
+      break;
+    if (t == TOK_LINENUM)
+      continue;
+    if (t == TOK_PPNUM || t == TOK_PPSTR)
+    {
+      cstr_cat(out, (const char *)cv.str.data, cv.str.size - 1);
+    }
+    else
+    {
+      const char *s = get_tok_str(t, &cv);
+      if (s)
+        cstr_cat(out, s, -1);
+    }
+  }
+}
+
+/* One string token of a macro body, held as its raw text (TOK_PPSTR): replace
+   every \name that names an argument with that argument's text, as GAS does
+   for the body text as a whole.  Stays a raw token: re-reading the expanded
+   body through next() parses it into a string token, so the substitution comes
+   before the string's escapes - "\val" with val=abc gives abc, not a vertical
+   tab and "al".  A \name of no argument, and a bare argument name, are left
+   as the text they are. */
+static void asm_macro_subst_string(AsmMacro *m, TokenString *arg_strs[], TokenString *expanded, CValue *cv)
+{
+  const char *s = (const char *)cv->str.data;
+  CString out;
+  CValue ncv;
+  int i;
+
+  cstr_new_s(&out);
+  for (i = 0; s[i] != '\0';)
+  {
+    int matched = 0;
+    if (s[i] == '\\')
+    {
+      int j = i + 1, k;
+      while (asm_macro_name_char(s[j]))
+        j++;
+      for (k = 0; k < m->nb_args; k++)
+      {
+        const char *name = get_tok_str(m->args[k], NULL);
+        int nlen = name ? (int)strlen(name) : 0;
+        if (nlen > 0 && nlen == j - (i + 1) && memcmp(name, s + i + 1, nlen) == 0)
+        {
+          asm_macro_arg_text(arg_strs[k], &out);
+          i = j;
+          matched = 1;
+          break;
+        }
+      }
+    }
+    if (!matched)
+      cstr_ccat(&out, s[i++]);
+  }
+  cstr_ccat(&out, '\0');
+
+  ncv.str.size = out.size; /* the NUL counted, as a tokenizer PPSTR carries it */
+  ncv.str.data = out.data;
+  tok_str_add2(expanded, TOK_PPSTR, &ncv);
+  cstr_free_s(&out);
+}
+
 static int asm_get_prefix_name(TCCState *s1, const char *prefix, unsigned int n)
 {
   char buf[64];
@@ -997,6 +1079,12 @@ static void asm_parse_directive(TCCState *s1, int global)
     {
       int saved_parse_flags = parse_flags;
       parse_flags |= PARSE_FLAG_ACCEPT_STRAYS; /* allow \arg syntax */
+      /* Keep a string of the body as its raw text (TOK_PPSTR): the \arg inside
+       * it must still be spelled \arg when the expansion substitutes it, and a
+       * parsed string token has already folded \v, \t, ... into bytes.
+       * next() parses the PPSTR back into a string token when the expanded
+       * body is read (tcc_assemble_internal sets PARSE_FLAG_TOK_STR). */
+      parse_flags &= ~PARSE_FLAG_TOK_STR;
       while (next(), tok != TOK_ASMDIR_endm)
       {
         if (tok == CH_EOF)
@@ -1690,6 +1778,12 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
               /* not an argument reference: copy '\' and the token */
               tok_str_add2(expanded, '\\', &cv);
               tok_str_add2(expanded, bt, &bcv);
+              continue;
+            }
+            /* a string of the body: substitute \arg in its text */
+            if (t == TOK_PPSTR)
+            {
+              asm_macro_subst_string(m, arg_strs, expanded, &cv);
               continue;
             }
             /* not an argument reference, copy token as-is */
