@@ -846,7 +846,7 @@ UT_TEST(test_pending_pool_size_empty_returns_zero)
   return 0;
 }
 
-UT_TEST(test_set_chain_emits_mov_r10_fp)
+UT_TEST(test_set_chain_emits_mov_ip_fp)
 {
   setup_gen();
   allocated_stack_size = 0;
@@ -857,7 +857,7 @@ UT_TEST(test_set_chain_emits_mov_r10_fp)
   UT_ASSERT_EQ(ind, 0);
   tcc_gen_machine_flush_chain();
   UT_ASSERT_EQ(ind, 2);
-  UT_ASSERT(bytes_match_opcode(ind, th_mov_reg(R10, R_FP, FLAGS_BEHAVIOUR_NOT_IMPORTANT, THUMB_SHIFT_DEFAULT,
+  UT_ASSERT(bytes_match_opcode(ind, th_mov_reg(R_IP, R_FP, FLAGS_BEHAVIOUR_NOT_IMPORTANT, THUMB_SHIFT_DEFAULT,
                                                ENFORCE_ENCODING_NONE, false)));
 
   return 0;
@@ -868,12 +868,18 @@ UT_TEST(test_set_chain_walks_up_incoming_chain)
   setup_gen();
   allocated_stack_size = 24;
 
-  /* Level 2: our incoming chain (R10) walked up one frame, through that
-   * frame's saved chain at its top - 4.  Level 1 is R10 itself. */
+  /* Level 2: our incoming chain (R10) copied to IP, then walked up one frame,
+   * through that frame's saved chain at its top - 4.  Level 1 is R10 itself. */
   tcc_gen_machine_set_chain(2);
   tcc_gen_machine_flush_chain();
-  UT_ASSERT_EQ(ind, 4);
-  UT_ASSERT(bytes_match_opcode(ind, th_ldr_imm(R10, R10, 4, 4 /* sub */, ENFORCE_ENCODING_NONE)));
+  /* mov ip, r10 (16-bit), ldr.w ip, [ip, #-4] */
+  UT_ASSERT_EQ(ind, 6);
+  const thumb_opcode mov =
+      th_mov_reg(R_IP, R10, FLAGS_BEHAVIOUR_NOT_IMPORTANT, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+  const thumb_opcode ldr = th_ldr_imm(R_IP, R_IP, 4, 4 /* sub */, ENFORCE_ENCODING_NONE);
+  const uint32_t want[] = {mov.opcode & 0xffff, ldr.opcode >> 16, ldr.opcode & 0xffff};
+  for (int i = 0; i < 3; i++)
+    UT_ASSERT_EQ(cur_text_section->data[2 * i] | (cur_text_section->data[2 * i + 1] << 8), (int)want[i]);
 
   allocated_stack_size = 0;
   return 0;
@@ -889,7 +895,7 @@ UT_TEST(test_set_chain_passes_frame_top)
   tcc_gen_machine_set_chain(0);
   tcc_gen_machine_flush_chain();
   UT_ASSERT_EQ(ind, 4);
-  UT_ASSERT(bytes_match_opcode(ind, th_add_imm(R10, R_FP, 24, FLAGS_BEHAVIOUR_NOT_IMPORTANT, ENFORCE_ENCODING_NONE)));
+  UT_ASSERT(bytes_match_opcode(ind, th_add_imm(R_IP, R_FP, 24, FLAGS_BEHAVIOUR_NOT_IMPORTANT, ENFORCE_ENCODING_NONE)));
 
   /* Flushed once: a second call passes no chain of its own. */
   tcc_gen_machine_flush_chain();

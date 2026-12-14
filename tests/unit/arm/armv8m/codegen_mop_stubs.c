@@ -1161,8 +1161,9 @@ void tcc_debug_prolog_epilog(TCCState *s1, int value)
  * an accidental hit is visible in the call log rather than silently ignored. */
 void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
                          uint8_t *clobber_regs, const uint8_t *reserved_regs, const char *asm_str, int asm_len,
-                         int must_subst)
+                         int must_subst, int out_join)
 {
+  (void)out_join;
   (void)operands;
   (void)nb_operands;
   (void)nb_outputs;

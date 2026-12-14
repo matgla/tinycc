@@ -168,6 +168,9 @@ void skip(int c)
  * pstrcpy/pstrcat are NOT defined here: the main UT binary already links
  * test_ld_script.c (pstrcpy) and test_tccdbg.c (pstrcat), so a local copy
  * would be a multiple-definition clash. */
+/* cstr_new_s notes its buffer here for the error path (libtcc.c owns them) */
+void **stk_data;
+int nb_stk_data;
 void update_storage(Sym *sym) { (void)sym; }
 void tccpp_putfile(const char *filename) { (void)filename; }
 void arm_init(TCCState *s1) { (void)s1; }
