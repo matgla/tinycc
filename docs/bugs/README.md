@@ -412,7 +412,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [aligned(N) on a VLA struct member is ignored by struct_layout: member offset and sizeof wrong](vla-struct-member-aligned-attribute-ignored-by-layout.md) (every level)
 - [-fstack-usage/-fcallgraph-info: tcc segfaults (NULL tcc_state in error1) when the .su/.ci file cannot be written](stack-usage-unwritable-su-file-segfault.md) (every level (driver crash, not codegen))
 - [tcc -format copies a `tcc-format on` comment twice when it shares a line with the off region's last token](format-off-region-closed-on-same-line-duplicates-comment.md) (tcc -format (no -O level))
-- [Assembler expression << / >> with a count >= 64 is host-dependent (UB in tcc); GAS gives 0](asm-expr-shift-count-out-of-range.md) (every level)
+- [Assembler expression << / >> with a count >= 64 is host-dependent (UB in tcc); GAS gives 0](asm-expr-shift-count-out-of-range.md) (every level) (ready to verify)
 - [Linking more than 256 members of an archive with <= 2048 symbols hangs: loaded_members open-addressing table never grows](alacarte-loaded-members-table-full-hang.md) (every level (linker, host side))
 - [Redefining a macro with another kind or parameter list but the same body gives no 'redefined' warning](macro-redef-kind-params-not-compared.md) (every level (-O0 included; preprocessor))
 - [__ARM_FEATURE_DSP/__ARM_FEATURE_SIMD32 predefined for -mcpu=cortex-m0/m3/m23 (predef_march_has_dsp reads only -march)](predef-arm-feature-dsp-ignores-mcpu.md) (every level (preprocessor))

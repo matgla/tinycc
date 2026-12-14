@@ -357,11 +357,26 @@ static void asm_expr_prod(TCCState *s1, ExprValue *pe)
       pe->v %= e2.v;
       break;
     case TOK_SHL:
-      pe->v <<= e2.v;
+      /* A count >= 64 is UB in C (and a negative count is the same case as
+         an unsigned one above 2^63): GAS warns "shift count out of range"
+         and yields 0. */
+      if (e2.v >= 64)
+      {
+        tcc_warning("shift count out of range (%llu is not between 0 and 63)", (unsigned long long)e2.v);
+        pe->v = 0;
+      }
+      else
+        pe->v <<= e2.v;
       break;
     default:
     case TOK_SAR:
-      pe->v >>= e2.v;
+      if (e2.v >= 64)
+      {
+        tcc_warning("shift count out of range (%llu is not between 0 and 63)", (unsigned long long)e2.v);
+        pe->v = 0;
+      }
+      else
+        pe->v >>= e2.v;
       break;
     }
   }
