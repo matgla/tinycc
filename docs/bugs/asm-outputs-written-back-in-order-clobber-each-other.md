@@ -1,6 +1,6 @@
 # Inline asm register outputs are written back one after another: an output whose home is another output's asm register overwrites it before it is saved
 
-**Status:** open · **Severity:** correctness (miscompile, wrong code at every level) · **Found:** 2026-12-08 (Opus verification of the Sonnet review of `tcc_gen_mach_store_from_reg`) · **Reported by:** claude-opus-5-5 (program, verification)
+**Status:** ready to verify · **Severity:** correctness (miscompile, wrong code at every level) · **Found:** 2026-12-08 (Opus verification of the Sonnet review of `tcc_gen_mach_store_from_reg`) · **Reported by:** claude-opus-5-5 (program, verification)
 
 ## Summary
 After the asm body, `asm_gen_code`'s epilog stores each register output to its home in operand order, one
@@ -77,3 +77,41 @@ or the stack. Memory homes can be stored first, as they read only their source r
 which must then also not be a pending destination).
 
 **Fix complexity:** M
+
+## Fix (ready to verify)
+
+- Problem: `asm_gen_code`'s epilog stored every register output to its home in
+  operand order — one plain `mov` per output — without checking that the home it
+  writes still holds another output's unsaved value. The write-backs are a
+  permutation (with a call after the asm the homes are its argument registers, in
+  the call's order, while the asm registers follow the constraint order), so the
+  first `mov` destroyed a later output before it was copied. In the swap shape the
+  second `mov` was then additionally elided by the `mov_equiv` cache the first one
+  filled, so the value was lost without even a wrong copy.
+- Change: the epilog classifies each output store (register home, save slot,
+  memory home, store through a pointer, memory the asm wrote itself) and emits
+  them as the parallel move they are, with the sequencing the prolog already uses
+  for the loads: a store is emitted only once no pending store still reads its
+  destination, and a cycle is broken by parking one source on the stack and
+  popping it into its home. A store that writes no register is never a
+  destination anyone reads, so it is never blocked and goes first, reading its
+  source before any move overwrites it. The park pair goes through
+  `ot_check(th_push/th_pop)` rather than raw halfwords, because the pop writes a
+  register and the register-content caches the stores filled must not go on
+  believing it holds what they left there. The kinds, encodings, `out_reg` and
+  save-slot logic are otherwise unchanged.
+- Test: tests/ir_tests/1010_asm_output_writeback_order.c (fails on the unfixed
+  compiler at -O0, -O1, -O2 and -Os: `99 99 99` where `99 77 5` is stated). It
+  keeps the reproducer's `g` and `h` unchanged and adds the neighbouring shapes:
+  out/a2.c (`g0`, right at -O0 before the fix), a two-output swap (`sw`, which
+  needs the stack temporary), a four-output cycle whose last home is the register
+  the first output used (`chain4`), and two shapes that must keep emitting
+  nothing (`one`, `keep`).
+- Code size: finish.py totals -O1 7293692 → 7293692 (+0, 0.000%), -O2 6218454 →
+  6218454 (+0), -Os 6057684 → 6057684 (+0); no function grew. The only new
+  instructions are the 6 bytes of the park pair in the new test's own `sw` and
+  `chain4`, which the base CSV has no entry for.
+- Not covered: docs/bugs/asm-input-load-park-pop-outside-ot.md — the prolog's
+  cycle park emits its push/pop as raw halfwords outside `ot()`, so the
+  register-content caches keep stale beliefs about the popped register. The
+  prolog's load *ordering* itself was already correct and is untouched.

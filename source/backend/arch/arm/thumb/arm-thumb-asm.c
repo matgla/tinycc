@@ -227,6 +227,9 @@ ST_FUNC void gen_expr64(ExprValue *pe)
 }
 
 int is_valid_opcode(thumb_opcode op);
+/* Emit an already-encoded instruction through ot(), so the register-content
+ * caches see what it writes (arm-thumb-gen.c). */
+int ot_check(thumb_opcode op);
 
 static void thumb_emit_opcode(thumb_opcode op)
 {
@@ -627,61 +630,207 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     tcc_gen_machine_mov_equiv_reset();
     tcc_gen_machine_strldr_cache_reset();
 
-    /* generate save code */
+    /* generate save code
+     *
+     * The write-backs are a parallel move, exactly like the loads above, and
+     * need the same sequencing.  Each store moves the value the asm left in
+     * op->reg to that operand's home, and a home is an ordinary allocated
+     * register: with a call right after the asm the homes are its argument
+     * registers, in the order the *call* names them rather than the order of the
+     * constraints.  Storing in operand order is wrong as soon as one output's
+     * home is a register the asm used for a later output -- `mov r1, r0` (t's
+     * home) erases u, which the body wrote in r1, before u's own store reads it.
+     * So emit a store only once no pending store still reads its destination,
+     * and break a cycle through the stack.
+     *
+     * A store that writes no register -- a spilled or stack home, a global, a
+     * store through a pointer, the save-slot case, an "m" operand the asm wrote
+     * itself -- is never a destination anyone reads, so it is never blocked and
+     * goes first.  It reads only its own asm register plus the address register
+     * of an lvalue operand, which is the home of a value live across the
+     * statement and so never another output's home. */
+    enum
+    {
+      ST_LLOCAL, /* the pointer is in a frame slot: load it, store through it */
+      ST_MEM,    /* the asm wrote the memory itself, through op->reg */
+      ST_SLOT,   /* the home is a callee-saved register the asm saved: its save slot */
+      ST_MOVE,   /* the home is a register: a mov */
+      ST_HOME    /* a frame slot, a stack slot or a global: reads the source, writes no register */
+    };
+    struct
+    {
+      int op_index;    /* the operand whose value is stored back */
+      int src;         /* the register the asm left it in; -1 once parked */
+      int dst;         /* the register the store writes, -1 when it writes memory */
+      int kind;        /* ST_... above */
+      int done;        /* already emitted */
+      int from_stack;  /* the source was parked; satisfy the store with a pop */
+      MachineOperand home; /* the destination, for ST_SLOT / ST_MOVE / ST_HOME */
+    } stores[MAX_ASM_OPERANDS];
+    int nb_stores = 0;
+
     for (i = 0; i < nb_outputs; i++)
     {
       op = &operands[i];
-      if (op->reg >= 0)
+      if (op->reg < 0)
+        continue;
+
+      stores[nb_stores].op_index = i;
+      stores[nb_stores].src = op->reg;
+      stores[nb_stores].dst = -1;
+      stores[nb_stores].done = 0;
+      stores[nb_stores].from_stack = 0;
+      memset(&stores[nb_stores].home, 0, sizeof(stores[nb_stores].home));
+
+      if ((op->vt->r & VT_VALMASK) == VT_LLOCAL)
       {
-        if ((op->vt->r & VT_VALMASK) == VT_LLOCAL)
+        if (op->is_memory)
         {
-          if (!op->is_memory)
-          {
-            IROperand ir_op = asm_operand_irop(op->vt);
-
-            /* Load pointer from LOCAL stack slot into out_reg.
-               Change LLOCAL->LOCAL and set btype to PTR (INT32). */
-            IROperand addr = ir_op;
-            addr.btype = IROP_BTYPE_INT32;
-            MachineOperand addr_mop = machine_op_from_ir(tcc_state->ir, &addr);
-            tcc_gen_mach_load_to_reg(out_reg, &addr_mop);
-
-            /* Store op->reg through the pointer now in out_reg */
-            MachineOperand store_mop;
-            memset(&store_mop, 0, sizeof(store_mop));
-            store_mop.kind = MACH_OP_REG;
-            store_mop.btype = irop_get_btype(ir_op);
-            store_mop.is_unsigned = ir_op.is_unsigned;
-            store_mop.u.reg.r0 = out_reg;
-            store_mop.u.reg.r1 = -1;
-            store_mop.needs_deref = true;
-            tcc_gen_mach_store_from_reg(op->reg, &store_mop);
-          }
+          /* the pointer lives in a frame slot and the asm wrote through it */
+          continue;
         }
-        else if (op->is_memory)
-        {
-          /* the asm wrote the memory itself, through op->reg */
-        }
-        else
-        {
-          IROperand ir_op = asm_operand_irop(op->vt);
-          MachineOperand mop = machine_op_from_ir(tcc_state->ir, &ir_op);
-          if (op->is_llong)
-            tcc_error("long long not implemented");
-          if (mop.kind == MACH_OP_REG && !mop.needs_deref && mop.u.reg.r1 < 0 && mop.u.reg.r0 >= 0 &&
-              mop.u.reg.r0 < 16 && (saved_regset & (1u << mop.u.reg.r0)))
-          {
-            /* The home is a register the asm saved: the restore below would
-               throw the value away, so it goes into the save slot, which
-               the restore then loads.  STR.W op->reg, [sp, #slot] */
-            const int slot = 4 * __builtin_popcount(saved_regset & ((1u << mop.u.reg.r0) - 1));
-            gen_le16(0xf8cd);
-            gen_le16((uint16_t)((op->reg << 12) | slot));
-          }
-          else
-            tcc_gen_mach_store_from_reg(op->reg, &mop);
-        }
+        /* out_reg is picked outside every output register, so this store writes
+         * a register no pending store reads. */
+        stores[nb_stores].kind = ST_LLOCAL;
+        stores[nb_stores].dst = out_reg;
+        nb_stores++;
+        continue;
       }
+      if (op->is_memory)
+      {
+        stores[nb_stores].kind = ST_MEM;
+        nb_stores++;
+        continue;
+      }
+
+      IROperand ir_op = asm_operand_irop(op->vt);
+      MachineOperand mop = machine_op_from_ir(tcc_state->ir, &ir_op);
+      if (op->is_llong)
+        tcc_error("long long not implemented");
+      stores[nb_stores].home = mop;
+      const int is_reg_home =
+          mop.kind == MACH_OP_REG && !mop.needs_deref && mop.u.reg.r1 < 0 && mop.u.reg.r0 >= 0 && mop.u.reg.r0 < 16;
+      if (is_reg_home && (saved_regset & (1u << mop.u.reg.r0)))
+      {
+        /* The home is a register the asm saved: the restore below would throw
+           the value away, so it goes into the save slot, which
+           the restore then loads.  STR.W op->reg, [sp, #slot] */
+        stores[nb_stores].kind = ST_SLOT;
+      }
+      else if (is_reg_home)
+      {
+        stores[nb_stores].kind = ST_MOVE;
+        stores[nb_stores].dst = mop.u.reg.r0;
+      }
+      else
+      {
+        stores[nb_stores].kind = ST_HOME;
+      }
+      nb_stores++;
+    }
+
+    int remaining = nb_stores;
+    while (remaining > 0)
+    {
+      int progress = 0;
+      for (int s = 0; s < nb_stores; s++)
+      {
+        if (stores[s].done)
+          continue;
+
+        int blocked = 0;
+        for (int m = 0; m < nb_stores && !blocked; m++)
+        {
+          if (m == s || stores[m].done)
+            continue;
+          blocked = (stores[s].dst >= 0 && stores[m].src == stores[s].dst);
+        }
+        if (blocked)
+          continue;
+
+        switch (stores[s].kind)
+        {
+        case ST_MEM:
+          /* the asm wrote the memory itself, through op->reg */
+          break;
+
+        case ST_LLOCAL: {
+          const ASMOperand *so = &operands[stores[s].op_index];
+          IROperand ir_op = asm_operand_irop(so->vt);
+
+          /* Load pointer from LOCAL stack slot into out_reg.
+             Change LLOCAL->LOCAL and set btype to PTR (INT32). */
+          IROperand addr = ir_op;
+          addr.btype = IROP_BTYPE_INT32;
+          MachineOperand addr_mop = machine_op_from_ir(tcc_state->ir, &addr);
+          tcc_gen_mach_load_to_reg(out_reg, &addr_mop);
+
+          /* Store the source register through the pointer now in out_reg */
+          MachineOperand store_mop;
+          memset(&store_mop, 0, sizeof(store_mop));
+          store_mop.kind = MACH_OP_REG;
+          store_mop.btype = irop_get_btype(ir_op);
+          store_mop.is_unsigned = ir_op.is_unsigned;
+          store_mop.u.reg.r0 = out_reg;
+          store_mop.u.reg.r1 = -1;
+          store_mop.needs_deref = true;
+          tcc_gen_mach_store_from_reg(stores[s].src, &store_mop);
+          break;
+        }
+
+        case ST_SLOT: {
+          const int home_reg = stores[s].home.u.reg.r0;
+          const int slot = 4 * __builtin_popcount(saved_regset & ((1u << home_reg) - 1));
+          gen_le16(0xf8cd);
+          gen_le16((uint16_t)((stores[s].src << 12) | slot));
+          break;
+        }
+
+        case ST_MOVE:
+        case ST_HOME:
+          if (stores[s].from_stack)
+            ot_check(th_pop((uint16_t)((1u << (uint32_t)stores[s].dst) | (1u << R_LR))));
+          else
+            tcc_gen_mach_store_from_reg(stores[s].src, &stores[s].home);
+          break;
+        }
+
+        stores[s].done = 1;
+        remaining--;
+        progress = 1;
+      }
+
+      if (progress)
+        continue;
+
+      /* Nothing is emittable: what is left permutes its registers among itself
+       * (a store that writes no register is never blocked, and only a
+       * register-home store can be).  Park the source of one of them on the
+       * stack.  That store then reads no register, which unblocks whoever
+       * wanted to write it, and the cycle unwinds; the parked value comes back
+       * with a pop into its home as the last step of that cycle.  A cycle
+       * unwinds completely before another is broken, so at most one value is
+       * parked at a time and the push/pop pair stays properly nested.
+       *
+       * The pair goes through ot(), not raw halfwords as the register save
+       * above does: the pop writes a register, and the register-content caches
+       * the stores above filled must not go on believing it holds what they left
+       * there. */
+      int broke = 0;
+      for (int s = 0; s < nb_stores && !broke; s++)
+      {
+        if (stores[s].done || stores[s].from_stack || stores[s].kind != ST_MOVE)
+          continue;
+        /* PUSH {src, lr}: lr rides along to keep the transfer two registers
+         * wide, as in the prolog; it comes back with the value it was pushed
+         * with. */
+        ot_check(th_push((1u << (uint32_t)stores[s].src) | (1u << R_LR)));
+        stores[s].src = -1;
+        stores[s].from_stack = 1;
+        broke = 1;
+      }
+      if (!broke)
+        tcc_ice("cannot sequence inline asm output stores");
     }
 
     /* generate reg restore code */
