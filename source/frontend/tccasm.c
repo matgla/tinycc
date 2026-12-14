@@ -635,10 +635,13 @@ static void pop_section(TCCState *s1)
   use_section1(s1, prev);
 }
 
-/* Skip a conditional-assembly branch not taken: to the matching .endif, or,
- * when `to_else`, to a matching .else (whose branch is then assembled).
- * Nested .if blocks inside the skipped text are skipped whole. */
-static void asm_skip_conditional(int to_else)
+/* Scan over one branch of a conditional, with the branch's own directive
+ * already read.  Nested conditionals inside it are skipped whole: every `.ifXX`
+ * spelling raises the depth, and a `.endif` or `.elseXX` at a deeper depth
+ * belongs to the nested conditional, not to this one.
+ * Stops at the first directive of this depth: `.endif`, or -- when `to_else` --
+ * one of the `.elseXX` continuations.  Returns that token, `tok` left on it. */
+static int asm_skip_branch(int to_else)
 {
   int depth = 0;
   for (;;)
@@ -646,16 +649,88 @@ static void asm_skip_conditional(int to_else)
     next();
     if (tok == CH_EOF)
       tcc_error("end of file in a conditional block: missing .endif");
-    if (tok == TOK_ASMDIR_if || tok == TOK_ASMDIR_ifdef || tok == TOK_ASMDIR_ifndef)
+    if (tok >= TOK_ASMDIR_IF_FIRST && tok <= TOK_ASMDIR_IF_LAST)
       depth++;
     else if (tok == TOK_ASMDIR_endif)
     {
       if (depth-- == 0)
         break;
     }
-    else if (tok == TOK_ASMDIR_else && depth == 0 && to_else)
+    else if (depth == 0 && to_else && tok >= TOK_ASMDIR_ELSE_FIRST && tok <= TOK_ASMDIR_ELSE_LAST)
       break;
   }
+  return tok;
+}
+
+/* Read the condition an `.ifXX` directive (or an `.elseif`, which states the
+ * same kind of condition) tests.  `tok_dir` is the directive, `tok` its first
+ * argument. */
+static int asm_cond_condition(TCCState *s1, int tok_dir)
+{
+  switch (tok_dir)
+  {
+  case TOK_ASMDIR_if:
+  case TOK_ASMDIR_ifeq:
+  case TOK_ASMDIR_ifne:
+  case TOK_ASMDIR_elseif:
+  {
+    /* GAS tests the whole 64-bit expression value.  asm_int_expr() would
+       narrow it to int, making e.g. `.if 0x100000000` false. */
+    ExprValue e;
+    asm_expr(s1, &e);
+    if (e.sym)
+      expect("constant");
+    /* `.ifeq` states the negation of the test, `.ifne` and `.elseif` the test
+       itself. */
+    return tok_dir == TOK_ASMDIR_ifeq ? e.v == 0 : e.v != 0;
+  }
+  case TOK_ASMDIR_ifdef:
+  case TOK_ASMDIR_ifndef:
+  {
+    /* GAS tests whether the symbol is defined. */
+    Sym *label = asm_label_find(tok);
+    ElfSym *esym = label ? elfsym(label) : NULL;
+    int defined = esym && esym->st_shndx != SHN_UNDEF;
+    next();
+    return tok_dir == TOK_ASMDIR_ifndef ? !defined : defined;
+  }
+  default:
+    /* `.ifc "str",text` and `.ifnc "str",text` compare text with a string,
+       which is not implemented: the condition is refused rather than guessed,
+       so no branch is assembled on a wrong one.  In a block that is skipped the
+       directive is only counted by asm_skip_branch and never read here, so its
+       nesting stays right. */
+    tcc_error("unsupported assembler directive %s", get_tok_str(tok_dir, NULL));
+    return 0;
+  }
+}
+
+/* A conditional whose condition was false: read on through the rest of its
+ * chain until one of the continuations states a branch to assemble -- an
+ * `.elseif` whose condition is true, the unconditional `.else`/`.elsec`, or the
+ * `.endif` that ends the chain.  That directive is read (its condition tested);
+ * the tokens of the branch to assemble are left to the caller's loop. */
+static void asm_skip_conditional(TCCState *s1)
+{
+  for (;;)
+  {
+    int tok_dir = asm_skip_branch(1);
+    next(); /* the directive itself; its arguments follow it, or none */
+    if (tok_dir == TOK_ASMDIR_endif || tok_dir == TOK_ASMDIR_else || tok_dir == TOK_ASMDIR_elsec)
+      return; /* the chain ends, or this unconditional branch is assembled */
+    if (asm_cond_condition(s1, tok_dir))
+      return; /* this branch is assembled */
+    /* not taken either: skip its branch and look for the next continuation */
+  }
+}
+
+/* Reached at the end of the branch that was taken: skip everything up to the
+ * `.endif` that ends the chain, so the later branches of a conditional are
+ * never assembled as well.  `.elseif`'s own condition is not tested: the chain
+ * has already chosen its branch. */
+static void asm_skip_cond_rest(void)
+{
+  asm_skip_branch(0);
   next();
 }
 
@@ -1289,37 +1364,25 @@ static void asm_parse_directive(TCCState *s1, int global)
   case TOK_ASMDIR_if:
   case TOK_ASMDIR_ifdef:
   case TOK_ASMDIR_ifndef:
+  case TOK_ASMDIR_ifeq:
+  case TOK_ASMDIR_ifne:
+  case TOK_ASMDIR_ifc:
+  case TOK_ASMDIR_ifnc:
   {
-    /* GAS conditional assembly: `.if expr`, `.ifdef sym`, `.ifndef sym`. */
-    int cond;
-    tok1 = tok;
+    /* GAS conditional assembly: `.if expr`, `.ifdef sym`, `.ifndef sym`,
+     * `.ifeq expr`, `.ifne expr`, ...  A branch whose condition is false hands
+     * over to the next one of the same chain. */
+    int tok_dir = tok;
     next();
-    if (tok1 == TOK_ASMDIR_if)
-    {
-      /* GAS tests the whole 64-bit expression value.  asm_int_expr() would
-         narrow it to int, making e.g. `.if 0x100000000` false. */
-      ExprValue e;
-      asm_expr(s1, &e);
-      if (e.sym)
-        expect("constant");
-      cond = e.v != 0;
-    }
-    else
-    {
-      Sym *label = asm_label_find(tok);
-      ElfSym *esym = label ? elfsym(label) : NULL;
-      cond = esym && esym->st_shndx != SHN_UNDEF;
-      if (tok1 == TOK_ASMDIR_ifndef)
-        cond = !cond;
-      next();
-    }
-    if (!cond)
-      asm_skip_conditional(1);
+    if (!asm_cond_condition(s1, tok_dir))
+      asm_skip_conditional(s1);
     break;
   }
   case TOK_ASMDIR_else:
+  case TOK_ASMDIR_elsec:
+  case TOK_ASMDIR_elseif:
     /* reached at the end of the branch that was taken */
-    asm_skip_conditional(0);
+    asm_skip_cond_rest();
     break;
   case TOK_ASMDIR_endif:
     next();

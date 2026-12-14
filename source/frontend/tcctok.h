@@ -689,6 +689,15 @@ DEF(TOK___getf2, "__getf2")
 
 #define TOK_ASMDIR_FIRST TOK_ASMDIR_byte
 #define TOK_ASMDIR_LAST TOK_ASMDIR_section
+/* The GAS conditional-assembly family, contiguous below in this order: the
+ * `.ifXX` spellings that open a conditional, the `.elseXX` ones that continue
+ * a chain whose earlier branches were not taken, and `.endif` that closes it.
+ * tccasm.c reads a skipped block off these two ranges, so a new `.ifXX` or
+ * `.elseXX` spelling goes inside its own range, never after `.endif`. */
+#define TOK_ASMDIR_IF_FIRST TOK_ASMDIR_if
+#define TOK_ASMDIR_IF_LAST TOK_ASMDIR_ifnc
+#define TOK_ASMDIR_ELSE_FIRST TOK_ASMDIR_else
+#define TOK_ASMDIR_ELSE_LAST TOK_ASMDIR_elseif
 
 DEF_ASMDIR(byte) /* must be first directive */
 DEF_ASMDIR(word)
@@ -743,7 +752,13 @@ DEF_ASMDIR(hword)
 DEF_ASMDIR(if)
 DEF_ASMDIR(ifdef)
 DEF_ASMDIR(ifndef)
+DEF_ASMDIR(ifeq)
+DEF_ASMDIR(ifne)
+DEF_ASMDIR(ifc)
+DEF_ASMDIR(ifnc)
 DEF_ASMDIR(else)
+DEF_ASMDIR(elsec)
+DEF_ASMDIR(elseif)
 DEF_ASMDIR(endif)
 DEF_ASMDIR(thumb)
 DEF_ASMDIR(thumb_func)
