@@ -25,6 +25,21 @@
 #include <stdlib.h>
 
 static Section *last_text_section; /* to handle .previous asm directive */
+
+/* .pushsection/.popsection: the stack of sections the pushes left, newest
+ * first. `.popsection` returns to the section saved by the latest push,
+ * whatever section is current now, so the saved values cannot live in
+ * `Section.prev`: a `.section` between a push and its pop leaves them in a
+ * section the pop does not read, and pushing the same section twice overwrites
+ * its own.  See docs/bugs/asm-popsection-wrong-section-prev-pointer-not-stack.md. */
+typedef struct PushedSection
+{
+  Section *sec;               /* the section that was current when the push ran */
+  struct PushedSection *next; /* the push before this one */
+} PushedSection;
+
+static PushedSection *pushed_sections;
+
 static int asmgoto_n;
 static int asmgoto_check_n; /* the check-only parses' asm goto labels */
 
@@ -74,6 +89,14 @@ static void asm_macros_free(void)
 ST_FUNC void tcc_asm_cleanup(void)
 {
   asm_macros_free();
+  /* an unbalanced .pushsection ends with the unit: its saved sections are
+     Sections of this TCCState, which tcc_delete is about to free. */
+  while (pushed_sections)
+  {
+    PushedSection *p = pushed_sections;
+    pushed_sections = p->next;
+    tcc_free(p);
+  }
   /* .previous must not find a Section of the previous TCCState: tcc_delete
      has freed its section table, so the static would be dangling. */
   last_text_section = NULL;
@@ -726,17 +749,21 @@ static void use_section(TCCState *s1, const char *name)
 static void push_section(TCCState *s1, const char *name)
 {
   Section *sec = find_section(s1, name);
-  sec->prev = cur_text_section;
+  PushedSection *p = tcc_malloc(sizeof(*p));
+  p->sec = cur_text_section;
+  p->next = pushed_sections;
+  pushed_sections = p;
   use_section1(s1, sec);
 }
 
 static void pop_section(TCCState *s1)
 {
-  Section *prev = cur_text_section->prev;
-  if (!prev)
+  PushedSection *p = pushed_sections;
+  if (!p)
     tcc_error(".popsection without .pushsection");
-  cur_text_section->prev = NULL;
-  use_section1(s1, prev);
+  pushed_sections = p->next;
+  use_section1(s1, p->sec);
+  tcc_free(p);
 }
 
 /* Scan over one branch of a conditional, with the branch's own directive

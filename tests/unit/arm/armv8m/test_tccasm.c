@@ -1614,7 +1614,7 @@ UT_TEST(test_asm_parse_directive_push_and_popsection)
 {
   Section sec_old;
   unsigned char buf[64];
-  Section *pushed;
+  Section *pushed, *other;
 
   ut_setup_section(&sec_old, buf, sizeof(buf));
   cur_text_section = &sec_old;
@@ -1629,7 +1629,17 @@ UT_TEST(test_asm_parse_directive_push_and_popsection)
   pushed = cur_text_section;
   UT_ASSERT(pushed != &sec_old);
   UT_ASSERT_EQ(sec_old.data_offset, 7);
-  UT_ASSERT(pushed->prev == &sec_old);
+
+  /* `.popsection` returns to the section the latest `.pushsection` saved, not
+   * to whatever the current section has: a `.section` in between changes the
+   * current section only. */
+  tok = TOK_ASMDIR_section;
+  utb_clear_token_q();
+  utb_queue_token(token_for_name("othersec"));
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  other = cur_text_section;
+  UT_ASSERT(other != pushed && other != &sec_old);
 
   tok = TOK_ASMDIR_popsection;
   utb_clear_token_q();
@@ -1638,9 +1648,38 @@ UT_TEST(test_asm_parse_directive_push_and_popsection)
 
   UT_ASSERT(cur_text_section == &sec_old);
   UT_ASSERT_EQ(ind, 7);
-  UT_ASSERT(pushed->prev == NULL);
+
+  /* the same section pushed twice is valid: the two pops return to it and then
+   * to the section the first push saved. */
+  tok = TOK_ASMDIR_pushsection;
+  utb_clear_token_q();
+  utb_queue_token(token_for_name("pushed"));
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  UT_ASSERT(cur_text_section == pushed);
+
+  tok = TOK_ASMDIR_pushsection;
+  utb_clear_token_q();
+  utb_queue_token(token_for_name("pushed"));
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  UT_ASSERT(cur_text_section == pushed);
+
+  tok = TOK_ASMDIR_popsection;
+  utb_clear_token_q();
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  UT_ASSERT(cur_text_section == pushed);
+
+  tok = TOK_ASMDIR_popsection;
+  utb_clear_token_q();
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  UT_ASSERT(cur_text_section == &sec_old);
+  UT_ASSERT_EQ(ind, 7);
 
   tcc_free(pushed);
+  tcc_free(other);
   return 0;
 }
 

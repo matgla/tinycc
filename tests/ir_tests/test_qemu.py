@@ -2660,6 +2660,8 @@ TEST_FILES = [
     ("1010_asm_org_fill_argument.c", 0),
     ("1010_asm_org_thumb_func_symbol.c", 0),
     ("1010_asm_output_writeback_order.c", 0),
+    ("1010_asm_popsection_returns_to_last_pushed_section.c", 0),
+    ("1011_asm_pushsection_same_section_twice.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
