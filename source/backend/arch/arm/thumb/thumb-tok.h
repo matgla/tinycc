@@ -279,6 +279,13 @@ DEF_ASM_BASE(movt)
 DEF_ASM_BASE(movw)
 DEF_ASM_BASE(mrs)
 DEF_ASM_BASE(msr)
+
+/* GNU as unified-syntax aliases of the data-processing instructions: cpy is
+   mov Rd, Rm; neg/negs are rsb{s} Rd, Rm, #0.  Assembled in
+   thumb_generate_opcode_for_data_processing. */
+DEF_ASM_BASE(cpy)
+DEF_ASM_BASE(neg)
+DEF_ASM_BASE(negs)
 // Addressing instructions
 
 DEF_ASM_BASE(adr)

@@ -2318,6 +2318,24 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
         },
         token, shift, ops);
   }
+  case TOK_ASM_negs:
+  case TOK_ASM_neg:
+  {
+    /* neg{s} Rd, Rm is the GNU as alias of rsb{s} Rd, Rm, #0.  With two
+       operands the parser copies the source into ops[2], so rd is ops[0] and
+       rm is ops[2].  GAS rejects a shift on neg ("garbage following
+       instruction"). */
+    if (!thumb_operand_is_register(ops[0].type) || !thumb_operand_is_register(ops[2].type))
+    {
+      expect("operands must be registers");
+    }
+    if (shift.type != THUMB_SHIFT_NONE)
+    {
+      expect("neg takes no shift operand");
+    }
+    thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_negs, true);
+    return th_rsb_imm(ops[0].reg, ops[2].reg, 0, setflags, encoding);
+  }
   case TOK_ASM_mvns:
   case TOK_ASM_mvn:
   {
@@ -2333,6 +2351,7 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   case TOK_ASM_movs:
   case TOK_ASM_movw:
   case TOK_ASM_mov:
+  case TOK_ASM_cpy:
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_movs, true);
     if (token == TOK_ASM_movw)
@@ -2341,10 +2360,16 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
     if (setflags == FLAGS_BEHAVIOUR_SET && thumb_conditional_scope > 0)
       encoding = ENFORCE_ENCODING_32BIT;
 
+    /* cpy is the GNU as alias of mov Rd, Rm: registers only (GAS: "ARM
+       register expected" for an immediate, and no shift operand either). */
     if (thumb_operand_is_immediate(ops[2].type))
     {
+      if (token == TOK_ASM_cpy)
+        expect("cpy operands must be registers");
       return th_mov_imm(ops[1].reg, ops[2].e.v, setflags, encoding);
     }
+    if (token == TOK_ASM_cpy && shift.type != THUMB_SHIFT_NONE)
+      expect("cpy operands must be registers");
     /* `movw rD, #:lower16:sym(+off)`: the symbol is reached by the relocation,
      * this instruction's immediate fields hold the offset it adds (the REL
      * addend arm-link.c decodes).  Those fields only exist in the MOVW T4
@@ -2361,7 +2386,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
      * UNDEFINSTR on it.  The register table's T1 refuses Rd = PC (codegen
      * never means to branch through it), so emit it here, as GAS does --
      * RP2350's external_memory.S returns from RAM code with `mov pc, lr`. */
-    if (ops[1].reg == 15 && token == TOK_ASM_mov && shift.type == THUMB_SHIFT_NONE && encoding != ENFORCE_ENCODING_32BIT)
+    if (ops[1].reg == 15 && (token == TOK_ASM_mov || token == TOK_ASM_cpy) &&
+        shift.type == THUMB_SHIFT_NONE && encoding != ENFORCE_ENCODING_32BIT)
       return (thumb_opcode){.size = 2, .opcode = 0x4687 | (ops[2].reg << 3)};
     return th_mov_reg(ops[1].reg, ops[2].reg, setflags, shift, encoding, thumb_conditional_scope > 0);
   }
@@ -4354,6 +4380,9 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   case TOK_ASM_movs:
   case TOK_ASM_movw:
   case TOK_ASM_mov:
+  case TOK_ASM_cpy:
+  case TOK_ASM_neg:
+  case TOK_ASM_negs:
   case TOK_ASM_cmp:
   case TOK_ASM_bfc:
   case TOK_ASM_bic:

@@ -641,7 +641,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Inline asm `add pc, rm` is refused as a malformed `adr`](asm-add-pc-register-rejected.md) (every level) (ready to verify)
 - [Inline asm `movw #:lower16:X` / `movt #:upper16:X` is refused: "bad expression syntax :"](asm-movw-lower16-operator-rejected.md) (every level) (ready to verify)
 - [Inline asm data-processing ops accept wrong operand kinds (`sdiv r0, r0, #3` divides by r3, `sub r0, r1, s0` becomes `sxtb`)](asm-data-processing-operand-kind-unchecked.md) (every level)
-- [Inline asm `neg`, `negs` and `cpy` are refused: "known instruction expected"](asm-neg-negs-cpy-mnemonics-unknown.md) (every level)
+- [Inline asm `neg`, `negs` and `cpy` are refused: "known instruction expected"](asm-neg-negs-cpy-mnemonics-unknown.md) (every level) (ready to verify)
 - [-Wlifetime: &x of an `= undefined` variable given to an inlined callee's in/inout parameter is not reported at -O1 up](yasc-undefined-address-to-inlined-in-param-not-reported.md) (-O1 up)
 - [-Wuninitialized: an uninitialised `switch` value is reported at the line after the switch body](switch-value-diagnostic-reported-after-switch-body.md) (every level)
 - [ssa:sccp takes a store through a pointer variable as a write of the variable: `*p = 0; if (p == 0)` is folded to true](sccp-cmp-takes-store-through-var-pointer-as-var-write.md) (-O1 up)
