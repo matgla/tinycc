@@ -63,7 +63,7 @@ int tcc_ir_opt_dead_temp_local_elim(TCCIRState *ir)
     int my_off = irop_get_stack_offset(dest);
     int my_w = ir_opt_store_btype_size_bytes(irop_get_btype(dest));
     if (my_w <= 0) my_w = irop_is_64bit(dest) ? 8 : 4;
-    if (dest.is_complex) my_w *= 2;
+    if (dest.is_complex) my_w *= irop_complex_mul(dest);
     if (my_w <= 0 || my_w > 64) continue;
     /* Byte-precise forward scan: live_mask bit b = byte (my_off+b) still holds our value. */
     uint64_t live_mask = (my_w >= 64) ? ~(uint64_t)0 : ((uint64_t)1 << my_w) - 1;
@@ -90,7 +90,12 @@ int tcc_ir_opt_dead_temp_local_elim(TCCIRState *ir)
       }
       if (ir_op_has(p->op, IROP_A_NO_FALLTHROUGH))
         past_branch = 1;
-      for (int k = 0; k < 3 && !alive && !dead; k++) {
+      /* An instruction's sources read before its destination is written:
+       * `slot <- slot FADD x` keeps the earlier store of slot alive (the
+       * real part of a complex sum, accumulated in place). */
+      static const int k_order[3] = {1, 2, 0};
+      for (int ki = 0; ki < 3 && !alive && !dead; ki++) {
+        const int k = k_order[ki];
         IROperand po;
         if (!dtl_read_operand(ir, p, k, &po)) continue;
         if (irop_get_vreg(po) != dest_vr) continue;
@@ -107,7 +112,7 @@ int tcc_ir_opt_dead_temp_local_elim(TCCIRState *ir)
         int po_off = irop_get_stack_offset(po);
         int po_w = ir_opt_store_btype_size_bytes(irop_get_btype(po));
         if (po_w <= 0) po_w = irop_is_64bit(po) ? 8 : 4;
-        if (po.is_complex) po_w *= 2;
+        if (po.is_complex) po_w *= irop_complex_mul(po);
         /* Clamp [po_off,po_off+po_w) to byte range [lo,hi) within our slot. */
         int lo = po_off - my_off;
         int hi = lo + po_w;
@@ -172,7 +177,7 @@ int tcc_ir_opt_dead_temp_local_elim(TCCIRState *ir)
               continue;
             Sym *callee = irop_get_sym_ex(ir, tcc_ir_op_get_src1(ir, cq));
             if (!callee) break;
-            const char *nm = get_tok_str(callee->v, NULL);
+            const char *nm = ir_opt_helper_table_name(callee);
             if (!nm) break;
             int sz_pidx = -1;
             int ms_fill_idx;

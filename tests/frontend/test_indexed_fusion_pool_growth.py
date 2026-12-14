@@ -39,6 +39,8 @@ def test_every_byte_load_is_indexed(tcc, tmp_path, accesses):
 
 @pytest.mark.parametrize("accesses", SIZES)
 def test_every_word_store_is_indexed(tcc, tmp_path, accesses):
-    body = "".join(f"  p[s & {k % 7 + 1}] = s + {k};\n" for k in range(accesses))
+    # a mask of its own per store: a repeated one stores to the same slot again,
+    # and dead-store elimination rightly drops the earlier store
+    body = "".join(f"  p[s & {k + 1}] = s + {k};\n" for k in range(accesses))
     dis = disassemble(tcc, tmp_path, f"void f(int *p, int s) {{\n{body}}}\n")
     assert len(re.findall(r"str(?:\.w)?\s+\w+, \[\w+, \w+, lsl #2\]", dis)) == accesses

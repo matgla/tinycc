@@ -617,13 +617,20 @@ int transform_derived_iv(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Derived
   return 3; /* Full success: init + replace + stride */
 }
 
-/* CMP iv, #imm at i, followed past NOPs/ASSIGNs (which keep the flags) by a JUMPIF; its index in *jq_idx. */
-static int sr_iv_cmp_jumpif(TCCIRState *ir, int i, int32_t iv_vr, int *jq_idx)
+/* CMP iv, #imm -- or CMP iv, R with R a register limit LOOP leaves alone
+ * (iv_limit_reg_invariant) -- at i, followed past NOPs/ASSIGNs (which keep
+ * the flags) by a JUMPIF; its index in *jq_idx. */
+static int sr_iv_cmp_jumpif(TCCIRState *ir, IRLoop *loop, int i, int32_t iv_vr, int *jq_idx)
 {
   IRQuadCompact *cq = &ir->compact_instructions[i];
   if (cq->op != TCCIR_OP_CMP)
     return 0;
-  if (tcc_ir_op_src1_vreg(ir, cq) != iv_vr || !tcc_ir_op_src2_is_imm(ir, cq))
+  if (tcc_ir_op_src1_vreg(ir, cq) != iv_vr)
+    return 0;
+  /* a barrel-shift annotation makes R's value `len >> 2`, not `len`
+     (bug_loop_rotate_latch_cmp_barrel_shift) */
+  if (!tcc_ir_op_src2_is_imm(ir, cq) &&
+      (tcc_ir_barrel_shift_at(ir, cq) || !iv_limit_reg_invariant(ir, loop, tcc_ir_op_get_src2(ir, cq))))
     return 0;
   int n = ir->next_instruction_index;
   int j = i + 1;
@@ -633,6 +640,26 @@ static int sr_iv_cmp_jumpif(TCCIRState *ir, int i, int32_t iv_vr, int *jq_idx)
     return 0;
   *jq_idx = j;
   return 1;
+}
+
+/* The condition token for the same test with its operands swapped (a < b is
+   b > a); -1 for anything but a plain relational. */
+static int sr_swap_cond(int tok)
+{
+  switch (tok)
+  {
+  case 0x9c: return 0x9f; /* LT <-> GT */
+  case 0x9f: return 0x9c;
+  case 0x9d: return 0x9e; /* GE <-> LE */
+  case 0x9e: return 0x9d;
+  case 0x92: return 0x97; /* ULT <-> UGT */
+  case 0x97: return 0x92;
+  case 0x93: return 0x96; /* UGE <-> ULE */
+  case 0x96: return 0x93;
+  case 0x94: return 0x94;
+  case 0x95: return 0x95;
+  default: return -1;
+  }
 }
 
 /* Try to eliminate the original IV counter after strength reduction has created
@@ -677,6 +704,9 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
    * Scan from the preheader up through a few instructions past the header. */
   int hdr_cmp_idx = -1, hdr_jmpif_idx = -1;
   int limit_val = 0, hdr_cond_token = 0;
+  /* a register limit (CMP iv, R): limit_reg, and limit_val stays unused */
+  int limit_is_reg = 0;
+  IROperand limit_reg = {0};
 
   {
     int scan_start = loop->preheader_idx;
@@ -689,7 +719,7 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
     for (int i = scan_start; i <= scan_end; i++)
     {
       int jq_idx;
-      if (!sr_iv_cmp_jumpif(ir, i, iv_vr, &jq_idx))
+      if (!sr_iv_cmp_jumpif(ir, loop, i, iv_vr, &jq_idx))
         continue;
       int64_t cmp_src2_imm = tcc_ir_op_src2_imm(ir, &ir->compact_instructions[i]);
       IRQuadCompact *jq = &ir->compact_instructions[jq_idx];
@@ -703,7 +733,10 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
       if (exit_target <= adj_end + 1) /* +1 for the stride ADD we inserted */
         continue;
 
-      limit_val = (int)cmp_src2_imm;
+      limit_is_reg = !tcc_ir_op_src2_is_imm(ir, &ir->compact_instructions[i]);
+      if (limit_is_reg)
+        limit_reg = tcc_ir_op_get_src2(ir, &ir->compact_instructions[i]);
+      limit_val = limit_is_reg ? 0 : (int)cmp_src2_imm;
       hdr_cmp_idx = i;
       hdr_jmpif_idx = jq_idx;
       break;
@@ -719,7 +752,7 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
   for (int i = adj_end; i >= adj_end - 5 && i >= 0; i--)
   {
     int jq_idx;
-    if (!sr_iv_cmp_jumpif(ir, i, iv_vr, &jq_idx))
+    if (!sr_iv_cmp_jumpif(ir, loop, i, iv_vr, &jq_idx))
       continue;
     int64_t cmp_src2_imm = tcc_ir_op_src2_imm(ir, &ir->compact_instructions[i]);
     IRQuadCompact *jq = &ir->compact_instructions[jq_idx];
@@ -734,10 +767,21 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
       continue; /* Not a back-edge */
 
     int be_limit = (int)cmp_src2_imm;
+    int be_is_reg = !tcc_ir_op_src2_is_imm(ir, &ir->compact_instructions[i]);
+    IROperand be_reg = be_is_reg ? tcc_ir_op_get_src2(ir, &ir->compact_instructions[i]) : (IROperand){0};
 
     /* Use limit_val from header if found, otherwise from back-edge */
     if (hdr_cmp_idx < 0)
-      limit_val = be_limit;
+    {
+      limit_val = be_is_reg ? 0 : be_limit;
+      limit_is_reg = be_is_reg;
+      limit_reg = be_reg;
+    }
+    else if (be_is_reg != limit_is_reg || (be_is_reg && irop_get_vreg(be_reg) != irop_get_vreg(limit_reg)))
+    {
+      LOG_IV_SR("IV_SR_ELIM: header and back-edge test different limits");
+      return 0;
+    }
 
     be_cmp_idx = i;
     be_jmpif_idx = jq_idx;
@@ -756,6 +800,39 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
     fprintf(stderr, "[IV_SR_ELIM] hdr_cmp_idx=%d, be_cmp_idx=%d, adj_iv_def=%d, adj_iv_init=%d\n", hdr_cmp_idx,
             be_cmp_idx, adj_iv_def, iv->init_idx);
 
+  /* Extra zero-trip guards in front of the loop on the counter's initial
+   * value -- ssa:licm_field_ptr copies the header test there to cover the
+   * loads it hoists (`CMP i, n; JUMPIF >= exit` with i still = init).  Each
+   * tests the same limit and leaves the loop; it becomes `CMP R, #init`
+   * (a register limit) or goes when it can never be taken (a constant). */
+  int eg_cmp[4], eg_jmp[4], neg = 0;
+  for (int i = (iv->init_idx >= 0 ? iv->init_idx + 1 : 0); i < adj_header; i++)
+  {
+    int jq_idx;
+    if (i == hdr_cmp_idx || !sr_iv_cmp_jumpif(ir, loop, i, iv_vr, &jq_idx) || jq_idx >= adj_header)
+      continue;
+    IRQuadCompact *gq = &ir->compact_instructions[i];
+    int g_reg = !tcc_ir_op_src2_is_imm(ir, gq);
+    if (g_reg != limit_is_reg ||
+        (g_reg ? irop_get_vreg(tcc_ir_op_get_src2(ir, gq)) != irop_get_vreg(limit_reg)
+               : (int)tcc_ir_op_src2_imm(ir, gq) != limit_val))
+      return 0;
+    int g_tok = (int)tcc_ir_op_src1_imm(ir, &ir->compact_instructions[jq_idx]);
+    if ((int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[jq_idx]) <= adj_end + 1 || neg == 4)
+      return 0;
+    if (g_reg ? sr_swap_cond(g_tok) < 0 : evaluate_compare_condition((int64_t)iv->init_val, (int64_t)limit_val, g_tok))
+      return 0;
+    /* the counter must still hold its initial value there */
+    for (int k = iv->init_idx + 1; k < i; k++)
+    {
+      IRQuadCompact *kq = &ir->compact_instructions[k];
+      if (kq->op != TCCIR_OP_NOP && irop_config[kq->op].has_dest && tcc_ir_op_dest_vreg(ir, kq) == iv_vr)
+        return 0;
+    }
+    eg_cmp[neg] = i;
+    eg_jmp[neg++] = jq_idx;
+  }
+
   /* Step 2: Check that the IV has no other uses besides:
    *   - The header CMP instruction (pre-test, if present)
    *   - The back-edge CMP instruction (post-test, if present)
@@ -770,6 +847,13 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
       continue;
     if (i == hdr_cmp_idx || i == be_cmp_idx)
       continue; /* The CMPs we'll replace/remove */
+    {
+      int is_eg = 0;
+      for (int g = 0; g < neg; g++)
+        is_eg |= (eg_cmp[g] == i);
+      if (is_eg)
+        continue; /* an extra guard, rewritten below */
+    }
     if (i == adj_iv_def)
       continue; /* The IV increment */
 
@@ -809,6 +893,31 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
     LOG_IV_SR("IV_SR_ELIM: IV VAR%d has %d other uses, cannot eliminate", TCCIR_DECODE_VREG_POSITION(iv_vr),
               other_uses);
     return 0;
+  }
+
+  /* A register limit: end = base + (R << k) in the preheader, and the zero-trip
+   * guard keeps a SIGNED test of R against the initial value -- an unsigned
+   * pointer test there is wrong for a negative R whose scaled value wraps
+   * (n = -0x3fffffff: n*4 is 4, so `p < end` would enter the loop).  Inside the
+   * loop the pointer test is safe: the body reads base[i] for every i < R, so
+   * base + R*elem is at most one past the object.  Everything is checked here,
+   * before the IR changes. */
+  int lim_shift = 0, guard_cond = -1;
+  if (limit_is_reg)
+  {
+    int esz = div->stride / iv->step;
+    while (lim_shift < 4 && (1 << lim_shift) < esz)
+      lim_shift++;
+    guard_cond = hdr_cmp_idx >= 0 ? sr_swap_cond(hdr_cond_token) : -1;
+    if (iv->step <= 0 || div->stride % iv->step != 0 || esz <= 0 || (1 << lim_shift) != esz || iv->init_val < 0 ||
+        irop_is_none(div->base_op) || irop_is_immediate(div->base_op) || hdr_cmp_idx < 0 || guard_cond < 0 ||
+        (be_cmp_idx < 0 && hdr_cmp_idx < adj_header) ||
+        signed_to_unsigned_cond(hdr_cond_token) < 0 ||
+        (be_cmp_idx >= 0 && signed_to_unsigned_cond(be_cond_token) < 0))
+    {
+      LOG_IV_SR("IV_SR_ELIM: register limit for IV VAR%d not in a supported shape", TCCIR_DECODE_VREG_POSITION(iv_vr));
+      return 0;
+    }
   }
 
   /* Step 3: Compute end_ptr = base + limit * element_size
@@ -866,7 +975,53 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
   int end_shift = 0;
   int inserted;
 
-  if (end_offset != 0)
+  if (limit_is_reg)
+  {
+    /* end = src + (R << k) [+ the constant part] */
+    IROperand scaled = limit_reg;
+    if (lim_shift > 0)
+    {
+      int t_vreg = tcc_ir_vreg_alloc_temp(ir);
+      if (t_vreg < 0)
+        return 0;
+      scaled = irop_make_vreg(t_vreg, IROP_BTYPE_INT32);
+      if (insert_instr_at(ir, insert_pos + end_shift, TCCIR_OP_SHL, scaled, limit_reg,
+                          irop_make_imm32(-1, lim_shift, IROP_BTYPE_INT32)) < 0)
+        return 0;
+      end_shift++;
+    }
+    if (insert_instr_at(ir, insert_pos + end_shift, TCCIR_OP_ADD, end_op, end_src, scaled) < 0)
+      return 0;
+    end_shift++;
+    if (end_offset != 0)
+    {
+      if (insert_instr_at(ir, insert_pos + end_shift, TCCIR_OP_ADD, end_op, end_op,
+                          irop_make_imm32(-1, end_offset, IROP_BTYPE_INT32)) < 0)
+        return 0;
+      end_shift++;
+    }
+    if (be_cmp_idx < 0)
+    {
+      /* The header test is the loop's only exit and turns into the pointer
+       * test below; the zero-trip guard it also was goes in front of the
+       * loop: CMP R, #init; JUMPIF <swapped> exit. */
+      int exit_target = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[hdr_jmpif_idx + end_shift]);
+      int gpos = insert_pos + end_shift;
+      if (insert_instr_at(ir, gpos, TCCIR_OP_NOP, null_op, null_op, null_op) < 0 ||
+          insert_instr_at(ir, gpos + 1, TCCIR_OP_NOP, null_op, null_op, null_op) < 0)
+        return 0;
+      if (exit_target >= gpos)
+        exit_target += 2;
+      write_instr_at_nop(ir, gpos, TCCIR_OP_CMP, null_op, limit_reg,
+                         irop_make_imm32(-1, iv->init_val, IROP_BTYPE_INT32));
+      write_instr_at_nop(ir, gpos + 1, TCCIR_OP_JUMPIF, irop_make_imm32(-1, exit_target, IROP_BTYPE_INT32),
+                         irop_make_imm32(-1, guard_cond, IROP_BTYPE_INT32), null_op);
+      ir->compact_instructions[gpos].line_num = ir->compact_instructions[hdr_cmp_idx + end_shift + 2].line_num;
+      ir->compact_instructions[gpos + 1].line_num = ir->compact_instructions[gpos].line_num;
+      end_shift += 2;
+    }
+  }
+  else if (end_offset != 0)
   {
     IROperand offset_op = irop_make_imm32(-1, end_offset, IROP_BTYPE_INT32);
     inserted = insert_instr_at(ir, insert_pos, TCCIR_OP_ADD, end_op, end_src, offset_op);
@@ -924,7 +1079,15 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
      * be NOP'd away. If the pre-test is the ONLY loop exit test (no back-edge CMP),
      * we must keep it and replace with pointer comparison — NOP'ing it would make
      * the loop infinite. */
-    if (be_cmp_idx >= 0)
+    if (be_cmp_idx >= 0 && limit_is_reg)
+    {
+      /* The guard stays a signed test, now of R against the initial value. */
+      IRQuadCompact *hdr_cmp_q = &ir->compact_instructions[hdr_cmp_idx];
+      tcc_ir_op_set_src1(ir, hdr_cmp_q, limit_reg);
+      tcc_ir_op_set_src2(ir, hdr_cmp_q, irop_make_imm32(-1, iv->init_val, IROP_BTYPE_INT32));
+      tcc_ir_op_set_src1(ir, &ir->compact_instructions[hdr_jmpif_idx], irop_make_imm32(-1, guard_cond, IROP_BTYPE_INT32));
+    }
+    else if (be_cmp_idx >= 0)
     {
       /* Back-edge test exists. Check if the pre-test can be constant-folded away.
        * The header tests: if (iv_init <cond> limit) goto exit
@@ -967,6 +1130,25 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
         IROperand hdr_new_cond = irop_make_imm32(-1, hdr_unsigned_cond, IROP_BTYPE_INT32);
         tcc_ir_op_set_src1(ir, hdr_jmp_q, hdr_new_cond);
       }
+    }
+  }
+
+  /* The extra guards (all before insert_pos, so not shifted). */
+  for (int g = 0; g < neg; g++)
+  {
+    IRQuadCompact *gq = &ir->compact_instructions[eg_cmp[g]];
+    IRQuadCompact *gj = &ir->compact_instructions[eg_jmp[g]];
+    if (limit_is_reg)
+    {
+      int g_tok = (int)tcc_ir_op_src1_imm(ir, gj);
+      tcc_ir_op_set_src1(ir, gq, limit_reg);
+      tcc_ir_op_set_src2(ir, gq, irop_make_imm32(-1, iv->init_val, IROP_BTYPE_INT32));
+      tcc_ir_op_set_src1(ir, gj, irop_make_imm32(-1, sr_swap_cond(g_tok), IROP_BTYPE_INT32));
+    }
+    else
+    {
+      gq->op = TCCIR_OP_NOP;
+      gj->op = TCCIR_OP_NOP;
     }
   }
 

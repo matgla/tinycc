@@ -105,3 +105,5 @@ No test locks the call boundary itself: that needs items 1-2.
 - **Full inlining at hot/constant-length sites** (item 1): an LLVM-like budget for a ~100-op
   body when `b.len` is a constant or the site is in a loop.
 - **Shrink-wrap** callee-saved pushes past early exits that use none (item 3).
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: needs features that do not exist: guard-prefix inlining / outlining and a hot-site inlining budget in backend/generators/function.c (ir_body_is_small_predicate, func_auto_inline) plus shrink-wrapping in the RA; a design question, not a fix.)

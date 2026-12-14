@@ -4,5 +4,11 @@
 #include "../frontend/gen/sym/symtab.c"
 #undef PARAMS_HDR
 #undef PARAMS_SELF_REF
+#undef PARK_C
+#undef PARK_OK0
+#undef PARK_OKGE
+#undef PARK_OUTMAYBE
+#undef PARK_QCONST
 #undef PARK_SCOPED
+#undef PARK_SEL
 #undef PARK_VOLATILE

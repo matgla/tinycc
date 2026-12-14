@@ -243,7 +243,10 @@ static int ir_gen_mla_fusion(IROptCtx *ctx, int i)
     }
   }
 
-  if (!mul_q)
+  /* ir_opt_du_def() gives only the last def: a vreg with a second definition
+   * (the other arm of an if/else, say) must not be fused, or that arm's value
+   * is lost at the join. */
+  if (!mul_q || !ir_opt_du_is_single_def(du, mul_result_vr))
     return 0;
 
   if (irop_get_tag(accum_op) == IROP_TAG_SYMREF || irop_get_tag(add_dest) == IROP_TAG_SYMREF ||

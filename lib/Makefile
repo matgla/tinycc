@@ -64,7 +64,9 @@ $(Cbc)COMMON_O += bcheck.o
 EXTRA_O = runmain.o bt-exe.o bt-dll.o bt-log.o bcheck.o
 
 OBJ-i386 = $(I386_O) $(LIN_O)
-OBJ-x86_64 = $(X86_64_O) va_list.o $(LIN_O)
+# x86_64 (docs/plans/x86_64_target.md): the atomics are upstream's (lock
+# cmpxchg inline asm), yasc.o is the dialect's run time (error_name)
+OBJ-x86_64 = libtcc1.o builtin.o x86_64_aeabi.o x86_64_libgcc.o x86_64_vsum.o va_list.o stdatomic.o atomic.o yasc.o $(LIN_O)
 OBJ-x86_64-osx = $(X86_64_O) va_list.o $(OSX_O)
 OBJ-i386-win32 = $(I386_O) chkstk.o $(WIN_O)
 OBJ-x86_64-win32 = $(X86_64_O) chkstk.o $(WIN_O)
@@ -77,7 +79,7 @@ OBJ-arm-vfp = $(OBJ-arm)
 OBJ-arm-eabi = $(OBJ-arm)
 OBJ-arm-eabihf = $(OBJ-arm)
 OBJ-arm-wince = $(ARM_O) $(WIN_O)
-OBJ-armv8m = libtcc1.o alloca.o armeabi.o armeabi_divmod.o va_list.o builtin.o arm_string.o arm_mem.o arm_copystub.o armv8m_atomic.o yasc.o
+OBJ-armv8m = libtcc1.o alloca.o armeabi.o armeabi_divmod.o va_list.o builtin.o arm_string.o arm_mem.o arm_copystub.o armv8m_atomic.o yasc.o fortify_printf.o ssp.o ubsan.o
 OBJ-riscv64 = $(RISCV64_O) $(LIN_O)
 
 OBJ-extra = $(filter $(EXTRA_O),$(OBJ-$T))
@@ -90,6 +92,8 @@ ALL = $(addprefix $(TOP)/,$(X)libtcc1.a $(OBJ-extra))
 # scripts/stack_usage.py -- one `object NAME` section per member.  The
 # objects are the same with and without it.
 ifeq ($T,armv8m)
+# The helpers (__tcc_strlen, __tcc_strncmp, ...) run in every program's inner loops.
+XFLAGS += -O2
 XFLAGS += -fcallgraph-info=su
 ALL += $(TOP)/$(X)libtcc1.ci
 endif
@@ -121,6 +125,11 @@ $(X)builtin.o : XFLAGS += -mno-sb-relative-got
 # The user runtime: no exclusives, which never succeed in the RP2350's PSRAM (see
 # armv8m_atomic.S).  The kernel assembles its own copy with them.
 $(X)armv8m_atomic.o : XFLAGS += -DTCC_ATOMICS_PLAIN
+# ssp.c reads its guard through the GOT, so it is the same case as builtin.c's
+# chk_calls: a program's GOT is bigger than libtcc1's own slots and comes first.
+$(X)ssp.o : XFLAGS += -mno-sb-relative-got
+# ubsan.c: the static table of check kinds and the string literals, the same
+$(X)ubsan.o : XFLAGS += -mno-sb-relative-got
 endif
 # includes tccrun.c, $(TOP) for config.h  (tccrun.c prerequisite via $(TCC))
 $(TOP)/bt-exe.o : XFLAGS += -I$(TOP)

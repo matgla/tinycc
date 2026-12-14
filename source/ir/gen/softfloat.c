@@ -104,7 +104,7 @@ int ir_put_soft_call_fpu_if_needed(TCCIRState *ir, TccIrOp op, SValue *src1, SVa
   case TCCIR_OP_FMAX:
     /* single precision only: vminnm.f64 needs a double-precision FPU, and
      * on the RP2350 doubles are the DCP's.  -mfloat-abi=soft: no FPU code */
-    if (!is64bit && fpu->has_fminmax && tcc_state->float_abi != ARM_SOFT_FLOAT)
+    if (!is64bit && fpu->has_fminmax && !TCC_FP_ABI_SOFT(tcc_state))
       return 0;
     break;
   case TCCIR_OP_FCMP:

@@ -258,7 +258,7 @@ int g_debug_current_op = -1;
 int resolve_chain_base(TCCIRState *ir, int ci, uint32_t exclude_regs, ScratchRegAlloc *out_scratch,
                               int *used_scratch)
 {
-  int depth = ir->captured_chain_depths[ci];
+  int depth = ir->captures[ci].chain_depth;
   if (depth <= 1)
   {
     *used_scratch = 0;
@@ -325,6 +325,43 @@ thumb_opcode thumb_call_imm_handler(thumb_imm_handler_t fn, uint32_t rd, uint32_
     return th_orn_imm(rd, rn, imm, flags, encoding);
   /* Unreachable for known handlers — fallback to direct call. */
   return fn(rd, rn, imm, flags, encoding);
+}
+
+/* The same operation through its complementary immediate, for a constant the
+ * handler's own encodings cannot take: ADD #k is SUB #-k, CMP #k is CMN #-k,
+ * ADC #k is SBC #~k, ORR #k is ORN #~k, AND #k is BIC #~k.  Without it the
+ * constant came from the literal pool: gsm's saturating `x - MIN_WORD`
+ * (SUB #0xffff8000 = ADD #32768) loaded it 27 million times.
+ *
+ * Flags: ADD/SUB and CMP/CMN of k and -k set N, Z, C and V alike for every k
+ * but 0 and INT_MIN (x - k and x + (2^32 - k) carry out exactly when x >= k),
+ * and ADC/SBC compute the same sum, so those may set flags.  ORN and BIC take
+ * C from the other immediate's expansion, so they are used only when the flags
+ * are not wanted.  Returns size 0 when there is no such form. */
+thumb_opcode thumb_call_imm_handler_alt(thumb_imm_handler_t fn, uint32_t rd, uint32_t rn, uint32_t imm,
+                                        thumb_flags_behaviour flags, thumb_enforce_encoding encoding)
+{
+  const thumb_opcode none = {0};
+  if (imm != 0 && imm != 0x80000000u)
+  {
+    if (fn == th_add_imm)
+      return th_sub_imm(rd, rn, -imm, flags, encoding);
+    if (fn == th_sub_imm)
+      return th_add_imm(rd, rn, -imm, flags, encoding);
+    if (fn == th_cmp_imm_handler)
+      return th_cmn_imm(rn, -imm, flags, encoding);
+  }
+  if (fn == th_adc_imm)
+    return th_sbc_imm(rd, rn, ~imm, flags, encoding);
+  if (fn == th_sbc_imm)
+    return th_adc_imm(rd, rn, ~imm, flags, encoding);
+  if (flags == FLAGS_BEHAVIOUR_SET)
+    return none;
+  if (fn == th_orr_imm)
+    return th_orn_imm(rd, rn, ~imm, flags, encoding);
+  if (fn == th_and_imm)
+    return th_bic_imm(rd, rn, ~imm, flags, encoding);
+  return none;
 }
 
 /* Phase-3 per-instruction scratch constraint counters.
@@ -680,7 +717,9 @@ int mach_ensure_imm_or_reg(MachineCodegenContext *ctx, const MachineOperand *op,
   {
     const uint32_t imm_val = (uint32_t)op->u.imm.val;
     if (ot(thumb_call_imm_handler(imm_handler, (uint32_t)dest_reg, (uint32_t)src1_reg, imm_val, flags,
-                                  ENFORCE_ENCODING_NONE)))
+                                  ENFORCE_ENCODING_NONE)) ||
+        ot(thumb_call_imm_handler_alt(imm_handler, (uint32_t)dest_reg, (uint32_t)src1_reg, imm_val, flags,
+                                      ENFORCE_ENCODING_NONE)))
     {
       *imm_emitted = true;
       return PREG_REG_NONE;
@@ -3427,7 +3466,7 @@ ST_FUNC void arm_get_eabi_attrs(struct TCCState *s, ArmEabiAttrs *out)
 ST_FUNC void arm_init(struct TCCState *s)
 {
   tcc_ir_ssa_opt_arm_register();
-  arm_target_init(s->march_str, arm_fpu_type_to_mfpu_str(s->fpu_type), NULL, 0);
+  arm_target_init(s->march_str, arm_fpu_type_to_mfpu_str(s->fpu_type), s->mcpu_str, 0);
 
   float_type.t = VT_FLOAT;
   double_type.t = VT_DOUBLE;

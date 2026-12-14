@@ -429,6 +429,13 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
   if (TCC_OPT(tcc_state, opt_dead_store) && !tcc_state->ir_late_reopt_phase)
     tcc_ir_collect_tu_static_reads_preopt(ir);
 
+  /* `return A op self(args)` and `return self(args)` as a loop -- at the
+   * top level and in the frontend's one-level self-expansions -- before any
+   * pass moves the code they were recorded at (infinite_self_recursion.c). */
+  if (!tcc_state->ir_late_reopt_phase && tcc_ir_opt_tail_recursion(ir, sym))
+    DUMP_IR_AFTER_PASS(ir, "tail_recursion");
+  ir->nb_self_exp = 0;
+
   /* Each switch's dispatch in front of its case bodies, before any pass
    * reads the layout. */
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("switch_head") && tcc_ir_opt_switch_head(ir))

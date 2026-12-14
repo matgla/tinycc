@@ -316,6 +316,20 @@ void tcc_gen_machine_smull_mop(MachineOperand src1, MachineOperand src2, Machine
   cgstub_record("smull_mop", (TccIrOp)-1, dest, src1, src2);
 }
 
+/* 0: the unit build never selects SMUL<x><y>, so its IR expectations stay put. */
+int tcc_machine_has_smulxy(void)
+{
+  return 0;
+}
+
+void tcc_gen_machine_smulxy_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                                int halves)
+{
+  (void)accum;
+  (void)halves;
+  cgstub_record("smulxy_mop", (TccIrOp)-1, dest, src1, src2);
+}
+
 /* 0: the unit build never fuses UMAAL, so its IR expectations stay put. */
 int tcc_machine_has_umaal(void)
 {
@@ -326,6 +340,19 @@ void tcc_gen_machine_umaal_mop(MachineOperand src1, MachineOperand src2, Machine
 {
   (void)accum;
   cgstub_record("umaal_mop", (TccIrOp)-1, dest, src1, src2);
+}
+
+/* 0: the unit build never fuses a float multiply-add (ra:fma). */
+int tcc_machine_has_ffma(void)
+{
+  return 0;
+}
+
+void tcc_gen_machine_fma_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                             TccIrOp op)
+{
+  (void)accum;
+  cgstub_record("fma_mop", op, dest, src1, src2);
 }
 
 int tcc_gen_machine_mlal_accum_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
@@ -717,6 +744,31 @@ int thumb_build_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, i
   return argc;
 }
 
+/* codegen.c reaches both through the machine interface (arm-thumb-callsite.c) */
+void tcc_gen_machine_call_layout_abi_flags(TCCAbiCallLayout *layout, struct Sym *sym)
+{
+  thumb_call_layout_abi_flags(layout, sym);
+}
+
+int tcc_gen_machine_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, int argc_hint,
+                                        TCCAbiCallLayout *layout)
+{
+  return thumb_build_call_layout_from_ir(ir, call_idx, call_id, argc_hint, layout, NULL, NULL);
+}
+
+/* From arm-thumb-alu.c: no SETIF is fused into the OR that reads it, so the
+ * mop is never asked for. */
+int tcc_gen_machine_can_or_flag(MachineOperand x, MachineOperand dest)
+{
+  (void)x; (void)dest;
+  return 0;
+}
+
+void tcc_gen_machine_or_flag_mop(MachineOperand x, MachineOperand dest, int cond_code)
+{
+  (void)x; (void)dest; (void)cond_code;
+}
+
 /* ============================================================================
  * Prologue / epilogue
  * ============================================================================ */
@@ -994,11 +1046,10 @@ void tcc_gen_machine_restore_chain(void)
   cgstub_record("restore_chain", (TccIrOp)-1, CGSTUB_NO_OP, CGSTUB_NO_OP, CGSTUB_NO_OP);
 }
 
-void tcc_gen_machine_init_chain_slot(IROperand src1, int level)
+void tcc_gen_machine_init_trampoline_mop(MachineOperand dest, IROperand target, int64_t packed)
 {
-  (void)level;
-  cgstub_push("init_chain_slot", (TccIrOp)-1, MACH_OP_NONE, -1, MACH_OP_NONE, irop_get_vreg(src1), MACH_OP_NONE, -1,
-             0, 0);
+  cgstub_push("init_trampoline", (TccIrOp)-1, dest.kind, dest.vreg, MACH_OP_NONE, irop_get_vreg(target), MACH_OP_NONE,
+              -1, (int)(packed & 0xff), (int)(packed >> 8));
 }
 
 /* ============================================================================
@@ -1110,8 +1161,9 @@ void tcc_debug_prolog_epilog(TCCState *s1, int value)
  * an accidental hit is visible in the call log rather than silently ignored. */
 void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
                          uint8_t *clobber_regs, const uint8_t *reserved_regs, const char *asm_str, int asm_len,
-                         int must_subst)
+                         int must_subst, int out_join)
 {
+  (void)out_join;
   (void)operands;
   (void)nb_operands;
   (void)nb_outputs;
@@ -1245,4 +1297,50 @@ void greloca(Section *s, Sym *sym, unsigned long offset, int type, addr_t addend
   (void)offset;
   (void)type;
   (void)addend;
+}
+
+/* arm-thumb-asm.c (#included by test_arm_thumb_asm.c) splits a 64-bit operand
+ * with these; the real ones live in arm-thumb-alu.c, which this binary does not
+ * link.  Same arithmetic, without the register-pair check. */
+MachineOperand mach_make_lo_half(const MachineOperand *op)
+{
+  MachineOperand lo = *op;
+  lo.is_64bit = false;
+  if (lo.kind == MACH_OP_REG)
+    lo.u.reg.r1 = -1;
+  return lo;
+}
+
+MachineOperand mach_make_hi_half(const MachineOperand *op)
+{
+  MachineOperand hi = *op;
+  hi.is_64bit = false;
+  switch (hi.kind)
+  {
+  case MACH_OP_REG:
+    hi.u.reg.r0 = op->u.reg.r1;
+    hi.u.reg.r1 = -1;
+    break;
+  case MACH_OP_SPILL:
+    hi.u.spill.offset += 4;
+    break;
+  case MACH_OP_IMM:
+    hi.u.imm.val = (int64_t)(int32_t)(uint32_t)((uint64_t)op->u.imm.val >> 32);
+    break;
+  case MACH_OP_PARAM_STACK:
+    hi.u.param.offset += 4;
+    break;
+  case MACH_OP_CHAIN_REL:
+    hi.u.chain.offset += 4;
+    break;
+  case MACH_OP_SYMBOL:
+    hi.u.sym.addend += 4;
+    break;
+  case MACH_OP_FRAME_ADDR:
+    hi.u.frame.offset += 4;
+    break;
+  default:
+    break;
+  }
+  return hi;
 }

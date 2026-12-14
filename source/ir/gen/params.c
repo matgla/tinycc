@@ -35,17 +35,18 @@ void tcc_ir_params_add(TCCIRState *ir, CType *func_type)
   /* Hard-float: a non-variadic function receives its float parameters in VFP
    * registers (s0..s15), matching the caller's placement.  A variadic function
    * uses the base (GPR) standard for every parameter. */
-  call_layout.hard_float = (tcc_state && tcc_state->float_abi == ARM_HARD_FLOAT);
+  call_layout.hard_float = (tcc_state && TCC_FP_ARGS_IN_FP_REGS(tcc_state));
   call_layout.is_variadic = variadic;
 
   /* Set up local variable area - variadic functions need extra space */
   loc = variadic ? -28 : 0;
   func_vc = 0;
-  /* The incoming static chain is saved at frame top - 4 (the prologue, and
-   * every chain reload after a call, use that fixed slot): reserve it before
-   * any parameter home, the sret pointer's included, takes it. */
-  if (ir->has_static_chain && loc > -4)
-    loc = -4;
+  /* The incoming static chain is saved at frame top - PTR_SIZE (the
+   * prologue, and every chain reload after a call, use that fixed slot):
+   * reserve it before any parameter home, the sret pointer's included, takes
+   * it. */
+  if (ir->has_static_chain && loc > -PTR_SIZE)
+    loc = -PTR_SIZE;
 
   /* Handle hidden sret pointer for struct/complex returns (none for one
    * returned in r0/r1, gfunc_regpair_ret) */
@@ -66,6 +67,13 @@ void tcc_ir_params_add(TCCIRState *ir, CType *func_type)
 
   /* Process function parameters */
   tcc_ir_params_process_arguments(ir, sym_first(sym), &call_layout);
+#ifdef TCC_TARGET_X86_64
+  /* What va_start needs (__tcc_va_start in the backend): the classifier's
+   * counters, the sret pointer's rdi included. */
+  ir->named_arg_reg_bytes = 8 * call_layout.next_reg;
+  ir->named_arg_stack_bytes = call_layout.next_stack_off;
+  ir->named_arg_fp_regs = call_layout.vfp_used;
+#endif
 
   tcc_abi_call_layout_deinit(&call_layout);
 }
@@ -191,8 +199,28 @@ void tcc_ir_param_abi_desc(CType *type, TCCAbiArgDesc *desc)
     desc->size = (uint32_t)size;
     /* Use AAPCS natural alignment (based on member types) for register
      * double-word alignment rule (even-register requirement). */
+#ifdef TCC_TARGET_X86_64
+    /* SysV: the declared alignment (an aligned(32) struct's stack slot is
+     * 32-aligned), as the caller's x86_64-gen.c arg_desc has it */
+    desc->alignment = (uint8_t)align;
+#else
     int aapcs_align = ctype_aapcs_alignment(type);
-    desc->alignment = (uint8_t)(aapcs_align < align ? aapcs_align : align);
+    int arg_align = aapcs_align < align ? aapcs_align : align;
+    /* The descriptor field is uint8_t and AAPCS only distinguishes "at least
+     * 8" from less (the even-register rule fires at 8, the NSAA rounding caps
+     * at 8), so clamp before the cast: a type aligned to 256 or more (e.g.
+     * _Alignas(256)) must not truncate to 0 and be placed as 4-aligned. */
+    if (arg_align > 8)
+      arg_align = 8;
+    desc->alignment = (uint8_t)arg_align;
+#endif
+  }
+  else if (TYPE_IS_X87_LDOUBLE(type->t))
+  {
+    /* SysV X87 / COMPLEX_X87: always memory, 16-aligned */
+    desc->kind = TCC_ABI_ARG_STRUCT_BYVAL;
+    desc->size = (uint32_t)size;
+    desc->alignment = 16;
   }
   else if (type->t & VT_COMPLEX)
   {
@@ -217,13 +245,30 @@ void tcc_ir_param_abi_desc(CType *type, TCCAbiArgDesc *desc)
 
   /* Scalar float/double only: complex is passed as a composite (see above), so
    * it must not be diverted into the VFP argument bank. */
-  desc->is_float = (is_float(type->t) && !(type->t & VT_COMPLEX) && (type->t & VT_BTYPE) != VT_STRUCT) ? 1 : 0;
+  desc->is_float = (is_float(type->t) && !(type->t & VT_COMPLEX) && (type->t & VT_BTYPE) != VT_STRUCT &&
+                    !TYPE_IS_X87_LDOUBLE(type->t)) ? 1 : 0;
   if (!desc->is_float)
   {
     int hfa_base;
     desc->hfa_count = (uint8_t)gfunc_hfa(type, &hfa_base);
     desc->hfa_base = (uint8_t)hfa_base;
   }
+#ifdef TCC_TARGET_X86_64
+  /* SysV: a small struct's eightbyte classes, in the HFA fields (x86_64.c) */
+  if ((type->t & VT_BTYPE) == VT_STRUCT)
+  {
+    int sse_mask;
+    desc->hfa_count = (uint8_t)x86_64_struct_eightbytes(type, &sse_mask);
+    desc->hfa_base = (uint8_t)sse_mask;
+  }
+  else if ((type->t & VT_COMPLEX) && size <= 16 && !TYPE_IS_X87_LDOUBLE(type->t))
+  {
+    /* _Complex float / double: SSE eightbytes (xmm, or two); an integer
+     * complex: INTEGER ones (GPRs) */
+    desc->hfa_count = (uint8_t)((size + 7) / 8);
+    desc->hfa_base = (uint8_t)(is_float(type->t) ? 3 : 0);
+  }
+#endif
 }
 
 /* The core-register moves that turn the arguments of a call with a hidden
@@ -237,7 +282,7 @@ int tcc_ir_params_sret_shift_moves(Sym *func_ref, uint8_t *src, uint8_t *dst, in
   int n = 0, arg_index = 0;
   memset(&with_sret, 0, sizeof(with_sret));
   memset(&without, 0, sizeof(without));
-  with_sret.hard_float = without.hard_float = (tcc_state && tcc_state->float_abi == ARM_HARD_FLOAT);
+  with_sret.hard_float = without.hard_float = (tcc_state && TCC_FP_ARGS_IN_FP_REGS(tcc_state));
   with_sret.is_variadic = without.is_variadic = func_ref->f.func_type == FUNC_ELLIPSIS;
   with_sret.next_reg = 1;
   for (Sym *p = sym_first(func_ref); p && n >= 0; p = p->next, arg_index++)
@@ -384,6 +429,50 @@ void tcc_ir_params_process_struct(TCCIRState *ir, Sym *sym, CType *type, int siz
     type = &qual_type;
   }
 
+#ifdef TCC_TARGET_X86_64
+  if (loc_info->kind == TCC_ABI_LOC_REG)
+  {
+    /* SysV: one register per eightbyte, a GPR or an xmm (X86_LOC_EB): one
+     * PARAM vreg each, stored into a local home rounded up to eightbytes.  A
+     * 4-byte tail eightbyte moves as an int / a float, so a field read the
+     * forwarding passes match against the store has its width. */
+    const int slot_size = tcc_abi_align_up_int(size, 8);
+    loc = (loc - slot_size) & -(slot_align < 8 ? 8 : slot_align);
+    const int struct_slot = loc;
+    for (int e = 0; e < loc_info->reg_count; ++e)
+    {
+      const int eb = X86_LOC_EB(*loc_info, e);
+      const int sse = (eb & X86_LOC_EB_SSE) != 0;
+      const int narrow = size - 8 * e <= 4;
+      const int vr = tcc_ir_get_vreg_param(ir);
+      if (sse)
+        tcc_ir_set_float_type(ir, vr, 1, !narrow);
+      else if (!narrow)
+        tcc_ir_set_llong_type(ir, vr);
+      IRLiveInterval *iv = tcc_ir_vreg_live_interval(ir, vr);
+      if (iv)
+      {
+        iv->incoming_reg0 = sse ? LS_VFP_REG_BASE + (eb & X86_LOC_EB_REG) : (eb & X86_LOC_EB_REG);
+        iv->incoming_reg1 = -1;
+      }
+      SValue src, dst;
+      memset(&src, 0, sizeof(src));
+      memset(&dst, 0, sizeof(dst));
+      src.type.t = sse ? (narrow ? VT_FLOAT : VT_DOUBLE) : (narrow ? VT_INT : VT_LLONG);
+      src.vr = vr;
+      dst.type = src.type;
+      dst.r = VT_LOCAL | VT_LVAL;
+      dst.vr = -1;
+      dst.c.i = struct_slot + 8 * e;
+      tcc_ir_put(ir, TCCIR_OP_STORE, &src, NULL, &dst);
+    }
+    int v = sym->v & ~SYM_FIELD;
+    if (!v)
+      v = anon_sym++;
+    sym_push(v, type, VT_LVAL | VT_LOCAL, struct_slot);
+    return;
+  }
+#endif
   if (loc_info->kind == TCC_ABI_LOC_REG)
   {
     /* Struct passed in registers - spill to local home */

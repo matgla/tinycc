@@ -35,7 +35,7 @@ int tcc_ir_opt_small_global_memset_to_store(TCCIRState *ir)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int is_aeabi = strcmp(name, "__aeabi_memset") == 0;

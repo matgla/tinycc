@@ -1,0 +1,7 @@
+ts 3 250000000
+ts -1 123000
+umull_lo 131073 1
+smull_lo -21 2
+umull_hi 1 4294967294
+pack 31 102
+pack_swapped 7 9

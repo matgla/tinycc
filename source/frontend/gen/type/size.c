@@ -73,7 +73,7 @@ int compute_aapcs_natural_alignment(const CType *type)
 #endif
 
 /* return type size as known at compile time. Put alignment at 'a' */
-ST_FUNC int type_size(const CType *type, int *a)
+ST_FUNC tcc_size_t type_size(const CType *type, int *a)
 {
   Sym *s;
   int bt;
@@ -87,6 +87,11 @@ ST_FUNC int type_size(const CType *type, int *a)
     {
       *a = 4;   /* Alignment of float */
       return 8; /* 2 x 4 bytes */
+    }
+    else if (TYPE_IS_X87_LDOUBLE(bt))
+    {
+      *a = LDOUBLE_ALIGN;
+      return 2 * LDOUBLE_SIZE;
     }
     else if (bt == VT_DOUBLE || bt == VT_LDOUBLE)
     {
@@ -109,6 +114,8 @@ ST_FUNC int type_size(const CType *type, int *a)
   if (bt == VT_STRUCT)
   {
     /* struct/union */
+    if (type->ref->c < 0) /* maybe another module's tag completes it */
+      yasc_tag_complete((CType *)type);
     s = type->ref;
     *a = s->r;
     return s->c;
@@ -117,7 +124,7 @@ ST_FUNC int type_size(const CType *type, int *a)
   {
     if (type->t & VT_ARRAY)
     {
-      int ts;
+      tcc_size_t ts;
       s = type->ref;
       ts = type_size(&s->type, a);
       if (ts < 0 && s->c < 0)
@@ -154,7 +161,7 @@ ST_FUNC int type_size(const CType *type, int *a)
     *a = 4;
     return 4;
   }
-  else if (bt == VT_SHORT)
+  else if (bt == VT_SHORT || bt == VT_HALF || bt == VT_BF16)
   {
     *a = 2;
     return 2;
@@ -175,36 +182,104 @@ ST_FUNC int type_size(const CType *type, int *a)
   return 0;
 }
 
+/* Alignment of the elements of VLA type `type`: those of its innermost
+ * element type (`int[n][m]` aligns as int).  A VLA type itself is a pointer
+ * to type_size, so a VLA of VLAs took the pointer's alignment. */
+int vla_elem_align(CType *type)
+{
+  int a;
+  while (type->t & VT_VLA)
+    type = &type->ref->type;
+  type_size(type, &a);
+  return a;
+}
+
+/* Push the byte offset of field `target` in a struct with VLA members, as
+ * known at run time: the fields are walked in order, each aligned and its
+ * size (a VLA's from its runtime size slot) added.  With target NULL it is
+ * the struct's size: past the last field, aligned to the struct. */
+void vpush_vla_struct_offset(CType *struct_type, Sym *target)
+{
+  Sym *f;
+  vpushi(0);
+  for (f = sym_first(struct_type->ref); f; f = f->next)
+  {
+    int f_align, f_size;
+    if (f->type.t & VT_VLA)
+    {
+      f_size = 0; /* determined at runtime */
+      f_align = vla_elem_align(&f->type);
+    }
+    else
+    {
+      f_size = type_size(&f->type, &f_align);
+      if (f_size < 0)
+        f_size = 0;
+    }
+    /* honour explicit alignment attribute on the field */
+    if (f->a.aligned)
+    {
+      int ea = 1 << (f->a.aligned - 1);
+      if (ea > f_align)
+        f_align = ea;
+    }
+    if (f_align > 1)
+    {
+      vpushi(f_align - 1);
+      gen_op('+');
+      vpushi(~(f_align - 1));
+      gen_op('&');
+    }
+    if (f == target)
+      return;
+    if (f->type.t & VT_VLA)
+      vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, f->type.ref->c);
+    else
+      vpushi(f_size);
+    gen_op('+');
+  }
+  if (struct_type->ref->r > 1) /* the struct's alignment (struct_layout) */
+  {
+    vpushi(struct_type->ref->r - 1);
+    gen_op('+');
+    vpushi(~(struct_type->ref->r - 1));
+    gen_op('&');
+  }
+}
+
 /* push type size as known at runtime time on top of value stack. Put
    alignment at 'a' */
 void vpush_type_size(CType *type, int *a)
 {
   if (type->t & VT_VLA)
   {
-    type_size(&type->ref->type, a);
-    vset(&int_type, VT_LOCAL | VT_LVAL, type->ref->c);
+    *a = vla_elem_align(type);
+    vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, type->ref->c);
   }
   else if (struct_has_vla_member(type))
   {
-    /* Struct with inline VLA member(s): total size = fixed_component +
-       sum of all VLA field runtime byte sizes.  The fixed_component
-       (type->ref->c) already includes all non-VLA field sizes with
-       correct alignment padding from struct_layout(). */
-    Sym *f;
-    int fixed = type_size(type, a);
-    vpushs(fixed);
-    for (f = sym_first(type->ref); f; f = f->next)
+    /* Struct with inline VLA member(s): its size at run time, the members
+       laid out with their alignment and the tail padded (adding the VLA
+       sizes to the fixed part missed both) */
+    type_size(type, a);
+    if (type->ref->type.t == VT_UNION)
     {
-      if (f->type.t & VT_VLA)
-      {
-        vset(&int_type, VT_LOCAL | VT_LVAL, f->type.ref->c);
-        gen_op('+');
-      }
+      /* a union: the largest member, VLA members by their runtime size */
+      Sym *f;
+      vpushs(type->ref->c);
+      for (f = sym_first(type->ref); f; f = f->next)
+        if (f->type.t & VT_VLA)
+        {
+          vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, f->type.ref->c);
+          gen_op('+');
+        }
     }
+    else
+      vpush_vla_struct_offset(type, NULL);
   }
   else
   {
-    int size = type_size(type, a);
+    tcc_size_t size = type_size(type, a);
     if (size < 0)
       tcc_error("unknown type size");
     vpushs(size);

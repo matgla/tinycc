@@ -432,6 +432,12 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
 
   pushed_registers = registers_to_push;
 
+  /* The incoming static chain, IP -> R10: the push above holds the caller's
+   * R10, and nothing before this point uses IP. */
+  if (ir && ir->has_static_chain)
+    ot_check(th_mov_reg(architecture_config.static_chain_reg, R_IP, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                        THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false));
+
   // allocate stack space for local variables
   /* Variadic save area is reserved in the IR stack layout (loc bias). */
 

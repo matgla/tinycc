@@ -7,9 +7,17 @@
  */
 #include <stdio.h>
 
+/* The address goes through an integer shifted right then left by 4: unsigned
+ * on ILP32 (the shape the ARM fusion matched), pointer-wide on LP64. */
+#if __SIZEOF_POINTER__ == 8
+typedef unsigned long addr_word;
+#else
+typedef unsigned addr_word;
+#endif
+
 static int aligned_value __attribute__((aligned(16))) = 48;
 
-__attribute__((noinline)) static int compare_loaded(int x, unsigned address_hi)
+__attribute__((noinline)) static int compare_loaded(int x, addr_word address_hi)
 {
   return x == *(int *)(address_hi << 4);
 }
@@ -26,7 +34,7 @@ int main(void)
   int value = 3;
   int ok = 1;
 
-  if (!compare_loaded(48, (unsigned)&aligned_value >> 4)) {
+  if (!compare_loaded(48, (addr_word)&aligned_value >> 4)) {
     printf("consumer-deref FAIL\n");
     ok = 0;
   }

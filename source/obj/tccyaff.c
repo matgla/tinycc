@@ -724,7 +724,7 @@ static int tcc_yaff_write_local_relocations(TCCState *s1, FILE *f)
   {
     int rtype = ELFW(R_TYPE)(rel->r_info);
     LOG_YAFF("rel: r_offset=0x%x, type=%d, sym=%d", (unsigned)rel->r_offset, rtype,
-               ELFW(R_SYM)(rel->r_info));
+               (int)ELFW(R_SYM)(rel->r_info));
 
     if (rtype != R_RELATIVE)
       continue;

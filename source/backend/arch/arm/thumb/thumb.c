@@ -35,6 +35,7 @@ static const thop_feat THOP_PROFILE_ARMV6M_CORE = {.t16 = 1};
 
 static const thop_feat THOP_PROFILE_ARMV7M_CORE = {.t16 = 1,
                                                    .t32 = 1,
+                                                   .b_wide = 1,
                                                    .it = 1,
                                                    .mod_imm = 1,
                                                    .movw_movt = 1,
@@ -48,6 +49,7 @@ static const thop_feat THOP_PROFILE_ARMV7M_CORE = {.t16 = 1,
 
 static const thop_feat THOP_PROFILE_ARMV7EM_CORE = {.t16 = 1,
                                                     .t32 = 1,
+                                                    .b_wide = 1,
                                                     .it = 1,
                                                     .mod_imm = 1,
                                                     .movw_movt = 1,
@@ -60,10 +62,11 @@ static const thop_feat THOP_PROFILE_ARMV7EM_CORE = {.t16 = 1,
                                                     .dsp = 1,
                                                     .coproc = 1};
 
-static const thop_feat THOP_PROFILE_ARMV8M_BASE_CORE = {.t16 = 1, .movw_movt = 1, .cbz = 1, .ldaex = 1};
+static const thop_feat THOP_PROFILE_ARMV8M_BASE_CORE = {.t16 = 1, .movw_movt = 1, .cbz = 1, .ldaex = 1, .b_wide = 1};
 
 static const thop_feat THOP_PROFILE_ARMV8M_MAIN_CORE = {.t16 = 1,
                                                         .t32 = 1,
+                                                        .b_wide = 1,
                                                         .it = 1,
                                                         .mod_imm = 1,
                                                         .movw_movt = 1,
@@ -80,6 +83,7 @@ static const thop_feat THOP_PROFILE_ARMV8M_MAIN_CORE = {.t16 = 1,
 
 static const thop_feat THOP_PROFILE_ARMV81M_MAIN_CORE = {.t16 = 1,
                                                          .t32 = 1,
+                                                         .b_wide = 1,
                                                          .it = 1,
                                                          .mod_imm = 1,
                                                          .movw_movt = 1,
@@ -218,6 +222,34 @@ thop_feat thumb_resolve_features(const char *march, const char *mfpu, uint64_t e
     tcc_error("-mcmse requires a mainline or v8-M baseline profile");
 
   return feat;
+}
+
+/* -mcpu=NAME[+ext...]: the -march value of that core -- its architecture with
+   the "+ext" tail kept (the -march parser reads it), written to BUF.  Errors
+   on an unknown core. */
+const char *thumb_march_for_mcpu(const char *mcpu, char *buf, size_t size)
+{
+  static const struct {
+    const char *cpu;
+    const char *arch;
+  } cpus[] = {
+      {"cortex-m0", "armv6-m"},       {"cortex-m0plus", "armv6-m"},   {"cortex-m0+", "armv6-m"},
+      {"cortex-m1", "armv6-m"},       {"cortex-m3", "armv7-m"},       {"cortex-m4", "armv7e-m"},
+      {"cortex-m7", "armv7e-m"},      {"cortex-m23", "armv8-m.base"}, {"cortex-m33", "armv8-m.main"},
+      {"cortex-m35p", "armv8-m.main"}, {"star-mc1", "armv8-m.main"},  {"cortex-m52", "armv8.1-m.main"},
+      {"cortex-m55", "armv8.1-m.main"}, {"cortex-m85", "armv8.1-m.main"},
+  };
+  const char *plus = strchr(mcpu, '+');
+  size_t len = plus ? (size_t)(plus - mcpu) : strlen(mcpu);
+  for (size_t i = 0; i < sizeof(cpus) / sizeof(cpus[0]); i++)
+  {
+    if (strlen(cpus[i].cpu) != len || strncmp(mcpu, cpus[i].cpu, len))
+      continue;
+    snprintf(buf, size, "%s%s", cpus[i].arch, plus ? plus : "");
+    return buf;
+  }
+  tcc_error("unknown -mcpu=%s", mcpu);
+  return NULL;
 }
 
 /* Resolve only the FP-unit feature bits for a given -mfpu / .fpu name.

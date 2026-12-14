@@ -83,16 +83,27 @@ ThumbGenCallSite *thumb_get_call_site_for_id(int call_id)
   return NULL;
 }
 
-/* True when a call targets a soft-float __aeabi_* runtime helper, which returns
- * a float in R0 (soft ABI) even under hard-float — as opposed to a user
- * function, which returns it in s0.  The __aeabi_ namespace is reserved, so the
- * name is an unambiguous signal. */
+/* True when a call targets a runtime helper with the base (soft-float) calling
+ * convention: its float arguments and results are in core registers even under
+ * hard-float, unlike a user function's.  Those are the __aeabi_* helpers (the
+ * namespace is reserved, so the name is an unambiguous signal) and the
+ * conversions to and from the 16-bit float types, which libgcc and lib/fp
+ * define the same way. */
 int thumb_callee_sym_is_aeabi(Sym *sym)
 {
+  static const char *const base_pcs[] = {"__gnu_h2f_ieee", "__gnu_f2h_ieee", "__truncdfhf2",
+                                         "__extendbfsf2",  "__truncsfbf2",   "__truncdfbf2"};
   if (!sym)
     return 0;
   const char *name = get_tok_str(sym->v, NULL);
-  return name && strncmp(name, "__aeabi_", 8) == 0;
+  if (!name || name[0] != '_' || name[1] != '_')
+    return 0;
+  if (strncmp(name, "__aeabi_", 8) == 0)
+    return 1;
+  for (size_t i = 0; i < sizeof base_pcs / sizeof base_pcs[0]; i++)
+    if (strcmp(name, base_pcs[i]) == 0)
+      return 1;
+  return 0;
 }
 
 /* The argument-placement flags of a call to `sym` (NULL: an indirect call).
@@ -106,6 +117,11 @@ void thumb_call_layout_abi_flags(TCCAbiCallLayout *layout, Sym *sym)
 {
   layout->hard_float = (tcc_state && tcc_state->float_abi == ARM_HARD_FLOAT) && !thumb_callee_sym_is_aeabi(sym);
   layout->is_variadic = sym && sym->type.ref && sym->type.ref->f.func_type == FUNC_ELLIPSIS;
+}
+
+ST_FUNC void tcc_gen_machine_call_layout_abi_flags(TCCAbiCallLayout *layout, struct Sym *sym)
+{
+  thumb_call_layout_abi_flags(layout, sym);
 }
 
 /* Build ABI call layout from IR instructions for a given call_id.
@@ -237,7 +253,15 @@ int thumb_build_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, i
              * __attribute__((aligned)) on the struct). This determines
              * register alignment (even-register rule for 8-byte aligned). */
             int aapcs_align = irop_aapcs_alignment(src1_irop);
-            arg_descs[param_idx].alignment = (uint8_t)(aapcs_align < align ? aapcs_align : align);
+            int arg_align = aapcs_align < align ? aapcs_align : align;
+            /* The descriptor field is uint8_t and AAPCS only distinguishes
+             * "at least 8" from less (the even-register rule fires at 8, the
+             * NSAA rounding caps at 8), so clamp before the cast: a type
+             * aligned to 256 or more (e.g. _Alignas(256)) must not truncate
+             * to 0 and be placed as 4-aligned. */
+            if (arg_align > 8)
+              arg_align = 8;
+            arg_descs[param_idx].alignment = (uint8_t)arg_align;
           }
           else if (src1_irop.is_complex)
           {
@@ -328,4 +352,10 @@ cleanup_error:
     layout->locs = NULL;
   }
   return -1;
+}
+
+ST_FUNC int tcc_gen_machine_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, int argc_hint,
+                                                TCCAbiCallLayout *layout)
+{
+  return thumb_build_call_layout_from_ir(ir, call_idx, call_id, argc_hint, layout, NULL, NULL);
 }

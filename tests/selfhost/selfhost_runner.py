@@ -4,6 +4,8 @@ This module is intentionally free of pytest imports so it can be reused from
 scripts or ad-hoc debugging.
 """
 
+import concurrent.futures
+import os
 import re
 import subprocess
 import sys
@@ -90,7 +92,7 @@ def compile_tinycc_source(compiler, sources, include_dirs, output_dir, extra_def
     for d in extra_defines:
         base_cmd.append(f"-D{d}")
 
-    for src in sources:
+    def compile_one(src):
         src = Path(src)
         obj = output_dir / f"{src.stem}.o"
         cmd = base_cmd + [str(src), "-o", str(obj)]
@@ -101,6 +103,14 @@ def compile_tinycc_source(compiler, sources, include_dirs, output_dir, extra_def
             text=True,
             errors="replace",
         )
+        return src, obj, cmd, result
+
+    # One compiler process per source, run side by side: the sources are
+    # independent and a serial loop made this gate the slowest step of the
+    # QEMU-free suites.  The first failure in source order is reported.
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+        done = list(pool.map(compile_one, sources))
+    for src, obj, cmd, result in done:
         if result.returncode != 0:
             raise RuntimeError(
                 f"Self-host compile failed for {src.name}:\n"

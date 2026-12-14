@@ -172,7 +172,7 @@ void tcc_ir_analyze_pure_via_sret(TCCIRState *ir, Sym *func_sym)
         callee_pure |= callee->type.ref->f.func_pure | callee->type.ref->f.func_const;
       if (callee_pure)
         break;
-      const char *name = get_tok_str(callee->v, NULL);
+      const char *name = ir_opt_helper_table_name(callee);
       if (name && tcc_ir_is_pure_aeabi(name))
         break;
       pure = 0;

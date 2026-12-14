@@ -226,6 +226,52 @@ static int lbt_body_profitable(const TCCIRState *ir, int from, int to, int32_t v
   return 1;
 }
 
+/* Does the SHL/MUL at I scale an address -- its result added into a value the
+ * body dereferences (`a <- base ADD t; *a`)?  A multiply of DATA
+ * (`in[i] * scale`) is no addressing mode and costs the access nothing. */
+static int lbt_feeds_address(const TCCIRState *ir, int from, int to, int i)
+{
+  IROperand d = tcc_ir_op_get_dest(ir, &ir->compact_instructions[i]);
+  int32_t t = irop_has_vreg(d) ? irop_get_vreg(d) : -1;
+  if (t < 0 || d.is_lval)
+    return 1;
+  for (int j = from; j <= to; j++)
+  {
+    const IRQuadCompact *aq = &ir->compact_instructions[j];
+    if (aq->op != TCCIR_OP_ADD)
+      continue;
+    if (tcc_ir_op_src1_vreg(ir, aq) != t && tcc_ir_op_src2_vreg(ir, aq) != t)
+      continue;
+    IROperand ad = tcc_ir_op_get_dest(ir, aq);
+    int32_t a = irop_has_vreg(ad) ? irop_get_vreg(ad) : -1;
+    if (a < 0 || ad.is_lval)
+      return 1;
+    for (int k = from; k <= to; k++)
+    {
+      const IRQuadCompact *mq = &ir->compact_instructions[k];
+      if (mq->op == TCCIR_OP_NOP)
+        continue;
+      for (int side = 0; side < 3; side++)
+      {
+        if (side == 0 ? !irop_config[mq->op].has_dest
+                      : side == 1 ? !irop_config[mq->op].has_src1 : !irop_config[mq->op].has_src2)
+          continue;
+        IROperand o = side == 0 ? tcc_ir_op_get_dest(ir, mq)
+                                : side == 1 ? tcc_ir_op_get_src1(ir, mq) : tcc_ir_op_get_src2(ir, mq);
+        if (!irop_has_vreg(o) || irop_get_vreg(o) != a)
+          continue;
+        /* an address slot: dereferenced, or an indexed access's base/index
+           (LOAD_INDEXED: src1, src2; STORE_INDEXED: dest, src2) -- not the
+           value loaded or stored */
+        if (o.is_lval || (mq->op == TCCIR_OP_LOAD_INDEXED && side != 0) ||
+            (mq->op == TCCIR_OP_STORE_INDEXED && side != 1))
+          return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 /* A register-scaled access -- `ldr rd,[rn,rm,lsl #k]`, whether already fused
  * into an indexed op or still open as `t <- i SHL #k; a <- base ADD t; *a`.
  * The M33 charges an extra cycle for it that QEMU's icount does not
@@ -244,7 +290,7 @@ static int lbt_body_has_scaled_index(const TCCIRState *ir, int from, int to)
         return 1;
       continue;
     }
-    if (op == TCCIR_OP_SHL || op == TCCIR_OP_MUL)
+    if ((op == TCCIR_OP_SHL || op == TCCIR_OP_MUL) && lbt_feeds_address(ir, from, to, i))
       return 1;
   }
   return 0;

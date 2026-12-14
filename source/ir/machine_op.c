@@ -54,12 +54,12 @@ int tcc_ir_capture_lookup(const TCCIRState *ir, int32_t off, int32_t *chain_off)
 {
   if (!ir->has_static_chain)
     return -1;
-  for (int ci = 0; ci < ir->captured_count && ci < 32; ci++)
+  for (int ci = 0; ci < ir->captured_count; ci++)
   {
-    const int32_t rel = off - ir->captured_vbase[ci];
-    if (rel >= 0 && rel <= ir->captured_size[ci])
+    const int32_t rel = off - ir->captures[ci].vbase;
+    if (rel >= 0 && rel <= ir->captures[ci].size)
     {
-      *chain_off = ir->captured_offsets_list[ci] + rel;
+      *chain_off = ir->captures[ci].chain_off + rel;
       return ci;
     }
   }
@@ -106,7 +106,8 @@ MachineOperand machine_op_from_ir(TCCIRState *ir, const IROperand *op)
   m.btype = irop_get_btype(*op);
   m.is_unsigned = (bool)op->is_unsigned;
   m.is_64bit = (bool)irop_needs_pair(*op);
-  m.is_complex = (bool)op->is_complex;
+  m.is_complex = (bool)irop_is_true_complex(*op);
+  m.is_ldouble = (bool)irop_is_ldouble(*op);
   m.align4 = (op->aux & (IROP_AUX_ALIGN4_OK | IROP_AUX_UNDERALIGN)) == IROP_AUX_ALIGN4_OK;
   m.underalign_hint = (op->aux & IROP_AUX_UNDERALIGN) != 0;
   const int tag = irop_get_tag(*op);
@@ -376,7 +377,12 @@ MachineOperand machine_op_from_ir(TCCIRState *ir, const IROperand *op)
      * interval was allocated as a single register, the allocation belongs
      * to an earlier, narrower use.  Fall back to the STACKOFF path so the
      * codegen loads from the stack instead of using a stale single-reg. */
+#ifdef TCC_TARGET_X86_64
+    /* one 64-bit register holds a 64-bit value: no pair to miss */
+    if (0)
+#else
     if (m.is_64bit && m.u.reg.r1 == PREG_REG_NONE && tag == IROP_TAG_STACKOFF)
+#endif
     {
       int32_t stack_off = irop_get_stack_offset(*op);
       if (!op->is_lval)

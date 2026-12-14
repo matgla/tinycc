@@ -165,7 +165,7 @@ int tcc_ir_opt_block_copy_init(TCCIRState *ir)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int size_idx, fill_idx;

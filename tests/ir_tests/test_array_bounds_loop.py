@@ -137,3 +137,40 @@ def test_objects_unchanged(tmp_path):
             assert proc.returncode == 0, proc.stderr
             objs.append(out.read_bytes())
     assert objs[0] == objs[1] and objs[2] == objs[3]
+
+
+# The check gives up when its assumptions do not hold: i's start is the LAST
+# constant the init stores to it (any number of init stores), taken as i holds
+# it and as the condition compares it, and the step adds 1 to i itself.
+GIVEUP_BODY = """\
+void g(void)
+{
+  int i, j = 0, k = 0, l = 0, b[4];
+  unsigned char uc;
+  signed char sc;
+  unsigned u;
+  long long ll;
+  for (i = 0, j = 1, k = 2, l = 3, i = 9; i <= 4; i++) use(b[i] + j + k + l);
+  for (i = 9, j = 1, k = 2, l = 3, i = 0; i <= 4; i++) use(b[i] + j + k + l);
+  for (i = -1; i <= 4u; i++) use(b[i]);
+  for (uc = -250; uc <= 4; uc++) use(b[uc]);
+  for (u = -1; u <= 4; u++) use(b[u]);
+  for (i = 0; i <= 4u; i++) use(b[i]);
+  for (uc = 0; uc <= 4; uc++) use(b[uc]);
+  for (sc = 200; sc <= 4; sc++) use(b[sc]);
+  for (i = 0; i <= 4; i = i * 2 + 1) use(b[i]);
+  for (i = 0; i <= 4; i = j++ + 1) use(b[i]);
+  for (i = 0; i <= 4; i = (i = 0) + 1) use(b[i]);
+  for (i = 0; i <= 4; i = i + 1) use(b[i]);
+  for (i = 0; i <= 4; i = 1 + i) use(b[i]);
+  for (ll = 0; ll <= 4; ll++) use(b[ll]);
+  for (uc = 0; uc <= 4; uc = uc + 1) use(b[uc]);
+}
+"""
+GIVEUP_EXPECT = [(n, "array subscript 4 is above array bounds of 'int[4]'") for n in (9, 13, 14, 15, 19, 20, 21, 22)]
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2", "-Os"])
+def test_gives_up_when_unsure(tmp_path, opt):
+    proc = _run(tmp_path, GIVEUP_BODY, "-Warray-bounds", opt)
+    assert [d for d in _diags(proc) if "array subscript" in d[1]] == GIVEUP_EXPECT, proc.stderr

@@ -176,6 +176,19 @@ DEF-arm-vfp        = -DTCC_TARGET_ARM -DTCC_ARM_VFP
 DEF-arm-eabi       = -DTCC_TARGET_ARM -DTCC_ARM_VFP -DTCC_ARM_EABI
 DEF-arm-eabihf     = $(DEF-arm-eabi) -DTCC_ARM_HARDFLOAT
 DEF-armv8m         = $(DEF-arm-eabihf) -DTCC_TARGET_ARM_THUMB -DTCC_TARGET_ARM_ARCHV8M
+# x86_64 Linux (SysV ABI, glibc) -- docs/plans/x86_64_target.md.  Built with
+# `make x86_64-tcc` next to the armv8m cross; the host paths are set here
+# because config.h (configure) holds the YasOS rootfs paths of the cross.
+DEF-x86_64         = -DTCC_TARGET_X86_64 -DCONFIG_SYSROOT="\"\""
+# glibc has no freestanding headers (stdbool.h, ...): the host gcc's come last.
+# Debian/Ubuntu (the CI image) keep libc's crt files, libraries and bits/
+# headers in a multiarch directory; Fedora's gcc prints no multiarch name.
+X86_64_MULTIARCH  := $(shell gcc -print-multiarch 2>/dev/null | grep '^x86_64')
+INC-x86_64         = {B}/include:/usr/local/include$(if $(X86_64_MULTIARCH),:/usr/include/$(X86_64_MULTIARCH)):/usr/include$(if $(X86_64_GCC_INC),:$(X86_64_GCC_INC))
+X86_64_GCC_INC    := $(shell gcc -print-file-name=include 2>/dev/null | grep '^/')
+LIB-x86_64         = {B}$(if $(X86_64_MULTIARCH),:/usr/lib/$(X86_64_MULTIARCH):/lib/$(X86_64_MULTIARCH)):/usr/lib64:/lib64:/usr/local/lib64
+CRT-x86_64         = $(if $(X86_64_MULTIARCH),/usr/lib/$(X86_64_MULTIARCH),/usr/lib64)
+ELF-x86_64         = /lib64/ld-linux-x86-64.so.2
 
 # --- armv8m paths ---
 # The armv8m cross-compiler does NOT link newlib by default.
@@ -240,6 +253,41 @@ cross: $(LIBTCC1_CROSS) $(PROGS_CROSS) $(FP_LIBS_CROSS)
 
 # build specific cross compiler & lib
 cross-%: %-tcc$(EXESUF) %-libtcc1.a ;
+
+# tcc's headers are yasc modules: include/X.yc writes include/X.h, which is
+# committed (`make headers` after editing one; docs/yasc_modules.md).  The
+# interfaces of those that need no libc header are built here, beside them,
+# by the first cross; a target that cannot read those (another ABI), and the
+# modules that include <stdint.h>, <errno.h> or <math.h>, have theirs built
+# where they are imported, from the source next to the header.
+INC_YC = $(wildcard $(TOPSRC)/include/*.yc)
+INC_YMI = $(patsubst %,$(TOPSRC)/include/%.ymi,stddef stdarg float stdnoreturn yasc_src)
+INC_CC = ./$(firstword $(PROGS_CROSS))
+INC_LIBC = -isystem $(TOPSRC)/tests/ir_tests/libc_includes -isystem $(TOPSRC)/tests/ir_tests/libc_includes/newlib
+INC_TMP = .include-headers
+
+# Stamped: tcc leaves an interface whose content did not change untouched (so
+# its importers do not rebuild), which kept a rule on the .ymi itself older than
+# the compiler and rerunning on every `make cross`.
+INC_YMI_STAMP = $(patsubst $(TOPSRC)/include/%,$(INC_TMP)/%.stamp,$(INC_YMI))
+cross: $(INC_YMI_STAMP)
+
+$(INC_TMP)/%.ymi.stamp: $(TOPSRC)/include/%.yc $(firstword $(PROGS_CROSS))
+	@mkdir -p $(INC_TMP)
+	$(INC_CC) -nostdinc -I$(TOPSRC)/include -fmodule-dir=$(TOPSRC)/include -fmodule-interface -c $< -o $(TOPSRC)/include/$*.ymi.o
+	@rm -f $(TOPSRC)/include/$*.ymi.o
+	@touch $@
+
+headers: $(firstword $(PROGS_CROSS))
+	@mkdir -p $(INC_TMP)/ifc && rm -f $(INC_TMP)/*.h $(INC_TMP)/ifc/*.ymi
+	@for s in $(INC_YC); do \
+	  $(INC_CC) -nostdinc -I$(TOPSRC)/include $(INC_LIBC) -fmodule-dir=$(INC_TMP)/ifc \
+	    -fmodule-header=$(INC_TMP) -fmodule-interface -c $$s -o $(INC_TMP)/unused.o || exit 1; \
+	done
+	@for h in $(INC_TMP)/*.h; do \
+	  cmp -s $$h $(TOPSRC)/include/$${h##*/} || { cp $$h $(TOPSRC)/include/ && echo "include/$${h##*/}"; }; \
+	done
+.PHONY: headers
 
 fp-libs: $(FP_LIBS_CROSS)
 
@@ -326,6 +374,11 @@ T = $(or $(CROSS_TARGET),$(NATIVE_TARGET),unknown)
 X = $(if $(CROSS_TARGET),$(CROSS_TARGET)-)
 
 DEFINES += $(DEF-$T)
+# The cross's configure puts the YasOS target OS into CFLAGS (config.mak);
+# an x86_64 Linux compiler must not see it.
+ifeq ($T,x86_64)
+CFLAGS := $(filter-out -DTARGETOS_YasOS=1,$(CFLAGS))
+endif
 DEFINES += $(if $(ROOT-$T),-DCONFIG_SYSROOT="\"$(ROOT-$T)\"")
 DEFINES += $(if $(CRT-$T),-DCONFIG_TCC_CRTPREFIX="\"$(CRT-$T)\"")
 DEFINES += $(if $(LIB-$T),-DCONFIG_TCC_LIBPATHS="\"$(LIB-$T)\"")
@@ -335,7 +388,10 @@ DEFINES += $(DEF-$(or $(findstring win,$T),unx))
 
 ifneq ($(X),)
 $(if $(DEF-$T),,$(error error: unknown target: '$T'))
+# A cross named like the host (x86_64-tcc on an x86_64 PC) keeps its DEF-.
+ifneq ($T,$(NATIVE_TARGET))
 DEF-$(NATIVE_TARGET) =
+endif
 DEF-$T += -DCONFIG_TCC_CROSSPREFIX="\"$X\""
 # -b in the armv8m cross (QEMU runs; tcc.h).  configure --disable-bcheck-cross
 # writes CONFIG_bcheck_cross=no.
@@ -385,6 +441,7 @@ TCC_HDR_DIRS = source/include source/driver source/frontend source/ir \
 	source/machine source/obj source/support
 TCC_CORE_DEPS = $(wildcard *.h) \
 	$(foreach d,$(TCC_HDR_DIRS),$(wildcard $(d)/*.h)) \
+	$(filter source/backend/%.h,$($T_FILES)) \
 	config.mak
 
 # Unity build: compile the sources as a few dozen grouped TUs instead of one TU
@@ -460,6 +517,9 @@ CORE_FILES = $(CORE_SRC) $(CORE_HDR)
 armv8m_FILES = $(CORE_FILES) source/backend/arch/arm/thumb/arm-thumb-defs.h source/backend/arch/arm/thumb/arm-thumb-callsite.h source/backend/arch/arm/thumb/thumb-tok.h source/backend/arch/arm/thumb/thumb.h source/backend/arch/arm/arm.h
 armv8m_ARCH = arm
 armv8m_ARCH_LIB = $(X)source/backend/arch/arm/libarm.a
+x86_64_FILES = $(CORE_FILES) source/backend/arch/x86_64/x86_64-defs.h
+x86_64_ARCH = x86_64
+x86_64_ARCH_LIB = $(X)source/backend/arch/x86_64/libx86_64.a
 
 TCCDEFS_H$(subst yes,,$(CONFIG_predefs)) = tccdefs_.h tccdecls_.h
 
@@ -500,14 +560,22 @@ endif
 
 TCC_LIBS = $(MODULE_LIBS) $(ARCH_LIB)
 TCC_FILES = $(DRIVER_MAIN_OBJ) $(TCC_LIBS)
-$(X)source/frontend/tccpp.o : $(TCCDEFS_H) tccdefs_table_.h tcckw_index_.h
+# The two tables below depend on the target's -D flags, so every target (cross
+# armv8m, cross x86_64, the native stages) gets its own copy in $(GEN_DIR).
+# They used to sit in the top directory, shared: building x86_64-tcc rewrote
+# them, and since every object depends on the top-level headers (CORE_HDR's
+# $(wildcard *.h), UNITY_HDRS) the next armv8m-tcc build recompiled the whole
+# compiler, and the x86_64 one after it again -- on every `make test`.
+GEN_DIR = $(T)-gen
+$(X)source/frontend/tccpp.o : $(TCCDEFS_H) $(GEN_DIR)/tccdefs_table_.h $(GEN_DIR)/tcckw_index_.h
 
 # The keyword index of the lazy builtin-token interner (gen_kw_index.c): host
 # tool with the TARGET's -D flags, for the same reasons as gen_predef_table
 # below.  The cross and native stages share this directory but not their -D
 # flags, so it is regenerated on every build and replaced only when it changed
 # (tccpp.c's _Static_assert catches a stale table, it cannot repair one).
-tcckw_index_.h : gen_kw_index.c FORCE
+$(GEN_DIR)/tcckw_index_.h : gen_kw_index.c FORCE
+	@mkdir -p $(dir $@)
 	$S$(HOSTCC) -o gen_kw_index-$T$(EXESUF) gen_kw_index.c \
 	  $(DEFINES) $(filter -D%,$(CFLAGS)) \
 	  && ./gen_kw_index-$T$(EXESUF) $@.tmp && rm -f gen_kw_index-$T$(EXESUF) \
@@ -544,7 +612,8 @@ tcckw_index_.h : gen_kw_index.c FORCE
 # -DTARGETOS_YasOS) silently drops target predefines such as YasOS's
 # __GNUC__ 4 (pico-sdk: "Unsupported toolchain") -- a timestamp rule, even
 # one on config.mak, cannot see every flags change.
-tccdefs_table_.h : tccdefs_.h gen_predef_table.c FORCE
+$(GEN_DIR)/tccdefs_table_.h : tccdefs_.h gen_predef_table.c FORCE
+	@mkdir -p $(dir $@)
 	$S$(HOSTCC) -o gen_predef_table-$T$(EXESUF) gen_predef_table.c \
 	  $(addsuffix ,$(DEFINES) $(filter -D%,$(CFLAGS))) \
 	  && ./gen_predef_table-$T$(EXESUF) $@.tmp && rm -f gen_predef_table-$T$(EXESUF) \
@@ -553,7 +622,7 @@ tccdefs_table_.h : tccdefs_.h gen_predef_table.c FORCE
 # Feature-test macros for every TU, not just those that include tcc.h before
 # their first system header (tcc.h defines them too, for other builds).
 DEFINES += -D_GNU_SOURCE -D_DARWIN_C_SOURCE
-DEFINES += -I$(TOP) $(CORE_INC) $(DRIVER_INC) $(FRONTEND_INC) $(IR_INC) \
+DEFINES += -I$(TOP)/$(GEN_DIR) -I$(TOP) $(CORE_INC) $(DRIVER_INC) $(FRONTEND_INC) $(IR_INC) \
 	$(MACHINE_INC) $(OBJ_INC) $(SUPPORT_INC) -I$(TOP)/source/opt/include \
 	$(OPT_DSL_INC) $(SSA_OPT_INC) $(FLAT_OPT_INC) $(MEMORY_INC) $(UTILS_INC) \
 	$(GEN_INC) -I$(TOP)/source/backend/arch/arm -I$(TOP)/source/backend/arch/arm/thumb
@@ -610,7 +679,7 @@ unity:
 # It preprocesses every source, so the generated headers they #include must
 # exist first -- on a fresh checkout (CI runs it straight after configure)
 # nothing has built them yet.
-unity-info: $(TCCDEFS_H) tccdefs_table_.h tcckw_index_.h
+unity-info: $(TCCDEFS_H) $(GEN_DIR)/tccdefs_table_.h $(GEN_DIR)/tcckw_index_.h
 	@echo 'CC $(CC) $(DEFINES) $(CFLAGS) $(OPT_PIPELINE_INC) $(BACKEND_GENERATORS_INC)'
 	@$(foreach l,$(UNITY_LIB_NAMES),echo 'LIB $l $(UNITY_SRC_$l)';)
 .PHONY: unity-info
@@ -633,7 +702,7 @@ $(ARCH_LIB): FORCE
 
 # additional dependencies
 # tcctools.c is #included by tcc.c rather than compiled on its own.
-$(DRIVER_MAIN_OBJ) : source/driver/tcctools.c
+$(DRIVER_MAIN_OBJ) : source/driver/tcctools.c source/driver/yasc_cheader.c source/driver/tcc_format.c
 $(DRIVER_MAIN_OBJ) : DEFINES += $(DEF_GITHASH)
 
 # Host Tiny C Compiler
@@ -701,21 +770,22 @@ INSTALLBIN = install -m755 $(STRIP_$(CONFIG_strip))
 STRIP_yes = -s
 
 LIBTCC1_W = $(filter %-win32-libtcc1.a %-wince-libtcc1.a,$(LIBTCC1_CROSS))
-LIBTCC1_U = $(filter-out $(LIBTCC1_W),$(wildcard *-libtcc1.a))
+# only the configured crosses: `make test` leaves a host x86_64-tcc here, which must not reach the rootfs
+LIBTCC1_U = $(filter-out $(LIBTCC1_W),$(wildcard $(LIBTCC1_CROSS)))
 IB = $(if $1,$(IM) mkdir -p $2 && $(INSTALLBIN) $1 $2)
 IBw = $(call IB,$(wildcard $1),$2)
 IF = $(if $1,$(IM) mkdir -p $2 && $(INSTALL) $1 $2)
 IFw = $(call IF,$(wildcard $1),$2)
 IR = $(IM) mkdir -p $2 && cp -r $1/. $2
 IM = @echo "-> $2 : $1" ;
-BINCHECK = $(if $(wildcard $(PROGS) *-tcc$(EXESUF)),,@echo "Makefile: nothing found to install" && exit 1)
+BINCHECK = $(if $(wildcard $(PROGS) $(PROGS_CROSS)),,@echo "Makefile: nothing found to install" && exit 1)
 
 EXTRA_O = runmain.o bt-exe.o bt-dll.o bt-log.o bcheck.o
 
 # install progs & libs
 install-unx:
 	$(call BINCHECK)
-	$(call IBw,$(PROGS) *-tcc,"$(bindir)")
+	$(call IBw,$(PROGS) $(PROGS_CROSS),"$(bindir)")
 	$(call IFw,$(LIBTCC1) $(EXTRA_O) $(LIBTCC1_U),"$(tccdir)")
 	$(call IFw,$(TOPSRC)/lib/fp/libtcc1-fp-*.a,"$(tccdir)/fp")
 	$(call IFw,$(TOPSRC)/lib/fp/libsoftfp.a $(TOPSRC)/lib/fp/libvfpv4sp.a $(TOPSRC)/lib/fp/libvfpv5dp.a $(TOPSRC)/lib/fp/librp2350fp.a,"$(tccdir)/fp")
@@ -723,6 +793,7 @@ install-unx:
 	$(call IFw,$(TOPSRC)/lib/fp/libsoftfp.a $(TOPSRC)/lib/fp/libvfpv4sp.a $(TOPSRC)/lib/fp/libvfpv5dp.a $(TOPSRC)/lib/fp/librp2350fp.a,"$(libdir)")
 	$(call IFw,$(TOPSRC)/lib/fp/libsoftfp.so $(TOPSRC)/lib/fp/libvfpv4sp.so $(TOPSRC)/lib/fp/libvfpv5dp.so $(TOPSRC)/lib/fp/librp2350fp.so,"$(libdir)")
 	$(call IF,$(TOPSRC)/include/*.h,"$(tccdir)/include")
+	$(call IF,$(TOPSRC)/include/*.yc $(wildcard $(TOPSRC)/include/*.ymi),"$(tccdir)/include")
 	@if [ -d "$(TOPSRC)/pch" ]; then echo "-> $(tccdir)/pch : $(TOPSRC)/pch" ; mkdir -p "$(tccdir)/pch" && cp -r "$(TOPSRC)/pch"/. "$(tccdir)/pch" ; fi
 	$(call $(if $(findstring .so,$(LIBTCC)),IBw,IFw),$(LIBTCC),"$(libdir)")
 	$(call IF,$(TOPSRC)/source/driver/libtcc.h,"$(includedir)")
@@ -777,8 +848,24 @@ PYTEST ?= pytest
 
 # Pytest parallel workers: make test J=16 → pytest -n 16 (default: auto).
 # J=1 disables xdist entirely so logs are sequential.
+# worksteal, not the default load scheduling: load hands each worker its share
+# up front, and a worker that drew a run of slow tests (the memcpy-* torture
+# family) stayed busy long after the others had finished.
 J ?= auto
-PYTEST_XDIST ?= -n $(J)
+PYTEST_XDIST ?= -n $(J) --dist worksteal
+# test-ir and the x86_64 gate, which `make test` runs side by side (MAIN_SUITES).
+TEST_IR_J ?= $(J)
+PYTEST_XDIST_IR = $(if $(PYTEST_XDIST),-n $(TEST_IR_J) --dist worksteal)
+X86_64_J ?= $(J)
+
+# What `make test` runs of test-ir and the x86_64 gate: the level-parametrized
+# tests at -O0 and -O2 only, and no @pytest.mark.full test (the IR interpreter
+# and verifier over the corpus).  `make full-test` runs all of it
+# (TEST_LEVELS=all TEST_FULL=1); so does any other target.  Selection:
+# tests/ir_tests/conftest.py.
+TEST_LEVELS ?= O0,O2
+TEST_FULL ?= 0
+TEST_SCOPE_ENV = TCC_TEST_LEVELS=$(TEST_LEVELS) TCC_TEST_FULL=$(TEST_FULL)
 ifeq ($(J),1)
 PYTEST_XDIST =
 endif
@@ -830,8 +917,22 @@ NEWLIB_LIBC_A := $(NEWLIB_DIR)/libc.a
 NEWLIB_SRC := $(IRTESTS_DIR)/qemu/mps2-an505/libs/newlib
 NEWLIB_PATCH_DIR := $(IRTESTS_DIR)/patches
 
+# The submodules the tests read, fetched when missing (a clone made without
+# --recurse-submodules): newlib is the device's libc, and ir_tests' mibench_*.c
+# include MiBench's sources.  One that is already there is left alone, whatever
+# commit it is on.  The GCC torture tests have their own download-gcc-tests.
+TEST_SUBMODULES := tests/ir_tests/qemu/mps2-an505/libs/newlib tests/benchmarks/mibench
+
+.PHONY: test-submodules
+test-submodules:
+	@set -e; for m in $(TEST_SUBMODULES); do \
+		if [ -n "$$(ls -A $(TOP)/$$m 2>/dev/null)" ]; then continue; fi; \
+		echo "------------ fetching submodule $$m ------------"; \
+		git -C $(TOP) submodule update --init --depth 1 -- $$m; \
+	done
+
 .PHONY: patch-newlib
-patch-newlib:
+patch-newlib: test-submodules
 	@for p in $$(ls $(NEWLIB_PATCH_DIR)/*.patch 2>/dev/null | sort); do \
 		ap=$$(cd $$(dirname "$$p") && pwd)/$$(basename "$$p"); \
 		if git -C $(NEWLIB_SRC) apply --reverse --check "$$ap" >/dev/null 2>&1; then \
@@ -1072,18 +1173,67 @@ test-fp: cross test-venv test-prepare
 	fi
 
 # run IR tests via pytest (preferred)
+# x86_64 gate (docs/plans/x86_64_target.md, step 2): the IR programs and the
+# GCC torture suite compiled, linked and run natively by x86_64-tcc, compared
+# with tests/ir_tests/x86_64_baseline.txt (a test that passed must keep
+# passing).  `make test-x86_64-update` records new passes.  Extra arguments:
+# X86_64_GATE_ARGS="-- -k hello".  Torture sources: download-gcc-tests or
+# GCC_TORTURE_PATH.  Part of `make test` on an x86_64 Linux host (its programs
+# run natively); TEST_X86_64=0 leaves it out, as on any other host.
+TEST_X86_64 ?= $(if $(filter Linux-x86_64,$(shell uname -s)-$(shell uname -m)),1,0)
+X86_64_GATE = $(if $(filter 1,$(USE_VENV)),"$(VENV_PY)",$(PYTHON)) scripts/x86_64_gate.py -j $(X86_64_J)
+# x86_64-tcc is built in the recipes, after `cross`: the two compilers share
+# generated headers (tcckw_index_.h, tccdefs_table_.h) and must not build at once.
+.PHONY: test-x86_64 test-x86_64-update x86_64-runtime
+x86_64-runtime: x86_64-tcc
+	@$(MAKE) --no-print-directory -C lib CROSS_TARGET=x86_64
+test-x86_64: cross test-venv download-gcc-tests
+	@+$(MAKE) --no-print-directory x86_64-runtime
+	@echo "------------ x86_64 gate (native) ------------"
+	@$(TEST_SCOPE_ENV) PYTHON=$(if $(filter 1,$(USE_VENV)),"$(VENV_PY)",$(PYTHON)) $(X86_64_GATE) $(X86_64_GATE_ARGS)
+test-x86_64-update: cross test-venv download-gcc-tests
+	@+$(MAKE) --no-print-directory x86_64-runtime
+	@PYTHON=$(if $(filter 1,$(USE_VENV)),"$(VENV_PY)",$(PYTHON)) $(X86_64_GATE) --update $(X86_64_GATE_ARGS)
+
 .PHONY: test-ir
 test-ir: cross test-venv test-prepare download-gcc-tests
 	@echo "------------ ir_tests (pytest) ------------"
 	@if [ "$(USE_VENV)" = "1" ]; then \
-		cd $(IRTESTS_DIR) && "$(VENV_PY)" -m pytest -s $(PYTEST_VERBOSE) $(PYTEST_XDIST) -m "not golden_ir" --durations=10; \
+		cd $(IRTESTS_DIR) && $(TEST_SCOPE_ENV) "$(VENV_PY)" -m pytest -s $(PYTEST_VERBOSE) $(PYTEST_XDIST_IR) -m "not golden_ir" --durations=10; \
 	else \
-		cd $(IRTESTS_DIR) && $(PYTEST) -s $(PYTEST_VERBOSE) $(PYTEST_XDIST) -m "not golden_ir" --durations=10; \
+		cd $(IRTESTS_DIR) && $(TEST_SCOPE_ENV) $(PYTEST) -s $(PYTEST_VERBOSE) $(PYTEST_XDIST_IR) -m "not golden_ir" --durations=10; \
 	fi
 
 # container target: runs the full test suite (all test-* targets below)
 .NOTPARALLEL: test test-full test-all full-test
-test: cross test-aeabi-host test-asm warn-check optflag-check opt-dsl-check test-venv test-prepare download-gcc-tests ut test-frontend test-linker test-debug test-runtime test-selfhost test-ir
+
+# `make test` runs its suites side by side (scripts/run_suites.py), each one's
+# output printed whole the moment it ends, with a "still running" line every
+# 10 s in between: make -Otarget grouped the same way but stayed silent until a
+# suite ended, so the run looked stalled.  Everything they share is built first,
+# once (TEST_PREREQS); the per-suite makes get `-o` for each of those, as their
+# generators and library relinks would otherwise write the same files at once.
+# warn-check runs before them, alone: it deletes and rebuilds armv8m-libtcc1.a,
+# which the suites link against.  x86_64-runtime is built first too, so the gate
+# does not build a compiler while the others run.
+HOST_SUITES = test-aeabi-host ut test-frontend test-linker test-debug test-runtime test-selfhost
+QUICK_CHECKS = test-asm optflag-check opt-dsl-check
+MAIN_SUITES = test-ir $(if $(filter 1,$(TEST_X86_64)),test-x86_64) $(QUICK_CHECKS) $(HOST_SUITES)
+TEST_PREREQS = cross test-venv test-prepare download-gcc-tests patch-newlib armv8m-tcc$(EXESUF) \
+	$(if $(filter 1,$(TEST_X86_64)),x86_64-runtime x86_64-tcc)
+RUN_SUITES = $(PYTHON) $(TOP)/scripts/run_suites.py --make "$(MAKE)" $(addprefix --assume-built ,$(TEST_PREREQS))
+# test-ir and the x86_64 gate side by side: half the threads each.  One xdist
+# worker per thread for both was 64 workers on 32 threads, each collecting the
+# 30 000 tests: 23 s against 20 s, with a quarter more CPU.  J=N overrides.
+SIDE_J := $(shell n=$$(nproc 2>/dev/null || echo 4); expr $$n / 2)
+SIDE_BY_SIDE_J = $(if $(and $(filter auto,$(J)),$(filter 1,$(TEST_X86_64))),TEST_IR_J=$(SIDE_J) X86_64_J=$(SIDE_J))
+.PHONY: test-main-suites test-host-suites
+test-main-suites: cross test-venv test-prepare download-gcc-tests
+	@$(if $(filter 1,$(TEST_X86_64)),+$(MAKE) --no-print-directory x86_64-runtime >/dev/null,:)
+	@+$(SIDE_BY_SIDE_J) $(RUN_SUITES) $(MAIN_SUITES)
+test-host-suites: cross
+	@+$(RUN_SUITES) $(HOST_SUITES)
+test: cross warn-check test-venv test-prepare download-gcc-tests test-main-suites
 	@echo "------------ test suite complete ------------"
 
 # QEMU self-host fixpoint: the device's tcc builds tinycc, then that tcc rebuilds
@@ -1102,11 +1252,14 @@ test-selfhost-qemu: test-venv
 	@py=python3; if [ "$(USE_VENV)" = "1" ]; then py="$(abspath $(VENV_PY))"; fi; \
 	PYTHON="$$py" "$(YASOS_ROOT)/scripts/tcc_selfhost_an524.sh" $(SELFHOST_ARGS)
 
-# Everything: the regular suite plus the variants it leaves out -- golden IR
-# snapshots, the FP suite under the hard and softfp ABIs, the pass-coverage
-# ledger and the QEMU self-host fixpoint.  `make test` stays the everyday run.
+# Everything: the regular suite at every -O level with the IR interpreter and
+# verifier over the corpus (TEST_LEVELS=all TEST_FULL=1), plus the variants it
+# leaves out -- golden IR snapshots, the FP suite under the hard and softfp
+# ABIs, the pass-coverage ledger and the QEMU self-host fixpoint.  `make test`
+# stays the everyday run.
 .PHONY: full-test
-full-test: test
+full-test:
+	@+$(MAKE) --no-print-directory test TEST_LEVELS=all TEST_FULL=1
 	@+$(MAKE) --no-print-directory test-golden-ir
 	@+$(MAKE) --no-print-directory test-fp FLOAT_ABI=hard
 	@+$(MAKE) --no-print-directory test-fp FLOAT_ABI=softfp
@@ -1185,7 +1338,7 @@ test-install: $(TCCDEFS_H)
 clean:
 	@rm -f tcc *-tcc tcc_p tcc_c
 	@rm -f tags ETAGS *.o *.a *.so* *.out *.log lib*.def *.exe *.dll
-	@rm -rf *-ir/ *-arch/ *-source/
+	@rm -rf *-ir/ *-arch/ *-source/ *-gen/
 	@rm -f a.out *.dylib *_.h *.pod *.tcov
 	@$(MAKE) -s -C lib $@
 	@$(MAKE) -s -C tests $@

@@ -72,7 +72,13 @@ static int sort_by_start(const void *a, const void *b)
  * from in the previous iteration via the back-edge ASSIGN).  Reads
  * *after* the def — except for the back-edge ASSIGN itself — are not
  * fine: they would see cur's value, not partner's. */
-static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterval *partner)
+static int ra_instr_touches_vreg(TCCIRState *ir, IRQuadCompact *q, int32_t vreg);
+
+/* allow_escape (float coalescing only): cur may outlive partner when the loop
+ * update is read after the loop exits (`s = s + x[i]*y[i]; return s;`), as long
+ * as nothing touches cur in partner's range before cur's def -- then cur is no
+ * second loop-carried value, only partner's continuation past the exit. */
+static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterval *partner, int allow_escape)
 {
   int n = ir->next_instruction_index;
   int cur_start = (int)cur->start;
@@ -92,7 +98,8 @@ static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterv
    * a register used as both index and pointer, which corrupted that pass's own
    * coalescing decisions on later compiles.  Legitimate loop-IV updates have
    * cur.end <= partner.end (the update is dead after the back-edge copy). */
-  if ((int)cur->end > partner_end)
+  const int escapes = (int)cur->end > partner_end;
+  if (escapes && !allow_escape)
     return 0;
 
   /* Locate cur's def: first instruction in [cur_start, partner_end] whose
@@ -122,6 +129,11 @@ static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterv
     break;
   }
   if (def_pos < 0) return 0;
+  if (escapes) {
+    for (int j = (int)partner->start; j < def_pos; j++)
+      if (j >= 0 && ra_instr_touches_vreg(ir, &ir->compact_instructions[j], cur_vreg))
+        return 0;
+  }
 
   int found_back_copy = 0;
   for (int j = def_pos + 1; j <= partner_end; j++) {
@@ -594,6 +606,19 @@ void ra_alive_build(TCCIRState *ir, RaAliveInfo *info, int max_vreg_pos)
 
   uint64_t *rows = tcc_mallocz(sizeof(uint64_t) * (size_t)ndense * words);
   uint64_t *live = tcc_malloc(sizeof(uint64_t) * bw);
+  /* The register an inline asm writes is written by the INLINE_ASM
+   * instruction, before its ASM_OUTPUT markers; remember the nearest one so
+   * the def's row can be marked there too. */
+  int *prev_inline = tcc_malloc(sizeof(int) * (size_t)n);
+  {
+    int last = -1;
+    for (int i = 0; i < n; i++)
+    {
+      if (ir->compact_instructions[i].op == TCCIR_OP_INLINE_ASM)
+        last = i;
+      prev_inline[i] = last;
+    }
+  }
   for (int b = 0; b < nb; b++)
   {
     int s = cfg->blocks[b].start_idx, e = cfg->blocks[b].end_idx;
@@ -611,7 +636,22 @@ void ra_alive_build(TCCIRState *ir, RaAliveInfo *info, int max_vreg_pos)
       if (hd && tcc_ir_vreg_is_valid(ir, def))
       {
         int d = AVIDX(def);
-        if (d >= 0 && d < tbl && dense[d] >= 0) tcc_bitspan_reset(live, dense[d]);
+        if (d >= 0 && d < tbl && dense[d] >= 0) {
+          tcc_bitspan_reset(live, dense[d]);
+          /* The def writes the register even when its value is never read:
+           * mark the instruction busy in the def's row, or ra_alive_busy
+           * takes the owner for dead across a new interval and
+           * ra_alive_reg_shareable lends the register to a value the dead
+           * def then overwrites. */
+          rows[(size_t)dense[d] * words + (i >> 6)] |= (1ull << (i & 63));
+          /* Inline asm: the write is at the INLINE_ASM instruction, before
+           * the ASM_OUTPUT marker. */
+          if (ir->compact_instructions[i].op == TCCIR_OP_ASM_OUTPUT && prev_inline[i] >= 0)
+          {
+            int j = prev_inline[i];
+            rows[(size_t)dense[d] * words + (j >> 6)] |= (1ull << (j & 63));
+          }
+        }
       }
       for (int k = 0; k < nu; k++)
       {
@@ -631,6 +671,7 @@ void ra_alive_build(TCCIRState *ir, RaAliveInfo *info, int max_vreg_pos)
   }
 
   tcc_free(live);
+  tcc_free(prev_inline);
   tcc_free(use_b); tcc_free(def_b); tcc_free(in_b); tcc_free(out_b);
   tcc_free(call_param_head); tcc_free(param_sibling);
   tcc_ir_cfg_free(cfg);
@@ -1259,6 +1300,8 @@ static void ra_spill_pool_expire(RaSpillPool *p, uint32_t pos)
 static void ra_spill_pool_assign(RaSpillPool *p, SSAInterval *iv, int size, int *spill_loc)
 {
   int off = 0, found = 0;
+  if (size < RA_GPR_SLOT)
+    size = RA_GPR_SLOT;
   if (!p->no_reuse)
     for (int k = p->free_count - 1; k >= 0; k--)
       if (p->free_slots[k].size == size && p->free_slots[k].released < iv->start)
@@ -1293,6 +1336,18 @@ static void ra_spill_pool_assign(RaSpillPool *p, SSAInterval *iv, int size, int 
  * use plus the store of its definition. */
 static uint32_t ra_spill_cost(const SSAInterval *iv)
 {
+  /* A hoisted address or pool constant (opt/ssa/memory/global_addr_hoist.c)
+   * needs no store when spilled -- allocation then hands its uses their
+   * symbol back (ra_unhoist_one) -- so it is the cheaper victim at equal use
+   * counts (961_loop_unroll_inner's nest8 spilled its loop bound instead). */
+  const TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
+  /* The same for a value ra_remat_spilled_temps would recompute. */
+  if (iv->remat_cand)
+    return (uint32_t)iv->use_count;
+  if (ir && ir->hoisted_addr_n && TCCIR_DECODE_VREG_TYPE(iv->vreg) == TCCIR_VREG_TYPE_TEMP)
+    for (int h = 0; h < ir->hoisted_addr_n; h++)
+      if (ir->hoisted_addr[h].vreg == iv->vreg)
+        return (uint32_t)iv->use_count;
   return (uint32_t)iv->use_count + 1;
 }
 
@@ -1418,6 +1473,29 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
   const int caller_save_on = TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:caller_save");
   const int evict_pair = TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:evict_pair");
   const int low_saved_pref = TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:low_saved_pref");
+
+  /* Constants and frame addresses that a whole-range spill turns back into
+   * per-use recomputation are the cheaper victims (ra_spill_cost). */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:remat_spilled") &&
+      ir->next_temporary_variable > 0) {
+    const int nt = ir->next_temporary_variable;
+    uint8_t *want = tcc_mallocz((size_t)nt);
+    for (int i = 0; i < count; i++) {
+      SSAInterval *s = &intervals[i];
+      s->remat_cand = 0;
+      if (TCCIR_DECODE_VREG_TYPE(s->vreg) == TCCIR_VREG_TYPE_TEMP && s->coalesce_to < 0 && !s->co_member &&
+          !s->addrtaken && !s->is_volatile && TCCIR_DECODE_VREG_POSITION(s->vreg) < nt)
+        want[TCCIR_DECODE_VREG_POSITION(s->vreg)] = 1;
+    }
+    ra_remat_census(ir, want, NULL);
+    for (int i = 0; i < count; i++) {
+      SSAInterval *s = &intervals[i];
+      if (TCCIR_DECODE_VREG_TYPE(s->vreg) == TCCIR_VREG_TYPE_TEMP && TCCIR_DECODE_VREG_POSITION(s->vreg) < nt &&
+          want[TCCIR_DECODE_VREG_POSITION(s->vreg)] >= 2 && s->coalesce_to < 0 && !s->co_member)
+        s->remat_cand = 1;
+    }
+    tcc_free(want);
+  }
 
   /* Build vreg -> interval lookup for phi hint resolution (dense layout,
    * see RaVregIdx: every interval's vreg is below these counts). */
@@ -1659,14 +1737,16 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
     const int o0_mem = o0_seg && !(ir->has_static_chain && cur->vreg == ir->static_chain_vreg) &&
                        ra_o0_in_memory(cur, o0_seg, n_instr);
     if (o0_mem && !cur->addrtaken && !cur->is_volatile && cur->reg_type != LS_REG_TYPE_INT) {
-      ra_spill_pool_assign(&spool, cur, cur->reg_type == LS_REG_TYPE_FLOAT ? 4 : 8, &spill_loc);
+      ra_spill_pool_assign(&spool, cur,
+                           cur->reg_type == LS_REG_TYPE_FLOAT ? 4 : cur->reg_type == LS_REG_TYPE_COMPLEX_DOUBLE ? 16 : cur->reg_type == LS_REG_TYPE_COMPLEX_LDOUBLE ? 32 : 8,
+                           &spill_loc);
       continue;
     }
     if (o0_mem || cur->addrtaken || cur->is_volatile) {
       if (free_slots_4_count > 0 && !spool.no_reuse) {
         cur->stack_location = free_slots_4[--free_slots_4_count];
       } else {
-        spill_loc -= 4;
+        spill_loc -= RA_GPR_SLOT;
         cur->stack_location = spill_loc;
       }
       active_addrtaken[active_addrtaken_count++] = cur;
@@ -1700,7 +1780,64 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
        * float that is live across a REAL call cannot stay in a VFP register —
        * force it to a stack slot.  Native FP-op "implicit calls" (a single-
        * precision vadd.f32) clobber nothing, so they do not force a spill. */
-      if (!cur->crosses_real_call && fp_free) {
+      /* Coalescing, as for INT above: take a partner's register so the copy
+       * between the two becomes vmov sN, sN (dropped).  Partners: the
+       * accumulator of a fused multiply-add defining cur (VFMA accumulates in
+       * place: anything else costs a vmov in and, in a loop, a vmov back), then
+       * the phi hint.  The partner's register is free (it expired), or the
+       * partner ends at cur's def (VFP reads sources before writing), or cur
+       * is the loop update the partner's back-edge copy reads
+       * (ra_safe_loop_phi_coalesce / ra_safe_exit_phi_coalesce). */
+      if (!cur->crosses_real_call && max_vreg_pos > 0 && TCC_OPT(tcc_state, optimize) >= 1 &&
+          !tcc_ir_opt_pass_disabled("ra:fp_coalesce")) {
+        int32_t cand[2];
+        int nc = 0;
+        if ((int)cur->start < ir->next_instruction_index) {
+          IRQuadCompact *dq = &ir->compact_instructions[cur->start];
+          if (tcc_ir_op_is_fma(dq->op) && tcc_ir_op_dest_has_vreg(ir, dq) && tcc_ir_op_dest_vreg(ir, dq) == cur->vreg)
+            cand[nc++] = tcc_ir_op_accum_vreg(ir, dq);
+        }
+        if (cur->hint_vreg >= 0)
+          cand[nc++] = cur->hint_vreg;
+        for (int ci = 0; ci < nc && reg < 0; ci++) {
+          int hidx = cand[ci] >= 0 ? HINT_IDX(cand[ci]) : -1;
+          SSAInterval *partner = (hidx >= 0 && hidx < hint_tbl_size) ? vreg_to_iv[hidx] : NULL;
+          if (!partner || partner == cur || partner->co_member || partner->reg_type != LS_REG_TYPE_FLOAT ||
+              partner->r0 < 0 || !LS_IS_VFP_REG(partner->r0) || partner->stack_location != 0)
+            continue;
+          int hr = LS_VFP_REG_NUM(partner->r0);
+          uint64_t bit = 1ull << hr;
+          if (!(fp_allowed & bit))
+            continue;
+          if (fp_free & bit) {
+            reg = hr;
+            fp_free &= ~bit;
+            break;
+          }
+          int pidx = -1;
+          for (int k = 0; k < active_count; k++)
+            if (active[k] == partner) { pidx = k; break; }
+          if (pidx < 0 || ra_reg_has_other_holder(active, active_count, partner, partner->r0))
+            continue;
+          if (partner->end == cur->start) {
+            reg = hr; /* partner dies at cur's def: hand the register on */
+            active[pidx] = active[--active_count];
+            break;
+          }
+          if ((int)partner->end > (int)cur->start &&
+              (ra_safe_loop_phi_coalesce(ir, cur, partner, 1) || ra_safe_exit_phi_coalesce(ir, cur, partner))) {
+            reg = hr;
+            if (partner->end > cur->end)
+              cur->end = partner->end;
+            cur->loop_phi_locked = 1;
+            active[pidx] = active[--active_count];
+            break;
+          }
+        }
+        if (reg >= 0)
+          dirty_fp |= (1ull << reg);
+      }
+      if (reg < 0 && !cur->crosses_real_call && fp_free) {
         reg = __builtin_ctzll(fp_free);
         fp_free &= ~(1ull << reg);
         dirty_fp |= (1ull << reg);
@@ -1735,6 +1872,15 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
       continue;
     }
 
+#ifdef TCC_TARGET_X86_64
+    /* x86_64: a _Complex float (or small integer complex) is 8 packed bytes,
+     * but the backend's complex code addresses its parts in memory (and an
+     * argument is passed by its address): always a slot, as complex double. */
+    if (cur->reg_type == LS_REG_TYPE_COMPLEX_FLOAT) {
+      ra_spill_pool_assign(&spool, cur, 8, &spill_loc);
+      continue;
+    }
+#endif
     /* 64-bit integer or soft-float double: need register pair */
     if (cur->reg_type == LS_REG_TYPE_LLONG || cur->reg_type == LS_REG_TYPE_DOUBLE_SOFT ||
         cur->reg_type == LS_REG_TYPE_COMPLEX_FLOAT) {
@@ -1818,6 +1964,11 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
           (int)cur->start < ir->next_instruction_index) {
         IRQuadCompact *dq = &ir->compact_instructions[cur->start];
         SSAInterval *don[2] = {NULL, NULL};
+        /* Registers the pair searches below could take for cur. */
+        uint64_t mul_pool = 0;
+        for (int r = 0; r < RA_NUM_INT_REGS && r < tcc_state->registers_for_allocator; r++)
+          if (!cur->crosses_call || ra_int_reg_callee_saved(r))
+            mul_pool |= 1ull << r;
         if (dq->op == TCCIR_OP_UMAAL) {
           int32_t av = tcc_ir_op_accum_vreg(ir, dq);
           int ai = av >= 0 ? HINT_IDX(av) : -1;
@@ -1827,8 +1978,19 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
             if (irop_needs_pair(tcc_ir_op_get_accum(ir, dq)) && p->r1 >= 0)
               don[1] = p;
           }
-        } else if (dq->op == TCCIR_OP_ZEXT || dq->op == TCCIR_OP_PACK64) {
-          for (int w = 0; w < (dq->op == TCCIR_OP_PACK64 ? 2 : 1); w++) {
+        } else if (dq->op == TCCIR_OP_ZEXT || dq->op == TCCIR_OP_PACK64 ||
+                   ((dq->op == TCCIR_OP_SMULL || dq->op == TCCIR_OP_UMULL) &&
+                    __builtin_popcountll(int_free & mul_pool) < 2)) {
+          /* SMULL/UMULL too, when no two free registers are left for the
+           * pair: Thumb-2 lets RdLo/RdHi overlap Rn/Rm (only RdLo != RdHi is
+           * required), so a product whose 32-bit factors die at the multiply
+           * can land in their registers instead of the frame.  mad's
+           * synthesis filter spilled every 64-bit product (13 values live):
+           * two stores and two reloads per tap.  With free registers the
+           * search below keeps its aligned pairs (taking the factors' low
+           * registers fragmented the pairs later values needed). */
+          const int nsrc = (dq->op == TCCIR_OP_ZEXT) ? 1 : 2;
+          for (int w = 0; w < nsrc; w++) {
             IROperand so = tcc_ir_op_get_src1_or_2(ir, dq, w);
             int32_t sv = (!so.is_lval && irop_has_vreg(so)) ? irop_get_vreg(so) : -1;
             int si = sv >= 0 ? HINT_IDX(sv) : -1;
@@ -1869,16 +2031,25 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
          * leans on it: the return-pair eviction takes r0:r1 from a boundary
          * donor, so a donor pair r4:r0 made a 64-bit ADD write r0 (its low
          * word) before reading r0 (the source's high word).  Keep the order;
-         * a crossed pair of donors keeps just the low one. */
-        if (want[0] >= 0 && want[1] >= 0 && want[0] > want[1])
-          want[1] = -1;
+         * a crossed pair of donors keeps just the low one.  A multiply reads
+         * both factors before it writes either word, so which factor gives
+         * which word does not matter: order them. */
+        if (want[0] >= 0 && want[1] >= 0 && want[0] > want[1]) {
+          if (dq->op == TCCIR_OP_SMULL || dq->op == TCCIR_OP_UMULL) {
+            int t = want[0];
+            want[0] = want[1];
+            want[1] = t;
+          } else {
+            want[1] = -1;
+          }
+        }
         if (want[0] >= 0 || want[1] >= 0) {
           /* The other word (ZEXT's high half, or an operand that stays live)
            * takes any free register the pair rules allow. */
           for (int w = 0; w < 2; w++) {
             if (want[w] >= 0)
               continue;
-            for (int r = 0; r < 13; r++) {
+            for (int r = 0; r < RA_NUM_INT_REGS; r++) {
               if (!(int_free & (1ull << r)) || r == want[1 - w] ||
                   r >= tcc_state->registers_for_allocator)
                 continue;
@@ -1944,7 +2115,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
       if (r0 < 0 && !cur->crosses_call) {
         /* Fallback: any two registers (only for non-call-crossing) */
         int first = -1;
-        for (int r = 0; r < 13; r++) {
+        for (int r = 0; r < RA_NUM_INT_REGS; r++) {
           if (int_free & (1ull << r)) {
             if (first < 0) first = r;
             else { r0 = first; r1 = r; break; }
@@ -2119,7 +2290,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
         if (share_ok && !reg_shared_used)
         {
           int p0 = -1, p1 = -1;
-          for (int r = 0; r < 13 && p1 < 0; r++)
+          for (int r = 0; r < RA_NUM_INT_REGS && p1 < 0; r++)
           {
             if (int_free & (1ull << r))
               continue; /* a free register would have been taken above */
@@ -2141,6 +2312,91 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
           }
         }
 
+        /* ra:pair_victim -- spill what lives longest, not the short value.
+         * A 64-bit temp read once a few instructions after its definition
+         * (__aeabi_dadd's sticky-bit shift: `(m << (64 - n)) != 0`) spilled
+         * itself when no pair was free: a store pair and an immediate reload
+         * into the same registers, and every later 64-bit op on it took the
+         * memory-operand path.  Evict instead an active value that outlives
+         * cur and is used no more often -- one register pair, or two single
+         * registers -- under the guards the other victim scans use.  Not for
+         * a call-crossing cur (its own eviction path above handles the
+         * callee-saved constraint). */
+        if (!cur->crosses_call && cur->reg_type == LS_REG_TYPE_LLONG && !cur->co_member &&
+            !tcc_ir_opt_pass_disabled("ra:pair_victim"))
+        {
+          int nregs = tcc_state->registers_for_allocator;
+          SSAInterval *v1 = NULL, *v2 = NULL;
+          /* one pair */
+          for (int k = 0; k < active_count; k++)
+          {
+            SSAInterval *a = active[k];
+            if (a->reg_type != LS_REG_TYPE_LLONG || a->r0 < 0 || a->r1 < 0 || a->stack_location != 0)
+              continue;
+            if (a->precolored >= 0 || a->caller_save || a->loop_phi_locked || a->co_member || a->alive_shared ||
+                a->reg_shared || a->r0 >= nregs || a->r1 >= nregs)
+              continue;
+            if (a->end <= cur->end || a->use_count > cur->use_count)
+              continue;
+            if (ra_reg_has_other_holder(active, active_count, a, a->r0) ||
+                ra_reg_has_other_holder(active, active_count, a, a->r1))
+              continue;
+            if (!v1 || a->end > v1->end)
+              v1 = a;
+          }
+          /* or two single registers */
+          if (!v1)
+          {
+            for (int k = 0; k < active_count; k++)
+            {
+              SSAInterval *a = active[k];
+              if (a->reg_type != LS_REG_TYPE_INT || a->r0 < 0 || a->stack_location != 0)
+                continue;
+              if (a->precolored >= 0 || a->caller_save || a->loop_phi_locked || a->co_member || a->alive_shared ||
+                  a->reg_shared || a->r0 >= nregs)
+                continue;
+              if (a->end <= cur->end || a->use_count > cur->use_count)
+                continue;
+              if (ra_reg_has_other_holder(active, active_count, a, a->r0))
+                continue;
+              if (!v1 || a->end > v1->end)
+                v2 = v1, v1 = a;
+              else if (!v2 || a->end > v2->end)
+                v2 = a;
+            }
+            if (!v2)
+              v1 = NULL;
+          }
+          if (v1)
+          {
+            int p0, p1;
+            if (!v2)
+            {
+              p0 = v1->r0, p1 = v1->r1;
+              ra_spill_pool_assign(&spool, v1, 8, &spill_loc);
+              v1->r0 = v1->r1 = -1;
+            }
+            else
+            {
+              p0 = v1->r0, p1 = v2->r0;
+              ra_spill_pool_assign(&spool, v1, 4, &spill_loc);
+              ra_spill_pool_assign(&spool, v2, 4, &spill_loc);
+              v1->r0 = v2->r0 = -1;
+            }
+            for (int k = 0; k < active_count; k++)
+              if (active[k] == v1 || active[k] == v2)
+                active[k--] = active[--active_count];
+            int_free &= ~((1ull << p0) | (1ull << p1));
+            dirty_int |= (1ull << p0) | (1ull << p1);
+            cur->r0 = p0;
+            cur->r1 = p1;
+            active[active_count++] = cur;
+            RA_DBG("  pair_victim T%d [%u,%u] -> R%d:R%d", TCCIR_DECODE_VREG_POSITION(cur->vreg), cur->start, cur->end,
+                   p0, p1);
+            continue;
+          }
+        }
+
         ra_spill_pool_assign(&spool, cur, 8, &spill_loc);
       }
       continue;
@@ -2149,6 +2405,10 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
     /* Complex double: always spill (128-bit) */
     if (cur->reg_type == LS_REG_TYPE_COMPLEX_DOUBLE) {
       ra_spill_pool_assign(&spool, cur, 16, &spill_loc);
+      continue;
+    }
+    if (cur->reg_type == LS_REG_TYPE_COMPLEX_LDOUBLE) {
+      ra_spill_pool_assign(&spool, cur, 32, &spill_loc);
       continue;
     }
 
@@ -2302,7 +2562,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
                 if (target->int_class.callee_saved[ci] == hr) { ok = 1; break; }
               }
             }
-            if (ok && (ra_safe_loop_phi_coalesce(ir, cur, partner) ||
+            if (ok && (ra_safe_loop_phi_coalesce(ir, cur, partner, 0) ||
                        ra_safe_exit_phi_coalesce(ir, cur, partner))) {
               reg = hr;
               coalesced_loop_phi = 1;
@@ -2483,8 +2743,12 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
         cs_take = 0;
     }
     if (cs_take) {
+#ifdef TCC_TARGET_X86_64
+      static const int cs_order[] = {TREG_RSI, TREG_RDI, TREG_R8, TREG_R9, TREG_RCX, TREG_RDX, TREG_RAX};
+#else
       static const int cs_order[] = {3, 2, 1, 12, 0};
-      for (int oi = 0; oi < 5; oi++) {
+#endif
+      for (int oi = 0; oi < (int)(sizeof cs_order / sizeof cs_order[0]); oi++) {
         int r = cs_order[oi];
         if (r < tcc_state->registers_for_allocator && (int_free & (1ull << r))) {
           reg = r;
@@ -2518,8 +2782,16 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
     }
     if (reg < 0 && !cur->crosses_call) {
       /* Narrow-dense intervals prefer r4-r7 over r12 for 16-bit encodings; gates in docs/regalloc_narrow_pref.md */
+#ifdef TCC_TARGET_X86_64
+      /* caller-saved first (no prologue save), then every callee-saved one;
+         x86 has no narrow encodings to prefer */
+      static const int alloc_order[] = {TREG_RAX, TREG_RCX, TREG_RDX, TREG_RSI, TREG_RDI, TREG_R8,
+                                        TREG_R9,  TREG_RBX, TREG_R12, TREG_R13, TREG_R14, TREG_R15};
+      static const int *const alloc_order_narrow = alloc_order;
+#else
       static const int alloc_order[] = {0, 1, 2, 3, 12, 4, 5, 6, 7, 8, 9, 10, 11};
       static const int alloc_order_narrow[] = {0, 1, 2, 3, 4, 5, 6, 7, 12, 8, 9, 10, 11};
+#endif
       int narrow_dense = cur->narrow_uses > 0 &&
                          (uint32_t)cur->narrow_uses * 8 >= (cur->end - cur->start);
       const int *order = narrow_dense ? alloc_order_narrow : alloc_order;
@@ -2533,7 +2805,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
             reg = r;
       }
       for (int pass = 0; pass < 2 && reg < 0; pass++) {
-        for (int oi = 0; oi < 13; oi++) {
+        for (int oi = 0; oi < (int)(sizeof alloc_order / sizeof alloc_order[0]); oi++) {
           int r = order[oi];
           if (r >= tcc_state->registers_for_allocator) continue;
           if (!(int_free & (1ull << r))) continue;
@@ -2573,7 +2845,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
        * costs a store plus a reload at every use. */
       if (share_ok && !reg_shared_used) {
         int sh = -1;
-        for (int r = 0; r < 13; r++) {
+        for (int r = 0; r < RA_NUM_INT_REGS; r++) {
           if (int_free & (1ull << r)) continue; /* a free one was taken above */
           if (!ra_alive_reg_shareable(alive, cur, active, active_count, r, target)) continue;
           sh = r;

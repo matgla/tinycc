@@ -194,9 +194,9 @@ static void ts_type(char *buf, int buf_size, CType *type, const char *varstr, in
       s = type->ref;
       if (t & (VT_ARRAY | VT_VLA))
       {
-        char dim[16] = "";
+        char dim[24] = "";
         if (s->c >= 0 && !(t & VT_VLA))
-          snprintf(dim, sizeof dim, "%d", s->c);
+          snprintf(dim, sizeof dim, "%lld", (long long)s->c);
         if (varstr && '*' == *varstr)
           snprintf(buf1, sizeof buf1, "(%s)[%s]", varstr, dim);
         else
@@ -383,7 +383,7 @@ static void ts_layout(TCCState *s1, Sym *ref, const char *unit)
   char name[256], kind[300], m[512];
   int v = ref->v & ~SYM_STRUCT;
   cstr_new(&cs);
-  snprintf(m, sizeof m, "%d/%d", ref->c, ref->r);
+  snprintf(m, sizeof m, "%lld/%d", (long long)ref->c, ref->r);
   cstr_cat(&cs, m, -1);
   for (Sym *f = sym_first(ref); f; f = f->next)
   {
@@ -395,9 +395,9 @@ static void ts_layout(TCCState *s1, Sym *ref, const char *unit)
     ts_type(m, sizeof m, &f->type, NULL, 0);
     cstr_cat(&cs, m, -1);
     if (t & VT_BITFIELD)
-      snprintf(m, sizeof m, ":%d\x1e%d.%d", BIT_SIZE(t), f->c, BIT_POS(t));
+      snprintf(m, sizeof m, ":%d\x1e%lld.%d", BIT_SIZE(t), (long long)f->c, BIT_POS(t));
     else
-      snprintf(m, sizeof m, "\x1e%d", f->c);
+      snprintf(m, sizeof m, "\x1e%lld", (long long)f->c);
     cstr_cat(&cs, m, -1);
   }
   cstr_ccat(&cs, 0);

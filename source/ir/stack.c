@@ -303,7 +303,7 @@ void tcc_ir_stack_build(TCCIRState *ir)
     }
 
     /* New slot: derive size from reg_type. */
-    int size = 4;
+    int size = RA_GPR_SLOT;
     switch (ls_it->reg_type)
     {
     case LS_REG_TYPE_LLONG:
@@ -312,7 +312,7 @@ void tcc_ir_stack_build(TCCIRState *ir)
       size = 8;
       break;
     default:
-      size = 4;
+      size = RA_GPR_SLOT;
       break;
     }
 

@@ -142,3 +142,6 @@ fuzz_resweep*
 # FP conformance images built by tests/benchmarks/run_fp_conformance.py
 tests/benchmarks/build_fp_*/
 metrics/baselines
+# interfaces of include/*.yc, built by `make cross`; make headers' scratch
+include/*.ymi
+.include-headers/

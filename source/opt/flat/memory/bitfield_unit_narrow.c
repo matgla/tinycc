@@ -280,7 +280,13 @@ static int bfun_fits_in_width(TCCIRState *ir, IROperand op, int width, int depth
     {
       int ok = 1;
       int64_t k = bfun_imm(ir, s2, &ok);
-      return ok && k >= 32 - width && k < 32;
+      if (!ok)
+        return 0;
+      /* A logical right shift keeps (source width - k) bits, so the bound is on
+       * the SOURCE's width: `k >= 32 - width` says nothing about a 64-bit
+       * source, whose `>> 24` still carries 40 bits above a byte unit. */
+      int src_bits = irop_get_btype(s1) == IROP_BTYPE_INT64 ? 64 : 32;
+      return k >= src_bits - width && k < src_bits;
     }
     case TCCIR_OP_UBFX:
     {

@@ -84,7 +84,7 @@ static int caf_is_mem_call(TCCIRState *ir, int call_idx)
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (!name)
     return 0;
   return ir_opt_is_memcpy_or_memmove_name(name);
@@ -98,7 +98,7 @@ static int caf_dop(TCCIRState *ir, IRQuadCompact *q)
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (!name)
     return 0;
   if (strcmp(name, "__aeabi_dadd") == 0)

@@ -367,7 +367,7 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
       {
         int sec = sec_order[a], p = -1;
         int os = ld_find_output_section_idx(s1, s1->sections[sec]->name, &p);
-        pat[sec] = p;
+        pat[sec] = os >= 0 ? p : 1 << 30; /* an orphan placed here goes last */
         by_name[sec] = os >= 0 && p >= 0 && p < s1->ld_script->output_sections[os].nb_patterns &&
                        s1->ld_script->output_sections[os].patterns[p].sort;
       }
@@ -403,6 +403,25 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
   int nb_sections = s1->nb_sections;
   int *sec_cls = sec_order + nb_sections;
   int *cls = tcc_malloc(nb_sections * sizeof *cls), *count, max_k = 0;
+  int data_os = -1;
+
+  /* GNU ld's orphan placement for writable data: after the last output
+   * section holding writable file contents, so an orphan .got of a -static
+   * link lands next to .data instead of after .bss, where its file offset
+   * was .bss's and a loader copied its bytes over .bss. */
+  if (s1->ld_script && s1->ld_script->nb_output_sections > 0)
+    for (i = 1; i < nb_sections; i++)
+    {
+      int p = -1;
+      s = s1->sections[i];
+      if ((s->sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_TLS)) == (SHF_ALLOC | SHF_WRITE) &&
+          s->sh_type != SHT_NOBITS && s->sh_size)
+      {
+        int os = ld_find_output_section_idx(s1, s->name, &p);
+        if (os > data_os && os <= 31)
+          data_os = os;
+      }
+    }
 
   for (i = 1; i < nb_sections; i++)
   {
@@ -474,6 +493,11 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     else if (s == s1->got)
     {
       k = 0x70; /* .got as RELRO needs BIND_NOW in DT_FLAGS */
+#ifdef TCC_TARGET_X86_64
+      /* before .bss (0x70) in the RW segment: a file-backed section after a
+         NOBITS one in the same PT_LOAD would be mapped at the wrong address */
+      k = 0x6f;
+#endif
     }
     else if (s->reloc && (s->reloc->sh_flags & SHF_ALLOC) && j == 0x100)
     {
@@ -558,6 +582,12 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
         if (ld_idx > 31)
           ld_idx = 31;
         k = 0x100 + ld_idx;
+      }
+      else if (data_os >= 0 && (s->sh_flags & (SHF_WRITE | SHF_TLS)) == SHF_WRITE && s->sh_type != SHT_NOBITS)
+      {
+        /* writable data orphan: at the end of that output section's group
+           (ld_order_within_output_sections puts pattern -1 last) */
+        k = 0x100 + data_os;
       }
       else
       {
@@ -668,6 +698,14 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     ++phnum;
   if (d->roinf)
     ++phnum;
+#ifdef TCC_TARGET_X86_64
+  /* PT_GNU_STACK RWX when some unit's code runs from the stack (nested-function
+     trampolines: its .note.GNU-stack is executable); else none, as before */
+  Section *gnu_stack = have_section(s1, ".note.GNU-stack");
+  const int exec_stack = gnu_stack && (gnu_stack->sh_flags & SHF_EXECINSTR) && !s1->ld_script;
+  if (exec_stack)
+    ++phnum;
+#endif
   /* Add extra segments for memory regions (each region may need new PT_LOAD) */
   if (s1->ld_script && s1->ld_script->nb_memory_regions > 1)
     phnum += s1->ld_script->nb_memory_regions - 1;
@@ -763,6 +801,18 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
      first instruction. */
   base = addr;
 
+  /* A Linux executable or shared object (upstream TinyCC's layout): the
+     first PT_LOAD maps the file from offset 0, ELF and program headers
+     included -- ld.so reads them through AT_PHDR -- so every section's
+     address is congruent to its file offset modulo the page size. */
+#ifdef TCC_TARGET_X86_64
+  const int linux_layout = s1->output_format == TCC_OUTPUT_FORMAT_ELF && !s1->ld_script;
+#else
+  const int linux_layout = 0;
+#endif
+  if (linux_layout)
+    addr += file_offset & (s_align - 1);
+
   n = 0;
   for (i = 1; i < s1->nb_sections; i++)
   {
@@ -829,6 +879,15 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
            memory so that one copy is RX and the other is RW */
         if ((addr & (s_align - 1)) != 0)
           addr += s_align;
+        /* mmap needs p_vaddr == p_offset modulo the page: a NOBITS section
+           before this segment moved addr but not file_offset */
+        if (linux_layout)
+        {
+          addr_t want = (addr & ~(s_align - 1)) + ((addr_t)file_offset & (s_align - 1));
+          if (want < addr)
+            want += s_align;
+          addr = want;
+        }
       }
       else
       {
@@ -877,6 +936,8 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
            between and took its LMA with it. */
         // ph->p_offset = 0;
         ph->p_vaddr = base;
+        if (linux_layout)
+          ph->p_offset = 0;
       }
       ph_file_end = ph->p_offset;
       ph->p_paddr = ph->p_vaddr;
@@ -930,6 +991,15 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     ElfW(Phdr) *rph = fill_phdr(ph++, PT_GNU_RELRO, d->roinf);
     rph->p_flags |= PF_W;
   }
+#ifdef TCC_TARGET_X86_64
+  if (exec_stack)
+  {
+    ph->p_type = PT_GNU_STACK;
+    ph->p_flags = PF_R | PF_W | PF_X;
+    ph->p_align = 16;
+    ph++;
+  }
+#endif
   if (d->interp)
   {
     ElfW(Phdr) *iph = &d->phdr[1];

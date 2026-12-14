@@ -55,7 +55,7 @@ static int acf_look_through(TCCIRState *ir, int i, int max_var, const uint8_t *v
           IROperand def_src = tcc_ir_op_get_src1(ir, def_q);
           int def_tag = irop_get_tag(def_src);
           if ((def_tag == IROP_TAG_IMM32 || def_tag == IROP_TAG_SYMREF) &&
-              !irop_is_64bit(def_src))
+              !irop_is_64bit(def_src) && !def_src.is_lval)
           {
             effective_val = def_src;
             effective_val.btype = src1.btype;
@@ -82,7 +82,7 @@ static int acf_look_through(TCCIRState *ir, int i, int max_var, const uint8_t *v
                   IROperand rsrc = tcc_ir_op_get_src1(ir, r);
                   int rtag = irop_get_tag(rsrc);
                   if ((rtag == IROP_TAG_IMM32 || rtag == IROP_TAG_SYMREF) &&
-                      !irop_is_64bit(rsrc))
+                      !irop_is_64bit(rsrc) && !rsrc.is_lval)
                   {
                     effective_val = rsrc;
                     effective_val.btype = src1.btype;

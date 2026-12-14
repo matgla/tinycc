@@ -590,6 +590,9 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
          * caller doesn't see the return value tagged as an enum. */
         if ((result.type.t & VT_STRUCT_MASK) == VT_ENUM_VAL)
           result.type.t &= ~VT_STRUCT_MASK;
+        /* a call is never a constant expression, and -O0 never folds it:
+         * a condition on it keeps both arms (condition_3way) */
+        result.r |= VT_NONCONST;
         success = 1;
         fn->folded = 1; /* its checks: check_uncompiled_inline_functions */
       }

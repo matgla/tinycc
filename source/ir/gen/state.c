@@ -67,6 +67,9 @@ static void tcc_ir_clear_live_intervals(TCCIRState *ir)
   tcc_free(ir->remat_imm);
   ir->remat_imm = NULL;
   ir->remat_imm_size = 0;
+  tcc_free(ir->hoisted_addr);
+  ir->hoisted_addr = NULL;
+  ir->hoisted_addr_n = ir->hoisted_addr_cap = 0;
   ir->temporary_variables_live_intervals =
       (IRLiveInterval *)tcc_mallocz(sizeof(IRLiveInterval) * IR_TEMP_INTERVAL_INIT_SIZE);
   tcc_ir_init_interval_starts(ir->temporary_variables_live_intervals, IR_TEMP_INTERVAL_INIT_SIZE);
@@ -179,6 +182,9 @@ void tcc_ir_free(TCCIRState *ir)
   }
   tcc_free(ir->frame_pads);
   ir->frame_pads = NULL;
+  tcc_free(ir->captures);
+  ir->captures = NULL;
+  ir->captured_count = 0;
   tcc_free(ir->frame_pad_bits);
   ir->frame_pad_bits = NULL;
   tcc_free(ir->label_pos);
@@ -269,6 +275,9 @@ void tcc_ir_free(TCCIRState *ir)
   tcc_free(ir->remat_imm);
   ir->remat_imm = NULL;
   ir->remat_imm_size = 0;
+  tcc_free(ir->hoisted_addr);
+  ir->hoisted_addr = NULL;
+  ir->hoisted_addr_n = ir->hoisted_addr_cap = 0;
   if (ir->parameters_live_intervals != NULL)
   {
     tcc_free(ir->parameters_live_intervals);
@@ -297,6 +306,12 @@ void tcc_ir_free(TCCIRState *ir)
     tcc_free(ir->bfi_params);
     ir->bfi_params = NULL;
     ir->bfi_params_len = 0;
+  }
+  if (ir->fp_contract_bits)
+  {
+    tcc_free(ir->fp_contract_bits);
+    ir->fp_contract_bits = NULL;
+    ir->fp_contract_len = 0;
   }
 
   tcc_free(ir->codegen_return_jump_addrs);

@@ -1,0 +1,21 @@
+/* cyc_b: its interface imports cyc_a (pair_t), and its bodies call cyc_a's
+ * functions, while cyc_a's bodies call add() here. */
+module cyc_b;
+import cyc_a *;
+
+export {
+  int add(int a, int b);
+  int quot(int a, int b);
+  pair_t both(int a, int b);
+}
+
+int add(int a, int b) { return a + b; }
+
+int quot(int a, int b) { return divmod(a, b).q; }
+
+pair_t both(int a, int b)
+{
+  pair_t p = divmod(a, b);
+  p.q = twice(p.q);
+  return p;
+}

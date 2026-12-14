@@ -1,0 +1,5 @@
+typedef []const char W;
+int f([]const W a, unsigned len) { for (unsigned i = 0; i < a.len; ++i) if (a[i].len == len) return 1; return 0; }
+int any(char c, []const char s) { for (unsigned i = 0; i < s.len; ++i) if (s[i] == c) return 1; return 0; }
+static inline bool in(char c, []const char s) { for (unsigned i = 0; i < s.len; ++i) if (s[i] == c) return true; return false; }
+int count(const char *p, int n, []const char s) { int r = 0; for (int i = 0; i < n; i++) if (in(p[i], s)) r++; return r; }

@@ -33,6 +33,10 @@
 | `opt_dsl_phi.h` | SSA phi rules and fixed-point CFG traversal |
 | `example_strength.c` | Standalone smoke test |
 
+`OPT_GEN_SSA(name, OP)` opens the body `opt_dsl_body_name` and defines the dispatcher `opt_dsl_dispatch_name` that tables and
+hand-written passes call (`_flat` suffix for `OPT_GEN_FLAT`). With the debug knobs on, `TCC_DISABLE_PASS=gen:name` makes the
+dispatcher return 0, so one generator can be switched off while bisecting.
+
 ## Design Principles
 
 1. **C-native** — No code generation step, no external tools. Pure C expansion macros.

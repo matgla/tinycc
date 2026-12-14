@@ -316,6 +316,36 @@ int iv_read_reachable_outside(TCCIRState *ir, IRLoop *loop, int32_t iv_vr)
   return result;
 }
 
+/* R, a counter CMP's other operand, is the loop's trip limit held in a
+ * register: a vreg read as a value that nothing in LOOP defines and whose
+ * address is never taken (so neither a store nor a call reaches it).
+ * try_eliminate_iv_counter then builds the end pointer from it in the
+ * preheader (`for (i = 0; i < n; i++) a[i]`, n a parameter). */
+int iv_limit_reg_invariant(TCCIRState *ir, IRLoop *loop, IROperand r)
+{
+  if (!loop || irop_is_none(r) || !irop_is_vreg_value(r) || irop_is_64bit(r))
+    return 0;
+  int32_t vr = irop_get_vreg(r);
+  if (vr < 0)
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR &&
+      (tcc_ir_vreg_flag_addrtaken_get(ir, vr) ||
+       ir_opt_vreg_address_taken_between(ir, vr, 0, ir->next_instruction_index - 1)))
+    return 0;
+  int lo, hi;
+  iv_loop_range(loop, &lo, &hi);
+  for (int j = lo; j <= hi && j < ir->next_instruction_index; j++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[j];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    if (irop_dest_defines_vreg(d) && irop_get_vreg(d) == vr)
+      return 0;
+  }
+  return 1;
+}
+
 /* `allow` lists instructions that read the IV only to compute an address this
  * transform is about to take over -- a DIV's SHL/MUL, or the `iv - k` of every
  * affine INDEXED-DIV in the loop.  A loop like SHA-1's message expansion reads
@@ -326,8 +356,8 @@ int iv_read_reachable_outside(TCCIRState *ir, IRLoop *loop, int32_t iv_vr)
  * OUTSIDE it by reachability: SHA-1's six loops share one `i`, each starting
  * from a literal, and a whole-function scan called every one of them
  * non-eliminable because the next loop's `i = i + 1` was a read. */
-static int iv_ctr_eliminable_list(TCCIRState *ir, IRLoop *loop, int32_t iv_vr, int iv_def_idx,
-                                  const int *allow, int nallow)
+static int iv_ctr_eliminable_list_ex(TCCIRState *ir, IRLoop *loop, IRLoop *inv_loop, int32_t iv_vr,
+                                     int iv_def_idx, const int *allow, int nallow)
 {
   int safe = 1;
   int cmp_count = 0;
@@ -368,7 +398,9 @@ static int iv_ctr_eliminable_list(TCCIRState *ir, IRLoop *loop, int32_t iv_vr, i
     if (uq->op == TCCIR_OP_CMP)
     {
       int32_t cs1_vr = tcc_ir_op_src1_vreg(ir, uq);
-      if (cs1_vr == iv_vr && tcc_ir_op_src2_is_imm(ir, uq) && cmp_count < 2)
+      if (cs1_vr == iv_vr && cmp_count < 2 &&
+          (tcc_ir_op_src2_is_imm(ir, uq) ||
+           (!tcc_ir_barrel_shift_at(ir, uq) && iv_limit_reg_invariant(ir, inv_loop, tcc_ir_op_get_src2(ir, uq)))))
       {
         cmp_count++;
         continue;
@@ -383,7 +415,15 @@ static int iv_ctr_eliminable_list(TCCIRState *ir, IRLoop *loop, int32_t iv_vr, i
   return safe && cmp_count > 0;
 }
 
-static int iv_ctr_eliminable(TCCIRState *ir, int32_t iv_vr, int iv_def_idx, int allow_a, int allow_b)
+static int iv_ctr_eliminable_list(TCCIRState *ir, IRLoop *loop, int32_t iv_vr, int iv_def_idx,
+                                  const int *allow, int nallow)
+{
+  return iv_ctr_eliminable_list_ex(ir, loop, loop, iv_vr, iv_def_idx, allow, nallow);
+}
+
+/* The whole-function form (no reachability split); LOOP only says where a
+   register limit must stay unchanged. */
+static int iv_ctr_eliminable(TCCIRState *ir, IRLoop *loop, int32_t iv_vr, int iv_def_idx, int allow_a, int allow_b)
 {
   int allow[2] = {0, 0};
   int n = 0;
@@ -391,7 +431,7 @@ static int iv_ctr_eliminable(TCCIRState *ir, int32_t iv_vr, int iv_def_idx, int 
     allow[n++] = allow_a;
   if (allow_b >= 0)
     allow[n++] = allow_b;
-  return iv_ctr_eliminable_list(ir, NULL, iv_vr, iv_def_idx, allow, n);
+  return iv_ctr_eliminable_list_ex(ir, NULL, loop, iv_vr, iv_def_idx, allow, n);
 }
 
 /* Lookups find_derived_ivs makes per candidate, each a scan of the loop or
@@ -502,8 +542,9 @@ static int iv_div_addr_is_dereffed(TCCIRState *ir, IVScan *sc, int32_t dest_vr)
  *     carries BOTH the index and the pointer.
  * allow_a/allow_b whitelist the instruction(s) computing THIS DIV's offset
  * for the eliminability check (the SHL/MUL, or the fused MLA itself). */
-static int iv_scaled_deref_postinc_viable(TCCIRState *ir, IRLoop *loop, int32_t dest_vr,
-                                          int stride, InductionVar *iv, int allow_a, int allow_b)
+/* The address DEST_VR is a pure walk: every use is the address of a plain
+ * 32-bit LOAD/STORE (one of them in the loop) -- the counter check aside. */
+static int iv_scaled_deref_pure_walk(TCCIRState *ir, IRLoop *loop, int32_t dest_vr, int stride)
 {
   if (tcc_ir_opt_pass_disabled("iv_scaled_deref"))
     return 0;
@@ -560,9 +601,14 @@ static int iv_scaled_deref_postinc_viable(TCCIRState *ir, IRLoop *loop, int32_t 
     if (uq->op == TCCIR_OP_MLA && tcc_ir_op_accum_vreg(ir, uq) == dest_vr)
       return 0;
   }
-  if (!in_loop_access)
-    return 0;
+  return in_loop_access;
+}
 
+static int iv_scaled_deref_postinc_viable(TCCIRState *ir, IRLoop *loop, int32_t dest_vr,
+                                          int stride, InductionVar *iv, int allow_a, int allow_b)
+{
+  if (!iv_scaled_deref_pure_walk(ir, loop, dest_vr, stride))
+    return 0;
   {
     int allow[2];
     int n = 0;
@@ -582,6 +628,21 @@ static int iv_find_by_vreg(const InductionVar *ivs, int num_ivs, int32_t vr)
   return -1;
 }
 
+/* Does any instruction in (lo, hi), exclusive, define vr?  Linear order: the
+ * callers accept straight-run shapes only, same as sr_use_follows_iv_update. */
+static int iv_vreg_defined_between(TCCIRState *ir, int32_t vr, int lo, int hi)
+{
+  for (int j = lo + 1; j < hi; j++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[j];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == vr)
+      return 1;
+  }
+  return 0;
+}
+
 /* Index of the IV named by iv_vr, or by the source of the ASSIGN/STORE defining it before idx. */
 static int iv_find_through_copy(TCCIRState *ir, const InductionVar *ivs, int num_ivs, int32_t iv_vr, int idx)
 {
@@ -594,7 +655,20 @@ static int iv_find_through_copy(TCCIRState *ir, const InductionVar *ivs, int num
   IRQuadCompact *dq = &ir->compact_instructions[def];
   if (dq->op != TCCIR_OP_ASSIGN && dq->op != TCCIR_OP_STORE)
     return -1;
-  return iv_find_by_vreg(ivs, num_ivs, tcc_ir_op_src1_vreg(ir, dq));
+  int32_t src_vr = tcc_ir_op_src1_vreg(ir, dq);
+  iv_idx = iv_find_by_vreg(ivs, num_ivs, src_vr);
+  if (iv_idx < 0)
+    return -1;
+  /* The copy reads the counter as it stands at `def`.  A definition of the
+   * counter between the copy and the use means the use does NOT read the
+   * updated value: `a[i++]` copies before the counter's update, and the
+   * driver's use_after_def (linear order — the use follows the update) then
+   * starts the pointer walk one stride ahead and every access reads one
+   * element too far (docs/bugs/ivsr-postinc-copy-index-reads-new-counter.md).
+   * A copy made AFTER the update keeps the walk correct. */
+  if (iv_vreg_defined_between(ir, src_vr, def, idx))
+    return -1;
+  return iv_idx;
 }
 
 /* Source reads of vr outside instruction skip; with_store_dest also counts a store's dest. */
@@ -780,6 +854,20 @@ int find_derived_ivs(TCCIRState *ir, IRLoop *loop, InductionVar *ivs, int num_iv
   for (int a = 0; a < naffine; a++)
     group_allow[ngroup_allow++] = affine_def[a];
 
+  /* Scaled walks over DIFFERENT bases on one counter (`d[i] = s[i]`): each is
+   * a pure post-indexed walk, but alone none can retire the counter -- the
+   * other's SHL still reads it -- so each was refused and the loop kept two
+   * scaled-index accesses (8.012 cycles/element against 6.012).  They are
+   * held here and admitted together below when the counter goes away with
+   * all of them (one pointer each, one of them takes the exit test). */
+  enum { IV_MULTI_MAX = 8 };
+  struct
+  {
+    int iv_idx, base_vr, stride, use_idx, shl_idx;
+    IROperand base_op;
+  } multi[IV_MULTI_MAX];
+  int nmulti = 0;
+
   /* Scan the extended body for ADD instructions (DIV computation) */
   for (int bi = 0; bi < loop->num_body_instrs && num_divs < max_divs; bi++)
   {
@@ -924,6 +1012,18 @@ int find_derived_ivs(TCCIRState *ir, IRLoop *loop, InductionVar *ivs, int num_iv
     if (iv_div_addr_is_dereffed(ir, &sc, dest_vr) && !joins_group &&
         !iv_scaled_deref_postinc_viable(ir, loop, dest_vr, stride, &ivs[iv_idx], shl_idx, -1))
     {
+      if (nmulti < IV_MULTI_MAX && iv_scaled_deref_pure_walk(ir, loop, dest_vr, stride))
+      {
+        multi[nmulti].iv_idx = iv_idx;
+        multi[nmulti].base_vr = base_vr;
+        multi[nmulti].base_op = *base_op;
+        multi[nmulti].stride = stride;
+        multi[nmulti].use_idx = i;
+        multi[nmulti].shl_idx = shl_idx;
+        nmulti++;
+        LOG_IV_SR("IV_SR: Holding scaled deref DIV at idx=%d for a multi-base walk", i);
+        continue;
+      }
       LOG_IV_SR("IV_SR: Skipping scaled deref DIV at idx=%d — address folds into the addressing mode anyway", i);
       continue;
     }
@@ -942,6 +1042,57 @@ int find_derived_ivs(TCCIRState *ir, IRLoop *loop, InductionVar *ivs, int num_iv
 
     LOG_IV_SR("IV_SR: Found DIV base+%d*VAR%d at ADD idx=%d (SHL idx=%d)", stride, TCCIR_DECODE_VREG_POSITION(iv_vr), i,
               shl_idx);
+  }
+
+  /* The held walks, one group per (counter, stride): admitted when the
+   * counter goes away with every member's SHL (and every already admitted
+   * DIV's on that counter) allowed, and the members' bases differ (one base
+   * twice is the affine group's business). */
+  for (int a = 0; a < nmulti; a++)
+  {
+    if (multi[a].iv_idx < 0)
+      continue;
+    int allow[IV_AFFINE_MAX + 8 + IV_MULTI_MAX + 16], nallow = 0, members[IV_MULTI_MAX], nm = 0, distinct = 1;
+    for (int k = 0; k < ngroup_allow; k++)
+      allow[nallow++] = group_allow[k];
+    for (int d = 0; d < num_divs && nallow < (int)(sizeof allow / sizeof allow[0]); d++)
+      if (divs[d].iv_idx == multi[a].iv_idx && divs[d].shl_idx >= 0)
+        allow[nallow++] = divs[d].shl_idx;
+    for (int b = a; b < nmulti; b++)
+    {
+      if (multi[b].iv_idx != multi[a].iv_idx || multi[b].stride != multi[a].stride)
+        continue;
+      for (int m = 0; m < nm; m++)
+        if (iv_same_base(ir, multi[members[m]].base_op, multi[b].base_op))
+          distinct = 0;
+      members[nm++] = b;
+      allow[nallow++] = multi[b].shl_idx;
+    }
+    int iv_k = multi[a].iv_idx;
+    for (int m = 0; m < nm; m++)
+      multi[members[m]].iv_idx = -1; /* consumed */
+    if (nm < 2 || !distinct || num_divs + nm > max_divs ||
+        !iv_ctr_eliminable_list(ir, loop, ivs[iv_k].vreg, ivs[iv_k].def_idx, allow, nallow))
+    {
+      LOG_IV_SR("IV_SR: multi-base walk of %d DIV(s) on VAR%d refused", nm, TCCIR_DECODE_VREG_POSITION(ivs[iv_k].vreg));
+      continue;
+    }
+    for (int m = 0; m < nm; m++)
+    {
+      int b = members[m];
+      divs[num_divs].iv_idx = iv_k;
+      divs[num_divs].base_vreg = multi[b].base_vr;
+      divs[num_divs].base_op = multi[b].base_op;
+      divs[num_divs].stride = multi[b].stride;
+      divs[num_divs].use_idx = multi[b].use_idx;
+      divs[num_divs].shl_idx = multi[b].shl_idx;
+      divs[num_divs].share_with = -1;
+      divs[num_divs].offset = 0;
+      divs[num_divs].off_idx = -1;
+      divs[num_divs].origin = 0;
+      num_divs++;
+      LOG_IV_SR("IV_SR: Found DIV (multi-base walk) at ADD idx=%d (SHL idx=%d)", multi[b].use_idx, multi[b].shl_idx);
+    }
   }
 
   /* Second pass: MLA-fused DIV — dest = IV*stride + invariant base */
@@ -1092,7 +1243,9 @@ int find_derived_ivs(TCCIRState *ir, IRLoop *loop, InductionVar *ivs, int num_iv
         IRQuadCompact *dq = &ir->compact_instructions[def];
         if (dq->op == TCCIR_OP_ASSIGN || dq->op == TCCIR_OP_STORE)
         {
-          iv_idx = iv_find_by_vreg(ivs, num_ivs, tcc_ir_op_src1_vreg(ir, dq));
+          /* Shared chase with the SHL/MUL and MLA passes, including the
+           * copy-before-update refusal (iv_find_through_copy). */
+          iv_idx = iv_find_through_copy(ir, ivs, num_ivs, iv_vr, i);
         }
         else if ((dq->op == TCCIR_OP_ADD || dq->op == TCCIR_OP_SUB) && !tcc_ir_barrel_shift_at(ir, dq))
         {
@@ -1162,7 +1315,7 @@ int find_derived_ivs(TCCIRState *ir, IRLoop *loop, InductionVar *ivs, int num_iv
     if (naffine > 0)
       elig = iv_ctr_eliminable_list(ir, loop, ivs[iv_idx].vreg, ivs[iv_idx].def_idx, group_allow, ngroup_allow);
     else
-      elig = iv_ctr_eliminable(ir, ivs[iv_idx].vreg, ivs[iv_idx].def_idx, -1, -1);
+      elig = iv_ctr_eliminable(ir, loop, ivs[iv_idx].vreg, ivs[iv_idx].def_idx, -1, -1);
     if (!elig)
     {
       LOG_IV_SR("IV_SR: Skipping INDEXED-DIV at idx=%d — IV VAR%d not eliminable", i,
@@ -1278,7 +1431,7 @@ int find_derived_ivs(TCCIRState *ir, IRLoop *loop, InductionVar *ivs, int num_iv
         continue;
     }
 
-    if (!iv_ctr_eliminable(ir, ivs[iv_idx].vreg, ivs[iv_idx].def_idx, i, -1))
+    if (!iv_ctr_eliminable(ir, loop, ivs[iv_idx].vreg, ivs[iv_idx].def_idx, i, -1))
     {
       LOG_IV_SR("IV_SR: Skipping unscaled DIV at idx=%d — IV VAR%d not eliminable", i,
                 TCCIR_DECODE_VREG_POSITION(ivs[iv_idx].vreg));

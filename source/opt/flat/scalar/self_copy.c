@@ -29,7 +29,7 @@ OPT_GEN_FLAT(self_copy_elim, TCCIR_OP_FUNCCALLVAL)
   Sym *callee = irop_get_sym_ex(ir, src1);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   /* memcpy/memmove and AAPCS variants, plus the __tcc_memmove alias. */
   if (!name ||
       !(ir_opt_is_memcpy_or_memmove_name(name) || strcmp(name, "__tcc_memmove") == 0))

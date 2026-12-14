@@ -71,6 +71,8 @@ extern int asm_save_sp_bias;
 /* Forward declarations for MOP-based load/store from arm-thumb-gen.c */
 void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op);
 void tcc_gen_mach_store_from_reg(int src_reg, const MachineOperand *op);
+MachineOperand mach_make_lo_half(const MachineOperand *op);
+MachineOperand mach_make_hi_half(const MachineOperand *op);
 
 enum
 {
@@ -81,8 +83,9 @@ enum
   OPT_IM32,
   OPT_VREG32,
   OPT_VREG64,
-  OPT_COPROC, /* p0..p15   */
-  OPT_CREG,   /* c0..c15   */
+  OPT_COPROC,  /* p0..p15   */
+  OPT_CREG,    /* c0..c15   */
+  OPT_IM32SYM, /* half of a symbol: MOVW/MOVT only */
 };
 #define OP_REG32 (1 << OPT_REG32)
 #define OP_VREG32 (1 << OPT_VREG32)
@@ -96,6 +99,7 @@ enum
 #define OP_VREGSETD32 (OP_VREG64 | OP_REGSET32)
 #define OP_COPROC (1 << OPT_COPROC)
 #define OP_CREG (1 << OPT_CREG)
+#define OP_IM32SYM (1 << OPT_IM32SYM)
 
 /* Is ESYM's distance from here known while assembling?  It is in this section,
  * and -- in an object whose .text is split by function when written
@@ -197,9 +201,15 @@ ST_FUNC void gen_expr32(ExprValue *pe)
 {
   if (pe->sym)
   {
-    /* Emit relocation for symbol reference */
-    greloca(cur_text_section, pe->sym, ind, R_ARM_ABS32, pe->v);
-    gen_le32(0); /* Placeholder, will be filled by relocation */
+    /* ARM's ELF is REL: the addend lives in the section word itself and the
+       relocation entry must carry 0 (put_elf_reloca refuses a non-zero addend
+       on REL).  So the constant part of the expression goes into the word and
+       the relocation to the symbol is emitted with addend 0; the linker's
+       R_ARM_ABS32 adds the symbol value to the word already there (add32le
+       in relocate()), and the YAFF writer carries the word as the entry's
+       `from` addend. */
+    greloca(cur_text_section, pe->sym, ind, R_ARM_ABS32, 0);
+    gen_le32(pe->v);
   }
   else
   {
@@ -361,6 +371,55 @@ static IROperand asm_operand_irop(const SValue *sv)
   return src;
 }
 
+/* A 64-bit constant that reaches a register constraint as an immediate holds
+ * its value in the register pair (reg, reg+1): the prolog must load both
+ * words.  Loading only the low word left the high half whatever the register
+ * next to the operand happened to hold
+ * (docs/bugs/asm-input-int64-immediate-loses-high-word.md).
+ * Only a plain constant value: a register or spilled operand names its own home,
+ * and a memory constraint keeps the value in memory. */
+static int asm_operand_is_64bit_const(const ASMOperand *op)
+{
+  const SValue *sv = op->vt;
+  if (!sv)
+    return 0;
+  if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
+    return 0;
+  if (strpbrk(op->constraint, "mQoV<>"))
+    return 0;
+  return (sv->type.t & VT_BTYPE) == VT_LLONG;
+}
+
+/* Is the operand's own value 64-bit?  An output's epilogue store then moves
+ * 64 bits through (op->reg, op->reg+1): both words of the pair are read. */
+static int operand_is_64bit(const ASMOperand *op)
+{
+  return op->vt && (op->vt->type.t & VT_BTYPE) == VT_LLONG;
+}
+
+/* Must the register operand `i` be given the pair (reg, reg+1)?  A 64-bit
+ * output whose register a matching 64-bit constant input shares: the prolog
+ * loads the constant into the pair and the epilogue stores the pair back, so
+ * the pair belongs to the register, not to the operand that happened to name
+ * the constant.  Taking a single register for it would load only the low word
+ * and leave the high half as the neighbour's value -- the very miscompile the
+ * pair reservation exists to prevent -- so when no pair is free this operand
+ * must not fall back to one register: the constraint is not satisfiable. */
+static int operand_needs_reg_pair(ASMOperand *operands, int i)
+{
+  const int ref = operands[i].input_index;
+  return ref >= 0 && operand_is_64bit(&operands[i]) && asm_operand_is_64bit_const(&operands[ref]);
+}
+
+/* Does the operand itself name a 64-bit constant?  Best given a pair (that is
+ * what the operand names), but a single register still satisfies it: the body
+ * can only reference %N -- the low register -- and no store of this operand
+ * reads its high half. */
+static int operand_prefers_reg_pair(ASMOperand *operands, int i)
+{
+  return asm_operand_is_64bit_const(&operands[i]);
+}
+
 ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs, int is_output, uint8_t *clobber_regs,
                           int out_reg)
 {
@@ -416,6 +475,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     struct
     {
       int dest;         /* register being written */
+      int dest_hi;      /* second register of a 64-bit operand's pair, or -1 */
       int src;          /* register read, or -1 if this load reads none */
       int done;         /* already emitted */
       int from_stack;   /* source was pushed; satisfy with a pop */
@@ -464,7 +524,12 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       MachineOperand probe = machine_op_from_ir(tcc_state->ir, &src);
       const int src_reg = (probe.kind == MACH_OP_REG && !probe.needs_deref) ? probe.u.reg.r0 : -1;
 
+      /* A 64-bit constant operand holds its value in (reg, reg+1); the solver
+       * reserved the pair for it, so both words are loaded. */
+      const int dest_hi = op->reg_pair ? op->reg + 1 : -1;
+
       loads[nb_loads].dest = op->reg;
+      loads[nb_loads].dest_hi = dest_hi;
       loads[nb_loads].src = src_reg;
       loads[nb_loads].done = 0;
       loads[nb_loads].from_stack = 0;
@@ -486,7 +551,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         {
           if (m == l || loads[m].done)
             continue;
-          blocked = (loads[m].src >= 0 && loads[m].src == loads[l].dest);
+          /* A pair load writes two registers: whoever still reads either of
+           * them goes first. */
+          blocked = (loads[m].src >= 0 &&
+                     (loads[m].src == loads[l].dest || loads[m].src == loads[l].dest_hi));
         }
         if (blocked)
           continue;
@@ -506,7 +574,18 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         else
         {
           MachineOperand mop = machine_op_from_ir(tcc_state->ir, &loads[l].ir_src);
-          tcc_gen_mach_load_to_reg(loads[l].dest, &mop);
+          if (loads[l].dest_hi >= 0)
+          {
+            /* Both words of the 64-bit constant, low half first: the high half
+               is the one a single load used to leave to whatever the register
+               next to the operand already held. */
+            MachineOperand lo = mach_make_lo_half(&mop);
+            MachineOperand hi = mach_make_hi_half(&mop);
+            tcc_gen_mach_load_to_reg(loads[l].dest, &lo);
+            tcc_gen_mach_load_to_reg(loads[l].dest_hi, &hi);
+          }
+          else
+            tcc_gen_mach_load_to_reg(loads[l].dest, &mop);
         }
         loads[l].done = 1;
         remaining--;
@@ -771,6 +850,7 @@ instruction
     op->reg = -1;
     op->is_memory = 0;
     op->is_rw = 0;
+    op->reg_pair = 0;
   }
   /* compute constraint priority and evaluate references to output
      constraints if input constraints */
@@ -893,7 +973,52 @@ instruction
     case 'p': // loadable/storable address
       /* any general register */
       if ((reg = op->reg) >= 0)
+      {
+        /* A register variable's register is already chosen.  A 64-bit output
+         * sharing it with a 64-bit constant input still needs the neighbour
+         * of that register: the user's register cannot move, so without a
+         * free neighbour the constraint is not satisfiable -- taking the
+         * single register would load only the low word and leave the high
+         * half as the neighbour's value. */
+        if (operand_needs_reg_pair(operands, j))
+        {
+          if (reg + 1 <= 8 && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+          goto try_next;
+        }
         goto reg_found;
+      }
+      else if (operand_needs_reg_pair(operands, j))
+      {
+        /* A 64-bit constant operand holds its value in (reg, reg+1) and the
+         * 64-bit output stores that pair back: take a pair whose second
+         * register is free too.  With no pair free the constraint cannot be
+         * satisfied -- a single register would leave the high half as the
+         * neighbour's value, the exact miscompile this reserves against. */
+        for (reg = 0; reg + 1 <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg) && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+        }
+        goto try_next;
+      }
+      else if (operand_prefers_reg_pair(operands, j))
+      {
+        /* A 64-bit constant input: take a pair when one is free, that is
+         * what the operand names.  With none free a single register still
+         * satisfies it -- nothing reads this operand's high half. */
+        for (reg = 0; reg + 1 <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg) && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+        }
+        for (reg = 0; reg <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg))
+            goto reg_found;
+        }
+        goto try_next;
+      }
       else
         for (reg = 0; reg <= 8; reg++)
         {
@@ -901,11 +1026,16 @@ instruction
             goto reg_found;
         }
       goto try_next;
+    reg_found_pair:
+      /* the pair (reg, reg+1) is this operand's: the prolog loads both words */
+      op->reg_pair = 1;
     reg_found:
       /* now we can reload in the register */
       op->is_llong = 0;
       op->reg = reg;
       regs_allocated[reg] |= reg_mask;
+      if (op->reg_pair)
+        regs_allocated[reg + 1] |= reg_mask;
       break;
     case 'I': // integer that is valid as an data processing instruction
               // immediate (0...255, rotated by a multiple of two)
@@ -969,6 +1099,8 @@ instruction
       }
       break;
     default:
+      if (operand_needs_reg_pair(operands, j))
+        tcc_error("asm constraint %d ('%s'): no register pair free for its 64-bit operand", j, op->constraint);
       tcc_error("asm constraint %d ('%s') could not be satisfied", j, op->constraint);
       break;
     }
@@ -977,6 +1109,7 @@ instruction
     {
       operands[op->input_index].reg = op->reg;
       operands[op->input_index].is_llong = op->is_llong;
+      operands[op->input_index].reg_pair = op->reg_pair;
     }
   }
 
@@ -1203,6 +1336,13 @@ ST_FUNC int asm_parse_regvar(int t)
   return -1;
 }
 
+/* The mnemonic being assembled: asm_opcode() sets it before that instruction's
+ * operands are parsed.  An operand modifier selects an encoding, not only a
+ * value -- `#:lower16:` / `#:upper16:` on a symbol can only be carried by the
+ * MOVW and MOVT encodings -- so parse_operand() needs to know whether the
+ * instruction it is reading an operand for is one of them. */
+static int asm_instr_token;
+
 /* Parse a text containing operand and store the result in OP */
 static bool parse_operand(TCCState *s1, Operand *op)
 {
@@ -1351,7 +1491,45 @@ static bool parse_operand(TCCState *s1, Operand *op)
     /* constant value */
     next(); // skip '#' or '$'
   }
+
+  /* GNU as's ARM operand modifiers `#:lower16:` and `#:upper16:`: the half of a
+   * 32-bit value, the two halves a movw/movt pair is built from.  A constant is
+   * folded to the half it asks for here, so any instruction taking an immediate
+   * can use it.  The half of a symbol is only known at link time: the operand is
+   * returned as OP_IM32SYM for the MOVW / MOVT encoding that carries it as a REL
+   * addend (thumb_generate_opcode_for_data_processing, thumb_movt_opcode), and
+   * what this instruction contributes to that is the constant part of the
+   * expression -- the offset from the symbol, which the linker adds to the symbol
+   * before taking the half (arm-link.c, R_ARM_THM_MOVW_ABS_NC / _MOVT_ABS). */
+  int half = -1; /* 0 = :lower16:, 1 = :upper16:, -1 = none */
+  if (tok == ':')
+  {
+    const char *name;
+    next(); // skip ':'
+    name = tok >= TOK_IDENT && !TOK_HAS_VALUE(tok) ? get_tok_str(tok, NULL) : NULL;
+    if (name && strcmp(name, "lower16") == 0)
+      half = 0;
+    else if (name && strcmp(name, "upper16") == 0)
+      half = 1;
+    else
+      tcc_error("unknown operand modifier: expected ':lower16:' or ':upper16:'");
+    next(); // skip the modifier name
+    skip(':');
+  }
+
   asm_expr(s1, &e);
+  if (half >= 0 && e.sym)
+  {
+    if (asm_instr_token != TOK_ASM_movw && asm_instr_token != TOK_ASM_mov && asm_instr_token != TOK_ASM_movt)
+      tcc_error("the half of a symbol is an operand only for movw and movt");
+    if ((int64_t)e.v < -0x8000 || (int64_t)e.v > 0x7fff)
+      tcc_error("the offset of a symbol in a ':lower16:' or ':upper16:' operand must fit in 16 bits");
+    op->type = OP_IM32SYM;
+    op->e = e;
+    return true;
+  }
+  if (half >= 0)
+    e.v = (e.v >> (half ? 16 : 0)) & 0xffffu;
   op->type = OP_IM32;
   op->e = e;
   if (!op->e.sym)
@@ -1840,6 +2018,14 @@ static void thumb_cps_opcode(int enable)
 {
   int faultmask = 0;
   int interruptmask = 0;
+  /* The operand is the name i/f/if; a value token must not reach
+     get_tok_str(tok, NULL), which reads the value through the NULL CValue
+     (docs/bugs/asm-barrier-numeric-option-segfault.md), and GNU as rejects
+     it too ("cpsid 1"). */
+  if (TOK_HAS_VALUE(tok))
+  {
+    tcc_error("cpsid/cpsie: operand must be 'i', 'f' or 'if'");
+  }
   const char *target = get_tok_str(tok, NULL);
   if (strchr(target, 'i'))
   {
@@ -1857,36 +2043,81 @@ static void thumb_cps_opcode(int enable)
   thumb_emit_opcode(th_cps(!enable, interruptmask, faultmask));
 }
 
-static void thumb_synchronization_barrier_opcode(int token)
+/* The barrier options GNU as accepts for dmb/dsb/isb, by name (matched
+   case-insensitively) and encoding; the st variants order stores only.
+   Values verified against arm-none-eabi-as (dmb ish -> f3bf 8f5b,
+   dsb ishst -> f3bf 8f4a, dmb sy -> f3bf 8f5f, ...). */
+static const struct
 {
-  uint32_t fullsystem = 0xf;
-  thumb_opcode op;
-  const char *target = get_tok_str(tok, NULL);
-  if (strcmp(target, "sy") == 0 || strcmp(target, "SY") == 0)
+  const char *name;
+  uint32_t option;
+} thumb_barrier_options[] = {
+    {"sy", 0xf},    /* full system */
+    {"st", 0xe},    /* full system, stores only */
+    {"ish", 0xb},   /* inner shareable */
+    {"ishst", 0xa}, /* inner shareable, stores only */
+    {"nsh", 0x7},   /* non-shareable */
+    {"nshst", 0x6}, /* non-shareable, stores only */
+    {"osh", 0x3},   /* outer shareable */
+    {"oshst", 0x2}, /* outer shareable, stores only */
+};
+
+/* Parse the optional option operand of dmb/dsb/isb. Absent it is the
+   full-system option 0xf; an option name in any case is taken from the table
+   above; a numeric constant is parsed and range-checked 0..15 (GNU as accepts
+   the option as a number, docs/bugs/asm-barrier-numeric-option-segfault.md).
+   A value token must not reach get_tok_str(tok, NULL): that reads the value
+   through the NULL CValue. Any other token is left in the token stream for
+   the end-of-line check. */
+static uint32_t thumb_barrier_option(TCCState *s1, int token)
+{
+  uint32_t option = 0xf; /* sy */
+  const char *target;
+  size_t i;
+
+  if (TOK_HAS_VALUE(tok))
   {
-    next();
+    Operand op = {};
+    parse_operand(s1, &op);
+    if (!thumb_operand_is_immediate(op.type) || op.e.sym || op.e.v < 0 || op.e.v > 15)
+      tcc_error("%s: option must be a constant in range 0..15", get_tok_str(token, NULL));
+    return (uint32_t)op.e.v;
   }
+  if (tok >= TOK_IDENT)
+  {
+    target = get_tok_str(tok, NULL);
+    for (i = 0; i < sizeof(thumb_barrier_options) / sizeof(thumb_barrier_options[0]); i++)
+    {
+      if (mc_ieq(target, thumb_barrier_options[i].name))
+      {
+        option = thumb_barrier_options[i].option;
+        next();
+        break;
+      }
+    }
+  }
+  return option;
+}
+
+static void thumb_synchronization_barrier_opcode(TCCState *s1, int token)
+{
+  uint32_t option = thumb_barrier_option(s1, token);
+  thumb_opcode op;
   switch (token)
   {
   case TOK_ASM_dmb:
-    op = th_dmb(fullsystem);
+    op = th_dmb(option);
     break;
   case TOK_ASM_isb:
-    op = th_isb(fullsystem);
+    op = th_isb(option);
     break;
   }
   thumb_emit_opcode(op);
 }
 
-static void thumb_dsb_opcode()
+static void thumb_dsb_opcode(TCCState *s1)
 {
-  uint32_t fullsystem = 0xf;
-  const char *target = get_tok_str(tok, NULL);
-  if (strcmp(target, "sy") == 0 || strcmp(target, "SY") == 0)
-  {
-    next();
-  }
-  thumb_emit_opcode(th_dsb(fullsystem));
+  thumb_emit_opcode(th_dsb(thumb_barrier_option(s1, TOK_ASM_dsb)));
 }
 
 static void thumb_adr_opcode(TCCState *s1, int token)
@@ -1914,7 +2145,7 @@ static void thumb_adr_opcode(TCCState *s1, int token)
     if (asm_sym_here(esym))
     {
       int aligned_ind = ind & -4;
-      jump_addr = esym->st_value - aligned_ind - 4;
+      jump_addr = e.v + esym->st_value - aligned_ind - 4;
     }
     else
     {
@@ -2087,6 +2318,24 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
         },
         token, shift, ops);
   }
+  case TOK_ASM_negs:
+  case TOK_ASM_neg:
+  {
+    /* neg{s} Rd, Rm is the GNU as alias of rsb{s} Rd, Rm, #0.  With two
+       operands the parser copies the source into ops[2], so rd is ops[0] and
+       rm is ops[2]; a third operand is refused in thumb_data_processing_opcode.
+       GAS rejects a shift on neg ("garbage following instruction"). */
+    if (!thumb_operand_is_register(ops[0].type) || !thumb_operand_is_register(ops[2].type))
+    {
+      expect("operands must be registers");
+    }
+    if (shift.type != THUMB_SHIFT_NONE)
+    {
+      expect("neg takes no shift operand");
+    }
+    thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_negs, true);
+    return th_rsb_imm(ops[0].reg, ops[2].reg, 0, setflags, encoding);
+  }
   case TOK_ASM_mvns:
   case TOK_ASM_mvn:
   {
@@ -2102,6 +2351,7 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   case TOK_ASM_movs:
   case TOK_ASM_movw:
   case TOK_ASM_mov:
+  case TOK_ASM_cpy:
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_movs, true);
     if (token == TOK_ASM_movw)
@@ -2110,16 +2360,36 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
     if (setflags == FLAGS_BEHAVIOUR_SET && thumb_conditional_scope > 0)
       encoding = ENFORCE_ENCODING_32BIT;
 
+    /* cpy is the GNU as alias of mov Rd, Rm: registers only (GAS: "ARM
+       register expected" for an immediate, and no shift operand either), and
+       two operands only -- a third is refused in thumb_data_processing_opcode,
+       where it would otherwise be mov's implicit-destination form. */
     if (thumb_operand_is_immediate(ops[2].type))
     {
+      if (token == TOK_ASM_cpy)
+        expect("cpy operands must be registers");
       return th_mov_imm(ops[1].reg, ops[2].e.v, setflags, encoding);
+    }
+    if (token == TOK_ASM_cpy && shift.type != THUMB_SHIFT_NONE)
+      expect("cpy operands must be registers");
+    /* `movw rD, #:lower16:sym(+off)`: the symbol is reached by the relocation,
+     * this instruction's immediate fields hold the offset it adds (the REL
+     * addend arm-link.c decodes).  Those fields only exist in the MOVW T4
+     * encoding, so this goes through th_movw() and not th_mov_imm(), which
+     * would answer a value that also fits a modified immediate with a MOV.W T3
+     * the relocation could not rewrite. */
+    if (ops[2].type == OP_IM32SYM)
+    {
+      greloca(cur_text_section, ops[2].e.sym, ind, R_ARM_THM_MOVW_ABS_NC, 0);
+      return th_movw(ops[1].reg, (uint32_t)ops[2].e.v & 0xffffu);
     }
     /* `mov pc, Rm` is a branch, and only the 16-bit high-register form may
      * write PC: MOV.W with Rd = PC is UNPREDICTABLE and the Cortex-M33 takes
      * UNDEFINSTR on it.  The register table's T1 refuses Rd = PC (codegen
      * never means to branch through it), so emit it here, as GAS does --
      * RP2350's external_memory.S returns from RAM code with `mov pc, lr`. */
-    if (ops[1].reg == 15 && token == TOK_ASM_mov && shift.type == THUMB_SHIFT_NONE && encoding != ENFORCE_ENCODING_32BIT)
+    if (ops[1].reg == 15 && (token == TOK_ASM_mov || token == TOK_ASM_cpy) &&
+        shift.type == THUMB_SHIFT_NONE && encoding != ENFORCE_ENCODING_32BIT)
       return (thumb_opcode){.size = 2, .opcode = 0x4687 | (ops[2].reg << 3)};
     return th_mov_reg(ops[1].reg, ops[2].reg, setflags, shift, encoding, thumb_conditional_scope > 0);
   }
@@ -2253,7 +2523,7 @@ static thumb_opcode thumb_single_memory_transfer_literal_opcode(TCCState *s1, in
     if (asm_sym_here(esym))
     {
       int aligned_ind = ind & -4;
-      jump_addr = esym->st_value - aligned_ind - 4;
+      jump_addr = e.v + esym->st_value - aligned_ind - 4;
     }
     else
     {
@@ -2334,7 +2604,7 @@ static thumb_opcode thumb_cache_preload_opcode(TCCState *s1, int token)
       if (asm_sym_here(esym))
       {
         int aligned_ind = ind & -4;
-        jump_addr = esym->st_value - aligned_ind - 4;
+        jump_addr = e.v + esym->st_value - aligned_ind - 4;
       }
       else
       {
@@ -3030,6 +3300,22 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
   return th_vmrs(rt);
 }
 
+/* VMSR fpscr, rt: an ARM register to the FP status register */
+static thumb_opcode thumb_vmsr_opcode(TCCState *s1)
+{
+  Operand op = {};
+  if (strcmp(get_tok_str(tok, NULL), "fpscr") != 0)
+    tcc_error("vmsr: first operand must be fpscr");
+  next();
+  if (tok != ',')
+    expect("comma");
+  next();
+  parse_operand(s1, &op);
+  if (!thumb_operand_is_register(op.type) || op.reg > 14 || op.reg == 13)
+    tcc_error("vmsr: second operand must be a general-purpose register (not sp or pc)");
+  return th_vmsr(op.reg);
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  *  Coprocessor access: cdp/cdp2, mcr/mcr2, mrc/mrc2, mcrr/mcrr2, mrrc/mrrc2
  *
@@ -3319,9 +3605,11 @@ static thumb_opcode thumb_pkhbt_opcode(TCCState *s1, int token)
   case TOK_ASM_pkhtb:
     if (shift.type == THUMB_SHIFT_NONE)
     {
-      shift.type = THUMB_SHIFT_ASR;
+      /* PKHTB with no shift is PKHBT with the sources swapped (what GNU as
+       * emits): an ASR #0 field would mean ASR #32. */
+      shift.type = THUMB_SHIFT_LSL;
       shift.value = 0;
-      break;
+      return th_pkhbt(ops[0].reg, ops[2].reg, ops[1].reg, shift);
     }
     if (shift.type != THUMB_SHIFT_ASR)
     {
@@ -3374,6 +3662,14 @@ static thumb_opcode thumb_movt_opcode(TCCState *s1, int token)
   {
     expect("two operands");
     return (thumb_opcode){0, 0};
+  }
+
+  /* `movt rD, #:upper16:sym(+off)`: as in the MOVW case, the immediate fields
+   * carry the offset the linker adds to the symbol before taking its high half. */
+  if (ops[1].type == OP_IM32SYM)
+  {
+    greloca(cur_text_section, ops[1].e.sym, ind, R_ARM_THM_MOVT_ABS, 0);
+    return th_movt(ops[0].reg, (uint32_t)ops[1].e.v & 0xffffu);
   }
 
   return th_movt(ops[0].reg, ops[1].e.v);
@@ -3576,6 +3872,15 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
     expect("at least two operands");
     return;
   }
+  /* The duplication below is what lets `adds Rd, #imm` and friends name an
+     implicit destination.  It also hands a third operand to the encoder as the
+     source register, which is wrong for a mnemonic with a fixed operand list:
+     neg{,s} and cpy are GNU as aliases spelled `Rd, Rm` and nothing else, so
+     `neg r0, r1, r2` would assemble `rsb r0, r2, #0` and `cpy r0, r1, r2`
+     `mov r1, r2` -- both silently another instruction, and the output of the
+     cpy one never written.  GAS refuses them ("garbage following instruction"). */
+  if (nb_ops > 2 && (token == TOK_ASM_neg || token == TOK_ASM_negs || token == TOK_ASM_cpy))
+    tcc_error("'%s' takes two operands", get_tok_str(token, NULL));
   else if (nb_ops == 2)
   {
     memcpy(&ops[2], &ops[1], sizeof(ops[1]));
@@ -3591,14 +3896,14 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
     expect("first operand must be a register");
   }
 
-  // alias for adr
-  if (token == TOK_ASM_add && ops[1].reg == R_PC)
+  // alias for adr: only the immediate form (add rd, pc, #imm) is ADR.
+  // add pc, rm (the 16-bit T2 register branch, used in jump tables) must fall
+  // through to th_add_reg, whose T2 variant (ADD <Rdn>, <Rm>) accepts Rd = PC;
+  // add r0, pc, rm (Rd != Rn with Rn = PC) matches no variant and stays an
+  // error.
+  if (token == TOK_ASM_add && ops[1].reg == R_PC && thumb_operand_is_immediate(ops[2].type))
   {
     thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
-    if (!thumb_operand_is_immediate(ops[2].type))
-    {
-      expect("second operand must be an immediate for adr");
-    }
     if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
     {
       encoding = ENFORCE_ENCODING_32BIT;
@@ -3908,6 +4213,82 @@ static void thumb_branch(TCCState *s1, int token)
   }
 }
 
+/* The DSP-extension instructions of thop_dsp_def.h (parallel add/subtract,
+ * Q arithmetic, halfword / dual / word multiplies, USAD8, SSAT16/USAT16,
+ * dual-byte extends), operands as GNU as takes them. */
+static thumb_opcode thumb_dsp_opcode(TCCState *s1, th_dsp_op op)
+{
+  Operand ops[4];
+  const th_dsp_form form = th_dsp_form_of(op);
+  int nb_ops = process_operands(s1, 4, ops);
+  thumb_opcode r = {0, 0};
+  int want = 3;
+
+  switch (form)
+  {
+  case TH_DSP_FORM_REG4:
+  case TH_DSP_FORM_LONG:
+    want = 4;
+    break;
+  case TH_DSP_FORM_EXTEND16:
+    want = 2;
+    break;
+  default:
+    break;
+  }
+  if (nb_ops != want)
+  {
+    tcc_error("'%s' takes %d operands", th_dsp_name(op), want);
+    return r;
+  }
+  for (int i = 0; i < nb_ops; i++)
+  {
+    if (form == TH_DSP_FORM_SAT16 && i == 1)
+    {
+      if (!thumb_operand_is_immediate(ops[i].type))
+        expect("saturation immediate");
+    }
+    else if (!thumb_operand_is_register(ops[i].type))
+      expect("register");
+  }
+
+  switch (form)
+  {
+  case TH_DSP_FORM_REG3:
+    r = th_dsp_reg3(op, ops[0].reg, ops[1].reg, ops[2].reg);
+    break;
+  case TH_DSP_FORM_QARITH:
+    /* QADD Rd, Rm, Rn: the first source goes in bits [3:0] */
+    r = th_dsp_reg3(op, ops[0].reg, ops[2].reg, ops[1].reg);
+    break;
+  case TH_DSP_FORM_REG4:
+    r = th_dsp_reg4(op, ops[0].reg, ops[1].reg, ops[2].reg, ops[3].reg);
+    break;
+  case TH_DSP_FORM_LONG:
+    r = th_dsp_long(op, ops[0].reg, ops[1].reg, ops[2].reg, ops[3].reg);
+    break;
+  case TH_DSP_FORM_SAT16:
+    r = th_dsp_sat16(op, ops[0].reg, ops[1].e.v, ops[2].reg);
+    break;
+  case TH_DSP_FORM_EXTEND16:
+  case TH_DSP_FORM_EXTADD16:
+  {
+    thumb_shift shift = asm_parse_optional_shift(s1);
+    if (shift.type != THUMB_SHIFT_NONE &&
+        (shift.type != THUMB_SHIFT_ROR || shift.mode == THUMB_SHIFT_REGISTER))
+      expect("ROR #0, #8, #16 or #24");
+    if (form == TH_DSP_FORM_EXTEND16)
+      r = th_dsp_extend16(op, ops[0].reg, 15, ops[1].reg, shift.value);
+    else
+      r = th_dsp_extend16(op, ops[0].reg, ops[1].reg, ops[2].reg, shift.value);
+    break;
+  }
+  }
+  if (r.size == 0)
+    tcc_error("invalid operands for '%s'", th_dsp_name(op));
+  return r;
+}
+
 ST_FUNC void asm_opcode(TCCState *s1, int token)
 {
   while (token == TOK_LINEFEED)
@@ -3947,6 +4328,8 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     }
   }
 
+  asm_instr_token = token; /* what parse_operand() is reading operands for */
+
   if (token >= TOK_ASM_it && token <= TOK_ASM_iteee)
   {
     thumb_conditional_opcode(s1, token);
@@ -3979,6 +4362,11 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     thumb_emit_opcode(thumb_vmrs_opcode(s1, token));
     return;
   }
+  if (strncmp(token_str, "vmsr", 4) == 0)
+  {
+    thumb_emit_opcode(thumb_vmsr_opcode(s1));
+    return;
+  }
   if (strncmp(orig_token_str, "vcvt", 4) == 0)
   {
     thumb_emit_opcode(thumb_vcvt_opcode(s1, token, orig_token_str));
@@ -4003,6 +4391,9 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   case TOK_ASM_movs:
   case TOK_ASM_movw:
   case TOK_ASM_mov:
+  case TOK_ASM_cpy:
+  case TOK_ASM_neg:
+  case TOK_ASM_negs:
   case TOK_ASM_cmp:
   case TOK_ASM_bfc:
   case TOK_ASM_bic:
@@ -4072,9 +4463,9 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     return thumb_emit_opcode(th_csdb());
   case TOK_ASM_dmb:
   case TOK_ASM_isb:
-    return thumb_synchronization_barrier_opcode(token);
+    return thumb_synchronization_barrier_opcode(s1, token);
   case TOK_ASM_dsb:
-    return thumb_dsb_opcode();
+    return thumb_dsb_opcode(s1);
   case TOK_ASM_lda:
   case TOK_ASM_ldab:
   case TOK_ASM_ldaex:
@@ -4188,8 +4579,13 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   case TOK_ASM_mrrc2:
     return thumb_emit_opcode(thumb_coproc_opcode(s1, token));
   default:
+  {
+    const int dsp = th_dsp_lookup(get_tok_str(token, NULL));
+    if (dsp >= 0)
+      return thumb_emit_opcode(thumb_dsp_opcode(s1, (th_dsp_op)dsp));
     printf("asm_opcode: unknown token %s\n", get_tok_str(token, NULL));
     expect("known instruction");
+  }
   }
 }
 

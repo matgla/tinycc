@@ -13,6 +13,8 @@
 #include "../opt/ra/exit_sink.c"
 #undef RA_EXIT_SINK_MAX_PASSES
 #undef USING_GLOBALS
+#include "../opt/ra/fma_fusion.c"
+#undef USING_GLOBALS
 #include "../opt/ra/incomplete_calls.c"
 #undef USING_GLOBALS
 #include "../opt/ra/load_sink.c"
@@ -22,6 +24,8 @@
 #include "../opt/ra/phi_const_chain.c"
 #undef USING_GLOBALS
 #include "../opt/ra/return_sink.c"
+#undef USING_GLOBALS
+#include "../opt/ra/smulxy_fusion.c"
 #undef USING_GLOBALS
 #include "../opt/ra/umaal_fusion.c"
 #undef USING_GLOBALS

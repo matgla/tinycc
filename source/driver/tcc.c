@@ -94,6 +94,8 @@ static const char help[] = "Tiny C Compiler " TCC_VERSION " - Copyright (C) 2001
 #endif
                            "Tools:\n"
                            "  create library  : tcc -ar [crstvx] lib [files]\n"
+                           "  C header of yasc: tcc -yasc-c-header yasc/x.h [-o x.h]\n"
+                           "  lay out source  : tcc -format [-i] [-n] [files] (docs/tcc_format.md)\n"
 #ifdef TCC_TARGET_PE
                            "  create def file : tcc -impdef lib.dll [-v] [-o lib.def]\n"
 #endif
@@ -118,10 +120,14 @@ static const char help2[] = "Tiny C Compiler " TCC_VERSION " - More Options\n"
                             "yasc modules (docs/yasc_modules.md):\n"
                             "  -fmodule-dir=dir              write module interfaces (.ymi) to dir, "
                             "look for them there first\n"
-                            "  -fmodule-deps                 print each file's 'module' and 'import' "
-                            "lines, compile nothing\n"
+                            "  -fmodule-deps                 print each file's 'module', 'import' and "
+                            "'header-import' lines, compile nothing\n"
                             "  -fmodule-header=dir           also write a module's C header, dir/a/b.h "
                             "for module a.b\n"
+                            "  -fmodule-header-private=dir   where a `module private NAME;` unit's C header "
+                            "goes instead\n"
+                            "Reading yasc in an editor (docs/yasc_editor.md):\n"
+                            "  -fdump-decls                  print where each declared name is, as file:line:col:kind:name\n"
                             "Ignored options:\n"
                             "  -arch -C --param -pedantic -pipe -s -traditional\n"
                             "-W[no-]... warnings:\n"
@@ -325,10 +331,118 @@ __attribute__((noinline)) static char *default_outputfile(TCCState *s, const cha
  * (see the use site) — for reading one compile by hand. */
 TCC_DBG_ENV_FLAG(perf_full_table, "TCC_PERF_TABLE")
 
+/* yasc interfaces built on demand (decl/module.c yasc_need_build): a compile
+   that imports a module whose interface is missing or older than its source
+   stops; that interface is built (-fmodule-interface, a fresh state, the same
+   options) and the compile runs again.  The top job is being built; an
+   interface may need others first, so they stack, and a module already on the
+   stack is a cycle between export sections. */
+typedef struct
+{
+  char *module, *src, *by;
+  int resume_n; /* the file the stopped compile was at */
+} YascJob;
+#define YASC_JOBS_MAX 64
+static YascJob yasc_jobs[YASC_JOBS_MAX];
+static int nb_yasc_jobs;
+static char **yasc_built;
+static int nb_yasc_built;
+
+static void yasc_jobs_clear(void)
+{
+  while (nb_yasc_jobs)
+  {
+    YascJob *j = &yasc_jobs[--nb_yasc_jobs];
+    tcc_free(j->module);
+    tcc_free(j->src);
+    tcc_free(j->by);
+  }
+}
+
+/* After a compile: 1 when there is a job to run (or a stopped compile to run
+   again) at file *N; *RET is the compile's result, set to 1 on a failure */
+static int yasc_jobs_next(TCCState *s, int *ret, int *n, int n_start)
+{
+  TCCState *s1 = s; /* tcc_error_noabort's */
+  int i;
+
+  if (*ret && s->yasc_need_src)
+  {
+    for (i = 0; i < nb_yasc_jobs; i++)
+      if (!strcmp(yasc_jobs[i].module, s->yasc_need_module))
+        break;
+    if (i < nb_yasc_jobs)
+    {
+      CString cs;
+      int k;
+      cstr_new(&cs);
+      for (k = i; k < nb_yasc_jobs; k++)
+        cstr_printf(&cs, "%s'%s' imports '%s' (%s)", k == i ? "" : ", ", yasc_jobs[k].module,
+                    k + 1 < nb_yasc_jobs ? yasc_jobs[k + 1].module : s->yasc_need_module,
+                    k + 1 < nb_yasc_jobs ? yasc_jobs[k + 1].by : s->yasc_need_by);
+      cstr_ccat(&cs, 0);
+      tcc_error_noabort("the export sections of these modules import each other: %s: no interface of this cycle can "
+                        "be built first; an import that only function bodies need goes below its module's export "
+                        "block",
+                        (char *)cs.data);
+      cstr_free(&cs);
+      yasc_jobs_clear();
+      *ret = 1;
+      return 0;
+    }
+    for (i = 0; i < nb_yasc_built; i++)
+      if (!strcmp(yasc_built[i], s->yasc_need_module))
+        break;
+    if (i < nb_yasc_built || nb_yasc_jobs == YASC_JOBS_MAX)
+    {
+      if (i < nb_yasc_built)
+        tcc_error_noabort("the interface of module '%s' was built from '%s' and is still not found up to date: is an "
+                          "older copy found first (-fmodule-dir=, -I)?%s",
+                          s->yasc_need_module, s->yasc_need_src,
+                          s->module_header_dir ? " (or its C header: is the -fmodule-header= directory on the "
+                                                 "include path?)"
+                                               : "");
+      else
+        tcc_error_noabort("module interfaces nested too deep building '%s'", s->yasc_need_module);
+      yasc_jobs_clear();
+      *ret = 1;
+      return 0;
+    }
+    yasc_jobs[nb_yasc_jobs].module = tcc_strdup(s->yasc_need_module);
+    yasc_jobs[nb_yasc_jobs].src = tcc_strdup(s->yasc_need_src);
+    yasc_jobs[nb_yasc_jobs].by = tcc_strdup(s->yasc_need_by);
+    yasc_jobs[nb_yasc_jobs].resume_n = nb_yasc_jobs ? 0 : n_start;
+    nb_yasc_jobs++;
+    *ret = 0;
+    *n = 0;
+    return 1;
+  }
+  if (nb_yasc_jobs)
+  {
+    YascJob *j = &yasc_jobs[nb_yasc_jobs - 1];
+    if (*ret)
+    {
+      tcc_error_noabort("cannot build the interface of module '%s' from '%s' (imported at %s)", j->module, j->src,
+                        j->by);
+      yasc_jobs_clear();
+      *ret = 1;
+      return 0;
+    }
+    dynarray_add(&yasc_built, &nb_yasc_built, tcc_strdup(j->module));
+    *n = j->resume_n;
+    nb_yasc_jobs--;
+    tcc_free(j->module);
+    tcc_free(j->src);
+    tcc_free(j->by);
+    return 1;
+  }
+  return 0;
+}
+
 int main(int argc0, char **argv0)
 {
   TCCState *s, *s1;
-  int ret = 0, opt, n = 0, t = 0, done, bench;
+  int ret = 0, opt, n = 0, t = 0, done, bench, n_start;
   unsigned start_time = 0, end_time = 0;
   const char *first_file;
   int argc;
@@ -354,6 +468,12 @@ redo:
   {
     ret = 1;
     goto cleanup_early;
+  }
+  n_start = n;
+  if (nb_yasc_jobs)
+  {
+    tcc_yasc_interface_job(s, yasc_jobs[nb_yasc_jobs - 1].src);
+    n = 0;
   }
 
   if (n == 0)
@@ -384,6 +504,16 @@ redo:
     if (opt == OPT_AR)
     {
       ret = tcc_tool_ar(s, argc, argv);
+      goto cleanup_early;
+    }
+    if (opt == OPT_YASC_C_HEADER)
+    {
+      ret = tcc_tool_yasc_c_header(s, argc, argv);
+      goto cleanup_early;
+    }
+    if (opt == OPT_FORMAT)
+    {
+      ret = tcc_tool_format(s, argc, argv);
       goto cleanup_early;
     }
 #ifdef TCC_TARGET_PE
@@ -587,7 +717,7 @@ redo:
     {
       if (!s->outfile)
         s->outfile = default_outputfile(s, first_file);
-      if (!s->just_deps && !s->syntax_only)
+      if (!s->just_deps && !s->syntax_only && !s->module_interface)
       {
         ret = tcc_output_file(s, s->outfile);
         tcc_init_stamp("write output");
@@ -598,6 +728,12 @@ redo:
       if (!ret && s->gen_deps)
         gen_makedeps(s, s->outfile, s->deps_outfile);
     }
+  }
+
+  if (yasc_jobs_next(s, &ret, &n, n_start))
+  {
+    tcc_delete(s);
+    goto redo;
   }
 
   done = 1;

@@ -222,7 +222,7 @@ static int pca_is_copy_fn(TCCIRState *ir, IRQuadCompact *call)
   Sym *s = tcc_ir_op_src1_sym(ir, call);
   if (!s)
     return 0;
-  const char *nm = get_tok_str(s->v, NULL);
+  const char *nm = ir_opt_helper_table_name(s);
   return ir_opt_name_in(nm, "memmove\0memcpy\0__aeabi_memmove\0__aeabi_memmove4\0__aeabi_memmove8\0__aeabi_memcpy\0"
                             "__aeabi_memcpy4\0__aeabi_memcpy8\0");
 }
@@ -345,6 +345,17 @@ static int pca_sret_copy_follows_its_call(TCCIRState *ir, const PcaCopy *c, int 
   const uint32_t enc = (uint32_t)tcc_ir_op_src2_imm(ir, &ir->compact_instructions[arg_idx]);
   const int call_id = TCCIR_DECODE_CALL_ID(enc);
   int saw_call = 0;
+  /* "Written once, next to the other" only holds when the copy runs right
+   * after the call every time it runs at all: a jump target on any instruction
+   * from the hidden pointer's next up to the copy's last -- NOPs included, a
+   * branch to a NOP of the copy still lands inside it -- re-runs the copy (or
+   * part of it) without the call, and after the rename the writes of an
+   * earlier round would stay in the source.  A label at or before the hidden
+   * pointer is harmless: the loop then re-runs the call, which re-fills the
+   * source before the copy point. */
+  for (int i = arg_idx + 1; i <= c->last; i++)
+    if (ir->compact_instructions[i].is_jump_target)
+      return 0;
   for (int i = arg_idx + 1; i < c->first; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -487,6 +498,7 @@ static int pca_try(TCCIRState *ir, PcaUses *u, PcaCopy *c)
         r.is_lval = p->is_lval;
         r.is_unsigned = p->is_unsigned;
         r.is_complex = p->is_complex;
+        irop_copy_ldouble(&r, *p);
         r.aux = p->aux;
       }
       else

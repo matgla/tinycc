@@ -686,7 +686,7 @@ static int vt_try_fold_soft_float(TCCIRState *ir, IRQuadCompact *q, int i, VRegC
   if (q->op != TCCIR_OP_FUNCCALLVAL)
     return 0;
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
-  const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(callee);
   if (!name)
     return 0;
 
@@ -736,7 +736,7 @@ static int vt_try_fold_void_float_compare(TCCIRState *ir, IRQuadCompact *q, int 
       Sym *callee = tcc_ir_op_src1_sym(ir, q);
       if (callee)
       {
-        const char *fname = get_tok_str(callee->v, NULL);
+        const char *fname = ir_opt_helper_table_name(callee);
         int is_fcmp = vt_fname_match(fname, "__aeabi_cfcmple") || vt_fname_match(fname, "__aeabi_cfcmpeq");
         int is_dcmp = vt_fname_match(fname, "__aeabi_cdcmple") || vt_fname_match(fname, "__aeabi_cdcmpeq");
         if (is_fcmp || is_dcmp)
@@ -1021,71 +1021,79 @@ static int vt_handle_compare(TCCIRState *ir, IRQuadCompact *q, int i, int n, VRe
   IROperand src2 = tcc_ir_op_get_src2(ir, q);
   if (q->op == TCCIR_OP_CMP && i + 1 < n)
   {
-    IRQuadCompact *jump_q = &ir->compact_instructions[i + 1];
-    if (jump_q->op == TCCIR_OP_JUMPIF)
+    /* Both folds below delete this CMP, so the instruction they rewrite has to be
+     * the only reader of its flags: a second consecutive SETIF would read the
+     * flags of whatever compare came before the one being removed. */
+    int use_idx = ir_opt_flag_consumer(ir, i);
+    if (use_idx >= 0)
     {
-      int src1_pos = src1.is_lval ? -1 : vt_var_pos(src1);
-
-      int src1_const = (src1_pos >= 0 && src1_pos <= max_vreg && VT_IS_CONST(state, src1_pos));
-      int src2_const = irop_is_immediate(src2);
-
-      if (src1_const && src2_const)
+      IRQuadCompact *jump_q = &ir->compact_instructions[use_idx];
+      if (jump_q->op == TCCIR_OP_JUMPIF)
       {
-        int64_t val1 = state[src1_pos].value;
-        int64_t val2 = irop_get_imm64_ex(ir, src2);
+        int src1_pos = src1.is_lval ? -1 : vt_var_pos(src1);
 
-        int tok = (int)tcc_ir_op_src1_imm(ir, jump_q);
+        int src1_const = (src1_pos >= 0 && src1_pos <= max_vreg && VT_IS_CONST(state, src1_pos));
+        int src2_const = irop_is_immediate(src2);
 
-        int result = evaluate_compare_condition_cmp_annotated(ir, q, val1, val2, tok, src1, src2);
-
-        if (result >= 0)
+        if (src1_const && src2_const)
         {
-          IROperand jmp_dest = tcc_ir_op_get_dest(ir, jump_q);
+          int64_t val1 = state[src1_pos].value;
+          int64_t val2 = irop_get_imm64_ex(ir, src2);
 
-          if (result)
+          int tok = (int)tcc_ir_op_src1_imm(ir, jump_q);
+
+          int result = evaluate_compare_condition_cmp_annotated(ir, q, val1, val2, tok, src1, src2);
+
+          if (result >= 0)
           {
-            q->op = TCCIR_OP_NOP;
-            jump_q->op = TCCIR_OP_JUMP;
-            tcc_ir_set_dest(ir, i + 1, jmp_dest);
-            LOG_IR_GEN("VALUE_TRACK: CMP vreg=%lld,#%lld -> always taken, JUMP to %d", (long long)val1, (long long)val2,
-                       (int)jmp_dest.u.imm32);
+            IROperand jmp_dest = tcc_ir_op_get_dest(ir, jump_q);
+
+            if (result)
+            {
+              q->op = TCCIR_OP_NOP;
+              jump_q->op = TCCIR_OP_JUMP;
+              tcc_ir_set_dest(ir, use_idx, jmp_dest);
+              LOG_IR_GEN("VALUE_TRACK: CMP vreg=%lld,#%lld -> always taken, JUMP to %d",
+                         (long long)val1, (long long)val2, (int)jmp_dest.u.imm32);
+            }
+            else
+            {
+              q->op = TCCIR_OP_NOP;
+              jump_q->op = TCCIR_OP_NOP;
+              LOG_IR_GEN("VALUE_TRACK: CMP vreg=%lld,#%lld -> never taken, eliminated", (long long)val1,
+                         (long long)val2);
+            }
+            (*changes)++;
           }
-          else
-          {
-            q->op = TCCIR_OP_NOP;
-            jump_q->op = TCCIR_OP_NOP;
-            LOG_IR_GEN("VALUE_TRACK: CMP vreg=%lld,#%lld -> never taken, eliminated", (long long)val1, (long long)val2);
-          }
-          (*changes)++;
         }
       }
-    }
-    else if (jump_q->op == TCCIR_OP_SETIF)
-    {
-      int src1_pos = src1.is_lval ? -1 : vt_var_pos(src1);
-
-      int src1_const = (src1_pos >= 0 && src1_pos <= max_vreg && VT_IS_CONST(state, src1_pos));
-      int src2_const = irop_is_immediate(src2);
-
-      if (src1_const && src2_const)
+      else if (jump_q->op == TCCIR_OP_SETIF)
       {
-        int64_t val1 = state[src1_pos].value;
-        int64_t val2 = irop_get_imm64_ex(ir, src2);
+        int src1_pos = src1.is_lval ? -1 : vt_var_pos(src1);
 
-        IROperand setif_src1 = tcc_ir_op_get_src1(ir, jump_q);
-        int cond = (int)irop_get_imm64_ex(ir, setif_src1);
-        int result = evaluate_compare_condition_cmp_annotated(ir, q, val1, val2, cond, src1, src2);
+        int src1_const = (src1_pos >= 0 && src1_pos <= max_vreg && VT_IS_CONST(state, src1_pos));
+        int src2_const = irop_is_immediate(src2);
 
-        if (result >= 0)
+        if (src1_const && src2_const)
         {
-          int btype = irop_get_btype(setif_src1);
-          q->op = TCCIR_OP_NOP;
-          jump_q->op = TCCIR_OP_ASSIGN;
-          tcc_ir_set_src1_imm32(ir, i + 1, result, btype);
-          tcc_ir_set_src2_none(ir, i + 1);
-          LOG_IR_GEN("VALUE_TRACK: CMP+SETIF vreg=%lld,#%lld cond=0x%x -> %d at i=%d", (long long)val1, (long long)val2,
-                     cond, result, i);
-          (*changes)++;
+          int64_t val1 = state[src1_pos].value;
+          int64_t val2 = irop_get_imm64_ex(ir, src2);
+
+          IROperand setif_src1 = tcc_ir_op_get_src1(ir, jump_q);
+          int cond = (int)irop_get_imm64_ex(ir, setif_src1);
+          int result = evaluate_compare_condition_cmp_annotated(ir, q, val1, val2, cond, src1, src2);
+
+          if (result >= 0)
+          {
+            int btype = irop_get_btype(setif_src1);
+            q->op = TCCIR_OP_NOP;
+            jump_q->op = TCCIR_OP_ASSIGN;
+            tcc_ir_set_src1_imm32(ir, use_idx, result, btype);
+            tcc_ir_set_src2_none(ir, use_idx);
+            LOG_IR_GEN("VALUE_TRACK: CMP+SETIF vreg=%lld,#%lld cond=0x%x -> %d at i=%d", (long long)val1,
+                       (long long)val2, cond, result, i);
+            (*changes)++;
+          }
         }
       }
     }
@@ -1483,7 +1491,7 @@ static int tcc_ir_opt_value_tracking__timed(TCCIRState *ir)
       Sym *callee = tcc_ir_op_src1_sym(ir, q);
       if (callee)
       {
-        const char *fname = get_tok_str(callee->v, NULL);
+        const char *fname = ir_opt_helper_table_name(callee);
         LOG_IR_GEN("VALUE_TRACK CALL: i=%d fname=%s", i, fname ? fname : "(null)");
         if (vt_try_fold_long_compare(ir, q, i, fname, c->state, c->max_vreg, vt_gen, vt_def_gen, dest_pos) ||
             vt_try_fold_long_divmod(ir, q, i, fname, c->state, c->max_vreg, vt_gen, vt_def_gen, dest_pos) ||

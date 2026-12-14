@@ -1,0 +1,8 @@
+[INT_DOT]
+bug_member_access_non_struct_errors.c:14: error: struct or union expected
+
+[INT_PTR_ARROW]
+bug_member_access_non_struct_errors.c:16: error: struct or union expected
+
+[ATOMIC_BOOL_ARROW]
+bug_member_access_non_struct_errors.c:18: error: struct or union expected

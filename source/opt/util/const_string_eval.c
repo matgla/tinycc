@@ -398,7 +398,7 @@ static int sb_apply(TCCIRState *ir, int idx, int base_off, uint8_t *bytes, uint8
   if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID)
   {
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
-    const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+    const char *name = ir_opt_helper_table_name(callee);
     IROperand dst;
     IROperand src;
     IROperand len_op;
@@ -502,7 +502,7 @@ static int sb_scan_forward(TCCIRState *ir, int base_off, int call_idx, int *out_
 static const char *sb_callee_name(TCCIRState *ir, int call_idx)
 {
   Sym *callee = tcc_ir_op_src1_sym(ir, &ir->compact_instructions[call_idx]);
-  return callee ? get_tok_str(callee->v, NULL) : NULL;
+  return ir_opt_helper_table_name(callee);
 }
 
 /* A bare frame address (`&object`), as opposed to an lvalue slot access. */

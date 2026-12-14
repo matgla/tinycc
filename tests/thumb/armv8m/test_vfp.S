@@ -28,6 +28,8 @@ test_vfp:
 
     /* System */
     vmrs r0, fpscr
+    vmsr fpscr, r0
+    vmsr fpscr, r12
 
     /* Conversions SP <-> DP */
     vcvt.f64.f32 d0, s0

@@ -8,8 +8,8 @@ chapters, each checked the way its README says to build it.
   report (.stack).  Frame sizes are the generated code's, so the numbers are
   -O2's; at -O0 the same lines come out with other numbers.  It runs too.
 - 03_sanitizers.c: without a sanitizer it prints its .expect without the
-  "runtime error" lines; in handler mode (-fsanitize-recover, the handlers of
-  ubsan_runtime.c) the reports go to stderr, in order, at their lines; in
+  "runtime error" lines; in handler mode (-fsanitize-recover, libtcc1's handlers,
+  lib/ubsan.c, linked as an object) the reports go to stderr, in order, at their lines; in
   trap mode the first step stops with a UDF (UNDEFINSTR).
 """
 
@@ -163,7 +163,7 @@ def test_stack_budget_runs(tmp_path, opt):
 def _ubsan_runtime(tmp_path):
     out = tmp_path / "ubsan_runtime.o"
     proc = subprocess.run([str(TCC), "-ccompat", "-Wall", "-Werror", "-nostdlib", "-fno-pic", "-mno-sb-relative-got",
-                           "-O1", "-c", *INCLUDE_FLAGS, str(CURRENT_DIR / "ubsan_runtime.c"), "-o", str(out)],
+                           "-O1", "-c", *INCLUDE_FLAGS, str(CURRENT_DIR.parent.parent / "lib" / "ubsan.c"), "-o", str(out)],
                           capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     return out

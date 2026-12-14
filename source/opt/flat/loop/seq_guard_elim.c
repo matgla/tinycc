@@ -248,6 +248,27 @@ static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_
   }
   if (step_idx < 0)
     return 0;
+  /* The step must run exactly once per trip.  The region is closed (checked
+   * before this runs), so its internal branches are the only control flow
+   * left: a forward branch from before the step to after it skips the step on
+   * some trips, and a backward branch spanning the step is an inner cycle
+   * around it — the loop's own back edge is the one backward branch allowed
+   * to span the step; a second one means the step sits inside an inner loop
+   * and runs several times per trip. */
+  int spanning = 0;
+  for (int i = rs; i <= re; i++)
+  {
+    int t = seq_branch_target(ir, i);
+    if (t < rs || t > re)
+      continue; /* the loop's exit branch, already bounded by seq_region_closed */
+    if (t > i)
+    {
+      if (i < step_idx && step_idx < t)
+        return 0; /* jumps over the step */
+    }
+    else if (t <= step_idx && step_idx <= i && ++spanning > 1)
+      return 0; /* an inner cycle around the step */
+  }
   *out_step = (int)step;
   return 1;
 }

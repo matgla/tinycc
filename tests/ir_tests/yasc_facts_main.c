@@ -52,6 +52,9 @@ int case_licm_field(struct B *b, int *dst, int n);
 int case_licm_self(struct B *b, int *dst, int n);
 int case_licm_derived(int *d, int *dst, int k, int n);
 int case_licm_handed(int *d, int *dst, int n);
+int case_licm_fresh(int *dst, int n);
+int case_licm_fresh_handed(int *dst, int n);
+int case_licm_fresh_self(int *dst, int n);
 
 int main(void)
 {
@@ -89,6 +92,9 @@ int main(void)
     printf("licm_self %d %d %d\n", case_licm_self(&lb, ds, 5), ds[2], lb.cap);
     printf("licm_derived %d %d %d\n", case_licm_derived(dd, ds, 1, 4), ds[3], dd[1]);
     printf("licm_handed %d %d %d\n", case_licm_handed(dd, ds, 4), ds[0], dd[0]);
+    printf("licm_fresh %d %d\n", case_licm_fresh(ds, 6), ds[2]);
+    printf("licm_fresh_handed %d %d\n", case_licm_fresh_handed(ds, 4), ds[3]);
+    printf("licm_fresh_self %d %d\n", case_licm_fresh_self(ds, 5), ds[0]);
   }
   printf("said %d\n", said);
   return 0;

@@ -379,7 +379,7 @@ static void icf_drop_range_symbols(TCCState *s1, Section *sec, addr_t start, int
   {
     if (i == keep_sym || syms[i].st_shndx != sec->sh_num)
       continue;
-    if ((syms[i].st_value & ~(addr_t)1) >= start)
+    if ((syms[i].st_value & TCC_CODE_ADDR_MASK) >= start)
       syms[i].st_shndx = SHN_ABS;
   }
 }

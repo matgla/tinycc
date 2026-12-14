@@ -26,6 +26,26 @@
 /* Primary expression parser - extracted from unary() to reduce stack frame
    size on the recursive path.  Returns 1 for early-return (sizeof/alignof
    type-only operand), 0 otherwise. */
+/* __imag__ of a complex rvalue of 16 or 32 bytes (_Complex double, long
+ * double, long long): such a value lives in memory, not a register pair, so
+ * a shift cannot reach its second half -- store it to a temp and read the
+ * part there.  The part keeps the temp's vreg, which keeps the slot. */
+static void complex_rvalue_imag(int elem_size, int result_type)
+{
+  SValue t;
+  memset(&t, 0, sizeof(t));
+  t.type = vtop->type;
+  t.r = VT_LOCAL | VT_LVAL;
+  t.c.i = get_temp_local_var(2 * elem_size, elem_size >= 16 ? 16 : 8, &t.vr);
+  vpushv(&t);
+  vswap();
+  vstore();
+  vpop();
+  t.c.i += elem_size;
+  t.type.t = (t.type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
+  vpushv(&t);
+}
+
 __attribute__((noinline)) int unary_primary(void)
 {
   int n, t, align, r;
@@ -115,10 +135,24 @@ tok_next:
     }
     type.t = VT_DOUBLE | VT_LONG | VT_COMPLEX;
 #else
-    cv.ld = tokc.ld;
+    cplx_const_set(&cv, VT_LDOUBLE, 0.0L, tokc.ld); /* 0 + imag i */
     type.t = VT_LDOUBLE | VT_COMPLEX;
 #endif
     vsetc(&type, VT_CONST, &cv);
+    next();
+    break;
+  }
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+  {
+    /* a wb / uwb literal: the smallest bit-precise integer that holds the
+       value (C23 6.4.4.1p5).  Wider than this compiler has: docs/bugs/
+       bitint-wider-than-64.md. */
+    int n = bitint_literal_width(tokc.i, tok == TOK_CUBITINT);
+    if (n > TCC_BITINT_MAXWIDTH)
+      tcc_error("_BitInt wider than %d", TCC_BITINT_MAXWIDTH);
+    type.t = bitint_type(n, tok == TOK_CUBITINT);
+    vsetc(&type, VT_CONST, &tokc);
     next();
     break;
   }
@@ -138,11 +172,7 @@ tok_next:
     t = VT_DOUBLE;
     goto push_tokc;
   case TOK_CLDOUBLE:
-#ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
-    t = VT_DOUBLE | VT_LONG;
-#else
-    t = VT_LDOUBLE;
-#endif
+    t = VT_LDOUBLE_T;
     goto push_tokc;
   case TOK_CLONG:
     t = (LONG_SIZE == 8 ? VT_LLONG : VT_INT) | VT_LONG;
@@ -204,6 +234,8 @@ tok_next:
       decl_initializer_alloc(&type, &ad, VT_CONST, 2, 0, 0);
       nocode_wanted = saved_nocode;
       str_lit_pool_merge(str_pre_off);
+      if (NOSTATIC_WANTED && vtop->sym)
+        vtop->sym->ymod |= SYM_STR_LITERAL;
     }
     /* -Wformat: the literal a format argument is (attr_checks.c) */
     if (attr_format_capturing())
@@ -356,7 +388,7 @@ tok_next:
       else if (base_type == VT_DOUBLE || base_type == VT_LDOUBLE)
       {
         result_type = base_type;
-        elem_size = 8;
+        elem_size = CPLX_FP_ELEM_SIZE(base_type);
       }
       else
       {
@@ -374,6 +406,26 @@ tok_next:
         else
           vtop->c.i = (shift >= 64) ? 0 : ((vtop->c.i >> shift) & mask);
         vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
+      }
+      /* A constant complex float/double/long double: the part, folded */
+      else if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+      {
+        long double re, im, part;
+        CValue cv;
+        CType rt;
+        cplx_const_get(&vtop->c, base_type, &re, &im);
+        part = is_real ? re : im;
+        memset(&cv, 0, sizeof(cv));
+        if (result_type == VT_FLOAT)
+          cv.f = (float)part;
+        else if (TYPE_IS_X87_LDOUBLE(result_type))
+          cv.ld = part;
+        else
+          cv.d = (double)part;
+        rt.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
+        rt.ref = NULL;
+        vpop();
+        vsetc(&rt, VT_CONST, &cv);
       }
       /* The complex value is on the stack, we need to access its components */
       else if ((vtop->r & VT_VALMASK) == VT_LOCAL)
@@ -443,6 +495,8 @@ tok_next:
         {
           vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
         }
+        else if (elem_size * 2 > 8)
+          complex_rvalue_imag(elem_size, result_type);
         else
         {
           vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | VT_INT;
@@ -505,14 +559,19 @@ tok_next:
     /* __builtin_abs(int x) - compute absolute value using branchless formula:
      * sign = x >> 31; result = (x ^ sign) - sign
      */
+    CType param_type;
     parse_builtin_params(0, "e");
-    /* vtop now holds the argument x */
     /* If x is a condition code (VT_CMP), materialize it into a register
      * first. The abs formula uses x twice (via vdup), and intervening
      * operations (like SAR) would clobber the CPU flags before the
-     * second use. */
+     * second use; the cast below needs a plain value too. */
     if ((vtop->r & VT_VALMASK) == VT_CMP)
       gv(RC_INT);
+    /* The argument is converted to the builtin's parameter type first: the
+     * width of the formula follows the prototype, not the argument. */
+    get_builtin_abs_param_type(TOK_builtin_abs, &param_type);
+    gen_assign_cast(&param_type);
+    /* vtop now holds the argument x */
     /* Generate: sign = x >> 31 */
     vdup();          /* Stack: x x */
     vpushi(31);      /* Stack: x x 31 */
@@ -534,12 +593,18 @@ tok_next:
   case TOK_builtin_umaxabs:
   {
     int builtin_tok = tok;
+    CType param_type;
 
     /* Inline signed and unsigned abs-family builtins using the same
        branchless formula as __builtin_abs, with a type-dependent shift. */
     parse_builtin_params(0, "e");
     if ((vtop->r & VT_VALMASK) == VT_CMP)
       gv(RC_INT);
+    /* The argument is converted to the builtin's parameter type first: the
+     * shift, the helper and the result type follow the prototype, not the
+     * argument's own type (docs/bugs/abs-builtin-argument-not-converted.md). */
+    get_builtin_abs_param_type(builtin_tok, &param_type);
+    gen_assign_cast(&param_type);
     int shift = (vtop->type.t & VT_BTYPE) == VT_LLONG ? 63 : 31;
     int is_unsigned = (builtin_tok == TOK_builtin_uabs || builtin_tok == TOK_builtin_ulabs ||
                        builtin_tok == TOK_builtin_ullabs || builtin_tok == TOK_builtin_umaxabs);
@@ -825,7 +890,7 @@ tok_next:
      * in this function's frame (alive for as long as a longjmp to this
      * buffer is legal) and records the area address in buf[3]. */
     parse_builtin_params(0, "e");
-    loc = (loc - 32) & -8;
+    loc = (loc - 8 * PTR_SIZE) & -8; /* ARM r4-r11; x86_64 rbx r12-r15 */
     SValue area;
     memset(&area, 0, sizeof(area));
     area.type.t = VT_PTR;
@@ -937,6 +1002,7 @@ tok_next:
   case TOK_builtin_uadd_overflow:
   case TOK_builtin_ssub_overflow:
   case TOK_builtin_usub_overflow:
+  case TOK_builtin_smul_overflow:
   case TOK_builtin_umul_overflow:
   case TOK_builtin_add_overflow_p:
   case TOK_builtin_sub_overflow_p:
@@ -950,6 +1016,48 @@ tok_next:
   case TOK_builtin_convertvector:
     unary_builtin_convertvector();
     break;
+  case TOK___yasc_alias_arg:
+  {
+    /* `__yasc_alias_arg(T, e)` (decl/module.c yasc_tok_alias_use): an
+       alias's argument as its parameter type T, converted as a call's */
+    Sym *ts;
+    CType pt;
+    next();
+    skip('(');
+    ts = sym_find(tok);
+    if (!ts || !(ts->type.t & VT_TYPEDEF))
+      expect("an alias parameter's type");
+    pt = ts->type;
+    pt.t &= ~VT_STORAGE;
+    next();
+    skip(',');
+    expr_eq();
+    skip(')');
+    gen_assign_cast(&pt);
+    break;
+  }
+  case TOK_builtin_complex:
+  {
+    /* __builtin_complex(re, im) (gcc): the complex number of those parts,
+       both of one real floating type; a constant when both are, so C's
+       CMPLX works in a static initializer.  An infinite or NaN im stays in
+       the imaginary part, which re + im * I would not keep. */
+    next();
+    skip('(');
+    expr_eq();
+    skip(',');
+    expr_eq();
+    skip(')');
+    {
+      const int t1 = vtop[-1].type.t, t2 = vtop->type.t;
+      if (!is_float(t1 & VT_BTYPE) || !is_float(t2 & VT_BTYPE) || ((t1 | t2) & VT_COMPLEX))
+        tcc_error("__builtin_complex takes two real floating operands");
+      if ((t1 & (VT_BTYPE | VT_LONG)) != (t2 & (VT_BTYPE | VT_LONG)))
+        tcc_error("__builtin_complex: both operands have one type (float, double or long double)");
+    }
+    gen_complex_from_parts();
+    break;
+  }
   case TOK_builtin_conjf:
   case TOK_builtin_conj:
   case TOK_builtin_conjl:
@@ -1008,7 +1116,7 @@ tok_next:
       else if (base_type == VT_DOUBLE || base_type == VT_LDOUBLE)
       {
         result_type = base_type;
-        elem_size = 8;
+        elem_size = CPLX_FP_ELEM_SIZE(base_type);
       }
       else
       {
@@ -1068,13 +1176,12 @@ tok_next:
           }
           else
           {
-            double src_real, src_imag;
-            memcpy(&src_real, &vtop->c, 8);
-            memcpy(&src_imag, (char *)&vtop->c + 8, 8);
-            if (is_real)
-              cv.d = src_real;
+            long double src_real, src_imag;
+            cplx_const_get(&vtop->c, base_type, &src_real, &src_imag);
+            if (TYPE_IS_X87_LDOUBLE(base_type))
+              cv.ld = is_real ? src_real : src_imag;
             else
-              cv.d = src_imag;
+              cv.d = (double)(is_real ? src_real : src_imag);
             vpop();
             CType dt;
             dt.t = base_type;
@@ -1089,6 +1196,8 @@ tok_next:
           {
             vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
           }
+          else if (elem_size * 2 > 8)
+            complex_rvalue_imag(elem_size, result_type);
           else
           {
             vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | VT_INT;
@@ -1196,6 +1305,16 @@ tok_next:
       vset(&type, VT_LOCAL, 0); /* FP value */
     }
 #else
+#ifdef TCC_TARGET_X86_64
+    /* Level 0 through RETURN_ADDRESS, as on ARM: a load of a frame slot
+     * looked like a pure function's whole body, and pure_call_cse merged
+     * two calls made from different places. */
+    if (level == 0 && tok1 == TOK_builtin_return_address)
+    {
+      vpush_return_address();
+      break;
+    }
+#endif
     /* Non-ARM targets: original chain-walking implementation */
     tcc_state->force_frame_pointer = 1;
     vset(&type, VT_LOCAL, 0); /* local frame */
@@ -1250,12 +1369,100 @@ tok_next:
     vstore();
     break;
 #else
-  case TOK_builtin_va_arg_types:
-    parse_builtin_params(0, "t");
-    vpushi(classify_x86_64_va_arg(&vtop->type));
-    vswap();
-    vpop();
+  /* SysV varargs.  va_list is { gp_offset, fp_offset, overflow_arg_area,
+   * reg_save_area }[1] (include/tccdefs.h).
+   *
+   * va_start(ap) is a call to __tcc_va_start(ap): to the optimizer an opaque
+   * call that writes through ap; the backend expands it inline, from the
+   * prologue's register save area and the named parameters' counts
+   * (ir->named_arg_*, ir/gen/params.c).  No such function exists.
+   *
+   * va_arg(ap, T) is *(T *)__va_arg(ap, class, sizeof(T), alignof(T))
+   * (lib/va_list.c): class 0 = next argument GPR, 1 = next xmm, 2 = the
+   * overflow area, 3 | sse_mask << 2 a struct passed in registers when they
+   * are left (x86_64_struct_eightbytes), any other struct 2. */
+  case TOK_builtin_va_start:
+  {
+    parse_builtin_params(0, "ee");
+    vpop(); /* `last` only marks the place */
+    if (!nocode_wanted)
+    {
+      TCCIRState *ir = tcc_state->ir;
+      const int call_id = ir->next_call_id++;
+      SValue param_num, dest;
+      gv(RC_INT);
+      svalue_init(&param_num);
+      param_num.vr = -1;
+      param_num.r = VT_CONST;
+      param_num.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
+      tcc_ir_put(ir, TCCIR_OP_FUNCPARAMVAL, vtop, &param_num, NULL);
+      vpush_helper_func(TOK___tcc_va_start);
+      SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 1);
+      svalue_init(&dest);
+      dest.type.t = VT_VOID;
+      dest.r = 0;
+      dest.vr = tcc_ir_get_vreg_temp(ir);
+      tcc_ir_put(ir, TCCIR_OP_FUNCCALLVOID, vtop, &call_id_sv, &dest);
+      vpop(); /* the function */
+    }
+    vpop(); /* ap */
+    vpushi(0);
+    vtop->type.t = VT_VOID;
     break;
+  }
+  case TOK_builtin_va_arg:
+  {
+    int va_size, va_align, cls, sse_mask;
+    parse_builtin_params(0, "et");
+    type = vtop->type;
+    vpop(); /* vtop = ap */
+    va_size = type_size(&type, &va_align);
+    if ((type.t & VT_BTYPE) == VT_VOID || va_size < 0)
+    {
+      char tbuf[256];
+      type_to_str(tbuf, sizeof tbuf, &type, NULL);
+      tcc_error("second argument to 'va_arg' is of incomplete type '%s'", tbuf);
+    }
+    if ((type.t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(&type))
+    {
+      /* A variably sized struct comes by hidden reference, as gcc passes
+       * it: read the pointer (an INTEGER eightbyte), the struct is behind */
+      gv(RC_INT);
+      vpushi(0);
+      vpushi(8);
+      vpushi(8);
+      gen_builtin_libcall(TOK___va_arg, 4, VT_PTR);
+      vtop->type = type;
+      mk_pointer(&vtop->type);
+      mk_pointer(&vtop->type);
+      indir();
+      indir();
+      break;
+    }
+    if ((type.t & VT_BTYPE) == VT_STRUCT && x86_64_struct_eightbytes(&type, &sse_mask))
+      cls = 3 | sse_mask << 2; /* in registers if they are left (lib/va_list.c) */
+    else if (TYPE_IS_X87_LDOUBLE(type.t))
+      cls = 2; /* X87 (and COMPLEX_X87): always the overflow area */
+    else if ((type.t & VT_COMPLEX) && va_size <= 16)
+      /* a float/double complex in SSE eightbytes, an integer one in GPRs
+       * (params.c classes them so) */
+      cls = 3 | (is_float(type.t) ? (va_size > 8 ? 3 : 1) : 0) << 2;
+    else if ((type.t & VT_BTYPE) == VT_STRUCT || (type.t & VT_COMPLEX))
+      cls = 2;
+    else if (is_float(type.t))
+      cls = 1;
+    else
+      cls = 0;
+    gv(RC_INT);
+    vpushi(cls);
+    vpushi(va_size);
+    vpushi(va_align);
+    gen_builtin_libcall(TOK___va_arg, 4, VT_PTR);
+    vtop->type = type;
+    mk_pointer(&vtop->type);
+    indir();
+    break;
+  }
 #endif
 #endif
 
@@ -1275,8 +1482,21 @@ tok_next:
      * backend folds offset_to_args in via tcc_machine_addr_of_stack_slot) —
      * two instructions instead of a call to __tcc_va_start plus the three
      * frame-metadata stores that helper needed to rediscover the same value. */
-    parse_builtin_params(0, "ee");
-    vpop(); /* `last` is only a syntactic marker — nothing to evaluate */
+    /* C23 7.16.1.4: the second argument of va_start is optional — both
+     * `va_start(ap)` and `va_start(ap, last)` are valid.  `last` is only a
+     * syntactic marker here (the address comes from the frame layout), so
+     * any arguments after the first are parsed and discarded. */
+    next(); /* __builtin_va_start */
+    skip('(');
+    expr_eq();
+    convert_parameter_type(&vtop->type); /* same decay 'e' applies in parse_builtin_params */
+    while (tok == ',')
+    {
+      next();
+      expr_eq();
+      vpop(); /* `last` is only a syntactic marker — nothing to evaluate */
+    }
+    skip(')');
 
     if (!nocode_wanted)
     {
@@ -1344,8 +1564,15 @@ tok_next:
       va_size = type_size(&type, &va_align);
       /* Use AAPCS natural alignment for va_arg — only the alignment
        * coming from fundamental member types counts for double-word
-       * alignment, not __attribute__((aligned)) on the struct. */
+       * alignment, not __attribute__((aligned)) on the struct.  Cap at 8:
+       * the caller places an argument of a larger alignment as an 8-aligned
+       * split (even register pair + 8-aligned stack bytes — the descriptor
+       * builders clamp to 8 for the same reason), so the vararg pointer may
+       * only be rounded to 8.  Rounding to the type's full alignment
+       * (_Alignas(256) struct) would skip bytes the caller never reserved. */
       va_align = compute_aapcs_natural_alignment(&type);
+      if (va_align > 8)
+        va_align = 8;
     }
 
     /* Inline what __tcc_va_arg used to do at runtime:
@@ -1894,7 +2121,7 @@ tok_next:
             s->r = VT_LOCAL | VT_LVAL;       /* LOCAL + LVAL so it works as both value and assignment target */
             /* The capture's own offset range in this frame (gen_function);
              * codegen maps it onto the parent's offset through the chain. */
-            s->c = tcc_state->ir && i < 32 ? tcc_state->ir->captured_vbase[i] : nf->captured_offsets[i];
+            s->c = tcc_state->ir && i < tcc_state->ir->captured_count ? tcc_state->ir->captures[i].vbase : nf->captured_offsets[i];
             s->vreg = -1;                    /* No vreg in nested function's IR — pure stack offset via chain */
             s->sym_scope = 0;
             nested_track_captured_sym(s);
@@ -1904,6 +2131,7 @@ tok_next:
       }
 
       const char *name = get_tok_str(t, NULL);
+      yasc_ns_undeclared(t); /* a module's export, not named by its module */
       if (tok != '(')
         tcc_undeclared(t, name); /* once per function (core/recover.c) */
       /* for simple function calls, we tolerate undeclared
@@ -1935,6 +2163,16 @@ tok_next:
        regvars.  */
     vtop->sym = s;
     vtop->vr = s->vreg;
+    /* a global owned pointer (or handle): -Wlifetime follows it as a member
+       of its global, the whole of it */
+    if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted &&
+        (r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_LVAL | VT_SYM) &&
+        ((s->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR || type_is_handle(&s->type)) &&
+        (type_yasc(&s->type) & YASC_OWNED) && !(type_yasc(&s->type) & YASC_UNCHECKED))
+      tcc_ir_lt_note_gmember(tcc_state->ir, s, 0, s->v, 0,
+                             LT_MEMBER_OWNED | LT_MEMBER_WHOLE | (type_is_handle(&s->type) ? LT_MEMBER_HANDLE : 0) |
+                                 (!(type_yasc(&s->type) & YASC_MAYBE) ? LT_MEMBER_NOTMAYBE : 0),
+                             0, 0);
     if (objsize_ctx)
       objsize_ident(s); /* a followed allocation, a VLA (builtin/objsize.c) */
     /* An old-style definition with a prototype in scope is called (and its
@@ -1973,7 +2211,8 @@ tok_next:
        * initializers. */
       if ((s->type.t & VT_CONSTANT) && !(s->type.t & VT_VOLATILE) && !(s->type.t & VT_ARRAY) && !(s->type.t & VT_VLA) &&
           (s->type.t & VT_BTYPE) != VT_FUNC && (s->type.t & VT_BTYPE) != VT_STRUCT &&
-          (s->type.t & VT_BTYPE) != VT_PTR && s->c > 0 && !s->a.tentative)
+          (s->type.t & VT_BTYPE) != VT_PTR && s->c > 0 && !s->a.tentative &&
+          !(MAYBE_ERRUNION(&s->type) && type_is_slice(&s->type))) /* (its pointer is a relocation) */
       {
         ElfSym *esym = elfsym(s);
         if (esym && esym->st_shndx != SHN_UNDEF && esym->st_shndx != SHN_COMMON &&
@@ -1991,6 +2230,13 @@ tok_next:
               double val;
               memcpy(&val, ptr, sizeof(double));
               vtop->c.d = val;
+#if LDOUBLE_SIZE == 16
+              if (TYPE_IS_X87_LDOUBLE(btype))
+              {
+                memset(&vtop->c, 0, sizeof vtop->c);
+                memcpy(&vtop->c.ld, ptr, 10);
+              }
+#endif
               vtop->r = VT_CONST;
               vtop->type.t = (s->type.t & ~(VT_CONSTANT | VT_VOLATILE)) & (VT_BTYPE | VT_UNSIGNED | VT_LONG);
               /* Preserve sym so &var can restore lvalue form if needed */

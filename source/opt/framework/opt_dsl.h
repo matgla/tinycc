@@ -16,15 +16,25 @@
 #include "opt_dsl_helpers.h"
 #include "opt_dsl_entry.h"
 
-/* OPT_GEN_SSA(name, OP) — opens dispatch fn opt_dsl_dispatch_##name(ctx, i). */
-#define OPT_GEN_SSA(name, op) \
-  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, int i); \
-  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, int i)
+/* OPT_GEN_SSA(name, OP) — opens the body opt_dsl_body_##name(ctx, i); generators call opt_dsl_dispatch_##name. */
+#define OPT_GEN_SSA(name, op)                                                                                          \
+  static int opt_dsl_body_##name(IRSSAOptCtx *ctx, int i);                                                             \
+  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, int i)                                                          \
+  {                                                                                                                    \
+    OPT_DSL_GEN_OFF(name);                                                                                             \
+    return opt_dsl_body_##name(ctx, i);                                                                                \
+  }                                                                                                                    \
+  static int opt_dsl_body_##name(IRSSAOptCtx *ctx, int i)
 
 /* OPT_GEN_FLAT(name, OP) — OPT_GEN_SSA for the flat (pre-SSA) engine (IROptCtx). */
-#define OPT_GEN_FLAT(name, op) \
-  static int opt_dsl_dispatch_##name##_flat(IROptCtx *ctx, int i); \
-  static int opt_dsl_dispatch_##name##_flat(IROptCtx *ctx, int i)
+#define OPT_GEN_FLAT(name, op)                                                                                         \
+  static int opt_dsl_body_##name##_flat(IROptCtx *ctx, int i);                                                         \
+  static int opt_dsl_dispatch_##name##_flat(IROptCtx *ctx, int i)                                                      \
+  {                                                                                                                    \
+    OPT_DSL_GEN_OFF(name);                                                                                             \
+    return opt_dsl_body_##name##_flat(ctx, i);                                                                         \
+  }                                                                                                                    \
+  static int opt_dsl_body_##name##_flat(IROptCtx *ctx, int i)
 
 /* MATCH() opens a rule body: binds ir, q and the guard flag; operands are bound on demand by BIND. */
 #define MATCH() \

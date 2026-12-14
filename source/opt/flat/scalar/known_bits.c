@@ -1326,6 +1326,8 @@ static int kb_dest_scalar_compute(KBState *st, TCCIRState *ir, int i, int op,
     if (irop_is_immediate(s2) && !irop_is_sym(s2) && !s2.is_lval)
     {
       int64_t amt = irop_get_imm64_ex(ir, s2);
+      if (dest_btype != IROP_BTYPE_INT64)
+        amt = TARGET_SHIFT_COUNT(amt, 32); /* x86 runs a 32-bit shift with the count mod 32 */
       if (amt >= 32 && dest_btype != IROP_BTYPE_INT64 &&
           (op == TCCIR_OP_SHL || op == TCCIR_OP_SHR))
       {

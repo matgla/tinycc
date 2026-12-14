@@ -42,6 +42,7 @@
 #include "../opt/flat/fusion/shl32_or_chain.c"
 #undef USING_GLOBALS
 #include "../opt/flat/fusion/stackoff_addr_cse.c"
+#undef SAC_ADDR_BT
 #undef SAC_MAX_OFFSETS
 #undef SIB_MAX_OFFSETS
 #undef USING_GLOBALS

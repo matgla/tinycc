@@ -755,7 +755,7 @@ int tcc_ir_opt_copy_source_load_fwd(TCCIRState *ir)
     {
       Sym *cs = tcc_ir_op_src1_sym(ir, q);
       IROperand p0, p1, p2;
-      if (cs && csf_is_block_copy_helper(get_tok_str(cs->v, NULL)) &&
+      if (cs && csf_is_block_copy_helper(ir_opt_helper_table_name(cs)) &&
           ir_opt_get_call_param_operand(ir, i, 0, &p0) &&
           ir_opt_get_call_param_operand(ir, i, 1, &p1) &&
           ir_opt_get_call_param_operand(ir, i, 2, &p2) &&

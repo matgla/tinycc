@@ -10,6 +10,18 @@
 
 #pragma once
 
+/* TCC_DISABLE_PASS=gen:NAME turns one generator off, for bisecting a pass made of several.  Looked up once per process. */
+#if CONFIG_TCC_DEBUG_ENV
+#define OPT_DSL_GEN_OFF(name)                                                                                          \
+  static signed char off = -1;                                                                                         \
+  if (off < 0)                                                                                                         \
+    off = (signed char)(tcc_ir_opt_pass_disabled("gen:" #name) != 0);                                                  \
+  if (off)                                                                                                             \
+    return 0
+#else
+#define OPT_DSL_GEN_OFF(name) (void)0
+#endif
+
 /* Generator-table entry macros. See docs/optimizations/opt_dsl_framework.md. */
 
 /* SSA engine entry: OPT_GEN_ENTRY(name, OP) -> { OP, opt_dsl_dispatch_name, "name" } */

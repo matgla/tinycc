@@ -1,0 +1,11 @@
+[NEG_THIRD_REG]
+bug_asm_neg_negs_cpy_third_operand_errors.c:26: error: 'neg' takes two operands
+bug_asm_neg_negs_cpy_third_operand_errors.c:55: error: expression expected before ';'
+
+[NEGS_THIRD_REG]
+bug_asm_neg_negs_cpy_third_operand_errors.c:35: error: 'negs' takes two operands
+bug_asm_neg_negs_cpy_third_operand_errors.c:55: error: expression expected before ';'
+
+[CPY_THIRD_REG]
+bug_asm_neg_negs_cpy_third_operand_errors.c:45: error: 'cpy' takes two operands
+bug_asm_neg_negs_cpy_third_operand_errors.c:55: error: expression expected before ';'

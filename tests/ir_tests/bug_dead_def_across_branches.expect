@@ -1,0 +1,5 @@
+one_path: 7 4
+both_paths: 5 4
+loop_carried: 5 40
+loop_after: 9 9
+switched: 4 5 11 2

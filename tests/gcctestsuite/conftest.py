@@ -120,7 +120,6 @@ GCC_SKIP_TESTS = {
     # compile/ tests — timeouts
     "compile/limits-fndefn", # compilation timeout (>10s)
     # compile/ tests — x86-only or GCC-internal (not applicable to ARM target)
-    "compile/pr30311", # x86-only: asm "=t" constraint (x87 FP stack)
     "compile/pr44707", # PowerPC-only: asm "nro" constraint
     "compile/pr110386-2", # x86-only: AVX intrinsics (_mm_abs_epi32, etc.)
     "compile/pr115143-2", # GCC internal: __GIMPLE(ssa) test format
@@ -233,7 +232,7 @@ def parse_dg_options(test_path: Path) -> str:
     try:
         with open(test_path, 'r') as f:
             content = f.read(4096)
-        for m in re.finditer(r'dg-(?:additional-)?options\s+"([^"]+)"', content):
+        for m in re.finditer(r'dg-(?:additional-)?options\s+\{?\s*"([^"]+)"', content):
             all_flags = m.group(1).split()
             flags.extend(f for f in all_flags if _is_supported_dg_flag(f))
     except:
@@ -262,10 +261,11 @@ def _effective_target_matches(target_expr: Optional[str]) -> bool:
 
     expr = target_expr.replace("{", " ").replace("}", " ").strip()
     expr = " ".join(expr.split())
+    lp64 = os.environ.get("TCC_TEST_TARGET") == "x86_64"
     simple_targets = {
         "size32plus": True,
-        "lp64": False,
-        "ilp32": True,
+        "lp64": lp64,
+        "ilp32": not lp64,
         "int128": False,
         "asm_goto_with_outputs": False,
     }
@@ -302,6 +302,13 @@ def parse_dg_errors(test_path: Path) -> List[str]:
             patterns.append(m.group(1))
 
     return patterns
+
+
+# The target's names in dg-skip-if / dg-do target selectors (tests/ir_tests
+# --target exports TCC_TEST_TARGET): x86-only tests run on x86_64 and ARM-only
+# ones are skipped there, and the other way round on ARM.
+_ARCH_PATTERNS = (['x86_64', 'i?86', 'x86', 'ia32'] if os.environ.get("TCC_TEST_TARGET") == "x86_64"
+                  else ['arm', 'aarch64', 'thumb'])
 
 
 def should_skip_gcc_test(test_path: Path) -> Optional[str]:
@@ -341,10 +348,9 @@ def should_skip_gcc_test(test_path: Path) -> Optional[str]:
         dg_skip = _re.search(r'dg-skip-if\s+"[^"]*"\s+\{\s*!\s*\{([^}]+)\}', content)
         if dg_skip:
             targets = dg_skip.group(1)
-            # If the allowed targets are x86-only (no arm), skip on ARM
-            arm_patterns = ['arm', 'aarch64', 'thumb']
-            if not any(p in targets.lower() for p in arm_patterns):
-                return f"dg-skip-if: test restricted to non-ARM targets ({targets.strip()})"
+            # If the allowed targets leave out the test target, skip
+            if not any(p in targets.lower() for p in _ARCH_PATTERNS):
+                return f"dg-skip-if: test restricted to other targets ({targets.strip()})"
 
         # Handle explicit dg-do target restrictions such as:
         #   /* { dg-do compile { target i?86-*-* x86_64-*-* } } */
@@ -354,12 +360,11 @@ def should_skip_gcc_test(test_path: Path) -> Optional[str]:
         if dg_do_target:
             targets = dg_do_target.group(1).strip()
             targets_lower = targets.lower()
-            arm_patterns = ['arm', 'aarch64', 'thumb']
             triplet_markers = ['-*-', 'i?86', 'x86_64', 'ia32', 'powerpc', 'mips', 'riscv', 'sparc', 'alpha']
             if any(marker in targets_lower for marker in triplet_markers) and not any(
-                p in targets_lower for p in arm_patterns
+                p in targets_lower for p in _ARCH_PATTERNS
             ):
-                return f"dg-do target: test restricted to non-ARM targets ({targets})"
+                return f"dg-do target: test restricted to other targets ({targets})"
             if not any(marker in targets_lower for marker in triplet_markers) and not _effective_target_matches(targets):
                 return f"dg-do target: test requires unsupported target predicate ({targets})"
 

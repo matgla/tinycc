@@ -326,32 +326,6 @@ static int so_combine_masks(int tok, uint8_t ma, uint8_t mb, uint8_t *out)
   return 1;
 }
 
-/* The instruction that consumes this CMP's flags, or -1.  A SECOND reader would
- * see the flags of a compare this fold either retargets or deletes, so a CMP
- * with more than one consumer is left alone. */
-static int so_flag_consumer(TCCIRState *ir, int cmp_idx)
-{
-  int n = ir->next_instruction_index;
-  int j = cmp_idx + 1;
-  while (j < n && ir->compact_instructions[j].op == TCCIR_OP_NOP)
-    j++;
-  if (j >= n || ir->compact_instructions[j].is_jump_target)
-    return -1;
-  TccIrOp op = ir->compact_instructions[j].op;
-  if (op != TCCIR_OP_SETIF && op != TCCIR_OP_SELECT && op != TCCIR_OP_JUMPIF)
-    return -1;
-  int k = j + 1;
-  while (k < n && ir->compact_instructions[k].op == TCCIR_OP_NOP)
-    k++;
-  if (k < n)
-  {
-    TccIrOp next = ir->compact_instructions[k].op;
-    if (next == TCCIR_OP_SETIF || next == TCCIR_OP_SELECT || next == TCCIR_OP_JUMPIF)
-      return -1;
-  }
-  return j;
-}
-
 static void so_drop_use(IRSSAOptCtx *ctx, IROperand op, int idx)
 {
   int32_t vr = irop_get_vreg(op);
@@ -381,7 +355,7 @@ static int so_fold_cmp(IRSSAOptCtx *ctx, int i)
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *q = &ir->compact_instructions[i];
 
-  int j = so_flag_consumer(ir, i);
+  int j = ir_opt_flag_consumer(ir, i);
   if (j < 0)
     return 0;
   IRQuadCompact *use = &ir->compact_instructions[j];

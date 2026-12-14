@@ -220,6 +220,14 @@ int ir_opt_eval_const_u64(TCCIRState *ir, IROperand op, int use_idx, uint64_t *o
     *out = v & mask;
     return 1;
   }
+  case TCCIR_OP_REV64:
+  {
+    uint64_t v;
+    if (!ir_opt_eval_const_u64(ir, tcc_ir_op_get_src1(ir, q), def_idx, &v, depth + 1))
+      return 0;
+    *out = __builtin_bswap64(v);
+    return 1;
+  }
   case TCCIR_OP_CLZ:
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:

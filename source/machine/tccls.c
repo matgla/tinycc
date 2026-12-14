@@ -144,8 +144,10 @@ static int tcc_ls_reg_type_stack_size(int reg_type)
     return 8;
   case LS_REG_TYPE_COMPLEX_DOUBLE:
     return 16;
+  case LS_REG_TYPE_COMPLEX_LDOUBLE:
+    return 32;
   default:
-    return 4;
+    return RA_GPR_SLOT;
   }
 }
 

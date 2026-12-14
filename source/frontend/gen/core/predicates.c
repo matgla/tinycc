@@ -40,6 +40,8 @@ int btype_size(int bt)
 {
   return bt == VT_BYTE || bt == VT_BOOL ? 1
          : bt == VT_SHORT               ? 2
+         : bt == VT_HALF                ? 2
+         : bt == VT_BF16                ? 2
          : bt == VT_INT                 ? 4
          : bt == VT_LLONG               ? 8
          : bt == VT_PTR                 ? PTR_SIZE
@@ -51,7 +53,7 @@ static int R_RET(int t)
 {
   if (!is_float(t))
     return REG_IRET;
-#ifdef TCC_TARGET_X86_64
+#if 0 /* x86_64: long double values live in memory, never in st(0) */
   if ((t & VT_BTYPE) == VT_LDOUBLE)
     return TREG_ST0;
 #elif defined TCC_TARGET_RISCV64

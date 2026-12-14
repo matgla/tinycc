@@ -1,0 +1,239 @@
+# source/opt/flat/scalar/stack_addr_fold.c
+
+## `tcc_ir_opt_stack_addr_simplify`
+
+- hash: 1c9f788b85
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- kind: rewrites
+
+**Says.**  In a function with no backward JUMP/JUMPIF and no IJUMP, rewrites a STORE/LOAD/ASSIGN dereference of a pointer proven to be a frame address into a direct stack-slot access, folds a SUB of two such addresses into a constant, and returns the number of rewrites.
+
+**Needs.**
+1. No back edge makes instruction order differ from execution order.
+2. Every write of a resolved vreg is seen as a def: STORE with the variable itself as dest, POSTINC write-back, asm, writes through its address.
+3. A parameter's entry value counts as a def.
+4. The unique def reaches the use.
+5. The backward walk never crosses a merge.
+6. The def's source is the address itself, not a value loaded from it.
+7. The copy that carries the address keeps all its bits (no narrowing ASSIGN or ADD).
+8. The new operand keeps the access's width, signedness, complex, long double and volatility/alignment marks.
+9. The rewritten `is_lval` operand is a dereference of the vreg, not a read or write of the variable itself.
+10. A STRUCT-typed rewrite encodes the offset where STRUCT STACKOFF readers look (`u.s.aux_data`) and keeps the struct type.
+11. A dest with `is_lval` found by the walk is not taken as a def of the pointer.
+12. SUB fold: both operands are values, in the same offset space, and the difference fits 32 bits.
+
+**Checked by.**
+1. 280 (36-45) for JUMP, JUMPIF, IJUMP; NOTHING for SWITCH_TABLE or asm goto targets.
+2. NOTHING. 70-71 (`sav_is_def_op`) excludes every STORE, including `V2 <-- T1 [STORE]`, which does write V2 (seen in the dump of out/a.c). 242 and 252 reject lvalue sources, which only covers reads that are still marked as memory reads.
+3. 120.
+4. NOTHING at 195 (`only != at_idx`, not `only < at_idx`); relies on an unreached use being uninitialized, which also depends on 2.
+5. 214, 233; the flags are rebuilt for jumps, switch tables and asm in `regalloc_phi.c` (940-958).
+6. 202, 242, 252.
+7. NOTHING (238-244, 198-207 do not look at the dest's width).
+8. 300-304, 321-325.
+9. 294-295, 315-316 exclude only a non-llocal local STACKOFF.
+10. NOTHING. 300 and 321 use `irop_make_stackoff`, which writes `u.imm32`; `irop_get_stack_offset` and `irop_get_imm64_ex` read `u.s.aux_data` for STRUCT.
+11. 120-121 for the unique-def path; NOTHING in the walk (224-228).
+12. 340, 343, 349.
+
+**Tried.**  All "same"; none of these is a guard.
+- 1: out/d.c switch with fallthrough that redefines the pointer (asm goto not tried).
+- 2: out/a.c, f.c, g.c, i.c: `*pp = &b`, `set(&p, &b)`, memcpy over the pointer, asm output; also a.c, e.c, f.c, i.c with `ptr_local_fwd` disabled.
+- 4: out/a.c `f2`, f.c `n1`: write through `pp`, use, then the only visible def; h.c `r3`: def on one path only.
+- 7: out/c.c `h1`, `h2`: address truncated to 16/8 bits, then subtracted.
+- 9: no program isolates it; the same programs as 2.
+- 10: out/b.c `g1`: struct assignment through pointers; no STRUCT operand was seen to reach the rewrite.
+- 11: no program.
+
+**Open.**
+- Weak: the ASSIGN/LOAD rewrite (321-327) ran in none of the 9 program files, the STORE rewrite (300-306) only in out/b.c, and the SUB fold (351-355) only in out/c.c. Presumably earlier passes resolve these addresses first.
+- Condition 2 is the most doubtful. A STORE-form def plus a non-lvalue read of the same variable would fold to the stale address; no program produced that pair.
+- Condition 10 is wrong by reading the code if a STRUCT operand ever gets here; not shown reachable.
+- Not reviewed: nothing in 274-362.
+
+## `tcc_ir_opt_cmp_stack_addr_fold`
+
+- hash: df8a922259
+- status: draft
+- report: cmp-stack-addr-fold-ignores-store-redefinition.md, cmp-stack-addr-fold-ignores-address-taken-var.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- kind: rewrites
+
+**Says.**  When both CMP operands resolve to the same stack offset, rewrites the following JUMPIF or SELECT as if the
+operands were equal and NOPs the CMP; returns the number of folds.
+
+**Needs.**
+1. Each resolved value comes from the def that reaches the CMP, counting every instruction that defines the vreg.
+2. The vreg is not changed through its address (call, asm, pointer store).
+3. No hidden or merging entry between the def and the CMP.
+4. An operand that dereferences a vreg is not taken for the vreg's value.
+5. No def or copy on the chain narrows the value.
+6. Equal offsets mean equal addresses (local and parameter offset spaces do not collide).
+7. The condition evaluated for equal operands is right.
+8. The CMP's flags have no reader other than the instruction at i+1.
+9. The JUMPIF/SELECT at i+1 is not entered from elsewhere.
+
+**Checked by.**
+1. 120-123, 195, 224: wrong for STORE (line 70). See report.
+2. NOTHING (see report).
+3. 373 (computed goto), 214, 233. The single-def path (193-210) skips 214/233 and relies on one def; the comment's
+   "backward control flow is refused" (190) has no line.
+4. 242, 252 for ASSIGN/ADD sources only; NOTHING for the CMP operand itself (175, 195-208).
+5. NOTHING (the resolver never looks at btype).
+6. NOTHING (`is_param` is recorded at 171/206/265 but not compared at 392).
+7. 399/422 `evaluate_compare_condition`, 400/423.
+8. NOTHING.
+9. NOTHING.
+
+**Tried.**
+- 4: out/j.c, out/l.c: `*p == x` after a call; never resolved (same, rewrite lines not run).
+- 5: out/a.c, out/h.c `f`: (unsigned char)/(unsigned short) of an address became UBFX, which is not followed (same).
+- 6: out/o.c: by-value struct parameter against a local; not resolved (same, rewrite lines not run).
+- 8, 9: out/h.c `g`, `k`: several relational compares of equal addresses (same); no IR with two readers was produced.
+- 3: out/g.c (if, loop), out/n.c (asm goto, switch): not resolved (same, rewrite lines not run).
+
+**Open.**  Conditions 3-6, 8, 9 are attacked weakly or not at all: most "same" programs never passed line 389.
+The SELECT path (418-432) was not seen to run in any program: it is unreviewed by test. The resolver's other callers in the file were
+not reviewed.
+
+## `ir_has_backward_control_flow`
+
+- hash: 3fa93c07d1
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Returns 1 if the function has a JUMP/JUMPIF whose target index is <= its own index, or any IJUMP; else 0. tcc_ir_opt_stack_addr_simplify bails on 1.
+
+**Needs.**  1. every loop back edge is a JUMP/JUMPIF with a dest-imm target or an IJUMP (SWITCH_TABLE, asm goto, setjmp re-entry are not looked at).
+2. a 'no' only has to mean what the caller assumes: no loop-carried value.
+
+**Checked by.**  1. NOTHING for SWITCH_TABLE/asm goto, but a switch table case reaching backwards needs a JUMP to a lower label which this sees; asm goto lowers to jumps (not verified).
+2. stack_addr_fold.c:280 is the only user; the unique-def shortcut (line 183-211) only needs 'def reaches use or uninit', which holds with loops too. tcc_ir_opt_cmp_stack_addr_fold does not call it at all (only IR_FN_IJUMP check, line 373).
+
+**Tried.**  t1.c (post-increment pointer in loops compared to base), t2.c (merge and unique-def shortcuts): same, no miscompile.
+
+**Open.**  Did not check whether asm goto targets are marked is_jump_target; the predicate is conservative-only so a miss shows up only if some later rule relied on forward-only flow, which the code does not.
+
+## `ir_resolve_stack_addr_value`
+
+- hash: bb7a65eeca
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Wrapper of the _ex resolver: returns 1 and the frame offset when op provably equals a constant stack address.
+
+**Needs.**  1. all conditions of ir_resolve_stack_addr_value_ex (value, not memory, same on every path, not changed in between).
+2. is_param of the result is dropped: two addresses with equal offsets but different is_param compare equal.
+
+**Checked by.**  1. stack_addr_fold.c: ir_resolve_stack_addr_value_ex lines 164-272.
+2. NOTHING (cmp_stack_addr_fold compares off1 != off2 only, lines 388-393).
+
+**Tried.**  t2.c g(): two vregs with distinct targets, not folded. A param-vs-local equal offset needs a param whose offset equals a local offset: not constructed (param offsets live in a separate space; hit not tried).
+
+**Open.**  Whether is_param offsets and local offsets can coincide in the cmp fold was not tested; I did not spend a program on it.
+
+## `sav_is_def_op`
+
+- hash: da2a682f21
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Predicate: op is not STORE/STORE_INDEXED/STORE_POSTINC/FUNCPARAMVAL, i.e. its dest counts as a def of the vreg.
+
+**Needs.**  1. none beyond the types. (Observation: LOAD_POSTINC/STORE_POSTINC modify the pointer and are not counted as defs of it; only matters if those ops exist when the pass runs.)
+
+**Checked by.**  1. n/a
+
+**Tried.**  t1.c: pointer walked by *p++ then compared with the base: same.
+
+**Open.**  POSTINC ops appear to be created after these passes (no creator found in opt/); not confirmed.
+
+## `sav_build_def_map`
+
+- hash: 68ac7ea28f
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Builds per-vreg 'has any def' and 'sole def index' tables (-2 = more than one, or lval write, or param).
+
+**Needs.**  1. every def of a vreg is counted (dest has_dest ops, not stores/funcparamval, not NOP).
+2. maxpos covers every vreg position.
+3. PARAM vregs and lval dests make the vreg non-unique.
+4. table is rebuilt per pass and freed.
+
+**Checked by.**  1. lines 83-84, 102-103, 120-123.
+2. lines 85-91 (first loop over the same set; the second loop skips dvr from tcc_ir_op_get_dest identical to dest_vreg).
+3. line 120.
+4. callers lines 283/360 and 375/435; early returns at 281 (and 370, 374) precede the build.
+
+**Tried.**  t1.c and t2.c, defs inside branches and loops: same. Second loop skips types outside 1..3 while maxpos uses all vregs: harmless.
+
+**Open.**  Defs not written as a dest (post-increment writeback, inline asm outputs, setjmp) not exercised.
+
+## `sav_free_def_map`
+
+- hash: 37a8a2b65d
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Frees both tables and resets the globals.
+
+**Needs.**  none beyond the types
+
+**Checked by.**  n/a
+
+**Tried.**  none
+
+**Open.**  nothing
+
+## `sav_vreg_unique_def`
+
+- hash: 648a0be2f9
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Returns the instruction index of vr's only def, or -1 when there are none or several (or vr is a param).
+
+**Needs.**  1. a returned index is truly the only def.
+2. out-of-range vreg returns -1.
+
+**Checked by.**  1. map built by sav_build_def_map (lines 120-123).
+2. line 143 (pos > maxpos) and 140.
+
+**Tried.**  t2.c: vregs with two defs in different branches: not treated as unique.
+
+**Open.**  nothing beyond sav_build_def_map's open item
+
+## `sav_vreg_has_no_def`
+
+- hash: c2d195cdcf
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Returns 1 when vr surely has no def in the function (so the resolver can give up), else 0.
+
+**Needs.**  1. 1 only if no def exists; an unknown/out-of-range vreg is claimed to have none.
+2. map unbuilt gives 0 (safe).
+
+**Checked by.**  1. lines 156-158; a vreg above maxpos has no def by construction of maxpos. Type outside 1..3 (e.g. non-VAR/TMP/PARAM types) returns 1 and so is never resolved: safe 'no'.
+2. line 152.
+
+**Tried.**  t1/t2 same.
+
+**Open.**  nothing

@@ -122,11 +122,19 @@ int ir_opt_next_non_nop(struct TCCIRState *ir, int start);
 
 int ir_skip_nops_forward(struct TCCIRState *ir, int start, int n);
 
+/* The one instruction that reads the flags the compare (or flag-setting call) at
+ * `set_idx` sets, or -1 when no fold may remove that instruction: nothing reads
+ * them, the reader is a jump target, or a SECOND consecutive reader would inherit
+ * the flags of whatever compare the fold deleted instead. */
+int ir_opt_flag_consumer(struct TCCIRState *ir, int set_idx);
+
 int ir_has_other_jump_to_fast(struct TCCIRState *ir, const int *jt_cnt,
                               int target, int exclude_idx);
 
 int tcc_ir_is_pure_aeabi(const char *name);
 int ir_opt_is_pure_helper_name(const char *name);
+int ir_opt_sym_is_library_helper(struct Sym *sym);
+const char *ir_opt_helper_table_name(struct Sym *sym);
 int ir_opt_is_readonly_str_helper_name(const char *name);
 int ir_opt_is_flag_cmp_helper_name(const char *name);
 int ir_opt_is_pure_fallthrough_instruction(struct TCCIRState *ir, int idx);

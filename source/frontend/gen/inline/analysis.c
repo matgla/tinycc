@@ -38,7 +38,7 @@ static int struct_has_pointer_member(const CType *type)
   for (f = sym_first(type->ref); f; f = f->next)
   {
     int bt = f->type.t & VT_BTYPE;
-    if (bt == VT_PTR)
+    if (bt == VT_PTR || (MAYBE_ERRUNION(&f->type) && type_is_slice(&f->type)))
       return 1;
     if (bt == VT_STRUCT && struct_has_pointer_member(&f->type))
       return 1;
@@ -65,6 +65,13 @@ static int auto_inline_type_ok(int type_t)
   case VT_BOOL:
   case VT_STRUCT:
     return 1;
+#ifdef TCC_TARGET_X86_64
+  case VT_DOUBLE:
+    /* one xmm register here, as a float is; the called-once expansion
+     * already binds doubles (MiBench rsynth's K&R `resonator(r, input)
+     * double input;` stayed a call in its synthesis loop: 1.8x gcc) */
+    return 1;
+#endif
   default:
     return 0;
   }
@@ -414,6 +421,12 @@ int inline_body_has_side_effects(TokenString *func_str)
       case TOK_UNSIGNED:
       case TOK_FLOAT:
       case TOK_DOUBLE:
+      case TOK_FLOAT32:
+      case TOK_FLOAT64:
+      case TOK_FLOAT32X:
+      case TOK_FLOAT16:
+      case TOK_FP16:
+      case TOK_BF16:
       case TOK_BOOL:
       case TOK_CONST1:
       case TOK_CONST2:
@@ -609,6 +622,17 @@ static int inline_tok_is_declarator_qual(int t)
          t == TOK_ATTRIBUTE1 || t == TOK_ATTRIBUTE2;
 }
 
+/* A parked name is a function.  A name a yasc module brought in has no
+ * identifier of its own: only sym_find knows it. */
+static int inline_name_is_typedef(int t)
+{
+  TokenSym *ts = table_ident[t - TOK_IDENT];
+  Sym *s = ts ? ts->sym_identifier : NULL;
+  if (ts && !s)
+    s = sym_find(t);
+  return s && !SYM_IS_PARKED(s) && (s->type.t & VT_TYPEDEF);
+}
+
 /* Walks a callee body as its replay will parse it and settles, for each name
  * in NAMES, whether every use binds to a declaration of the callee itself
  * (its parameters, or a declarator before the use in an enclosing block).
@@ -779,9 +803,7 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
       int is_type = inline_tok_in(decl_typedefs.data, decl_typedefs.size, 2, tv);
       if (!is_type && !inline_tok_in(decl_names.data, decl_names.size, 1, tv))
       {
-        TokenSym *ts = table_ident[tv - TOK_IDENT];
-        Sym *s = ts ? ts->sym_identifier : NULL;
-        is_type = s && !SYM_IS_PARKED(s) && (s->type.t & VT_TYPEDEF);
+        is_type = inline_name_is_typedef(tv);
       }
       if (is_type)
       {
@@ -794,9 +816,7 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
       int is_type = inline_tok_in(decl_typedefs.data, decl_typedefs.size, 2, tv);
       if (!is_type && !inline_tok_in(decl_names.data, decl_names.size, 1, tv))
       {
-        TokenSym *ts = table_ident[tv - TOK_IDENT];
-        Sym *s = ts ? ts->sym_identifier : NULL;
-        is_type = s && !SYM_IS_PARKED(s) && (s->type.t & VT_TYPEDEF);
+        is_type = inline_name_is_typedef(tv);
       }
       if (is_type)
       {
@@ -1024,8 +1044,15 @@ int inline_body_has_large_local_array(TokenString *func_str, int limit)
       case TOK_SHORT:
         elem = 2;
         break;
+      case TOK_FLOAT16:
+        elem = 2;
+        break;
+      case TOK_BF16:
+        elem = 2;
+        break;
       case TOK_INT:
       case TOK_FLOAT:
+      case TOK_FLOAT32:
       case TOK_UNSIGNED:
       case TOK_SIGNED1:
       case TOK_SIGNED2:
@@ -1037,6 +1064,8 @@ int inline_body_has_large_local_array(TokenString *func_str, int limit)
         elem = 4; /* long long counts 4 too: an underestimate */
         break;
       case TOK_DOUBLE:
+      case TOK_FLOAT64:
+      case TOK_FLOAT32X:
         elem = 8;
         break;
       default:
@@ -1330,8 +1359,7 @@ int nested_capture_is_read_only(NestedFunc *nf)
 
   /* Collect the set of genuinely captured tokens (same logic as
    * nested_has_genuine_capture, but we store the tokens). */
-  int genuine[MAX_CAPTURED_VARS];
-  int ng = 0;
+  scoped_vector(int) genuine = {0};
   for (int ci = 0; ci < nf->nb_captured; ci++) {
     int ctok = nf->captured_tokens[ci];
     int shadowed = 0;
@@ -1345,11 +1373,10 @@ int nested_capture_is_read_only(NestedFunc *nf)
       }
     }
     if (!shadowed) {
-      if (ng >= MAX_CAPTURED_VARS)
-        return 0;
-      genuine[ng++] = ctok;
+      vector_push_back(&genuine, ctok);
     }
   }
+  int ng = (int)genuine.size;
   if (ng == 0)
     return 1;
 
@@ -1367,7 +1394,7 @@ int nested_capture_is_read_only(NestedFunc *nf)
       break;
 
     for (int g = 0; g < ng; g++) {
-      if (tv != genuine[g])
+      if (tv != genuine.data[g])
         continue;
       /* This token is a genuine capture.  Peek at the next token. */
       const int *peek = tp;
@@ -1788,6 +1815,12 @@ static int guard_type_keyword(int t)
   case TOK_BOOL:
   case TOK_FLOAT:
   case TOK_DOUBLE:
+  case TOK_FLOAT32:
+  case TOK_FLOAT64:
+  case TOK_FLOAT32X:
+  case TOK_FLOAT16:
+  case TOK_FP16:
+  case TOK_BF16:
   case TOK_CONST1:
   case TOK_CONST2:
   case TOK_CONST3:

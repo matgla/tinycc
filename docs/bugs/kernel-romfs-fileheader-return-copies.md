@@ -45,3 +45,5 @@ kernel-romfs-fileheader-return-copies
 - Nothing locks the cross-block copies.  `FileHeader.deinit` (formerly item 3) now expands
   its test at each site: `bug_guard_head_partial_inline.c`,
   `test_codegen_asm.py::test_guard_head_tests_before_the_call`.
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: Performance: cfw_relay in copy_fwd.c only merges within a block, so cross-block copies need every reaching def plus path facts, and the sret round trips through P0 need a new rule in nrvo_merge/copy_fwd where a tried rule did not pay off.)

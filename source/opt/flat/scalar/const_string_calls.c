@@ -40,8 +40,8 @@ int tcc_ir_opt_const_string_calls(TCCIRState *ir)
     if (!callee)
       continue;
 
-    const char *name = get_tok_str(callee->v, NULL);
-    const int id = resolve_str_builtin_id(callee->v, name);
+    const char *name = ir_opt_helper_table_name(callee);
+    const int id = resolve_str_builtin_id(name ? callee->v : 0, name);
     if (id == STRBI_UNKNOWN)
       continue;
 

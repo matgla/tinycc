@@ -96,7 +96,7 @@ ST_FUNC void vpop(void)
 {
   int v;
   v = vtop->r & VT_VALMASK;
-#if defined(TCC_TARGET_I386) || defined(TCC_TARGET_X86_64)
+#if defined(TCC_TARGET_I386)
   /* for x86, we need to pop the FP stack */
   if (v == TREG_ST0)
   {
@@ -179,6 +179,19 @@ void vpush64(int ty, unsigned long long v)
 ST_FUNC void vpushi(int v)
 {
   vpush64(VT_INT, v);
+}
+
+/* push an integer constant of type t.  An operator the source wrote as a unary
+   one (+, -, ~, ++, --) is desugared here into a binary one, and the constant
+   it stands for belongs in the operand's own type: a bit-precise integer is
+   not promoted (C23 6.3.1.1.2p2), so an int standing there would widen the
+   result to int. */
+ST_FUNC void vpushi_of(int t, int64_t v)
+{
+  if (IS_BITINT(t))
+    vpush64(t, bitint_value((uint64_t)v, t));
+  else
+    vpushi((int)v);
 }
 
 /* push a pointer sized constant */

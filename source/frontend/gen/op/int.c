@@ -27,6 +27,10 @@
 uint64_t value64(uint64_t l1, int t)
 {
   uint64_t result;
+  /* A bit-precise constant is its type's value: wrapped at N bits, or
+   * sign-extended from bit N-1 (docs/bugs/bitint-up-to-64.md). */
+  if (IS_BITINT(t))
+    return bitint_value(l1, t);
   /* Complex integer types pack both real and imaginary parts into 64 bits
    * (e.g. _Complex int: real in low 32, imag in high 32).  Preserve the
    * full 64-bit packed representation regardless of the base type. */

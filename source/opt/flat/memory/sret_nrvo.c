@@ -79,7 +79,7 @@ static int nrvo_is_call(int op)
 static const char *nrvo_callee(TCCIRState *ir, IRQuadCompact *q)
 {
   Sym *s = tcc_ir_op_src1_sym(ir, q);
-  return s ? get_tok_str(s->v, NULL) : NULL;
+  return ir_opt_helper_table_name(s);
 }
 
 /* A frame address operand (not an access through the frame). */

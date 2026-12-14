@@ -244,6 +244,14 @@ static int canonicalize_zig_counter(TCCIRState *ir, int start, int end)
         tcc_ir_op_dest_vreg(ir, q) == a)
       return 0;
   }
+  /* The value steps move behind the exit test below, so on the path that
+   * leaves the loop their last write never happens: a step whose write is
+   * seen after the loop loses it.  The scan above only sees instructions that
+   * name the step's destination, and a read through a pointer to it does not
+   * name it, so refuse when the address of a step's destination is taken. */
+  for (int k = 1; k < nsame; k++)
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, same[k]))
+      return 0;
   /* A jump into the loop other than to its header would skip `A = B`, and
    * one to a step between the copy and the exit test would land in the
    * reordered run below. */
@@ -309,8 +317,8 @@ static int canonicalize_zig_counter(TCCIRState *ir, int start, int end)
   return 1;
 }
 
-static int unroll_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
-                                uint8_t *member, uint8_t *scratch)
+static int unroll_try_candidate_at(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member, uint8_t *scratch,
+                                   int depth)
 {
   LcsSpan sp;
   if (!lcs_cand_span(ir, cfg, header_b, member, scratch, SSA_UNROLL_MAX_SPAN, &sp))
@@ -323,7 +331,7 @@ static int unroll_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   loop.start_idx = eff_start;
   loop.end_idx = eff_end; /* latch back-edge instruction */
   loop.preheader_idx = sp.preheader;
-  loop.depth = 1;
+  loop.depth = depth;
 
   canonicalize_zig_counter(ir, eff_start, eff_end);
 
@@ -340,9 +348,23 @@ static int unroll_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   return try_unroll_loop_ex(ir, &loop, &one, 0);
 }
 
+static int unroll_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member, uint8_t *scratch)
+{
+  return unroll_try_candidate_at(ir, cfg, header_b, member, scratch, 1);
+}
+
+static int unroll_inner_candidate(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member, uint8_t *scratch)
+{
+  return unroll_try_candidate_at(ir, cfg, header_b, member, scratch, 2);
+}
+
 int ssa_opt_loop_unroll(TCCIRState *ir)
 {
-  return lcs_run_outermost(ir, SSA_LOOP_UNROLL_MAX_PASSES, 1, unroll_try_candidate);
+  int n = lcs_run_outermost(ir, SSA_LOOP_UNROLL_MAX_PASSES, 1, unroll_try_candidate);
+  /* An innermost loop nested in another one (the 4-trip k loop of a matrix multiply). */
+  if (TCC_OPT(tcc_state, optimize_size) || tcc_ir_opt_pass_disabled("ssa:loop_unroll_inner"))
+    return n;
+  return n + lcs_run_leaf(ir, SSA_LOOP_UNROLL_MAX_PASSES, 1, unroll_inner_candidate);
 }
 
 /* A plain full-width register value; late counters have no addressable slot. */

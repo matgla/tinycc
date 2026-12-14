@@ -49,6 +49,8 @@ int fe_int_const(const SValue *sv)
 /* an integer value: its width and signedness, bit-fields and _Bool included */
 int fe_int_bits(int t)
 {
+  if (IS_BITINT(t))
+    return BITINT_WIDTH(t);
   if (t & VT_BITFIELD)
     return BIT_SIZE(t);
   if ((t & VT_BTYPE) == VT_BOOL)
@@ -64,6 +66,12 @@ int fe_int_unsigned(int t)
 /* the type after the integer promotions: 32 or 64 bits wide, *uns set if unsigned */
 static int fe_promoted_bits(int t, int *uns)
 {
+  if (IS_BITINT(t))
+  {
+    /* a bit-precise integer is not promoted (C23 6.3.1.1.2p2) */
+    *uns = fe_int_unsigned(t);
+    return BITINT_WIDTH(t);
+  }
   int bits = fe_int_bits(t);
   if (bits < 32 || (bits == 32 && (t & VT_BTYPE) != VT_INT && (t & VT_BTYPE) != VT_LLONG))
   {
@@ -998,6 +1006,37 @@ redo:
     return;
   }
 
+  /* Operands of different float element sizes with a _Complex among them
+   * (float + double, double + long double): convert a narrower complex
+   * operand to the wider element first.  The component code below takes one
+   * element size from one operand, and read the other's imaginary part at the
+   * wrong offset (`cd + f` added f's real part twice).  A narrower scalar is
+   * converted by the component operations themselves. */
+  if ((op == '+' || op == '-' || op == '*' || op == '/' || op == TOK_EQ || op == TOK_NE) &&
+      ((t1 | t2) & VT_COMPLEX) && is_float(bt1) && is_float(bt2) &&
+      CPLX_FP_ELEM_SIZE(bt1) != CPLX_FP_ELEM_SIZE(bt2))
+  {
+    int wide = CPLX_FP_ELEM_SIZE(bt1) > CPLX_FP_ELEM_SIZE(bt2) ? bt1 : bt2;
+    for (int k = -1; k <= 0; k++)
+    {
+      if ((vtop[k].type.t & VT_COMPLEX) && (vtop[k].type.t & VT_BTYPE) != wide)
+      {
+        CType ct;
+        ct.t = wide | VT_COMPLEX;
+        ct.ref = NULL;
+        if (k)
+          vswap();
+        gen_cast(&ct);
+        if (k)
+          vswap();
+      }
+    }
+    t1 = vtop[-1].type.t;
+    t2 = vtop[0].type.t;
+    bt1 = t1 & VT_BTYPE;
+    bt2 = t2 & VT_BTYPE;
+  }
+
   /* Complex float/double == and != : decompose into per-component comparisons.
    * The FCMP backend only compares the real (lo) half, so we split the
    * comparison into two scalar float/double comparisons here. */
@@ -1068,6 +1107,41 @@ redo:
     bt1 = t1 & VT_BTYPE;
     bt2 = t2 & VT_BTYPE;
   }
+
+#ifndef TCC_TARGET_X86_64
+  /* A constant _Complex double operand of a division: its IR operand holds
+   * one 64-bit value, the real half, and the backend's __divdc3 call read
+   * that as the imaginary half too (`z / 2` divided by 2+2i).  Give it a
+   * frame slot of its own (x86_64 names such constants in .rodata). */
+  if (op == '/' && ((t1 | t2) & VT_COMPLEX) && is_float(bt1) && is_float(bt2))
+  {
+    for (int k = -1; k <= 0; k++)
+    {
+      SValue *sv = &vtop[k];
+      int cbt = sv->type.t & VT_BTYPE;
+      if ((sv->type.t & VT_COMPLEX) && CPLX_FP_ELEM_SIZE(cbt) >= 8 &&
+          (sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+      {
+        SValue dst;
+        loc = tcc_ir_frame_alloc(loc, 2 * CPLX_FP_ELEM_SIZE(cbt), -8);
+        memset(&dst, 0, sizeof(dst));
+        dst.type = sv->type;
+        dst.r = VT_LOCAL | VT_LVAL;
+        dst.vr = -1;
+        dst.c.i = loc;
+        if (k)
+          vswap();
+        vpushv(&dst);
+        vswap();
+        vstore();
+        vpop();
+        vpushv(&dst);
+        if (k)
+          vswap();
+      }
+    }
+  }
+#endif
 
   /* Complex integer +, -, *, / : decompose into component-wise scalar operations.
    * Complex integers don't fit in a single 32-bit register, so non-constant
@@ -1288,6 +1362,12 @@ redo:
     {
       vtop->type.t = t;
     }
+    /* A bit-precise result keeps only its N bits (docs/bugs/bitint-up-to-64.md).
+       Of what reaches here these are the operations that can put a value out of
+       the type: division, remainder, and, or, xor and the right shifts of two
+       in-range operands stay in it. */
+    if (op_class != CMP_OP && (op == '+' || op == '-' || op == '*' || op == TOK_SHL))
+      gen_bitint_reduce();
   }
   // Make sure that we have converted to an rvalue:
   // if (vtop->r & VT_LVAL)

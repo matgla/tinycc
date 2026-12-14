@@ -13,6 +13,7 @@
 #include "opt_utils.h"
 #include "opt_loop_utils.h"
 #include "global_addr_hoist.h"
+#include "opt_du.h"
 #include <string.h>
 
 /* Max distinct global addresses parked per function: past this the extra
@@ -74,7 +75,7 @@ enum { GAH_SLOT_SRC1 = 0, GAH_SLOT_SRC2 = 1, GAH_SLOT_ACCUM = 2, GAH_SLOT_DEST =
  * the constant half of each variant for bisection and A/B measurement. */
 static int gah_consts_on;
 
-static int gah_operand_hoistable_const(IROperand op, int32_t *out_val)
+static int gah_operand_hoistable_const(TccIrOp irop, uint8_t slot, IROperand op, int32_t *out_val)
 {
   int32_t v;
   if (irop_is_sym(op) || irop_is_local(op) || irop_is_llocal(op) || op.is_lval)
@@ -87,6 +88,10 @@ static int gah_operand_hoistable_const(IROperand op, int32_t *out_val)
   if (v > -GAH_CONST_MIN_MAG && v < GAH_CONST_MIN_MAG)
     return 0;
   if (!tcc_gen_machine_const_needs_pool(v))
+    return 0;
+  /* ADD/SUB/CMP/AND/OR/XOR that encode it themselves (SUB #0xffff8000 is
+   * ADD #32768) never load it. */
+  if (slot == GAH_SLOT_SRC2 && tcc_gen_machine_alu_takes_imm(irop, v))
     return 0;
   *out_val = v;
   return 1;
@@ -132,7 +137,7 @@ static int gah_slot_classify(const TCCIRState *ir, TccIrOp irop, uint8_t slot,
   if (gah_operand_hoistable(ir, op, out_sym, out_addend))
     return 1;
   if (gah_consts_on && gah_const_slot_ok(irop, slot) &&
-      gah_operand_hoistable_const(op, out_addend)) {
+      gah_operand_hoistable_const(irop, slot, op, out_addend)) {
     *out_sym = NULL;
     return 1;
   }
@@ -141,13 +146,74 @@ static int gah_slot_classify(const TCCIRState *ir, TccIrOp irop, uint8_t slot,
 
 /* The hoisted definition: address classes materialize &sym+addend, const
  * classes the immediate itself. */
+/* The hoisted temp: an address class holds a pointer (64-bit on LP64). */
+static IROperand gah_make_def_dst(TCCIRState *ir, int32_t tbase, Sym *sym)
+{
+  if (sym && PTR_SIZE == 8)
+    tcc_ir_vreg_type_set_64bit(ir, tbase);
+  return irop_make_vreg(tbase, sym ? IROP_BTYPE_PTR : IROP_BTYPE_INT32);
+}
+
 static IROperand gah_make_def_src(TCCIRState *ir, Sym *sym, int32_t addend)
 {
   if (sym) {
     uint32_t sidx = tcc_ir_pool_add_symref(ir, sym, addend, 0);
-    return irop_make_symref(-1, sidx, 0, IROP_BTYPE_INT32);
+    return irop_make_symref(-1, sidx, 0, IROP_BTYPE_PTR);
   }
   return irop_make_imm32(-1, addend, IROP_BTYPE_INT32);
+}
+
+/* Remember a hoisted temp, so allocation can undo the hoist if it spills it
+ * (ra_unhoist_spilled_intervals). */
+static void gah_note_hoisted(TCCIRState *ir, int32_t tbase, Sym *sym, int32_t addend)
+{
+  if (ir->hoisted_addr_n == ir->hoisted_addr_cap) {
+    ir->hoisted_addr_cap = ir->hoisted_addr_cap ? 2 * ir->hoisted_addr_cap : 16;
+    ir->hoisted_addr = tcc_realloc(ir->hoisted_addr, (size_t)ir->hoisted_addr_cap * sizeof(IRHoistedAddr));
+  }
+  ir->hoisted_addr[ir->hoisted_addr_n].vreg = tbase;
+  ir->hoisted_addr[ir->hoisted_addr_n].sym = sym;
+  ir->hoisted_addr[ir->hoisted_addr_n].addend = addend;
+  ir->hoisted_addr_n++;
+}
+
+/* The btype of a use operand after the rewrite to the hoisted temp: the temp
+ * holds the address (a pointer — INT32 would cut it on LP64), except when the
+ * use is the VALUE of a STORE_INDEXED / STORE_POSTINC: those derive the store
+ * width from the value operand's own btype, so a byte/halfword store must keep
+ * its narrow width even when the value is a shared address constant, or the
+ * byte store becomes a word store and clobbers the neighbouring memory
+ * (docs/bugs/local-addr-cse-narrow-store-value-widened.md). */
+static uint8_t gah_use_btype(TccIrOp irop, uint8_t slot, Sym *sym, IROperand orig)
+{
+  if (sym && !orig.is_lval &&
+      !(slot == GAH_SLOT_SRC1 &&
+        (irop == TCCIR_OP_STORE_INDEXED || irop == TCCIR_OP_STORE_POSTINC) &&
+        (orig.btype == IROP_BTYPE_INT8 || orig.btype == IROP_BTYPE_INT16)))
+    return IROP_BTYPE_PTR;
+  return orig.btype;
+}
+
+/* The rewritten use operand: the hoisted temp's vreg, keeping the original's
+ * access-alignment marks that codegen is allowed to trust.  The temp stands in
+ * for the SAME access in the SAME slot, so IROP_AUX_UNDERALIGN stays true of
+ * it; dropping it made struct_src_addr_aligned4 trust a packed _Complex
+ * member's natural alignment and emit an unaligned LDRD/LDMIA
+ * (docs/bugs/global-addr-hoist-drops-underalign.md).  The other aux bits are
+ * only carried over when the access is unsafe without them: ALIGN4_OK,
+ * NONVOLATILE and ALIAS_PTR all read "clear = conservative = safe" (see
+ * tccir_operand.h), and restoring ALIGN4_OK would re-enable LDRD/STRD on
+ * hoisted reads of aligned globals, which measures bigger than the split
+ * word pairs it replaces where the machine level reuses one half (pr107176,
+ * pr92152) — code that was already correct. */
+static IROperand gah_make_use(int32_t tbase, TccIrOp irop, uint8_t slot, Sym *sym, IROperand orig)
+{
+  IROperand nw = irop_make_vreg(tbase, gah_use_btype(irop, slot, sym, orig));
+  nw.is_lval = orig.is_lval;
+  nw.is_unsigned = orig.is_unsigned;
+  nw.is_complex = orig.is_complex;
+  nw.aux = orig.aux & IROP_AUX_UNDERALIGN;
+  return nw;
 }
 
 typedef struct {
@@ -189,6 +255,18 @@ static int gah_op_hoistable(TccIrOp op)
   default:
     return 0;
   }
+}
+
+/* The loop variant also takes `T <-- G***DEREF***`, how load_cse leaves a read
+ * of G: the loop's increment of a global counter (dijkstra's `i++` at the
+ * latch) reloaded &i from the pool after every other use in the loop had been
+ * parked.  Not the straight-line variants: there the backend's imm_cache
+ * already reuses the address between `g`'s read and its store, and a temp in
+ * their place hides the store's target from the function summaries that let
+ * callers fold calls (bug_switch_default_chain's main). */
+static int lah_op_hoistable(TccIrOp op)
+{
+  return op == TCCIR_OP_ASSIGN || gah_op_hoistable(op);
 }
 
 /* A hoistable symref operand: a global (non-local) symbol address materialized
@@ -371,10 +449,7 @@ int tcc_ir_ssa_opt_global_addr_hoist(TCCIRState *ir)
       case GAH_SLOT_SRC2: orig = tcc_ir_op_get_src2(ir, q); break;
       default:            orig = tcc_ir_op_get_accum(ir, q); break;
       }
-      IROperand nw = irop_make_vreg(cl->tbase, orig.btype);
-      nw.is_lval = orig.is_lval;
-      nw.is_unsigned = orig.is_unsigned;
-      nw.is_complex = orig.is_complex;
+      IROperand nw = gah_make_use(cl->tbase, q->op, cl->uses[k].slot, cl->sym, orig);
       switch (cl->uses[k].slot) {
       case GAH_SLOT_SRC1: tcc_ir_op_set_src1(ir, q, nw); break;
       case GAH_SLOT_SRC2: tcc_ir_op_set_src2(ir, q, nw); break;
@@ -392,7 +467,8 @@ int tcc_ir_ssa_opt_global_addr_hoist(TCCIRState *ir)
       if (cl->tbase == -1)
         continue;
       IROperand src = gah_make_def_src(ir, cl->sym, cl->addend);
-      IROperand dst = irop_make_vreg(cl->tbase, IROP_BTYPE_INT32);
+      IROperand dst = gah_make_def_dst(ir, cl->tbase, cl->sym);
+      gah_note_hoisted(ir, cl->tbase, cl->sym, cl->addend);
       if (insert_instr_at(ir, pos, TCCIR_OP_ASSIGN, dst, src, irop_make_none()) == 0) {
         pos++;
         changes++;
@@ -407,6 +483,202 @@ int tcc_ir_ssa_opt_global_addr_hoist(TCCIRState *ir)
 
   return changes;
 }
+
+/* A/B levers the loop variant's register budget was priced with (see
+ * tccdbgenv.h).  MARGIN: registers kept free beyond the live values; -1
+ * (one more parked value than the liveness count says fits) measured best
+ * over MiBench, ahead of 0, 1 and 2 -- the liveness count is a little
+ * pessimistic, and a parked value the allocator spills anyway is undone
+ * there (ra_unhoist_spilled_intervals).  CMARGIN: callee-saved registers
+ * kept free in a loop with a call; 2 measured worse than 1.  TRACE: one line
+ * per loop. */
+#include "tccdbgenv.h"
+TCC_DBG_ENV_INT(lah_margin_env, "TCC_LAH_MARGIN", -1)
+TCC_DBG_ENV_INT(lah_cmargin_env, "TCC_LAH_CMARGIN", 1)
+TCC_DBG_ENV_FLAG(lah_trace, "TCC_LAH_TRACE")
+
+/* ---- register pressure from liveness ----
+ *
+ * The window estimate (tcc_ir_estimate_hoist_budget) counts the distinct
+ * vregs of eight consecutive instructions, so a loop's long-lived values --
+ * its counters, bases and the parked addresses themselves -- go unseen when no
+ * window holds them all, and the per-call budget was guessed from it.  Here
+ * the real live sets: backward liveness over the CFG once per function, then
+ * per loop the most values live at one point, and the most live across one
+ * call (those need a callee-saved register each).  A 64-bit value counts
+ * twice. */
+typedef struct {
+  IROptDU du;
+  int words;            /* 32-bit words per live set */
+  uint32_t *live_out;   /* num_blocks sets */
+  uint8_t *wide;        /* du index -> 1 for a register pair */
+  int *added;           /* per block: hoisted temps already live through it */
+} LahLive;
+
+static int lah_vreg_bit(const LahLive *L, IROperand op)
+{
+  int32_t vr;
+  if (irop_is_sym(op) || irop_get_tag(op) == IROP_TAG_IMM32 || irop_get_tag(op) == IROP_TAG_NONE)
+    return -1;
+  vr = irop_get_vreg(op);
+  return vr < 0 ? -1 : ir_opt_du_idx(&L->du, vr);
+}
+
+/* The vreg an instruction defines (du index), or -1; uses go to `uses`. */
+static int lah_insn_du(TCCIRState *ir, const LahLive *L, IRQuadCompact *q, int *uses, int *nuses)
+{
+  int def = -1, b;
+  *nuses = 0;
+  if (irop_config[q->op].has_src1 && (b = lah_vreg_bit(L, tcc_ir_op_get_src1(ir, q))) >= 0)
+    uses[(*nuses)++] = b;
+  if (irop_config[q->op].has_src2 && (b = lah_vreg_bit(L, tcc_ir_op_get_src2(ir, q))) >= 0)
+    uses[(*nuses)++] = b;
+  if (tcc_ir_op_is_mac(q->op) && (b = lah_vreg_bit(L, tcc_ir_op_get_accum(ir, q))) >= 0)
+    uses[(*nuses)++] = b;
+  if (irop_config[q->op].has_dest) {
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    if ((b = lah_vreg_bit(L, d)) >= 0) {
+      if (d.is_lval || ir_op_has(q->op, IR_HZ_MEM_WRITE))
+        uses[(*nuses)++] = b; /* an address: `*T = x`, STORE_INDEXED's base */
+      else
+        def = b;
+    }
+  }
+  return def;
+}
+
+static int lah_popcount(const uint32_t *set, const uint8_t *wide, int words)
+{
+  int n = 0;
+  for (int w = 0; w < words; w++) {
+    uint32_t x = set[w];
+    while (x) {
+      int bit = __builtin_ctz(x);
+      x &= x - 1;
+      n += 1 + wide[w * 32 + bit];
+    }
+  }
+  return n;
+}
+
+static void lah_live_build(TCCIRState *ir, IRCFG *cfg, LahLive *L)
+{
+  int nb = cfg->num_blocks;
+  ir_opt_du_build(ir, &L->du);
+  L->words = (L->du.total + 31) / 32;
+  if (L->words == 0)
+    L->words = 1;
+  L->live_out = tcc_mallocz((size_t)nb * L->words * sizeof(uint32_t));
+  L->wide = tcc_mallocz((size_t)L->words * 32);
+  L->added = tcc_mallocz((size_t)nb * sizeof(int));
+  uint32_t *gen = tcc_mallocz((size_t)nb * L->words * sizeof(uint32_t));
+  uint32_t *kill = tcc_mallocz((size_t)nb * L->words * sizeof(uint32_t));
+  int uses[4], nu;
+
+  for (int i = 0; i < ir->next_instruction_index; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    IROperand ops[4];
+    int n = 0;
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (irop_config[q->op].has_dest) ops[n++] = tcc_ir_op_get_dest(ir, q);
+    if (irop_config[q->op].has_src1) ops[n++] = tcc_ir_op_get_src1(ir, q);
+    if (irop_config[q->op].has_src2) ops[n++] = tcc_ir_op_get_src2(ir, q);
+    for (int k = 0; k < n; k++) {
+      int b = lah_vreg_bit(L, ops[k]);
+      if (b >= 0 && !L->wide[b]) {
+        IRLiveInterval *iv = tcc_ir_try_get_live_interval(ir, irop_get_vreg(ops[k]));
+        if ((iv && (iv->is_llong || (iv->is_double && !iv->use_vfp))) || irop_get_btype(ops[k]) == IROP_BTYPE_INT64)
+          L->wide[b] = 1;
+      }
+    }
+  }
+  for (int bb = 0; bb < nb; bb++) {
+    uint32_t *g = gen + (size_t)bb * L->words, *k = kill + (size_t)bb * L->words;
+    for (int i = cfg->blocks[bb].end_idx - 1; i >= cfg->blocks[bb].start_idx; i--) {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      int def = lah_insn_du(ir, L, q, uses, &nu);
+      if (def >= 0) {
+        k[def / 32] |= 1u << (def % 32);
+        g[def / 32] &= ~(1u << (def % 32));
+      }
+      for (int u = 0; u < nu; u++)
+        g[uses[u] / 32] |= 1u << (uses[u] % 32);
+    }
+  }
+  /* live_out(b) = U live_in(s);  live_in = gen | (live_out & ~kill) */
+  uint32_t *tmp = tcc_malloc((size_t)L->words * sizeof(uint32_t));
+  for (int changed = 1, round = 0; changed && round < 64; round++) {
+    changed = 0;
+    for (int bb = nb - 1; bb >= 0; bb--) {
+      uint32_t *out = L->live_out + (size_t)bb * L->words;
+      memset(tmp, 0, (size_t)L->words * sizeof(uint32_t));
+      for (int si = 0; si < cfg->blocks[bb].num_succs; si++) {
+        int sc = cfg->blocks[bb].succs[si];
+        if (sc < 0 || sc >= nb)
+          continue;
+        const uint32_t *so = L->live_out + (size_t)sc * L->words;
+        const uint32_t *sg = gen + (size_t)sc * L->words, *sk = kill + (size_t)sc * L->words;
+        for (int w = 0; w < L->words; w++)
+          tmp[w] |= sg[w] | (so[w] & ~sk[w]);
+      }
+      if (memcmp(tmp, out, (size_t)L->words * sizeof(uint32_t))) {
+        memcpy(out, tmp, (size_t)L->words * sizeof(uint32_t));
+        changed = 1;
+      }
+    }
+  }
+  tcc_free(tmp);
+  tcc_free(gen);
+  tcc_free(kill);
+}
+
+static void lah_live_free(LahLive *L)
+{
+  tcc_free(L->du.def);
+  tcc_free(L->live_out);
+  tcc_free(L->wide);
+  tcc_free(L->added);
+}
+
+/* The most values live at one point of the loop, and the most live across
+ * one of its calls, counting the temps earlier hoists left live through it. */
+static void lah_loop_pressure(TCCIRState *ir, IRCFG *cfg, LahLive *L, const char *in_loop, int *max_live,
+                              int *max_call)
+{
+  uint32_t *live = tcc_malloc((size_t)L->words * sizeof(uint32_t));
+  int uses[4], nu;
+  *max_live = 0;
+  *max_call = 0;
+  for (int bb = 0; bb < cfg->num_blocks; bb++) {
+    if (!in_loop[bb])
+      continue;
+    memcpy(live, L->live_out + (size_t)bb * L->words, (size_t)L->words * sizeof(uint32_t));
+    for (int i = cfg->blocks[bb].end_idx - 1; i >= cfg->blocks[bb].start_idx; i--) {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      int def = lah_insn_du(ir, L, q, uses, &nu);
+      int n;
+      if (def >= 0)
+        live[def / 32] &= ~(1u << (def % 32));
+      if (ir_op_has(q->op, IR_HZ_CALL)) {
+        n = lah_popcount(live, L->wide, L->words) + L->added[bb];
+        if (n > *max_call)
+          *max_call = n;
+      }
+      for (int u = 0; u < nu; u++)
+        live[uses[u] / 32] |= 1u << (uses[u] % 32);
+      n = lah_popcount(live, L->wide, L->words) + L->added[bb];
+      if (n > *max_live)
+        *max_live = n;
+    }
+  }
+  tcc_free(live);
+}
+
 
 /* ------------------------------------------------------------------ *
  * Local (intra-block, call-free) variant.
@@ -433,6 +705,7 @@ typedef struct {
   int nuses;
   int first_idx;
   int32_t tbase;
+  int weight;     /* loop variant: uses weighted by nesting depth */
 } LacClass;
 
 typedef struct {
@@ -643,10 +916,7 @@ int tcc_ir_ssa_opt_local_addr_cse(TCCIRState *ir)
             break;
         if (c == nclasses || classes[c].tbase < 0)
           continue;
-        nw = irop_make_vreg(classes[c].tbase, orig.btype);
-        nw.is_lval = orig.is_lval;
-        nw.is_unsigned = orig.is_unsigned;
-        nw.is_complex = orig.is_complex;
+        nw = gah_make_use(classes[c].tbase, q->op, slots[s], sym, orig);
         lac_set_slot(ir, q, slots[s], nw);
       }
     }
@@ -660,10 +930,11 @@ int tcc_ir_ssa_opt_local_addr_cse(TCCIRState *ir)
     tcc_qsort(inserts, (size_t)ninserts, sizeof(LacInsert), lah_insert_cmp);
   for (int k = 0; k < ninserts; k++) {
     IROperand src = gah_make_def_src(ir, inserts[k].sym, inserts[k].addend);
-    IROperand dst = irop_make_vreg(inserts[k].tbase, IROP_BTYPE_INT32);
+    IROperand dst = gah_make_def_dst(ir, inserts[k].tbase, inserts[k].sym);
     if (insert_instr_at(ir, inserts[k].pos, TCCIR_OP_ASSIGN, dst, src,
                         irop_make_none()) < 0)
       continue;
+    gah_note_hoisted(ir, inserts[k].tbase, inserts[k].sym, inserts[k].addend);
     tcc_ir_keep_label_ahead(ir, inserts[k].pos);
     changes++;
   }
@@ -685,27 +956,20 @@ int tcc_ir_ssa_opt_local_addr_cse(TCCIRState *ir)
  * torture corpus).
  * ------------------------------------------------------------------ */
 
-/* Addresses parked per loop.  Each costs a register for the loop's whole
- * extent, and the loop must be able to hold ALL of them (see the all-or-nothing
- * rule at the selection site), so this caps how wide that bet gets. */
-#define LAH_MAX_HOISTS 4
-/* Register headroom a loop must have before its addresses are worth parking.
- * 2 is the calibrated point: 1 lets pr111422/pr122066's saturated loops in
- * (+8..11 instructions of spill each), 3 excludes mibench_crc32's budget-4
- * inner loop and gives back its -131k cycles. */
-#define LAH_MIN_BUDGET 2
-/* Parking across a call spends a CALLEE-saved register, so the loop must have
- * room the allocator was not already going to use, and only the hottest
- * address is worth that: a second one competes for the same handful of
- * registers and pays a second push/pop for it. */
-#define LAH_CALL_MIN_BUDGET 4
-#define LAH_CALL_MAX_HOISTS 1
+/* Addresses parked per loop at most; the real limit is the register budget
+ * (lah_loop_pressure).  The old window-estimate rules -- 4 per loop, 1 in a
+ * loop with a call, all of a loop's addresses or none -- missed dijkstra's
+ * six-address inner loop entirely (+16.7% instructions). */
+#define LAH_MAX_HOISTS 8
+/* Liveness for a function this large (blocks x live-set words) would cost
+ * more memory than the compiler should spend on it on the target. */
+#define LAH_MAX_LIVE_WORDS 65536
 #define LAH_MAX_LOOPS 32
 
 typedef struct {
   int header;      /* CFG block index */
   int latch;
-  int span;        /* end_idx - start_idx, for outermost-first ordering */
+  int span;        /* blocks in the natural loop, for outermost-first ordering */
 } LahLoop;
 
 static int lah_loop_cmp(const void *a, const void *b)
@@ -764,7 +1028,11 @@ static int lah_preheader_pos(TCCIRState *ir, IRCFG *cfg, int header, const char 
     pre = pr;
   }
   if (pre < 0)
-    return -1;
+    /* The function's entry block heads the loop (the frontend's rotated loop
+     * re-enters its duplicated exit test at instruction 0): the definition
+     * goes at the start of the function, and insert_instr_at moves every jump
+     * to 0 past it. */
+    return hb->start_idx == 0 ? 0 : -1;
   if (!tcc_ir_cfg_dominates(cfg, pre, header))
     return -1;
   {
@@ -784,27 +1052,6 @@ static int lah_preheader_pos(TCCIRState *ir, IRCFG *cfg, int header, const char 
      * definition stays out of the loop on the fall-through path. */
     return hb->start_idx;
   }
-}
-
-/* How many more values the loop can keep in registers, via the same peak-window
- * estimate LICM and symaddr_cse budget against.  Parking an address costs one
- * register for the loop's whole extent; in a loop that is already at capacity
- * the allocator pays it back with spills -- stack slots, or the backend's
- * `push {r0} ... pop {r0}` scratch saves -- that dwarf the reload removed. */
-static int lah_loop_budget(TCCIRState *ir, IRCFG *cfg, const char *in_loop)
-{
-  int lo = ir->next_instruction_index, hi = -1;
-  for (int b = 0; b < cfg->num_blocks; b++) {
-    if (!in_loop[b])
-      continue;
-    if (cfg->blocks[b].start_idx < lo)
-      lo = cfg->blocks[b].start_idx;
-    if (cfg->blocks[b].end_idx - 1 > hi)
-      hi = cfg->blocks[b].end_idx - 1;
-  }
-  if (hi < lo)
-    return 0;
-  return tcc_ir_estimate_hoist_budget(ir, lo, hi, ir->parameters_count);
 }
 
 static int lah_body_has_call(TCCIRState *ir, IRCFG *cfg, const char *in_loop)
@@ -835,8 +1082,6 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
 
   if (!ir || ir->next_instruction_index == 0)
     return 0;
-  if (ir->next_instruction_index > LAC_MAX_FN_INSTRS)
-    return 0;
   if (lac_fn_has_unenumerable_edges(ir))
     return 0;
   if (!tcc_ir_cfg_flat_has_backedge(ir))
@@ -859,7 +1104,7 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
         continue;
       loops[nloops].header = h;
       loops[nloops].latch = b;
-      loops[nloops].span = bb->end_idx - cfg->blocks[h].start_idx;
+      loops[nloops].span = 0;
       nloops++;
     }
   }
@@ -867,12 +1112,45 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
     tcc_ir_cfg_free(cfg);
     return 0;
   }
-  /* Outermost first: its preheader also covers the uses inside nested loops,
-   * which then have no symref left to hoist. */
-  tcc_qsort(loops, (size_t)nloops, sizeof(LahLoop), lah_loop_cmp);
-
   in_loop = tcc_mallocz((size_t)cfg->num_blocks);
   worklist = tcc_malloc((size_t)cfg->num_blocks * sizeof(int));
+  LahLive live;
+  memset(&live, 0, sizeof(live));
+  if ((size_t)cfg->num_blocks * (size_t)((ir->next_temporary_variable + ir->next_local_variable +
+                                          ir->next_parameter + 31) / 32) > LAH_MAX_LIVE_WORDS) {
+    tcc_free(in_loop);
+    tcc_free(worklist);
+    tcc_ir_cfg_free(cfg);
+    return 0;
+  }
+  lah_live_build(ir, cfg, &live);
+  /* Outermost first: its preheader also covers the uses inside nested loops,
+   * which then have no symref left to hoist.  Ordered by the size of the
+   * natural loop, which follows containment, not by the instruction span: a
+   * rotated loop whose fast path jumps back to its duplicated exit test at the
+   * top has a short back edge there that encloses the long one (ispell
+   * ichartostr), and taking the long one first put its cold path's addresses
+   * in a preheader on the hot path. */
+  for (int l = 0; l < nloops; l++) {
+    int nb = 0;
+    lah_collect_body(cfg, loops[l].header, loops[l].latch, in_loop, worklist);
+    for (int b = 0; b < cfg->num_blocks; b++)
+      nb += in_loop[b];
+    loops[l].span = nb;
+  }
+  tcc_qsort(loops, (size_t)nloops, sizeof(LahLoop), lah_loop_cmp);
+  /* loop depth of each block: how many of the natural loops hold it */
+  int *depth = tcc_mallocz((size_t)cfg->num_blocks * sizeof(int));
+  for (int l = 0; l < nloops; l++) {
+    int dup = 0;
+    for (int l2 = 0; l2 < l; l2++)
+      dup |= loops[l2].header == loops[l].header; /* another back edge of the same loop */
+    if (dup)
+      continue;
+    lah_collect_body(cfg, loops[l].header, loops[l].latch, in_loop, worklist);
+    for (int b = 0; b < cfg->num_blocks; b++)
+      depth[b] += in_loop[b];
+  }
 
   for (int l = 0; l < nloops; l++) {
     LacClass classes[LAC_MAX_CLASSES];
@@ -883,15 +1161,8 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
     if (pos < 0)
       continue;
     /* A call in the body forces the parked address into a callee-saved
-     * register: an extra push/pop, plus pressure on the values the loop
-     * already keeps there.  In a call-free loop the caller-saved registers are
-     * free and parking is pure win, so the bar there is only LAH_MIN_BUDGET.
-     *
-     * Across a call the push/pop is a fixed two instructions against a reload
-     * removed on every iteration, so the trade is still worth making -- but
-     * only with room to spare, and only for the single hottest address:
-     * `for (i) f(tab[i])` reloads &tab from the pool every trip, which is
-     * where a loop calling anything at all loses to GCC. */
+     * register: its push/pop is paid once per function call, against a
+     * reload removed on every trip. */
     has_call = lah_body_has_call(ir, cfg, in_loop);
 
     for (int b = 0; b < cfg->num_blocks; b++) {
@@ -901,7 +1172,7 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
         IRQuadCompact *q = &ir->compact_instructions[i];
         uint8_t slots[4];
         int nslots;
-        if (!gah_op_hoistable(q->op))
+        if (!lah_op_hoistable(q->op))
           continue;
         nslots = lac_slot_count(ir, q, slots);
         for (int s = 0; s < nslots; s++) {
@@ -921,25 +1192,39 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
             classes[nclasses].nuses = 0;
             classes[nclasses].first_idx = i;
             classes[nclasses].tbase = -1;
+            classes[nclasses].weight = 0;
             nclasses++;
           }
           classes[c].nuses++;
+          {
+            /* a use in a loop nested k deep inside this one runs ~16^k times as often */
+            int d = depth[b] - depth[loops[l].header];
+            classes[c].weight += 1 << (4 * (d < 0 ? 0 : d > 3 ? 3 : d));
+          }
         }
       }
     }
 
-    /* All the loop's addresses or none of them.  Parking only some is the worst
-     * outcome: the parked one takes the register the remaining pool load then
-     * needs as a scratch, so the loop pays a spill AND still reloads
-     * (mibench_crc32's inner loop, +65k cycles that way, faster than baseline
-     * once both of its addresses are parked).  The estimate is clamped to >= 1
-     * even for a saturated loop, so keep clear of that floor. */
-    max_hoists = lah_loop_budget(ir, cfg, in_loop) -
-                 (has_call ? LAH_CALL_MIN_BUDGET : LAH_MIN_BUDGET);
-    if (max_hoists > (has_call ? LAH_CALL_MAX_HOISTS : LAH_MAX_HOISTS))
-      max_hoists = has_call ? LAH_CALL_MAX_HOISTS : LAH_MAX_HOISTS;
+    /* As many as the registers the loop's live values leave, and in a loop
+     * with a call -- where a parked value must sit in a callee-saved register
+     * -- as many as the callee-saved ones its values live across a call leave. */
+    int max_live, max_call_live;
+    {
+      int regs = tcc_state->registers_for_allocator;
+      int cs = 8; /* r4-r11 */
+      if (tcc_state->pic) {
+        regs--; /* r9: the data base */
+        cs--;
+      }
+      lah_loop_pressure(ir, cfg, &live, in_loop, &max_live, &max_call_live);
+      max_hoists = regs - max_live - lah_margin_env();
+      if (has_call && cs - max_call_live - lah_cmargin_env() < max_hoists)
+        max_hoists = cs - max_call_live - lah_cmargin_env();
+      if (max_hoists > LAH_MAX_HOISTS)
+        max_hoists = LAH_MAX_HOISTS;
+    }
     /* Const classes are opportunistic passengers: they ride only when the
-     * loop keeps a register of slack beyond the all-or-nothing minimum, and
+     * loop keeps two registers of slack beyond its addresses, and
      * they must never veto the established address hoists.  loop-2b::f is
      * both lessons in one: its INT_MAX compare first canceled the &a hoists
      * via the all-or-nothing rule (+4), and once prioritized in it consumed
@@ -958,15 +1243,17 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
         nclasses = kept;
       }
     }
-    if (nclasses > max_hoists)
-      continue;
+    TCC_DBG_TRACE(lah_trace, (stderr, "[LAH] %s loop @%d latch @%d live=%d call_live=%d call=%d classes=%d max=%d\n",
+                              funcname ? funcname : "?", cfg->blocks[loops[l].header].start_idx,
+                              cfg->blocks[loops[l].latch].start_idx, max_live, max_call_live, has_call, nclasses,
+                              max_hoists));
 
-    while (picked < nclasses) {
+    while (picked < nclasses && picked < (max_hoists > 0 ? max_hoists : 0)) {
       int best = -1;
       for (int c = 0; c < nclasses; c++) {
         if (classes[c].tbase != -1)
           continue;
-        if (best < 0 || classes[c].nuses > classes[best].nuses)
+        if (best < 0 || classes[c].weight > classes[best].weight)
           best = c;
       }
       if (best < 0)
@@ -987,6 +1274,9 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
     }
     if (picked == 0)
       continue;
+    for (int b = 0; b < cfg->num_blocks; b++)
+      if (in_loop[b])
+        live.added[b] += picked;
 
     for (int b = 0; b < cfg->num_blocks; b++) {
       if (!in_loop[b])
@@ -995,7 +1285,7 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
         IRQuadCompact *q = &ir->compact_instructions[i];
         uint8_t slots[4];
         int nslots;
-        if (!gah_op_hoistable(q->op))
+        if (!lah_op_hoistable(q->op))
           continue;
         nslots = lac_slot_count(ir, q, slots);
         for (int s = 0; s < nslots; s++) {
@@ -1011,16 +1301,15 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
               break;
           if (c == nclasses || classes[c].tbase < 0)
             continue;
-          nw = irop_make_vreg(classes[c].tbase, orig.btype);
-          nw.is_lval = orig.is_lval;
-          nw.is_unsigned = orig.is_unsigned;
-          nw.is_complex = orig.is_complex;
+          nw = gah_make_use(classes[c].tbase, q->op, slots[s], sym, orig);
           lac_set_slot(ir, q, slots[s], nw);
         }
       }
     }
   }
 
+  lah_live_free(&live);
+  tcc_free(depth);
   tcc_free(in_loop);
   tcc_free(worklist);
   tcc_ir_cfg_free(cfg);
@@ -1032,10 +1321,11 @@ int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir)
     tcc_qsort(inserts, (size_t)ninserts, sizeof(LacInsert), lah_insert_cmp);
   for (int k = 0; k < ninserts; k++) {
     IROperand src = gah_make_def_src(ir, inserts[k].sym, inserts[k].addend);
-    IROperand dst = irop_make_vreg(inserts[k].tbase, IROP_BTYPE_INT32);
+    IROperand dst = gah_make_def_dst(ir, inserts[k].tbase, inserts[k].sym);
     if (insert_instr_at(ir, inserts[k].pos, TCCIR_OP_ASSIGN, dst, src,
                         irop_make_none()) < 0)
       continue;
+    gah_note_hoisted(ir, inserts[k].tbase, inserts[k].sym, inserts[k].addend);
     changes++;
   }
   tcc_free(inserts);

@@ -1,0 +1,11 @@
+and_mul_zero=0
+and_shl_zero=0
+and_mask_zero=0
+and_shr_zero=0
+and_mul_nonzero=1
+and_hi_bit=1
+or_mul_zero=1
+branch_zero=9
+branch_nonzero=7
+select_zero=9
+select_nonzero=7

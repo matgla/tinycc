@@ -18,6 +18,9 @@ IR_SRC = \
 	source/ir/cross_jump.c \
 	source/ir/self_store.c \
 	source/ir/dead_def.c \
+	source/ir/irexec.c \
+	source/ir/irverify.c \
+	source/ir/tir.c \
 	source/ir/known_ext.c \
 	source/ir/dump.c \
 	source/ir/codegen.c \
@@ -25,6 +28,7 @@ IR_SRC = \
 	source/ir/ssa.c \
 	source/ir/lifetime.c \
 	source/ir/bounds.c \
+	source/ir/capi_check.c \
 	source/ir/taint.c \
 	source/ir/regaccess.c \
 	source/ir/regalloc.c \

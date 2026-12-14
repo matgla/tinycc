@@ -710,6 +710,117 @@ static void thumb_emit_vfp_arith_mop(MachineOperand src1, MachineOperand src2, M
   mach_release_all(&ctx);
 }
 
+/* ra:fma (opt/ra/fma_fusion.c) makes TCCIR_OP_FMA/FMS/FNMS only where this
+ * says the emitter below can lower them. */
+ST_FUNC int tcc_machine_has_ffma(void)
+{
+  const FloatingPointConfig *fpu = architecture_config.fpu;
+  return fpu && fpu->has_ffma && tcc_state && tcc_state->float_abi != ARM_SOFT_FLOAT;
+}
+
+/* tcc_gen_machine_fma_mop: dest = accum +/- src1 * src2, fused.
+ *
+ * VFMA/VFMS/VFNMS accumulate in place -- the destination register is also the
+ * addend -- so the accumulator is copied into the register the result is
+ * built in first.  That register must not be one the multiply still reads:
+ * the destination's own register when it is a VFP register apart from both
+ * multiplicands, else a scratch s14/s15 the multiplicands left free.
+ *
+ * Hard float, the multiplicands both spilled or constant (both scratches
+ * taken) and the destination not a VFP register: no S register is free, so
+ * s13 is saved around the instruction.  Every operand is read before the
+ * VPUSH and the result written after the VPOP, so no SP-relative access sees
+ * the moved stack pointer. */
+ST_FUNC void tcc_gen_machine_fma_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                                     TccIrOp op)
+{
+  MachineCodegenContext ctx = {0};
+  const int kind = op == TCCIR_OP_FNMS ? 2 : op == TCCIR_OP_FMS ? 1 : 0;
+  const uint32_t src_regs = vfp_operand_regs(&src1) | vfp_operand_regs(&src2) | vfp_operand_regs(&accum);
+
+  if (tcc_state->float_abi == ARM_HARD_FLOAT)
+  {
+    int sn = vfp_operand_to_sreg(&ctx, &src1, VFP_SCRATCH0, src_regs);
+    int sm = vfp_operand_to_sreg(&ctx, &src2, VFP_SCRATCH1, src_regs);
+    int sd;
+    int saved_s13 = 0;
+    if (dest.kind == MACH_OP_VFP_REG && dest.u.reg.r0 != sn && dest.u.reg.r0 != sm)
+      sd = dest.u.reg.r0;
+    else if (sn != VFP_SCRATCH0 && sm != VFP_SCRATCH0)
+      sd = VFP_SCRATCH0;
+    else if (sn != VFP_SCRATCH1 && sm != VFP_SCRATCH1)
+      sd = VFP_SCRATCH1;
+    else
+    {
+      sd = 13;
+      saved_s13 = 1;
+    }
+
+    if (saved_s13)
+    {
+      /* The accumulator reaches s13 through a GPR read now, before the push. */
+      int ra = accum.kind == MACH_OP_VFP_REG ? -1 : mach_ensure_in_reg(&ctx, &accum, src_regs);
+      int rd = dest.kind == MACH_OP_VFP_REG ? -1
+                                            : mach_get_dest_reg(&ctx, &dest, src_regs | (ra >= 0 ? 1u << (uint32_t)ra : 0));
+      ot_check(th_vpush(1u << 13, 0));
+      if (ra >= 0)
+        ot_check(th_vmov_gp_sp((uint16_t)ra, 13, 0)); /* s13 = ra */
+      else
+        ot_check(th_vmov_register(13, (uint16_t)accum.u.reg.r0, 0));
+      ot_check(th_vfma_f32(13, (uint32_t)sn, (uint32_t)sm, kind));
+      if (rd >= 0)
+        ot_check(th_vmov_gp_sp((uint16_t)rd, 13, 1)); /* rd = s13 */
+      else
+        ot_check(th_vmov_register((uint16_t)dest.u.reg.r0, 13, 0));
+      ot_check(th_vpop(1u << 13, 0));
+      if (rd >= 0)
+        mach_writeback_dest(&dest, rd);
+      mach_release_all(&ctx);
+      return;
+    }
+
+    if (accum.kind == MACH_OP_VFP_REG)
+    {
+      if (accum.u.reg.r0 != sd)
+        ot_check(th_vmov_register((uint16_t)sd, (uint16_t)accum.u.reg.r0, 0));
+    }
+    else
+      vfp_operand_to_sreg(&ctx, &accum, sd, src_regs);
+    ot_check(th_vfma_f32((uint32_t)sd, (uint32_t)sn, (uint32_t)sm, kind));
+    if (dest.kind == MACH_OP_VFP_REG)
+    {
+      if (dest.u.reg.r0 != sd)
+        ot_check(th_vmov_register((uint16_t)dest.u.reg.r0, (uint16_t)sd, 0));
+    }
+    else
+    {
+      int rd = mach_get_dest_reg(&ctx, &dest, 0);
+      ot_check(th_vmov_gp_sp((uint16_t)rd, (uint16_t)sd, 1)); /* rd = sd */
+      mach_writeback_dest(&dest, rd);
+    }
+    mach_release_all(&ctx);
+    return;
+  }
+
+  /* Softfp: no float lives in a VFP register, s0-s2 are free scratch. */
+  int rd = mach_get_dest_reg(&ctx, &dest, src_regs);
+  uint32_t excl = src_regs | (1u << (uint32_t)rd);
+  int rn = mach_ensure_in_reg(&ctx, &src1, excl);
+  if (thumb_is_hw_reg(rn))
+    excl |= (1u << (uint32_t)rn);
+  int rm = mach_ensure_in_reg(&ctx, &src2, excl);
+  if (thumb_is_hw_reg(rm))
+    excl |= (1u << (uint32_t)rm);
+  int ra = mach_ensure_in_reg(&ctx, &accum, excl);
+  ot_check(th_vmov_gp_sp((uint16_t)rn, 0, 0)); /* s0 = rn */
+  ot_check(th_vmov_gp_sp((uint16_t)rm, 1, 0)); /* s1 = rm */
+  ot_check(th_vmov_gp_sp((uint16_t)ra, 2, 0)); /* s2 = ra */
+  ot_check(th_vfma_f32(2, 0, 1, kind));
+  ot_check(th_vmov_gp_sp((uint16_t)rd, 2, 1)); /* rd = s2 */
+  mach_writeback_dest(&dest, rd);
+  mach_release_all(&ctx);
+}
+
 /* thumb_emit_dcp_cmp_mop: inline double compare on RP2350's DCP.
  *
  *   WXUP a ; WYUP b ; ADD0 ; RCMP apsr_nzcv

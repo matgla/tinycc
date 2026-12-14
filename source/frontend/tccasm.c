@@ -32,10 +32,14 @@ static int asmgoto_check_n; /* the check-only parses' asm goto labels */
 #define ASM_MACRO_MAX_ARGS 16
 typedef struct AsmMacro
 {
-  int name;                     /* token for macro name */
-  int nb_args;                  /* number of arguments */
-  int args[ASM_MACRO_MAX_ARGS]; /* argument tokens */
-  TokenString *body;            /* macro body tokens */
+  int name;                        /* token for macro name */
+  int nb_args;                     /* number of arguments */
+  int args[ASM_MACRO_MAX_ARGS];    /* argument tokens */
+  TokenString *defs[ASM_MACRO_MAX_ARGS]; /* the parameter's default value tokens
+                                              (`b=2`), NULL when it has none */
+  unsigned char req[ASM_MACRO_MAX_ARGS]; /* the parameter is `:req`: a call must
+                                             give it; an omitted one is empty */
+  TokenString *body;               /* macro body tokens */
   struct AsmMacro *next;
 } AsmMacro;
 
@@ -58,6 +62,9 @@ static void asm_macros_free(void)
   for (m = asm_macros; m; m = next)
   {
     next = m->next;
+    for (int i = 0; i < m->nb_args; i++)
+      if (m->defs[i])
+        tok_str_free(m->defs[i]);
     tok_str_free(m->body);
     tcc_free(m);
   }
@@ -70,6 +77,88 @@ ST_FUNC void tcc_asm_cleanup(void)
   /* .previous must not find a Section of the previous TCCState: tcc_delete
      has freed its section table, so the static would be dangling. */
   last_text_section = NULL;
+}
+
+/* GAS reads a macro parameter reference as '\' followed by the parameter's
+   name: the name is the identifier characters that follow the backslash. */
+static int asm_macro_name_char(int c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/* The text one macro argument stands for, as GAS substitutes its text: the
+   spelling of the tokens the call wrote for it (arg is that token string). */
+static void asm_macro_arg_text(TokenString *arg, CString *out)
+{
+  const int *arg_ptr = tok_str_buf(arg);
+  int t;
+  CValue cv;
+
+  for (;;)
+  {
+    tok_get(&t, &arg_ptr, &cv);
+    if (t == TOK_EOF)
+      break;
+    if (t == TOK_LINENUM)
+      continue;
+    if (t == TOK_PPNUM || t == TOK_PPSTR)
+    {
+      cstr_cat(out, (const char *)cv.str.data, cv.str.size - 1);
+    }
+    else
+    {
+      const char *s = get_tok_str(t, &cv);
+      if (s)
+        cstr_cat(out, s, -1);
+    }
+  }
+}
+
+/* One string token of a macro body, held as its raw text (TOK_PPSTR): replace
+   every \name that names an argument with that argument's text, as GAS does
+   for the body text as a whole.  Stays a raw token: re-reading the expanded
+   body through next() parses it into a string token, so the substitution comes
+   before the string's escapes - "\val" with val=abc gives abc, not a vertical
+   tab and "al".  A \name of no argument, and a bare argument name, are left
+   as the text they are. */
+static void asm_macro_subst_string(AsmMacro *m, TokenString *arg_strs[], TokenString *expanded, CValue *cv)
+{
+  const char *s = (const char *)cv->str.data;
+  CString out;
+  CValue ncv;
+  int i;
+
+  cstr_new_s(&out);
+  for (i = 0; s[i] != '\0';)
+  {
+    int matched = 0;
+    if (s[i] == '\\')
+    {
+      int j = i + 1, k;
+      while (asm_macro_name_char(s[j]))
+        j++;
+      for (k = 0; k < m->nb_args; k++)
+      {
+        const char *name = get_tok_str(m->args[k], NULL);
+        int nlen = name ? (int)strlen(name) : 0;
+        if (nlen > 0 && nlen == j - (i + 1) && memcmp(name, s + i + 1, nlen) == 0)
+        {
+          asm_macro_arg_text(arg_strs[k], &out);
+          i = j;
+          matched = 1;
+          break;
+        }
+      }
+    }
+    if (!matched)
+      cstr_ccat(&out, s[i++]);
+  }
+  cstr_ccat(&out, '\0');
+
+  ncv.str.size = out.size; /* the NUL counted, as a tokenizer PPSTR carries it */
+  ncv.str.data = out.data;
+  tok_str_add2(expanded, TOK_PPSTR, &ncv);
+  cstr_free_s(&out);
 }
 
 static int asm_get_prefix_name(TCCState *s1, const char *prefix, unsigned int n)
@@ -318,7 +407,7 @@ static addr_t asm_sym_offset(const ElfSym *esym)
 {
 #if defined(TCC_TARGET_ARM)
   if (ELFW(ST_TYPE)(esym->st_info) == STT_FUNC)
-    return esym->st_value & ~(addr_t)1;
+    return esym->st_value & TCC_CODE_ADDR_MASK;
 #endif
   return esym->st_value;
 }
@@ -357,11 +446,26 @@ static void asm_expr_prod(TCCState *s1, ExprValue *pe)
       pe->v %= e2.v;
       break;
     case TOK_SHL:
-      pe->v <<= e2.v;
+      /* A count >= 64 is UB in C (and a negative count is the same case as
+         an unsigned one above 2^63): GAS warns "shift count out of range"
+         and yields 0. */
+      if (e2.v >= 64)
+      {
+        tcc_warning("shift count out of range (%llu is not between 0 and 63)", (unsigned long long)e2.v);
+        pe->v = 0;
+      }
+      else
+        pe->v <<= e2.v;
       break;
     default:
     case TOK_SAR:
-      pe->v >>= e2.v;
+      if (e2.v >= 64)
+      {
+        tcc_warning("shift count out of range (%llu is not between 0 and 63)", (unsigned long long)e2.v);
+        pe->v = 0;
+      }
+      else
+        pe->v >>= e2.v;
       break;
     }
   }
@@ -553,7 +657,12 @@ static Sym *asm_new_label1(TCCState *s1, int label, int is_local, int sh_num, in
 
   esym->st_shndx = sh_num;
   esym->st_value = value;
-  if (s1->thumb_func == 1 || s1->thumb_func == label)
+  /* Only a label definition consumes the pending `.thumb_func`: an assignment
+     (`name = expr`, `.set`, is_local == 2) and the internal symbols (section
+     anchors, numeric local labels, is_local == 1) must not take it, or the
+     constant gets +1 and is typed as a function while the label that follows
+     never gets the Thumb bit.  See docs/bugs/asm-thumb-func-consumed-by-assignment.md. */
+  if (is_local == 0 && (s1->thumb_func == 1 || s1->thumb_func == label))
   {
     esym->st_info |= STT_FUNC;
     s1->thumb_func = 0;
@@ -630,10 +739,13 @@ static void pop_section(TCCState *s1)
   use_section1(s1, prev);
 }
 
-/* Skip a conditional-assembly branch not taken: to the matching .endif, or,
- * when `to_else`, to a matching .else (whose branch is then assembled).
- * Nested .if blocks inside the skipped text are skipped whole. */
-static void asm_skip_conditional(int to_else)
+/* Scan over one branch of a conditional, with the branch's own directive
+ * already read.  Nested conditionals inside it are skipped whole: every `.ifXX`
+ * spelling raises the depth, and a `.endif` or `.elseXX` at a deeper depth
+ * belongs to the nested conditional, not to this one.
+ * Stops at the first directive of this depth: `.endif`, or -- when `to_else` --
+ * one of the `.elseXX` continuations.  Returns that token, `tok` left on it. */
+static int asm_skip_branch(int to_else)
 {
   int depth = 0;
   for (;;)
@@ -641,22 +753,94 @@ static void asm_skip_conditional(int to_else)
     next();
     if (tok == CH_EOF)
       tcc_error("end of file in a conditional block: missing .endif");
-    if (tok == TOK_ASMDIR_if || tok == TOK_ASMDIR_ifdef || tok == TOK_ASMDIR_ifndef)
+    if (tok >= TOK_ASMDIR_IF_FIRST && tok <= TOK_ASMDIR_IF_LAST)
       depth++;
     else if (tok == TOK_ASMDIR_endif)
     {
       if (depth-- == 0)
         break;
     }
-    else if (tok == TOK_ASMDIR_else && depth == 0 && to_else)
+    else if (depth == 0 && to_else && tok >= TOK_ASMDIR_ELSE_FIRST && tok <= TOK_ASMDIR_ELSE_LAST)
       break;
   }
+  return tok;
+}
+
+/* Read the condition an `.ifXX` directive (or an `.elseif`, which states the
+ * same kind of condition) tests.  `tok_dir` is the directive, `tok` its first
+ * argument. */
+static int asm_cond_condition(TCCState *s1, int tok_dir)
+{
+  switch (tok_dir)
+  {
+  case TOK_ASMDIR_if:
+  case TOK_ASMDIR_ifeq:
+  case TOK_ASMDIR_ifne:
+  case TOK_ASMDIR_elseif:
+  {
+    /* GAS tests the whole 64-bit expression value.  asm_int_expr() would
+       narrow it to int, making e.g. `.if 0x100000000` false. */
+    ExprValue e;
+    asm_expr(s1, &e);
+    if (e.sym)
+      expect("constant");
+    /* `.ifeq` states the negation of the test, `.ifne` and `.elseif` the test
+       itself. */
+    return tok_dir == TOK_ASMDIR_ifeq ? e.v == 0 : e.v != 0;
+  }
+  case TOK_ASMDIR_ifdef:
+  case TOK_ASMDIR_ifndef:
+  {
+    /* GAS tests whether the symbol is defined. */
+    Sym *label = asm_label_find(tok);
+    ElfSym *esym = label ? elfsym(label) : NULL;
+    int defined = esym && esym->st_shndx != SHN_UNDEF;
+    next();
+    return tok_dir == TOK_ASMDIR_ifndef ? !defined : defined;
+  }
+  default:
+    /* `.ifc "str",text` and `.ifnc "str",text` compare text with a string,
+       which is not implemented: the condition is refused rather than guessed,
+       so no branch is assembled on a wrong one.  In a block that is skipped the
+       directive is only counted by asm_skip_branch and never read here, so its
+       nesting stays right. */
+    tcc_error("unsupported assembler directive %s", get_tok_str(tok_dir, NULL));
+    return 0;
+  }
+}
+
+/* A conditional whose condition was false: read on through the rest of its
+ * chain until one of the continuations states a branch to assemble -- an
+ * `.elseif` whose condition is true, the unconditional `.else`/`.elsec`, or the
+ * `.endif` that ends the chain.  That directive is read (its condition tested);
+ * the tokens of the branch to assemble are left to the caller's loop. */
+static void asm_skip_conditional(TCCState *s1)
+{
+  for (;;)
+  {
+    int tok_dir = asm_skip_branch(1);
+    next(); /* the directive itself; its arguments follow it, or none */
+    if (tok_dir == TOK_ASMDIR_endif || tok_dir == TOK_ASMDIR_else || tok_dir == TOK_ASMDIR_elsec)
+      return; /* the chain ends, or this unconditional branch is assembled */
+    if (asm_cond_condition(s1, tok_dir))
+      return; /* this branch is assembled */
+    /* not taken either: skip its branch and look for the next continuation */
+  }
+}
+
+/* Reached at the end of the branch that was taken: skip everything up to the
+ * `.endif` that ends the chain, so the later branches of a conditional are
+ * never assembled as well.  `.elseif`'s own condition is not tested: the chain
+ * has already chosen its branch. */
+static void asm_skip_cond_rest(void)
+{
+  asm_skip_branch(0);
   next();
 }
 
 static void asm_parse_directive(TCCState *s1, int global)
 {
-  int n, offset, v, size, tok1;
+  int n, offset, v, size, tok1, is_align = 0, nop_pad = 0;
   Section *sec;
   uint8_t *ptr;
 
@@ -678,6 +862,13 @@ static void asm_parse_directive(TCCState *s1, int global)
     if (tok1 == TOK_ASMDIR_align)
       tok1 = TOK_ASMDIR_p2align;
 #endif
+    /* The alignment family is .align/.balign/.p2align: named once here, in
+       the spelling the user wrote and before the p2align -> align rewriting
+       below, so both places that need to know it (the size computation and
+       the nop padding at zero_pad) read one answer and no spelling can be
+       left out of a condition.  .skip/.space are not alignment. */
+    is_align = tok1 == TOK_ASMDIR_align || tok1 == TOK_ASMDIR_balign ||
+               tok1 == TOK_ASMDIR_p2align;
     if (tok1 == TOK_ASMDIR_p2align)
     {
       if (n < 0 || n > 30)
@@ -685,7 +876,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       n = 1 << n;
       tok1 = TOK_ASMDIR_align;
     }
-    if (tok1 == TOK_ASMDIR_align || tok1 == TOK_ASMDIR_balign)
+    if (is_align)
     {
       if (n < 0 || (n & (n - 1)) != 0)
         tcc_error("alignment must be a positive power of two");
@@ -707,6 +898,14 @@ static void asm_parse_directive(TCCState *s1, int global)
       next();
       v = asm_int_expr(s1);
     }
+    else if (is_align && (sec->sh_flags & SHF_EXECINSTR))
+    {
+      /* No fill value and an executable section: pad with nop, not zero.
+         0x0000 executes as movs r0, r0 and clobbers the flags; GAS pads
+         Thumb code with nop (0xbf00) for .align/.balign/.p2align alike.
+         .skip/.space/.org and an explicit fill keep their zero fill. */
+      nop_pad = 1;
+    }
   zero_pad:
     if (sec->sh_type != SHT_NOBITS)
     {
@@ -714,7 +913,19 @@ static void asm_parse_directive(TCCState *s1, int global)
       ptr = section_ptr_add(sec, size);
       if (ptr != NULL)
       {
-        memset(ptr, v, size);
+        if (nop_pad)
+        {
+          int i = 0;
+          if (size > 0 && (ind & 1))
+            ptr[i++] = 0;  /* keep the nops halfword aligned */
+          for (; i + 1 < size; i += 2)
+          {
+            ptr[i] = 0x00;
+            ptr[i + 1] = 0xbf;
+          }
+        }
+        else
+          memset(ptr, v, size);
       }
     }
     ind += size;
@@ -847,7 +1058,10 @@ static void asm_parse_directive(TCCState *s1, int global)
   }
   case TOK_ASMDIR_macro:
   {
-    /* .macro name [arg1[, arg2, ...]] */
+    /* .macro name [arg1[, arg2[[:attr]][=default], ...]]
+     * A parameter may carry a GAS attribute and a default value, and a call may
+     * omit an argument: it then takes its default, or an empty argument when it
+     * has none (see the expansion in tcc_assemble_internal). */
     AsmMacro *m;
     int macro_name;
     next();
@@ -865,8 +1079,43 @@ static void asm_parse_directive(TCCState *s1, int global)
         tcc_error("too many macro arguments");
       if (tok < TOK_IDENT)
         expect("argument name");
-      m->args[m->nb_args++] = tok;
+      m->args[m->nb_args] = tok;
       next();
+      /* GAS attributes: `a:req` must be given at the call.  `a:novar` needs no
+       * check here: tcc substitutes only what the body writes as \a, so an
+       * argument name is never a variable name. */
+      while (tok == ':')
+      {
+        int neg = 0;
+        const char *attr;
+        next();
+        if (tok == '!')
+          neg = 1, next();
+        if (tok < TOK_IDENT)
+          expect("argument attribute");
+        attr = get_tok_str(tok, NULL);
+        if (!attr)
+          expect("argument attribute");
+        if (strcmp(attr, "req") == 0)
+          m->req[m->nb_args] = !neg;
+        else if (strcmp(attr, "novar") != 0)
+          tcc_error("unsupported macro argument attribute '%s'", attr);
+        next();
+      }
+      /* default value: the tokens up to the next ',' or end of line */
+      if (tok == '=')
+      {
+        TokenString *def = tok_str_alloc();
+        next();
+        while (tok != ',' && tok != TOK_LINEFEED && tok != ';' && tok != CH_EOF)
+        {
+          tok_str_add_tok(def);
+          next();
+        }
+        tok_str_add(def, TOK_EOF);
+        m->defs[m->nb_args] = def;
+      }
+      m->nb_args++;
       if (tok == ',')
         next();
     }
@@ -875,45 +1124,25 @@ static void asm_parse_directive(TCCState *s1, int global)
     {
       int saved_parse_flags = parse_flags;
       parse_flags |= PARSE_FLAG_ACCEPT_STRAYS; /* allow \arg syntax */
+      /* Keep a string of the body as its raw text (TOK_PPSTR): the \arg inside
+       * it must still be spelled \arg when the expansion substitutes it, and a
+       * parsed string token has already folded \v, \t, ... into bytes.
+       * next() parses the PPSTR back into a string token when the expanded
+       * body is read (tcc_assemble_internal sets PARSE_FLAG_TOK_STR). */
+      parse_flags &= ~PARSE_FLAG_TOK_STR;
       while (next(), tok != TOK_ASMDIR_endm)
       {
         if (tok == CH_EOF)
           tcc_error("unexpected end of file in .macro");
         if (tok == '\\')
         {
-          /* GAS-style \arg - peek next token */
+          /* GAS-style \arg - peek next token.  The '\' is stored together
+           * with the token: at expansion only a token preceded by '\' is
+           * substituted, so a bare identifier that happens to share an
+           * argument's name stays an ordinary symbol. */
           next();
-          if (tok >= TOK_IDENT)
-          {
-            /* check if it's a macro argument */
-            int i, found = 0;
-            for (i = 0; i < m->nb_args; i++)
-            {
-              if (tok == m->args[i])
-              {
-                found = 1;
-                break;
-              }
-            }
-            if (found)
-            {
-              /* store argument reference (just the arg token, substitution
-               * handles it) */
-              tok_str_add_tok(m->body);
-            }
-            else
-            {
-              /* not an argument, store backslash and token */
-              tok_str_add(m->body, '\\');
-              tok_str_add_tok(m->body);
-            }
-          }
-          else
-          {
-            /* backslash followed by non-identifier */
-            tok_str_add(m->body, '\\');
-            tok_str_add_tok(m->body);
-          }
+          tok_str_add(m->body, '\\');
+          tok_str_add_tok(m->body);
         }
         else
         {
@@ -1038,10 +1267,17 @@ static void asm_parse_directive(TCCState *s1, int global)
   case TOK_ASMDIR_file:
   {
     const char *p;
+    const int saved_parse_flags = parse_flags;
+    /* the file name is read raw (TOK_PPSTR, quotes included), so the flag is
+     * off for the name only; from the next token on the lexer must be back to
+     * normal, or every later string of this asm text stays TOK_PPSTR:
+     * .asciz/.ascii/.string and the flags of .section are then refused, and
+     * .ident passes TOK_PPSTR to get_tok_str(tok, NULL) and crashes. */
     parse_flags &= ~PARSE_FLAG_TOK_STR;
     next();
     if (tok == TOK_PPNUM)
       next();
+    parse_flags = saved_parse_flags;
     if (tok == TOK_PPSTR && tokc.str.data[0] == '"')
     {
       tokc.str.data[tokc.str.size - 2] = 0;
@@ -1283,29 +1519,25 @@ static void asm_parse_directive(TCCState *s1, int global)
   case TOK_ASMDIR_if:
   case TOK_ASMDIR_ifdef:
   case TOK_ASMDIR_ifndef:
+  case TOK_ASMDIR_ifeq:
+  case TOK_ASMDIR_ifne:
+  case TOK_ASMDIR_ifc:
+  case TOK_ASMDIR_ifnc:
   {
-    /* GAS conditional assembly: `.if expr`, `.ifdef sym`, `.ifndef sym`. */
-    int cond;
-    tok1 = tok;
+    /* GAS conditional assembly: `.if expr`, `.ifdef sym`, `.ifndef sym`,
+     * `.ifeq expr`, `.ifne expr`, ...  A branch whose condition is false hands
+     * over to the next one of the same chain. */
+    int tok_dir = tok;
     next();
-    if (tok1 == TOK_ASMDIR_if)
-      cond = asm_int_expr(s1) != 0;
-    else
-    {
-      Sym *label = asm_label_find(tok);
-      ElfSym *esym = label ? elfsym(label) : NULL;
-      cond = esym && esym->st_shndx != SHN_UNDEF;
-      if (tok1 == TOK_ASMDIR_ifndef)
-        cond = !cond;
-      next();
-    }
-    if (!cond)
-      asm_skip_conditional(1);
+    if (!asm_cond_condition(s1, tok_dir))
+      asm_skip_conditional(s1);
     break;
   }
   case TOK_ASMDIR_else:
+  case TOK_ASMDIR_elsec:
+  case TOK_ASMDIR_elseif:
     /* reached at the end of the branch that was taken */
-    asm_skip_conditional(0);
+    asm_skip_cond_rest();
     break;
   case TOK_ASMDIR_endif:
     next();
@@ -1537,8 +1769,24 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
             if (tok == ',')
               next();
           }
-          if (arg_count < m->nb_args)
-            tcc_error("not enough arguments for macro '%s'", get_tok_str(m->name, NULL));
+          /* an argument the call omits takes the parameter's default value, or
+           * an empty argument when it has none, as GAS passes it; only a `:req`
+           * parameter must be given. */
+          for (i = arg_count; i < m->nb_args; i++)
+          {
+            if (m->req[i])
+              tcc_error("required argument '%s' of macro '%s' is missing",
+                        get_tok_str(m->args[i], NULL), get_tok_str(m->name, NULL));
+            if (m->defs[i])
+            {
+              arg_strs[i] = m->defs[i]; /* the macro's own tokens */
+            }
+            else
+            {
+              arg_strs[i] = tok_str_alloc();
+              tok_str_add(arg_strs[i], TOK_EOF);
+            }
+          }
 
           /* build expanded token string with argument substitution */
           expanded = tok_str_alloc();
@@ -1553,28 +1801,53 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
             {
               continue;
             }
-            /* check if this token is a macro argument */
-            for (i = 0; i < m->nb_args; i++)
+            if (t == '\\')
             {
-              if (t == m->args[i])
+              /* GAS-style \arg: substitute the next token only when it
+               * names a macro argument; anything else (including a bare
+               * identifier that shares an argument's name) is copied */
+              CValue bcv;
+              int bt;
+              tok_get(&bt, &body_ptr, &bcv);
+              if (bt == TOK_LINENUM)
+                continue;
+              if (bt == TOK_EOF)
               {
-                /* substitute with argument tokens */
-                const int *arg_ptr = tok_str_buf(arg_strs[i]);
-                int at;
-                CValue acv;
-                for (;;)
-                {
-                  tok_get(&at, &arg_ptr, &acv);
-                  if (at == TOK_EOF)
-                    break;
-                  if (at == TOK_LINENUM)
-                    continue;
-                  tok_str_add2(expanded, at, &acv);
-                }
-                goto next_body_tok;
+                tok_str_add2(expanded, '\\', &cv);
+                break;
               }
+              for (i = 0; i < m->nb_args; i++)
+              {
+                if (bt == m->args[i])
+                {
+                  /* substitute with argument tokens */
+                  const int *arg_ptr = tok_str_buf(arg_strs[i]);
+                  int at;
+                  CValue acv;
+                  for (;;)
+                  {
+                    tok_get(&at, &arg_ptr, &acv);
+                    if (at == TOK_EOF)
+                      break;
+                    if (at == TOK_LINENUM)
+                      continue;
+                    tok_str_add2(expanded, at, &acv);
+                  }
+                  goto next_body_tok;
+                }
+              }
+              /* not an argument reference: copy '\' and the token */
+              tok_str_add2(expanded, '\\', &cv);
+              tok_str_add2(expanded, bt, &bcv);
+              continue;
             }
-            /* not an argument, copy token as-is */
+            /* a string of the body: substitute \arg in its text */
+            if (t == TOK_PPSTR)
+            {
+              asm_macro_subst_string(m, arg_strs, expanded, &cv);
+              continue;
+            }
+            /* not an argument reference, copy token as-is */
             tok_str_add2(expanded, t, &cv);
           next_body_tok:;
           }
@@ -1585,10 +1858,11 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
           tcc_assemble_internal(s1, (parse_flags & PARSE_FLAG_PREPROCESS), global);
           end_macro();
 
-          /* free arg strings */
-          for (i = 0; i < arg_count; i++)
+          /* free arg strings: the ones this call built.  A default value is the
+           * macro's own token string and stays. */
+          for (i = 0; i < m->nb_args; i++)
           {
-            if (arg_strs[i])
+            if (arg_strs[i] && arg_strs[i] != m->defs[i])
               tok_str_free(arg_strs[i]);
           }
           /* skip end-of-line check, continue to next iteration */
@@ -1615,7 +1889,9 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
 ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess)
 {
   int ret;
+#ifdef TCC_TARGET_ARM
   arm_init(s1);
+#endif
   tcc_debug_start(s1);
   /* default section is text */
   cur_text_section = text_section;
@@ -1771,6 +2047,11 @@ static void subst_asm_operands(ASMOperand *operands, int nb_operands, CString *o
       else
       {
         sv = *op->vt;
+        if (op->x87_slot)
+        {
+          cstr_cat(out_str, op->x87_slot == 1 ? "%st" : "%st(1)", -1);
+          continue;
+        }
         if (op->reg >= 0)
         {
           sv.r = op->reg;
@@ -1819,12 +2100,111 @@ static void asm_check_operands(ASMOperand *operands, int nb_operands, int nb_out
   }
 }
 
+/* Does this asm's text branch to the label operand at index IDX?  `%l[..]' is
+   the only way a statement can name one of its own labels, so a label its text
+   does not name cannot be reached from the asm: no output store is missing on
+   such an edge, and no stub is laid out for it (asm_out_edge_stubs).  The walk
+   is the one asm_check_operands does, stopped at the operand it resolves to. */
+static int asm_text_reaches_label(ASMOperand *operands, const char *str, int idx)
+{
+  for (; *str; str++)
+  {
+    if (*str != '%')
+      continue;
+    if (str[1] == '%')
+    {
+      str++;
+      continue;
+    }
+    str++;
+    if (*str == 'c' || *str == 'n' || *str == 'b' || *str == 'w' || *str == 'h' || *str == 'k' || *str == 'q' ||
+        *str == 'l' ||
+#ifdef TCC_TARGET_RISCV64
+        *str == 'z' ||
+#endif
+        *str == 'P')
+      str++;
+    if (find_constraint(operands, idx + 1, str, NULL) == idx)
+      return 1;
+    str--;
+  }
+  return 0;
+}
+
+/* Define the assembler symbol NAME — created with the statement that references
+ * it (asm_instr) — at the current code position.  Not asm_new_label: a symbol
+ * this compiler already laid out once must keep its ELF identity, or the
+ * relocation the branch to it got would name another symbol. */
+static void asm_def_label_here(int name)
+{
+  Sym *sym = asm_label_find(name);
+  ElfSym *esym;
+  if (!sym)
+    return;
+  if (!sym->c)
+    put_extern_sym2(sym, SHN_UNDEF, 0, 0, 1);
+  esym = elfsym(sym);
+  if (!esym)
+    return;
+  esym->st_shndx = cur_text_section->sh_num;
+  esym->st_value = ind + TCC_FUNC_ADDR_BIAS;
+}
+
+/* One `b <name>` line, assembled at the current position.  The target is a
+ * symbol this compiler defines later, so the assembler leaves a relocation. */
+static void asm_branch_to(int name)
+{
+  char line[64];
+  int n = snprintf(line, sizeof line, "b %s\n", get_tok_str(name, NULL));
+  tcc_assemble_inline(tcc_state, line, n, 0);
+}
+
+/* An `asm goto` with outputs stores them after the asm body, but its branches
+ * to the labels leave from inside that body: on such an edge the C variable
+ * kept the value the asm never wrote (docs/bugs/
+ * asm-goto-output-not-stored-on-jump-edge.md).  Route each label edge the asm
+ * can take (asm_text_reaches_label) through a stub that repeats the stores
+ * before reaching the label, and let the fall-through jump over the stubs:
+ *
+ *     <asm body>  b <stub_k>      (the user's own branch, %l[L])
+ *     b <join>                    (fall-through)
+ *   <stub_k>: <output stores>  b <label_k>
+ *   <join>:   <output stores>     (the C code after the statement)
+ *
+ * A label its text never names has no stub: nothing branches to it from the
+ * asm, and a statement with no stub emits exactly what it did before.
+ * The registers the asm wrote are untouched between its body and a stub: only
+ * branches come between them, and the constraint solver already kept the
+ * registers of live values out of the outputs. */
+static void asm_out_edge_stubs(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
+                               uint8_t *clobber_regs, int out_reg, int out_join)
+{
+  asm_branch_to(out_join);
+  for (int k = 0; k < nb_labels; k++)
+  {
+    const ASMOperand *op = &operands[nb_operands + k];
+    if (!op->label_goto)
+      continue; /* its name was not set: no stub for this label (asm_instr) */
+    asm_def_label_here(op->is_label); /* where the asm's branch lands */
+    /* A fresh start: the stores of the other edge are not this path's history.
+     * A strldr cache entry from the fall-through copy would let this one be
+     * dropped, and the label's path would store nothing. */
+    tcc_gen_machine_mov_equiv_reset();
+    tcc_gen_machine_strldr_cache_reset();
+    asm_gen_code(operands, nb_operands, nb_outputs, 1, clobber_regs, out_reg);
+    asm_branch_to(op->label_goto);
+  }
+  asm_def_label_here(out_join);
+  tcc_gen_machine_mov_equiv_reset();
+  tcc_gen_machine_strldr_cache_reset();
+}
+
 /* Lower a fully parsed GCC-style inline asm block.
  * This is shared between the classic front-end path and IR codegen.
  */
 ST_FUNC void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
                                  uint8_t *clobber_regs, const uint8_t *reserved_regs, const char *asm_str, int asm_len,
-                                 int must_subst)
+                                 int must_subst, int out_join)
 {
   int out_reg;
   Section *sec;
@@ -1863,6 +2243,12 @@ ST_FUNC void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_o
     tcc_warning("inline asm tries to change current section");
     use_section1(tcc_state, sec);
   }
+
+  /* the label edges this asm can take run through the output stubs; the
+   * fall-through jumps over them to the stores below (OUT_JOIN is that jump's
+   * target, 0 when the statement laid out no stub) */
+  if (out_join && nb_labels > 0 && nb_outputs > 0)
+    asm_out_edge_stubs(operands, nb_operands, nb_outputs, nb_labels, clobber_regs, out_reg, out_join);
 
   /* store output values */
   asm_gen_code(operands, nb_operands, nb_outputs, 1, clobber_regs, out_reg);
@@ -1903,6 +2289,7 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr, int i
       op = &operands[nb_operands++];
       op->id = 0;
       op->reg = -1;
+      op->x87_slot = 0;
       if (tok == '[')
       {
         next();
@@ -1984,6 +2371,7 @@ ST_FUNC void asm_instr(void)
 
   ASMOperand operands[MAX_ASM_OPERANDS];
   int nb_outputs, nb_operands, i, must_subst, out_reg, nb_labels;
+  int out_stub = 0; /* one label's edge will run through an output stub */
   uint8_t clobber_regs[NB_ASM_REGS];
   Section *sec;
 
@@ -2055,6 +2443,7 @@ ST_FUNC void asm_instr(void)
             if (tok < TOK_UIDENT)
               expect("label identifier");
             operands[nb_operands + nb_labels++].id = tok;
+            operands[nb_operands + nb_labels - 1].label_goto = 0; /* a stub names it below */
 
             csym = label_find(tok);
             if (!csym)
@@ -2076,6 +2465,26 @@ ST_FUNC void asm_instr(void)
               asmname = operands[nb_operands + nb_labels - 1].id;
               if (!csym->c)
                 csym->c = ASM_CHECK_LABEL_ID(++asmgoto_check_n);
+            }
+            else if (nb_outputs && asm_text_reaches_label(operands, astr.data, nb_operands + nb_labels - 1))
+            {
+              /* The asm's branch to this label must not land on the label:
+                 the outputs have to be stored on that edge first, and the
+                 stores tcc emits after the asm body are on the fall-through
+                 path only.  Name the edge after a stub tcc lays out between
+                 them (tcc_asm_emit_inline) and give the label itself a name
+                 for the stub to branch to. */
+              if (!csym->c)
+                put_extern_sym2(csym, SHN_UNDEF, 0, 0, 1);
+              asmname = asm_get_prefix_name(tcc_state, "LGo.", ++asmgoto_n);
+              Sym *stub = asm_label_find(asmname);
+              if (!stub)
+                stub = asm_label_push(asmname);
+              if (!stub->c)
+                put_extern_sym2(stub, SHN_UNDEF, 0, 0, 1);
+              operands[nb_operands + nb_labels - 1].label_goto = asm_get_prefix_name(tcc_state, "LGt.", ++asmgoto_n);
+              get_asm_sym(operands[nb_operands + nb_labels - 1].label_goto, csym);
+              out_stub = 1;
             }
             else
             {
@@ -2174,8 +2583,22 @@ ST_FUNC void asm_instr(void)
       return;
     }
 #endif
+    /* The name the fall-through path jumps over the output stubs to, when this
+     * `asm goto' branches to one of its labels (asm_text_reaches_label) and so
+     * runs through one. */
+    int out_join = 0;
+    if (out_stub)
+    {
+      out_join = asm_get_prefix_name(tcc_state, "LGj.", ++asmgoto_n);
+      Sym *jsym = asm_label_find(out_join);
+      if (!jsym)
+        jsym = asm_label_push(out_join);
+      if (!jsym->c)
+        put_extern_sym2(jsym, SHN_UNDEF, 0, 0, 1);
+    }
+
     int inline_asm_id = tcc_ir_add_inline_asm(tcc_state->ir, astr.data, asm_len, must_subst, operands, nb_operands,
-                                              nb_outputs, nb_labels, clobber_regs);
+                                              nb_outputs, nb_labels, clobber_regs, out_join);
 
     /* A memory operand ("m" and kin) hands the asm the OBJECT, not a value:
      * its marker below must not be answered from a tracked store, nor the

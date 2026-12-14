@@ -46,7 +46,10 @@ NOINLINE static int depth(const char *s)
 {
   if (*s != '(')
     return 0;
-  return 1 + depth(s + 1);
+  /* work after the call: `return 1 + depth(s + 1)` is tail recursion, which
+     -O2 turns into a loop (and this example into one without recursion) */
+  int inner = depth(s + 1);
+  return inner < 0 ? 0 : inner + 1;
 }
 
 /* the same work, bounded: a static buffer ... */

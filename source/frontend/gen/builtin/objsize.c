@@ -1418,7 +1418,8 @@ static void check_stringop(ObjCall *oc)
   int sl;
   const char *s;
 
-  if (!tcc_warn_wanted(warn_stringop_overflow))
+  /* the call's -ffortify check said it already (objsize_call_overflow_said) */
+  if (!tcc_warn_wanted(warn_stringop_overflow) || oc->overflow_seen)
     return;
   switch (oc->kind)
   {
@@ -1708,6 +1709,20 @@ void objsize_call_end(ObjCall *oc, int discarded)
  * __builtin___memcpy_chk and kin (chk.c): a constant length over a known
  * object size is a sure overflow -- unless the plain function's check (OC,
  * objsize_call_begin_named) already said so */
+/* OC's call is of FSYM, a deprecated / yasc-unsafe function named at LINE:
+   reported with the arguments in (chk.c's implicit sprintf) */
+void objsize_call_dep(ObjCall *oc, Sym *fsym, int line)
+{
+  oc->dep = fsym;
+  oc->dep_line = line;
+}
+
+/* a sure overflow of OC's call was reported by its -ffortify check */
+void objsize_call_overflow_said(ObjCall *oc)
+{
+  oc->overflow_seen = 1;
+}
+
 void objsize_chk_overflow(ObjCall *oc, const char *name, unsigned long long n, unsigned long long size)
 {
   if (oc && oc->overflow_seen)
@@ -1746,13 +1761,13 @@ typedef struct AbPending
 typedef struct AbLoop
 {
   struct AbLoop *prev;
-  unsigned char phase, ok, branchy, step_ok;
+  unsigned char phase, ok, branchy, step_ok, nstep;
   int depth;          /* the inline expansion it is parsed in */
   int ivr;            /* i's vreg */
   Sym *isym;
   long long max;      /* the last value i takes */
   int nstores;        /* stores to i in the body */
-  int ninit;
+  int ninit;          /* variables the init stores to: the last store of each */
   int init_vr[4];
   long long init_val[4];
   unsigned char init_const[4];
@@ -1770,8 +1785,10 @@ static AbLoop *ab_top;
 static struct
 {
   SValue res, a, b;
+  int inc_vr;         /* `x++`: x's vreg, its loaded copy is an operand */
   unsigned char on;
 } ab_add;
+static int ab_inc_vr = -1; /* inc(): the '+' that follows is of x++ */
 
 static int ab_int_local(const SValue *sv)
 {
@@ -1788,6 +1805,35 @@ static int ab_const(const SValue *sv, long long *v)
     return 0;
   *v = fe_const_value(sv, &big);
   return !big;
+}
+
+/* V as an integer of type T holds it */
+static long long ab_in_type(long long v, int t)
+{
+  int bt = t & VT_BTYPE, bits = bt == VT_BYTE ? 8 : bt == VT_SHORT ? 16 : bt == VT_LLONG ? 64 : 32;
+  if (bits == 64)
+    return v;
+  v &= (1LL << bits) - 1;
+  if (!(t & VT_UNSIGNED) && (v >> (bits - 1)))
+    v -= 1LL << bits;
+  return v;
+}
+
+/* the comparison of A and B is unsigned (the usual arithmetic conversions) */
+static int ab_cmp_unsigned(const SValue *a, const SValue *b)
+{
+  int la = (a->type.t & VT_BTYPE) == VT_LLONG, lb = (b->type.t & VT_BTYPE) == VT_LLONG;
+  int ua = (a->type.t & VT_UNSIGNED) && ((a->type.t & VT_BTYPE) == VT_INT || la);
+  int ub = (b->type.t & VT_UNSIGNED) && ((b->type.t & VT_BTYPE) == VT_INT || lb);
+  if (la != lb)
+    return la ? ua : ub;
+  return ua || ub;
+}
+
+/* inc(): LV++ is about to add 1 to LV's loaded copy */
+void objsize_ab_inc(const SValue *lv)
+{
+  ab_inc_vr = ab_int_local(lv) ? lv->vr : -1;
 }
 
 void objsize_for_begin(void)
@@ -1837,11 +1883,16 @@ void objsize_for_phase(int phase)
       goto out;
     l->ivr = iv->vr;
     l->isym = iv->sym;
-    /* the start: a constant stored to i in the init, at most the last value */
-    for (i = l->ninit - 1; i >= 0; i--)
+    /* the start: the last constant the init stores to i, as i holds it, at
+       most the last value -- compared as the condition does */
+    for (i = 0; i < l->ninit; i++)
       if (l->init_vr[i] == l->ivr)
         break;
-    if (i < 0 || !l->init_const[i] || (c0 = l->init_val[i]) > l->max || l->max > 0x7fffffff || c0 < -0x7fffffff)
+    if (i == l->ninit || !l->init_const[i] || (l->isym->type.t & VT_BTYPE) == VT_BOOL)
+      goto out;
+    c0 = ab_in_type(l->init_val[i], l->isym->type.t);
+    if (c0 > l->max || l->max > 0x7fffffff || c0 < -0x7fffffff ||
+        (c0 < 0 && (op == TOK_ULT || op == TOK_ULE || ab_cmp_unsigned(&l->cmp_a, &l->cmp_b))))
       goto out;
     l->ok = 1;
   }
@@ -1893,7 +1944,7 @@ void objsize_ab_op(int op, int after)
 {
   AbLoop *l = ab_top;
   static SValue a, b;
-  static int pending_op;
+  static int pending_op, inc_vr;
   if (!l)
     return;
   if (!after)
@@ -1903,7 +1954,9 @@ void objsize_ab_op(int op, int after)
     {
       a = vtop[-1], b = vtop[0];
       pending_op = op;
+      inc_vr = op == '+' ? ab_inc_vr : -1;
     }
+    ab_inc_vr = -1;
     return;
   }
   if (!pending_op || pending_op != op)
@@ -1911,7 +1964,7 @@ void objsize_ab_op(int op, int after)
   pending_op = 0;
   if (op == '+')
   {
-    ab_add.res = *vtop, ab_add.a = a, ab_add.b = b, ab_add.on = 1;
+    ab_add.res = *vtop, ab_add.a = a, ab_add.b = b, ab_add.inc_vr = inc_vr, ab_add.on = 1;
     return;
   }
   l->cmp_res = *vtop, l->cmp_a = a, l->cmp_b = b, l->cmp_op = op, l->have_cmp = 1;
@@ -1926,16 +1979,24 @@ void objsize_ab_store(SValue *dst, SValue *src)
     return;
   for (l = ab_top; l; l = l->prev)
   {
-    if (l->phase == AB_INIT && l == ab_top && l->ninit < 4)
+    if (l->phase == AB_INIT && l == ab_top)
     {
-      l->init_vr[l->ninit] = dst->vr;
-      l->init_const[l->ninit] = ab_const(src, &v);
-      l->init_val[l->ninit] = v;
-      l->ninit++;
+      /* a store to a fifth variable is not kept: that variable is then not
+         i, or i has no start */
+      int n;
+      for (n = 0; n < l->ninit && l->init_vr[n] != dst->vr; n++)
+        ;
+      if (n == 4)
+        continue;
+      l->init_vr[n] = dst->vr;
+      l->init_const[n] = ab_const(src, &v);
+      l->init_val[n] = v;
+      l->ninit += n == l->ninit;
     }
     else if (l->phase == AB_STEP && l == ab_top && dst->vr == l->ivr)
     {
-      /* i++, ++i, i += 1, i = i + 1 */
+      /* i++, ++i, i += 1, i = i + 1: one store, of 1 added to i or to the
+         copy i++ loaded */
       const SValue *o = NULL;
       long long k = 0;
       if (ab_add.on && sv_same(src, &ab_add.res))
@@ -1945,8 +2006,7 @@ void objsize_ab_store(SValue *dst, SValue *src)
         else if (ab_const(&ab_add.a, &k))
           o = &ab_add.b;
       }
-      l->step_ok = !l->step_ok && o && k == 1 &&
-                   (o->vr == l->ivr || TCCIR_DECODE_VREG_TYPE(o->vr) == TCCIR_VREG_TYPE_TEMP);
+      l->step_ok = !l->nstep++ && o && k == 1 && ((ab_int_local(o) && o->vr == l->ivr) || ab_add.inc_vr == l->ivr);
     }
     else if (l->phase == AB_BODY && dst->vr == l->ivr)
       l->nstores++;

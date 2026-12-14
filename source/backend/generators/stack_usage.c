@@ -186,8 +186,8 @@ static void su_class(CString *cs, CType *t)
   int a;
   if (t->t & (VT_COMPLEX | VT_VECTOR))
   {
-    char b[16];
-    snprintf(b, sizeof b, "%c%d", t->t & VT_COMPLEX ? 'c' : 'x', type_size(t, &a));
+    char b[24];
+    snprintf(b, sizeof b, "%c%lld", t->t & VT_COMPLEX ? 'c' : 'x', (long long)type_size(t, &a));
     cstr_cat(cs, b, -1);
     return;
   }
@@ -208,8 +208,8 @@ static void su_class(CString *cs, CType *t)
     break;
   case VT_STRUCT:
   {
-    char b[16];
-    snprintf(b, sizeof b, "s%d", type_size(t, &a));
+    char b[24];
+    snprintf(b, sizeof b, "s%lld", (long long)type_size(t, &a));
     cstr_cat(cs, b, -1);
     break;
   }

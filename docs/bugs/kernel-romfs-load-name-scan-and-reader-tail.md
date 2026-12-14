@@ -51,3 +51,5 @@ All savings are estimates from the 2026-10-13 per-PC counts.
    around the cold calls. About 4-6 instructions per call (45-70k).
 2. Unroll constant-bound search loops of 16 trips or fewer (LLVM's shape, larger code). About
    2 per byte (130k).
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: needs rematerialisation of constant spills and live-range splitting around cold calls in the register allocator plus an unroller for constant-trip search loops with early exits; missing features with no clear fix.)

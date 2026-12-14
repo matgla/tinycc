@@ -1,6 +1,8 @@
 lock: 5
 trylock busy: -5 word=5
 trylock free: 1 word=6
+fail call busy: word=6 sink=6
+fail call free: word=7 sink=6
 reg hit: 100 word=41
 reg miss: 41 word=41
 big hit: 7 word=3

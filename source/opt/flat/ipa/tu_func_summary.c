@@ -207,7 +207,7 @@ static uint8_t *tu_block_copy_call_ids(TCCIRState *ir, int *count)
     /* A helper whose result is used returns its destination pointer, so reads
      * through that result are reads of the static: not a pure write. */
     if (callee && cid >= 0 && q->op == TCCIR_OP_FUNCCALLVOID &&
-        tu_is_block_copy_helper(get_tok_str(callee->v, NULL)))
+        tu_is_block_copy_helper(ir_opt_helper_table_name(callee)))
       ids[cid] = 1;
   }
   return ids;
@@ -387,7 +387,7 @@ static int tu_modref_walk(Sym *callee, MemLoc L)
        * is not an unknown here; anything else (external, or not yet compiled) is.
        * A DIRECT block-copy call never gets here: tcc_ir_call_may_write resolves
        * its destination at the call site. */
-      if (tu_is_block_copy_helper(get_tok_str(f->v, NULL)))
+      if (tu_is_block_copy_helper(ir_opt_helper_table_name(f)))
         continue;
       return 1;
     }
@@ -671,7 +671,7 @@ void tcc_ir_collect_tu_func_summary(TCCIRState *ir, Sym *func_sym)
        * fn1* helpers — makes the caller look like it may write any global.
        * The callee still goes into `calls` above so tu_noreturn/tu_dead_statics
        * keep their existing view; tu_modref_walk skips it by name. */
-      if (callee && tu_is_block_copy_helper(get_tok_str(callee->v, NULL)))
+      if (callee && tu_is_block_copy_helper(ir_opt_helper_table_name(callee)))
       {
         IROperand p0;
         if (ir_opt_get_call_param_operand(ir, i, 0, &p0))

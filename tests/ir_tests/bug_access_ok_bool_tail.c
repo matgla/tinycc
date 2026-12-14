@@ -15,35 +15,45 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* Zig's usize/isize on the 32-bit target this came from (Zig's C backend
+ * spells them uintptr_t/intptr_t); they are that on ILP32 only. */
+#if __SIZEOF_POINTER__ == 8
+typedef uint32_t usize32;
+typedef int32_t isize32;
+#else
+typedef uintptr_t usize32;
+typedef intptr_t isize32;
+#endif
+
 typedef _Bool bool;
 #define true 1
 #define false 0
 
-struct Region { uintptr_t start; uintptr_t end; };
-struct slice_Region { struct Region const *ptr; uintptr_t len; };
-struct errunion_usize { uintptr_t payload; uint16_t error; };
-struct tuple_warn { uintptr_t f1; uintptr_t f2; };
+struct Region { usize32 start; usize32 end; };
+struct slice_Region { struct Region const *ptr; usize32 len; };
+struct errunion_usize { usize32 payload; uint16_t error; };
+struct tuple_warn { usize32 f1; usize32 f2; };
 
-uintptr_t writable_count;
+usize32 writable_count;
 struct Region writable[4];
 int warned;
 
 /* spelled the way Zig's C backend emits uaccess.zig */
-static struct errunion_usize math_add(uintptr_t const a0, uintptr_t const a1)
+static struct errunion_usize math_add(usize32 const a0, usize32 const a1)
 {
- uintptr_t sum;
+ usize32 sum;
  struct errunion_usize t8;
  if (__builtin_add_overflow(a0, a1, &sum)) {
-  return (struct errunion_usize){ .error = 5, .payload = (uintptr_t)0xaaaaaaaaul };
+  return (struct errunion_usize){ .error = 5, .payload = (usize32)0xaaaaaaaaul };
  }
  t8.payload = sum;
  t8.error = 0;
  return t8;
 }
 
-static bool range_ok(struct slice_Region const a0, uintptr_t const a1, uintptr_t const a2)
+static bool range_ok(struct slice_Region const a0, usize32 const a1, usize32 const a2)
 {
- uintptr_t t2, t4, t5, t6, t12;
+ usize32 t2, t4, t5, t6, t12;
  uint32_t t0, t7;
  struct errunion_usize t3;
  struct Region t8;
@@ -104,7 +114,7 @@ zig_block_2:;
  return false;
 }
 
-static bool permitted(uintptr_t const a0, uintptr_t const a1)
+static bool permitted(usize32 const a0, usize32 const a1)
 {
  struct slice_Region t3;
  bool t0;
@@ -125,7 +135,7 @@ static void log_warn(struct tuple_warn const a0)
  (void)a0;
 }
 
-static bool access_ok(uintptr_t const a0, uintptr_t const a1)
+static bool access_ok(usize32 const a0, usize32 const a1)
 {
  struct tuple_warn t2;
  bool t0, t1;
@@ -144,7 +154,7 @@ zig_block_0:;
 
 /* An out-of-line copy (address taken): its returns come straight off the
  * loop's tests. */
-bool (*volatile access_ok_ptr)(uintptr_t, uintptr_t) = access_ok;
+bool (*volatile access_ok_ptr)(usize32, usize32) = access_ok;
 
 /* _irq_svcall's first check */
 __attribute__((noinline)) bool caller_is_untrusted(uint32_t a0)
@@ -152,7 +162,7 @@ __attribute__((noinline)) bool caller_is_untrusted(uint32_t a0)
  return a0 != 3;
 }
 
-intptr_t dispatch(uint32_t const a0, uintptr_t const a2)
+isize32 dispatch(uint32_t const a0, usize32 const a2)
 {
  bool t0, t2, t4;
  t0 = caller_is_untrusted(a0);
@@ -168,11 +178,11 @@ zig_block_2:;
  if (t2) {
   return -1;
  }
- return (intptr_t)a0;
+ return (isize32)a0;
 }
 
 /* uaccess.check */
-uint16_t check(uintptr_t const a0, uintptr_t const a1)
+uint16_t check(usize32 const a0, usize32 const a1)
 {
  bool t0;
  t0 = access_ok(a0, a1);
@@ -193,14 +203,14 @@ __attribute__((noinline)) static bool mixed_slot(uint32_t a, uint32_t b)
  return a < b;
 }
 
-static int reference(uintptr_t a, uintptr_t s)
+static int reference(usize32 a, usize32 s)
 {
  uint64_t end = (uint64_t)a + s;
  if (s == 0)
   return 1;
  if (end > 0xffffffffu)
   return 0;
- for (uintptr_t k = 0; k < writable_count; k++)
+ for (usize32 k = 0; k < writable_count; k++)
   if (a >= writable[k].start && end <= writable[k].end)
    return 1;
  return 0;
@@ -208,8 +218,8 @@ static int reference(uintptr_t a, uintptr_t s)
 
 int main(void)
 {
- static const uintptr_t addrs[] = {0, 50, 99, 100, 150, 200, 292, 299, 300, 0x20000000u, 0xffffffffu - 4, 0xffffffffu};
- static const uintptr_t sizes[] = {0, 1, 8, 100, 0xffffffffu};
+ static const usize32 addrs[] = {0, 50, 99, 100, 150, 200, 292, 299, 300, 0x20000000u, 0xffffffffu - 4, 0xffffffffu};
+ static const usize32 sizes[] = {0, 1, 8, 100, 0xffffffffu};
  writable[0] = (struct Region){0, 100};
  writable[1] = (struct Region){200, 300};
  writable[2] = (struct Region){0x20000000u, 0x20000100u};
@@ -219,7 +229,7 @@ int main(void)
   writable_count = n;
   for (unsigned i = 0; i < sizeof(addrs) / sizeof(*addrs); i++) {
    for (unsigned j = 0; j < sizeof(sizes) / sizeof(*sizes); j++) {
-    uintptr_t a = addrs[i], s = sizes[j];
+    usize32 a = addrs[i], s = sizes[j];
     int want = reference(a, s);
     if (access_ok_ptr(a, s) != want || access_ok(a, s) != want || check(a, s) != (want ? 0 : 23))
      bad++;
@@ -227,7 +237,7 @@ int main(void)
      ok++;
     denied += !want;
    }
-   intptr_t want_d = reference(addrs[i], 8) ? 5 : -1;
+   isize32 want_d = reference(addrs[i], 8) ? 5 : -1;
    if (dispatch(5, addrs[i]) != want_d || dispatch(3, addrs[i]) != 3)
     bad++;
   }

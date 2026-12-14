@@ -15,7 +15,7 @@
 #include "core.h"
 #include "pool.h"
 #include "vreg.h"
-#include "arm_regalloc.h"
+#include "source/ir/regalloc.h"
 #include "memory/vector.h"
 #include <string.h>
 
@@ -94,7 +94,7 @@ int tcc_ir_loop_call_promotion_budget(TCCIRState *ir, IRLoops *loops)
   }
   LoopParamSpans_cleanup(&spans);
   LoopParamCounts_cleanup(&counts);
-  int available = tcc_ir_callee_saved_capacity(ir, arm_get_regalloc_target());
+  int available = tcc_ir_callee_saved_capacity(ir, tcc_gen_machine_regalloc_target());
   return available - peak;
 }
 

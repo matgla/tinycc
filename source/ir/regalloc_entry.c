@@ -240,6 +240,378 @@ static void ra_promote_multidef_temps_to_vars(TCCIRState *ir, IRCFG *cfg)
   tcc_free(temp_to_var);
 }
 
+/* Undo an address hoist the allocator could not keep in a register.  A
+ * global's address (or a pool constant) parked in a TEMP by
+ * opt/ssa/memory/global_addr_hoist.c and then spilled costs a store at the
+ * definition and a stack reload at every use -- strictly worse than the
+ * literal-pool load each use made before the hoist (ispell's pfx_list_chk
+ * stored one at entry on every call for a loop that rarely ran).  So the uses
+ * of such a temp get their symbol / immediate back and the definition goes.
+ * Register needs are unchanged: a spilled value's use reloads into a scratch,
+ * the restored operand loads into one.  Only the operand slots the hoists
+ * rewrite are restored; a temp that turns up anywhere else stays as it is. */
+static int ra_unhoist_op_ok(TccIrOp op)
+{
+  switch (op) {
+  case TCCIR_OP_ADD: case TCCIR_OP_ADC_USE: case TCCIR_OP_ADC_GEN:
+  case TCCIR_OP_SUB: case TCCIR_OP_SUBC_USE: case TCCIR_OP_SUBC_GEN:
+  case TCCIR_OP_MUL: case TCCIR_OP_MLA: case TCCIR_OP_UMULL: case TCCIR_OP_SMULL:
+  case TCCIR_OP_DIV: case TCCIR_OP_UMOD: case TCCIR_OP_IMOD:
+  case TCCIR_OP_PDIV: case TCCIR_OP_UDIV:
+  case TCCIR_OP_AND: case TCCIR_OP_OR: case TCCIR_OP_XOR:
+  case TCCIR_OP_SHL: case TCCIR_OP_SAR: case TCCIR_OP_SHR: case TCCIR_OP_ROR:
+  case TCCIR_OP_CMP:
+  case TCCIR_OP_LOAD: case TCCIR_OP_STORE:
+  case TCCIR_OP_LOAD_INDEXED: case TCCIR_OP_STORE_INDEXED:
+  case TCCIR_OP_LEA:
+  case TCCIR_OP_FUNCPARAMVAL:
+  case TCCIR_OP_RETURNVALUE:
+  case TCCIR_OP_ASSIGN:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+/* Restore the operands of hoisted entry h and drop its definition.  Returns 1
+ * when it did, 0 when the temp turns up somewhere it cannot be restored (or
+ * has another definition) and so stays. */
+static int ra_unhoist_one(TCCIRState *ir, const IRHoistedAddr *ha)
+{
+  int n = ir->next_instruction_index;
+  int def = -1;
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    for (int slot = 0; slot < 4; slot++) {
+      IROperand o;
+      if (slot == 0) { if (!irop_config[q->op].has_dest) continue; o = tcc_ir_op_get_dest(ir, q); }
+      else if (slot == 1) { if (!irop_config[q->op].has_src1) continue; o = tcc_ir_op_get_src1(ir, q); }
+      else if (slot == 2) { if (!irop_config[q->op].has_src2) continue; o = tcc_ir_op_get_src2(ir, q); }
+      else { if (!tcc_ir_op_is_mac(q->op)) continue; o = tcc_ir_op_get_accum(ir, q); }
+      if (o.tag != IROP_TAG_VREG || irop_get_vreg(o) != ha->vreg)
+        continue;
+      if (slot == 0 && !o.is_lval && !ir_op_has(q->op, IR_HZ_MEM_WRITE)) {
+        if (def >= 0 || q->op != TCCIR_OP_ASSIGN)
+          return 0;
+        IROperand src = tcc_ir_op_get_src1(ir, q);
+        if (ha->sym) {
+          IRPoolSymref *sr = irop_get_symref_ex(ir, src);
+          if (irop_get_tag(src) != IROP_TAG_SYMREF || src.is_lval || !sr || sr->sym != ha->sym ||
+              sr->addend != ha->addend)
+            return 0;
+        } else if (irop_get_tag(src) != IROP_TAG_IMM32 || src.is_lval || irop_get_imm32(src) != ha->addend) {
+          return 0;
+        }
+        def = i;
+        continue;
+      }
+      if (!ra_unhoist_op_ok(q->op) || (o.is_lval && (!ha->sym || ha->addend != 0)) || o.is_complex)
+        return 0;
+    }
+  }
+  if (def < 0)
+    return 0;
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || i == def)
+      continue;
+    for (int slot = 0; slot < 4; slot++) {
+      IROperand o;
+      if (slot == 0) { if (!irop_config[q->op].has_dest) continue; o = tcc_ir_op_get_dest(ir, q); }
+      else if (slot == 1) { if (!irop_config[q->op].has_src1) continue; o = tcc_ir_op_get_src1(ir, q); }
+      else if (slot == 2) { if (!irop_config[q->op].has_src2) continue; o = tcc_ir_op_get_src2(ir, q); }
+      else { if (!tcc_ir_op_is_mac(q->op)) continue; o = tcc_ir_op_get_accum(ir, q); }
+      if (o.tag != IROP_TAG_VREG || irop_get_vreg(o) != ha->vreg)
+        continue;
+      IROperand nw;
+      if (ha->sym) {
+        uint32_t sidx = tcc_ir_pool_add_symref(ir, ha->sym, ha->addend, 0);
+        nw = irop_make_symref(-1, sidx, o.is_lval, o.is_lval ? o.btype : IROP_BTYPE_PTR);
+      } else {
+        nw = irop_make_imm32(-1, ha->addend, IROP_BTYPE_INT32);
+      }
+      nw.is_unsigned = o.is_unsigned;
+      if (slot == 0) tcc_ir_op_set_dest(ir, q, nw);
+      else if (slot == 1) tcc_ir_op_set_src1(ir, q, nw);
+      else if (slot == 2) tcc_ir_op_set_src2(ir, q, nw);
+      else tcc_ir_op_set_accum(ir, q, nw);
+    }
+  }
+  ir->compact_instructions[def].op = TCCIR_OP_NOP;
+  return 1;
+}
+
+/* Between the scan and the spill splitter: every hoisted temp the scan put in
+ * a stack slot for its whole range goes back to per-use materialization, and
+ * the caller allocates again without it. */
+static int ra_unhoist_spilled_intervals(TCCIRState *ir, const SSAInterval *iv, int count)
+{
+  int changes = 0;
+  if (!ir->hoisted_addr_n || tcc_ir_opt_pass_disabled("ra:unhoist_spilled"))
+    return 0;
+  for (int h = 0; h < ir->hoisted_addr_n; h++) {
+    IRHoistedAddr *ha = &ir->hoisted_addr[h];
+    if (ha->vreg < 0)
+      continue;
+    int spilled = 0, found = 0;
+    for (int i = 0; i < count; i++)
+      if (iv[i].vreg == ha->vreg) {
+        found = 1;
+        if (iv[i].r0 < 0 && iv[i].stack_location != 0)
+          spilled = 1;
+      }
+    if (found && spilled && ra_unhoist_one(ir, ha)) {
+      ha->vreg = -1; /* done */
+      changes++;
+    }
+  }
+  return changes;
+}
+
+/* The same for values nothing hoisted on purpose but that are just as cheap
+ * to recompute: a TEMP with one definition, `T <- #imm` or `T <- &local`
+ * (a frame address: stackoff_addr_cse parks one in a register at entry so
+ * indexed accesses get a register base).  Spilled for its whole range it
+ * costs a store and a reload per use; recomputed it costs a MOV or an
+ * `add rX, sp, #off` per use, no memory traffic, and the rescan has one
+ * value fewer to fit.  jpeg's encode_mcu_AC_refine reloaded its absvalues[]
+ * address from the frame on every coefficient.  Value uses only: a deref
+ * through the temp keeps it (the hoisted-address rules above).  Linear in
+ * the function: one def census, one legality pass, one rewrite. */
+/* Which TEMPs could be recomputed instead of kept: per position, 2 for
+ * `T <- #imm`, 3 for `T <- &local`, 0 otherwise -- one definition, a plain
+ * ASSIGN, every other reference a value use in an op that takes the operand
+ * back.  `want` (nt entries) is filled in place; positions entering with 0
+ * are not considered.  *def_idx_out (may be NULL) receives each one's def. */
+/* A constant one instruction rebuilds, with no literal-pool load: on Thumb
+ * MOVW, or MOV/MVN of a modified immediate (a pool load is a flash read on
+ * the boards -- worse than the stack reload it would replace); x86 MOV takes
+ * any imm32. */
+static int ra_remat_imm_cheap(uint32_t v)
+{
+#ifdef TCC_TARGET_X86_64
+  (void)v;
+  return 1;
+#else
+  if (v <= 0xFFFFu)
+    return 1;
+  for (int k = 0; k < 2; k++, v = ~v) {
+    uint32_t lo = v & 0xFF;
+    if (v == (lo | lo << 16) || v == ((lo | lo << 16) << 8) || v == lo * 0x01010101u)
+      return 1;
+    for (int r = 0; r < 32; r++)
+      if (((v << r) | (r ? v >> (32 - r) : 0)) <= 0xFFu)
+        return 1;
+  }
+  return 0;
+#endif
+}
+
+void ra_remat_census(TCCIRState *ir, uint8_t *want, int **def_idx_out)
+{
+  const int nt = ir->next_temporary_variable;
+  const int n = ir->next_instruction_index;
+  /* Every TEMP's definition (-1 none, -2 several or not an ASSIGN): a
+   * candidate may be a copy of another temp that holds the value, the shape
+   * the spill splitter leaves (`T <- &x; V <- T`). */
+  int *def_idx = tcc_malloc(sizeof(int) * (size_t)(nt > 0 ? nt : 1));
+  for (int t = 0; t < nt; t++)
+    def_idx[t] = -1;
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    int32_t vr = irop_get_vreg(d);
+    if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || d.tag != IROP_TAG_VREG || d.is_lval ||
+        ir_op_has(q->op, IR_HZ_MEM_WRITE))
+      continue;
+    int p = TCCIR_DECODE_VREG_POSITION(vr);
+    if (p >= nt)
+      continue;
+    def_idx[p] = (def_idx[p] == -1 && q->op == TCCIR_OP_ASSIGN) ? i : -2;
+  }
+  for (int t = 0; t < nt; t++) {
+    if (!want[t])
+      continue;
+    want[t] = 0;
+    /* follow at most a few copies to the recomputable source */
+    int u = t;
+    for (int hop = 0; hop < 4 && u >= 0 && def_idx[u] >= 0; hop++) {
+      IRQuadCompact *q = &ir->compact_instructions[def_idx[u]];
+      IROperand s = tcc_ir_op_get_src1(ir, q);
+      if (s.tag == IROP_TAG_IMM32 && !s.is_lval && !irop_is_sym(s) && !s.is_complex &&
+          tcc_ir_op_dest_btype(ir, q) == IROP_BTYPE_INT32 && ra_remat_imm_cheap((uint32_t)irop_get_imm32(s))) {
+        want[t] = 2;
+        break;
+      }
+      if (s.tag == IROP_TAG_STACKOFF && irop_is_local(s) && !s.is_lval && !irop_is_llocal(s) &&
+          irop_get_vreg(s) < 0 && !s.is_complex) {
+        want[t] = 3;
+        break;
+      }
+      int32_t sv = irop_get_vreg(s);
+      if (s.tag != IROP_TAG_VREG || s.is_lval || sv < 0 || TCCIR_DECODE_VREG_TYPE(sv) != TCCIR_VREG_TYPE_TEMP ||
+          TCCIR_DECODE_VREG_POSITION(sv) >= nt || tcc_ir_op_dest_btype(ir, q) != irop_get_btype(s))
+        break;
+      u = TCCIR_DECODE_VREG_POSITION(sv);
+    }
+  }
+  /* src[t]: the instruction whose src1 is the recomputable operand */
+  int *src_idx = tcc_malloc(sizeof(int) * (size_t)(nt > 0 ? nt : 1));
+  for (int t = 0; t < nt; t++) {
+    src_idx[t] = -1;
+    if (want[t] < 2)
+      continue;
+    int u = t;
+    for (int hop = 0; hop < 4; hop++) {
+      IROperand s = tcc_ir_op_get_src1(ir, &ir->compact_instructions[def_idx[u]]);
+      if (s.tag != IROP_TAG_VREG) {
+        src_idx[t] = def_idx[u];
+        break;
+      }
+      u = TCCIR_DECODE_VREG_POSITION(irop_get_vreg(s));
+    }
+    if (src_idx[t] < 0)
+      want[t] = 0;
+  }
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    for (int slot = 0; slot < 4; slot++) {
+      IROperand o;
+      if (slot == 0) { if (!irop_config[q->op].has_dest) continue; o = tcc_ir_op_get_dest(ir, q); }
+      else if (slot == 1) { if (!irop_config[q->op].has_src1) continue; o = tcc_ir_op_get_src1(ir, q); }
+      else if (slot == 2) { if (!irop_config[q->op].has_src2) continue; o = tcc_ir_op_get_src2(ir, q); }
+      else { if (!tcc_ir_op_is_mac(q->op)) continue; o = tcc_ir_op_get_accum(ir, q); }
+      int32_t vr = irop_get_vreg(o);
+      if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+        continue;
+      int p = TCCIR_DECODE_VREG_POSITION(vr);
+      if (p >= nt || want[p] < 2 || i == def_idx[p])
+        continue;
+      if (o.tag != IROP_TAG_VREG || o.is_lval || o.is_complex || !ra_unhoist_op_ok(q->op) ||
+          (slot == 0 && !ir_op_has(q->op, IR_HZ_MEM_WRITE)))
+        want[p] = 0;
+    }
+  }
+  /* The caller wants each survivor's own definition (dropped) and its source
+   * (copied): def_idx_out gets pairs [2t] = def, [2t+1] = source. */
+  if (def_idx_out) {
+    int *pairs = tcc_malloc(sizeof(int) * 2 * (size_t)(nt > 0 ? nt : 1));
+    for (int t = 0; t < nt; t++) {
+      pairs[2 * t] = def_idx[t];
+      pairs[2 * t + 1] = src_idx[t];
+    }
+    *def_idx_out = pairs;
+  }
+  tcc_free(src_idx);
+  tcc_free(def_idx);
+}
+
+/* Give every reference of the census' survivors its operand back and drop
+ * their definitions.  Returns how many temps went. */
+static int ra_remat_rewrite(TCCIRState *ir, uint8_t *want)
+{
+  const int nt = ir->next_temporary_variable;
+  const int n = ir->next_instruction_index;
+  int *def_idx = NULL;
+  ra_remat_census(ir, want, &def_idx);
+  int changes = 0;
+  for (int t = 0; t < nt; t++)
+    changes += want[t] >= 2;
+  if (changes) {
+    for (int i = 0; i < n; i++) {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      for (int slot = 0; slot < 4; slot++) {
+        IROperand o;
+        if (slot == 0) { if (!irop_config[q->op].has_dest) continue; o = tcc_ir_op_get_dest(ir, q); }
+        else if (slot == 1) { if (!irop_config[q->op].has_src1) continue; o = tcc_ir_op_get_src1(ir, q); }
+        else if (slot == 2) { if (!irop_config[q->op].has_src2) continue; o = tcc_ir_op_get_src2(ir, q); }
+        else { if (!tcc_ir_op_is_mac(q->op)) continue; o = tcc_ir_op_get_accum(ir, q); }
+        int32_t vr = irop_get_vreg(o);
+        if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+          continue;
+        int p = TCCIR_DECODE_VREG_POSITION(vr);
+        if (p >= nt || want[p] < 2 || i == def_idx[2 * p])
+          continue;
+        IROperand nw = tcc_ir_op_get_src1(ir, &ir->compact_instructions[def_idx[2 * p + 1]]);
+        nw.is_unsigned = o.is_unsigned;
+        if (slot == 0) tcc_ir_op_set_dest(ir, q, nw);
+        else if (slot == 1) tcc_ir_op_set_src1(ir, q, nw);
+        else if (slot == 2) tcc_ir_op_set_src2(ir, q, nw);
+        else tcc_ir_op_set_accum(ir, q, nw);
+      }
+    }
+    for (int t = 0; t < nt; t++)
+      if (want[t] >= 2)
+        ir->compact_instructions[def_idx[2 * t]].op = TCCIR_OP_NOP;
+  }
+  tcc_free(def_idx);
+  return changes;
+}
+
+/* The same for values nothing hoisted on purpose but that are just as cheap
+ * to recompute: a TEMP with one definition, `T <- #imm` or `T <- &local`
+ * (a frame address: stackoff_addr_cse parks one in a register at entry so
+ * indexed accesses get a register base).  Left in a stack slot by the final
+ * allocation it costs a store and a reload per use; recomputed it costs a MOV
+ * or an `add rX, sp, #off` per use and no memory traffic.  After allocation,
+ * not before the splitter: a split temp holding the value across a loop is
+ * one recomputation per loop entry instead of one per use (jpeg's
+ * encode_mcu_AC_refine's absvalues[] address).  Register needs are unchanged,
+ * as for ra_unhoist_spilled_addrs.  Value uses only. */
+static void ra_remat_spilled_temps(TCCIRState *ir)
+{
+  if (tcc_ir_opt_pass_disabled("ra:remat_spilled"))
+    return;
+  const int nt = ir->next_temporary_variable;
+  if (nt <= 0 || ir->temporary_variables_live_intervals_size < nt)
+    return;
+  uint8_t *want = NULL;
+  for (int t = 0; t < nt; t++) {
+    IRLiveInterval *iv = &ir->temporary_variables_live_intervals[t];
+    if (!((iv->allocation.r0 & PREG_SPILLED) || iv->allocation.offset != 0))
+      continue;
+    if (iv->allocation.r0 != PREG_NONE && !(iv->allocation.r0 & PREG_SPILLED))
+      continue;
+    if (iv->addrtaken || iv->is_volatile)
+      continue;
+    if (!want)
+      want = tcc_mallocz((size_t)nt);
+    want[t] = 1;
+  }
+  if (!want)
+    return;
+  ra_remat_rewrite(ir, want);
+  tcc_free(want);
+}
+
+/* After allocation: the same for whatever is still spilled (a temp the
+ * splitter left in a slot). */
+static void ra_unhoist_spilled_addrs(TCCIRState *ir)
+{
+  if (!ir->hoisted_addr_n || tcc_ir_opt_pass_disabled("ra:unhoist_spilled"))
+    return;
+  for (int h = 0; h < ir->hoisted_addr_n; h++) {
+    IRHoistedAddr *ha = &ir->hoisted_addr[h];
+    if (ha->vreg < 0)
+      continue;
+    IRLiveInterval *iv = tcc_ir_try_get_live_interval(ir, ha->vreg);
+    if (!iv || !((iv->allocation.r0 & PREG_SPILLED) || iv->allocation.offset != 0))
+      continue;
+    if (iv->allocation.r0 != PREG_NONE && !(iv->allocation.r0 & PREG_SPILLED))
+      continue;
+    if (ra_unhoist_one(ir, ha))
+      ha->vreg = -1;
+  }
+}
+
 /* Mark single-def TEMP intervals whose value is a plain int32 constant as
  * rematerializable: when such a value gets spilled, machine_op recomputes it
  * with `mov reg, #imm` at each use instead of a stack reload — cheaper (no
@@ -500,17 +872,37 @@ static void ra_split_rename_uses(TCCIRState *ir, IRQuadCompact *q, int32_t from,
   }
 }
 
-/* Make q, the single-register def of a candidate, write `to` instead.  A
+/* The type of a split copy between candidate `a` and its temp `b`: a word,
+ * as one register holds -- on x86_64 a 64-bit value is single-register too
+ * (tcc_ir_vreg_type_get), and its copies, both ends marked, move all of it. */
+static int ra_split_copy_btype(TCCIRState *ir, int32_t a, int32_t b)
+{
+#ifdef TCC_TARGET_X86_64
+  IRLiveInterval *la = tcc_ir_vreg_live_interval(ir, a), *lb = tcc_ir_vreg_live_interval(ir, b);
+  if ((la && (la->is_llong || (la->is_float && la->is_double))) ||
+      (lb && (lb->is_llong || (lb->is_float && lb->is_double))))
+  {
+    tcc_ir_vreg_type_set_64bit(ir, a);
+    tcc_ir_vreg_type_set_64bit(ir, b);
+    return IROP_BTYPE_INT64;
+  }
+#else
+  (void)ir, (void)a, (void)b;
+#endif
+  return IROP_BTYPE_INT32;
+}
+
+/* Make q, the single-register def of candidate `from`, write `to` instead.  A
  * STORE-form def (a promoted VAR's spill-encoded store, or a temp's in-place
  * store) becomes the ASSIGN it stands for: same dest/src1 layout. */
-static void ra_split_rename_def(TCCIRState *ir, IRQuadCompact *q, int32_t to)
+static void ra_split_rename_def(TCCIRState *ir, IRQuadCompact *q, int32_t from, int32_t to)
 {
   IROperand d = tcc_ir_op_get_dest(ir, q);
   if (q->op == TCCIR_OP_STORE) {
     IROperand t;
     memset(&t, 0, sizeof t);
     t.tag = IROP_TAG_VREG;
-    t.btype = IROP_BTYPE_INT32;
+    t.btype = ra_split_copy_btype(ir, from, to);
     irop_set_vreg(&t, to);
     q->op = TCCIR_OP_ASSIGN;
     tcc_ir_op_set_dest(ir, q, t);
@@ -715,6 +1107,17 @@ static int ra_loop_members(IRCFG *cfg, int h, uint8_t *member, int *walk)
  * point they cost one block execution each, against at least one reload per
  * iteration of the loop (4x weight, see ra_build_intervals). */
 #define RA_LIVE_THROUGH_MAX_RELOADS 3
+
+/* Whether a block ending in OP reaches the next block by falling through.  A
+ * switch table or computed jump never does, even when the target it enters
+ * is laid out right after it (switch_head puts the first case body there): a
+ * loop-entry copy placed "on the fall-through edge" at the header's start is
+ * then skipped by the table, whose target moves past it with the header --
+ * ghostscript's mem_true24_fill_rectangle stored an unloaded stack argument. */
+static int ra_term_falls_through(TccIrOp op)
+{
+  return op != TCCIR_OP_SWITCH_TABLE && op != TCCIR_OP_IJUMP;
+}
 
 /* Returns the number of IR edits (0: IR untouched). */
 static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, int count, int max_vreg_pos,
@@ -1031,7 +1434,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
     cps[ncp].land = (l);                                                                                               \
     cps[ncp].dest = (dv);                                                                                              \
     cps[ncp].src = (sv);                                                                                               \
-    cps[ncp].btype = (bt);                                                                                             \
+    cps[ncp].btype = (bt) == IROP_BTYPE_INT32 ? ra_split_copy_btype(ir, (dv), (sv)) : (bt);                                                                                             \
     cps[ncp].is_unsigned = (uns);                                                                                      \
     cps[ncp].entry = 0;                                                                                                \
     ncp++;                                                                                                             \
@@ -1226,7 +1629,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
           int at = -1, land = 0;
           if (top == TCCIR_OP_JUMP || top == TCCIR_OP_JUMPIF)
             at = ra_split_lt_point(ir, pb->start_idx, term, &land);
-          else if (pb->end_idx == hbb->start_idx)
+          else if (pb->end_idx == hbb->start_idx && ra_term_falls_through(top))
             at = hbb->start_idx; /* fall-through; backedge skips (land=0) */
           if (at < 0)
             lt_entries_ok = 0;
@@ -1450,7 +1853,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
               entries_ok = 0; /* a branch to the terminator would bypass the copy */
             else
               ebefore[nentry++] = term;
-          } else if (pb->end_idx == hbb->start_idx) {
+          } else if (pb->end_idx == hbb->start_idx && ra_term_falls_through(top)) {
             ebefore[nentry++] = hbb->start_idx; /* fall-through; backedge skips (land=0) */
           } else {
             entries_ok = 0;
@@ -1562,7 +1965,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       IROperand dop = tcc_ir_op_get_dest(ir, &ir->compact_instructions[d]);
       int dbt = ir->compact_instructions[d].op == TCCIR_OP_STORE ? IROP_BTYPE_INT32 : irop_get_btype(dop);
       int duns = dbt == IROP_BTYPE_INT32 ? 0 : dop.is_unsigned;
-      ra_split_rename_def(ir, &ir->compact_instructions[d], T);
+      ra_split_rename_def(ir, &ir->compact_instructions[d], V, T);
       if (!single || rest > 0 || (loop_reads && loop_reads[c]))
         SPLIT_PUSH(d + 1, 0, V, T, dbt, duns);
       else
@@ -1918,6 +2321,255 @@ static int ra_bump_sink(TCCIRState *ir)
   return moved;
 }
 
+#if PTR_SIZE == 8
+/* LP64 address set: one byte per VAR / TEMP / PARAM vreg. */
+typedef struct
+{
+  uint8_t *b[4];
+  int n[4];
+} RaAddrSet;
+
+static uint8_t *ra_addr_slot(RaAddrSet *a, int32_t vr)
+{
+  const int t = TCCIR_DECODE_VREG_TYPE(vr), pos = TCCIR_DECODE_VREG_POSITION(vr);
+  if (vr < 0 || t < TCCIR_VREG_TYPE_VAR || t > TCCIR_VREG_TYPE_PARAM || pos >= a->n[t])
+    return NULL;
+  return &a->b[t][pos];
+}
+
+static int ra_addr_operand(TCCIRState *ir, RaAddrSet *a, IROperand o)
+{
+  (void)ir;
+  if (irop_is_none(o) || o.is_lval)
+    return 0;
+  const int tag = irop_get_tag(o);
+  if (tag == IROP_TAG_SYMREF || (tag == IROP_TAG_STACKOFF && irop_get_vreg(o) < 0))
+    return 1;
+  if (tag != IROP_TAG_VREG)
+    return 0;
+  uint8_t *p = ra_addr_slot(a, irop_get_vreg(o));
+  return p && *p;
+}
+
+/* LP64: a value holding an address is 64 bits wide whoever created it.  The
+ * frontend types its own pointers, but passes create address temps (a CSE'd
+ * &sym or frame address, its copies) with the INT32 btype that is a pointer
+ * on ARM, and such a temp was spilled through a 4-byte slot, losing the high
+ * half.  Collect the values derived from an address -- a non-lvalue symbol or
+ * stack offset, LEA -- through copies, pointer arithmetic, selects and phis,
+ * then make them 64-bit, every non-lvalue reference INT64 (the backend sizes
+ * accesses by it).  A merely 64-bit source does not count: an ASSIGN from a
+ * long long is also how a value is narrowed to int. */
+static void ra_lp64_widen_addresses(TCCIRState *ir, IRSSAState *ssa, IRCFG *cfg)
+{
+  RaAddrSet a = {{0}, {0}};
+  a.n[TCCIR_VREG_TYPE_VAR] = ir->next_local_variable;
+  a.n[TCCIR_VREG_TYPE_TEMP] = ir->next_temporary_variable;
+  a.n[TCCIR_VREG_TYPE_PARAM] = ir->next_parameter;
+  for (int t = TCCIR_VREG_TYPE_VAR; t <= TCCIR_VREG_TYPE_PARAM; t++)
+    a.b[t] = tcc_mallocz((size_t)a.n[t] + 1);
+
+  for (int changed = 1, guard = 0; changed && guard < 16; guard++)
+  {
+    changed = 0;
+    for (int i = 0; i < ir->next_instruction_index; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (!irop_config[q->op].has_dest)
+        continue;
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (irop_get_tag(d) != IROP_TAG_VREG || d.is_lval || d.btype == IROP_BTYPE_STRUCT ||
+          d.btype == IROP_BTYPE_FLOAT32 || d.btype == IROP_BTYPE_FLOAT64)
+        continue;
+      uint8_t *dp = ra_addr_slot(&a, irop_get_vreg(d));
+      if (!dp || *dp)
+        continue;
+      int addr = 0;
+      switch (q->op)
+      {
+      case TCCIR_OP_LEA:
+        addr = 1;
+        break;
+      case TCCIR_OP_ASSIGN:
+      case TCCIR_OP_ADD:
+      case TCCIR_OP_SUB:
+      case TCCIR_OP_AND:
+      case TCCIR_OP_OR:
+      case TCCIR_OP_XOR:
+      case TCCIR_OP_SELECT:
+        addr = ra_addr_operand(ir, &a, tcc_ir_op_get_src1(ir, q)) ||
+               (irop_config[q->op].has_src2 && ra_addr_operand(ir, &a, tcc_ir_op_get_src2(ir, q)));
+        break;
+      default:
+        break;
+      }
+      if (addr)
+      {
+        *dp = 1;
+        changed = 1;
+      }
+    }
+    if (ssa && ssa->block_phis)
+      for (int b = 0; b < cfg->num_blocks; b++)
+        for (IRPhiNode *phi = ssa->block_phis[b]; phi; phi = phi->next)
+        {
+          if (phi->btype == IROP_BTYPE_FLOAT32 || phi->btype == IROP_BTYPE_FLOAT64 || phi->btype == IROP_BTYPE_STRUCT)
+            continue;
+          uint8_t *dp = ra_addr_slot(&a, phi->dest_vreg);
+          int addr = dp && *dp;
+          for (int pi = 0; pi < phi->num_operands && !addr; pi++)
+          {
+            uint8_t *op = ra_addr_slot(&a, phi->operands[pi].vreg);
+            addr = op && *op;
+          }
+          if (!addr)
+            continue;
+          if (phi->btype != IROP_BTYPE_INT64)
+          {
+            phi->btype = IROP_BTYPE_INT64;
+            changed = 1;
+          }
+          if (dp && !*dp)
+            *dp = 1, changed = 1;
+          for (int pi = 0; pi < phi->num_operands; pi++)
+          {
+            uint8_t *op = ra_addr_slot(&a, phi->operands[pi].vreg);
+            if (op && !*op)
+              *op = 1, changed = 1;
+          }
+        }
+  }
+
+  for (int t = TCCIR_VREG_TYPE_VAR; t <= TCCIR_VREG_TYPE_PARAM; t++)
+    for (int pos = 0; pos < a.n[t]; pos++)
+      if (a.b[t][pos])
+        tcc_ir_vreg_type_set_64bit(ir, TCCIR_ENCODE_VREG(t, pos));
+
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    for (int k = 0; k < 3; k++)
+    {
+      if ((k == 0 && !irop_config[q->op].has_dest) || (k == 1 && !irop_config[q->op].has_src1) ||
+          (k == 2 && !irop_config[q->op].has_src2))
+        continue;
+      IROperand o = k == 0 ? tcc_ir_op_get_dest(ir, q) : k == 1 ? tcc_ir_op_get_src1(ir, q) : tcc_ir_op_get_src2(ir, q);
+      if (o.btype != IROP_BTYPE_INT32 || o.is_lval || irop_get_tag(o) != IROP_TAG_VREG)
+        continue;
+      uint8_t *p = ra_addr_slot(&a, irop_get_vreg(o));
+      /* An address is read and written whole.  Any 64-bit vreg is at least
+       * written whole: a definition through an INT32 dest (a frontend temp of
+       * `n--` on an unsigned long) stored 4 bytes into the 8-byte slot its
+       * 64-bit uses read back.  A narrow USE may be a deliberate low-word
+       * read (long -> int), so uses keep their btype. */
+      int wide64 = 0;
+      if (k == 0 && tcc_ir_vreg_is_valid(ir, irop_get_vreg(o)))
+      {
+        IRLiveInterval *li = tcc_ir_vreg_live_interval(ir, irop_get_vreg(o));
+        wide64 = li && li->is_llong && !li->is_float;
+      }
+      if ((!p || !*p) && !wide64)
+        continue;
+      o.btype = IROP_BTYPE_INT64;
+      if (k == 0)
+        tcc_ir_op_set_dest(ir, q, o);
+      else if (k == 1)
+        tcc_ir_op_set_src1(ir, q, o);
+      else
+        tcc_ir_op_set_src2(ir, q, o);
+    }
+  }
+  for (int t = TCCIR_VREG_TYPE_VAR; t <= TCCIR_VREG_TYPE_PARAM; t++)
+    tcc_free(a.b[t]);
+}
+#endif
+
+/* x87 long double (x86_64): passes that substitute one operand for another
+ * (load_cse's stored value for a load, copy forwarding, ...) build the new
+ * operand from the vreg and its btype, dropping irop_is_ldouble -- a 16-byte
+ * value then read as a double.  Every such vreg keeps the mark at its
+ * definition, so stamp it back on every value use. */
+#if LDOUBLE_SIZE == 16 && !TCC_IR_SMALL_QUAD
+static int restamp_cmp(const void *a, const void *b)
+{
+  const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+  return x < y ? -1 : x > y;
+}
+#endif
+
+void tcc_ir_restamp_ldouble(TCCIRState *ir)
+{
+#if LDOUBLE_SIZE == 16 && !TCC_IR_SMALL_QUAD
+  const int n = ir->next_instruction_index;
+  int cnt = 0, cap = 0;
+  int64_t *set = NULL; /* vreg << 2 | ldbl kind */
+  for (int pass = 0; pass < 2; pass++)
+  {
+    for (int i = 0; i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      for (int k = 0; k < 3; k++)
+      {
+        if (!(k == 0 ? irop_config[q->op].has_dest : k == 1 ? irop_config[q->op].has_src1 : irop_config[q->op].has_src2))
+          continue;
+        IROperand op = k == 0 ? tcc_ir_op_get_dest(ir, q) : k == 1 ? tcc_ir_op_get_src1(ir, q) : tcc_ir_op_get_src2(ir, q);
+        const int32_t vr = irop_get_vreg(op);
+        if (irop_get_tag(op) != IROP_TAG_VREG || op.is_lval || vr < 0)
+          continue;
+        if (pass == 0)
+        {
+          if (!op.ldbl)
+            continue;
+          if (cnt == cap)
+            set = tcc_realloc(set, (cap = cap ? 2 * cap : 16) * sizeof *set);
+          set[cnt++] = (int64_t)vr << 2 | op.ldbl;
+          continue;
+        }
+        if (op.ldbl)
+          continue;
+        int lo = 0, hi = cnt - 1, kind = 0;
+        while (lo <= hi)
+        {
+          const int mid = (lo + hi) / 2;
+          const int64_t mv = set[mid] >> 2;
+          if (mv == vr)
+          {
+            kind = (int)(set[mid] & 3);
+            break;
+          }
+          if (mv < vr)
+            lo = mid + 1;
+          else
+            hi = mid - 1;
+        }
+        if (!kind)
+          continue;
+        op.ldbl = kind;
+        op.is_complex = 1;
+        op.btype = IROP_BTYPE_FLOAT64;
+        if (k == 0)
+          tcc_ir_set_dest(ir, i, op);
+        else if (k == 1)
+          tcc_ir_set_src1(ir, i, op);
+        else
+          tcc_ir_set_src2(ir, i, op);
+      }
+    }
+    if (pass == 0)
+    {
+      if (!cnt)
+        break;
+      tcc_qsort(set, cnt, sizeof *set, restamp_cmp);
+    }
+  }
+  tcc_free(set);
+#else
+  (void)ir;
+#endif
+}
+
 void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill_base)
 {
   if (!ir || !target) return;
@@ -2012,6 +2664,14 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
    * knob TCC_DISABLE_PASS=licm_field_ptr. */
   RA_FLAT_PASS(ra_ch, "ssa:licm_field_ptr", TCC_OPT(tcc_state, opt_licm),
                ssa_opt_licm_field_ptr_load(ir));
+
+#ifdef TCC_TARGET_X86_64
+  /* ssa:sum_idiom -- `for (; i < n; i++) acc += a[i]` over char/short/int
+   * elements becomes one SSE2 helper call (opt/flat/loop/sum_idiom.c).  Needs
+   * rotation's shapes; before unrolling, which would hide the loop. */
+  RA_FLAT_PASS(ra_ch, "ssa:sum_idiom", TCC_OPT(tcc_state, optimize) >= 2 && !TCC_OPT(tcc_state, optimize_size),
+               tcc_ir_opt_x86_sum_idiom(ir));
+#endif
 
   /* Zero-trip guard elimination (ssa:loop_guard_elim): drop the pre-loop
    * `CMP iv,#lim / JUMPIF` that rotation leaves in front of a bottom-tested
@@ -2120,6 +2780,17 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     }
   }
 
+  /* ssa:vectorize -- x86_64: a counted loop's whole vectors run as an SSE2
+   * loop in front of it (opt/flat/loop/vectorize.c); after the full
+   * unrolling and its cascade (which read ra_ch: the pass keeps its own),
+   * before IVSR turns indices into pointers.  TCC_DISABLE_PASS=ssa:vectorize. */
+  {
+    int vz_ch = 0;
+    RA_FLAT_PASS(vz_ch, "ssa:vectorize", TCC_OPT(tcc_state, optimize) >= 2 && !TCC_OPT(tcc_state, optimize_size),
+                 tcc_ir_opt_x86_vectorize(ir));
+    (void)vz_ch;
+  }
+
   /* Induction-variable strength reduction (ssa:iv_strength_reduction): transform
    * array-indexing recurrences base + i*stride into a maintained stride pointer
    * (enabling post-increment addressing) and optionally eliminate the counter IV
@@ -2130,6 +2801,15 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
    * TCC_DISABLE_PASS=ssa:iv_strength_reduction. */
   RA_FLAT_PASS(ra_ch, "ssa:iv_strength_reduction", TCC_OPT(tcc_state, opt_iv_strength_red),
                ssa_opt_iv_strength_reduction(ir));
+
+  /* ssa:loop_unroll_partial -- small innermost counted loops with a runtime
+   * trip count, unrolled by a per-target factor with the original loop as the
+   * remainder (docs/optimizations/loop_unroll_partial.md).  After IVSR, whose
+   * pointer walks need the IV's constant init next to the loop. */
+  RA_FLAT_PASS(ra_ch, "ssa:loop_unroll_partial",
+               TCC_OPT(tcc_state, opt_loop_unroll) && TCC_OPT(tcc_state, opt_unroll_loops) &&
+                   TCC_OPT(tcc_state, optimize) >= 2 && !TCC_OPT(tcc_state, optimize_size),
+               ssa_opt_loop_unroll_partial(ir));
 
   /* Bottom-test the walks IVSR just produced (ssa:loop_bottom_test): copy the
    * header CMP in front of the back-edge and make the back-edge the inverted
@@ -2235,6 +2915,9 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   RA_FLAT_PASS(ra_ch, "ssa:cmp_loads",
                TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_store_load_fwd),
                ssa_opt_expose_cmp_loads(ir));
+  RA_FLAT_PASS(ra_ch, "ssa:sym_loads",
+               TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_store_load_fwd),
+               ssa_opt_expose_sym_loads(ir));
 
   /* Build CFG + dominators */
   TCCPassTimer ra2_pt;
@@ -2267,6 +2950,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   } else {
     tcc_ir_ssa_rename(ir, ssa);
   }
+  tcc_ir_check_ssa(ssa);
   tcc_ir_dump_after_pass(ir, "ssa_rename");
   /* The same state with the joins shown -- `ssa_rename`'s flat listing reads
    * phi destinations that nothing in it defines. */
@@ -2396,6 +3080,8 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   tcc_ir_dump_ssa_after_pass(ir, ssa, "ssa_phi_opt");
   dbg_scan_imm_dest(ir, "ssa_opt_block"); dbg_scan_overlap(ir, "ssa_opt_block");
 
+  tcc_ir_restamp_ldouble(ir);
+
   /* Set types from operand btypes (same as tcc_ir_live_analysis).
    * Skip lvalue operands: when is_lval=1 the vreg holds a pointer (32-bit)
    * and the btype describes the pointed-to value, not the pointer itself. */
@@ -2406,31 +3092,59 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
       int btype = irop_get_btype(dest);
       if (btype == IROP_BTYPE_FLOAT32 || btype == IROP_BTYPE_FLOAT64)
         tcc_ir_vreg_type_set_fp(ir, irop_get_vreg(dest), 1, btype == IROP_BTYPE_FLOAT64);
-      else if (btype == IROP_BTYPE_INT64)
+      else if (btype == IROP_BTYPE_INT64 || (PTR_SIZE == 8 && btype == IROP_BTYPE_FUNC)) /* LP64: a function value is its address */
         tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(dest));
-      if (dest.is_complex)
+      if (dest.is_complex || irop_is_ldouble(dest))
         tcc_ir_vreg_type_set_complex(ir, irop_get_vreg(dest));
+#if LDOUBLE_SIZE == 16
+      if (irop_is_ldouble(dest) && irop_is_true_complex(dest))
+        tcc_ir_vreg_type_set_cx_ldouble(ir, irop_get_vreg(dest));
+#endif
     }
+#if PTR_SIZE == 8
+    /* LP64: the register an lvalue goes through holds a 64-bit address. */
+    else if (irop_config[q->op].has_dest && dest.is_lval && irop_get_tag(dest) == IROP_TAG_VREG &&
+             tcc_ir_vreg_is_valid(ir, irop_get_vreg(dest)))
+      tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(dest));
+#endif
     IROperand src1 = tcc_ir_op_get_src1(ir, q);
     if (irop_config[q->op].has_src1 && tcc_ir_vreg_is_valid(ir, irop_get_vreg(src1)) && !src1.is_lval) {
       int btype = irop_get_btype(src1);
       if (btype == IROP_BTYPE_FLOAT32 || btype == IROP_BTYPE_FLOAT64)
         tcc_ir_vreg_type_set_fp(ir, irop_get_vreg(src1), 1, btype == IROP_BTYPE_FLOAT64);
-      else if (btype == IROP_BTYPE_INT64)
+      else if (btype == IROP_BTYPE_INT64 || (PTR_SIZE == 8 && btype == IROP_BTYPE_FUNC)) /* LP64: a function value is its address */
         tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(src1));
-      if (src1.is_complex)
+      if (src1.is_complex || irop_is_ldouble(src1))
         tcc_ir_vreg_type_set_complex(ir, irop_get_vreg(src1));
+#if LDOUBLE_SIZE == 16
+      if (irop_is_ldouble(src1) && irop_is_true_complex(src1))
+        tcc_ir_vreg_type_set_cx_ldouble(ir, irop_get_vreg(src1));
+#endif
     }
+#if PTR_SIZE == 8
+    else if (irop_config[q->op].has_src1 && src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG &&
+             tcc_ir_vreg_is_valid(ir, irop_get_vreg(src1)))
+      tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(src1));
+#endif
     IROperand src2 = tcc_ir_op_get_src2(ir, q);
     if (irop_config[q->op].has_src2 && tcc_ir_vreg_is_valid(ir, irop_get_vreg(src2)) && !src2.is_lval) {
       int btype = irop_get_btype(src2);
       if (btype == IROP_BTYPE_FLOAT32 || btype == IROP_BTYPE_FLOAT64)
         tcc_ir_vreg_type_set_fp(ir, irop_get_vreg(src2), 1, btype == IROP_BTYPE_FLOAT64);
-      else if (btype == IROP_BTYPE_INT64)
+      else if (btype == IROP_BTYPE_INT64 || (PTR_SIZE == 8 && btype == IROP_BTYPE_FUNC)) /* LP64: a function value is its address */
         tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(src2));
-      if (src2.is_complex)
+      if (src2.is_complex || irop_is_ldouble(src2))
         tcc_ir_vreg_type_set_complex(ir, irop_get_vreg(src2));
+#if LDOUBLE_SIZE == 16
+      if (irop_is_ldouble(src2) && irop_is_true_complex(src2))
+        tcc_ir_vreg_type_set_cx_ldouble(ir, irop_get_vreg(src2));
+#endif
     }
+#if PTR_SIZE == 8
+    else if (irop_config[q->op].has_src2 && src2.is_lval && irop_get_tag(src2) == IROP_TAG_VREG &&
+             tcc_ir_vreg_is_valid(ir, irop_get_vreg(src2)))
+      tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(src2));
+#endif
   }
 
   /* Propagate types from phi nodes to their dest AND operand vregs.
@@ -2474,6 +3188,10 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     }
   }
 
+#if PTR_SIZE == 8
+  ra_lp64_widen_addresses(ir, ssa, cfg);
+#endif
+
   /* Resolve phis BEFORE register allocation: insert ASSIGN copies at
    * predecessor block ends so phi-DSTs and phi-SRCs become regular SSA
    * temps with non-overlapping intervals. Without this, the linear scan
@@ -2497,6 +3215,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   tcc_pass_timing_end(&ra2_pt, -1);
   tcc_pass_timing_begin(&ra2_pt, "ra2:phis_folds");
   ra_resolve_phis(ir, cfg, ssa, &phi_stats);
+  tcc_ir_check_ssa(NULL);
   ra_phi_resolve_pre_ra_mode = 0;
   /* Both arrays were rebuilt with the old ones still in place, so on a large
    * function they landed in slow memory, and fast memory has just come free. */
@@ -2568,6 +3287,10 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
    * -O2 only (GCC likewise only parks globals at -O2); the loop variant is
    * LICM and runs with it from -O1.
    * docs/plans/gap_a_ssa_var_index_addr_prop.md (gap ②). */
+  /* Before the hoists: a compare constant one step from an encodable one is
+   * moved there instead of being parked in a register (cmp_imm_swap.c). */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:cmp_imm_adjust"))
+    tcc_ir_opt_cmp_imm_adjust(ir);
   if (tcc_state && (TCC_OPT(tcc_state, optimize) >= 2 || TCC_OPT(tcc_state, opt_licm))) {
     const int park = TCC_OPT(tcc_state, optimize) >= 2;
     int addr_changes = 0;
@@ -2701,6 +3424,15 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     ra_fuse_umaal(ir);
   tcc_ir_dump_after_pass(ir, "ra:umaal");
 
+  /* Float product + add/sub -> VFMA/VFMS/VFNMS, where the source lets them
+   * contract (opt/ra/fma_fusion.c).  Unseen by every pass before, as UMAAL. */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:fma") && ra_fuse_fma(ir))
+    tcc_ir_dump_after_pass(ir, "ra:fma");
+  /* Sign-extended halfwords into MUL / MLA -> SMUL<x><y> / SMLA<x><y> (DSP
+   * extension), the extensions dropped.  After ra:umaal for the same reason. */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:smulxy") && ra_fuse_smulxy(ir))
+    tcc_ir_dump_after_pass(ir, "ra:smulxy");
+
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:bump_sink") && ra_bump_sink(ir))
     tcc_ir_dump_after_pass(ir, "ra:bump_sink");
 
@@ -2708,6 +3440,13 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
    * leaves a struct copy as all its loads, then all its stores. */
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:load_sink") && ra_load_sink(ir))
     tcc_ir_dump_after_pass(ir, "ra:load_sink");
+
+  /* A 64-bit mask test with a zero word reads the other word only; a temp
+   * copied into a variable is computed straight into it (opt/ra/load_sink.c). */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:and64_test_half") && ra_and64_test_half(ir))
+    tcc_ir_dump_after_pass(ir, "ra:and64_test_half");
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:tmp_into_var") && ra_tmp_into_var(ir))
+    tcc_ir_dump_after_pass(ir, "ra:tmp_into_var");
 
   /* A pure value computed in a loop but read only in a single-predecessor exit
    * block sinks there (opt/ra/exit_sink.c): one instruction per iteration and a
@@ -2795,6 +3534,8 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     if (!tcc_ir_opt_pass_disabled("dead_def"))
       tcc_ir_dead_def(ir);
   }
+  tcc_ir_check_pass(ir, "dead_def_post_frame");
+  tcc_ir_check_alloc(); /* from here on registers, not names, say what a read sees */
 
   int *call_prefix = NULL;
   SSAInterval *intervals = NULL;
@@ -2828,6 +3569,10 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
       ra_build_load_param_hints(intervals, interval_count, ir, max_vreg_pos);
     if (!ra_o0_direct(ir))
       ra_build_bfi_hints(intervals, interval_count, ir, max_vreg_pos);
+#ifdef TCC_TARGET_X86_64
+    if (!ra_o0_direct(ir) && !tcc_ir_opt_pass_disabled("ra:two_address"))
+      ra_build_two_address_hints(intervals, interval_count, ir, max_vreg_pos);
+#endif
     if (!ra_o0_direct(ir))
       ra_build_outgoing_param_hints(intervals, interval_count, ir, max_vreg_pos);
 
@@ -2906,6 +3651,18 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
       }
     }
 
+    /* A hoisted address the scan spilled is worse than none: undo it and
+     * allocate again (ra_unhoist_one). */
+    if (TCC_OPT(tcc_state, optimize) >= 1 &&
+        ra_unhoist_spilled_intervals(ir, intervals, interval_count) > 0) {
+      tcc_free(intervals);
+      intervals = NULL;
+      tcc_free(call_prefix);
+      call_prefix = NULL;
+      round--; /* not a splitting round; each temp is undone at most once */
+      continue;
+    }
+
     /* Spill-driven splitting: rewrite the spilled values' uses, then allocate
      * again from scratch (see ra_split_spilled).  The rescan after the first
      * split evicts new loop carriers (the temps it made take registers), which
@@ -2974,6 +3731,9 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
 
   ra_repair_incomplete_calls(ir);
 
+  ra_unhoist_spilled_addrs(ir);
+  if (TCC_OPT(tcc_state, optimize) >= 1)
+    ra_remat_spilled_temps(ir);
   ra_mark_rematerializable(ir);
 
   tcc_pass_timing_end(&ra2_pt, -1);

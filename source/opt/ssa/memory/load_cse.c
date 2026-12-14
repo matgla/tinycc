@@ -136,6 +136,144 @@ int ssa_opt_expose_cmp_loads(TCCIRState *ir)
 }
 
 
+/* ---- global scalar reads embedded in operands ----
+ *
+ * The frontend folds a global's read into its consumer: `CMP G***DEREF***,#100`,
+ * `T <-- base LOAD_INDEXED G***DEREF***` (a[g]), `T <-- G***DEREF*** ADD x`.
+ * load_cse below tracks only reads that define a value (LOAD/ASSIGN), so such a
+ * read is never available to the next one: dijkstra's inner loop read its
+ * global counter `i` four times per trip with nothing but a store to another
+ * global in between.  A read whose (symbol, offset, width) the function reads
+ * more than once becomes a LOAD into a fresh TEMP just before its consumer --
+ * the same instruction the backend would have emitted -- so load_cse can reuse
+ * it down the dominator tree.  Volatile reads stay where they are. */
+static int lcse_sym_read_key(TCCIRState *ir, IROperand op, IRPoolSymref **out)
+{
+  if (!op.is_lval || !irop_is_sym(op) || irop_is_local(op) || irop_is_llocal(op) || op.is_complex)
+    return 0;
+  if (irop_get_tag(op) != IROP_TAG_SYMREF || irop_get_btype(op) != IROP_BTYPE_INT32)
+    return 0;
+  IRPoolSymref *ref = irop_get_symref_ex(ir, op);
+  if (!ref || !ref->sym || (ref->sym->type.t & VT_VOLATILE) || tcc_ir_access_is_volatile(ir, op))
+    return 0;
+  *out = ref;
+  return 1;
+}
+
+/* Which operand sides of instruction q may carry an exposable global read:
+ * the value operands of a compare / two-operand ALU op, and the index of an
+ * indexed load (its base, src1, is an address). */
+static int lcse_sym_expose_sides(const IRQuadCompact *q)
+{
+  switch (q->op) {
+  case TCCIR_OP_SHL: case TCCIR_OP_SHR: case TCCIR_OP_SAR:
+    return 3;
+  case TCCIR_OP_LOAD_INDEXED:
+    return 2; /* the index; src1 is the base address */
+  case TCCIR_OP_STORE_INDEXED:
+    return 3; /* the stored value and the index */
+  case TCCIR_OP_STORE:
+  case TCCIR_OP_FUNCPARAMVAL:
+    return 1; /* the value: `a = g`, `f(g)` */
+  default:
+    return lcse_exposable_op(q->op) ? 3 : 0;
+  }
+}
+
+typedef struct { Sym *sym; int32_t addend; int n; } LcseSymCount;
+
+int ssa_opt_expose_sym_loads(TCCIRState *ir)
+{
+  int n = ir->next_instruction_index;
+  LcseSymCount cnt[32];
+  int ncnt = 0;
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    int sides = lcse_sym_expose_sides(q);
+    if (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_ASSIGN)
+      sides = 1; /* a plain read counts towards the total, it is not rewritten */
+    for (int side = 0; side < 2; side++) {
+      IRPoolSymref *ref;
+      if (!(sides & (1 << side)))
+        continue;
+      if (side ? !irop_config[q->op].has_src2 : !irop_config[q->op].has_src1)
+        continue;
+      if (!lcse_sym_read_key(ir, tcc_ir_op_get_src1_or_2(ir, q, side != 0), &ref))
+        continue;
+      int k;
+      for (k = 0; k < ncnt; k++)
+        if (cnt[k].sym == ref->sym && cnt[k].addend == ref->addend)
+          break;
+      if (k == ncnt) {
+        if (ncnt == 32)
+          continue;
+        cnt[ncnt].sym = ref->sym;
+        cnt[ncnt].addend = ref->addend;
+        cnt[ncnt].n = 0;
+        ncnt++;
+      }
+      cnt[k].n++;
+    }
+  }
+
+  int changes = 0;
+  for (int i = n - 1; i >= 0; i--) {
+    if (!lcse_sym_expose_sides(&ir->compact_instructions[i]))
+      continue;
+    int inserted = 0;
+    for (int side = 1; side >= 0; side--) {
+      IRQuadCompact *q = &ir->compact_instructions[i + inserted];
+      IRPoolSymref *ref;
+      if (!(lcse_sym_expose_sides(q) & (1 << side)))
+        continue;
+      if (side ? !irop_config[q->op].has_src2 : !irop_config[q->op].has_src1)
+        continue;
+      IROperand src = tcc_ir_op_get_src1_or_2(ir, q, side != 0);
+      if (!lcse_sym_read_key(ir, src, &ref))
+        continue;
+      int k;
+      for (k = 0; k < ncnt; k++)
+        if (cnt[k].sym == ref->sym && cnt[k].addend == ref->addend)
+          break;
+      if (k == ncnt || cnt[k].n < 2)
+        continue;
+      /* a read-modify-write (`G = G op x`) keeps its fused form for the RMW passes */
+      if (irop_config[q->op].has_dest && q->op != TCCIR_OP_CMP) {
+        int32_t res = irop_get_vreg(tcc_ir_op_get_dest(ir, q));
+        int rmw = 0;
+        for (int j = i + inserted + 1; j < ir->next_instruction_index && j <= i + inserted + 4 && !rmw; j++) {
+          IRQuadCompact *w = &ir->compact_instructions[j];
+          IRPoolSymref *wref;
+          if (w->op != TCCIR_OP_STORE || irop_get_vreg(tcc_ir_op_get_src1(ir, w)) != res)
+            continue;
+          IROperand d = tcc_ir_op_get_dest(ir, w);
+          if (d.is_lval && irop_is_sym(d) && irop_get_tag(d) == IROP_TAG_SYMREF &&
+              (wref = irop_get_symref_ex(ir, d)) && wref->sym == ref->sym && wref->addend == ref->addend)
+            rmw = 1;
+        }
+        if (rmw)
+          continue;
+      }
+      int line = q->line_num;
+      IROperand value = irop_make_vreg(tcc_ir_vreg_alloc_temp(ir), IROP_BTYPE_INT32);
+      value.is_unsigned = src.is_unsigned;
+      if (insert_instr_at(ir, i, TCCIR_OP_LOAD, value, src, irop_make_none()) < 0)
+        continue;
+      tcc_ir_keep_label_ahead(ir, i);
+      ir->compact_instructions[i].line_num = line;
+      inserted++;
+      q = &ir->compact_instructions[i + inserted];
+      if (side)
+        tcc_ir_op_set_src2(ir, q, value);
+      else
+        tcc_ir_op_set_src1(ir, q, value);
+      changes++;
+    }
+  }
+  return changes;
+}
+
+
 #define GLOAD_MAX 16
 #define SSTORE_MAX 16
 #define GSTORE_MAX 16
@@ -162,6 +300,7 @@ typedef struct {
   uint8_t base_is_stack;
   uint8_t scale;
   uint8_t sx;        /* sign-extending narrow read */
+  uint8_t ptr_obj;   /* the read carried IROP_AUX_ALIAS_PTR: a pointer object */
 } ILoadEntry;
 
 typedef struct {
@@ -635,7 +774,7 @@ static int iload_find(const GLoadState *st, int32_t base_vr, int32_t idx_imm,
 
 static void iload_track_ex(GLoadState *st, int32_t base_vr, int base_is_stack,
                            int32_t base_off, int32_t idx_imm, int32_t idx_vr,
-                           int scale, int btype, int sx, int32_t result_vr)
+                           int scale, int btype, int sx, int32_t result_vr, int ptr_obj)
 {
   if (st->ilcount >= ILOAD_MAX)
     return;
@@ -649,12 +788,33 @@ static void iload_track_ex(GLoadState *st, int32_t base_vr, int base_is_stack,
   e->base_off = base_off;
   e->base_is_stack = (uint8_t)base_is_stack;
   e->scale = (uint8_t)scale;
+  e->ptr_obj = (uint8_t)ptr_obj;
 }
 
 static void iload_track(GLoadState *st, int32_t base_vr, int32_t idx_imm, int32_t idx_vr,
-                        int scale, int btype, int sx, int32_t result_vr)
+                        int scale, int btype, int sx, int32_t result_vr, int ptr_obj)
 {
-  iload_track_ex(st, base_vr, 0, 0, idx_imm, idx_vr, scale, btype, sx, result_vr);
+  iload_track_ex(st, base_vr, 0, 0, idx_imm, idx_vr, scale, btype, sx, result_vr, ptr_obj);
+}
+
+/* A store of a non-pointer scalar object cannot legally modify a pointer
+ * object (C11 6.5p7): tracked reads of pointer objects survive a store whose
+ * lvalue carries IROP_AUX_ALIAS_PTR (tcc_ir_put; -fno-strict-aliasing and
+ * union members never mark), as in LICM's field-pointer hoist. */
+static int iload_spared(const ILoadEntry *e, int store_nonptr)
+{
+  return store_nonptr && e->ptr_obj;
+}
+
+/* a write to unknown memory: only the reads the store's class keeps apart stay */
+static void iload_kill_unplaced(GLoadState *st, int store_nonptr)
+{
+  for (int k = 0; k < st->ilcount; k++) {
+    if (iload_spared(&st->iloads[k], store_nonptr))
+      continue;
+    st->iloads[k] = st->iloads[--st->ilcount];
+    k--;
+  }
 }
 
 static void iload_remove_vr(GLoadState *st, int32_t vr)
@@ -705,6 +865,12 @@ static void lcse_count_defs(TCCIRState *ir, const LcseDefCounts *dc)
     }
     if (!irop_config[q->op].has_dest)
       continue;
+    /* STORE_INDEXED's dest slot is the BASE it stores through, read and not
+       written: counting it made every PARAM an indexed store goes through
+       "redefined", and the LOAD_INDEXED CSE and the stored-value forward
+       (iload_track_stored) refused that base for the whole function */
+    if (q->op == TCCIR_OP_STORE_INDEXED)
+      continue;
     IROperand d = tcc_ir_op_get_dest(ir, q);
     /* is_lval VREG dest writes through the pointer (not a def); STACKOFF dest carrying a vreg is the named local's slot form */
     if (d.tag == IROP_TAG_VREG && !d.is_lval)
@@ -742,10 +908,12 @@ static void ptr_state_kill_for_addrtaken_def(TCCIRState *ir, GLoadState *st, int
 
 /* -fyasc-facts: a store through STORE_BASE (a parameter, a variable): the
    tracked loads an exclusive parameter keeps apart from it stay, the rest go */
-static void iload_keep_apart(GLoadState *st, int32_t store_base, LcseDefCounts *dc)
+static void iload_keep_apart(GLoadState *st, int32_t store_base, LcseDefCounts *dc, int store_nonptr)
 {
   for (int k = 0; k < st->ilcount; k++)
   {
+    if (iload_spared(&st->iloads[k], store_nonptr))
+      continue;
     if (store_base >= 0 && st->iloads[k].base_vr != store_base && tcc_ir_yf_alias_apart(dc->yf, st->iloads[k].base_vr, store_base))
     {
       dc->yf_hits++;
@@ -759,11 +927,13 @@ static void iload_keep_apart(GLoadState *st, int32_t store_base, LcseDefCounts *
 /* different base_vr killed conservatively: distinct TEMPs may alias the same memory
    (unless -fyasc-facts says one is an exclusive parameter's and the other not) */
 static void iload_kill_for_store(GLoadState *st, int32_t store_base_vr, int store_lo, int store_hi,
-                                 LcseDefCounts *dc)
+                                 LcseDefCounts *dc, int store_nonptr)
 {
   for (int k = 0; k < st->ilcount; k++) {
     const ILoadEntry *e = &st->iloads[k];
     int kill = 0;
+    if (iload_spared(e, store_nonptr))
+      continue;
     if (e->base_vr != store_base_vr && dc && dc->yf && tcc_ir_yf_alias_apart(dc->yf, e->base_vr, store_base_vr)) {
       dc->yf_hits++;
       continue;
@@ -781,6 +951,47 @@ static void iload_kill_for_store(GLoadState *st, int32_t store_base_vr, int stor
       k--;
     }
   }
+}
+
+/* `B <- v STORE_INDEXED idx` makes v the value a later LOAD_INDEXED of the same
+ * (B, idx, scale, width) reads: track it as that load's result.  The base and
+ * index follow the LOAD_INDEXED rules (single-def index TEMP, a PARAM base
+ * with no defs); the value is a plain TEMP at a full-register width, so the
+ * reload has nothing to truncate or extend. */
+static void iload_track_stored(IRSSAOptCtx *ctx, GLoadState *st, IRQuadCompact *q, const LcseDefCounts *dc)
+{
+  TCCIRState *ir = ctx->ir;
+  IROperand base = tcc_ir_op_get_dest(ir, q);
+  IROperand src = tcc_ir_op_get_src1(ir, q);
+  IROperand idx = tcc_ir_op_get_src2(ir, q);
+  IROperand sc = tcc_ir_op_get_scale(ir, q);
+  int32_t base_vr = irop_get_vreg(base);
+  int32_t svr = irop_get_vreg(src);
+  int btype = irop_get_btype(base);
+  if (base.tag != IROP_TAG_VREG || base.is_lval || irop_is_local(base) || base_vr < 0 ||
+      tcc_ir_access_is_volatile(ir, base))
+    return;
+  int bt = TCCIR_DECODE_VREG_TYPE(base_vr);
+  if (bt == TCCIR_VREG_TYPE_PARAM ? !lcse_base_stable(dc, base_vr)
+                                  : (bt != TCCIR_VREG_TYPE_TEMP && bt != TCCIR_VREG_TYPE_VAR))
+    return;
+  if (btype != IROP_BTYPE_INT32 && btype != IROP_BTYPE_FLOAT32)
+    return;
+  if (src.tag != IROP_TAG_VREG || src.is_lval || svr < 0 || TCCIR_DECODE_VREG_TYPE(svr) != TCCIR_VREG_TYPE_TEMP ||
+      irop_get_btype(src) != btype)
+    return;
+  if (!irop_is_immediate(sc))
+    return;
+  int32_t idx_vr = -1;
+  if (!irop_is_immediate(idx)) {
+    idx_vr = irop_get_vreg(idx);
+    if (idx_vr < 0 || TCCIR_DECODE_VREG_TYPE(idx_vr) != TCCIR_VREG_TYPE_TEMP || idx.is_lval ||
+        irop_is_local(idx) || irop_is_llocal(idx))
+      return;
+    if (ssa_opt_def_total(ssa_opt_vinfo(ctx, idx_vr)) != 1)
+      return;
+  }
+  iload_track(st, base_vr, idx_vr < 0 ? irop_get_imm32(idx) : 0, idx_vr, irop_get_imm32(sc), btype, 0, svr, 0);
 }
 
 /* Stack provenance of an ILoadEntry base, for the case
@@ -1079,6 +1290,193 @@ typedef struct GLoadWork {
   GLoadState *state;
 } GLoadWork;
 
+/* A STORE_INDEXED straight off a named global with a variable index writes
+ * that object and no other: indexing past it is undefined, and
+ * global_base_share, which re-bases a store onto a neighbour, only ever emits
+ * constant indices (licm's glh_addr_confined_sym makes the same argument).
+ * Returns the symbol, or NULL when the store cannot be placed. */
+static Sym *lcse_addr_confined(IRSSAOptCtx *ctx, IROperand addr, int saw_var, int depth)
+{
+  TCCIRState *ir = ctx->ir;
+  if (irop_get_tag(addr) == IROP_TAG_SYMREF && !addr.is_lval && !irop_is_local(addr)) {
+    if (!saw_var)
+      return NULL;
+    IRPoolSymref *sr = irop_get_symref_ex(ir, addr);
+    if (!sr || !sr->sym || sr->sym->a.weak || (sr->sym->type.t & VT_VOLATILE))
+      return NULL;
+    return sr->sym;
+  }
+  if (depth <= 0 || addr.tag != IROP_TAG_VREG || addr.is_lval)
+    return NULL;
+  int32_t vr = irop_get_vreg(addr);
+  if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+    return NULL;
+  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
+  if (!vi || vi->def_count != 1 || vi->def_instr < 0)
+    return NULL;
+  IRQuadCompact *dq = &ir->compact_instructions[vi->def_instr];
+  IROperand s1 = tcc_ir_op_get_src1(ir, dq);
+  if (dq->op == TCCIR_OP_ASSIGN)
+    return lcse_addr_confined(ctx, s1, saw_var, depth - 1);
+  if (dq->op != TCCIR_OP_ADD && dq->op != TCCIR_OP_SUB)
+    return NULL;
+  IROperand s2 = tcc_ir_op_get_src2(ir, dq);
+  if (dq->op == TCCIR_OP_ADD && !(irop_get_tag(s1) == IROP_TAG_SYMREF && !s1.is_lval) &&
+      irop_get_tag(s2) == IROP_TAG_SYMREF && !s2.is_lval)
+    return lcse_addr_confined(ctx, s2, saw_var || !irop_is_immediate(s1), depth - 1);
+  return lcse_addr_confined(ctx, s1, saw_var || !irop_is_immediate(s2), depth - 1);
+}
+
+/* A store whose address is a named global plus a VARIABLE displacement
+ * (`G[i] = v`, `G[i].f = v`) writes that object and no other: indexing past it
+ * is undefined, and global_base_share, which re-bases a store onto a
+ * neighbour, only ever adds constants -- licm's glh_addr_confined_sym makes
+ * the same argument.  Returns the symbol, or NULL when the store cannot be
+ * placed. */
+static Sym *lcse_indexed_store_sym(IRSSAOptCtx *ctx, IRQuadCompact *q)
+{
+  TCCIRState *ir = ctx->ir;
+  IROperand d = tcc_ir_op_get_dest(ir, q);
+  if (q->op == TCCIR_OP_STORE_INDEXED) {
+    IROperand ix = tcc_ir_op_get_src2(ir, q);
+    return lcse_addr_confined(ctx, d, !irop_is_immediate(ix), 4);
+  }
+  if (q->op == TCCIR_OP_STORE && d.is_lval && d.tag == IROP_TAG_VREG && !irop_is_local(d)) {
+    d.is_lval = 0;
+    return lcse_addr_confined(ctx, d, 0, 4);
+  }
+  return NULL;
+}
+
+/* A join (a block with a predecessor other than its immediate dominator)
+ * used to drop every tracked fact.  The global-scalar facts -- an available
+ * load of G, a store to G -- survive it when no path from the immediate
+ * dominator to the join can change G: then every way in still sees the value
+ * the dominator's end state records.  The paths' blocks are those that reach
+ * the join without passing the dominator; their instructions are judged by the
+ * same rules the walk applies: calls and other unmodelled effects clobber
+ * everything, a direct store to a global clobbers that symbol, any other
+ * store that may reach a global clobbers all of them, and a copy into a vreg
+ * forgets the facts that vreg carries.  The stack/indirect facts are still
+ * dropped.  Returns 0 when the region is too large to look at (or loops back
+ * into the join), and the caller drops everything as before. */
+#define LCSE_JOIN_MAX_BLOCKS 48
+static int lcse_join_on(void)
+{
+  static int on = -1;
+  if (on < 0)
+    on = !tcc_ir_opt_pass_disabled("ssa:load_cse_join");
+  return on;
+}
+static int lcse_join_filter_globals(IRSSAOptCtx *ctx, int b, GLoadState *st)
+{
+  TCCIRState *ir = ctx->ir;
+  IRCFG *cfg = ctx->cfg;
+  IRBasicBlock *bb = &cfg->blocks[b];
+  int idom = bb->idom;
+  int region[LCSE_JOIN_MAX_BLOCKS], nr = 0;
+  if (idom < 0 || (st->count == 0 && st->gscount == 0))
+    return 0;
+  for (int pi = 0; pi < bb->num_preds; pi++)
+    if (tcc_ir_cfg_dominates(cfg, b, bb->preds[pi]))
+      return 0; /* a back edge: the join's own body runs again before it */
+  /* backward from the join's predecessors to the dominator */
+  for (int pi = 0; pi < bb->num_preds; pi++) {
+    int p = bb->preds[pi];
+    if (p == idom)
+      continue;
+    int seen = 0;
+    for (int k = 0; k < nr; k++)
+      seen |= region[k] == p;
+    if (seen)
+      continue;
+    if (nr == LCSE_JOIN_MAX_BLOCKS)
+      return 0;
+    region[nr++] = p;
+  }
+  for (int r = 0; r < nr; r++) {
+    IRBasicBlock *rb = &cfg->blocks[region[r]];
+    if (!tcc_ir_cfg_dominates(cfg, idom, region[r]))
+      return 0; /* unreachable from the dominator side: give up */
+    for (int pi = 0; pi < rb->num_preds; pi++) {
+      int p = rb->preds[pi];
+      if (p == idom || p == b)
+        continue;
+      int seen = 0;
+      for (int k = 0; k < nr; k++)
+        seen |= region[k] == p;
+      if (seen)
+        continue;
+      if (nr == LCSE_JOIN_MAX_BLOCKS)
+        return 0;
+      region[nr++] = p;
+    }
+  }
+  for (int r = 0; r < nr && (st->count || st->gscount); r++) {
+    IRBasicBlock *rb = &cfg->blocks[region[r]];
+    for (int i = rb->start_idx; i < rb->end_idx; i++) {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      if (ir_op_has(q->op, IR_HZ_CALL | IR_HZ_NONLOCAL | IR_HZ_UPDATES_SRC | IR_HZ_ASM | IR_HZ_CHAIN) ||
+          q->op == TCCIR_OP_BLOCK_COPY) {
+        st->count = 0;
+        st->gscount = 0;
+        break;
+      }
+      if (!irop_config[q->op].has_dest)
+        continue;
+      IROperand dest = tcc_ir_op_get_dest(ir, q);
+      int writes = ir_op_has(q->op, IR_HZ_MEM_WRITE) || dest.is_lval;
+      if (!writes) {
+        int32_t dvr = irop_get_vreg(dest);
+        if (dvr >= 0) {
+          gload_remove_vr(st, dvr);
+          gstore_remove_vr(st, dvr);
+        }
+        continue;
+      }
+      if (dest.tag == IROP_TAG_STACKOFF || irop_is_local(dest))
+        continue; /* a frame write never reaches a global */
+      if (q->op == TCCIR_OP_STORE && !dest.is_lval) {
+        /* a value copy into a VAR/TEMP, not a memory write */
+        int32_t dvr = irop_get_vreg(dest);
+        if (dvr >= 0) {
+          gload_remove_vr(st, dvr);
+          gstore_remove_vr(st, dvr);
+        }
+        continue;
+      }
+      Sym *isym = lcse_indexed_store_sym(ctx, q);
+      if (isym) {
+        for (int k = 0; k < st->count; k++)
+          if (st->entries[k].sym == isym)
+            st->entries[k--] = st->entries[--st->count];
+        for (int k = 0; k < st->gscount; k++)
+          if (st->gstores[k].sym == isym)
+            st->gstores[k--] = st->gstores[--st->gscount];
+        continue;
+      }
+      if (q->op == TCCIR_OP_STORE && irop_is_sym(dest) && dest.is_lval) {
+        IRPoolSymref *sref = irop_get_symref_ex(ir, dest);
+        if (sref && sref->sym) {
+          for (int k = 0; k < st->count; k++)
+            if (st->entries[k].sym == sref->sym)
+              st->entries[k--] = st->entries[--st->count];
+          for (int k = 0; k < st->gscount; k++)
+            if (st->gstores[k].sym == sref->sym)
+              st->gstores[k--] = st->gstores[--st->gscount];
+          continue;
+        }
+      }
+      st->count = 0;
+      st->gscount = 0;
+      break;
+    }
+  }
+  return 1;
+}
+
 static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
                                const uint8_t *reachable, GLoadState *st_init,
                                int b_init)
@@ -1106,11 +1504,19 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
   for (;;) {
   IRBasicBlock *bb = &cfg->blocks[b];
 
-  /* a non-dominator pred (back-edge/cross-edge) can modify tracked memory: drop ALL state incl available-LOAD caches */
+  /* a non-dominator pred (back-edge/cross-edge) can modify tracked memory: drop ALL state incl available-LOAD caches
+   * -- except the global facts no path from the dominator can change (lcse_join_filter_globals) */
   for (int pi = 0; pi < bb->num_preds; pi++) {
     if (reachable && !reachable[bb->preds[pi]])
       continue;
     if (bb->preds[pi] != bb->idom) {
+      if (lcse_join_on() && lcse_join_filter_globals(ctx, b, st)) {
+        st->scount = 0;
+        st->tvcount = 0;
+        st->ilcount = 0;
+        st->vscount = 0;
+        break;
+      }
       st->count = 0;
       st->scount = 0;
       st->gscount = 0;
@@ -1350,15 +1756,16 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
               store_to_stack = 1;
           }
 
+          int store_nonptr = irop_access_alias_ptr(dest);
           if (store_to_stack)
             iload_kill_for_stack_store(ctx, st, store_base_vr, store_lo, store_hi);
           else if (can_check)
-            iload_kill_for_store(st, store_base_vr, store_lo, store_hi, (LcseDefCounts *)dc);
+            iload_kill_for_store(st, store_base_vr, store_lo, store_hi, (LcseDefCounts *)dc, store_nonptr);
           else if (dc->yf && dest.tag == IROP_TAG_VREG && store_base_vr >= 0 &&
                    (dest.is_lval || q->op == TCCIR_OP_STORE_INDEXED))
-            iload_keep_apart(st, store_base_vr, (LcseDefCounts *)dc); /* -fyasc-facts */
+            iload_keep_apart(st, store_base_vr, (LcseDefCounts *)dc, store_nonptr); /* -fyasc-facts */
           else
-            st->ilcount = 0;
+            iload_kill_unplaced(st, store_nonptr);
         }
       }
 
@@ -1464,7 +1871,14 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         if (eff_off != INT_MIN) {
           if (!ctx->no_stack_fwd) {
             IROperand src = tcc_ir_op_get_src1(ir, q);
-            int store_btype = irop_get_btype(dest);
+            /* A STORE_INDEXED writes through the address in dest: the stored
+             * value's type gives the store width, as codegen's STRB/STRH/STR
+             * selection and byte_store_merge take it; dest's type is the fused
+             * address's, always a word.  Tracking a byte store as a word let a
+             * wider read be answered with the byte
+             * (bug_load_cse_wide_after_byte_store). */
+            int store_btype = q->op == TCCIR_OP_STORE_INDEXED ? irop_get_btype(src)
+                                                               : irop_get_btype(dest);
             int32_t svr = irop_get_vreg(src);
             /* Plain value sources only, as above: `*T <- *U` stores *U. */
             if (svr >= 0 && src.tag == IROP_TAG_VREG && !src.is_lval &&
@@ -1472,8 +1886,12 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
               sstore_track_vr(st, eff_off, store_btype, svr, store_base);
             else if (irop_is_immediate(src))
               sstore_track_imm(st, eff_off, store_btype, src, store_base);
-            else
+            else {
+              /* opaque value: the slot changes over the store's width, so drop
+               * every entry overlapping it, as the StackLoc branch does */
+              sstore_invalidate_overlap(st, eff_off, store_btype);
               sstore_remove_offset(st, eff_off);
+            }
           }
           continue;
         }
@@ -1508,6 +1926,15 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
                   st->tvstores[kk] = st->tvstores[--st->tvcount];
                   kk--;
                 }
+              }
+              Sym *isym = lcse_indexed_store_sym(ctx, q);
+              if (isym) {
+                /* `G[i].f = v` through a computed pointer: only G changes */
+                for (int k = 0; k < st->count; k++)
+                  if (st->entries[k].sym == isym)
+                    st->entries[k--] = st->entries[--st->count];
+                gstore_remove_sym(st, isym);
+                continue;
               }
               st->count = 0;
               st->scount = 0;
@@ -1569,6 +1996,11 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
             int32_t svr = irop_get_vreg(sval);
             if (irop_is_immediate(sval)) {
               gstore_track_imm(st, sref->sym, sref->addend, store_btype, sval);
+            } else if (svr >= 0 && sval.tag == IROP_TAG_VREG && !sval.is_lval &&
+                       TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_PARAM && lcse_base_stable(dc, svr)) {
+              /* a parameter never redefined holds one value for the whole body
+               * (lout's `zz_hold = x; ... zz_hold->type`) */
+              gstore_track_vr(st, sref->sym, sref->addend, store_btype, svr);
             } else if (svr >= 0 && TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_TEMP &&
                        sval.tag == IROP_TAG_VREG && !sval.is_lval) {
               /* stored vreg defined by `ASSIGN #imm`: track the imm (folds downstream; cprop/fold refuse cross-block vreg resolution) */
@@ -1600,6 +2032,15 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
             gstore_remove_sym(st, sref->sym);
           }
         }
+      } else if (lcse_indexed_store_sym(ctx, q)) {
+        /* `G[i] = v`: only G's facts go (dijkstra's rgnNodes[i].iDist store
+         * used to make it reload its global loop counter) */
+        Sym *isym = lcse_indexed_store_sym(ctx, q);
+        for (int k = 0; k < st->count; k++)
+          if (st->entries[k].sym == isym)
+            st->entries[k--] = st->entries[--st->count];
+        gstore_remove_sym(st, isym);
+        st->tvcount = 0;
       } else {
         st->count = 0;
         st->scount = 0;
@@ -1608,9 +2049,11 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         /* -fyasc-facts: a store through a parameter or variable keeps the
            loads an exclusive parameter keeps apart from it */
         if (dc->yf && dest.tag == IROP_TAG_VREG && (dest.is_lval || q->op == TCCIR_OP_STORE_INDEXED))
-          iload_keep_apart(st, irop_get_vreg(dest), (LcseDefCounts *)dc);
+          iload_keep_apart(st, irop_get_vreg(dest), (LcseDefCounts *)dc, irop_access_alias_ptr(dest));
         else
-          st->ilcount = 0;
+          iload_kill_unplaced(st, irop_access_alias_ptr(dest));
+        if (q->op == TCCIR_OP_STORE_INDEXED)
+          iload_track_stored(ctx, st, q, dc);
       }
       continue;
     }
@@ -1627,7 +2070,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
           st->scount = 0;
           st->gscount = 0;
           st->tvcount = 0;
-          st->ilcount = 0;
+          iload_kill_unplaced(st, irop_access_alias_ptr(qdest));
           /* vslot survives: a non-address-taken local can't be the pointee of an arbitrary `*T` write */
           continue;
         }
@@ -1732,6 +2175,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
       int il_scale = irop_get_imm32(idx_sc);
       int il_btype = irop_get_btype(idx_dest);
       int il_sx = lcse_sx(idx_dest);
+      int il_ptr_obj = irop_access_alias_ptr(idx_base);
 
       /* forward a tracked stack store into a LOAD_INDEXED whose base resolves to LEA(StackLoc[N]) (scale-0 byte-offset form; helper enforces scale==0, const idx) */
       if (!ctx->no_stack_fwd) {
@@ -1788,12 +2232,13 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         tcc_ir_set_src1(ir, i, new_src);
         tcc_ir_set_src2_none(ir, i);
         iload_track_ex(st, il_base_vr, il_base_is_stack, il_base_off, il_idx,
-                       il_idx_vr, il_scale, il_btype, il_sx, il_dest_vr);
+                       il_idx_vr, il_scale, il_btype, il_sx, il_dest_vr,
+                       il_ptr_obj && st->iloads[found].ptr_obj);
         changes++;
         continue;
       }
       iload_track_ex(st, il_base_vr, il_base_is_stack, il_base_off, il_idx,
-                     il_idx_vr, il_scale, il_btype, il_sx, il_dest_vr);
+                     il_idx_vr, il_scale, il_btype, il_sx, il_dest_vr, il_ptr_obj);
       continue;
     }
 
@@ -1881,11 +2326,13 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
             q->op = TCCIR_OP_ASSIGN;
             tcc_ir_set_src1(ir, i, new_src);
             tcc_ir_set_src2_none(ir, i);
-            iload_track(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx, dest_vr);
+            iload_track(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx, dest_vr,
+                        irop_access_alias_ptr(src1) && st->iloads[found].ptr_obj);
             changes++;
             continue;
           }
-          iload_track(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx, dest_vr);
+          iload_track(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx, dest_vr,
+                      irop_access_alias_ptr(src1));
         }
       }
     }

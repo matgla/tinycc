@@ -40,7 +40,18 @@ void pin_call_arg_temp_slot(const SValue *sv)
 {
   int r = sv->r & VT_VALMASK;
   if ((r == VT_LOCAL || r == VT_LLOCAL) && VR_IS_TEMP_LOCAL(sv->vr))
+  {
     pending_call_temp_slots |= 1u << VR_TEMP_LOCAL_IDX(sv->vr);
+    return;
+  }
+  /* A temp slot named only by its offset (a complex conversion's result,
+   * whose element stores address the slot directly): pinned all the same,
+   * or the next argument's conversion reused it (`f(5 + 6i, 6 + 7i)` with
+   * _Complex long long parameters passed 6 + 7i twice). */
+  if (r == VT_LOCAL && (sv->r & VT_LVAL) && !(sv->r & VT_SYM))
+    for (int i = 0; i < nb_temp_local_vars; i++)
+      if (arr_temp_local_vars[i].location == (int)sv->c.i)
+        pending_call_temp_slots |= 1u << i;
 }
 
 int get_temp_local_var(int size, int align, int *vr_out)

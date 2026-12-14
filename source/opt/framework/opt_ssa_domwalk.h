@@ -39,6 +39,7 @@ typedef struct {
   void (*reset)(void *state, int watermark);
   int  (*enter)(IRSSAOptCtx *ctx, int block, void *state);
   int  (*visit)(IRSSAOptCtx *ctx, int block, void *state);
+  int  children_in_order; /* visit dominator children in dom_children order (default: reversed) */
 } OptSSADomWalk;
 
 typedef struct {

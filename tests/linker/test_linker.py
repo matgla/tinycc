@@ -1700,10 +1700,9 @@ def test_segment_sizes_stop_at_file_contents():
     in it (zero fill over the .text after the vector table)."""
     obj = _compile_to_object("15_segment_sizes", "sections")
     elf = BUILD_DIR / "sections" / "15_segment_sizes.elf"
-    # linked as tests/ir_tests/qemu/mps2-an505 links (no -static: with it the
-    # orphan .got lands after .bss in .data's segment, docs/bugs/
-    # linker_static_got_after_bss.md)
-    extra = ["-Wl,-oformat=elf32-littlearm", "-T", str(LINKER_DIR / "sections" / "15_segment_sizes.ld")]
+    # -static: the orphan .got must not land after .bss in .data's segment,
+    # where its file offset was .bss's and a loader put its bytes at .bss
+    extra = ["-static", "-Wl,-oformat=elf32-littlearm", "-T", str(LINKER_DIR / "sections" / "15_segment_sizes.ld")]
     result = _link(ROOT, [obj], elf, extra)
     assert result.returncode == 0, f"link failed: {result.cmd}\n{result.stdout}\n{result.stderr}"
     loads = _readelf_loads(elf)
@@ -1717,6 +1716,17 @@ def test_segment_sizes_stop_at_file_contents():
         )
         assert filesz == file_end - vaddr, f"PT_LOAD at {vaddr:#x}: p_filesz {filesz:#x}, file contents end {file_end:#x}"
         assert memsz == end - vaddr, f"PT_LOAD at {vaddr:#x}: p_memsz {memsz:#x}, sections end {end:#x}"
+    # a section with file contents sits in its segment's file image at the
+    # same distance from the start as in memory
+    phdrs = subprocess.run([READELF, "-lW", str(elf)], stdout=subprocess.PIPE, text=True, errors="replace").stdout
+    for m in re.finditer(r"^\s*LOAD\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x[0-9a-f]+\s+0x([0-9a-f]+)", phdrs, re.M):
+        offset, vaddr, filesz = (int(g, 16) for g in m.groups())
+        for s in sections:
+            addr = int(s["addr"], 16)
+            if s["type"] != "NOBITS" and vaddr <= addr < vaddr + filesz:
+                assert int(s["off"], 16) - offset == addr - vaddr, (
+                    f"{s['name']} at {addr:#x}: file offset {s['off']}, segment {offset:#x} at {vaddr:#x}"
+                )
     # what a loader writes at the load addresses must not overlap
     images = sorted((paddr, paddr + memsz) for _, paddr, _, memsz in loads if memsz)
     for (a0, a1), (b0, b1) in zip(images, images[1:]):

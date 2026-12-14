@@ -53,6 +53,7 @@ int tcc_ir_opt_alloca_load_fwd(struct TCCIRState *ir);
 
 /* Unconditional self-call before any return path never returns: collapse body to `b .`. */
 int tcc_ir_opt_infinite_self_recursion(struct TCCIRState *ir, struct Sym *func_sym);
+int tcc_ir_opt_tail_recursion(struct TCCIRState *ir, struct Sym *func_sym);
 
 /* Sets ir->noreturn = 1 when every RETURN is gone after DCE past a noreturn call, so codegen omits the epilogue. */
 int tcc_ir_opt_noreturn_call_epilogue_suppress(struct TCCIRState *ir);
@@ -138,6 +139,8 @@ int tcc_ir_opt_cmp_hi_only(struct TCCIRState *ir);
 /* `CMP imm, reg` -> `CMP reg, imm` with the condition mirrored on every flag
  * reader, so the constant reaches `cmp`'s immediate slot instead of a `mov`. */
 int tcc_ir_opt_cmp_imm_swap(struct TCCIRState *ir);
+/* `CMP x,#C` with C unencodable but C+1/C-1 encodable: move it and the readers' relation. */
+int tcc_ir_opt_cmp_imm_adjust(struct TCCIRState *ir);
 /* Delete a CMP whose flags a dominating identical CMP already left in place. */
 int tcc_ir_opt_redundant_cmp(struct TCCIRState *ir);
 
@@ -398,6 +401,12 @@ int tcc_ir_vreg_index_defs(struct TCCIRState *ir, int32_t vreg);
 int tcc_ir_vreg_coalesced(struct TCCIRState *ir, int32_t vreg);
 
 /* Inserts a quad before an index, renumbering jump + switch-table targets. */
+/* x86_64: a reduction loop over an int/short/char array becomes an SSE2
+ * helper call (opt/flat/loop/sum_idiom.c); 0 elsewhere */
+int tcc_ir_opt_x86_sum_idiom(struct TCCIRState *ir);
+/* x86_64: counted loops get an SSE2 vector loop in front
+ * (opt/flat/loop/vectorize.c); 0 elsewhere */
+int tcc_ir_opt_x86_vectorize(struct TCCIRState *ir);
 int tcc_ir_insert_instructions_before(struct TCCIRState *ir, int before_idx, struct IRQuadCompact *new_q, int count);
 int tcc_ir_insert_instruction_before(struct TCCIRState *ir, int before_idx, struct IRQuadCompact *new_q);
 

@@ -23,6 +23,122 @@
 
 #include "gen_priv.h"
 
+#if LDOUBLE_SIZE == 16
+/* Replace vtop (a long double) with a new 16-byte temp holding it.  The temp
+ * stays on the value stack: a temp no entry refers to is reused. */
+static int x87_spill(int *vr)
+{
+  SValue dst;
+  int loc = get_temp_local_var(16, 16, vr);
+  memset(&dst, 0, sizeof(dst));
+  dst.type.t = VT_LDOUBLE;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = *vr;
+  dst.c.i = loc;
+  vpushv(&dst);
+  vswap();
+  vstore();
+  vpop();
+  vpushv(&dst);
+  return loc;
+}
+
+/* IEEE class of an x87 constant (the host's long double is the same
+ * format): 0 NaN, 1 infinite, 2 normal, 3 subnormal, 4 zero; *neg its sign. */
+static int x87_const_class(long double v, int *neg)
+{
+  unsigned char b[16];
+  uint64_t man;
+  unsigned se;
+  memset(b, 0, sizeof b);
+  memcpy(b, &v, 10);
+  memcpy(&man, b, 8);
+  se = b[8] | (unsigned)b[9] << 8;
+  if (neg)
+    *neg = (se & 0x8000) != 0;
+  se &= 0x7FFF;
+  if (se == 0x7FFF)
+    return (man << 1) ? 0 : 1;
+  if (se == 0)
+    return man ? 3 : 4;
+  return 2;
+}
+
+static int x87_const_operand(SValue *sv)
+{
+  return TYPE_IS_X87_LDOUBLE(sv->type.t) && (sv->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(sv->r & VT_SYM);
+}
+
+/* Replace vtop (an x87 long double) with its biased exponent, an int. */
+static void gen_x87_exponent(void)
+{
+  CType us;
+  int vr, loc = x87_spill(&vr);
+  us.t = VT_SHORT | VT_UNSIGNED, us.ref = NULL;
+  vset(&us, VT_LOCAL | VT_LVAL, loc + 8);
+  vtop->vr = vr;
+  vswap();
+  vpop();
+  vpushi(0x7FFF);
+  gen_op('&');
+}
+
+/* fabsl (copysign = 0: vtop the value) or copysignl (vtop[-1] the magnitude,
+ * vtop the sign source) of an x87 long double, whose sign is bit 15 of the
+ * 16-bit word at +8: rewritten in memory, no precision lost to a double
+ * helper.  Leaves the long double result. */
+static void gen_x87_sign(int copysign)
+{
+  CType ld, us;
+  int svr = 0, sloc = 0, mvr, mloc;
+  ld.t = VT_LDOUBLE, ld.ref = NULL;
+  us.t = VT_SHORT | VT_UNSIGNED, us.ref = NULL;
+  gen_cast(&ld);
+  if (copysign)
+  {
+    vswap();
+    gen_cast(&ld);
+    vswap();
+    if (is_const_for_folding(&vtop[-1]) && is_const_for_folding(&vtop[0]))
+    {
+      long double r = copysignl(vtop[-1].c.ld, vtop[0].c.ld);
+      vpop();
+      vtop->c.ld = r;
+      return;
+    }
+    sloc = x87_spill(&svr); /* [mag S] */
+    vswap();                /* [S mag] */
+  }
+  else if (is_const_for_folding(vtop))
+  {
+    vtop->c.ld = fabsl(vtop->c.ld);
+    return;
+  }
+  mloc = x87_spill(&mvr); /* [S] M */
+  vset(&us, VT_LOCAL | VT_LVAL, mloc + 8);
+  vtop->vr = mvr;
+  vset(&us, VT_LOCAL | VT_LVAL, mloc + 8);
+  vtop->vr = mvr;
+  vpushi(0x7FFF);
+  gen_op('&');
+  if (copysign)
+  {
+    vset(&us, VT_LOCAL | VT_LVAL, sloc + 8);
+    vtop->vr = svr;
+    vpushi(0x8000);
+    gen_op('&');
+    gen_op('|');
+  }
+  vstore();
+  vpop();
+  if (copysign)
+  {
+    vswap();
+    vpop();
+  }
+}
+#endif
+
 /* Byte-swap vtop, converted to the unsigned integer of `size` bytes (2, 4 or
    8): the __builtin_bswap16/32/64 lowering, also used for the members of a
    scalar_storage_order("big-endian") aggregate. */
@@ -100,24 +216,38 @@ void gen_bswap(int size)
     }
     else
     {
+      CType uint32_type;
+      uint32_type.t = VT_INT | VT_UNSIGNED;
+      uint32_type.ref = NULL;
+      if (size == 2 && tcc_machine_has_bit_ops())
+      {
+        /* bswap16: REV then >> 16.  The two low bytes come back swapped and
+           whatever sat above them is shifted out, so the operand needs no
+           zero-extension first (a 64-bit one only gives up its low word) and
+           the result is a zero-extended halfword by construction -- no uxth
+           on either side. */
+        if ((vtop->type.t & VT_BTYPE) == VT_LLONG)
+          gen_cast(&uint32_type);
+        else
+        {
+          gv(RC_INT);
+          vtop->type = uint32_type;
+        }
+        gen_bitop1(TCCIR_OP_REV);
+        vpushi(16);
+        gen_op(TOK_SHR);
+        vtop->type = result_type;
+        return;
+      }
+
       /* Cast to appropriate unsigned type */
       gen_cast(&result_type);
 
       if (size == 2)
       {
         /* bswap16: widen to 32 bits first, then swap. */
-        CType uint32_type;
-        uint32_type.t = VT_INT | VT_UNSIGNED;
-        uint32_type.ref = NULL;
         gen_cast(&uint32_type);
 
-        if (tcc_machine_has_bit_ops())
-        {
-          /* REV16 swaps the bytes inside each halfword, so the swapped value
-             of the zero-extended input already sits in the low halfword. */
-          gen_bitop1(TCCIR_OP_REV16);
-        }
-        else
         {
           /* Call __bswapsi2 library function using IR */
           gen_builtin_libcall(TOK___bswapsi2, 1, VT_INT | VT_UNSIGNED);
@@ -141,9 +271,27 @@ void gen_bswap(int size)
       }
       else
       {
-        /* bswap64: emit as library call (complex on 32-bit ARM) */
-        /* Call __bswapdi3 library function using IR */
-        gen_builtin_libcall(TOK___bswapdi3, 1, VT_LLONG | VT_UNSIGNED);
+#if PTR_SIZE == 4
+        if (tcc_machine_has_bit_ops())
+        {
+          /* bswap64 on a 32-bit core: one REV64 -- the backend's two REVs
+             straight on the register pairs (no split and PACK64 for the
+             allocator to give a pair of its own), no __bswapdi3 call. */
+          SValue dest;
+          svalue_init(&dest);
+          dest.type = result_type;
+          dest.r = 0;
+          dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+          tcc_ir_set_llong_type(tcc_state->ir, dest.vr);
+          tcc_ir_put(tcc_state->ir, TCCIR_OP_REV64, vtop, NULL, &dest);
+          vtop->type = result_type;
+          vtop->vr = dest.vr;
+          vtop->r = 0;
+          vtop->c.i = 0;
+        }
+        else
+#endif
+          gen_builtin_libcall(TOK___bswapdi3, 1, VT_LLONG | VT_UNSIGNED);
       }
     }
   }
@@ -164,6 +312,13 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
 
     /* See an inlined parameter that was bound to a constant arg through. */
     inline_subst_const_arg(vtop);
+#if LDOUBLE_SIZE == 16
+    if (tok1 == TOK_builtin_fabsl)
+    {
+      gen_x87_sign(0);
+      break;
+    }
+#endif
 
     /* The parameter type of the builtin decides the conversion: fabs/fabsl
      * take a double, fabsf a float.  Converting before anything else means an
@@ -242,6 +397,10 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
   case TOK_builtin_copysignl:
   {
     parse_builtin_params(0, "ee");
+#if LDOUBLE_SIZE == 16
+    gen_x87_sign(1);
+    break;
+#endif
 
     if (is_const_for_folding(&vtop[-1]) && is_const_for_folding(&vtop[0]))
     {
@@ -249,8 +408,11 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
       double sgn = get_const_double(&vtop[0]);
       double res = copysign(mag, sgn);
       vtop--;
-      vtop->c.ld = res;
-      vtop->type.t = VT_LDOUBLE;
+      vtop->type.t = VT_LDOUBLE_T;
+      if (VT_LDOUBLE_T == VT_LDOUBLE)
+        vtop->c.ld = res;
+      else
+        vtop->c.d = res;
       vtop->r = VT_CONST;
       break;
     }
@@ -277,7 +439,7 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
       gen_cast(&dt);
     }
 
-    gen_builtin_libcall(TOK___copysign, 2, VT_LDOUBLE);
+    gen_builtin_libcall(TOK___copysign, 2, VT_LDOUBLE_T);
     break;
   }
 
@@ -290,6 +452,22 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
 
     /* See an inlined parameter that was bound to a constant arg through. */
     inline_subst_const_arg(vtop);
+#if LDOUBLE_SIZE == 16
+    if (x87_const_operand(vtop))
+    {
+      int cls = x87_const_class(vtop->c.ld, NULL);
+      vtop--;
+      vpushi(cls >= 2);
+      break;
+    }
+    if (TYPE_IS_X87_LDOUBLE(vtop->type.t) && tok1 == TOK_builtin_isfinite)
+    {
+      gen_x87_exponent();
+      vpushi(0x7FFF);
+      gen_op(TOK_NE);
+      break;
+    }
+#endif
 
     int bt = vtop->type.t & VT_BTYPE;
     if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM) &&
@@ -355,6 +533,21 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
 
     /* See an inlined parameter that was bound to a constant arg through. */
     inline_subst_const_arg(vtop);
+#if LDOUBLE_SIZE == 16
+    if (x87_const_operand(vtop))
+    {
+      int neg, cls = x87_const_class(vtop->c.ld, &neg);
+      vtop--;
+      vpushi(cls == 1 ? (neg ? -1 : 1) : 0);
+      break;
+    }
+    if (TYPE_IS_X87_LDOUBLE(vtop->type.t))
+    {
+      /* glibc's isinfl: -1, 1 or 0 */
+      gen_builtin_libcall(tok_alloc_const("isinfl"), 1, VT_INT);
+      break;
+    }
+#endif
 
     int bt = vtop->type.t & VT_BTYPE;
     if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM) &&
@@ -427,6 +620,28 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
 
     int is_float = (tok1 == TOK_builtin_fmaxf || tok1 == TOK_builtin_fminf);
     int is_max = (tok1 == TOK_builtin_fmax || tok1 == TOK_builtin_fmaxf || tok1 == TOK_builtin_fmaxl);
+#if LDOUBLE_SIZE == 16
+    if (tok1 == TOK_builtin_fmaxl || tok1 == TOK_builtin_fminl)
+    {
+      /* x87: long double parameters and result (st(0)) */
+      CType ld;
+      ld.t = VT_LDOUBLE, ld.ref = NULL;
+      gen_cast(&ld);
+      vswap();
+      gen_cast(&ld);
+      vswap();
+      if (x87_const_operand(&vtop[-1]) && x87_const_operand(&vtop[0]))
+      {
+        long double x = vtop[-1].c.ld, y = vtop[0].c.ld;
+        long double r = x != x ? y : y != y ? x : is_max ? (x > y ? x : y) : (x < y ? x : y);
+        vpop();
+        vtop->c.ld = r;
+        break;
+      }
+      gen_builtin_libcall(is_max ? TOK___fmaxl : TOK___fminl, 2, VT_LDOUBLE);
+      break;
+    }
+#endif
 
     /* Both parameters are floating: convert an operand that is not (an int, a
      * long long) to the builtin's parameter type before folding or calling the
@@ -560,6 +775,25 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
 
     /* See an inlined parameter that was bound to a constant arg through. */
     inline_subst_const_arg(vtop);
+#if LDOUBLE_SIZE == 16
+    if (x87_const_operand(vtop))
+    {
+      int cls = x87_const_class(vtop->c.ld, NULL);
+      vtop--;
+      vpushi(cls == 2);
+      break;
+    }
+    if (TYPE_IS_X87_LDOUBLE(vtop->type.t))
+    {
+      /* exponent - 1 below 0x7FFE: neither 0 nor all ones */
+      gen_x87_exponent();
+      vpushi(1);
+      gen_op('-');
+      vpushi(0x7FFE);
+      gen_op(TOK_ULT);
+      break;
+    }
+#endif
 
     int bt = vtop->type.t & VT_BTYPE;
     if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM) &&
@@ -683,6 +917,16 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
     inline_subst_const_arg(vtop);
 
     int bt = vtop->type.t & VT_BTYPE;
+#if LDOUBLE_SIZE == 16
+    if (x87_const_operand(vtop))
+    {
+      const int vals[5] = {fp_nan_val, fp_inf_val, fp_normal_val, fp_subnormal_val, fp_zero_val};
+      int cls = x87_const_class(vtop->c.ld, NULL);
+      vtop--;
+      vpushi(vals[cls]);
+      break;
+    }
+#endif
     if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM) &&
         (bt == VT_FLOAT || bt == VT_DOUBLE || bt == VT_LDOUBLE))
     {

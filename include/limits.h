@@ -27,6 +27,10 @@
 # endif
 #endif
 
+/* A libc <limits.h> written by a yasc module (YasOS): every ISO limit is a
+   constexpr constant there, defined once and never #undef'd. */
+#ifndef YASC_MODULE_LIMITS_H
+
 /* Number of bits in a `char'. */
 #undef CHAR_BIT
 #define CHAR_BIT __CHAR_BIT__
@@ -112,6 +116,15 @@
 # undef ULLONG_MAX
 # define ULLONG_MAX (LLONG_MAX * 2ULL + 1ULL)
 #endif
+
+#if defined __STDC_VERSION__ && __STDC_VERSION__ >= 202311L
+/* The widest _BitInt this compiler has (C23 5.2.4.2.3): wider ones are
+   docs/bugs/bitint-wider-than-64.md */
+# undef BITINT_MAXWIDTH
+# define BITINT_MAXWIDTH 64
+#endif
+
+#endif /* YASC_MODULE_LIMITS_H */
 
 #ifndef __STRICT_ANSI__
 /* The GNU spellings of the same three. */

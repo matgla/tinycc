@@ -172,6 +172,6 @@ int main(void)
   printf("hits=%d\n", hits);
   for (int i = 0; i < 4; i++)
     printf("to%d=%s\n", i, to[i] == from[i] ? "raw" : (to[i] == ((uintptr_t)&slots[0] + (to[i] - (uintptr_t)&slots[0])) ? "thunk" : "?"));
-  printf("slot=%d\n", (int)((to[0] & ~1u) - (uintptr_t)slots) / 16);
+  printf("slot=%d\n", (int)((to[0] & ~(uintptr_t)1) - (uintptr_t)slots) / 16);
   return 0;
 }

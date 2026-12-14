@@ -16,10 +16,13 @@
 #include "opt_utils.h"
 #include "opt_du.h"
 
-/* Address-taken local VAR (appears as a LEA src1): mutable via an aliasing store, so its def-value may not hold at a later use. */
+/* Address-taken local VAR or parameter (appears as a LEA src1): mutable via an aliasing store or a callee write, so its def-value may not hold at a later use. */
 static int ir_reassoc_var_addr_taken(TCCIRState *ir, int32_t vreg)
 {
-  if (vreg < 0 || TCCIR_DECODE_VREG_TYPE(vreg) != TCCIR_VREG_TYPE_VAR)
+  if (vreg < 0)
+    return 0;
+  int32_t ty = TCCIR_DECODE_VREG_TYPE(vreg);
+  if (ty != TCCIR_VREG_TYPE_VAR && ty != TCCIR_VREG_TYPE_PARAM)
     return 0;
   int n = ir->next_instruction_index;
   for (int i = 0; i < n; i++)

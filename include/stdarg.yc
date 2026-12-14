@@ -1,0 +1,20 @@
+module stdarg;
+
+/* C23 7.16 <stdarg.h>.  va_arg is function-like, as gcc's: in yasc code its
+   type argument is written in regular C, as every regular-C macro's
+   arguments are (docs/yasc_modules.md). */
+
+#pragma yasc c_header begin
+#define va_start __builtin_va_start
+#define va_arg(ap, type) __builtin_va_arg(ap, type)
+#define va_copy __builtin_va_copy
+#define va_end __builtin_va_end
+/* glibc's libio.h tests it, and takes __gnuc_va_list for its own */
+#define _VA_LIST_DEFINED
+#define __STDC_VERSION_STDARG_H__ 202311L
+#pragma yasc c_header end
+
+export public {
+  typedef __builtin_va_list va_list;
+  typedef __builtin_va_list __gnuc_va_list;
+}

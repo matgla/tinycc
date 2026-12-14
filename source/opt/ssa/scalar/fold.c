@@ -396,14 +396,17 @@ OPT_GEN_SSA(fold_const_eval, -1) {
     case TCCIR_OP_OR:  result = v1 | v2; break;
     case TCCIR_OP_XOR: result = v1 ^ v2; break;
     case TCCIR_OP_SHL:
+      v2 = TARGET_SHIFT_COUNT(v2, 64);
       if ((uint64_t)v2 >= 64) result = 0;
       else result = (int64_t)((uint64_t)v1 << v2);
       break;
     case TCCIR_OP_SHR:
+      v2 = TARGET_SHIFT_COUNT(v2, 64);
       if ((uint64_t)v2 >= 64) result = 0;
       else result = (int64_t)((uint64_t)v1 >> v2);
       break;
     case TCCIR_OP_SAR:
+      v2 = TARGET_SHIFT_COUNT(v2, 64);
       if ((uint64_t)v2 >= 64) result = v1 >> 63;
       else result = v1 >> v2;
       break;
@@ -438,10 +441,12 @@ OPT_GEN_SSA(fold_const_eval, -1) {
     case TCCIR_OP_OR:  result = val1 | val2; break;
     case TCCIR_OP_XOR: result = val1 ^ val2; break;
     case TCCIR_OP_SHL:
+      val2 = TARGET_SHIFT_COUNT(val2, 32);
       if ((uint32_t)val2 >= 32) result = 0;
       else result = (int64_t)((uint32_t)val1 << (uint32_t)val2);
       break;
     case TCCIR_OP_SHR:
+      val2 = TARGET_SHIFT_COUNT(val2, 32);
       if ((uint32_t)val2 >= 32) result = 0;
       else result = (uint32_t)val1 >> (uint32_t)val2;
       break;
@@ -453,6 +458,7 @@ OPT_GEN_SSA(fold_const_eval, -1) {
       break;
     }
     case TCCIR_OP_SAR:
+      val2 = TARGET_SHIFT_COUNT(val2, 32);
       if ((uint32_t)val2 >= 32) result = val1 >> 31;
       else result = val1 >> val2;
       break;
@@ -1390,6 +1396,19 @@ OPT_GEN_SSA(fold_bitop1, -1) {
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(result, irop_get_btype(dest)));
 }
 
+/* rev64 of a 64-bit constant: the constant swapped (the frontend folds a
+ * literal operand; this is the one cprop turns into a constant). */
+OPT_GEN_SSA(fold_rev64, TCCIR_OP_REV64) {
+  MATCH();
+  BIND(dest);
+  BIND(src1);
+  GUARD(when(!src1.is_lval && (src1.tag == IROP_TAG_I64 || src1.tag == IROP_TAG_IMM32)));
+  const uint64_t v = src1.tag == IROP_TAG_I64 ? (uint64_t)irop_get_imm64_ex(ir, src1) : (uint64_t)(uint32_t)src1.u.imm32;
+  const uint64_t r = __builtin_bswap64(v);
+  IROperand c = irop_make_i64(-1, tcc_ir_pool_add_i64(ir, (int64_t)r), irop_get_btype(dest));
+  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(c));
+}
+
 /* ---- A 64-bit value taken apart and put back together ----------------------
  *
  * A 64-bit value the frontend or SRA keeps as two words is joined by PACK64
@@ -1804,6 +1823,7 @@ static const IRSSAOptGen fold_gens[] = {
   { TCCIR_OP_RBIT,  opt_dsl_dispatch_fold_bitop1, "fold_rbit" },
   { TCCIR_OP_REV,   opt_dsl_dispatch_fold_bitop1, "fold_rev" },
   { TCCIR_OP_REV16, opt_dsl_dispatch_fold_bitop1, "fold_rev16" },
+  OPT_GEN_ENTRY(fold_rev64, TCCIR_OP_REV64),
 };
 
 int ssa_opt_fold(IRSSAOptCtx *ctx)

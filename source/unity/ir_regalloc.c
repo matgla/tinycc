@@ -7,6 +7,7 @@
 #undef PHI_VREG_IDX
 #undef RA_EXTEND_BACKEDGE
 #undef RA_VREG_HAS_ASSIGN_IN_RANGE
+#undef TA_VREG_IDX
 #undef VREG_IDX
 #include "../ir/regalloc_post.c"
 #include "../ir/regalloc_scan.c"

@@ -13,12 +13,15 @@
 #undef precedence
 #include "../frontend/gen/expr/primary.c"
 #include "../frontend/gen/expr/unary.c"
+#undef LT_SUB_DEPTH
 #undef YASC_W1C_SLOTS
 #include "../frontend/gen/expr/yasc_errors.c"
 #undef DISCARD
 #undef ERRNAME_ERRNO
 #undef ERRNAME_EXPLICIT
 #undef ERRNAME_HASHED
+#undef EU_ERR_SHIFT
+#undef EU_PAYLOAD_MASK
 #undef MISUSE
 #include "../frontend/gen/expr/yasc_slices.c"
 #undef SV_IS_CONST

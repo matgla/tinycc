@@ -74,7 +74,7 @@ static int mtis_plain_op(TccIrOp op)
   case TCCIR_OP_SAR: case TCCIR_OP_ROR: case TCCIR_OP_CMP: case TCCIR_OP_TEST_ZERO:
   case TCCIR_OP_SETIF: case TCCIR_OP_SELECT: case TCCIR_OP_ZEXT: case TCCIR_OP_UBFX:
   case TCCIR_OP_SBFX: case TCCIR_OP_BFI: case TCCIR_OP_CLZ: case TCCIR_OP_RBIT: case TCCIR_OP_REV:
-  case TCCIR_OP_REV16: case TCCIR_OP_MLA: case TCCIR_OP_UMULL: case TCCIR_OP_SMULL:
+  case TCCIR_OP_REV16: case TCCIR_OP_REV64: case TCCIR_OP_MLA: case TCCIR_OP_UMULL: case TCCIR_OP_SMULL:
   case TCCIR_OP_UMAAL: case TCCIR_OP_PACK64: case TCCIR_OP_FUNCPARAMVAL:
   case TCCIR_OP_FUNCPARAMVOID: case TCCIR_OP_NOP:
     return 1;
@@ -211,7 +211,7 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int is_memmove_like = ir_opt_is_memcpy_or_memmove_name(name);
@@ -469,7 +469,7 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
             (sq->op == TCCIR_OP_FUNCCALLVOID || sq->op == TCCIR_OP_FUNCCALLVAL))
         {
           Sym *ms_callee = tcc_ir_op_src1_sym(ir, sq);
-          const char *ms_name = ms_callee ? get_tok_str(ms_callee->v, NULL) : NULL;
+          const char *ms_name = ir_opt_helper_table_name(ms_callee);
           int is_memset_like = ms_name && ir_opt_name_in(ms_name, "memset\0__aeabi_memset\0");
           if (is_memset_like)
           {

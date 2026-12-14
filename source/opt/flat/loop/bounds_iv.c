@@ -269,6 +269,34 @@ static int biv_same(TCCIRState *ir, IROperand a, IROperand b)
   return biv_plain_vreg(a) && biv_plain_vreg(b) && irop_get_vreg(a) == irop_get_vreg(b);
 }
 
+/* K holds Y's value in the loop [START, END]: K is Y, or a copy of it -- K's
+ * one definition in the function is `K <- Y`, on the straight line into the
+ * loop (no join between), K's address is never taken, and Y does not change
+ * from the copy to the loop's end.  -fsanitize=bounds checks `a[i]` of
+ * `int a[n]` against such a copy of n made at the function's entry, while
+ * the loop tests n itself. */
+static int biv_holds(TCCIRState *ir, IROperand k, IROperand y, int start, int end)
+{
+  if (biv_same(ir, k, y))
+    return 1;
+  if (!biv_plain_vreg(k) || biv_plain_imm(ir, y, &(int64_t){0}) || !biv_plain_vreg(y))
+    return 0;
+  int32_t kv = irop_get_vreg(k);
+  if (biv_addrtaken(ir, kv))
+    return 0;
+  int d = -1;
+  if (biv_count_defs(ir, kv, 0, ir->next_instruction_index - 1, &d) != 1 || d < 0 || d >= start)
+    return 0;
+  IRQuadCompact *dq = &ir->compact_instructions[d];
+  if ((dq->op != TCCIR_OP_ASSIGN && dq->op != TCCIR_OP_LOAD) || tcc_ir_op_dest_is_lval(ir, dq) ||
+      !biv_same(ir, tcc_ir_op_get_src1(ir, dq), y))
+    return 0;
+  for (int i = d + 1; i <= start; i++)
+    if (ir->compact_instructions[i].is_jump_target && i != start)
+      return 0;
+  return biv_count_defs(ir, irop_get_vreg(y), d + 1, end, NULL) == 0;
+}
+
 /* The CMP before the JUMPIF at J, read as `v TOK y` for the counter V
    (through a copy made in [from, J)): 1 and the CMP's index, or 0 */
 static int biv_cmp_of(TCCIRState *ir, int j, int32_t v, int from, IROperand *y, int *tok, int *cmp_idx)
@@ -397,7 +425,8 @@ static int biv_loop(TCCIRState *ir, IRLoop *loop)
     if (!biv_cmp_of(ir, j, v, start, &k, &tok, &c) || c < start)
       continue;
     int64_t kc;
-    if (!biv_same(ir, k, y) && !(y_const && biv_plain_imm(ir, k, &kc) && kc >= yc && (uint32_t)kc >= (uint32_t)yc))
+    if (!biv_holds(ir, k, y, start, end) &&
+        !(y_const && biv_plain_imm(ir, k, &kc) && kc >= yc && (uint32_t)kc >= (uint32_t)yc))
       continue;
     int verdict = -1;
     switch (tok)

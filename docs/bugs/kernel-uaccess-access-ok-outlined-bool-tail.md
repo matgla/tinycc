@@ -71,3 +71,5 @@ libs/tinycc/bin/armv8m-tcc -O2 -fno-pic -ffunction-sections -fdata-sections -DYA
 - `bug_ra_branch_thread_copy_at_join_setter.c` covers `branch_thread` join copies.
 - `bug_struct_tag_paren_defers_body.c` and `test_codegen_asm.py::test_struct_tag_declarator_keeps_body_deferred`
   cover a body with `struct T (*fp)(...)` staying deferred, so later callees inline into it.
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: needs bottom-up inlining classification in backend/generators/function.c (ir_body_is_small_predicate tier) and several backend codegen improvements (bool tails, cbz fusion in arm-thumb-call.c); no clear single fix.)

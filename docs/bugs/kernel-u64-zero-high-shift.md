@@ -26,3 +26,5 @@ allocator release the high register once zero_half64 has confirmed it.
   `tests/ir_tests/test_zero_high_shift_codegen.py` (asm shape; `expand`
   excludes push/pop from its count because of the item above)
 - `vol_*` in both: a volatile u64 local keeps both words of its store
+
+**Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: Performance with no clear fix: the dead-high-half fact must exist before allocation (regalloc.c) yet is only sound after zero_half64 and the post-allocation passes, so either the ordering or the allocator has to change.)

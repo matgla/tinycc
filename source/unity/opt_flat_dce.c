@@ -21,6 +21,7 @@
 #include "../opt/flat/dce/dead_vla.c"
 #undef USING_GLOBALS
 #include "../opt/flat/dce/infinite_self_recursion.c"
+#undef TRE_MAP
 #undef USING_GLOBALS
 #include "../opt/flat/dce/noreturn_call_epilogue.c"
 #undef USING_GLOBALS

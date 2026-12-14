@@ -363,6 +363,11 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
           expect("string constant");
         parse_init_elem(!p->sec ? EXPR_ANY : EXPR_CONST);
       }
+      /* yasc: null into a pointer that is not '?' -- a member, or a
+         static object (an automatic pointer's own is the flow check's) */
+      if (tcc_state->yasc && (type->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (p->sec || !(flags & DIF_FIRST)) &&
+          !(flags & DIF_SIZE_ONLY))
+        yasc_init_null(type, p->sec != NULL, !(flags & DIF_FIRST));
       if (!p->sec && (flags & DIF_CLEAR) /* container was already zero'd */
           && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && vtop->c.i == 0 &&
           btype_size(type->t & VT_BTYPE) /* not for fp constants */
@@ -376,11 +381,19 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
       {
         int align;
         int size = type_size(type, &align);
+        /* yasc: a member's value the lifetime check looks at (not null) */
+        const int flow_tok = tcc_state->yasc && !p->sec && !(flags & DIF_FIRST) &&
+                                     (type->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR
+                                 ? yasc_init_flow_tok(type)
+                                 : -1;
+        const int flow_from = flow_tok >= 0 ? tcc_state->ir->next_instruction_index : 0;
         /* Don't try to store empty structs (size 0) */
         if (size > 0)
           init_putv(p, type, c, vreg);
         else
           vpop(); /* pop the empty struct value */
+        if (flow_tok >= 0)
+          tcc_ir_lt_note_init_store(tcc_state->ir, flow_from, tcc_state->ir->next_instruction_index, flow_tok);
       }
     }
 }
@@ -413,6 +426,11 @@ static int type_contains_pointer(CType *type)
     {
       return 0;
     }
+    return 1;
+  }
+  /* a yasc slice: its low word is a pointer */
+  if (MAYBE_ERRUNION(tp) && type_is_slice(tp))
+  {
     return 1;
   }
   if (bt == VT_STRUCT)
@@ -487,9 +505,145 @@ ST_FUNC void free_tentative_definitions(TCCState *s1)
   s1->nb_tentative_syms = 0;
 }
 
+/* A local array of more than 256 bytes with a brace initializer: probe the
+ * initializer into a throwaway template and, when it is constant and dense
+ * enough, copy the template from .rodata instead of storing per element.
+ * 1 when it did (the initializer has been read); 0 with the token stream
+ * rewound to the initializer.  Out of line: its init_params and memcpy
+ * arguments would otherwise sit in decl_initializer_alloc's frame, which the
+ * parser's recursion through initializers stacks (no frame growth on the
+ * recursive parse path, tests/selfhost/test_parser_stack_frames.py). */
+static __attribute__((noinline)) int decl_init_template(init_params *p, CType *type, TokenString **pinit_str, int addr,
+                                                        int size, int align)
+{
+  int templated = 0;
+  TokenString *saved = *pinit_str;
+  if (!saved)
+  {
+    skip_or_save_block(&saved);
+    unget_tok(0);
+    begin_macro(saved, 1);
+    next();
+    *pinit_str = saved; /* so the no_alloc cleanup pops the macro */
+  }
+  /* Probe the initializer into a host-side template buffer under
+   * nocode_wanted (so runtime initializer expressions emit no code and
+   * the fall-back reparse stays clean).  const_probe_failed is set if any
+   * element is not a plain load-time-constant integer/pointer. */
+  unsigned char *tmpl_buf = tcc_mallocz(size);
+  init_params pp = {0};
+  pp.const_probe = 1;
+  pp.const_probe_data = tmpl_buf;
+  pp.const_probe_base = addr;
+  pp.const_probe_size = size;
+  pp.flex_array_ref = p->flex_array_ref;
+  pp.flex_array_bounded = p->flex_array_bounded;
+  pp.flex_array_max = p->flex_array_max;
+  nocode_wanted++;
+  decl_initializer(&pp, type, addr, DIF_FIRST, -1);
+  nocode_wanted--;
+  /* the probe reported what the designators override: the per-element
+     pass below, if it runs, parses the same list again */
+  const int probe_checked = pp.ovr != NULL;
+  init_ovr_free(&pp);
+  /* Density gate: the per-element path costs ~memset + a store per
+   * non-zero element, while the template costs a fixed memcpy plus the
+   * full initializer in .rodata.  Only template when enough of the array
+   * is non-zero — otherwise a sparse initializer (e.g. `int t[1025] =
+   * { 1024 }`) would bloat code and defeat dead-store elimination. */
+  int nz = 0;
+  if (!pp.const_probe_failed)
+  {
+    for (int bi = 0; bi < size; bi++)
+      if (tmpl_buf[bi])
+        nz++;
+  }
+  if (!pp.const_probe_failed && nz >= 16 && nz * 4 >= size)
+  {
+    /* Commit the template to .rodata and emit memcpy(&local, &tmpl, size). */
+    int tmpl_off = section_add(rodata_section, size, align);
+    if (!NODATA_WANTED)
+      memcpy(rodata_section->data + tmpl_off, tmpl_buf, size);
+    Sym *tmpl_sym = get_sym_ref(&char_type, rodata_section, tmpl_off, size);
+    SValue cargs[3];
+
+    svalue_init(&cargs[0]);
+    cargs[0].type = char_pointer_type;
+    cargs[0].r = VT_LOCAL;
+    cargs[0].c.i = addr;
+    cargs[0].vr = -1;
+
+    svalue_init(&cargs[1]);
+    cargs[1].type = char_pointer_type;
+    cargs[1].r = VT_CONST | VT_SYM;
+    cargs[1].sym = tmpl_sym;
+    cargs[1].c.i = 0;
+    cargs[1].vr = -1;
+
+    svalue_init(&cargs[2]);
+    cargs[2].type.t = VT_INT;
+    cargs[2].type.ref = NULL;
+    cargs[2].r = VT_CONST;
+    cargs[2].c.i = size;
+    cargs[2].vr = -1;
+
+    int copy_tok = TOK_memcpy;
+#ifdef TCC_ARM_EABI
+    /* Local and template share the type's alignment: a word-aligned
+     * copy the backend expands inline (thumb_inline_aligned_copy_call). */
+    if (align >= 4 && !(size & 3))
+      copy_tok = TOK_memmove4;
+#endif
+    gen_ir_void_call_args(cargs, 3, copy_tok);
+    templated = 1;
+  }
+  else
+  {
+    /* Not all-constant: rewind the macro for a normal per-element pass. */
+    macro_ptr = tok_str_buf(saved);
+    next();
+    if (probe_checked)
+      init_ovr_quiet(p);
+  }
+  tcc_free(tmpl_buf);
+  return templated;
+}
+
+#if PTR_SIZE == 8
+/* A local array past 1 GB without an initializer is allocated at run time,
+ * as a VLA of constant size: frame offsets stay 32-bit (x86_64 addresses
+ * the frame with disp32).  A new array Sym: the old one may be a typedef's. */
+static void huge_local_to_vla(CType *type, tcc_size_t size)
+{
+  int align;
+  CType elem = type->ref->type;
+  loc -= type_size(vla_size_ctype(), &align);
+  loc &= -align;
+  const int slot = loc;
+  vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, slot);
+  vpushll(size);
+  vstore();
+  vpop();
+  type->ref = sym_push(SYM_FIELD, &elem, 0, slot);
+  type->t = (type->t & ~VT_ARRAY) | VT_VLA;
+}
+#endif
+
+/* x86_64's va_list: an array of one `struct __va_list_tag` (tccdefs.h),
+   which va_start fills -- no initializer to ask for */
+static int type_is_va_list_array(CType *type)
+{
+  if (!(type->t & VT_ARRAY) || !type->ref)
+    return 0;
+  CType *e = &type->ref->type;
+  return (e->t & VT_BTYPE) == VT_STRUCT && e->ref && (e->ref->v & ~SYM_STRUCT) >= TOK_IDENT &&
+         !strcmp(get_tok_str(e->ref->v & ~SYM_STRUCT, NULL), "__va_list_tag");
+}
+
 void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, int v, int global)
 {
-  int size, align, addr;
+  tcc_size_t size; /* 64-bit on LP64 */
+  int align, addr;
   TokenString *init_str = NULL;
   int vreg = -1;
   Section *sec;
@@ -641,6 +795,13 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       loc -= align;
     }
 #endif
+#if PTR_SIZE == 8
+    if (!has_init && v && (type->t & VT_ARRAY) && !(type->t & VT_VLA) && size > (1 << 30) && !NODATA_WANTED)
+    {
+      huge_local_to_vla(type, size);
+      r |= VT_LVAL; /* a VLA's slot holds its data pointer (decl.c gives arrays none) */
+    }
+#endif
     if (type->t & VT_VLA)
     {
       /* VLA types need a pointer-sized slot for the alloca'd data pointer.
@@ -648,10 +809,12 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
        * during type parsing (post_type); do not reuse that slot. */
       loc = (loc - PTR_SIZE) & -PTR_SIZE;
     }
-    else if (!v || !((r & VT_LVAL) && ((type->t & VT_BTYPE) != VT_STRUCT) && !(type->t & VT_COMPLEX)))
+    else if (!v || !((r & VT_LVAL) && ((type->t & VT_BTYPE) != VT_STRUCT) && !(type->t & VT_COMPLEX) &&
+                     !TYPE_IS_X87_LDOUBLE(type->t)))
     {
       // allocate stack for variables that are not register allocation
-      // candidates.  Complex types need explicit stack allocation since
+      // candidates (an x87 long double is 16 bytes in memory, as a complex
+      // double).  Complex types need explicit stack allocation since
       // they are too large for single vregs and use offset-based access
       // via __real__/__imag__.  An anonymous object (a compound literal,
       // !v) gets no vreg either: a scalar one without a slot sat at `loc`,
@@ -713,7 +876,8 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       /* yasc enforces initialization: the flow check follows a scalar
          (lifetime.c, un_check), not what is stored in an array, a struct or
          a complex value later -- those need a value here, or `= undefined` */
-      else if (!has_init && vreg < 0 && !yasc_decl_undefined && tcc_state->yasc && tcc_ir_lt_active())
+      else if (!has_init && vreg < 0 && !yasc_decl_undefined && tcc_state->yasc && tcc_ir_lt_active() &&
+               !type_is_va_list_array(type))
       {
         const char *what = (type->t & VT_VLA)                      ? "a variable length array"
                            : (type->t & VT_ARRAY)                  ? "an array"
@@ -727,6 +891,10 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
                            "'%s' has no value: yasc does not follow what is stored in %s later: initialize it, or write '= undefined'",
                            get_tok_str(v, NULL), what);
       }
+      /* `= undefined`: followed until something is written to it (un_agg_check) */
+      else if (!has_init && vreg < 0 && yasc_decl_undefined && tcc_state->yasc && tcc_ir_lt_active() &&
+               !(type->t & VT_VLA))
+        tcc_ir_un_add_agg(tcc_state->ir, addr, size, sym);
 #ifdef CONFIG_TCC_ASM
       /* `register T x __asm("rN")`: x is an ordinary local whose value is
        * placed in rN only where it is an asm operand.  Record rN in sym->r
@@ -1132,91 +1300,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
        * known-size path is reading the live stream.  Only divert brace
        * initializers (strings are already bulk-copied elsewhere). */
       if (tok == '{')
-      {
-        TokenString *saved = init_str;
-        if (!saved)
-        {
-          skip_or_save_block(&saved);
-          unget_tok(0);
-          begin_macro(saved, 1);
-          next();
-          init_str = saved; /* so the no_alloc cleanup pops the macro */
-        }
-        /* Probe the initializer into a host-side template buffer under
-         * nocode_wanted (so runtime initializer expressions emit no code and
-         * the fall-back reparse stays clean).  const_probe_failed is set if any
-         * element is not a plain load-time-constant integer/pointer. */
-        unsigned char *tmpl_buf = tcc_mallocz(size);
-        init_params pp = {0};
-        pp.const_probe = 1;
-        pp.const_probe_data = tmpl_buf;
-        pp.const_probe_base = addr;
-        pp.const_probe_size = size;
-        pp.flex_array_ref = p.flex_array_ref;
-        pp.flex_array_bounded = p.flex_array_bounded;
-        pp.flex_array_max = p.flex_array_max;
-        nocode_wanted++;
-        decl_initializer(&pp, type, addr, DIF_FIRST, -1);
-        nocode_wanted--;
-        /* Density gate: the per-element path costs ~memset + a store per
-         * non-zero element, while the template costs a fixed memcpy plus the
-         * full initializer in .rodata.  Only template when enough of the array
-         * is non-zero — otherwise a sparse initializer (e.g. `int t[1025] =
-         * { 1024 }`) would bloat code and defeat dead-store elimination. */
-        int nz = 0;
-        if (!pp.const_probe_failed)
-        {
-          for (int bi = 0; bi < size; bi++)
-            if (tmpl_buf[bi])
-              nz++;
-        }
-        if (!pp.const_probe_failed && nz >= 16 && nz * 4 >= size)
-        {
-          /* Commit the template to .rodata and emit memcpy(&local, &tmpl, size). */
-          int tmpl_off = section_add(rodata_section, size, align);
-          if (!NODATA_WANTED)
-            memcpy(rodata_section->data + tmpl_off, tmpl_buf, size);
-          Sym *tmpl_sym = get_sym_ref(&char_type, rodata_section, tmpl_off, size);
-          SValue cargs[3];
-
-          svalue_init(&cargs[0]);
-          cargs[0].type = char_pointer_type;
-          cargs[0].r = VT_LOCAL;
-          cargs[0].c.i = addr;
-          cargs[0].vr = -1;
-
-          svalue_init(&cargs[1]);
-          cargs[1].type = char_pointer_type;
-          cargs[1].r = VT_CONST | VT_SYM;
-          cargs[1].sym = tmpl_sym;
-          cargs[1].c.i = 0;
-          cargs[1].vr = -1;
-
-          svalue_init(&cargs[2]);
-          cargs[2].type.t = VT_INT;
-          cargs[2].type.ref = NULL;
-          cargs[2].r = VT_CONST;
-          cargs[2].c.i = size;
-          cargs[2].vr = -1;
-
-          int copy_tok = TOK_memcpy;
-#ifdef TCC_ARM_EABI
-          /* Local and template share the type's alignment: a word-aligned
-           * copy the backend expands inline (thumb_inline_aligned_copy_call). */
-          if (align >= 4 && !(size & 3))
-            copy_tok = TOK_memmove4;
-#endif
-          gen_ir_void_call_args(cargs, 3, copy_tok);
-          templated = 1;
-        }
-        else
-        {
-          /* Not all-constant: rewind the macro for a normal per-element pass. */
-          macro_ptr = tok_str_buf(saved);
-          next();
-        }
-        tcc_free(tmpl_buf);
-      }
+        templated = decl_init_template(&p, type, &init_str, addr, size, align);
     }
 
     /* The const_init buffer only records a brace list (or string literal)
@@ -1226,7 +1310,18 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       sym_facts_peek(p.const_init_sym)->const_init_valid = 0;
 
     if (!templated)
+    {
+      /* -Wuninitialized: a named local's initializer reading it (parse_init_elem,
+         init_self_ir).  The enclosing one's state waits on a static stack: no
+         frame growth on the recursive parse path. */
+      if (!sec && v && !(type->t & VT_VLA) && size > 0)
+        init_self_push(addr, size, v, vreg);
+      else
+        init_self_push(0, 0, 0, -1);
       decl_initializer(&p, type, addr, DIF_FIRST, vreg);
+      init_self_pop();
+    }
+    init_ovr_free(&p);
 
     if (p.const_init_sym)
       sym_facts_peek(p.const_init_sym)->const_init_in_progress = 0;

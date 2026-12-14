@@ -233,7 +233,7 @@ int tcc_ir_opt_dead_static_store_elim(TCCIRState *ir)
     {
       Sym *callee = tcc_ir_op_src1_sym(ir, q);
       IROperand dst;
-      if (!callee || !tu_is_block_copy_helper(get_tok_str(callee->v, NULL)) ||
+      if (!callee || !tu_is_block_copy_helper(ir_opt_helper_table_name(callee)) ||
           !ir_opt_get_call_param_operand(ir, i, 0, &dst))
         continue;
       MemLoc dl = memloc_of_pointer(ir, dst, i);

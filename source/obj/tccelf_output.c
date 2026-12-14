@@ -235,7 +235,13 @@ static int tcc_write_elf_file(TCCState *s1, const char *filename, int phnum, Elf
     ret = tcc_output_elf(s1, f, phnum, phdr);
   else
     ret = tcc_output_binary(s1, f);
-  fclose(f);
+  /* The writers ignore fwrite's result; the stream's error flag is sticky,
+     so a short write (full disk, file size limit) shows up here. */
+  if (fflush(f) || ferror(f)) {
+    ret = tcc_error_noabort("could not write '%s': %s", filename, strerror(errno));
+    fclose(f);
+  } else if (fclose(f))
+    ret = tcc_error_noabort("could not write '%s': %s", filename, strerror(errno));
   /* A writer that reported errors left a half-valid image; never leave it
      where a build would install it. */
   if (ret < 0 || (ret && s1->nb_errors))
@@ -963,9 +969,11 @@ static int coalesce_split_sections(TCCState *s1)
     if (pass)
       s1->hot_text_end = grow[g].end;
 
-    /* Move the section's relocations into the target's, rebased.  Addends
-     * live in the copied bytes (REL format), so only r_offset changes;
-     * symbol indices are global to symtab and stay valid. */
+    /* Move the section's relocations into the target's, rebased.  Under REL
+     * the addends live in the copied bytes, so only r_offset changes; under
+     * RELA (x86_64) the addend moves with the entry -- dropping it put every
+     * rip-relative reference of a -ffunction-sections link 4 bytes off.
+     * Symbol indices are global to symtab and stay valid. */
     if (s->reloc)
     {
       Section *sr = s->reloc;
@@ -975,8 +983,13 @@ static int coalesce_split_sections(TCCState *s1)
         ElfW_Rel *rel = (ElfW_Rel *)sr->data;
         int r;
         for (r = 0; r < nb; r++)
+#if SHT_RELX == SHT_RELA
+          put_elf_reloca(symtab_section, t, rel[r].r_offset + base_of[i], ELFW(R_TYPE)(rel[r].r_info),
+                        ELFW(R_SYM)(rel[r].r_info), rel[r].r_addend);
+#else
           put_elf_reloc(symtab_section, t, rel[r].r_offset + base_of[i], ELFW(R_TYPE)(rel[r].r_info),
                         ELFW(R_SYM)(rel[r].r_info));
+#endif
       }
       s1->sections[sr->sh_num] = NULL;
       free_section(sr);
@@ -990,8 +1003,13 @@ static int coalesce_split_sections(TCCState *s1)
       if (!rel)
         ret = -1;
       for (r = 0; rel && r < nb; r++)
+#if SHT_RELX == SHT_RELA
+        put_elf_reloca(symtab_section, t, rel[r].r_offset + base_of[i], ELFW(R_TYPE)(rel[r].r_info),
+                      ELFW(R_SYM)(rel[r].r_info), rel[r].r_addend);
+#else
         put_elf_reloc(symtab_section, t, rel[r].r_offset + base_of[i], ELFW(R_TYPE)(rel[r].r_info),
                       ELFW(R_SYM)(rel[r].r_info));
+#endif
       tcc_free(rel);
       lazy_rels_free(s);
     }
@@ -1376,11 +1394,19 @@ static int elf_output_file(TCCState *s1, const char *filename)
       const char *elfint = getenv("LD_SO");
       if (elfint == NULL)
         elfint = DEFAULT_ELFINTERP(s1);
-      /* add interpreter section only if executable */
-      // interp = new_section(s1, ".interp", SHT_PROGBITS, SHF_ALLOC);
-      // interp->sh_addralign = 1;
-      // ptr = section_ptr_add(interp, 1 + strlen(elfint));
-      // strcpy(ptr, elfint);
+      /* add interpreter section only if executable.  YasOS's loader needs
+       * none; a Linux executable names ld.so in PT_INTERP. */
+#ifndef TCC_TARGET_X86_64
+      (void)elfint;
+#else
+      {
+        char *ptr;
+        interp = new_section(s1, ".interp", SHT_PROGBITS, SHF_ALLOC);
+        interp->sh_addralign = 1;
+        ptr = section_ptr_add(interp, 1 + strlen(elfint));
+        strcpy(ptr, elfint);
+      }
+#endif
       dyninf.interp = interp;
     }
 
@@ -1796,7 +1822,7 @@ static void split_text_by_function(TCCState *s1)
 
   for (int i = 1; i < nsyms; i++)
     if (syms[i].st_shndx == text->sh_num && ELFW(ST_TYPE)(syms[i].st_info) == STT_FUNC)
-      starts[n++] = syms[i].st_value & ~(addr_t)1;
+      starts[n++] = syms[i].st_value & TCC_CODE_ADDR_MASK;
   tcc_qsort(starts, n, sizeof(addr_t), split_cmp_addr);
   int k = 0;
   for (int i = 0; i < n; i++)
@@ -1819,7 +1845,7 @@ static void split_text_by_function(TCCState *s1)
   {
     if (syms[i].st_shndx != text->sh_num || ELFW(ST_TYPE)(syms[i].st_info) != STT_FUNC)
       continue;
-    addr_t a = syms[i].st_value & ~(addr_t)1;
+    addr_t a = syms[i].st_value & TCC_CODE_ADDR_MASK;
     int lo = 0, hi = n - 1;
     while (lo < hi)
     {
@@ -1854,7 +1880,7 @@ static void split_text_by_function(TCCState *s1)
     ElfW(Sym) *e = &syms[i];
     if (e->st_shndx != text->sh_num)
       continue;
-    addr_t a = ELFW(ST_TYPE)(e->st_info) == STT_FUNC ? e->st_value & ~(addr_t)1 : e->st_value;
+    addr_t a = ELFW(ST_TYPE)(e->st_info) == STT_FUNC ? e->st_value & TCC_CODE_ADDR_MASK : e->st_value;
     if (a < starts[0])
       continue;
     int lo = 0, hi = n - 1;

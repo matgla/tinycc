@@ -1,0 +1,21 @@
+arith 1.75 3.25 -1.875 10
+cmp 1 1 0 1
+conv 2 10 -123456789012345 18446744073709549568
+float 1 0.1
+calls 2.75 66 7.75
+struct a 2.5 42 1
+add 1 2.25
+mul -1.25 -0.625
+div -0.8 -4.4
+divr 0.75 1
+ret 3 -4
+neg -1.5 -2
+conj 1.5 -2
+conv 1 2.25
+parts 1.5 2 1
+eps 1 1
+max 1 1 1
+min 1 1 1
+mant 1 1
+sign 1 0 2.5 -2.5
+minmax 2.5 -0.75

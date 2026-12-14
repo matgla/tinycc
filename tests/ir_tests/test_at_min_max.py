@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from cross_includes import INCLUDE_FLAGS
+
 CURRENT_DIR = Path(__file__).parent
 TCC = CURRENT_DIR.parent.parent / "armv8m-tcc"
 OBJDUMP = "arm-none-eabi-objdump"
@@ -28,7 +30,7 @@ def _compile(tmp_path, body, *flags, name="t.c"):
     src = tmp_path / name
     src.write_text(body)
     obj = tmp_path / "t.o"
-    cmd = [str(TCC), "-ccompat", "-c", *flags, str(src), "-o", str(obj)]
+    cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, "-c", *flags, str(src), "-o", str(obj)]
     return subprocess.run(cmd, capture_output=True, text=True), obj
 
 
@@ -67,7 +69,7 @@ SIGNED_UNSIGNED = "@{op} of signed '{s}' and unsigned '{u}': a negative value wo
         ),
         ("int f(int *p) { return @min(p, 1); }", "@min wants numbers, not 'int *'"),
         ("struct S { int x; }; int f(struct S s) { return @max(s, 1); }", "@max wants numbers, not 'struct S'"),
-        ("int f(int a) { return @foo(a); }", "unknown builtin '@foo' (there are @min and @max)"),
+        ("int f(int a) { return @foo(a); }", "unknown builtin '@foo' (there are @min, @max, @bswap, @src, @assert and @discard)"),
         # a static initializer parses with no code wanted: not constant, not the constant operand
         ("int g; static int x = @min(g, 3);", "initializer element is not constant"),
     ],

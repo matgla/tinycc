@@ -26,6 +26,8 @@ SSA_OPT_SRC = \
 	source/opt/ssa/string/str_memchr.c \
 	source/opt/ssa/memory/global_addr_hoist.c \
 	source/opt/ssa/memory/load_combine.c \
+	source/opt/ssa/memory/deref_indexed.c \
+	source/opt/ssa/memory/addr_reassoc.c \
 	source/opt/ssa/memory/load_cse.c \
 	source/opt/ssa/memory/diamond_store_fwd.c \
 	source/opt/ssa/scalar/bitop_const_fold.c \
@@ -64,6 +66,7 @@ SSA_OPT_SRC = \
 	source/opt/ssa/loop/ptr_iv_exit_subst.c \
 	source/opt/ssa/loop/loop_const_sim.c \
 	source/opt/ssa/loop/loop_unroll.c \
+	source/opt/ssa/loop/loop_unroll_partial.c \
 	source/opt/ssa/loop/iv_strength_reduction.c \
 	source/opt/ssa/loop/decrement_to_zero.c \
 	source/opt/ssa/loop/decrement_carry.c \

@@ -17,6 +17,8 @@ int ir_opt_name_in(const char *name, const char *list)
 {
   /* First characters first: these lists are asked about every call
    * instruction in several passes, and most names match no entry. */
+  if (!name)
+    return 0;
   for (const char *k = list; *k; k += strlen(k) + 1)
     if (k[0] == name[0] && strcmp(name, k) == 0)
       return 1;
@@ -73,6 +75,38 @@ int ir_opt_is_pure_helper_name(const char *name)
   return ir_opt_name_in(name, "isnan\0__isnan\0__isnanf\0__aeabi_f2d\0__aeabi_d2f\0");
 }
 
+/* Do the name tables above describe this callee?  They key on a NAME, and a name
+ * they list is legal C for a function this unit defines: `static int isnan(int)`
+ * when <math.h> was not included is one, and its body has no part in the contract. */
+int ir_opt_sym_is_library_helper(Sym *sym)
+{
+  if (!sym)
+    return 0;
+  /* static or inline: the definition can only be in this unit. */
+  if (sym->type.t & (VT_STATIC | VT_INLINE))
+    return 0;
+  /* The library's helper has no symbol here, or an undefined one. */
+  ElfSym *esym = elfsym(sym);
+  if (!esym || esym->st_shndx == SHN_UNDEF)
+    return 1;
+  /* Defined here with external linkage.  A C library name is reserved there
+   * (C11 7.1.3): a program may not define it, so it still means the library's
+   * function, as with gcc (gcc.c-torture's builtins/ and 20030125-1 define a
+   * weak floor or a checking memcpy and expect the library's meaning).  A
+   * runtime helper's name (__aeabi_*, __tcc_*, __isnan) is defined by the
+   * runtime's own sources, and there the body is the definition. */
+  const char *name = get_tok_str(sym->v, NULL);
+  return !(name && name[0] == '_' && name[1] == '_');
+}
+
+/* The callee's name, to look up in the helper tables; NULL when the callee is a
+ * function of this unit, which the tables do not describe whatever its name.
+ * Every lookup by name goes through here. */
+const char *ir_opt_helper_table_name(Sym *sym)
+{
+  return ir_opt_sym_is_library_helper(sym) ? get_tok_str(sym->v, NULL) : NULL;
+}
+
 /* "pure" helpers: read memory through their pointer args, so only an unused result is dead. */
 /* Never CSE two of these calls -- memory may have changed in between. */
 int ir_opt_is_readonly_str_helper_name(const char *name)
@@ -118,7 +152,7 @@ int ir_opt_is_pure_fallthrough_instruction(TCCIRState *ir, int idx)
     callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       return 0;
-    name = get_tok_str(callee->v, NULL);
+    name = ir_opt_helper_table_name(callee);
     return ir_opt_is_pure_helper_name(name);
   default:
     return 0;

@@ -729,36 +729,31 @@ int try_fold_complex_call(const char *func_name, SValue *args, int nb_args)
   }
   else
   {
-    /* double / long double (both 8-byte on target) */
-    double src_real, src_imag;
-    memcpy(&src_real, &arg->c, 8);
-    memcpy(&src_imag, (char *)&arg->c + 8, 8);
+    /* double / long double */
+    long double src_real, src_imag;
+    cplx_const_get(&arg->c, bt, &src_real, &src_imag);
 
     if (op == CFOLD_CONJ)
     {
-      src_imag = -src_imag;
-      memcpy(&result, &src_real, 8);
-      memcpy((char *)&result + 8, &src_imag, 8);
+      cplx_const_set(&result, bt, src_real, -src_imag);
       result_type.t = bt | VT_COMPLEX;
-    }
-    else if (op == CFOLD_CREAL)
-    {
-      result.d = src_real;
-      result_type.t = bt;
     }
     else
     {
-      result.d = src_imag;
+      long double part = op == CFOLD_CREAL ? src_real : src_imag;
+      if (TYPE_IS_X87_LDOUBLE(bt))
+        result.ld = part;
+      else
+        result.d = (double)part;
       result_type.t = bt;
     }
   }
 
 #ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
-  /* On ARM target, long double == double. Normalize so that the folded
-   * result type matches what the parser produces for 1.0L literals
-   * (VT_DOUBLE rather than VT_LDOUBLE). */
+  /* long double == double here: the folded result takes the long double
+   * spelling every other long double has. */
   if ((result_type.t & VT_BTYPE) == VT_LDOUBLE)
-    result_type.t = (result_type.t & ~VT_BTYPE) | VT_DOUBLE;
+    result_type.t = (result_type.t & ~VT_BTYPE) | VT_LDOUBLE_T;
 #endif
 
   vsetc(&result_type, VT_CONST, &result);

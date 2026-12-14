@@ -1,0 +1,36 @@
+module stddef;
+
+/* C23 7.21 <stddef.h>.  wint_t is not C's here but newlib's: its headers
+   (<sys/_types.h>, <wchar.h>, <wctype.h>) take it from stddef.h, guarded by
+   _WINT_T as newlib guards its own. */
+
+/* Macros of a type or a call: no yasc form, the C header keeps this text.
+   unreachable is a yasc word, so the macro is C's alone. */
+#pragma yasc c_header begin
+#ifndef NULL
+#define NULL ((void *)0)
+#endif
+#undef offsetof
+#define offsetof(type, member) ((size_t) & ((type *)0)->member)
+#if !defined(__YASC__) && defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+#define unreachable() __builtin_unreachable()
+#endif
+#ifndef _WINT_T
+#define _WINT_T
+#endif
+#define __STDC_VERSION_STDDEF_H__ 202311L
+#pragma yasc c_header end
+
+export public {
+  typedef __SIZE_TYPE__ size_t;
+  typedef __PTRDIFF_TYPE__ ptrdiff_t;
+  typedef __WCHAR_TYPE__ wchar_t;
+  typedef __WINT_TYPE__ wint_t;
+  typedef union {
+    long long __ll;
+    long double __ld;
+  } max_align_t;
+  constexpr if (defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L) {
+    typedef typeof(nullptr) nullptr_t;
+  }
+}

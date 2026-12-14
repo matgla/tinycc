@@ -109,7 +109,8 @@ static int inline_atomic_access(int atok, int size, CType *atom)
 }
 
 /* The memory order on top of the stack, popped: a constant, or seq_cst. */
-static int atomic_pop_order(void)
+/* used by the ARM inline expansions only (x86_64 calls the library) */
+__attribute__((unused)) static int atomic_pop_order(void)
 {
   int order = __ATOMIC_SEQ_CST_VALUE;
   if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
@@ -125,14 +126,16 @@ static int atomic_pop_order(void)
  *   4 seq_cst: nothing more on ARMv8-M, where a seq_cst load is LDA and a
  *     store STL (inline_atomic_access), and STLEX is never reordered with a
  *     later LDA; ARMv7-M's DMB mapping already fences both sides. */
-static int atomic_order_flags(int order)
+/* used by the ARM inline expansions only (x86_64 calls the library) */
+__attribute__((unused)) static int atomic_order_flags(int order)
 {
   static const unsigned char flags[] = {0, 1, 1, 2, 3, 7};
   return flags[order];
 }
 
 /* Pops the value on top of the stack into a register and returns it. */
-static SValue atomic_pop_reg(void)
+/* used by the ARM inline expansions only (x86_64 calls the library) */
+__attribute__((unused)) static SValue atomic_pop_reg(void)
 {
   gv(RC_INT);
   SValue v = *vtop;
@@ -153,7 +156,8 @@ static SValue atomic_pop_reg(void)
  * weak, success, failure] for a compare-exchange, [ptr, value, order] for the
  * rest (__atomic_exchange's result pointer is already off the stack).
  * Returns 0 to fall back to the call. */
-static int inline_atomic_rmw_ok(int atok, int size, CType *atom)
+/* used by the ARM inline expansions only (x86_64 calls the library) */
+__attribute__((unused)) static int inline_atomic_rmw_ok(int atok, int size, CType *atom)
 {
 #if defined TCC_TARGET_ARM
   const int bt = atom->t & VT_BTYPE;

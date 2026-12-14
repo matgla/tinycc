@@ -64,6 +64,7 @@ typedef struct FloatingPointConfig
   uint32_t has_fneg : 1;
   uint32_t has_dneg : 1;
   uint32_t has_fminmax : 1; /* float fmin/fmax inline (vminnm/vmaxnm.f32) */
+  uint32_t has_ffma : 1;    /* float fused multiply-add inline (vfma/vfms/vfnms.f32) */
   uint8_t double_impl; /* FpDoubleImpl; only meaningful when a has_d* bit is set */
   uint64_t fpu_feat;
 } FloatingPointConfig;
@@ -80,7 +81,7 @@ typedef struct ArchitectureConfig
   struct target_dependent_config *target_dependent;
 
   uint8_t pointer_size : 4; /* 4 or 8 */
-  uint8_t stack_align : 4;  /* 4 or 8 */
+  uint8_t stack_align : 5;  /* 4 or 8 (ARM), 16 (x86_64) */
   uint8_t reg_size : 4;     /* 4 or 8 */
   uint8_t parameter_registers : 4;
   uint8_t default_align : 4;    /* 1/2/4/8 */

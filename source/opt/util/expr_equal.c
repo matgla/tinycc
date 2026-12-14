@@ -139,8 +139,10 @@ static int ir_opt_pure_def_memory_stable(TCCIRState *ir, int a_def_idx, int b_de
     {
       /* Pure helpers (isnan, __aeabi_f2d, ...) touch no memory; compare-fp-3's isunordered fold depends on skipping them. */
       Sym *callee = tcc_ir_op_src1_sym(ir, kq);
-      const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
-      if (!ir_opt_is_pure_helper_name(name))
+      const char *name = ir_opt_helper_table_name(callee);
+      /* The flag-setting compare helpers (__aeabi_c[df]cmple) touch no memory
+       * either, though they return nothing to CSE. */
+      if (!ir_opt_is_pure_helper_name(name) && !ir_opt_is_flag_cmp_helper_name(name))
         return 0;
     }
     if (irop_config[kop].has_dest)
@@ -264,8 +266,8 @@ int ir_opt_pure_def_equal(TCCIRState *ir, int a_def_idx, int b_def_idx, int dept
     if (!a_callee || !b_callee)
       return 0;
 
-    a_name = get_tok_str(a_callee->v, NULL);
-    b_name = get_tok_str(b_callee->v, NULL);
+    a_name = ir_opt_helper_table_name(a_callee);
+    b_name = ir_opt_helper_table_name(b_callee);
     if (!ir_opt_is_pure_helper_name(a_name) || !b_name || strcmp(a_name, b_name) != 0)
       return 0;
 
@@ -436,7 +438,20 @@ static int ir_opt_pure_expr_equal_impl(TCCIRState *ir, IROperand a, int a_use_id
   b_def_idx = tcc_ir_find_defining_instruction(ir, b_vr, b_use_idx);
 
   if (a_def_idx < 0 || b_def_idx < 0)
-    return a_vr == b_vr && a_def_idx == b_def_idx;
+  {
+    if (a_vr != b_vr || a_def_idx != b_def_idx)
+      return 0;
+    /* The same def-less VAR/PARAM read at two positions.  Only a write through
+     * its address can change it, so with the address not taken the two reads are
+     * one value; with the address taken (`&p`), a store or call between the uses
+     * may have rewritten it (`*pp = k + 1` through `pp = &p` between `(p ^ k)`
+     * and `(p ^ k)`), and the memory scan must prove nothing intervened. */
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, a_vr) &&
+        a_use_idx >= 0 && b_use_idx >= 0 && a_use_idx != b_use_idx &&
+        !ir_opt_pure_def_memory_stable(ir, a_use_idx, b_use_idx))
+      return 0;
+    return 1;
+  }
 
   if (a_def_idx == b_def_idx)
     return 1;

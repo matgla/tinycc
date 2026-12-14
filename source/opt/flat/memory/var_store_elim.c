@@ -98,7 +98,7 @@ static int ir_op_pure_for_dead_var_dest(TCCIRState *ir, IRQuadCompact *q)
   case TCCIR_OP_FUNCCALLVOID: {
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee) return 0;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     return name && tcc_ir_is_pure_aeabi(name);
   }
   default:

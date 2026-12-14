@@ -140,6 +140,7 @@ def _run(elf, case):
     return proc.returncode, out
 
 
+@pytest.mark.heavy
 @pytest.mark.parametrize("opt", LEVELS)
 def test_caught_and_clean(tmp_path, runtime, opt):
     elf = _build(tmp_path, opt, runtime[opt])

@@ -636,6 +636,26 @@ ST_FUNC int tcc_gen_machine_const_needs_pool(int32_t value)
 {
   return th_generic_mov_imm(0, value).size == 0;
 }
+
+ST_FUNC int tcc_gen_machine_alu_takes_imm(int op, int32_t value)
+{
+  thumb_imm_handler_t fn;
+  switch (op)
+  {
+  case TCCIR_OP_ADD: fn = th_add_imm; break;
+  case TCCIR_OP_SUB: fn = th_sub_imm; break;
+  case TCCIR_OP_CMP: fn = th_cmp_imm_handler; break;
+  case TCCIR_OP_AND: fn = th_and_imm; break;
+  case TCCIR_OP_OR: fn = th_orr_imm; break;
+  case TCCIR_OP_XOR: fn = th_eor_imm; break;
+  default: return 0;
+  }
+  /* r1, not r0: some 16-bit forms want rd == rn, which a value operand of an
+   * allocated instruction rarely gets; the 32-bit forms decide the same for
+   * every low and high register. */
+  return thumb_call_imm_handler(fn, 1, 2, (uint32_t)value, flags_safe(), ENFORCE_ENCODING_NONE).size != 0 ||
+         thumb_call_imm_handler_alt(fn, 1, 2, (uint32_t)value, flags_safe(), ENFORCE_ENCODING_NONE).size != 0;
+}
 ScratchRegAlloc th_offset_to_reg_ex(int off, int sign, int base, uint32_t exclude_regs)
 {
   /* Find a free scratch register (must not clobber excluded regs).

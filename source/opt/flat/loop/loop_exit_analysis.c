@@ -212,7 +212,16 @@ int compute_trip_count(int init_val, int limit, int step, int cond_token)
   case TOK_GE: /* exit if iv >= limit → loop while iv < limit */
     if (range <= 0)
       return 0;
-    return (int)((range + step - 1) / step);
+    {
+      int64_t trips = (range + step - 1) / step;
+      /* An unsigned counter wraps: when the value that ends the loop is above
+       * UINT32_MAX it lands back below the limit and the loop keeps going
+       * (docs/bugs/loop-trip-count-ignores-unsigned-wrap.md). A signed wrap is
+       * undefined in C, so only the unsigned cases need the check. */
+      if (is_uns && lo + trips * (int64_t)step > (int64_t)UINT32_MAX)
+        return -1;
+      return (int)trips;
+    }
 
   case TOK_UGT:
   case TOK_GT: /* exit if iv > limit → loop while iv <= limit */
@@ -220,7 +229,12 @@ int compute_trip_count(int init_val, int limit, int step, int cond_token)
       return -1; /* iv <= MAX never exits (wraps) */
     if (range < 0)
       return 0;
-    return (int)(range / step + 1);
+    {
+      int64_t trips = range / step + 1;
+      if (is_uns && lo + trips * (int64_t)step > (int64_t)UINT32_MAX)
+        return -1; /* the counted exit value wraps below the limit */
+      return (int)trips;
+    }
 
   case TOK_NE: /* exit if iv != limit: runs once or twice, never (limit - init) trips;
                 * the count depends on whether the test follows the increment */
