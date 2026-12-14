@@ -2,11 +2,14 @@
 //
 // The front end saves such an operand's SValue (a deref of the frame slot the
 // member lives in) and emits an ASM_INPUT marker for it.  Propagation rewrites
-// the marker to the slot and drops the temporary that held the address, and
+// the marker and drops the temporary that held the member's address, and
 // lowering the saved SValue then read through a register nobody set: at -O1 and
 // up `ldr r0, [r0, #0]` used the register holding `x` instead of `&p.a`.
-// The cases where the operand is a plain scalar local, a local array element, or
-// a struct whose address really is taken must stay right.
+// Second member, both members at once, a member at a displacement, the low word
+// of a 64-bit member, a member of a union, of a struct passed by value, or read
+// through a pointer to the member: all read the member now.  The cases where the
+// operand already names its object directly -- a plain scalar local, a local
+// array element -- and the "+m" form must stay right.
 #include <stdio.h>
 
 #if defined(__arm__)
@@ -55,6 +58,15 @@ __attribute__((noinline)) int rd_struct_c(int x, int y, int z, int w)
   return r;
 }
 
+/* a wider operand: the low word of a 64-bit member of a local struct */
+__attribute__((noinline)) int rd_wider_member(long long x)
+{
+  struct { long long q; } u = { x };
+  int lo;
+  RD(lo, u.q);
+  return lo;
+}
+
 /* a member of a local union */
 __attribute__((noinline)) int rd_union_member(int x)
 {
@@ -96,6 +108,16 @@ __attribute__((noinline)) int rd_written_member_through_pointer(int x)
   *q = x;
   int r;
   RD(r, *q);
+  return r;
+}
+
+/* a member of a struct passed by value */
+struct pair { int a, b; };
+__attribute__((noinline)) int rd_struct_param(int x, int y)
+{
+  struct pair p = { x, y };
+  int r;
+  RD(r, p.b);
   return r;
 }
 
@@ -161,10 +183,11 @@ __attribute__((noinline)) int rd_struct_then_use(int x, int y)
 
 int main(void)
 {
-  printf("a=%d b=%d both=%d c=%d\n", rd_struct_a(3, 4), rd_struct_b(3, 4), rd_struct_both(5, 6),
-         rd_struct_c(1, 2, 30, 4));
-  printf("union=%d array=%d ptr=%d written=%d const=%d\n", rd_union_member(11), rd_struct_and_array(8, 9),
-         rd_struct_through_pointer(20, 21), rd_written_member_through_pointer(9), rd_struct_const_init());
+  printf("a=%d b=%d both=%d c=%d wide=%d\n", rd_struct_a(3, 4), rd_struct_b(3, 4), rd_struct_both(5, 6),
+         rd_struct_c(1, 2, 30, 4), rd_wider_member(0x1122334455667788LL));
+  printf("union=%d array=%d ptr=%d written=%d param=%d const=%d\n", rd_union_member(11), rd_struct_and_array(8, 9),
+         rd_struct_through_pointer(20, 21), rd_written_member_through_pointer(9), rd_struct_param(1, 6),
+         rd_struct_const_init());
   printf("rw=%d\n", rw_struct_a(10, 20));
   printf("scalar=%d computed=%d array2=%d then=%d\n", rd_scalar_local(6), rd_scalar_computed(2, 3),
          rd_local_array_element(6), rd_struct_then_use(4, 5));

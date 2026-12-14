@@ -1,6 +1,6 @@
 # An inline asm memory operand naming a member of a local struct reads through a register nobody set
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (second reading of `dce_dead_stackloc_stores`, a bystander) · **Reported by:** claude-opus-5-5
+**Status:** ready to verify · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (second reading of `dce_dead_stackloc_stores`, a bystander) · **Reported by:** claude-opus-5-5
 
 ## Summary
 `"m"(p.a)` with a local struct or union `p`: at -O1 and up the address of the operand is never put into the register the asm text names.
@@ -48,3 +48,35 @@ In `tcc_ir_asm_inputs_from_ir`, for a memory constraint whose saved value is a d
 vreg; "+m" and "=m" outputs with `addr_read` need the same. Or mark such a TEMP as not to be propagated into an ASM_INPUT.
 
 **Fix complexity:** M
+
+## Fix (ready to verify)
+
+- Problem: `tcc_ir_asm_inputs_from_ir` (`source/ir/codegen.c`) rebuilt an operand from its `ASM_INPUT` marker only
+  when the constraint was none of `mQoV<>`. A memory constraint kept the front end's saved SValue — the deref of the
+  address temp the propagation passes had deleted — so at -O1 and up the operand read through a register nobody set.
+- Change: a memory-constraint input whose saved value names the object only through a TEMP follows its marker like
+  every other input does. The new static helper `asm_input_memory_source` returns the object the marker names — a
+  frame slot; a read through a live, unspilled register the address is in; or the one `LOAD`/`ASSIGN` that
+  materialised the value out of a frame slot, whose source is the object — and declines when the marker knows only a
+  value (a folded constant), still names the same temp, reaches no object, or the address is spilled. Saved values
+  that already name their object directly (a frame slot, a VAR's home, a symbol) keep the saved SValue, and so do
+  the output operands.
+- Test: tests/ir_tests/1009_asm_memory_operand_struct_local.c — faults and prints nothing on the unfixed compiler at
+  -O1, -O2 and -Os, passes at -O0/-O1/-O2/-Os on the fixed one (bench/basecheck.py). It holds the report's
+  reproducer, `p.b`, both members in one asm statement, a member at a displacement, the low word of a 64-bit member,
+  a union member, a member of a struct passed by value, a member read through a pointer to the member (also written
+  through it), a constant-initialised struct, the `"+m"` form, and the shapes that were already right and must stay:
+  a plain scalar local, a computed scalar, a local array element, a member also read by C afterwards.
+- Code size: no function grew and none shrank; totals unchanged at every level (-O1 7292488 → 7292488, -O2 6217250 →
+  6217250, -Os 6056480 → 6056480, `+0.000%`). IR suite 19818 passed / 201 skipped / 2 xfailed (both xfails already
+  fail in the unchanged tree), golden IR ok, ASan+LSan suite 19743 passed / 265 skipped / 2 xfailed.
+- Not covered: the same symptom in two shapes where no address is left to rebuild from, filed as
+  docs/bugs/asm-memory-operand-read-forwarded-to-a-value.md (a member of a *nested* local struct, `"m"(p.in.b)`; a
+  member read through a pointer to the local struct, `"m"(q->b)` — `ir_gen_deref_indexed_fusion` folds the marker's
+  deref into an indexed load and `sl_forward`/`sra` then forward the stored value into it). The line above about
+  `"+m"` and `"=m"` outputs is not needed: measured, an output operand of a local struct member already gets the
+  member's address (`str r0, [r4]` with `r4 = &p.b`), and the wrong value the `"=m"` shape leaves behind is the
+  `entry_store` defect already reported in docs/bugs/entry-store-ignores-asm-output-in-entry-block.md. An `"m"`
+  operand naming a *global* symbol fails at the link, at -O0 included, for a different reason:
+  docs/bugs/asm-memory-operand-global-symbol-out-of-pc12-range.md.
+
