@@ -83,8 +83,9 @@ enum
   OPT_IM32,
   OPT_VREG32,
   OPT_VREG64,
-  OPT_COPROC, /* p0..p15   */
-  OPT_CREG,   /* c0..c15   */
+  OPT_COPROC,  /* p0..p15   */
+  OPT_CREG,    /* c0..c15   */
+  OPT_IM32SYM, /* half of a symbol: MOVW/MOVT only */
 };
 #define OP_REG32 (1 << OPT_REG32)
 #define OP_VREG32 (1 << OPT_VREG32)
@@ -98,6 +99,7 @@ enum
 #define OP_VREGSETD32 (OP_VREG64 | OP_REGSET32)
 #define OP_COPROC (1 << OPT_COPROC)
 #define OP_CREG (1 << OPT_CREG)
+#define OP_IM32SYM (1 << OPT_IM32SYM)
 
 /* Is ESYM's distance from here known while assembling?  It is in this section,
  * and -- in an object whose .text is split by function when written
@@ -1334,6 +1336,13 @@ ST_FUNC int asm_parse_regvar(int t)
   return -1;
 }
 
+/* The mnemonic being assembled: asm_opcode() sets it before that instruction's
+ * operands are parsed.  An operand modifier selects an encoding, not only a
+ * value -- `#:lower16:` / `#:upper16:` on a symbol can only be carried by the
+ * MOVW and MOVT encodings -- so parse_operand() needs to know whether the
+ * instruction it is reading an operand for is one of them. */
+static int asm_instr_token;
+
 /* Parse a text containing operand and store the result in OP */
 static bool parse_operand(TCCState *s1, Operand *op)
 {
@@ -1482,7 +1491,45 @@ static bool parse_operand(TCCState *s1, Operand *op)
     /* constant value */
     next(); // skip '#' or '$'
   }
+
+  /* GNU as's ARM operand modifiers `#:lower16:` and `#:upper16:`: the half of a
+   * 32-bit value, the two halves a movw/movt pair is built from.  A constant is
+   * folded to the half it asks for here, so any instruction taking an immediate
+   * can use it.  The half of a symbol is only known at link time: the operand is
+   * returned as OP_IM32SYM for the MOVW / MOVT encoding that carries it as a REL
+   * addend (thumb_generate_opcode_for_data_processing, thumb_movt_opcode), and
+   * what this instruction contributes to that is the constant part of the
+   * expression -- the offset from the symbol, which the linker adds to the symbol
+   * before taking the half (arm-link.c, R_ARM_THM_MOVW_ABS_NC / _MOVT_ABS). */
+  int half = -1; /* 0 = :lower16:, 1 = :upper16:, -1 = none */
+  if (tok == ':')
+  {
+    const char *name;
+    next(); // skip ':'
+    name = tok >= TOK_IDENT && !TOK_HAS_VALUE(tok) ? get_tok_str(tok, NULL) : NULL;
+    if (name && strcmp(name, "lower16") == 0)
+      half = 0;
+    else if (name && strcmp(name, "upper16") == 0)
+      half = 1;
+    else
+      tcc_error("unknown operand modifier: expected ':lower16:' or ':upper16:'");
+    next(); // skip the modifier name
+    skip(':');
+  }
+
   asm_expr(s1, &e);
+  if (half >= 0 && e.sym)
+  {
+    if (asm_instr_token != TOK_ASM_movw && asm_instr_token != TOK_ASM_mov && asm_instr_token != TOK_ASM_movt)
+      tcc_error("the half of a symbol is an operand only for movw and movt");
+    if ((int64_t)e.v < -0x8000 || (int64_t)e.v > 0x7fff)
+      tcc_error("the offset of a symbol in a ':lower16:' or ':upper16:' operand must fit in 16 bits");
+    op->type = OP_IM32SYM;
+    op->e = e;
+    return true;
+  }
+  if (half >= 0)
+    e.v = (e.v >> (half ? 16 : 0)) & 0xffffu;
   op->type = OP_IM32;
   op->e = e;
   if (!op->e.sym)
@@ -2297,6 +2344,17 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
     if (thumb_operand_is_immediate(ops[2].type))
     {
       return th_mov_imm(ops[1].reg, ops[2].e.v, setflags, encoding);
+    }
+    /* `movw rD, #:lower16:sym(+off)`: the symbol is reached by the relocation,
+     * this instruction's immediate fields hold the offset it adds (the REL
+     * addend arm-link.c decodes).  Those fields only exist in the MOVW T4
+     * encoding, so this goes through th_movw() and not th_mov_imm(), which
+     * would answer a value that also fits a modified immediate with a MOV.W T3
+     * the relocation could not rewrite. */
+    if (ops[2].type == OP_IM32SYM)
+    {
+      greloca(cur_text_section, ops[2].e.sym, ind, R_ARM_THM_MOVW_ABS_NC, 0);
+      return th_movw(ops[1].reg, (uint32_t)ops[2].e.v & 0xffffu);
     }
     /* `mov pc, Rm` is a branch, and only the 16-bit high-register form may
      * write PC: MOV.W with Rd = PC is UNPREDICTABLE and the Cortex-M33 takes
@@ -3578,6 +3636,14 @@ static thumb_opcode thumb_movt_opcode(TCCState *s1, int token)
     return (thumb_opcode){0, 0};
   }
 
+  /* `movt rD, #:upper16:sym(+off)`: as in the MOVW case, the immediate fields
+   * carry the offset the linker adds to the symbol before taking its high half. */
+  if (ops[1].type == OP_IM32SYM)
+  {
+    greloca(cur_text_section, ops[1].e.sym, ind, R_ARM_THM_MOVT_ABS, 0);
+    return th_movt(ops[0].reg, (uint32_t)ops[1].e.v & 0xffffu);
+  }
+
   return th_movt(ops[0].reg, ops[1].e.v);
 }
 
@@ -4224,6 +4290,8 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
         token = TOK_ASM_b;
     }
   }
+
+  asm_instr_token = token; /* what parse_operand() is reading operands for */
 
   if (token >= TOK_ASM_it && token <= TOK_ASM_iteee)
   {

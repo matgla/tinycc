@@ -95,6 +95,19 @@ thumb_opcode th_movt(uint32_t rd, uint32_t imm16)
   return thop_emit_table(&TH_MOVT, (thop_args){.rd = rd, .imm = imm16});
 }
 
+/* ───── MOVW ───── */
+
+/* T4 only.  The 16-bit immediate of a `movw rD, #:lower16:sym` is the REL
+ * addend the linker rewrites (R_ARM_THM_MOVW_ABS_NC reads the T4 immediate
+ * fields), so the MOV.W T3 must not answer a value that also fits a modified
+ * immediate: th_mov_imm() would take it. */
+TH_TABLE(TH_MOVW, "movw", {THOP_SHAPE_MOV_IMM_T4, 0xf2400000});
+
+thumb_opcode th_movw(uint32_t rd, uint32_t imm16)
+{
+  return thop_emit_table(&TH_MOVW, (thop_args){.rd = rd, .imm = imm16});
+}
+
 /* ───── MOV register-controlled shift ───── */
 
 /* T1: MOV <Rd>, <Rm>, <shift> <Rs> — low regs, rd==rm */
