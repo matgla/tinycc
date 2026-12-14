@@ -2664,6 +2664,7 @@ TEST_FILES = [
     ("1011_asm_pushsection_same_section_twice.c", 0),
     ("1010_asm_previous_after_text_data_bss_switch.c", 0),
     ("1011_asm_previous_after_popsection.c", 0),
+    ("1010_asm_section_entsize_group_args.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

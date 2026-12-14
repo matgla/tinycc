@@ -1484,6 +1484,17 @@ static void asm_parse_directive(TCCState *s1, int global)
         if (tok == '@' || tok == '%')
           next();
         next();
+        /* The type may be followed by further arguments: an entsize, a COMDAT
+           group name and linkage (GCC emits `.section name,"aMS",%progbits,1`
+           for mergeable strings and `.section name,"axG",%progbits,grp,comdat`
+           for COMDAT groups).  Skip them: tcc has no COMDAT groups, and the
+           section flags above are all the section needs. */
+        while (tok == ',')
+        {
+          next();
+          while (tok != ';' && tok != TOK_LINEFEED && tok != ',' && tok != CH_EOF)
+            next();
+        }
       }
     }
     if (tok1 == TOK_ASMDIR_section)
