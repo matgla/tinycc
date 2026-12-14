@@ -1182,7 +1182,11 @@ static void asm_parse_directive(TCCState *s1, int global)
     {
       if (esym->st_shndx != cur_text_section->sh_num)
         expect("constant or same-section symbol");
-      n += esym->st_value;
+      /* GAS measures `.org sym + N` from the symbol's place in its section:
+       * a Thumb function symbol's st_value carries the interworking bit 0,
+       * which must not shift the padded location (docs/bugs/asm-org-thumb-
+       * function-symbol-off-by-one.md). */
+      n += asm_sym_offset(esym);
     }
     if (n < ind)
       tcc_error("attempt to .org backwards");

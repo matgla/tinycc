@@ -2658,6 +2658,7 @@ TEST_FILES = [
     ("1011_asm_addw_negated_immediate.c", 0),
     ("1010_asm_nested_macro_endm.c", 0),
     ("1010_asm_org_fill_argument.c", 0),
+    ("1010_asm_org_thumb_func_symbol.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
