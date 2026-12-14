@@ -32,10 +32,14 @@ static int asmgoto_check_n; /* the check-only parses' asm goto labels */
 #define ASM_MACRO_MAX_ARGS 16
 typedef struct AsmMacro
 {
-  int name;                     /* token for macro name */
-  int nb_args;                  /* number of arguments */
-  int args[ASM_MACRO_MAX_ARGS]; /* argument tokens */
-  TokenString *body;            /* macro body tokens */
+  int name;                        /* token for macro name */
+  int nb_args;                     /* number of arguments */
+  int args[ASM_MACRO_MAX_ARGS];    /* argument tokens */
+  TokenString *defs[ASM_MACRO_MAX_ARGS]; /* the parameter's default value tokens
+                                              (`b=2`), NULL when it has none */
+  unsigned char req[ASM_MACRO_MAX_ARGS]; /* the parameter is `:req`: a call must
+                                             give it; an omitted one is empty */
+  TokenString *body;               /* macro body tokens */
   struct AsmMacro *next;
 } AsmMacro;
 
@@ -58,6 +62,9 @@ static void asm_macros_free(void)
   for (m = asm_macros; m; m = next)
   {
     next = m->next;
+    for (int i = 0; i < m->nb_args; i++)
+      if (m->defs[i])
+        tok_str_free(m->defs[i]);
     tok_str_free(m->body);
     tcc_free(m);
   }
@@ -1051,7 +1058,10 @@ static void asm_parse_directive(TCCState *s1, int global)
   }
   case TOK_ASMDIR_macro:
   {
-    /* .macro name [arg1[, arg2, ...]] */
+    /* .macro name [arg1[, arg2[[:attr]][=default], ...]]
+     * A parameter may carry a GAS attribute and a default value, and a call may
+     * omit an argument: it then takes its default, or an empty argument when it
+     * has none (see the expansion in tcc_assemble_internal). */
     AsmMacro *m;
     int macro_name;
     next();
@@ -1069,8 +1079,43 @@ static void asm_parse_directive(TCCState *s1, int global)
         tcc_error("too many macro arguments");
       if (tok < TOK_IDENT)
         expect("argument name");
-      m->args[m->nb_args++] = tok;
+      m->args[m->nb_args] = tok;
       next();
+      /* GAS attributes: `a:req` must be given at the call.  `a:novar` needs no
+       * check here: tcc substitutes only what the body writes as \a, so an
+       * argument name is never a variable name. */
+      while (tok == ':')
+      {
+        int neg = 0;
+        const char *attr;
+        next();
+        if (tok == '!')
+          neg = 1, next();
+        if (tok < TOK_IDENT)
+          expect("argument attribute");
+        attr = get_tok_str(tok, NULL);
+        if (!attr)
+          expect("argument attribute");
+        if (strcmp(attr, "req") == 0)
+          m->req[m->nb_args] = !neg;
+        else if (strcmp(attr, "novar") != 0)
+          tcc_error("unsupported macro argument attribute '%s'", attr);
+        next();
+      }
+      /* default value: the tokens up to the next ',' or end of line */
+      if (tok == '=')
+      {
+        TokenString *def = tok_str_alloc();
+        next();
+        while (tok != ',' && tok != TOK_LINEFEED && tok != ';' && tok != CH_EOF)
+        {
+          tok_str_add_tok(def);
+          next();
+        }
+        tok_str_add(def, TOK_EOF);
+        m->defs[m->nb_args] = def;
+      }
+      m->nb_args++;
       if (tok == ',')
         next();
     }
@@ -1724,8 +1769,24 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
             if (tok == ',')
               next();
           }
-          if (arg_count < m->nb_args)
-            tcc_error("not enough arguments for macro '%s'", get_tok_str(m->name, NULL));
+          /* an argument the call omits takes the parameter's default value, or
+           * an empty argument when it has none, as GAS passes it; only a `:req`
+           * parameter must be given. */
+          for (i = arg_count; i < m->nb_args; i++)
+          {
+            if (m->req[i])
+              tcc_error("required argument '%s' of macro '%s' is missing",
+                        get_tok_str(m->args[i], NULL), get_tok_str(m->name, NULL));
+            if (m->defs[i])
+            {
+              arg_strs[i] = m->defs[i]; /* the macro's own tokens */
+            }
+            else
+            {
+              arg_strs[i] = tok_str_alloc();
+              tok_str_add(arg_strs[i], TOK_EOF);
+            }
+          }
 
           /* build expanded token string with argument substitution */
           expanded = tok_str_alloc();
@@ -1797,10 +1858,11 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
           tcc_assemble_internal(s1, (parse_flags & PARSE_FLAG_PREPROCESS), global);
           end_macro();
 
-          /* free arg strings */
-          for (i = 0; i < arg_count; i++)
+          /* free arg strings: the ones this call built.  A default value is the
+           * macro's own token string and stays. */
+          for (i = 0; i < m->nb_args; i++)
           {
-            if (arg_strs[i])
+            if (arg_strs[i] && arg_strs[i] != m->defs[i])
               tok_str_free(arg_strs[i]);
           }
           /* skip end-of-line check, continue to next iteration */
