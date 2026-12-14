@@ -2745,6 +2745,17 @@ static void ir_codegen_recompute_dirty_from_allocations(TCCIRState *ir)
  * stands: dirty and still held by some interval (the ghosts
  * ir_codegen_recompute_dirty_from_allocations drops are left out), less the
  * frame pointer and the registers with a fixed job. */
+/* A soft-float compare helper answers in the flags: they are live from its
+ * call as from a CMP. */
+static int ir_codegen_call_returns_flags(TCCIRState *ir, const IRQuadCompact *q)
+{
+  if (q->op != TCCIR_OP_FUNCCALLVOID)
+    return 0;
+  Sym *callee = tcc_ir_op_src1_sym(ir, q);
+  const char *fn = callee ? ir_opt_helper_table_name(callee) : NULL;
+  return fn && ir_opt_name_in(fn, "__aeabi_cfcmple\0__aeabi_cfcmpeq\0__aeabi_cdcmple\0__aeabi_cdcmpeq\0");
+}
+
 static uint32_t ir_codegen_predicted_prolog_pushes(TCCIRState *ir)
 {
   uint32_t regs = (uint32_t)(ir->ls.dirty_registers & ir_codegen_allocated_regs(ir)) & 0x0FF0u;
@@ -7364,7 +7375,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       /* Track condition-flag liveness for the backend: after a CMP the flags
        * are live until consumed by a JUMPIF.  Any control-flow instruction
        * (JUMP, IJUMP, SWITCH_TABLE) also kills the pending flags. */
-      if (cq->op == TCCIR_OP_CMP || cq->op == TCCIR_OP_TEST_ZERO)
+      if (cq->op == TCCIR_OP_CMP || cq->op == TCCIR_OP_TEST_ZERO || ir_codegen_call_returns_flags(ir, cq))
         ir->codegen_flags_live = 1;
       else if (cq->op == TCCIR_OP_JUMPIF || cq->op == TCCIR_OP_JUMP ||
                cq->op == TCCIR_OP_IJUMP || cq->op == TCCIR_OP_SWITCH_TABLE)
