@@ -141,6 +141,10 @@ static int di_try(IRSSAOptCtx *ctx, int i, int side)
   IRQuadCompact *aq = &ir->compact_instructions[add_idx];
   if (aq->op != TCCIR_OP_ADD || ctx->cfg->instr_to_block[add_idx] != ctx->cfg->instr_to_block[i])
     return 0;
+  /* A shift fused into this ADD's barrel shifter (`base + (i << 4)`) lives in
+   * a side table, not in the operands: the indexed form would drop it. */
+  if (tcc_ir_barrel_shift_at(ir, aq))
+    return 0;
   IROperand a1 = tcc_ir_op_get_src1(ir, aq), a2 = tcc_ir_op_get_src2(ir, aq);
 
   IROperand base = IROP_NONE, index = IROP_NONE;
