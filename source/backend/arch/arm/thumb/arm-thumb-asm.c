@@ -3793,14 +3793,14 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
     expect("first operand must be a register");
   }
 
-  // alias for adr
-  if (token == TOK_ASM_add && ops[1].reg == R_PC)
+  // alias for adr: only the immediate form (add rd, pc, #imm) is ADR.
+  // add pc, rm (the 16-bit T2 register branch, used in jump tables) must fall
+  // through to th_add_reg, whose T2 variant (ADD <Rdn>, <Rm>) accepts Rd = PC;
+  // add r0, pc, rm (Rd != Rn with Rn = PC) matches no variant and stays an
+  // error.
+  if (token == TOK_ASM_add && ops[1].reg == R_PC && thumb_operand_is_immediate(ops[2].type))
   {
     thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
-    if (!thumb_operand_is_immediate(ops[2].type))
-    {
-      expect("second operand must be an immediate for adr");
-    }
     if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
     {
       encoding = ENFORCE_ENCODING_32BIT;

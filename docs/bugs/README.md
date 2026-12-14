@@ -635,7 +635,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wlifetime: a view copied to a variable whose address is taken is not followed, and not said](view-escape-address-taken-copy-not-followed.md) (every level)
 - [Inline asm immediate with a symbol defined later is silently dropped (`add r0, r1, #SYM` -> `add r0, r1`, `ldr r0, r1, #SYM` -> `ldr r0, r1`)](asm-symbolic-immediate-dropped-operand.md) (every level)
 - [Inline asm refuses immediates GNU as encodes through the complementary instruction (`add #-4`, `mov #-2`, `and #0xffffff00`)](asm-negated-immediate-alias-rejected.md) (every level)
-- [Inline asm `add pc, rm` is refused as a malformed `adr`](asm-add-pc-register-rejected.md) (every level)
+- [Inline asm `add pc, rm` is refused as a malformed `adr`](asm-add-pc-register-rejected.md) (every level) (ready to verify)
 - [Inline asm `movw #:lower16:X` / `movt #:upper16:X` is refused: "bad expression syntax :"](asm-movw-lower16-operator-rejected.md) (every level)
 - [Inline asm data-processing ops accept wrong operand kinds (`sdiv r0, r0, #3` divides by r3, `sub r0, r1, s0` becomes `sxtb`)](asm-data-processing-operand-kind-unchecked.md) (every level)
 - [Inline asm `neg`, `negs` and `cpy` are refused: "known instruction expected"](asm-neg-negs-cpy-mnemonics-unknown.md) (every level)
