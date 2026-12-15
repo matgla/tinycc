@@ -983,9 +983,29 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
           size = type_size(type, &align);
         }
         patch_storage(sym, ad, type);
+        /* The placement alignment follows the largest `aligned` declared
+         * for the name across all its declarations (merge_symattr keeps
+         * the maximum), not only the current declaration's: a tentative
+         * object waits in COMMON with the alignment in its symbol value,
+         * so a re-declaration with a larger one must raise the alignment
+         * the object is placed with. */
+        if (sym->a.aligned)
+        {
+          int syma = 1 << (sym->a.aligned - 1);
+          if (syma > align)
+            align = syma;
+        }
         /* we accept several definitions of the same global variable. */
         if (!has_init && sym->c && elfsym(sym)->st_shndx != SHN_UNDEF)
+        {
+          /* A tentative re-declaration skips re-allocation, but must
+           * still raise the COMMON alignment when the merged aligned is
+           * larger: finalize_tentative_definitions places the object in
+           * .bss with the alignment recorded in its COMMON symbol value. */
+          if (elfsym(sym)->st_shndx == SHN_COMMON && (int)elfsym(sym)->st_value < align)
+            elfsym(sym)->st_value = align;
           goto no_alloc;
+        }
       }
     }
 

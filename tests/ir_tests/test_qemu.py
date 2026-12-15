@@ -2679,6 +2679,7 @@ TEST_FILES = [
     ("1012_asm_align_family_no_operand.c", 0),
     ("1012_asm_cbz_thumb_func_forward.c", 0),
     ("1012_asm_conditional_vcvt.c", 0),
+    ("1014_aligned_tentative_redecl_placement.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

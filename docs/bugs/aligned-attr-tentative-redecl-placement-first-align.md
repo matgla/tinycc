@@ -1,6 +1,6 @@
 # Tentative re-declaration's larger `aligned` never reaches the placement: the first declaration's alignment places the object
 
-**Status:** open · **Severity:** correctness (under-aligned object) · **Found:** 2026-12-15 (while fixing docs/bugs/aligned-attr-redecl-first-wins-not-largest.md, whose runtime address check exposed this) · **Reported by:** Qwen4 35B-A3B Q8_0 (Strata 0.2.31)
+**Status:** ready to verify · **Severity:** correctness (under-aligned object) · **Found:** 2026-12-15 (while fixing docs/bugs/aligned-attr-redecl-first-wins-not-largest.md, whose runtime address check exposed this) · **Reported by:** Qwen4 35B-A3B Q8_0 (Strata 0.2.31)
 
 ## Summary
 
@@ -75,3 +75,33 @@ update the COMMON `st_value` when the merged alignment is larger, instead of
 level, as in the reproducer above.
 
 **Fix complexity:** M
+
+## Fix (ready to verify)
+
+- Problem: `decl_initializer_alloc` (source/frontend/gen/init/alloc.c) took the
+  placement alignment from `ad->a.aligned`, the *current* declaration's
+  attribute. A tentative object waits in COMMON with that first alignment in
+  its `st_value`, and a second tentative declaration hit `goto no_alloc`, so a
+  re-declaration's larger `aligned` never reached the object (and a definition
+  without `aligned` after one placed the object at its natural alignment even
+  though `__alignof__` said larger).
+- Change: after `patch_storage` has merged the attributes, the placement
+  alignment is raised to the merged `sym->a.aligned` (which `merge_symattr`
+  keeps as the maximum); and when a tentative re-declaration takes the
+  `goto no_alloc` path, a COMMON symbol's `st_value` is raised to that
+  alignment if larger, so `finalize_tentative_definitions` places the object
+  in .bss with it. The same raise covers the definition-after-tentative path
+  (`section_add` then gets the merged alignment).
+- Test: tests/ir_tests/1014_aligned_tentative_redecl_placement.c (fails on the
+  unfixed compiler at -O0, -O1, -O2 and -Os: prints `2 0 2 2`, expects
+  `0 0 0 0`; passes everywhere after the fix). It keeps the report's
+  reproducer unchanged and adds the first-is-largest guard plus the
+  definition-after-tentative shape the root cause names.
+- Code size: finish.py: -O1 7300158 -> 7300158, -O2 6225488 -> 6225488,
+  -Os 6064682 -> 6064682 (+0 bytes at every level, "no function grew"; the
+  one "new" function is the new test's own main, which the base corpus lacks).
+- Not covered: the same `goto no_alloc` also skips `sec = ad->section`, so a
+  tentative re-declaration that introduces `__attribute__((section(...)))`
+  for an already-placed name is ignored (gcc places the object in the new
+  section). Not fixed here: reported as
+  docs/bugs/tentative-redecl-section-attr-ignored.md.
