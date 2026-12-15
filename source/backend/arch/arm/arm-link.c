@@ -283,7 +283,10 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
 
     /* Get initial offset */
     orig = (*(uint16_t *)ptr);
-    x = (val - addr - 4);
+    /* A STT_FUNC symbol value carries the Thumb bit (bit 0); it is not part
+       of the branch offset.  The assembler strips it only for targets defined
+       at assembly time; a forward label reaches the linker with the bit set. */
+    x = ((val & ~1) - addr - 4);
     /* CBZ/CBNZ only reach 0..126 bytes forward; never turn it into a NOP. */
     if (x < 0 || x > 126 || (x & 1))
     {

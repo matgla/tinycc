@@ -642,7 +642,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Sections `data` and `.data` (or `mytab` and `.mytab`) in one link fail with "'__start_data' defined twice"](start-stop-dot-section-defined-twice.md) (every level)
 - [Link with `-Wl,-oformat=binary` reports a relocation error, writes the bad image and exits 0](link-oformat-binary-relocation-error-exits-0.md) (every level (link step))
 - [`.ident 5` / `.size 5` crash the compiler: get_tok_str(tok, NULL) on a numeric token in asm_parse_directive](asm-ident-size-numeric-token-segfault.md) (every level (assembler))
-- [asm cbz/cbnz to a forward Thumb function label fails to link ("misaligned: offset 1")](asm-cbz-to-forward-thumb-function-rejected.md) (every level)
+- [asm cbz/cbnz to a forward Thumb function label fails to link ("misaligned: offset 1")](asm-cbz-to-forward-thumb-function-rejected.md) (every level) (ready to verify)
 - [canonicalize_zig_counter loses a value copy's final value when code placed before the loop reads it](zig-counter-value-copy-read-before-loop.md) (-O2 only)
 - [canonicalize_zig_counter lets an outside jump reach the loop header, which skips the counter init](zig-counter-jump-to-header-skips-init.md) (-O2 only)
 - [canonicalize_zig_counter deletes every write of the carrier B although a nested function reads it](zig-counter-carrier-read-by-nested-function.md) (-O2, -Os)
