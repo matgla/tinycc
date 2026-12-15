@@ -2681,6 +2681,7 @@ TEST_FILES = [
     ("1012_asm_conditional_vcvt.c", 0),
     ("1014_aligned_tentative_redecl_placement.c", 0),
     ("1014_alignof_aligned_array_member.c", 0),
+    ("1014_apply_args_prologue_offset_over_4095.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

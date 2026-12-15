@@ -581,10 +581,18 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
   {
     int adj = fp_adjust_local_offset(tcc_state->apply_args_offset, 0);
 
-    /* Store stack args pointer (FP + offset_to_args = start of stack args area) */
+    /* Store stack args pointer (FP + offset_to_args = start of stack args area).
+     * A frame deeper than the 4095 add-immediate limit builds the offset in IP
+     * first (movw/movt or literal), like prologue_load_stack_param does. */
     {
       const int fp_or_sp = tcc_state->need_frame_pointer ? R_FP : R_SP;
-      ot_check(th_add_imm(R_IP, fp_or_sp, offset_to_args, flags_safe(), ENFORCE_ENCODING_NONE));
+      if (offset_to_args <= 4095) {
+        ot_check(th_add_imm(R_IP, fp_or_sp, offset_to_args, flags_safe(), ENFORCE_ENCODING_NONE));
+      } else {
+        if (!ot(th_generic_mov_imm(R_IP, offset_to_args)))
+          load_full_const(R_IP, PREG_NONE, LFC_SPLIT(offset_to_args));
+        ot_check(th_add_reg(R_IP, fp_or_sp, R_IP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+      }
     }
     tcc_gen_machine_store_to_stack_ex(R_IP, adj, prologue_incoming_mask);
 
