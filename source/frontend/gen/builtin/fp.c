@@ -55,6 +55,16 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
     {
       tcc_state->force_frame_pointer = 1;
 
+      /* A comparison or logical operand (a < b, a && b, ...) is still
+       * pending as VT_CMP/VT_JMP/VT_JMPI on vtop after the size_t
+       * conversion: materialize it into a 0/1 value, or VLA_ALLOC would
+       * receive the raw left operand as the byte count. Plain lvalues do
+       * not need it: tcc_ir_gen_vla_alloc loads an lvalue operand itself. */
+      if (((vtop->r & VT_VALMASK) == VT_CMP) ||
+          ((vtop->r & VT_VALMASK) == VT_JMP) ||
+          ((vtop->r & VT_VALMASK) == VT_JMPI))
+        gv(RC_INT);
+
       /* Emit VLA_ALLOC: adjusts SP down by size and aligns to 8 bytes. */
       SValue size_sv = *vtop;
 #ifdef CONFIG_TCC_BCHECK
@@ -92,6 +102,19 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       vset(&type, VT_LOCAL | VT_LVAL, alloca_slot);
       vtop->vr = -1;
       objsize_alloca_result(&size_sv); /* its size (builtin/objsize.c) */
+    }
+    else
+    {
+      /* File-scope unevaluated contexts (e.g. a _Generic controlling
+       * expression) are parsed with tcc_state->ir == NULL: still pop the
+       * size argument and push a null pointer, so the expression keeps
+       * the void * type __builtin_alloca promises instead of leaving the
+       * size_t argument on vtop. */
+      vpop();
+      type.t = VT_VOID;
+      mk_pointer(&type);
+      vpushi(0);
+      vtop->type = type;
     }
     break;
   }

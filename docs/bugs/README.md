@@ -56,6 +56,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-ffortify: dynamic object size of malloc(n) is read after later arguments assign n](fortify-dynamic-object-size-read-after-later-args.md) (every level)
 - [__builtin___mem*_chk have type char * instead of void *](chk-mem-builtin-result-type-char-pointer.md) (every level)
 - [__builtin_ffs/popcount/parity of a comparison or && / ! passes the compare's operand, not its 0/1 value](bit-builtin-argument-pending-compare-not-materialised.md) (every level)
+- [__builtin_alloca(a < b) / (a && b) passes the raw comparison operand as the byte count; at file scope the result is not void *](alloca-pending-compare-not-materialized.md) (ready to verify; every level)
 - [dead_init_via_call deletes a store that the label of an asm goto reads](dead-init-via-call-ignores-asm-goto-exit.md) (-O1 up)
 - [post_type evaluates a local VLA bound's side effects in a dead ?: arm, sizeof(sizeof(...)), _Alignof and the unchosen __builtin_choose_expr arm](vla-bound-evaluated-in-unevaluated-operand.md) (every level)
 - [An inner VLA parameter bound (int an, int n) is replayed at entry and binds to the later parameter instead of the outer name](vla-param-bound-binds-later-parameter.md) (every level)
