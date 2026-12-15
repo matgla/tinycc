@@ -4992,6 +4992,7 @@ ST_FUNC void arm_get_eabi_attrs(struct TCCState *s, ArmEabiAttrs *out);
 ST_FUNC void asm_instr(void);
 ST_FUNC void asm_global_instr(void);
 ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess);
+ST_FUNC void tcc_asm_end_file(void);
 #ifdef CONFIG_TCC_ASM
 ST_FUNC void tcc_asm_cleanup(void);
 ST_FUNC int find_constraint(ASMOperand *operands, int nb_operands, const char *name, const char **pp);

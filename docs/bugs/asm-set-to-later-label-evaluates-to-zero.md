@@ -46,6 +46,13 @@ alias referenced before the `.set`, and the cases that were already correct).
 `bench/basecheck.py` shows it failing on the unfixed compiler at -O0, -O1, -O2
 and -Os and passing on the fixed one.
 
+`tests/ir_tests/1011_asm_set_target_outside_unit.c` — the reviewer's finding:
+the target is defined *outside* the asm unit (a C global declared before the
+block and defined after it, the `name = expr` spelling with a C global defined
+after the block, a label in a later asm unit). `bench/basecheck.py` shows it
+failing on the unfixed compiler at -O0, -O1, -O2 and -Os (the alias folds to
+0, `-1` printed) and passing on the fixed one at all four.
+
 ## Likely fix
 Keep the assignment pending (symbol + addend) and resolve it at the end of the assembly unit, or refuse it.
 
@@ -62,27 +69,58 @@ Keep the assignment pending (symbol + addend) and resolve it at the end of the a
 - Change: `set_symbol` keeps such an assignment pending instead — the alias
   token, the target token and the expression's constant part — and defines the
   alias as an undefined symbol, so `.global` and references to it keep working.
-  `asm_resolve_pending_sets()`, called at the end of every assembly unit
-  (`tcc_assemble`, `tcc_assemble_inline`) and so before `tccelf_end_file` reads
-  the symbols, gives each pending alias the target's section and value. It
-  repeats until nothing more resolves, so an alias of an alias follows the chain
-  (`alias_f -> mid_f -> later_f`); a newer assignment of the same name cancels
-  an older pending one, and a real definition of the name (`VT_EXTERN` cleared)
-  wins. A target the unit never defines keeps the value the assignment had
-  before, so nothing that linked before fails to link. Checked against
-  `arm-none-eabi-as`, which gives `alias_b`, `mid_f` and `alias_f` the target's
-  address.
-- Test: `tests/ir_tests/1010_asm_set_to_later_label.c` (fails on the unfixed
-  compiler at -O0, -O1, -O2 and -Os; passes on the fixed one at all four).
-  Cases 1-5 are the bug: the report's reproducer unchanged, the `name = expr`
-  spelling, `later + 4`, an alias chain, an alias referenced before its `.set`.
-  Cases 6-8 are what the fix must not break: a target defined *before* the
-  `.set`, a constant `.set` read as an instruction immediate, and an alias of a
-  label in another section.
+  `asm_resolve_pending_sets()` gives each pending alias the target's section and
+  value once the target has one. It repeats until nothing more resolves, so an
+  alias of an alias follows the chain (`alias_f -> mid_f -> later_f`); a newer
+  assignment of the same name cancels an older pending one, and a real
+  definition of the name (`VT_EXTERN` cleared) wins.
+- The first fix resolved the pending assignments at the end of each assembly
+  unit and folded every still-unresolved alias to `SHN_ABS` with the addend.
+  The reviewer (Flash-Next 3.8) found that this repeats the report's symptom
+  and regresses what the old code did right: a target whose ELF entry is
+  undefined because it is resolved at link time — a C global in another object,
+  a linker-script symbol such as `_estack` — must not be concluded at the unit
+  end: the old `esym ? esym->st_shndx : SHN_ABS` left the alias `SHN_UNDEF`,
+  so the link provided the symbol or failed loudly, while the first fix made
+  the alias the absolute value 0 and the link silently succeeded with a wrong
+  value. The same missing condition — a symbol that is not defined yet must not
+  be concluded — sat in a second place: the end of an asm unit is not the end
+  of the file, so a target defined outside the unit (a C global after the
+  `__asm__` block, a label in a later asm unit) was treated as unresolvable and
+  folded to 0 as well.
+- Fix: the pending assignments are kept until the end of the file. The
+  end-of-unit resolution stays (chains inside a unit still resolve there), and
+  `tcc_asm_end_file()` — called from `tcc_compile` before `tccelf_end_file`
+  reads the symbols — resolves the rest. Only at the file end may an unresolved
+  alias get its last value, and a target with an ELF entry is never folded:
+  - target with an ELF entry but no value (`SHN_UNDEF` at the file end): the
+    alias stays `SHN_UNDEF` with the addend, exactly what the code before the
+    pending assignments gave it — the link resolves it or fails loudly;
+  - target the file never saw (no ELF entry): `SHN_ABS` with the addend, the
+    value the expression folded to, so nothing that linked before fails to
+    link;
+  - target defined later in the file (C definition after the block, label in a
+    later asm unit): the alias gets the target's final section and value, as
+    GAS does — this is the finding's case, and it now works instead of
+    becoming 0.
+- Test: `tests/ir_tests/1010_asm_set_to_later_label.c` (the first fix's test:
+  fails on the unfixed compiler at all four levels, passes on the fixed one)
+  and `tests/ir_tests/1011_asm_set_target_outside_unit.c` (the finding's case:
+  `bench/basecheck.py` — base FAIL at -O0, -O1, -O2, -Os with `-1` printed,
+  this tree PASS at all four). The link-resolvable shape, whose target already
+  has an undefined ELF entry when the `.set` is read, is checked on the
+  objects: with the target defined later in the file the alias now gets the
+  target's section and value and the program links and reads it (the unfixed
+  compiler fails the link with `undefined symbol`, the first fix printed 0),
+  and with the target never defined in the file the alias stays `UND` exactly
+  as on the unfixed compiler (the first fix made it `ABS 0` and the link
+  stopped failing).
 - Code size: `bench/finish.py` — unchanged at every level: -O1 7293692 →
   7293692 (+0), -O2 6218454 → 6218454 (+0), -Os 6057684 → 6057684 (+0);
-  "no function grew". The IR suite (19834 passed, 201 skipped, 2 xfailed), the
-  golden IR snapshots and the same suite on the ASan + LSan build are unchanged.
+  "no function grew" (the 6 "new" functions are the `main`s of tests 1010 and
+  1011, which the base CSV predates). The IR suite (19836 passed, 201 skipped,
+  2 xfailed), the golden IR snapshots and the same suite on the ASan + LSan
+  build (19761 passed, 265 skipped, 2 xfailed) are clean.
 - Not covered: an immediate that reads such an alias (`mov r0, #a` with
   `.set a, b` where `b` comes later) — the alias has no value where the
   instruction is encoded, so the operand is dropped or refused instead of
@@ -90,6 +128,4 @@ Keep the assignment pending (symbol + addend) and resolve it at the end of the a
   Re-assigning a `.set` symbol that already has a value keeps the references
   written before it at the old value (`asm_new_label1` adds a second ELF symbol
   of the name): reported as
-  `docs/bugs/asm-set-reassign-keeps-earlier-references-at-old-value.md`. A
-  target the unit never defines, and a target that is a C symbol defined after
-  the asm statement, keep the value they had before.
+  `docs/bugs/asm-set-reassign-keeps-earlier-references-at-old-value.md`.

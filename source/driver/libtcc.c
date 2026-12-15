@@ -2576,6 +2576,9 @@ static int tcc_compile(TCCState *s1, int filetype, const char *str, int fd)
       /* -fcallgraph-info: the unit's address-taken functions, by its own symbols */
       if (s1->callgraph_info)
         tcc_stack_usage_unit_end(s1);
+      /* the file's last chance for a pending asm `.set` / `name = expr`:
+         its target may be defined after the asm unit that wrote it */
+      tcc_asm_end_file();
       tccelf_end_file(s1);
     }
     tcc_init_stamp("elf end");

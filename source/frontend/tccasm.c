@@ -66,7 +66,8 @@ static AsmMacro *asm_macros = NULL;
    (`.set a, b` or `a = b` with `b` defined later).  It cannot be evaluated
    where it is written: GAS resolves it once the assembly is complete, so `a`
    follows `b`'s final value.  Keep the assignment until the end of the
-   assembly unit and resolve it there, before tccelf_end_file reads the
+   compilation unit -- `b` may be defined after the asm unit that wrote the
+   assignment -- and resolve it there, before tccelf_end_file reads the
    symbols; see asm_resolve_pending_sets and
    docs/bugs/asm-set-to-later-label-evaluates-to-zero.md.
    The symbols are named by their token: a later definition of the same name
@@ -114,11 +115,22 @@ static void pending_sets_free(void)
   pending_sets = NULL;
 }
 
-/* At the end of an assembly unit: give every pending assignment the value its
-   target has now.  An alias may name another alias, so repeat until nothing
-   more resolves.  A target the unit never defines keeps the value the
-   assignment was given before, the expression with that symbol read as 0. */
-static void asm_resolve_pending_sets(void)
+/* Give every pending assignment the value its target has now.  An alias may
+   name another alias, so repeat until nothing more resolves.  Called at the
+   end of every assembly unit and once more at the end of the file
+   (tcc_asm_end_file): a target may be defined after the unit that wrote the
+   assignment -- a C global later in the file, a label in a later asm unit --
+   so the assignments are kept until the file end, when `final` is set.  Only
+   then may one that is still unresolved be given its last value:
+   - a target with an ELF entry but no value is resolved at link time (a C
+     global in another object, a linker-script symbol such as _estack): the
+     alias stays undefined, as it was before the pending assignments, so the
+     link resolves it or fails loudly instead of silently making the alias
+     the absolute value 0 (docs/bugs/asm-set-to-later-label-evaluates-to-zero.md,
+     the reviewer's finding);
+   - a target the file never saw keeps the absolute value the expression
+     folded to, so nothing that linked before fails to link. */
+static void asm_resolve_pending_sets(int final)
 {
   PendingSet *p;
   int progress = 1;
@@ -151,10 +163,13 @@ static void asm_resolve_pending_sets(void)
     }
   }
 
+  if (!final)
+    return; /* the file may still define the target: keep the assignment */
+
   for (p = pending_sets; p; p = p->next)
   {
-    ElfSym *ae;
-    Sym *alias;
+    ElfSym *ae, *te;
+    Sym *alias, *target;
 
     if (p->done)
       continue;
@@ -162,8 +177,20 @@ static void asm_resolve_pending_sets(void)
     ae = elfsym(alias);
     if (!ae || (alias->type.t & VT_EXTERN) == 0)
       continue;
-    ae->st_shndx = SHN_ABS;
-    ae->st_value = p->addend;
+    target = sym_find(p->target);
+    te = elfsym(target);
+    if (te)
+    {
+      /* undefined but link-resolvable: keep the alias undefined with the
+         addend, as the code before the pending assignments had it */
+      ae->st_shndx = te->st_shndx;
+      ae->st_value = p->addend;
+    }
+    else
+    {
+      ae->st_shndx = SHN_ABS;
+      ae->st_value = p->addend;
+    }
   }
 
   pending_sets_free();
@@ -210,6 +237,17 @@ ST_FUNC void tcc_asm_cleanup(void)
   /* .previous must not find a Section of the previous TCCState: tcc_delete
      has freed its section table, so the static would be dangling. */
   last_text_section = NULL;
+}
+
+/* End of the compilation unit (the whole file, C or asm): the last chance of
+   a pending `.set` / `name = expr` assignment.  Its target may be defined
+   after the asm unit that wrote it -- a C global later in the file, a label
+   in a later asm unit -- so it is resolved here, before tccelf_end_file
+   reads the symbols; whatever is still unresolved gets its last value (see
+   asm_resolve_pending_sets). */
+ST_FUNC void tcc_asm_end_file(void)
+{
+  asm_resolve_pending_sets(1);
 }
 
 /* GAS reads a macro parameter reference as '\' followed by the parameter's
@@ -842,7 +880,8 @@ static Sym *set_symbol(TCCState *s1, int label)
     /* The expression names a symbol with no value yet: folding it here made
        LABEL the absolute value 0.  Define LABEL as an undefined symbol
        instead (`.global` and references to it keep working) and let the
-       pending assignment give it the target's value at the end of the unit. */
+       pending assignment give it the target's value at the end of the file
+       -- the target may be defined after this asm unit. */
     sym = asm_new_label1(s1, label, 2, SHN_UNDEF, 0);
     elfsym(sym)->st_other |= ST_ASM_SET;
     pending_set_add(sym, e.sym, n);
@@ -2098,7 +2137,7 @@ ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess)
   nocode_wanted = 0;
   ret = tcc_assemble_internal(s1, do_preprocess, 1);
   cur_text_section->data_offset = ind;
-  asm_resolve_pending_sets();
+  asm_resolve_pending_sets(0); /* the file may still define a target: tcc_asm_end_file finishes them */
   tcc_debug_end(s1);
   return ret;
 }
@@ -2131,7 +2170,7 @@ static void tcc_assemble_inline(TCCState *s1, const char *str, int len, int glob
   s1->asm_inline = 1; /* an error in the text: recover.c may go on */
   tcc_assemble_internal(s1, 0, global);
   s1->asm_inline = 0;
-  asm_resolve_pending_sets();
+  asm_resolve_pending_sets(0); /* the file may still define a target: tcc_asm_end_file finishes them */
   tcc_close();
 
 #ifndef TCC_TARGET_RISCV64
@@ -2942,6 +2981,10 @@ ST_FUNC void asm_global_instr(void)
 ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess)
 {
   tcc_error("asm not supported");
+}
+
+ST_FUNC void tcc_asm_end_file(void)
+{
 }
 
 ST_FUNC void asm_inline_recover(void)
