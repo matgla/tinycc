@@ -2030,6 +2030,26 @@ static thumb_opcode th_mov_imm_pair(uint32_t rd, uint32_t rn, uint32_t imm, thum
   return th_mov_imm((uint16_t)rd, imm, flags, encoding);
 }
 
+/* th_addw/th_subw take (rd, rn, imm) only and never set flags; wrapped so the
+ * wide-only spellings can take the same complementary retry as add/sub:
+ * `addw r0, r1, #-8` is subw r0, r1, #8 and `subw r0, r1, #-8` is addw r0,
+ * r1, #8 (gas -mcpu=cortex-m33), including the SP forms. */
+static thumb_opcode th_addw_pair(uint32_t rd, uint32_t rn, uint32_t imm, thumb_flags_behaviour flags,
+                                 thumb_enforce_encoding encoding)
+{
+  (void)flags;
+  (void)encoding;
+  return th_addw(rd, rn, imm);
+}
+
+static thumb_opcode th_subw_pair(uint32_t rd, uint32_t rn, uint32_t imm, thumb_flags_behaviour flags,
+                                 thumb_enforce_encoding encoding)
+{
+  (void)flags;
+  (void)encoding;
+  return th_subw(rd, rn, imm);
+}
+
 thumb_opcode thumb_process_generic_data_op(th_generic_op_data data, int token, thumb_shift shift, Operand *ops)
 {
   thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, data.flags_variant_token, true);
@@ -2270,13 +2290,13 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       {
         if (token == TOK_ASM_addw)
         {
-          return th_addw(ops[0].reg, R_SP, ops[2].e.v);
+          return thumb_data_proc_imm(th_addw_pair, th_subw_pair, false, ops[0].reg, R_SP, imm, setflags, encoding);
         }
         return thumb_data_proc_imm(th_add_imm, th_sub_imm, false, ops[0].reg, R_SP, imm, setflags, encoding);
       }
       if (token == TOK_ASM_addw)
       {
-        return th_addw(ops[0].reg, ops[1].reg, ops[2].e.v);
+        return thumb_data_proc_imm(th_addw_pair, th_subw_pair, false, ops[0].reg, ops[1].reg, imm, setflags, encoding);
       }
 
       if (token == TOK_ASM_add && thumb_conditional_scope == 0)
@@ -2521,13 +2541,13 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       {
         if (token == TOK_ASM_subw)
         {
-          return th_subw(ops[0].reg, R_SP, ops[2].e.v);
+          return thumb_data_proc_imm(th_subw_pair, th_addw_pair, false, ops[0].reg, R_SP, imm, setflags, encoding);
         }
         return thumb_data_proc_imm(th_sub_imm, th_add_imm, false, ops[0].reg, R_SP, imm, setflags, encoding);
       }
       if (token == TOK_ASM_subw)
       {
-        return th_subw(ops[0].reg, ops[1].reg, ops[2].e.v);
+        return thumb_data_proc_imm(th_subw_pair, th_addw_pair, false, ops[0].reg, ops[1].reg, imm, setflags, encoding);
       }
 
       if (token == TOK_ASM_sub && thumb_conditional_scope == 0)

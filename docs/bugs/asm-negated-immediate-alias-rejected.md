@@ -66,6 +66,18 @@ In the assembler only: if the encoder returns size 0 for an immediate, retry wit
   tcc keeps its shorter forms where it has them (`sub sp,#8` vs `sub.w sp,sp,#8`, `cmp #5` vs
   `cmp.w`, `subs/adds` T16 vs `.W`, `movs #0xff` vs `movs.w`) and leaves the flags alone for `mvn`
   where gas sets them with `movs.w`.
+- Second review pass (Flash-Next 3.8): the first version of the fix left the `.w`-only spellings
+  out — the `TOK_ASM_adds/add/addw` and `TOK_ASM_subs/sub/subw` cases returned `th_addw()`/`th_subw()`
+  directly for `addw`/`subw`, bypassing `thumb_data_proc_imm()`, so `addw r0, r1, #-8`,
+  `subw r0, r1, #-8` and `addw r0, sp, #-8` — which arm-none-eabi-as assembles as `subw`/`addw`/`subw`
+  `#8` — still aborted with "instruction cannot be encoded". That is the same missing condition in the
+  very function and switch case the report names, not a sibling bug, so it is fixed here: the two
+  `addw`/`subw` immediate branches (both the SP form and the plain form) now go through
+  `thumb_data_proc_imm()` with new `th_addw_pair()`/`th_subw_pair()` wrappers (`th_addw`/`th_subw`
+  take `(rd, rn, imm)` only and never set flags), negation for the pair, as gas does. The emitted
+  encodings match `arm-none-eabi-as -mcpu=cortex-m33` byte for byte (`f2a1 0008` subw, `f201 0008`
+  addw, `f2ad 0308` subw sp). The parked report `docs/bugs/asm-addw-negative-immediate-rejected.md`
+  is withdrawn with this fix.
 - Test: `tests/ir_tests/1010_asm_negated_immediate_alias.c` (fails on the unfixed compiler at -O0,
   -O1, -O2 and -Os: `1010_asm_negated_immediate_alias.c:41: error: instruction cannot be encoded:
   immediate out of range or invalid operand combination`, the report's reproducer; passes on the fixed
@@ -75,11 +87,17 @@ In the assembler only: if the encoder returns size 0 for an immediate, retry wit
   encoded as written. Because the base rejects the program instead of producing a wrong value,
   `bench/basecheck.py` prints `base: ERROR` rather than `base: FAIL`, and finish.py's summary says
   "NOT FAILING ON THE BASE" for it — the compile error is the failure.
+- Test (addw/subw): `tests/ir_tests/1011_asm_addw_negated_immediate.c` — `addw %0, %1, #-8`,
+  `subw %0, %1, #-8`, the SP form `addw %0, sp, #-8` and the already-correct `addw #4095`. On the
+  unfixed compiler it is refused at every level (`1011_asm_addw_negated_immediate.c:22: error:
+  instruction cannot be encoded: immediate out of range or invalid operand combination`, shown by
+  hand on `bench/base_tree`; basecheck prints `base: ERROR` for the same reason as 1010 — the base
+  rejects the program instead of producing a wrong value); on the fixed compiler it passes at all
+  four (-O0/-O1/-O2/-Os, QEMU).
 - Code size: finish.py — `-O1 7293692 -> 7293692 (+0)`, `-O2 6218454 -> 6218454 (+0)`,
   `-Os 6057684 -> 6057684 (+0)`, smaller 0, bigger 0, "no function grew". The fix only adds a second
   encoder call where the first one answered size 0, so no program that compiled before is encoded
-  differently. IR suite 19834 passed / 2 xfailed (both pre-existing), golden IR ok, ASan+LSan suite
-  19759 passed.
-- Not covered: `addw`/`subw` (the `.w`-only spellings, reached through `th_addw()`/`th_subw()` in the
-  same switch case) still refuse a negative immediate while gas assembles `addw r0, r1, #-8` as
-  `subw #8` — reported as `docs/bugs/asm-addw-negative-immediate-rejected.md`. Nothing else known.
+  differently. IR suite 19836 passed / 2 xfailed (both pre-existing), golden IR ok, ASan+LSan suite
+  19761 passed.
+- Not covered: nothing known. `rsb`, `eor`, `tst` and `movw` have no pair and stay refused, as gas
+  refuses them too.
