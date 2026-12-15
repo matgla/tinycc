@@ -538,7 +538,8 @@ tok_next:
     {
       type_size(&type, &align);
       s = NULL;
-      if ((vtop[1].r & VT_LVAL) && vtop[1].member_align)
+      if (vtop[1].member_align &&
+          ((vtop[1].r & VT_LVAL) || (type.t & (VT_ARRAY | VT_VLA))))
         align = vtop[1].member_align; /* a member's declared alignment (_Alignas /
                                          aligned attribute) wins over the base
                                          object's and the member type's: the
@@ -546,7 +547,16 @@ tok_next:
                                          lvalue check keeps an rvalue that a
                                          conversion copied the mark from (the
                                          result of `m++`, a cast) on its type's
-                                         alignment, as gcc does. */
+                                         alignment, as gcc does.  An array-typed
+                                         operand is the one exception: an array
+                                         member is never an lvalue (unary_member
+                                         skips VT_LVAL for VT_ARRAY/VT_VLA), and
+                                         a bare array name keeps the array type
+                                         here (no decay), so the mark cannot be
+                                         a converted rvalue's (docs/bugs/
+                                         alignof-of-aligned-array-member-ignored.md).
+                                         A decayed array (`a.arr + 0`) has a
+                                         pointer type and stays excluded. */
       else if ((vtop[1].r & VT_SYM) && vtop[1].sym && vtop[1].type.t == vtop[1].sym->type.t &&
                vtop[1].type.ref == vtop[1].sym->type.ref)
         s = vtop[1].sym; /* hack: accessing previous vtop.  The object's own

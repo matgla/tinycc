@@ -654,7 +654,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A quietly loaded module replays its c_header over its own C header: `import z;` (z #includes x.h) fails with redefinition of x's c_header function](module-quiet-replay-over-own-c-header-redefines.md) (every level (front end))
 - [The importer's `#pragma pack` re-lays out an imported module's structs: member offsets differ from the module's own compile](module-import-under-pragma-pack-changes-layout.md) (every level (front end))
 - [After a file-scope error inside #pragma pack(push), error recovery restores the file-start pack state: false 'out of pack stack' and wrong layouts follow](recover-file-scope-error-resets-pack-stack.md) (every level (front end, error recovery))
-- [__alignof__(a.arr) of an array member declared _Alignas(8) gives the element type's alignment (1), not 8](alignof-of-aligned-array-member-ignored.md) (every level)
+- [__alignof__(a.arr) of an array member declared _Alignas(8) gives the element type's alignment (1), not 8](alignof-of-aligned-array-member-ignored.md) (every level) (ready to verify)
 - [aligned(N) on a function parameter is silently ignored: __alignof__(p) gives 1 (clang gives 16; gcc rejects the declaration)](aligned-attribute-on-parameter-ignored.md) (every level)
 
 ## Open reports — found by the formal checks (2026-12-02)

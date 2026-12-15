@@ -1,6 +1,6 @@
 # `__alignof__(a.arr)` of an array member declared `_Alignas(8)` gives the element type's alignment (1), not 8
 
-**Status:** open · **Severity:** correctness (wrong value, front end, every level) · **Found:** 2026-12-15 (while fixing alignof-of-aligned-member-ignored.md: a shape that fix's VT_LVAL gate cannot cover) · **Reported by:** qwen4-35b-a3b-q8_0
+**Status:** ready to verify · **Severity:** correctness (wrong value, front end, every level) · **Found:** 2026-12-15 (while fixing alignof-of-aligned-member-ignored.md: a shape that fix's VT_LVAL gate cannot cover) · **Reported by:** qwen4-35b-a3b-q8_0
 
 ## Summary
 The fix of alignof-of-aligned-member-ignored.md records a field's declared alignment on the member lvalue
@@ -51,3 +51,19 @@ access itself rather than the lvalue-ness.  A decayed array (`a.arr + 0`, passed
 pointer's alignment, as gcc does.
 
 **Fix complexity:** S
+
+## Fix (ready to verify)
+
+- Problem: the `__alignof__` site in `source/frontend/gen/expr/primary.c` consulted the
+  `member_align` mark only under a `VT_LVAL` gate, but `unary_member` never sets `VT_LVAL`
+  for an array-typed member, so `__alignof__(a.arr)` of a `_Alignas(8) char arr[4]` member
+  fell back to the element type's alignment (1) instead of the member's declared 8.
+- Change: the gate now also admits an array-typed operand (`type.t & (VT_ARRAY | VT_VLA)`):
+  a bare array name keeps the array type in the sizeof/alignof operand context (no decay),
+  so the mark cannot be a converted rvalue's there.  A decayed array (`a.arr + 0`, a pointer
+  type) and converted rvalues (`m++`, casts) stay on their type's alignment, as gcc does.
+- Test: tests/ir_tests/1014_alignof_aligned_array_member.c (fails on the unfixed compiler at
+  -O0, -O1, -O2 and -Os: `1 1 8` instead of `8 1 8`; passes on the fixed one at all four).
+- Code size: finish.py totals +0 B at -O1/-O2/-Os, no function grew (the front-end fix changes
+  only the constant the alignof operand evaluates to).
+- Not covered: nothing known.
