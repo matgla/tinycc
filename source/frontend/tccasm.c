@@ -28,13 +28,15 @@ static Section *last_text_section; /* to handle .previous asm directive */
 
 /* .pushsection/.popsection: the stack of sections the pushes left, newest
  * first. `.popsection` returns to the section saved by the latest push,
- * whatever section is current now, so the saved values cannot live in
- * `Section.prev`: a `.section` between a push and its pop leaves them in a
- * section the pop does not read, and pushing the same section twice overwrites
- * its own.  See docs/bugs/asm-popsection-wrong-section-prev-pointer-not-stack.md. */
+ * whatever section is current now, and restores the .previous target saved
+ * with it, so the saved values cannot live in `Section.prev`: a `.section`
+ * between a push and its pop leaves them in a section the pop does not read,
+ * and pushing the same section twice overwrites its own.  See
+ * docs/bugs/asm-popsection-wrong-section-prev-pointer-not-stack.md. */
 typedef struct PushedSection
 {
   Section *sec;               /* the section that was current when the push ran */
+  Section *last;              /* last_text_section at the push, restored with it */
   struct PushedSection *next; /* the push before this one */
 } PushedSection;
 
@@ -751,8 +753,12 @@ static void push_section(TCCState *s1, const char *name)
   Section *sec = find_section(s1, name);
   PushedSection *p = tcc_malloc(sizeof(*p));
   p->sec = cur_text_section;
+  p->last = last_text_section;
   p->next = pushed_sections;
   pushed_sections = p;
+  /* Every section switch records the section it leaves, so a later
+     .previous returns to it (.section does the same). */
+  last_text_section = cur_text_section;
   use_section1(s1, sec);
 }
 
@@ -762,7 +768,14 @@ static void pop_section(TCCState *s1)
   if (!p)
     tcc_error(".popsection without .pushsection");
   pushed_sections = p->next;
+  /* Restore the section the latest .pushsection saved, and the .previous
+     target saved with it: a .previous after the pop returns to the section
+     saved at the push (GNU as), not to the section the pop left.  A push
+     made before any section switch saved no target; the restored section
+     is then its own, the no-op swap .previous had before the push (GNU as
+     warns and ignores a .previous without a corresponding .section there). */
   use_section1(s1, p->sec);
+  last_text_section = p->last ? p->last : p->sec;
   tcc_free(p);
 }
 
@@ -1473,11 +1486,17 @@ static void asm_parse_directive(TCCState *s1, int global)
         next();
       }
     }
-    last_text_section = cur_text_section;
     if (tok1 == TOK_ASMDIR_section)
+    {
+      last_text_section = cur_text_section;
       use_section(s1, sname);
+    }
     else
+    {
+      /* push_section records the section it leaves and saves the .previous
+         target on the stack itself. */
       push_section(s1, sname);
+    }
     /* If we just allocated a new section reset its alignment to
        1.  new_section normally acts for GCC compatibility and
        sets alignment to PTR_SIZE.  The assembler behaves different. */
@@ -1501,9 +1520,6 @@ static void asm_parse_directive(TCCState *s1, int global)
   break;
   case TOK_ASMDIR_popsection:
     next();
-    /* A section switch like any other: record the section the pop leaves,
-       so a later .previous returns to it. */
-    last_text_section = cur_text_section;
     pop_section(s1);
     break;
 #ifdef TCC_TARGET_I386

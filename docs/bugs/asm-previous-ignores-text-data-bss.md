@@ -41,7 +41,9 @@ Pass: none (integrated assembler), so the result does not depend on the -O level
 Missing condition: every section switch records the section left, and `.popsection` restores the previous section that was current at its push.
 
 ## Regression lock
-none
+tests/ir_tests/1010_asm_previous_after_text_data_bss_switch.c (the Summary reproducer plus a `.text`-switch
+variant) and tests/ir_tests/1011_asm_previous_after_popsection.c (the popsection example plus the reviewer's
+no-preceding-`.section` variant).
 
 ## Likely fix
 Set `last_text_section = cur_text_section` in `use_section1` (or in each switching case). `.popsection` has to restore the value saved at the push, so fix it together with
@@ -51,22 +53,40 @@ asm-popsection-wrong-section-prev-pointer-not-stack.md: the push stack entry hol
 
 ## Fix (ready to verify)
 
-- Problem: in `asm_parse_directive` (`source/frontend/tccasm.c`), the `.text`/`.data`/`.bss` case and `.popsection`
-  switched `cur_text_section` without recording the section they left in `last_text_section`, so a later `.previous`
-  returned to a stale section and the following data landed in the wrong section (the reproducer's `.long 2` went
-  outside `.data.one`, printing `1 0` instead of `1 2`).
-- Change: both cases now set `last_text_section = cur_text_section` before switching, like `.section`/`.pushsection`
-  already did — every section switch records the section it leaves. Side effect, as GNU as: `.data` + `.long` +
-  `.previous` with no earlier `.section` is no longer refused with "no previous section referenced"; the `.previous`
-  returns to the initial `.text` section (verified: tcc now assembles it and places the second `.long` in `.text`,
-  matching the host gas placement).
-- Test: tests/ir_tests/1010_asm_previous_after_text_data_bss_switch.c — the report's reproducer (`.section .data.one`
-  → `.data` → `.previous` → `.long 2`) plus a `.text`-switch variant that must keep working. Fails on the unfixed
-  compiler at -O0, -O1, -O2 and -Os (`1 3` vs expected `1 2`), passes at all four after the fix.
-- Code size: finish.py totals — IR suite 19834 passed / 0 failed, golden IR ok, ASan+LSan suite ok; code bytes
-  +0 at -O1/-O2/-Os, no function grew (the fix only adds a pointer store in two asm-directive cases, off the hot path).
-- Not covered: the Summary's `.popsection` example still does not match GNU as. With this fix `.previous` after a
-  `.popsection` returns to the section the pop left (`.b`), while GNU as returns to the previous section saved at the
-  push (`.text`); getting that right needs the push stack entry (section, previous section), which is the separate
-  open report asm-popsection-wrong-section-prev-pointer-not-stack.md (pop_section reading `cur_text_section->prev`
-  instead of the latest push's saved section). Left unfixed here by design.
+- Problem: the report's missing condition has two halves — every section switch records the section it leaves,
+  and `.popsection` restores the previous section that was current at its push. The first fix (dd17cb96) did the
+  first half for `.text`/`.data`/`.bss` (correct, kept: without it the Summary reproducer's `.long 2` went outside
+  `.data.one`, printing `1 0` instead of `1 2`), but for `.popsection` it recorded the section the pop *leaves*
+  (`last_text_section = cur_text_section` before `pop_section()`) — the wrong half. `.previous` after a pop then
+  returned to the pushed section instead of the section saved at the push: the Summary's popsection example still
+  failed (the `.long 3` landed in `.b`, GNU as puts it in `.text`), and a case the base got right regressed —
+  `.pushsection .b` / `.long 2` / `.popsection` / `.previous` / `.long 3` with no preceding `.section` put the
+  long in `.b` instead of `.text`.
+- Change (root): the push stack entry now owns (section, previous section), as the Likely fix says.
+  `push_section` pushes (the section current at the push, `last_text_section` at the push) on a new file-static
+  stack, then records the section it leaves like every other switch; `pop_section` pops the latest entry and
+  restores both the section and the `.previous` target with it, so `.previous` after a pop returns to the section
+  saved at the push (GNU as). A push made before any section switch saved no target; the restored section is then
+  its own `.previous` target — the no-op swap the state before the push had, which is what the base assembled and
+  GNU as places identically (GNU as warns and ignores `.previous` without a corresponding `.section` there). The
+  wrong line in the `TOK_ASMDIR_popsection` case is dropped; the `.text`/`.data`/`.bss` recording stays, and with
+  it the first fix's side effect: `.data` + `.long` + `.previous` with no earlier `.section` is still accepted and
+  the second `.long` still lands in the initial `.text` section (re-verified). The one-`prev`-pointer-per-section
+  mechanism is gone — `Section.prev` (tcc.h) removed, since `pop_section` no longer reads whatever section is
+  current — and `tcc_asm_cleanup` frees the stack like `last_text_section`.
+- Side effect, same root cause: the sibling open report
+  asm-popsection-wrong-section-prev-pointer-not-stack.md's reproducers now assemble as GNU as does (verified
+  against host gas placement: its p4 case puts `b1` back in `.sb`, gap 4 — on the unfixed base `b1` went to
+  `.data` — and its p2 double-push case assembles instead of failing ".popsection without .pushsection" on the
+  base's one-pointer pop). That report is left open for its own verification; only these directive-placement
+  symptoms are touched, nothing in its scope about symbol handling or the rest.
+- Test: tests/ir_tests/1011_asm_previous_after_popsection.c — the Summary's popsection example and the
+  reviewer's no-preceding-`.section` variant; the stray `.long` is caught by labels in the section the asm
+  started in. Fails on the unfixed base at -O0/-O1/-O2/-Os (`1 2 30` vs expected `1 2 3`: case 1's stray goes
+  to `.a`, and case 2's stray lands on the `caught` label, since base's case 1 leaves `.text`'s offset at 0
+  where both labels sit) and on the first fix (`1 2 <code word>` vs `1 2 3`: both strays land in the pushed
+  sections, so nothing is written at `caught`), passes at all four after.
+  The first fix's test 1010 is kept and still passes at all four levels.
+- Code size: finish.py totals — IR suite 19836 passed / 0 failed, golden IR ok, ASan+LSan suite ok (no leak
+  from the stack); code bytes +0 at -O1/-O2/-Os, no function grew (the change is in the assembler's directive
+  handling, off the codegen path; the only new output functions are the two tests' own).
