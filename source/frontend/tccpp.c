@@ -6509,7 +6509,7 @@ static void next_nomacro_raw(void)
 {
   int t, c, is_long, len;
   TokenSym *ts;
-  uint8_t *p, *p1;
+  uint8_t *p, *p1, *q, *r;
   unsigned int h;
 
   p = file->buf_ptr;
@@ -6831,6 +6831,28 @@ redo_no_start:
     PEEKC(c, p);
     if (isnum(c))
     {
+      /* GAS spells some directives with a leading digit (`.2byte`, `.4byte`).
+         In asm mode '.' is an identifier character, so read the whole
+         `.digits...` run and use it when it names a known directive; a run that
+         names nothing is what it looks like, a number (`.equ x, .5`). */
+      if (parse_flags & PARSE_FLAG_ASM_FILE)
+      {
+        for (ts = NULL, q = p; isidnum_table[*q - CH_EOF] & (IS_ID | IS_NUM); q++)
+          ;
+        if (q > p)
+        {
+          h = TOK_HASH_FUNC(TOK_HASH_INIT, '.');
+          for (r = p; r < q; r++)
+            h = TOK_HASH_FUNC(h, *r);
+          ts = kw_lookup_materialize(h, (const char *)(p - 1), (int)(q - p) + 1);
+        }
+        if (ts)
+        {
+          p = q;
+          tok = ts->tok;
+          break;
+        }
+      }
       t = '.';
       goto parse_num;
     }

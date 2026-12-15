@@ -1037,6 +1037,44 @@ static void asm_skip_cond_rest(void)
   next();
 }
 
+/* A `.float`/`.single` operand: the IEEE-754 single-precision value of the
+ * number.  A number is read as the float it is written as (`.float 1` is 1.0,
+ * as in GAS); anything else is read the way the assembler reads an integer
+ * expression and converted.  After a leading sign only the operand itself is
+ * read, not the rest of an expression around it. */
+static float asm_float_value(TCCState *s1)
+{
+  int sign = 0;
+
+  if (tok == '-' || tok == '+')
+  {
+    sign = tok;
+    next();
+  }
+  if (tok == TOK_PPNUM)
+  {
+    char *end;
+    float f = strtof(tokc.str.data, &end);
+    if (*end == '\0')
+    {
+      next();
+      return sign == '-' ? -f : f;
+    }
+  }
+  {
+    ExprValue e;
+    float f;
+    if (sign)
+      asm_expr_unary(s1, &e); /* the sign is already read: read its operand */
+    else
+      asm_expr(s1, &e);
+    if (e.sym)
+      expect("constant");
+    f = (float)(int64_t)e.v;
+    return sign == '-' ? -f : f;
+  }
+}
+
 static void asm_parse_directive(TCCState *s1, int global)
 {
   int n, offset, v, size, tok1, is_align = 0, nop_pad = 0, fill_given = 0, max_skip = 0;
@@ -1052,6 +1090,7 @@ static void asm_parse_directive(TCCState *s1, int global)
   case TOK_ASMDIR_p2align:
   case TOK_ASMDIR_skip:
   case TOK_ASMDIR_space:
+  case TOK_ASMDIR_zero:
     tok1 = tok;
     next();
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM64)
@@ -1073,7 +1112,7 @@ static void asm_parse_directive(TCCState *s1, int global)
        the spelling the user wrote and before the p2align -> align rewriting
        below, so both places that need to know it (the size computation and
        the nop padding at zero_pad) read one answer and no spelling can be
-       left out of a condition.  .skip/.space are not alignment. */
+       left out of a condition.  .skip/.space/.zero are not alignment. */
     is_align = tok1 == TOK_ASMDIR_align || tok1 == TOK_ASMDIR_balign ||
                tok1 == TOK_ASMDIR_p2align;
     if (tok1 == TOK_ASMDIR_p2align)
@@ -1178,11 +1217,16 @@ static void asm_parse_directive(TCCState *s1, int global)
 #endif
   case TOK_ASMDIR_short:
   case TOK_ASMDIR_hword:
+  case TOK_ASMDIR_2byte:
     size = 2;
     goto asm_data;
   case TOK_ASMDIR_long:
   case TOK_ASMDIR_int:
+  case TOK_ASMDIR_4byte:
     size = 4;
+    goto asm_data;
+  case TOK_ASMDIR_octa:
+    size = 16;
   asm_data:
     next();
     for (;;)
@@ -1198,6 +1242,15 @@ static void asm_parse_directive(TCCState *s1, int global)
         else if (size == 8)
         {
           gen_expr64(&e);
+        }
+        else if (size == 16)
+        {
+          /* GAS `.octa`: 16 bytes.  tcc's assembler expressions are 64-bit, so
+             the top half is the sign extension `.octa -1` expects. */
+          int i;
+          gen_expr64(&e);
+          for (i = 0; i < 4; i++)
+            gen_le16((e.v >> 63) ? 0xffff : 0);
         }
         else
         {
@@ -1218,6 +1271,51 @@ static void asm_parse_directive(TCCState *s1, int global)
       next();
     }
     break;
+  case TOK_ASMDIR_sleb128:
+    /* GAS `.sleb128`: each value as its signed LEB128 byte sequence. */
+    next();
+    for (;;)
+    {
+      long long sv = asm_int_expr(s1);
+      for (;;)
+      {
+        int byte = (int)sv & 0x7f, more;
+        sv >>= 7;
+        if ((byte & 0x40) == 0 && sv == 0)
+          more = 0;
+        else if ((byte & 0x40) && sv == -1)
+          more = 0;
+        else
+        {
+          more = 1;
+          byte |= 0x80;
+        }
+        if (sec->sh_type != SHT_NOBITS)
+          g(byte);
+        else
+          ind++;
+        if (!more)
+          break;
+      }
+      if (tok != ',')
+        break;
+      next();
+    }
+    break;
+  case TOK_ASMDIR_even:
+    /* GAS `.even`: pad the location counter to the next even address.  That is
+       a 2-byte alignment written as a count (like `.balign 2`), not the exponent
+       ARM's `.align` takes, and its optional argument is the fill byte, not an
+       alignment. */
+    next();
+    v = 0;
+    if (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
+      v = asm_int_expr(s1);
+    offset = (ind + 1) & ~1;
+    size = offset - ind;
+    if (sec->sh_addralign < 2)
+      sec->sh_addralign = 2;
+    goto zero_pad;
   case TOK_ASMDIR_fill:
   {
     int repeat, size, val, i, j;
@@ -1287,6 +1385,120 @@ static void asm_parse_directive(TCCState *s1, int global)
       macro_ptr = tok_str_buf(init_str);
     }
     end_macro();
+    next();
+    break;
+  }
+  case TOK_ASMDIR_irp:
+  {
+    /* GAS '.irp sym, value[, value...]': assemble the body once per value, with
+       `\sym' replaced by that value's tokens — the substitution a macro call
+       does, for one argument. */
+    int loop_sym;
+    TokenString *body, *vals[ASM_MACRO_MAX_ARGS];
+    int nvals = 0, i;
+    int saved_parse_flags = parse_flags;
+
+    next();
+    if (tok < TOK_IDENT)
+      expect("macro parameter name");
+    loop_sym = tok;
+    next();
+    if (tok == ',')
+      next();
+    /* the values - each one can be several tokens */
+    while (tok != TOK_LINEFEED && tok != ';' && tok != CH_EOF)
+    {
+      if (nvals >= ASM_MACRO_MAX_ARGS)
+        tcc_error("too many .irp values");
+      vals[nvals] = tok_str_alloc();
+      while (tok != ',' && tok != TOK_LINEFEED && tok != ';' && tok != CH_EOF)
+      {
+        tok_str_add_tok(vals[nvals]);
+        next();
+      }
+      tok_str_add(vals[nvals], TOK_EOF);
+      nvals++;
+      if (tok == ',')
+        next();
+    }
+    /* collect the body until .endr */
+    parse_flags |= PARSE_FLAG_ACCEPT_STRAYS; /* allow \sym syntax */
+    body = tok_str_alloc();
+    while (next(), tok != TOK_ASMDIR_endr)
+    {
+      if (tok == CH_EOF)
+        tcc_error("unexpected end of file in .irp");
+      if (tok == '\\')
+      {
+        /* `\sym' is stored with its '\', as in a .macro body: only a token
+           preceded by '\' is a reference to replace. */
+        next();
+        tok_str_add(body, '\\');
+        tok_str_add_tok(body);
+      }
+      else
+      {
+        tok_str_add_tok(body);
+      }
+    }
+    parse_flags = saved_parse_flags;
+    tok_str_add(body, TOK_EOF);
+    for (i = 0; i < nvals; i++)
+    {
+      TokenString *expanded = tok_str_alloc();
+      const int *bp = tok_str_buf(body);
+      int t;
+      CValue cv;
+      for (;;)
+      {
+        tok_get(&t, &bp, &cv);
+        if (t == TOK_EOF)
+          break;
+        if (t == TOK_LINENUM)
+          continue;
+        if (t == '\\')
+        {
+          CValue bcv;
+          int bt;
+          tok_get(&bt, &bp, &bcv);
+          if (bt == TOK_LINENUM)
+            continue;
+          if (bt == TOK_EOF)
+          {
+            tok_str_add2(expanded, '\\', &cv);
+            break;
+          }
+          if (bt == loop_sym)
+          {
+            const int *vp = tok_str_buf(vals[i]);
+            int vt;
+            CValue vcv;
+            for (;;)
+            {
+              tok_get(&vt, &vp, &vcv);
+              if (vt == TOK_EOF)
+                break;
+              if (vt == TOK_LINENUM)
+                continue;
+              tok_str_add2(expanded, vt, &vcv);
+            }
+            continue;
+          }
+          /* not the loop parameter: copy '\' and the token */
+          tok_str_add2(expanded, '\\', &cv);
+          tok_str_add2(expanded, bt, &bcv);
+          continue;
+        }
+        tok_str_add2(expanded, t, &cv);
+      }
+      tok_str_add(expanded, TOK_EOF);
+      begin_macro(expanded, 1);
+      tcc_assemble_internal(s1, (parse_flags & PARSE_FLAG_PREPROCESS), global);
+      end_macro();
+    }
+    for (i = 0; i < nvals; i++)
+      tok_str_free(vals[i]);
+    tok_str_free(body);
     next();
     break;
   }
@@ -1437,6 +1649,7 @@ static void asm_parse_directive(TCCState *s1, int global)
   }
   break;
   case TOK_ASMDIR_set:
+  case TOK_ASMDIR_equ:
     next();
     tok1 = tok;
     next();
@@ -1444,6 +1657,64 @@ static void asm_parse_directive(TCCState *s1, int global)
        It's used in GAS to set various features like '.set mips16'.  */
     if (tok == ',')
       set_symbol(s1, tok1);
+    break;
+  case TOK_ASMDIR_thumb_set:
+    /* GAS '.thumb_set symbol, expression': a '.set' whose symbol is a Thumb
+       function, so its value carries the interworking bit and the symbol is
+       typed STT_FUNC.  set_symbol()/asm_new_label1 do not add the bit to an
+       assigned symbol (only a label under .thumb_func, or .type X, %function
+       applied after the definition, does), so add it and the type here. */
+    next();
+    tok1 = tok;
+    next();
+    if (tok == ',')
+    {
+      ElfSym *esym = elfsym(set_symbol(s1, tok1));
+      if (esym)
+      {
+        esym->st_info |= STT_FUNC;
+        if ((esym->st_value & 1) == 0)
+          esym->st_value += 1;
+      }
+    }
+    break;
+  case TOK_ASMDIR_inst:
+  case TOK_ASMDIR_inst_n:
+  case TOK_ASMDIR_inst_w:
+    /* GAS '.inst': raw instruction encodings.  '.inst.n' and '.inst.w' force
+       the 16- or 32-bit encoding; plain '.inst' takes the narrow one when the
+       value fits in 16 bits, as GAS does for ARM. */
+    tok1 = tok;
+    next();
+    for (;;)
+    {
+      ExprValue e;
+      asm_expr(s1, &e);
+      size = tok1 == TOK_ASMDIR_inst_n ? 2
+             : tok1 == TOK_ASMDIR_inst_w ? 4
+             : (e.sym || (e.v & ~0xffffu)) ? 4
+                                           : 2;
+      if (sec->sh_type != SHT_NOBITS)
+      {
+        if (size == 4)
+        {
+          gen_expr32(&e);
+        }
+        else
+        {
+          if (e.sym)
+            expect("constant");
+          gen_le16(e.v);
+        }
+      }
+      else
+      {
+        ind += size;
+      }
+      if (tok != ',')
+        break;
+      next();
+    }
     break;
   case TOK_ASMDIR_globl:
   case TOK_ASMDIR_global:
@@ -1465,6 +1736,61 @@ static void asm_parse_directive(TCCState *s1, int global)
       update_storage(sym);
       next();
     } while (tok == ',');
+    break;
+  case TOK_ASMDIR_local:
+    /* GAS '.local symbol': the other side of '.global' — the symbol keeps a
+       local (STB_LOCAL) binding. */
+    do
+    {
+      Sym *sym;
+      next();
+      sym = gfunc_regpair_asm_sym(get_asm_sym(tok, NULL), REGPAIR_ASM_DEFINE);
+      sym->type.t |= VT_STATIC;
+      update_storage(sym);
+      next();
+    } while (tok == ',');
+    break;
+  case TOK_ASMDIR_comm:
+  case TOK_ASMDIR_lcomm:
+    /* GAS '.comm symbol, size[, align]' and its local form '.lcomm': the symbol
+       gets `size` zero-initialised bytes in .bss, aligned to `align`.  A common
+       does not move the location counter of the section it is written in, so the
+       current section is put back as it was. */
+    {
+      Sym *sym;
+      Section *cs, *saved = cur_text_section;
+      int align;
+
+      tok1 = tok;
+      next();
+      if (tok < TOK_IDENT)
+        expect("symbol name");
+      sym = gfunc_regpair_asm_sym(get_asm_sym(tok, NULL), REGPAIR_ASM_DEFINE);
+      next();
+      skip(',');
+      size = asm_int_expr(s1);
+      if (size < 0)
+        tcc_error("invalid %s size", get_tok_str(tok1, NULL));
+      align = 1;
+      if (tok == ',')
+      {
+        next();
+        align = asm_int_expr(s1);
+        if (align < 1)
+          tcc_error("invalid %s alignment", get_tok_str(tok1, NULL));
+      }
+      if (tok1 == TOK_ASMDIR_lcomm)
+        sym->type.t |= VT_STATIC;
+      else
+        sym->type.t &= ~VT_STATIC;
+      cs = find_section(s1, ".bss");
+      use_section1(s1, cs);
+      offset = (int)section_add(cs, size, align);
+      put_extern_sym(sym, cs, offset, (unsigned long)size);
+      update_storage(sym);
+      ind = cs->data_offset; /* what section_add reserved, for the switch back */
+      use_section1(s1, saved);
+    }
     break;
   case TOK_ASMDIR_string:
   case TOK_ASMDIR_ascii:
@@ -1497,6 +1823,26 @@ static void asm_parse_directive(TCCState *s1, int global)
     }
   }
   break;
+  case TOK_ASMDIR_float:
+  case TOK_ASMDIR_single:
+    /* GAS '.float' and '.single': 4-byte IEEE-754 single-precision values. */
+    next();
+    for (;;)
+    {
+      union {
+        float f;
+        uint32_t u;
+      } cv;
+      cv.f = asm_float_value(s1);
+      if (sec->sh_type != SHT_NOBITS)
+        gen_le32((int)cv.u);
+      else
+        ind += 4;
+      if (tok != ',')
+        break;
+      next();
+    }
+    break;
   case TOK_ASMDIR_text:
   case TOK_ASMDIR_data:
   case TOK_ASMDIR_bss:
@@ -1941,6 +2287,32 @@ static void asm_parse_directive(TCCState *s1, int global)
       s1->thumb_func = tok;
       next();
     }
+    break;
+  case TOK_ASMDIR_eabi_attribute:
+    /* `.eabi_attribute N, V`: a Tag_FP_FAST-style attribute the linker reads.
+       tcc does not use them, so the arguments are skipped. */
+    next();
+    while (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
+      next();
+    break;
+  case TOK_ASMDIR_fnstart:
+  case TOK_ASMDIR_fnend:
+  case TOK_ASMDIR_save:
+  case TOK_ASMDIR_setfp:
+  case TOK_ASMDIR_cantunwind:
+    /* The ARM EH pseudo-ops describing a function's unwind info: tcc emits its
+       own tables, so these are recognised and their arguments skipped. */
+    next();
+    while (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
+      next();
+    break;
+  case TOK_ASMDIR_ltorg:
+  case TOK_ASMDIR_pool:
+    /* GAS dumps the literal pool it has been collecting here.  tcc's ARM backend
+       keeps its own pool and flushes it itself, and a hand-written
+       `ldr Rt, =expr` emits its literal word inline, so there is nothing to
+       dump at this point. */
+    next();
     break;
   default:
     tcc_error("unknown assembler directive '.%s'", get_tok_str(tok, NULL));

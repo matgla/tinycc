@@ -762,6 +762,38 @@ DEF_ASMDIR(elseif)
 DEF_ASMDIR(endif)
 DEF_ASMDIR(thumb)
 DEF_ASMDIR(thumb_func)
+
+/* The GNU directives in common use (docs/bugs/asm-common-gas-directives-unknown.md):
+   aliases of the spellings above, the common-object and symbol-binding ones, and
+   the attribute / unwind / literal-pool pseudo-ops.  `.2byte` and `.4byte` are
+   spelled with a leading digit, which the tokenizer reads as a number unless it
+   names one of these (see the `.` case of next_nomacro_raw). */
+DEF_ASMDIR(zero) /* .skip */
+DEF_ASMDIR(2byte) /* .short */
+DEF_ASMDIR(4byte) /* .long */
+DEF_ASMDIR(equ) /* .set */
+DEF_ASMDIR(even)
+DEF_ASMDIR(octa)
+DEF_ASMDIR(sleb128)
+DEF_ASMDIR(inst)
+DEF(TOK_ASMDIR_inst_n, ".inst.n")
+DEF(TOK_ASMDIR_inst_w, ".inst.w")
+DEF_ASMDIR(thumb_set)
+DEF_ASMDIR(comm)
+DEF_ASMDIR(lcomm)
+DEF_ASMDIR(local)
+DEF_ASMDIR(float)
+DEF_ASMDIR(single)
+DEF_ASMDIR(irp)
+DEF_ASMDIR(eabi_attribute)
+DEF_ASMDIR(fnstart)
+DEF_ASMDIR(fnend)
+DEF_ASMDIR(save)
+DEF_ASMDIR(setfp)
+DEF_ASMDIR(cantunwind)
+DEF_ASMDIR(ltorg)
+DEF_ASMDIR(pool)
+
 DEF_ASMDIR(section) /* must be last directive */
 
 /* x86_64: AT&T assembler tokens (upstream's i386-tok.h) */
