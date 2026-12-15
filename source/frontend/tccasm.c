@@ -1102,11 +1102,33 @@ static void asm_parse_directive(TCCState *s1, int global)
         && (tok == TOK_LINEFEED || tok == ';' || tok == CH_EOF))
       n = 2;
     else
+#endif
+    if (tok == TOK_LINEFEED || tok == ';' || tok == CH_EOF)
+    {
+      /* GAS accepts .balign/.p2align/.skip/.space with the operand omitted
+         and treats each as a no-op: .balign/.p2align align 1 (no padding),
+         .skip/.space skip 0 bytes.  Any other directive in this group
+         (.zero, and .align off ARM) keeps the operand-required parse. */
+      switch (tok1)
+      {
+      case TOK_ASMDIR_balign:
+        n = 1;
+        break;
+      case TOK_ASMDIR_p2align:
+      case TOK_ASMDIR_skip:
+      case TOK_ASMDIR_space:
+        n = 0;
+        break;
+      default:
+        n = asm_int_expr(s1);
+        break;
+      }
+    }
+    else
       n = asm_int_expr(s1);
+#if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM64)
     if (tok1 == TOK_ASMDIR_align)
       tok1 = TOK_ASMDIR_p2align;
-#else
-    n = asm_int_expr(s1);
 #endif
     /* The alignment family is .align/.balign/.p2align: named once here, in
        the spelling the user wrote and before the p2align -> align rewriting
