@@ -7,6 +7,8 @@ is fixed, maybe in another function, and the card is stale.  The tables under do
 
     scripts/review_list.py               regenerate the tables
     scripts/review_list.py --check       cards that are stale, orphaned or malformed; exit 1 if any
+    scripts/review_list.py --fix [--check]   normalise an invalid `- status:` value (a typo, a word that isn't
+                                          todo/draft/ok/proved) to draft; add --check to report what's left after
     scripts/review_list.py --next [N] [--family F] [--low]   the next N functions to review, most dangerous first
     scripts/review_list.py --card FILE:FUNC          an empty card for one function, on stdout
 
@@ -319,15 +321,43 @@ NOTHING.
 """
 
 
+SECTION = re.compile(r"(^## `?(?P<name>[^\n`]+)`?\n.*?)(?=^## |\Z)", re.M | re.S)
+
+
+def fix_statuses():
+    """`- status: X` where X isn't todo/draft/ok/proved (a typo or a word some card-writer invented, e.g.
+    "verified") breaks --check; there's no good guess at todo/ok/proved from a stray word, but draft is always
+    safe (no `- reviewed:` line needed, no conflict with an open report) -- returns what it changed"""
+    changed = []
+    for f in sorted((REVIEW / "cards").rglob("*.md")):
+        text = f.read_text()
+        def fix_section(m):
+            sec, status = m.group(1), re.search(r"^- status: *(.*)$", m.group(1), flags=re.M)
+            if status and status.group(1).strip() not in STATUSES:
+                changed.append("%s: %s: status %r -> draft" % (f.relative_to(ROOT), m.group("name").strip(), status.group(1).strip()))
+                sec = re.sub(r"^- status: *.*$", "- status: draft", sec, count=1, flags=re.M)
+            return sec
+        new_text = SECTION.sub(fix_section, text)
+        if new_text != text:
+            f.write_text(new_text)
+    return changed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--fix", action="store_true", help="normalise an invalid `- status:` value to draft, then --check")
     ap.add_argument("--next", nargs="?", const=10, type=int)
     ap.add_argument("--family")
     ap.add_argument("--max-lines", type=int, default=250, help="--next: leave out longer functions (default 250)")
     ap.add_argument("--low", action="store_true", help="--next: low risk too")
     ap.add_argument("--card")
     args = ap.parse_args()
+    if args.fix:
+        fixed = fix_statuses()
+        print("\n".join(fixed) if fixed else "no invalid status to fix")
+        if not args.check:
+            return
     funcs = functions()
     problems = []
     state(funcs, problems)
