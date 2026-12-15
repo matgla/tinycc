@@ -2674,6 +2674,7 @@ TEST_FILES = [
     ("1012_aligned_attr_redecl_largest.c", 0),
     ("1012_alignof_aligned_member.c", 0),
     ("1012_alignof_local_array_declared.c", 0),
+    ("1013_alignof_of_global_derived.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

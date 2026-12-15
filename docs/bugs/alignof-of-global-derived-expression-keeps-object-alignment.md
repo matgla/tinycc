@@ -1,6 +1,6 @@
 # `__alignof__` of an expression derived from an `_Alignas(16)` global (`&g`, `g.m0`, `ga + 0`) gives the object's alignment (16), not the expression's type's alignment (4, 1, 4)
 
-**Status:** open · **Severity:** correctness (wrong value, front end, every level) · **Found:** 2026-12-13 (while fixing alignof-of-local-ignores-declared-alignment.md: the shapes its fix must keep) · **Reported by:** qwen4-35b-iq4_xs
+**Status:** ready to verify · **Severity:** correctness (wrong value, front end, every level) · **Found:** 2026-12-13 (while fixing alignof-of-local-ignores-declared-alignment.md: the shapes its fix must keep) · **Reported by:** qwen4-35b-iq4_xs
 
 ## Summary
 The VT_SYM branch of the `__alignof__` site takes the object's sym for ANY value that carries VT_SYM, including
@@ -59,3 +59,25 @@ type_size (4, 1, 4, 4), matching gcc/clang. The fix task must check the other VT
 serves (a global read in a call argument, a `static` local) keep working.
 
 **Fix complexity:** S
+
+## Fix (ready to verify)
+
+- Problem: the VT_SYM branch of the `__alignof__` site in source/frontend/gen/expr/primary.c
+  (`unary_primary`, TOK_ALIGNOF case) took `vtop[1].sym` for any value carrying VT_SYM, including
+  expressions derived from the object (`&g`, `gs.c`, `ga + 0`, `&ga[0]`), so they gave the object's
+  declared alignment (16) instead of their own type's alignment (4, 1, 4, 4).
+- Change: guarded the branch with the same type-matches-the-sym's-type check the local branch already
+  had (`vtop[1].sym && vtop[1].type.t == vtop[1].sym->type.t && vtop[1].type.ref == vtop[1].sym->type.ref`).
+  The object itself (`g`, `ga`, a `static` local) keeps its type and stays 16; derived expressions fall
+  to `type_size`, matching gcc/clang. Merged on top of the tree's existing fix at the same site (the
+  `member_align` branch and the refined local guard are kept; the guard went into the VT_SYM branch).
+- Test: tests/ir_tests/1013_alignof_of_global_derived.c (numbered 1013: 1012 was already taken in this
+  tree; fails on the unfixed compiler at -O0, -O1, -O2 and -Os -- basecheck: `1 0 0 1 0` vs expected
+  `1 1 1 1 1`; passes on the fixed one at all four). The report's reproducer expressions are unchanged;
+  the values are printed as comparisons against 16 / `sizeof(void *)` / 1 so the .expect (written by
+  host gcc on x86-64) does not depend on the target's pointer alignment, as tests/ir_tests/1007_alignof_local_declared.c
+  does the same. Neighbouring shapes kept: `&ga[0]`, a `static _Alignas(16)` local and `&sl`, `ga[0]`.
+- Code size (finish.py): -O1 7299166 (+0), -O2 6224494 (+0), -Os 6063688 (+0); no function grew
+  (the new functions per level are the new test's own, expected).
+- Not covered: nothing known. The local (non-static) branch of the same site already had the guard;
+  the VT_SYM branch now matches it.
