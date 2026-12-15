@@ -40,7 +40,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [__attribute__((packed)) on a variable lowers its alignment to 1; an aligned 64-bit access then faults](packed-attribute-lowers-variable-alignment.md) (every level)
 - [A typedef'd flexible array member's dry-run size leaks into a compound literal of that typedef inside the initializer](typedef-flex-array-size-leaks-into-compound-literal.md) (every level)
 - [__attribute__((__naked__)) is ignored; only the `naked` spelling is known](naked-attribute-underscore-spelling-ignored.md) (-O0 (the attribute is lost at every level; -O1 up happen to print right))
-- [A tentative re-declaration's larger `aligned` never reaches the placement: the first declaration's alignment places the object](aligned-attr-tentative-redecl-placement-first-align.md) (every level) (ready to verify)
 - [Post-declarator mode(QI) is ignored on struct members and parameters](mode-attribute-ignored-on-member-and-parameter.md) (every level)
 - [`return x;` reads the value after the `__attribute__((cleanup))` calls ran](cleanup-attribute-runs-before-return-value-is-read.md) (every level)
 - [`return vlai;` of a `_Complex double` loses the imaginary part](vla-complex-return-loses-imaginary-part.md) (every level)
@@ -654,7 +653,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A quietly loaded module replays its c_header over its own C header: `import z;` (z #includes x.h) fails with redefinition of x's c_header function](module-quiet-replay-over-own-c-header-redefines.md) (every level (front end))
 - [The importer's `#pragma pack` re-lays out an imported module's structs: member offsets differ from the module's own compile](module-import-under-pragma-pack-changes-layout.md) (every level (front end))
 - [After a file-scope error inside #pragma pack(push), error recovery restores the file-start pack state: false 'out of pack stack' and wrong layouts follow](recover-file-scope-error-resets-pack-stack.md) (every level (front end, error recovery))
-- [__alignof__(a.arr) of an array member declared _Alignas(8) gives the element type's alignment (1), not 8](alignof-of-aligned-array-member-ignored.md) (every level) (ready to verify)
 - [aligned(N) on a function parameter is silently ignored: __alignof__(p) gives 1 (clang gives 16; gcc rejects the declaration)](aligned-attribute-on-parameter-ignored.md) (every level)
 - [`__builtin_apply_args` in a function with a frame over 4 KiB: ICE "received invalid opcode: 0x0" in the prologue](apply-args-prologue-offset-over-4095-ice.md) (ready to verify; ICE at every level)
 
