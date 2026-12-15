@@ -26,7 +26,9 @@
 /* Merge symbol attributes.  */
 void merge_symattr(struct SymAttr *sa, struct SymAttr *sa1)
 {
-  if (sa1->aligned && !sa->aligned)
+  /* A re-declaration's aligned keeps the largest of all declarations of
+     the name, as gcc does (a later smaller one must not lower it). */
+  if (sa1->aligned > sa->aligned)
     sa->aligned = sa1->aligned;
   sa->packed |= sa1->packed;
   sa->weak |= sa1->weak;
