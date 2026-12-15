@@ -538,7 +538,16 @@ tok_next:
     {
       type_size(&type, &align);
       s = NULL;
-      if (vtop[1].r & VT_SYM)
+      if ((vtop[1].r & VT_LVAL) && vtop[1].member_align)
+        align = vtop[1].member_align; /* a member's declared alignment (_Alignas /
+                                         aligned attribute) wins over the base
+                                         object's and the member type's: the
+                                         member's type does not carry it.  The
+                                         lvalue check keeps an rvalue that a
+                                         conversion copied the mark from (the
+                                         result of `m++`, a cast) on its type's
+                                         alignment, as gcc does. */
+      else if (vtop[1].r & VT_SYM)
         s = vtop[1].sym; /* hack: accessing previous vtop */
       else if ((vtop[1].r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && vtop[1].sym &&
                vtop[1].type.t == vtop[1].sym->type.t && vtop[1].type.ref == vtop[1].sym->type.ref)

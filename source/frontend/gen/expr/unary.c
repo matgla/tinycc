@@ -1008,6 +1008,12 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
    * SValue into pointer decay and gen_op('+') propagates it, so
    * packed->arr[i] still reaches the deref marked. */
   vtop->underaligned = member_underaligned;
+  /* The member's declared alignment (_Alignas / aligned attribute), which the
+   * member's type does not carry: __alignof__ of this lvalue reads it here
+   * (the __alignof__ site cannot reach the field's sym from the member's
+   * type).  Set (or cleared) on every access, like the marks above: the base
+   * may itself have been a marked member. */
+  vtop->member_align = (s && s->a.aligned) ? (1 << (s->a.aligned - 1)) : 0;
   /* A scalar member of a big-endian scalar_storage_order aggregate, or an
    * array of them, is stored byte-reversed.  Set (or cleared) on every
    * access, like the alignment mark: the base may itself have been one. */

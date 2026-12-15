@@ -135,6 +135,9 @@ ST_FUNC void gaddrof(void)
     }
   }
   vtop->r &= ~VT_LVAL;
+  /* the address is a pointer, not the member the lvalue named: __alignof__
+   * of it is the pointer's alignment, never the member's declared one */
+  vtop->member_align = 0;
   /* tricky: if saved lvalue, then we can go back to lvalue */
   if ((vtop->r & VT_VALMASK) == VT_LLOCAL)
   {

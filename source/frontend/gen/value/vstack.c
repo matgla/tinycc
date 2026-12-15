@@ -77,6 +77,7 @@ void vsetc(CType *type, int r, CValue *vc)
   vtop->pr1_spilled = 0;
   vtop->sso_reversed = 0;
   vtop->packed_addr = 0;
+  vtop->member_align = 0;
   vtop->sym = NULL;
   /* Note: jtrue/jfalse are in a union with c, so we DON'T initialize them here.
      They should only be used when r == VT_CMP, and c is used otherwise. */

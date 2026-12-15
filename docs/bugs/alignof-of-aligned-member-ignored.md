@@ -1,6 +1,6 @@
 # `__alignof__(s.m)` of a member declared `_Alignas(8)` / `aligned(8)` gives the type's alignment (1), not 8 (the struct's own alignment is right)
 
-**Status:** open · **Severity:** correctness (wrong value, front end, every level) · **Found:** 2026-12-13 (while fixing alignof-of-local-ignores-declared-alignment.md: the shapes its fix must keep) · **Reported by:** qwen4-35b-iq4_xs
+**Status:** ready to verify · **Severity:** correctness (wrong value, front end, every level) · **Found:** 2026-12-13 (while fixing alignof-of-local-ignores-declared-alignment.md: the shapes its fix must keep) · **Reported by:** qwen4-35b-iq4_xs
 
 ## Summary
 `struct D { _Alignas(8) char m; char n; };` with a local `d`: `_Alignof(d)` is 8 in tcc (right), but
@@ -56,3 +56,31 @@ alignment if it has one, else the member type's alignment -- for a global base, 
 removed at the same time (`gs.m` of an `_Alignas(16)` global with `m` declared `aligned(8)` must give 8, not 16).
 
 **Fix complexity:** M
+
+## Fix (ready to verify)
+
+- Problem: the `__alignof__` site (source/frontend/gen/expr/primary.c) consulted only the base object's sym, under
+  a type-matches-the-sym's-type guard that a member access fails (its type is the member's, not the object's), so
+  the member's declared alignment (`f->a.aligned`, parsed and stored on the field's sym but absent from its CType)
+  was unreachable: `__alignof__(d.m)` gave the member type's alignment (1) instead of 8, local and global, both
+  spellings; on an over-aligned global the VT_SYM branch leaked the object's own alignment into `ge.m` (16 instead
+  of the member's declared 8).
+- Change: new SValue field `member_align` (source/frontend/svalue.h): `unary_member` records the field's declared
+  alignment (`1 << (s->a.aligned - 1)`, 0 when the member has none) on the member lvalue on every access
+  (source/frontend/gen/expr/unary.c), `gaddrof` clears it (`&m` is a pointer, not the member) and
+  `svalue_init`/`vsetc` zero it; the `__alignof__` site consults it before the object's sym, gated on the operand
+  being an lvalue (VT_LVAL) so a converted rvalue copied from a member lvalue (the result of `m++`, a cast, an
+  assignment) keeps its type's alignment, as gcc does. The VT_SYM branch is no longer reached for a member that
+  has a declared alignment, so the global shape of this report (`ge.m` -> 8, not the object's 16) is fixed with
+  it; the VT_SYM overreach for the non-member derived shapes stays (separate report, below).
+- Test: tests/ir_tests/1012_alignof_aligned_member.c — the report's reproducer unchanged, plus the attribute
+  spelling, a plain member, `&d.m` (the pointer's alignment) and the global/over-aligned-global members. Fails on
+  the unfixed compiler at -O0, -O1, -O2 and -Os (line 1 `8 1` vs expected `8 8`); passes at all four after the
+  fix.
+- Code size: finish.py: -O1/-O2/-Os totals +0 bytes, "no function grew" (the one new function per level is the new
+  test's own main() entering the corpus).
+- Not covered: the VT_SYM overreach for the non-member global-derived shapes (`&g`, `ga + 0`) and for a global
+  member without a declared alignment of an over-aligned global (`gs.c` -> 16, gcc 1):
+  alignof-of-global-derived-expression-keeps-object-alignment.md (open). An array member with a declared
+  alignment (`__alignof__(a.arr)` -> 1, gcc 8) is not covered: array members carry no VT_LVAL, so the gate cannot
+  see their mark; reported as alignof-of-aligned-array-member-ignored.md (open).

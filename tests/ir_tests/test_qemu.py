@@ -2672,6 +2672,7 @@ TEST_FILES = [
     ("1008_asm_gas_directives_unknown.c", 0),
     ("1008_asm_constraint_k_l_unknown.c", 0),
     ("1012_aligned_attr_redecl_largest.c", 0),
+    ("1012_alignof_aligned_member.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

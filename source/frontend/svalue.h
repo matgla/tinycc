@@ -67,6 +67,14 @@ typedef struct SValue
                              * (packed_member_addr has the details).  Set by
                              * '&' only, cleared by the conversion that checks it
                              * and by any arithmetic. */
+  uint8_t member_align;     /* The declared alignment (_Alignas / aligned attribute)
+                             * of the struct member this lvalue names, in bytes
+                             * (a power of two), 0 when the member has none or the
+                             * value is not a member access.  Set at '.'/'->' by
+                             * unary_member from the field's sym and cleared by
+                             * '&' (the address is a pointer, not the member);
+                             * read by the __alignof__ site, which cannot reach
+                             * the field's sym from the member's type. */
 
   /* Value location and flags - union for bitfield or legacy access */
   union
