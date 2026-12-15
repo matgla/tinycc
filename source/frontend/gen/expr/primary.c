@@ -549,11 +549,15 @@ tok_next:
                                          alignment, as gcc does. */
       else if (vtop[1].r & VT_SYM)
         s = vtop[1].sym; /* hack: accessing previous vtop */
-      else if ((vtop[1].r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && vtop[1].sym &&
+      else if ((vtop[1].r & VT_VALMASK) == VT_LOCAL && vtop[1].sym &&
                vtop[1].type.t == vtop[1].sym->type.t && vtop[1].type.ref == vtop[1].sym->type.ref)
         s = vtop[1].sym; /* the local object itself: its _Alignas / aligned attribute counts
-                            too.  A member or element access keeps the base's sym on its
-                            lvalue, but its type is the member's, not the object's. */
+                            too, with or without VT_LVAL -- a local array's value is VT_LOCAL
+                            without VT_LVAL (the array-to-pointer decay only runs for an lvalue
+                            array).  A member or element access keeps the base's sym on its
+                            lvalue, but its type is the member's, not the object's; an address
+                            value (VT_LOCAL without VT_LVAL from gaddrof) carries the pointer's
+                            type -- both are excluded by the type guard. */
       if (s && s->a.aligned)
         align = 1 << (s->a.aligned - 1);
       vpushs(align);

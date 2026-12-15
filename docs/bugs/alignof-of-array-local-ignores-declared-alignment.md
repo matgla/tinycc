@@ -1,6 +1,6 @@
 # `__alignof__` of a local array declared `_Alignas(16)` gives the element's alignment (1), not 16 (the global array gives 16)
 
-**Status:** open · **Severity:** correctness (wrong value, front end, every level) · **Found:** 2026-12-13 (while fixing alignof-of-local-ignores-declared-alignment.md: the shapes its fix must keep) · **Reported by:** qwen4-35b-iq4_xs
+**Status:** ready to verify · **Severity:** correctness (wrong value, front end, every level) · **Found:** 2026-12-13 (while fixing alignof-of-local-ignores-declared-alignment.md: the shapes its fix must keep) · **Reported by:** qwen4-35b-iq4_xs
 
 ## Summary
 `_Alignas(16) char la[4];` gives `__alignof__(la)` == 1 in tcc, 16 in gcc and clang. The same declaration at file
@@ -53,3 +53,20 @@ pointer's type -- verified with the current fix, `__alignof__(&a)` is 4, the poi
 `&la` (address of the local array) and `&p` (parameter) shapes: both end up the pointer's type, so they stay out.
 
 **Fix complexity:** S
+
+## Fix (ready to verify)
+
+- Problem: the local-object branch of the `__alignof__` site (source/frontend/gen/expr/primary.c, TOK_ALIGNOF)
+  required `(r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL)`; a local array's value is VT_LOCAL without
+  VT_LVAL (the array-to-pointer decay at the identifier only runs for an lvalue array), so the sym's declared
+  alignment was never consulted and `type_size` gave the element's alignment.
+- Change: widened the branch to `(r & VT_VALMASK) == VT_LOCAL` (with or without VT_LVAL), keeping the
+  type-matches-the-sym's-type guard. The guard still excludes address values (gaddrof's VT_LOCAL-without-VT_LVAL
+  shape carries the pointer's type) and member/element accesses (the member's type), verified by the test:
+  `__alignof__(&la)` and `__alignof__(lp)` stay the pointer's alignment, `__alignof__(la[0])` stays 1.
+- Test: tests/ir_tests/1012_alignof_local_array_declared.c (fails on the unfixed compiler at -O0, -O1, -O2 and -Os
+  with `16 1`, passes everywhere after the fix; the report's reproducer is unchanged in it).
+- Code size: finish.py: -O1 7299166 -> 7299166 (+0), -O2 6224494 -> 6224494 (+0), -Os 6063688 -> 6063688 (+0);
+  no function grew (the change is one frontend constant-folding condition, no codegen effect).
+- Not covered: nothing known. Related reported shapes stay separate: alignof-of-global-derived-expression-keeps-object-alignment.md,
+  alignof-of-aligned-member-ignored.md, aligned-attribute-on-parameter-ignored.md (all already in docs/bugs, untouched here).
