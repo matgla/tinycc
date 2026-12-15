@@ -650,7 +650,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [(p->d)i on a trailing array member is bounds-checked although p->di is not](paren-flexible-member-subscript-bounds-checked.md) (every level)
 - [ir_gen_mla_fusion writes the ADD's destination at the MUL although an asm goto or a non-local goto (nested function) between them skips the ADD](mla-fusion-exit-between.md) (-O2 up (-O2, -Os))
 - [Inline asm `vcmpe.f32` is assembled as `vcmp.f32` (E bit dropped): a quiet NaN does not raise Invalid Operation](asm-vcmpe-assembled-as-vcmp.md) (every level (inline assembler))
-- [Inline asm refuses a conditional vcvt in an IT block (`vcvtne.s32.f32`, `vcvtreq`, `vcvteq.f32.s32`): the condition is read as a rounding-mode letter](asm-conditional-vcvt-rejected.md) (every level (inline assembler))
+- [Inline asm refuses a conditional vcvt in an IT block (`vcvtne.s32.f32`, `vcvtreq`, `vcvteq.f32.s32`): the condition is read as a rounding-mode letter](asm-conditional-vcvt-rejected.md) (every level (inline assembler)) (ready to verify)
 - [Inline asm refuses `ubfx`, `uxtab`, `uxtah`, `sxtab`, `sxtah`: no token, known instruction expected](asm-ubfx-uxtab-mnemonics-unknown.md) (every level (inline assembler))
 - [Inline asm refuses the compare-with-zero form `vcmp.f32 s0, #0.0` / `#0`](asm-vcmp-zero-form-rejected.md) (every level (inline assembler))
 - [Inline asm refuses the half-precision (`vcvtb`/`vcvtt` f16) and fixed-point (`vcvt.f32.s32 s0, s0, #2`) vcvt forms](asm-vcvt-half-fixed-forms-rejected.md) (every level (inline assembler))

@@ -3710,12 +3710,40 @@ static thumb_opcode thumb_vcvt_opcode(TCCState *s1, int token, const char *orig_
     tcc_error("vcvt: unsupported conversion from %s to %s", src_type, dest_type);
   }
 
-  /* Rounding-mode variants: vcvt{r,a,n,p,m}.{s32,u32}.{f32,f64}.  The mnemonic
-   * letter sits between "vcvt" and the first '.'. */
+  /* Rounding-mode variants: vcvt{r,a,n,p,m}{cond}.{s32,u32}.{f32,f64} and
+   * vcvt{cond}.{...}.  The rounding-mode letter sits between "vcvt" and the
+   * first '.'; a trailing condition code (cond_names) is stripped from the
+   * part before the first '.' before that letter is read: a T32 VFP
+   * instruction carries no condition field -- inside an IT block it executes
+   * per the IT condition -- so "vcvtne.s32.f32" is the same instruction as
+   * "vcvt.s32.f32" (docs/bugs/asm-conditional-vcvt-rejected.md). */
   if (orig_token_str)
   {
     const char *dot = strchr(orig_token_str, '.');
-    const size_t mlen = dot ? (size_t)(dot - orig_token_str) : strlen(orig_token_str);
+    size_t mlen = dot ? (size_t)(dot - orig_token_str) : strlen(orig_token_str);
+    if (mlen == 6 || mlen == 7)
+    {
+      /* "vcvt" + cond, or "vcvt" + mode + cond: the last two letters before
+       * the '.' are the condition code.  Only the FPSCR rounding mode 'r' may
+       * carry a condition; the ARMv8 directed-rounding modes may not. */
+      int is_cond = 0;
+      for (const cond_name_entry_t *e = cond_names; e->name; e++)
+      {
+        if (strncmp(orig_token_str + mlen - 2, e->name, 2) == 0)
+        {
+          is_cond = 1;
+          break;
+        }
+      }
+      if (is_cond)
+      {
+        if (mlen == 7 && orig_token_str[4] != 'r')
+        {
+          tcc_error("unsupported VFP instruction '%s'", orig_token_str);
+        }
+        mlen -= 2;
+      }
+    }
     if (mlen != 4)
     {
       const char mode = (mlen == 5) ? orig_token_str[4] : 0;
