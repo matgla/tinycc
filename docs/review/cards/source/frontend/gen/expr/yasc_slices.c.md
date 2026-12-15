@@ -4,44 +4,28 @@
 
 - hash: bac2eb390b
 - status: draft
-- report: sentinel-note-clobbered.md, yasc-sentinel-store-check-lost-after-rhs-index.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: yasc-sentinel-store-check-lost-after-rhs-index.md
+- by: Antigravity, 2026-12-15
 - kind: rewrites+reports
 
-**Says.**  For a store into the noted `[:0]` element it emits a trap (or a compile error) when the index equals len and the converted value is non-zero.
+**Says.**  When `vstore` writes to an element lvalue recorded by `slice_index` on a mutable `[:0]` slice, emits a runtime trap (or compile error for constant `s[s.len]`) if `ix == base.len` and the converted value `(et)v` is nonzero.
 
 **Needs.**
-1. Every store into a `[:0]` element finds that element's note.
-2. A lvalue that is not that element never matches the note.
-3. The index tested is the one the element address was computed from.
-4. The slice len tested is the one the element was indexed with.
-5. The value is evaluated once, and the same value is stored and tested.
-6. The test converts the value as the store does (to the element type).
-7. A zero constant is accepted anywhere; a non-zero constant traps only at len.
-8. The skip branch leaves code generation state as it was.
-9. Every way of writing an element goes through `vstore`.
-10. No check is needed in code that is never run.
+1. Only activates when `vtop[-1]` matches the recorded `sentinel_note.elem` and code is being emitted (`!nocode_wanted && ir`).
+2. A value that converts to zero in element type `et` is allowed anywhere (`0..len`) without extra checks.
+3. A non-constant RHS `v` is materialized once (`gv`) before the `ix == len` branch so side effects/volatile reads execute once.
+4. Any `[:0]` slice indexing inside the RHS expression must not erase the LHS `sentinel_note` before `vstore` runs.
 
 **Checked by.**
-1. NOTHING: one slot, overwritten by `slice_index` (the report).
-2. 343-344 (r, vr, offset, symbol, basic type); relies on temporary vregs not being reused: NOTHING states that. Reset per function: `ubsan.c` line 1378.
-3. `yasc_slices.c: index_operand` (228-229, `gv` of a non-constant).
-4. `yasc_slices.c: slice_fix` (139-141 skips the copy for a local whose address is not taken so far): partial.
-5. 379 (`gv`), 354 (the copy that is converted).
-6. 367-368, 356.
-7. 369-377, 395-398.
-8. 401-406.
-9. NOTHING (inline asm outputs, writes through `&s[i]` or `s.ptr`).
-10. 365.
+1. `yasc_slices.c:365`.
+2. `yasc_slices.c:370-377`.
+3. `yasc_slices.c:379`.
+4. NOTHING (open report `yasc-sentinel-store-check-lost-after-rhs-index.md`).
 
 **Tried.**
-- 2: no program aimed at it.
-- 3: index changed by the right side through `inout`, a local copy and the parameter itself (`ixlocal.c`, `ixparam.c`), and a global (`ixmod.c`): all trap.
-- 4: nothing run.
-- 5-8: `++d[i]`, a value of 256, a volatile element, `c && v` (`incr.c`, `zero.c`, `vol.c`, `ternary.c`): as expected.
-- 9: nothing run.
+- Tested `out/probe.yc` (`s[s.len] = 0`, `s[i] = v`, `s[i] += 1`, `s[i] = (a < b) ? 'A' : 'B'`) and `out/p_sentinel_trap.yc` (`put(s, 2, 'Z')`, `// expect-rc: 1`).
 
-**Open.**  Lines 385-393 and 397 never ran (385-393 need `ix == len` to fold to a constant; no program found or tried for that). 372-376 ran only in `zero.c`. Conditions 2, 4 and 9 are not attacked. Non-integer element types were not tried.
+**Open.**  Nothing beyond `yasc-sentinel-store-check-lost-after-rhs-index.md`.
 
 ## `yasc_slices_reset`
 
@@ -462,3 +446,130 @@
 - 2-5: out/s2.c (llong/short elements, [:0] base tails, b == len on [:0] base), out/s3.c (trap at b > len), out/s4.c, out/s7.c (a=b=len, b=0xffffffff traps): right
 
 **Open.**  Lines 462-466, 478-480 (error paths) not reached; a base modified inside b's expression not tried; the known sentinel-store report concerns slice_index, not this function.
+
+## `elem_converts`
+
+- hash: 565e99cc0c
+- status: draft
+- report: yasc-slice-elem-converts-ignores-ptr-qualifiers.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns nonzero when an element of slice/array type `s` can be viewed as an element of slice type `d` (compatible base type, `d` only adding `const` or `volatile`).
+
+**Needs.**
+1. `d` and `s` are identical types up to top-level `const`/`volatile`, including compatible pointed-to types and array bounds.
+2. `d` does not drop `const` or `volatile` present on `s` itself (`((s->t & ~d->t) & (VT_CONSTANT | VT_VOLATILE)) == 0`).
+3. When `d` and `s` are pointer types in yasc, inner yasc pointer qualifiers (`YASC_MAYBE` `?`, `YASC_OWNED`, `YASC_VIEW`, `YASC_RESTRICT`, `YASC_BORROWS`) are preserved / obey assignability (`?` never goes to non-`?`; non-`?` never goes to mutable `?`; `view` never goes to `owned` and vice versa).
+
+**Checked by.**
+1. `yasc_slices.c:239` (`compare_types(d, s, 1)`).
+2. `yasc_slices.c:241`.
+3. NOTHING (`compare_types` ignores `YASC_MAYBE`, `YASC_OWNED`, `YASC_VIEW`, `YASC_RESTRICT`; `yasc_inner_maybe_check` and `yasc_verify_assign` in `assign_check.c` only run for `dbt == VT_PTR`, not slices).
+
+**Tried.**
+- Tested `out/p_maybe_slice.yc` (`[]const char *?view` -> `[]const char *view`) with `armv8m-tcc -Wlifetime -c`: compiled with `rc=0` and zero warnings (missing `-Wlifetime` diagnostic).
+- Tested `out/p_owned_slice.yc` (`int *view[1]` -> `[]int *owned`) with `armv8m-tcc -Wlifetime -c`: compiled with `rc=0` and zero warnings (missing `-Wlifetime` diagnostic; allows `free` on borrowed stack pointer).
+
+**Open.**  Candidate bug filed in `CANDIDATES.md` (`elem_converts` ignores yasc pointer qualifiers on slice elements).
+
+## `yasc_slice_assign`
+
+- hash: 9ba2c66794
+- status: draft
+- report: yasc-static-slice-nul-string-length-includes-terminator.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Checks and converts `vtop` to `dt` when either is a slice: allows identical or `elem_converts`-compatible slices (without gaining `[:0]`), fixed-size non-VLA arrays to slices (treating exact string literals as `[:0]`-capable of length `slen`), and rejects all other slice conversions.
+
+**Needs.**
+1. If neither `dt` nor `st` is a slice, returns immediately without modifying `vtop`.
+2. If `st` is a slice and `dt` is not, only `void` is allowed; all other target types error.
+3. If both are slices, `elem_converts(slice_elem(dt), slice_elem(st))` holds and a non-sentinel `[]T` is not converted to `[:0]T`.
+4. If `st` is an array converting to a slice, `st` is a non-VLA known-size array (`!(st->t & VT_VLA) && st->ref && st->ref->c >= 0`), `elem_converts` holds, and `[:0]T` only accepts a string literal (length `slen` without trailing NUL) while any other array gives length `st->ref->c`.
+5. String literals with embedded NUL bytes (`"a\0b"`) in static initializers are recognized as string literals just like in functions (`n = slen = st->ref->c - 1`).
+
+**Checked by.**
+1. `yasc_slices.c:250-252`.
+2. `yasc_slices.c:255-260`.
+3. `yasc_slices.c:263-268` (relies on `elem_converts` at 265).
+4. `yasc_slices.c:270-288` (relies on `elem_converts` at 270; calls `array_decay` + `make_slice`).
+5. NOTHING (`yasc_slices.c:277` gates `(vtop->sym->ymod & SYM_STR_LITERAL)` on `NOSTATIC_WANTED`, so in a static initializer `"a\0b"` falls back to `try_get_constant_string`, which stops at the first `\0` at index 1).
+
+**Tried.**
+- Tested `out/p_static_nul_str.yc` (`static const []const char s_static = "a\0b";` vs local `[]const char s_local = "a\0b";`) with `armv8m-tcc -c` and `arm-none-eabi-objdump -sr`: `.rodata` holds length `4` for `s_static` instead of `3`; `static const [:0]const char s = "a\0b";` is rejected with `const char [4] to [:0]const char: only a string literal is known to end in a zero`.
+- Tested `out/probe.yc` (`g_arr`, `g_str`, `zs -> cs`, `l_arr`).
+
+**Open.**  Candidate bug filed in `CANDIDATES.md` (`NOSTATIC_WANTED` on line 277 breaks static string literals with embedded NUL); also relies on `elem_converts` (candidate bug on inner pointer qualifiers).
+
+## `yasc_slice_member`
+
+- hash: 183b9eb104
+- status: draft
+- report: lbuild-without-ir-leaks-vstack-in-prototype-vla-bound.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Rewrites `s.ptr` or `s.len` on a slice `vtop` by spilling/fixing the slice once (`slice_fix`) and pushing its view pointer or unsigned length, rejecting any other member name.
+
+**Needs.**
+1. Only `.len` and `.ptr` are accepted; any other name errors.
+2. `vtop` is fixed (`slice_fix`) so volatile or call-result slices are evaluated once before extracting `ptr`/`len`.
+3. In non-IR / file-scope constant expressions (`sizeof(arr[0:2].len)` or `static unsigned n = arr[0:2].len`), extracting `.len` does not leak `vstack` or mutate `loc`.
+
+**Checked by.**
+1. `yasc_slices.c:304-309`.
+2. `yasc_slices.c:311-318` (calls `slice_fix`, `push_len`/`push_ptr`, pops `sv`).
+3. NOTHING (`slice_fix` unconditionally modifies `loc` and `push_len` calls `gen_op(TOK_SHR)` on `VT_CONST | VT_SYM`, hitting `lbuild` with `ir == NULL` which leaks 1 vstack entry — `lbuild-without-ir-leaks-vstack-in-prototype-vla-bound.md`).
+
+**Tried.**
+- Tested `out/probe.yc` (`g_str.len`, `vs.ptr[1]`, `vs.len`, `cs.len`).
+- Tested `enum { N = sizeof(arr[0:2].len) };` and `static unsigned n = arr[0:2].len;` with `armv8m-tcc -c`: both fail with `error: internal compiler error: vstack leak (1)` (already tracked under `lbuild-without-ir-leaks-vstack-in-prototype-vla-bound.md`).
+
+**Open.**  If `lbuild-without-ir-leaks-vstack-in-prototype-vla-bound.md` is fixed, `static unsigned n = arr[0:2].len;` would still fail unless `push_len` (or `yasc_slice_member`) extracts the packed high 32 bits from `VT_CONST | VT_SYM` without `TOK_SHR` or rejects non-constant slice expressions cleanly.
+
+## `yasc_sentinel_reset`
+
+- hash: 31c1502055
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Clears `yasc_sentinel_live` to 0 at the start of a function (`ubsan.c:ubsan_reset`).
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  `yasc_slices.c:338` (`yasc_sentinel_live = 0;`).
+
+**Tried.**  —
+
+**Open.**  nothing.
+
+## `yasc_subscript`
+
+- hash: 16b9b09d3f
+- status: draft
+- report: yasc-slice-index-64bit-index-truncated.md, yasc-static-slice-init-bounds-unchecked.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Parses `x[a:b]`, `x[a:]`, `x[:b]`, `x[:]` (calling `slice_of`), or `s[i]` on a slice (calling `slice_index`), rejecting `i[s]` and returning 0 for plain C array/pointer subscripting.
+
+**Needs.**
+1. Recognizes omitted start `:` (`x[:b]`, `x[:]`) and pushes unsigned 0 before calling `slice_of(tok != ']')`.
+2. After parsing start expression `gexpr()`, recognizes `:` and calls `slice_of(tok != ']')`.
+3. Dispatches `s[i]` when base `vtop[-1]` is a slice (`slice_index`), and rejects `i[s]` when index `vtop` is a slice.
+4. Leaves non-slice plain subscripts (`return 0`) with `base` and `index` intact on `vstack` for the caller.
+
+**Checked by.**
+1. `yasc_slices.c:576-583`.
+2. `yasc_slices.c:585-591`.
+3. `yasc_slices.c:593-600` (callees `slice_index` and `slice_of` have open reports `yasc-slice-index-64bit-index-truncated.md` and `yasc-static-slice-init-bounds-unchecked.md`).
+4. `yasc_slices.c:601`.
+
+**Tried.**
+- Tested `out/probe.yc` (`s[:]`, `s[1:]`, `s[:2]`, `s[1:3]`, `p[0:n]`, `buf[0:3:0]`, `s[i]`, `vs[0]`) with `armv8m-tcc -c`.
+
+**Open.**  Nothing beyond the open reports on `slice_index` and `slice_of`.

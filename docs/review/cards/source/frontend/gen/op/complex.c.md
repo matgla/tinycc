@@ -45,7 +45,7 @@
 
 - hash: f21d600748
 - status: draft
-- report: complex-int-arith-result-takes-unsigned-from-either-operand.md, complex-int-arith-narrow-const-part-zero-extended.md, complex-mul-result-overwrites-operand.md, complex-narrow-int-arith-wrong.md, complex-llong-const-cast-temp-slot-not-held.md, complex-int-conditional-result-used-as-address.md, cond-complex-double-loses-imaginary-part.md
+- report: complex-int-arith-result-takes-unsigned-from-either-operand.md, complex-int-arith-narrow-const-part-zero-extended.md, complex-mul-result-overwrites-operand.md, complex-narrow-int-arith-wrong.md, complex-llong-const-cast-temp-slot-not-held.md, complex-int-conditional-result-used-as-address.md, cond-complex-double-loses-imaginary-part.md, complex-int-arith-pending-compare-corrupted.md, complex-long-int-arith-drops-long.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
 - kind: reports
 

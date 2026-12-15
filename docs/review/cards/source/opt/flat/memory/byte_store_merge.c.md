@@ -137,3 +137,403 @@ combined little-endian constant and turns the others into NOPs.
 - Line 202 (escape reject on the TEMP path) and 193-196 not reached by a valid program (reaching needs an out-of-bounds pointer).
 - Stack-slot keys (sym NULL) of frontend temporaries with a negative vreg: offset trusted, no program made one.
 - Weak: the code hardly ran beyond the global and local array cases; 16 programs.
+
+## `irop_btype_byte_width`
+
+- hash: f84a696a53
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the byte width of an `IROP_BTYPE_*` code (`1`, `2`, `4`, or `8`), defaulting conservatively to `4` for other types.
+
+**Needs.**
+1. Callers check exact store widths (`1`, `2`, `4`, `8`); defaulting unknown btypes to `4` does not claim width `1` or `2`.
+
+**Checked by.**
+1. L28–43; caller `rse_resolve_store_addr` only merges 1/2-byte stores up to 4 bytes.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 4 of 16 lines of irop_btype_byte_width ran; not: 32-43.
+
+**Open.**  nothing
+
+## `rse_build_def_map`
+
+- hash: 07ab081d45
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Allocates `rse_def_map` and records for each `TEMP` vreg either `-1` (no plain def), the single defining instruction index, or `RSE_DEF_MULTI` if defined more than once.
+
+**Needs.**
+1. `STORE_INDEXED`, `STORE_POSTINC`, and `is_lval` dests do not count as defining the address `TEMP`.
+2. Any prior `rse_def_map` is freed cleanly before reallocating.
+
+**Checked by.**
+1. L84–89.
+2. L71–78 (`tcc_free(rse_def_map)`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 34 of 35 lines of rse_build_def_map ran; not: 92.
+
+**Open.**  nothing
+
+## `rse_free_def_map`
+
+- hash: 06d82735d0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Frees `rse_def_map` and resets `rse_def_map` and `rse_def_map_size` to NULL/0.
+
+**Needs.**
+1. Called before the pass returns so no stale pointer or leak remains.
+
+**Checked by.**
+1. L100–102; called at end of `tcc_ir_opt_byte_store_merge` (L472) and `tcc_ir_opt_const_memcpy_to_dest` (L1095).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 5 of 5 lines of rse_free_def_map ran.
+
+**Open.**  nothing
+
+## `rse_resolve_temp_addr`
+
+- hash: aaf8d1c890
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves a single-def `TEMP` vreg up to 4 hops through `ADD #imm` chains and copies to `(sym, byte_off)` via `ir_opt_addr_walk`.
+
+**Needs.**
+1. `rse_def_map` reflects current single-def TEMPs in `ir`.
+2. `out_sym` and `out_off` are valid pointers.
+
+**Checked by.**
+1. `rse_build_def_map` is called before scanning and rebuilt after each rewrite (L1083, L1092); L110 passes `rse_def_map` and `rse_def_map_size`.
+2. Callers pass `&sym, &off`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 6 of 7 lines of rse_resolve_temp_addr ran; not: 113.
+
+**Open.**  nothing
+
+## `rse_addr_escapes_sym`
+
+- hash: aa3c7e5520
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `[off, off + width)` extends outside `[0, size)` of `sym` (when `sym` is non-NULL and has a known positive `type_size`), or 0 otherwise.
+
+**Needs.**
+1. No overflow on `off + (int64_t)width` when `off` is near `INT64_MAX`.
+2. Incomplete/unknown-size symbols (`size <= 0`) conservatively return 0.
+
+**Checked by.**
+1. L131 (`off < 0 || off + (int64_t)width > (int64_t)size`).
+2. L123–128 (`if (!sym) return 0; if (size <= 0) return 0;`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 3 of 9 lines of rse_addr_escapes_sym ran; not: 126-131.
+
+**Open.**  nothing
+
+## `rse_is_merge_transparent`
+
+- hash: b84ef6f99b
+- status: draft
+- report: byte-store-merge-ignores-label-address.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `q` is a non-lval arithmetic/logic/`ASSIGN`/`LEA` op and not a jump target, so stores may be merged across it.
+
+**Needs.**
+1. `q` neither reads/writes memory (`is_lval`) nor transfers control.
+2. `q` is not entered from outside (`is_jump_target` or an address-taken label `&&L`).
+
+**Checked by.**
+1. L124–148 (opcode whitelist + `!is_lval` on src1/src2/dest).
+2. L141 checks `q->is_jump_target`; NOTHING for `&&L` address-taken labels (open report `byte-store-merge-ignores-label-address.md`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 15 lines of rse_is_merge_transparent ran; not: 232-238.
+
+**Open.**  Does not guard against address-taken labels (`&&L`), filed in `byte-store-merge-ignores-label-address.md`.
+
+## `rse_resolve_arg_addr`
+
+- hash: 2e454c2fa2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves a non-lval call argument operand (`SYMREF`, frame `STACKOFF`, or `TEMP` vreg) to `(out_sym, out_off)`.
+
+**Needs.**
+1. `arg.is_lval` is 0 (an lval argument passes loaded contents, not an address).
+2. `SYMREF` `sr` and `sr->sym` are non-NULL; `STACKOFF` is local and not `llocal`.
+
+**Checked by.**
+1. L266–267.
+2. L268–283.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 7 of 15 lines of rse_resolve_arg_addr ran; not: 267, 270-275, 283.
+
+**Open.**  nothing
+
+## `rse_collect_copy_sources`
+
+- hash: e45bd2711e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Scans `ir` for calls with a constant positive `size <= 4096` as param 2 and a resolvable address as param 1, recording up to `max` `[off, off + size)` regions in `out`.
+
+**Needs.**
+1. `ir_opt_get_call_param_operand` correctly matches param 1 and param 2 by `call_id` rather than stream position.
+2. `max` bounds `out` capacity and `off + size` does not overflow `int64_t`.
+
+**Checked by.**
+1. L297–309 (`ir_opt_get_call_param_operand`).
+2. L291 (`count < max`), L306 (`0 < size <= 4096`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 20 of 25 lines of rse_collect_copy_sources ran; not: 302-304, 307-309, 314.
+
+**Open.**  Records every call whose arg 2 is a constant `1..4096` and arg 1 is a resolvable address (conservative overapproximation for `rse` alias suppression).
+
+## `cmd_resolve_addr_op`
+
+- hash: 3ab8c91b90
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves an address operand that is either a local non-`llocal` `STACKOFF` (`vreg == -1`) or a `TEMP` vreg (via `rse_resolve_temp_addr`) to `(*sym, *off)`.
+
+**Needs.**
+1. Direct `STACKOFF` with `vreg == -1` denotes a frame slot (`sym == NULL`).
+2. `TEMP` vreg resolution uses a fresh `rse_def_map`.
+
+**Checked by.**
+1. L490–496.
+2. L497–499.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_op_addr`
+
+- hash: a306064192
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves a non-lval address-holding operand to `(*sym, *off)` via `cmd_resolve_addr_op`.
+
+**Needs.**
+1. `op.is_lval == 0`.
+
+**Checked by.**
+1. L506–508.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_op_lval`
+
+- hash: 898aae2ff9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves an lval memory-access operand (`op.is_lval != 0`) to `(*sym, *off)` via `cmd_resolve_addr_op`.
+
+**Needs.**
+1. `op.is_lval != 0`.
+
+**Checked by.**
+1. L514–516.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_store_addr`
+
+- hash: ce98328d70
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves a non-volatile `STORE` or immediate-offset `STORE_INDEXED` destination to `(*sym, *off)` and byte `*width`.
+
+**Needs.**
+1. Volatile stores are rejected.
+2. `STORE_INDEXED` has an immediate index (`src2`) and immediate scale, and `width` matches the stored value width.
+
+**Checked by.**
+1. L525–526 (`tcc_ir_instr_access_is_volatile`).
+2. L536–548 (`tcc_ir_op_src2_is_imm`, `ir_opt_store_btype_size_bytes`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_range_ovl`
+
+- hash: e63e4316fc
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `(sym, [off, off + max(w, 1)))` overlaps `(sym_b, [off_b, off_b + S))`.
+
+**Needs.**
+1. Same base symbol (`sym == sym_b`, including both `NULL` for stack frame slots) and positive sizes.
+
+**Checked by.**
+1. L557 (`sym == sym_b && off < off_b + S && off_b < off + (w > 0 ? w : 1)`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_has_vreg`
+
+- hash: d3ec6872ee
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if non-negative `vr` appears in `set[0..n-1]`, or 0 otherwise.
+
+**Needs.**
+1. `n >= 0` and `set` has at least `n` elements when `n > 0`.
+
+**Checked by.**
+1. L563–568.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_op_holds_buffer`
+
+- hash: 7bfcda8eca
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if non-lval `op` resolves to an address overlapping the buffer `[off_b, off_b + S)` or its vreg is in the escape-holder set `holders`.
+
+**Needs.**
+1. `holders` includes every unresolvable vreg carrying an address derived from the buffer.
+
+**Checked by.**
+1. L580–582 (`cmd_op_addr` + `cmd_range_ovl`, fallback `cmd_has_vreg`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_lval_reads_buffer`
+
+- hash: ad11061fd0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if lval `op` dereferences an address overlapping `[off_b, off_b + S)` or its vreg is in `holders`.
+
+**Needs.**
+1. `cmd_op_lval` or `holders` covers all dereferences of the stack buffer.
+
+**Checked by.**
+1. L592–594.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_const_value`
+
+- hash: 8fd0f6162c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Extracts the 64-bit constant `*out` from `val` if it is an immediate or a single-def `TEMP` defined by `ASSIGN #imm`.
+
+**Needs.**
+1. `val` is non-lval if it is a `TEMP`, and `rse_def_map` is populated.
+
+**Checked by.**
+1. L600–622 (`irop_is_immediate`, `!val.is_lval`, `rse_def_map`, `TCCIR_OP_ASSIGN` + `src1_is_imm`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `cmd_is_aligned_memcpy`
+
+- hash: 6e3429e681
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if call `q`'s target symbol is one of the aligned library helpers `__aeabi_memcpy{4,8}` or `__aeabi_memmove{4,8}`.
+
+**Needs.**
+1. `ir_opt_helper_table_name` returns NULL for user-defined functions of the same name.
+
+**Checked by.**
+1. L627–633 (`ir_opt_helper_table_name` checks `ir_opt_sym_is_library_helper`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 6 of 8 lines of cmd_is_aligned_memcpy ran; not: 629, 632.
+
+**Open.**  nothing
+
+## `tcc_ir_opt_const_memcpy_to_dest`
+
+- hash: d00f1bfd8e
+- status: draft
+- report: const-memcpy-stores-before-aliasing-load.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Replaces aligned constant-filled stack-buffer `mem{cpy,move}{4,8}` calls with direct constant stores to the destination via `cmd_try_one` (excluding functions with captures, static chain, `IJUMP`, `SETJMP`/`LONGJMP`, `INLINE_ASM`, or `VLA_ALLOC`).
+
+**Needs.**
+1. `ir` has no `IJUMP`, `SETJMP`, `LONGJMP`, `INLINE_ASM`, `VLA_ALLOC`, captures, or static chain.
+2. `cmd_try_one` ensures no load, store, or jump reads or aliases the destination or source buffer between the fills and the call.
+3. `rse_def_map` is rebuilt after each successful rewrite and freed on return.
+
+**Checked by.**
+1. L1076–1080.
+2. `cmd_try_one` (note open report `const-memcpy-stores-before-aliasing-load.md`: `cmd_try_one` checks stores/jumps in `[fill_lo, ci]` but misses aliasing loads).
+3. L1083, L1092, L1095.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 15 of 21 lines of tcc_ir_opt_const_memcpy_to_dest ran; not: 1071, 1075-1077, 1080, 1091-1092.
+
+**Open.**  Open report `const-memcpy-stores-before-aliasing-load.md` applies to `cmd_try_one`.

@@ -2,58 +2,50 @@
 
 ## `tcc_gen_machine_prolog`
 
-- hash: 8765d66153
+- hash: 23dd6d0077
 - status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by qwen4-35b-a3b, 2026-12-07
+- report: apply-args-lost-when-function-has-nested-function.md, apply-args-prologue-offset-over-4095-ice.md, apply-args-hard-float-vfp-args-not-saved.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: fact
 
-**Says.**  Emits the Thumb prologue (pushes, frame, SP drop, canary, FP, special save slots) and moves every incoming parameter to its allocated home.
+**Says.**  Emits the function entry: PUSH of r0-r3 (variadic) and callee-saved/LR/FP, SUB SP, the frame pointer, the R9/chain/variadic/apply-args saves, and moves every incoming parameter to its allocated home.
 
 **Needs.**
-1. R7 is not allocated when it is the frame pointer.
-2. Every callee-saved core and VFP register the body writes is saved.
-3. LR is saved when the body clobbers it.
-4. SP stays 8-byte aligned and locals, pad and canary do not overlap.
-5. No prologue scratch destroys an incoming argument, the GOT base or the static chain.
-6. A VFP-register write does not destroy a VFP argument that is still to be read.
-7. GPR parameter moves behave as a parallel move.
-8. Double unpacks and stack-parameter loads run after the GPR registers they overwrite were consumed.
-9. SP-relative offsets computed before a scratch PUSH still hold after it.
-10. `__builtin_apply_args` stores the address of the caller's stack arguments.
-11. Every offset or immediate the prologue emits is encodable.
-12. The R9 slot is stored whenever some call reloads it.
+1. The register push list matches the allocator's dirty registers plus codegen's extra ones, and the total push + SUB SP keeps SP 8-aligned.
+2. R7 is the frame base only if it is not also an allocated value.
+3. While the prologue stores run, no scratch register is an incoming argument, R9 or the chain register.
+4. The `__builtin_apply_args` block is saved exactly when the function uses it, with the offset of this function, and holds every argument register of the ABI in use.
+5. Every immediate offset the prologue emits (apply stack pointer, stores, loads) is encodable or built in a register.
+6. The parameter reg->reg moves are a true parallel move (chains, cycles, 64-bit pairs, the temp is not a destination).
+7. VFP parameters (hard float) are read before any move writes d/s registers or the GPRs they unpack into.
+8. Stack-passed parameters kept in registers are loaded after the parallel move; a captured parameter is copied whole into its frame home.
+9. No per-function cache (imm_cache, mov_equiv) is valid at entry.
+10. SP-relative offsets computed before a scratch PUSH still hold after it.
 
 **Checked by.**
-1. 342-344.
-2. Core: 349-375. VFP: NOTHING in this function.
-3. 324-326, 383-386.
-4. 400-411, 441-457.
-5. Incoming r0-r3: 506, 653-663. R9 and static chain in the `prologue_incoming_mask` stores: 507-510. Calls at 696-702, 730-743 and 750-758 pass `incoming_arg_regs_mask`, which has neither. R9: the picker adds `scratch_global_exclude` (arm-thumb-gen.c: get_scratch_reg_with_save), whose baseline is said to hold R9 (comment in tcc_gen_machine_reset_scratch_state; `scratch_exclude_baseline` itself not read). Static chain on those calls: NOTHING found.
-6. NOTHING.
-7. 830-928.
-8. 935-940.
-9. NOTHING: 695 and 724 compute offsets before 696 and 730-733 may push.
-10. NOTHING for `push_arg_regs` without `func_var`. The store is 573-582: 580 forms FP/SP + `offset_to_args`, 581 stores
-   it. `offset_to_args` is computed at 425, which adds the 16 bytes pushed at 418-423 only when `func_var`; no line
-   corrects it for `push_arg_regs` alone.
-11. NOTHING for the immediate of 580 (`th_add_imm` with `offset_to_args`).
-12. 526.
+1. 383-411 (parity), 399-411 (ssp); the allocator's dirty set: codegen.c: tcc_ir_codegen_generate.
+2. 342-344 (ICE on mismatch).
+3. 512-516 mask passed to every `_ex` store, 659-670 incoming mask; 702, 736-739 scratch with mask.
+4. NOTHING at 580: the flag and offset are read from tcc_state after the nested functions were compiled, which clears them (function.c:978-979; regalloc.c finalize_nested_functions restores only the FP/LR flags): apply-args-lost-when-function-has-nested-function.md. NOTHING at 577-595 for VFP argument registers under hard float: apply-args-hard-float-vfp-args-not-saved.md.
+5. NOTHING at 587 (apply-args-prologue-offset-over-4095-ice.md); stores 1194-1203 and loads 170-192 do fall back to a register.
+6. 836-936 by reading (acyclic first, then cycle rotation through IP or a free r4-r11, ICE if none); the cycle part never ran.
+7. Known bug hardfloat-prolog-double-param-clobbered.md (lines 799-815 move float params before the double unpack).
+8. Lines 945-946 load last; known bug nested-captured-stack-composite-param-partly-copied.md (703-709 copy only 8 bytes).
+9. NOTHING at line 319/313: `imm_cache` is not reset here (known bug imm-cache-survives-function-end-after-tail-call.md).
+10. NOTHING found (carried over from the first card: offsets computed before a scratch push at ~702/736).
 
 **Tried.**
-- 2 (VFP): `out/hf_pressure.c` (24 live floats, hard-float, armv8m-tcc output only): no s16-s31 and no `vpush` seen. Not a verdict.
-- 5: R9 and static-chain paths have no program: the judge builds without `text_and_data_separation`, and its clang host rejects nested functions. Incoming r0-r3: `out/a1.c`, `a3.c`, `a5.c`, `b1.c` same.
-- 6: suspected broken. `out/hf_double_clobber.c` judged rejected (host link failure: it has no `main`; the judge builds soft-float, so the path cannot be judged). armv8m-tcc `-mfloat-abi=hard -mfpu=fpv5-sp-d16` at O0/O1/O2 emits `vmov.f32 s0,s2; vmov.f32 s1,s3` and then `vmov r,r,d0`, reading the double `d` after d0 was overwritten (803, then 936). Read from disassembly, never run.
-- 9: no program forced a scratch PUSH in the prologue; `out/b1.c` (far 64-bit spills) same, which does not show a push happened.
-- 10: suspected broken. `out/apply_split.c` judged rejected (clang has no `__builtin_apply_args`). armv8m-tcc output stores `r7+32`, the pushed r0, while the stack arguments start at `r7+48`. Whether `__builtin_apply` compensates was not checked.
-- 11: `out/apply_ice.c` and `out/apply_small.c` judged rejected (same builtin). Run directly with armv8m-tcc: the 5000-byte frame stops with "received invalid opcode: 0x0" at O0/O1/O2; the 4000-byte one compiles at O1. That 580 is the failing line is inferred from this pair, not traced.
-- 7, 8: `out/a6.c`, `b2.c` same, but the cycle code (878-928) never ran.
-- Other judged same: `out/a2.c`, `a7.c`.
+- aa_twice.c, bb_r3ret.c, cc_cycle.c, dd_cycle.c, cc_nested.c, cc_straddle.c, dd_dead.c: ordinary, chain and nested prologues, same (117-148 of 268 lines). cc_cycle.c / dd_cycle.c did not reach the cycle rotation (866-934 never ran).
+- bb_far.c, cc_ssp.c: far frame / stack protector, same (150-158 lines).
+- bb_hfstack.c, dd_hfspill.c (hard float): same (166-171 lines).
+- aa_nested.c, aa_nested2.c: apply_args with a nested function: o0, apply-args-lost-when-function-has-nested-function.md.
+- aa_big.c: apply_args with a 4 KiB frame: error (ICE), apply-args-prologue-offset-over-4095-ice.md.
+- bb_hfapply.c: apply_args under hard float with float parameters: o0 (`972` for `304`), apply-args-hard-float-vfp-args-not-saved.md.
 
 **Open.**
-- No judged hit, so no bug file. 6, 10 and 11 are unjudged suspicions, not established miscompiles.
-- Weak coverage. Never ran under the judge: parallel-move cycle (878-928), static chain and nested home (541, 694-705), VFP paths (728-746, 772-780, 800-807, 936), apply_args (576-589).
-- `text_and_data_separation` paths (R9 slot, rodata anchor) are not exercised for R9 by the judge's flags.
+- Never ran in any judged program: the parallel-move cycle rotation (866-869, 884-934), the R9 slot and incoming-mask paths of `text_and_data_separation` (514, 534, 539) and the rodata anchor (957), VFP s->s / s->gpr parameter moves (809, 813), the odd stack-size round-up (448), extra_prologue_regs LR/R9 skips (326, 352, 369-371).
+- Carried over from the first card: `__builtin_apply_args` in a function with `push_arg_regs` but not `func_var` (split struct parameter): `offset_to_args` (425) adds the r0-r3 push only for `func_var`, so the stored stack-args pointer may point at the pushed r0; not judged (clang has no `__builtin_apply_args`).
+- Need 10 (scratch PUSH shifting SP-relative offsets) has no program.
 
 ## `tcc_gen_machine_calls_reload_r9`
 

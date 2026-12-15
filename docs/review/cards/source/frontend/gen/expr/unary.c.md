@@ -4,7 +4,7 @@
 
 - hash: 90bf5c0c97
 - status: draft
-- report: paren-address-of-const-element-loses-offset.md, paren-flexible-member-subscript-bounds-checked.md, complex-narrow-int-unary-plus-minus-promotes-to-complex-int.md, neg-plus-float-vector-half-lose-signed-zero.md, extension-prefix-op-stale-copies.md, unary-plus-float-keeps-lvalue.md
+- report: paren-address-of-const-element-loses-offset.md, paren-flexible-member-subscript-bounds-checked.md, complex-narrow-int-unary-plus-minus-promotes-to-complex-int.md, neg-plus-float-vector-half-lose-signed-zero.md, extension-prefix-op-stale-copies.md, unary-plus-float-keeps-lvalue.md, address-of-generic-const-element-loses-offset.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
 - kind: reports
 
@@ -54,49 +54,58 @@
 
 ## `unary_member`
 
-- hash: 9a9432c5eb
+- hash: af51f81a08
 - status: draft
-- report: cond-struct-array-member-temp-slot-reused.md, anon-union-member-not-marked-union.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: vla-struct-anonymous-member-offset.md, vla-struct-nested-member-static-size.md, anon-struct-last-array-taken-flexible.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: fact
 
-**Says.**  Parses `.name` / `->name` and rewrites vtop from the struct (or pointer) into the member: address plus offset,
-member type, qualifiers and access marks (underaligned, union_member, sso_reversed).
+**Says.**  Rewrites the struct (or, for `->`, pointer) on vtop into the named member, with its offset, type, qualifiers and access marks; returns 1 for a flexible-like array member, 0 otherwise, -1 for a yasc method call.
 
 **Needs.**
-1. The offset is the member's, through anonymous members too.
-2. The member type carries the qualifiers of the object.
-3. The member type carries the qualifiers of every anonymous struct/union it is reached through.
-4. A 64-bit access that may be under 4-aligned is marked underaligned.
-5. An access through a union, anonymous ones included, is marked union_member.
-6. A temporary struct stays reserved while an address of its member is live.
-7. A struct with VLA members: the base is the data pointer and the offset counts the preceding VLAs.
-8. A big-endian scalar_storage_order member is marked, and only that one.
-9. Array members of a qualified struct have qualified elements.
+1. The operand is a struct/union (`->`: a pointer to one) and has the member.
+2. The operand is an lvalue.
+3. The offset added is the member's own, through anonymous aggregates too, in fixed and in VLA structs.
+4. A VT_LOCAL lvalue of a VLA struct taken at line 934 is the slot of its data pointer, not the object.
+5. A struct that holds a VLA struct at any depth is treated as variably sized.
+6. The result has the object's const/volatile, on array elements too.
+7. It also has the qualifiers of the anonymous members on the path.
+8. An array or VLA member is not an lvalue.
+9. A member that may be under-aligned is marked so.
+10. A member reached through a union is marked union_member.
+11. A scalar (or scalar array) member of a reverse-storage-order struct is marked byte-reversed.
+12. A flexible-like array is one that ends the object's struct.
+13. A method-call probe consumes the `.`/`->` exactly once.
 
 **Checked by.**
-1. struct.c:find_field (lines 55-60 sum anonymous offsets), unary.c:978-980.
-2. unary.c:867, 985.
-3. NOTHING (find_field returns the inner member only; unary.c:867 reads the outer object's qualifiers).
-4. unary.c:897, 1004.
-5. unary.c:907, 922, 991: tests the outer type only; anonymous union is the open report.
-6. NOTHING (unary.c:947 gaddrof drops the only reference to the slot).
-7. unary.c:932, 955-972: direct members only, doubtful for anonymous or nested ones.
-8. unary.c:1008, doubtful for anonymous members.
-9. unary.c:999-1000.
+1. indir.c: indir (`expect("pointer")`); struct.c: find_field (line 884).
+2. Line 868.
+3. Fixed structs: lines 884, 980 (find_field sums the anonymous offsets). VLA structs: NOTHING; lines 961 and 970 see direct members only (bug).
+4. Line 934 tests VT_LOCAL only, not that the value is a slot: doubtful.
+5. NOTHING; struct_copy.c:28-37 struct_has_vla_member sees direct members only (bug: vla-struct-nested-member-static-size.md).
+6. Lines 867, 987, 1005-1006.
+7. NOTHING (find_field passes no qualifiers up).
+8. Line 1062.
+9. Lines 894-898, 1010.
+10. Lines 909, 924-925, 996-997; struct.c: find_field (via_anon_union).
+11. Line 1014.
+12. Lines 929-932; `!s->next` is only "last in the list it was found in": not sufficient (bug).
+13. Line 873 (name_read).
 
 **Tried.**
-- 3: out/q1.c, q2.c: unclean, because gcc keeps the qualifier and clang drops it. out/q4.c: armv8m-tcc fails the
-  `volatile int *` static assert, as clang does and gcc does not. No hit is possible against these hosts.
-- 6: out/r1.c, s2.c: o0 (new report). out/s1.c (two struct-returning calls) and s3.c (scalar members of two `?:`): same.
-- 1, 4: out/q3.c (packed struct in an anonymous union, 64-bit): same. out/r2.c: unclean (my UB), not rerun.
-- 2, 9: out/r3.c (volatile struct, 2-D array and bit-field across longjmp): same.
+- 3: vanon.c `o0` (8123 / 28133), vanon_after.c `o0` (VLA before an anonymous union; `77 4 8` / `77 4 16` at every level): vla-struct-anonymous-member-offset.md; vheap.c same (`->`, VLA before a named union).
+- 4: vexpr.c (`s.a`, `(0,s).a`, `(s=t).a`, statement expression), varr.c (VLA array of VLA structs): same. vnest0.c, vnest.c (`o.in.a`): same, line 940 not reached.
+- 5: vnest2.c `o0` (`w` overwritten by `o.in.v[i]`): vla-struct-nested-member-static-size.md. vnest2_lv.c, vanon_lv.c same.
+- 7: qanon.c `unclean`: gcc qualifies `p->x` (const) and `p->y` (volatile) under `_Generic`, clang does not. No report.
+- 12: anonflex.c `o0` (warning missing): anon-struct-last-array-taken-flexible.md; anonflex_lv.c same. flexun.c (first array of a trailing union): same.
+- 6: quals.c same. 9: packarr.c `unclean` (misaligned access, proves nothing). 10: pun.c same.
 
 **Open.**
-- Condition 3 is a divergence from gcc (`volatile struct { int x; };` loses volatile, `const` stays writable by type).
-  Worth a decision, although the judge cannot confirm it.
-- 7 and 8 not run: clang rejects VLA members and ignores scalar_storage_order.
-- Weak: lines 841-847 and the yasc / lifetime / warning paths (roughly 860, 917-918, 1027-1053, 1069-1116) never ran.
+- Not attacked: 11 (no host pair: clang has no scalar_storage_order); packed-member and cast-align notes (lines 1103-1106); unused and object-size records (1109-1112).
+- Never ran in any judged program: 841-847 (yasc method call), 860-861 (packed base), 871 (ubsan), 877-880 (yasc member alias), 886 (deprecated member), 919-920 and 1000 (yasc tagged unions), 1033-1035, 1040-1042, 1047-1049, 1053-1054, 1057-1059, 1068, 1072, 1075-1082, 1087-1101, 1104-1106, 1110, 1115-1122 (lifetime chains, `-b`, packed/cast-align notes, records).
+- 7: whether a `volatile` anonymous struct gives volatile accesses in tcc's code was not checked (gcc's types say it should).
+- A VLA inside an anonymous member only (no direct VLA member) was not run; by line 934/957 it would get the static layout.
+- ubsan marking (line 871) and `-b` (1065-1068) not run.
 
 ## `union_cast_member_type`
 

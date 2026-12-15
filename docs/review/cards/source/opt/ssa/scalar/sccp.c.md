@@ -1203,8 +1203,8 @@ search the front end for one. The nonlocal goto case needs a gcc-only comparison
 
 - hash: 0d496c3694
 - status: draft
-- report: sccp-write-laid-out-before-dominating-store.md, sccp-switch-table-back-edge.md, sccp-computed-goto-back-edge.md, sccp-loop-cap-hides-slot-write.md, sccp-indexed-store-width-taken-from-base-register.md, sccp-store-forward-misses-write-placed-above-store.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: sccp-computed-goto-back-edge.md, sccp-loop-cap-hides-slot-write.md, sccp-indexed-store-width-taken-from-base-register.md, sccp-store-forward-misses-write-placed-above-store.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; re-reviewed 2026-12-15 (dropped closed sccp-write-laid-out-before-dominating-store.md, sccp-switch-table-back-edge.md)
 - kind: fact
 
 **Says.**  Returns SCCP_CONST with the stored value when the nearest store to frame slot `soff` (same btype), in the load's block or a dominator, still holds at the load; otherwise SCCP_BOTTOM.
@@ -1221,8 +1221,8 @@ search the front end for one. The nonlocal goto case needs a gcc-only comparison
 
 **Checked by.**
 1. 973
-2. NOTHING (1020 and 1022 scan the linear range only): sccp-write-laid-out-before-dominating-store.md
-3. 973 (asm goto), 978 and 1010 (JUMP/JUMPIF only). Switch table: NOTHING, sccp-switch-table-back-edge.md (a second way of sccp-computed-goto-back-edge.md). IJUMP and loop cap: open reports.
+2. L978 (`sccp_loop_clobbers_slot`), L1010 (`sccp_loop_writes_slot_between`), L1020 (`sccp_resolved_stack_write_between` for entry block), L1022 (`sccp_no_aliasing_between` for non-entry blocks); closed `sccp-write-laid-out-before-dominating-store.md` fixed at L1009–1023.
+3. L973 (`sccp_has_asm_goto_back_edge`), L978 and L1010 (`sccp_loop_clobbers_slot` / `sccp_loop_writes_slot_between` now cover switch-table backedges too; closed `sccp-switch-table-back-edge.md`). IJUMP and loop cap: open reports.
 4. 981, 992, 1020, 1022 through the helpers, inside the linear range only
 5. NOTHING seen for the STORE form: `sccp_var_def_clobbers_slot` skips STORE ops, and `sccp_store_may_escape` returns 0 for a local lval dest
 6. 981, 992 (helper lines 618-629); indexed width: open report

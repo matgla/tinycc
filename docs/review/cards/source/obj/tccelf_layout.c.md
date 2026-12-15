@@ -4,52 +4,38 @@
 
 - hash: aff557817f
 - status: draft
-- report: phdr-count-short-on-alternating-memory-regions.md, const-array-in-named-section-made-writable.md, const-array-named-section-made-writable.md
+- report: init-array-section-size-padded-to-alignment.md, orphan-data-section-after-ramfunc-has-no-load-address.md, phdr-count-short-on-alternating-memory-regions.md, const-array-named-section-made-writable.md
   tccelf_layout__sort_sections/orphan-code-section-placed-in-ram-out-of-branch-range.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: fact
 
-**Says.**  Gives every section its file offset and address in `sec_order` order and fills `d->phdr` (PT_LOADs, then
-note, dynamic, eh_frame, relro, interp, phdr).
+**Says.**  Assigns each allocated section an address and file offset in sorted order, opens a PT_LOAD at each flag/region change, and fills the non-LOAD program headers.
 
 **Needs.**
-1. `d->phdr` has room for every header written.
-2. An orphan section goes to a memory region that fits its attributes (code and read-only data to FLASH).
-3. Addresses given to sections do not overlap what script symbols hand to heap and stack.
-4. Rounding `sh_size` up to the alignment does not change what the program sees (`__stop_X`, init arrays).
-5. `sh_addralign` is not 0 (line 823 would make the mask all ones).
-6. Every allocated section with contents lies inside a PT_LOAD, TLS included.
-7. The first PT_LOAD's `p_vaddr = base` only when its section starts in the region `base` came from.
-8. `p_filesz` ends at the last section with file contents.
-9. PT_LOAD flags and alignment satisfy every section in the segment.
+1. phdr array is large enough for every PT_LOAD opened.
+2. Each section's sh_addr is aligned and sh_offset advances by padding and size consistently.
+3. sh_size after rounding still describes the section's contents (array sections such as .init_array).
+4. Every PT_LOAD has p_vaddr/p_filesz/p_memsz matching its sections (NOBITS tail not in filesz).
+5. Writable segments with file contents carry the LMA the boot copy expects.
+6. Region/explicit-address switches save and restore the right counter (cur_mr).
+7. The non-LOAD headers land after the PT_LOADs even when no PT_LOAD opened.
 
 **Checked by.**
-1. Lines 709-717, 719: insufficient for region changes (report).
-2. NOTHING (lines 835-871 do nothing when `ld_idx < 0`).
-3. NOTHING in this function (script symbols are computed in tccld.c, not read).
-4. NOTHING (line 903).
-5. NOTHING here.
-6. NOTHING for TLS (line 919 turns the PT_LOAD into PT_TLS).
-7. Line 926 (`cur_mr == 0`); an orphan or explicit first section was not tried.
-8. Lines 942, 963, 971.
-9. Lines 652-653, 905-916.
+1. NOTHING (open report phdr-count-short-on-alternating-memory-regions.md covers it)
+2. 898-902
+3. NOTHING (line 903 rounds all sections)
+4. 942, 963, 971-972
+5. NOTHING in this function (tccelf_output.c:1531-1560 range fixup only; an orphan segment split off by a flag change is missed)
+6. 850-852, 862-865
+7. 979
 
 **Tried.**
-- 1: `out/phnum.c` (alt4.ld) o0 and `out/altmr.c` (alt.ld) `error` (linker segfault): report
-  phdr-count-short-on-alternating-memory-regions.md.
-- 2: `out/orphcode.c`, a function in section `mycode`, mps2 script: judged `error`, link error `branch out of range`
-  (it is placed in RAM; GNU ld puts it in FLASH after `.text`). Filed at verification as
-  tccelf_layout__sort_sections/orphan-code-section-placed-in-ram-out-of-branch-range.md.
-- 2: `out/orphro.c` and `out/constscalar.c` (a const *array* in `mytab`): o0, the section is made writable by the front
-  end: report const-array-in-named-section-made-writable.md.
-- 3: `out/heapro.c`, asm read-only orphan, then a 20000-byte malloc fill: `same`.
-- 4: `out/startstop.c`, `__stop_mys - __start_mys` of a 3-byte aligned(8) object: 3, as hosts. Its second line differs
-  (`w = 0`, writable orphan after `__data_end__`), but gcc's linker also leaves it past `__data_end__`: not reported.
-- 4: `out/align.c`, aligned data/bss/rodata, constructors, destructor: same.
-- 5, 6: not run (`_Thread_local` is an open report).
+- out/od.c, em.c, nb.c, ia_ctl.c: orphan data, zero-size sections, NOBITS asm section, init_array without padding: same.
+- 5: out/rfm.c, rf.c: writable orphan after `.data.ramfunc`: o0 (orphan-data-section-after-ramfunc-has-no-load-address.md). rf.c's `myconst` const array reads 0 too: open const-array-named-section-made-writable.md.
+- 3: out/ia.c: aligned(8) init_array entry: o0, HardFault at PC 0 (init-array-section-size-padded-to-alignment.md).
+- 6: out/org.c with org.ld, out/nm.c with nomem.ld (aligned section at MEMORY origin, explicit-address sections): linked by hand only; the judge rejects them (the ASan host has no such script), no verdict.
 
-**Open.**  YAFF, DLL, PT_INTERP/PT_PHDR, TLS, explicit-address and x86_64 `linux_layout` paths never ran (judge: 120
-of 161 lines). `out/heapcode.c` (orphan code called through a pointer) was unclean under ASan and not rerun.
+**Open.**  The judge ran 120 of 161 lines; not run: 691-740 (phdr counting branches), 788, 814, 847-854 (explicit-address sections), 881-889 (linux_layout, x86_64 only), 894, 919-920 (TLS), 940, 949-956 (RELRO), 981, 988, 1005-1018 (interp/PT_PHDR); YAFF and DLL paths never ran. Condition 1, 6 and the multi-region paths were not probed with the judge (it has no linker-script option). Carried over: an orphan or explicit-address first section for the `cur_mr == 0` first-PT_LOAD rule (line 926) was not tried; the old pack's `out/heapcode.c` (orphan code called through a pointer) was unclean under ASan and not rerun.
 
 ## `sort_sections`
 

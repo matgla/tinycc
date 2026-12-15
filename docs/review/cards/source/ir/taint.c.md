@@ -1456,3 +1456,249 @@ Also fine: out/p2, p3, p5, q1, r7 (up to 7 params), u1, u3-u8 (global writer, lo
 **Tried.**  Nothing found; no program.
 
 **Open.**  nothing
+
+## `tf_run`
+
+- hash: 22c1a0a54e
+- status: draft
+- report: taint-param-past-7.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Runs intraprocedural forward taint dataflow over `TaintFn *f` to a fixed point (`c->final = 0`), then executes one exit/reporting pass (`c->final = 1`) and accumulates the function's `TaintSum` (`ret`, `pw`, `sinkp`, `ent`).
+
+**Needs.**
+1. `f != NULL` with valid `rpo` order and `nb * width <= TF_MAX_STATE` (or returns without allocation).
+2. Entry state initializes only `j < TM_NPARAM` (7) parameters; parameters 8+ are never given entry tags (`taint-param-past-7.md`).
+3. When `f->argv_slot >= 0`, `main`'s `argv` slot starts with `TM_SRC`.
+4. Runs in two passes (`final = 0` fixpoint propagation along `bsucc`, then `final = 1` calling `at_exit` and reporting when `report != 0`) while incrementing `diag_noabort`.
+
+**Checked by.**
+1. taint.c:1726-1740 compute `f->tl`, `c->width`, and bail if `!f->nrpo || (size_t)nb * w > TF_MAX_STATE`.
+2. NOTHING beyond `j < TM_NPARAM` loop bound at L1748-1749 (`taint-param-past-7.md`).
+3. taint.c:1750-1751 check `f->argv_slot >= 0`.
+4. taint.c:1754-1800 wrap fixed-point + reporting passes cleanly around `diag_noabort`, and L1822-1826 free all temporaries.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same with `-Wtainted-format`): 73 of 77 lines of `tf_run` ran; not: 1738-1739, 1751, 1820.
+
+**Open.** See open report `taint-param-past-7.md` for parameters >= 8.
+
+## `tb_fun`
+
+- hash: bccd48a7ab
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Serializes a compacted `TaintFn *f` (stripping `TI_NOP` instructions not referenced by calls while remapping block/call/inline indices) into binary buffer `TBuf *b`.
+
+**Needs.**
+1. Call positions referenced by `f->calls[i].pos` keep their `keep[]` slot so `map[pos]` maps every call accurately.
+2. Bitfield packing fits encoded bounds: `op < 8`, `sub < 8` (`op | (sub << 3) | (line_changed << 6)`), and `taint_ret | (noted << 1)`.
+3. Allocated temporary `map` and `keep` buffers are freed on return.
+
+**Checked by.**
+1. taint.c:2018-2028 mark non-NOP and call positions and build prefix-sum `map[0..f->n]`.
+2. taint.c:2044,2075 pack op/sub/flags cleanly (verified matching `rd_fun` decode at L2289,2350).
+3. taint.c:2087-2088 free `map` and `keep`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same with `-Wtainted-format`): 59 of 62 lines of `tb_fun` ran; not: 2022, 2049, 2086; also exercised via multi-TU `-c` + `-shared` link test.
+
+**Open.** Nothing.
+
+## `taint_export`
+
+- hash: 8c66ae0a3e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.** Packages all serialized functions, local/suppressed sinks (`tu.said`), and address-taken symbols/shapes (`tu.taken`) into a `"TNT1"` record written to `.tcc.taint` (for `-c`) or queued into `tcc_taint_link_add` (for in-memory linking).
+
+**Needs.**
+1. Noted format calls suppressed in this TU (`!tcc_warning_shown_at(...)`) are added to `tu.said` alongside already-warned sinks so link-time checking never emits suppressed warnings, and `tu.nsaid` is restored before returning.
+2. `.tcc.taint` section uses alignment 1 (`sec->sh_addralign = 1`) so `-r` relocatable object links concatenate `"TNT1"` sections without zero padding in the middle of headers.
+3. Temporary buffers `out`, `body`, and `body.str` / `body.shash` are freed.
+
+**Checked by.**
+1. taint.c:2094,2099-2113,2131 save/restore `tu.nsaid` and filter via `tcc_warning_shown_at`.
+2. taint.c:2144-2145 set `sh_addralign = 1`.
+3. taint.c:2149-2152 free all temporary buffers.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same with `-Wtainted-format`): 39 of 49 lines of `taint_export` ran; not: 2109-2112, 2121-2123, 2128-2129, 2148; link export path L2148 exercised via `armv8m-tcc -ccompat -Wtainted-format -shared -nostdlib`.
+
+**Open.** Nothing.
+
+## `rd_n`
+
+- hash: 3d40402869
+- status: draft
+- report: taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Decodes an unsigned LEB128 count and marks `r->bad = 1` (returning 0) if it exceeds remaining payload bytes `r->end - r->p` or optional `limit >= 0`.
+
+**Needs.**
+1. Should only be used for counts backed by at least 1 byte per element in the remaining stream, not non-array table dimensions like `nvar`/`nfobj` (`taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md`).
+
+**Checked by.**
+1. taint.c:2204-2209 enforce `n <= r->end - r->p` and `n <= limit`; caller `rd_fun` misuses it for table sizes (`taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md`).
+
+**Tried.** Exercised cross-TU `.tcc.taint` deserialization cleanly with `armv8m-tcc -ccompat -Wtainted-format -shared -nostdlib` (`eval` runs single-TU so did not run link deserializer).
+
+**Open.** See `taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md`.
+
+## `rd_idx`
+
+- hash: cb6fec0907
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Decodes an unsigned index and sets `r->bad = 1` (returning 0) when `v >= (uint32_t)n`.
+
+**Needs.**
+1. `n >= 0` (so `(uint32_t)n` comparison rejects negative or >= n values safely).
+
+**Checked by.**
+1. taint.c:2215-2219 check `v >= (uint32_t)n`; callers pass non-negative table sizes (+1 for optional 0-sentinel names).
+
+**Tried.** Exercised via cross-TU link (`armv8m-tcc -ccompat -Wtainted-format -shared -nostdlib`); did not run under single-TU `eval`.
+
+**Open.** Nothing.
+
+## `rd_name`
+
+- hash: 79c62f0284
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Reads a 1-based string-table index via `rd_idx(r, r->nstr + 1)` and returns the interned linker string ID `r->sid[i - 1]` or 0.
+
+**Needs.**
+1. `r->sid` has `r->nstr` populated entries and `r->nstr >= 0`.
+
+**Checked by.**
+1. taint.c:2228-2229 bound `i <= r->nstr` and guard `i ? r->sid[i - 1] : 0`.
+
+**Tried.** Exercised via cross-TU link (`armv8m-tcc -ccompat -Wtainted-format -shared -nostdlib`); did not run under single-TU `eval`.
+
+**Open.** Nothing.
+
+## `rd_op`
+
+- hash: c4290eb27e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Decodes one serialized `TOp` (decoding `kind`, `lval`, optional `id`/`off`, and delta `TK_TEMP` id using `*last`) and validates index bounds against `f` (setting `r->bad` on overflow/invalid kind).
+
+**Needs.**
+1. Every `TOpKind` has explicit bounds validation (`TK_TEMP < ntemp`, `TK_SLOT < nvar + nparam`, `TK_FRAME <= nfobj`, `TK_GLOBAL < nglob`), rejecting unknown kinds.
+
+**Checked by.**
+1. taint.c:2235-2260 validate all 5 valid `kind` values and set `r->bad = 1` in `default`.
+
+**Tried.** Exercised via cross-TU link (`armv8m-tcc -ccompat -Wtainted-format -shared -nostdlib`); did not run under single-TU `eval`.
+
+**Open.** Nothing.
+
+## `rd_fun`
+
+- hash: bd8f6ad6c0
+- status: draft
+- report: taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md
+- by: Antigravity, 2026-12-15
+- kind: rewrites
+
+**Says.** Deserializes one `TaintFn` (globals, instructions, blocks, RPO order, calls, args, inline sites) from `TRd *r`, validating indices and setting `r->bad = 1` on malformed/out-of-range fields.
+
+**Needs.**
+1. Reads `nvar`, `nparam`, `ntemp`, `nfobj` via bounded unsigned decode rather than `rd_n` against remaining bytes (`taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md`).
+2. Checks block spans (`bstart <= n`, `len <= n - bstart`), successor indices (`< nb`), RPO indices (`< nb`), call arg slices (`arg0 + nargs <= nargs`), call pos (`[-1, n]`), and inline call indices (`< ncalls`, `pos >= 0`).
+3. On early error return (`r->bad`), `tf_free` handles partially zeroed arrays safely.
+
+**Checked by.**
+1. NOTHING: L2272-2273 pass table sizes to `rd_n` (`taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md`).
+2. taint.c:2276,2291,2308,2321,2334,2354,2366 validate all decoded ranges.
+3. taint.c:2266 `tcc_mallocz` zeroes `TaintFn` before checking header bounds at L2276.
+
+**Tried.** Exercised via cross-TU link (`armv8m-tcc -ccompat -Wtainted-format -shared -nostdlib`); did not run under single-TU `eval`.
+
+**Open.** See `taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md`.
+
+## `rd_unit`
+
+- hash: 28c80de90a
+- status: draft
+- report: taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Reads one unit's `"TNT1"` string table (disambiguating static `\x01` names by unit index), deserializes functions up to the `4 * TU_MAX_BYTES` memory budget, and appends its `tu.said` and `tu.taken` records.
+
+**Needs.**
+1. Ensures every string-table entry is NUL-terminated within `[r->p, r->end)` via `memchr`.
+2. Frees `r->sid` cleanly on exit and frees functions rejected by `r->bad` or `TU_MAX_BYTES` budget (`tf_free`).
+3. If `rd_fun` sets `r->bad` spuriously (e.g. `taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md`), the rest of the unit is skipped cleanly rather than crashing.
+
+**Checked by.**
+1. taint.c:2380-2385 check `memchr(..., 0, r->end - r->p)` and set `r->bad = 1`.
+2. taint.c:2409-2412,2434 call `tf_free(f)` and `tcc_free(r->sid)`.
+3. taint.c:2403,2420,2429 stop loops on `!r->bad`.
+
+**Tried.** Exercised via cross-TU link (`armv8m-tcc -ccompat -Wtainted-format -shared -nostdlib`); did not run under single-TU `eval`.
+
+**Open.** See `taint-rd-fun-drops-tail-when-nfobj-exceeds-bytes.md`.
+
+## `tcc_taint_link_check`
+
+- hash: ad400773ab
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Parses concatenated `"TNT1"` blobs from `s1->taint_link` across linked objects (skipping NUL alignment padding and breaking on unknown headers or truncated lengths), runs `tu_solve` if any source exists, and frees all link taint state.
+
+**Needs.**
+1. Skips NUL padding bytes (`!*p`) between `.tcc.taint` contributions, validates 8-byte `"TNT1"` header and `len <= (end - p) - 8`.
+2. Always calls `tcc_ir_taint_unit_free()` and `tcc_taint_link_free(s1)` even if no sources exist.
+
+**Checked by.**
+1. taint.c:2451-2460 validate zero-padding, `"TNT1"`, and length before `rd_unit`.
+2. taint.c:2466-2469 conditionally run `tu_solve()` and unconditionally clean up.
+
+**Tried.** Exercised via cross-TU links (`getenv_a.o + getenv_b.o`, `tattr_a.o + tattr_b.o` with `armv8m-tcc -ccompat -Wtainted-format -shared -nostdlib`); did not run under single-TU `eval`.
+
+**Open.** Nothing.
+
+## `link_report`
+
+- hash: 15d328fdf9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.** Emits a link-time `-Wtainted-format` warning at `(file, line)` and attaches a note pointing to the cross-TU call in `c->f` (either `via`/`indirect` call, or the latest call before `line` to another unit whose summary has `TM_SRC`).
+
+**Needs.**
+1. Saves/restores `s1->diag_link_file` and calls `tcc_enter_state(s1)` before each diagnostic emit because warnings/notes consume state.
+2. When `!via`, filters `calls[i]` to non-noted calls at or above `line` belonging to another unit (`s->unit != f->unit`) carrying `TM_SRC`.
+
+**Checked by.**
+1. taint.c:2479-2495,2525 save/restore `diag_link_file` and call `tcc_enter_state(s1)` before warning and notes.
+2. taint.c:2502-2517 check `!k->noted`, `k->line <= line`, `(tu_sum != NULL && s->unit != f->unit)`, and `m & TM_SRC`.
+
+**Tried.** Exercised via cross-TU link (`getenv_a.o + getenv_b.o`, `tattr_a.o + tattr_b.o`): emitted expected warning at sink line 2 and note at `call_sink` call line in `main`; did not run under single-TU `eval`.
+
+**Open.** Nothing.

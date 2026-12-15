@@ -52,42 +52,40 @@
 
 - hash: 65a2270844
 - status: draft
-- report: frame-shrunk-past-array-named-by-interior-offset.md, frame-relayout-drops-array-named-by-its-end.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: frame-relayout-drops-array-named-by-its-end.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: reports
 
-**Says.** Sets the frame bottom `loc`, places the spill slots below the frame objects, coalesces moves (not at -O0) and copies each interval's allocation into its IR live interval.
+**Says.**  Computes the final frame size `loc` (lowest offset any operand, spill slot, capture, static-chain slot or reserved area needs), compacts spill slots, runs move coalescing, then copies the allocation into the IR intervals and builds the stack layout.
 
 **Needs.**
-1. `loc` is at or below every byte of every frame object reachable from a named offset (interior or end pointers too).
-2. Spill slots do not overlap frame objects that are still addressed.
-3. Reserved areas no operand names (variadic save area, apply_args block, trampolines) stay above `loc`.
-4. The static chain save slot stays inside the frame.
-5. Captured locals that only nested functions address stay inside the frame.
-6. A spill slot is dropped only if no remaining instruction reads or writes its vreg.
-7. A function that passes its chain on does not have `loc` raised.
-8. A vreg-backed stack operand is counted at the address codegen will use.
-9. Move coalescing and jumpif removal add no frame reference below the offsets computed before them.
-10. Captured space does not collide with the frame.
+1. Every frame slot an operand addresses (STACKOFF, local, llocal, inside or one past a frontend object) lies at or above the final `loc`.
+2. Every spill slot of an interval that is still referenced lies above `loc`; a slot zeroed as dead (994) is really unreferenced, including as MAC/indexed accumulator and by inline asm.
+3. Vreg-backed operands are sized by their allocation, not by the frontend watermark.
+4. Captures, the static-chain slot, the variadic area, apply-args block and trampolines stay inside the frame (ra_reserved_frame_floor).
+5. Offsets are re-scanned after move coalescing and jumpif-drop, since those rewrite operands.
+6. Nested-function frames keep all frontend offsets (nested / has_nested_chain).
+7. The weights array covers every interval (indexed by interval number, size next_interval_index+1) and every vreg index it counts is in range.
+8. Live-vreg bitmap covers every vreg position that can be tested at 992.
 
 **Checked by.**
-1. NOTHING. 884-888 widen an offset to its object in the first scan, but that scan only raises `loc` (908-911), and `loc` arrives here already raised to the raw lowest offset by `compute_min_stack_ref` (473-505, shown by gdb, see report); 1043-1058 and 1116-1127 also take raw offsets. Interior pointer: second way of docs/bugs/frame-relayout-drops-array-named-by-its-end.md (report).
-2. 875-891, 927.
-3. 464-469, applied at 922, 1059, 1128.
-4. 920-921; later scans skip raising for `has_static_chain` (1048, 1070).
-5. 897-913; 933-942 and 1070-1079 stop the later raise.
-6. 954-996.
-7. 933-942, 1049, 1057, 1070-1080.
-8. 1024-1041, 1100-1114.
-9. 1121-1127 rescans operands and intervals.
-10. 1144-1145.
+1. 875-890 and 1043-1045 / 1116-1118 (scans); the one-past-end case is the open report frame-relayout-drops-array-named-by-its-end.md (885-888).
+2. 975-981 handles the accum for MAC and indexed ops; 991-996 zeroes the dead ones. The bitmap only counts operands the ops' has_dest/src1/src2 flags name: NOTHING shows INLINE_ASM operands beyond those flags are included (asm-effects class: no guard named).
+3. 875 (vreg < 0 only, unless nested), 1024-1041, 1099-1114.
+4. 920-922, 1049, 1059, 1128, 906-913.
+5. 1068-1129.
+6. 857, 875, 933-936, 1049, 1071-1079.
+7. 806-835 (spill_slot_ref_index range checks); the o0 branch at 926 allocates nv+nt+np+1 entries but the compactor reads weights by interval index (tccls.c:233, i < next_interval_index), which nothing here bounds by that count: NOTHING.
+8. 944-947, 952 (size (max+2)*4/8 bytes: bit index max*4+3 <= byte (max*4+3)/8 fine).
 
 **Tried.**
-- 1: `out/d.c`, `out/a.c` hit at -O1; `out/c.c` crashes at -O0 (o0) and -O1/-O2; all three: frame cut by `compute_min_stack_ref` before this function runs (verifier, gdb); `out/b.c` (container_of from the last member) same.
-- 2, 6: `out/e.c` (14 spilled values beside an array, calls in a loop) same.
-- 3: `out/g.c` (variadic plus VLA) same.
+- 2 (asm): out/a.c, b.c, e.c, k.c: asm memory operands naming an array, struct member, lone local, `*p`, "+r" with "memory": same, all levels.
+- 1/4: out/c.c complex locals, g.c one-past-end pointer loops, VLA, small arrays, h.c nested functions capturing array/param/local, 3 deep: same (h.c, i.c needed hand-stated output).
+- 4: d.c dead nested functions capturing params; f.c variadic, struct by value, >6 live values over calls: same.
+- 2/5: j.c MLA-feeding accumulators, indexed stores with spilled accumulators, dead arrays: same.
+- 7: o0 and -O1+ both ran line 926 in every program, no crash.
 
-**Open.** The code hardly ran beyond condition 1. Nested functions (4, 5, 7, 10) were not run: `out/i.c` is rejected by the host clang. apply_args was not attacked. Lines 1025-1035 and 1101-1111 (vreg-backed stack operands) never ran. `tcc_ir_avoid_spilling_stack_passed_params`, compaction, move coalescing, `tcc_ir_register_allocation_params` and the stack layout build were not reviewed.
+**Open.**  Lines no program reached (verification re-judge 2026-12-15, union of all 11): 969 (type-0 vreg), 1041 (vreg-backed operand with no slot, pre-coalescing), 1114 (same, post-coalescing), 1145 (32 KiB error). The rest ran: 888 (f.c, g.c), 904/907/913 and 938-939 (h.c), 994-995 dead-spill zeroing (d.c, h.c), 1127 post-coalescing raise (f.c); all same. Compactor: it reads weights[0..next_interval_index-1] (tccls.c:233); whether next_interval_index can exceed nv+nt+np+1 at -O0 (regalloc_phi.c:573 adds a temp interval) is not shown. tcc_ir_frame_object_at not read. Carried over from the old card (2026-12-07): apply_args was not attacked; `tcc_ir_avoid_spilling_stack_passed_params`, move coalescing, `tcc_ir_register_allocation_params` and the stack layout build were not reviewed.
 
 ## `run_post_alloc_passes`
 

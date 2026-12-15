@@ -140,39 +140,38 @@ addresses (no params, symbols, llocals, indexed or post-increment access), so bo
 
 - hash: a18e5a6780
 - status: draft
-- report: lcs-preloop-ignores-switch-and-asm-goto-entry.md, lcs-preloop-store-to-var-keeps-old-constant.md, lcs-entry-state-ignores-cycle-around-loop.md, lcs-entry-state-ignores-switch-and-asm-goto-edges.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: lcs-preloop-store-through-pointer-sets-pointer-slot.md, lcs-preloop-store-to-var-keeps-old-constant.md, lcs-entry-state-ignores-switch-and-asm-goto-edges.md, lcs-entry-state-ignores-cycle-around-loop.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: fact
 
-**Says.**  Fills the simulator's VAR, TEMP and stack-memory slots with the constants taken to hold when the loop is first entered.
+**Says.**  Scans the pre-loop IR linearly and seeds the simulator's VAR/TEMP/memory slots with last-def-wins constants and stack addresses, demoting defs that a pre-loop branch target can bypass.
 
 **Needs.**
-1. Every edge that skips a pre-loop def demotes it: JUMP and JUMPIF.
-2. The same for switch table entries, `asm goto` targets and `goto *p`.
-3. No edge from after the loop, or from a cycle around it, brings other values.
-4. Every write of a VAR or TEMP updates or forgets its slot, including STORE to a local VAR.
-5. A store through a pointer (`*t = k`) is not taken as a def of the pointer `t`.
-6. Writes with no dest (calls, asm, stores through unknown pointers) to an address-taken VAR forget it.
-7. Memory slots: overlap, width, calls and unknown stores (only matters if the loop reads memory).
+1. A write that is not a def of the vreg named in its dest (a store through a pointer vreg) does not set that vreg's slot.
+2. A store through an unknown pointer, a call with an escaped local, or a bulk write clobbers every memory slot it may reach.
+3. Every def of a VAR/TEMP updates or forgets its slot, including the STACKOFF STORE path.
+4. Every entry into the pre-loop region after a def (jump, switch, asm goto, cycle) demotes that def.
+5. A sub-word store clobbers overlapping slots of other widths.
+6. The value stored in a slot has the width and signedness of the store.
 
 **Checked by.**
-1. 1119-1123, 1132-1139.
-2. NOTHING for switch and `asm goto` (bug). `goto *p`: not guarded here.
-3. NOTHING (open report).
-4. 1292-1360 for most ops; NOTHING on the 1160-1224 path (bug).
-5. NOTHING: 1226-1272 handles only a pointer with a known stack address; otherwise 1293-1304 sets the pointer's slot to `k`.
-6. NOTHING.
-7. 1150-1155, 1173, 1249 in part; calls NOTHING. `ssa/loop/loop_const_sim.c: lcs_span_has_memory` keeps loops with memory out.
+1. NOTHING (1273-1303 take `*p = c` as a def of p: new bug lcs-preloop-store-through-pointer-sets-pointer-slot.md)
+2. 1150-1155 (indexed, postinc, block copy), 1238 only for known addresses; calls and unknown-pointer STOREs: NOTHING
+3. NOTHING on the STACKOFF store path (1160-1224 `continue` before the VAR slot; open report lcs-preloop-store-to-var-keeps-old-constant.md)
+4. 1132-1140 for jumps before the loop; 1144-1148 skip IJUMP/SWITCH_TABLE without demoting (open report lcs-entry-state-ignores-switch-and-asm-goto-edges.md); jumps from after the loop or a cycle around it: NOTHING (open report lcs-entry-state-ignores-cycle-around-loop.md); `goto *p`: not guarded here
+5. 1173, 1249 (lcs_mem_clobber_overlaps)
+6. NOTHING (1181 stores the raw imm64 with the store's btype; the readers decide)
 
 **Tried.**
-- 2: `goto *p` into the header (`out/ij.c`): never reached the function.
-- 5: `*p = k` then the loop reads `p` (`out/pv4.c`, `a1.c`, `a4.c`): same; the store went through a TEMP copy in `pv4.c`.
-  `a1.c`/`a4.c` IR not inspected.
-- 6: `set(&x)` before the loop (`out/addr.c`): never reached the function. Asm output (`out/asm.c`): same.
-- 1: if/else with defs in both arms (`out/br.c`): same.
+- out/l.c: `*(p = get(k)) = 0` then loop on p: hit at -O2/-Os, lcs-preloop-store-through-pointer-sets-pointer-slot.md.
+- out/m1.c: `*p = n` with `p = &a`: hit, known report (store-to-var-keeps-old-constant).
+- out/m2.c: conditional def and goto over a def before the loop: same (join demotion works).
+- out/d.c: asm output redefining a VAR: same.
+- out/h3.c: conditional store through a pointer: same (the slot paths mostly did not run).
+- out/a.c, b.c, c.c, e.c, h.c, h2.c, i.c, j.c, k.c, m3.c: missed (0 lines of the function ran: loop not simulated).
+- out/a1.c, a2.c: rejected (host link failure); out/m4.c: unclean (ASan rc 1). No verdict.
 
-**Open.**  Weak on 7: with memory-free loop bodies the memory seeding was not seen to affect any result, and lines 1188-1212 and
-1228-1269 never ran. 5 and 6 are attacked, not guarded.
+**Open.**  Weak: never ran in any judged `same` program: 1161-1223 (STACKOFF store), 1239-1260 (store through a known stack address), 1328-1346, 1309-1313, 1139, 1153-1154, 1367 (l.c and m1.c reached some of them but only as hits). Pre-loop calls or asm with no dest that write an address-taken VAR are not handled (carried over from the first card; m4 unclean), a goto into the middle of the loop, 64-bit and sub-word immediate stores, and the mem_overflow path were not tried.
 
 ## `lcs_read_operand`
 
@@ -214,3 +213,415 @@ addresses (no params, symbols, llocals, indexed or post-increment access), so bo
 FP: e4.c, c4.c: float and double constants: same
 
 **Open.**  Lines 243-258 and 279-292 (stack-memory reads) did not run in any program; the only caller (ssa:loop_const_sim) filters memory operands before simulation, so the width-mismatch hazard (6) is latent unless another caller of lcs_fold_region admits memory. 64-bit and sub-word loop variables did not reach the simulator in my programs (probably register pairs / promoted earlier): the condition 1/8 for them is not checked. Weak: only 21 of 41 lines ever ran.
+
+## `lcs_mem_get`
+
+- hash: 78c36334f7
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the existing `LcsMemSlot` in `st->mem` matching exact stack `offset`, or initializes a new unknown/unwritten slot if `st->n_mem < LCS_MAX_MEM_SLOTS` (otherwise setting `st->mem_overflow = 1` and returning `NULL`).
+
+**Needs.**
+1. `st` and `st->mem` are non-null with `0 <= st->n_mem <= LCS_MAX_MEM_SLOTS`, and `st->mem` has capacity `LCS_MAX_MEM_SLOTS`.
+2. Every caller checks for a `NULL` return before dereferencing, and `lcs_fold_region` aborts folding if `st->mem_overflow` is set during simulation.
+3. Exact-offset matching does not alias overlapping sub-word/wide slots without calling `lcs_mem_clobber_overlaps`.
+
+**Checked by.**
+1. `lcs_fold_region` zero-initializes `st` and allocates `LCS_MAX_MEM_SLOTS` entries (`const_sim.c:1767,1773`).
+2. `lcs_exec` checks `if (!ms)` (`const_sim.c:640`); `lcs_init_var_state` checks `if (!ms) continue;` (`const_sim.c:1166`) and `if (ms)` (`const_sim.c:1242`); `lcs_fold_region` resets `st.mem_overflow = 0` after pre-loop seeding (`const_sim.c:1782`) and bails on `st.mem_overflow` (`const_sim.c:1844`).
+3. `lcs_exec` calls `lcs_mem_clobber_overlaps` (`const_sim.c:650`), and `lcs_init_var_state` calls `lcs_mem_clobber_overlaps` (`const_sim.c:1173,1249`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  If a `STORE` inside a loop targets a register-promotable `VAR` (`dest` has `is_local && is_lval && STACKOFF`), `lcs_exec` (`const_sim.c:612,639`) still calls `lcs_mem_get(st, off)` and `lcs_fold_region` (`const_sim.c:1959-1972`) emits a residual `STORE` to `off` without a vreg.
+
+## `lcs_mem_clobber_overlaps`
+
+- hash: 3846b067cb
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Clears `known` and `initial_known` on every `LcsMemSlot` in `st->mem` (other than `keep`) whose byte range `[m->offset, m->offset + mw)` overlaps `[offset, offset + width)`.
+
+**Needs.**
+1. `st` and `st->mem` are valid with `0 <= st->n_mem <= LCS_MAX_MEM_SLOTS`.
+2. `width > 0`, `offset + width` does not overflow `int32_t`, and `mw` reflects the true byte width of slot `m` (`ir_opt_store_btype_size_bytes(m->btype)` defaulting to `4` when `<= 0`).
+3. When a `written` slot inside a simulated loop has its `known` flag cleared by an overlapping narrower store (`keep`), residual emission does not silently drop the non-overwritten bytes of that `written` slot.
+
+**Checked by.**
+1. `lcs_fold_region` initializes `st` (`const_sim.c:1767,1773`).
+2. Callers clamp `sw <= 0` to `4` (`const_sim.c:647-649,1170-1172,1246-1248`) and `lcs_mem_clobber_overlaps` clamps `mw <= 0` to `4` (`const_sim.c:114-116`); `offset + width` non-overflow: NOTHING (relies on small frame offsets).
+3. NOTHING (`const_sim.c:1887` and `const_sim.c:1963` skip `!ms->known`, so an un-reread wide `written` slot clobbered by a narrower store would lose its non-overwritten bytes if a caller ever simulated stack-memory loops; currently `ssa_opt_loop_const_sim` rejects stack-slot memory in `loop_const_sim.c:79`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  See `/tmp/pack_reviews/grp_const_sim__lcs_mem_get_18.findings.md` regarding `lcs_fold_region` skipping `written && !known` slots if stack-memory simulation is ever re-enabled.
+
+## `lcs_resolve_stack_addr`
+
+- hash: cba4b81f03
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves `op` to a stack offset `*out_off` and returns `1` if `op` is a non-lvalue `IROP_TAG_STACKOFF` local or a `VAR`/`TEMP` slot with `known && is_addr`, otherwise returning `0`.
+
+**Needs.**
+1. `st` and `out_off` are non-null, with `st->n_vars` and `st->n_tmps` within `st->vars` and `st->tmps` allocations.
+2. `op` is not a `sym`, `llocal`, or `PARAM`, and `slot->value` fits in `int32_t`.
+3. `irop_get_stack_offset(op)` returns the true stack offset for both scalar and `IROP_BTYPE_STRUCT` `STACKOFF` operands.
+
+**Checked by.**
+1. `lcs_fold_region` sizes `st.vars` and `st.tmps` (`const_sim.c:1768-1771`); `lcs_exec` and `lcs_init_var_state` pass `&st` and stack variables `&addr_off`/`&base_off` (`const_sim.c:572,660,672,1326,1338`).
+2. `lcs_resolve_stack_addr` checks `irop_is_local(op) && !op.is_lval && irop_get_tag(op) == IROP_TAG_STACKOFF` (`const_sim.c:128`) and checks `type == VAR/TEMP` and bounds (`const_sim.c:139-143`); `lcs_write_addr_operand` stores `int32_t stack_offset` (`const_sim.c:337-339`) and `lcs_init_var_state` computes `base_off +/- imm` (`const_sim.c:1332,1343`).
+3. `irop_get_stack_offset` (`tccir_operand.c:2105-2110`) handles `IROP_BTYPE_STRUCT` (`aux_data`) and scalars (`imm32`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 14 of 18 lines of lcs_resolve_stack_addr ran; not: 130-131, 145-146.
+
+**Open.**  None.
+
+## `lcs_op_supported`
+
+- hash: 20e7939d71
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` if opcode `op` is in the whitelist of IR operations modeled by `lcs_exec`, and `0` otherwise.
+
+**Needs.**
+1. Every opcode for which `lcs_op_supported` returns `1` is handled accurately by `lcs_exec`, `lcs_scan_body`, and control-flow/memory-safety checks.
+2. Any side-effecting, indirect-jump, inline-asm, VLA, setjmp/longjmp, or unmodeled opcode returns `0`.
+
+**Checked by.**
+1. `lcs_exec` (`const_sim.c:563-974`) implements every opcode listed in `lcs_op_supported` (`const_sim.c:155-181`) and returns `r.action = 0` in `default:` (`const_sim.c:971-973`).
+2. `lcs_op_supported` (`const_sim.c:153-185`) returns `0` in `default:`, and `lcs_scan_body` rejects any instruction where `!lcs_op_supported(q->op)` (`const_sim.c:988-990`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 6 of 6 lines of lcs_op_supported ran.
+
+**Open.**  None.
+
+## `lcs_classify_softcall`
+
+- hash: 906bf1d5d9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Matches an `__aeabi_*` helper name against `lcs_softcalls`, setting `*out_is_double` and `*out_nargs` and returning its operation kind (`1..4`, `5..14`, `20..23`, `30..33`), or `0` if unrecognized.
+
+**Needs.**
+1. `out_is_double` and `out_nargs` are non-null pointers.
+2. Every entry in `lcs_softcalls` (`const_sim.c:196-203`) is deterministic, side-effect-free, and matches `lcs_eval_softcall`'s argument count (`1` for kinds `5..14`, `2` otherwise) and `is_double` width.
+
+**Checked by.**
+1. `lcs_exec` passes `&is_double, &nargs` (`const_sim.c:724`).
+2. `lcs_classify_softcall` sets `*out_nargs = 1` for `kind >= 5 && kind <= 14` (`const_sim.c:218-219`) and `2` otherwise (`const_sim.c:209`); `lcs_eval_softcall` (`const_sim.c:357-473`) handles each kind (`1..4`, `5..14`, `20..23`, `30..33`) and checks div-by-zero (`const_sim.c:403,416`) and shift count `< 64` (`const_sim.c:369`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 12 of 14 lines of lcs_classify_softcall ran; not: 211, 222.
+
+**Open.**  None.
+
+## `lcs_dest_slot`
+
+- hash: 76e0766e6f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns a pointer to the `VAR` or `TEMP` `LcsSlot` in `st` for destination operand `op`, or `NULL` for symbols, local-locals, non-lvalue locals, invalid vregs, or out-of-range/non-VAR/TEMP vregs.
+
+**Needs.**
+1. `st` is valid and `st->n_vars`, `st->n_tmps` match the allocated sizes of `st->vars` and `st->tmps`.
+2. Callers only invoke `lcs_dest_slot` for value-defining instructions (not `STORE` through a pointer, where `op.is_lval` on a non-local `TEMP`/`VAR` would address memory rather than define the pointer slot).
+
+**Checked by.**
+1. `lcs_fold_region` allocates `st.vars` and `st.tmps` of sizes `st.n_vars` and `st.n_tmps` (`const_sim.c:1768-1771`).
+2. Only `lcs_set_slot` calls `lcs_dest_slot` (`const_sim.c:320`), and `lcs_set_slot` is only called for `LOAD`, `LEA`, `ASSIGN`, `FUNCCALLVAL`, and ALU ops (`const_sim.c:575,581,665,675,690,749,963`), never `STORE`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 15 lines of lcs_dest_slot ran; not: 303-305, 308, 315.
+
+**Open.**  None.
+
+## `lcs_set_slot`
+
+- hash: 9c4d7c1a5a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Writes `value`, `btype`, `is_unsigned`, and `is_addr` with `known = 1` into `op`'s `LcsSlot` via `lcs_dest_slot`, returning `1` on success or `0` if `op` has no writable slot.
+
+**Needs.**
+1. `lcs_dest_slot(st, op)` returns `NULL` for any unmodeled destination (`sym`, `llocal`, `PARAM`, pure stack slot).
+2. Callers check the `0` return and abort simulation (`r.action = 0`) so unmodeled writes are never silently ignored.
+3. `value` is already normalized for `btype` (or raw FP bits / `int32_t` stack offset for `is_addr = 1`).
+
+**Checked by.**
+1. `lcs_dest_slot` (`const_sim.c:300-316`) returns `NULL` for all non-VAR/TEMP destinations.
+2. Every call site (`const_sim.c:575,581,665,675,690,749,963`) checks `!lcs_write_*` and sets `r.action = 0; return r;`.
+3. `lcs_exec` truncates ALU results (`const_sim.c:963`) and non-FP `ASSIGN` (`const_sim.c:689`); `lcs_eval_softcall` returns raw FP bits or `INT64`/`INT32`; `LOAD` (`const_sim.c:581`) passes `v` as read from `lcs_read_operand`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 9 of 10 lines of lcs_set_slot ran; not: 322.
+
+**Open.**  None.
+
+## `lcs_write_operand`
+
+- hash: 878fffe7f3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Writes a scalar non-address `value` and `btype` (preserving `op.is_unsigned`) into `op`'s `LcsSlot` via `lcs_set_slot`, returning `1` on success or `0` otherwise.
+
+**Needs.**
+1. `op.is_unsigned` accurately records the variable's signedness for residual `ASSIGN` emission (`const_sim.c:1941`).
+2. `value` is already truncated/encoded appropriately for `btype`.
+
+**Checked by.**
+1. `lcs_write_operand` passes `op.is_unsigned` (`const_sim.c:333`) and `lcs_fold_region` propagates `st.vars[p].is_unsigned` (`const_sim.c:1941`).
+2. Callers in `lcs_exec` (`const_sim.c:581,690,749,963`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 2 of 2 lines of lcs_write_operand ran.
+
+**Open.**  None.
+
+## `lcs_write_addr_operand`
+
+- hash: 8c533b079a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Records `stack_offset` into `op`'s `LcsSlot` with `btype = IROP_BTYPE_INT32`, `is_unsigned = 0`, and `is_addr = 1` via `lcs_set_slot`, returning `1` on success or `0` otherwise.
+
+**Needs.**
+1. `op` is a writable `VAR` or `TEMP` slot and `stack_offset` is a valid frame offset.
+2. Downstream readers and residual emission check `slot->is_addr` so a stack offset is never treated as a plain integer.
+
+**Checked by.**
+1. `lcs_dest_slot` (`const_sim.c:300-316`) restricts to `VAR`/`TEMP` slots; callers pass offsets from `lcs_resolve_stack_addr` or `irop_get_stack_offset` (`const_sim.c:575,665,675`).
+2. `lcs_read_operand` rejects `slot->is_addr` for value reads (`const_sim.c:294-295`), `lcs_resolve_stack_addr` resolves it (`const_sim.c:143-147`), and `lcs_fold_region` emits `irop_make_stackoff` for `is_addr` `VAR`s (`const_sim.c:1944-1951`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  None.
+
+## `lcs_truncate`
+
+- hash: 4d9adbcee3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `v` unchanged when `btype == IROP_BTYPE_INT64`, and otherwise truncates/sign-extends `v` to 32 bits as `(int64_t)(int32_t)(uint32_t)v`.
+
+**Needs.**
+1. Callers do not pass `IROP_BTYPE_FLOAT64` values through `lcs_truncate` (which would truncate a 64-bit double bit pattern to 32 bits).
+2. Sub-word (`INT8`/`INT16`) wrapping/sign-extension is performed explicitly in the IR (not assumed to happen implicitly at 8/16-bit ALU or `ASSIGN` destinations).
+
+**Checked by.**
+1. `lcs_exec` skips `lcs_truncate` when `is_fp` is true for `STORE` (`const_sim.c:591-593`) and `ASSIGN` (`const_sim.c:687-689`), and ALU ops (`const_sim.c:847-969`) operate on integer `btype`s only (`FLOAT32`/`FLOAT64` go through softcalls).
+2. `lcs_truncate` (`const_sim.c:343-348`) only distinguishes `INT64` vs 32-bit; C arithmetic promotes sub-word operands to `int` and emits explicit casts/masks in the IR (`const_sim.c:1937-1942` preserves `is_unsigned` on residual `ASSIGN`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 3 of 4 lines of lcs_truncate ran; not: 346.
+
+**Open.**  None.
+
+## `lcs_apply_barrel_shift`
+
+- hash: 94f6fd7b13
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Applies any 32-bit barrel shift recorded in `ir->barrel_shifts[q->orig_index]` (`LSL`, `LSR`, `ASR`, `ROR`) to `*v` sign-extended to `int64_t`, returning `1` if absent or applied and `0` on an unmodeled shift kind.
+
+**Needs.**
+1. `ir`, `q`, and `v` are non-null, and `*v` is the `src2` value of `q`.
+2. Any barrel shift on `q` is 32-bit only (not `INT64`) with `amount` in `0..31`, and `amount != 0` for `LSR`/`ASR`/`ROR` (since `0` in ARM encoding means 32/RRX, whereas `x >> 0` here would shift by 0).
+3. `lcs_scan_body` rejects barrel shifts on any opcode other than `ADD`/`SUB`/`AND`/`OR`/`XOR`/`CMP`, and `lcs_exec` calls `lcs_apply_barrel_shift` for every `src2` of those opcodes.
+
+**Checked by.**
+1. `lcs_read_src2` (`const_sim.c:511`) passes `ir`, `q`, and `src2` output pointer `out`.
+2. `tcc_ir_barrel_shift_fusion` declines `INT64` and zero amount for non-`LSL` (`const_sim.c:482-483`); `enc & 31u` bounds `amount` to `0..31` (`const_sim.c:492`).
+3. `lcs_scan_body` rejects barrel shifts outside `ADD/SUB/AND/OR/XOR/CMP` or encoding `1..4` (`const_sim.c:994-1007`), and `lcs_exec` calls `lcs_read_src2` in `CMP` (`const_sim.c:758`) and binary ALU ops (`const_sim.c:896`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 14 lines of lcs_apply_barrel_shift ran; not: 498-501.
+
+**Open.**  None.
+
+## `lcs_read_src2`
+
+- hash: 8905a0a5a0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Reads `q`'s `src2` operand `op` via `lcs_read_operand` and applies any fused barrel shift on `q` via `lcs_apply_barrel_shift`, returning `1` on success and `0` otherwise.
+
+**Needs.**
+1. `op` is the `src2` operand of `q`, and every instruction in `lcs_exec` that can hold a barrel shift on `src2` reads `src2` through `lcs_read_src2`.
+
+**Checked by.**
+1. `lcs_exec` calls `lcs_read_src2` with `src2` in `CMP` (`const_sim.c:758`) and ALU binary ops (`const_sim.c:896`), and `lcs_scan_body` rejects barrel shifts on all other opcodes (`const_sim.c:994-1007`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 2 of 2 lines of lcs_read_src2 ran.
+
+**Open.**  None.
+
+## `lcs_skip_nops`
+
+- hash: defaa845b5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Advances `idx` forward across any `TCCIR_OP_NOP` instructions within `[0, ir->next_instruction_index)` and returns the first non-NOP index (or `idx` / `n` if out of range).
+
+**Needs.**
+1. `ir` is non-null with valid `compact_instructions` and `next_instruction_index`.
+2. Callers verify the returned index is `< ir->next_instruction_index` (and `>= 0`) before indexing `ir->compact_instructions[result]`.
+
+**Checked by.**
+1. Callers pass valid `ir` (`const_sim.c:792,827,1464,1718,1726,1860`).
+2. `while (idx >= 0 && idx < n && ...)` prevents out-of-bounds reads (`const_sim.c:519`), and `lcs_fold_region` checks `exit_target < 0 || exit_target >= ir->next_instruction_index` before setting `is_jump_target` (`const_sim.c:1861-1862,1980`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 5 of 5 lines of lcs_skip_nops ran.
+
+**Open.**  None.
+
+## `lcs_evaluate_fp_compare`
+
+- hash: a3069be3e2
+- status: draft
+- report: lcs-int-compare-after-float-compare-read-as-float.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Evaluates an IEEE-754 single- (`is_double == 0`) or double-precision (`is_double != 0`) comparison of bit patterns `b1` and `b2` for condition token `tok`, returning `1` (taken), `0` (not taken), or `-1` (unsupported token).
+
+**Needs.**
+1. `st->cmp_is_fp` and `st->cmp_is_double` accurately reflect the most recent flag-setting instruction before `JUMPIF` (an integer `CMP`/`TEST_ZERO` must clear `st->cmp_is_fp`).
+2. Host `float`/`double` match target IEEE-754 binary32/binary64 layout and NaN comparison rules (only `TOK_NE` is true when unordered).
+3. `tok` is one of `TOK_EQ/NE/LT/GE/LE/GT` (`0x94, 0x95, 0x9c..0x9f`), or `-1` causes the caller to bail.
+
+**Checked by.**
+1. NOTHING: `lcs_exec` (`const_sim.c:754-781`) fails to clear `st->cmp_is_fp = 0` in `TCCIR_OP_CMP` and `TCCIR_OP_TEST_ZERO`, so an integer compare after a soft-float compare in the same trip is mis-evaluated by `lcs_evaluate_fp_compare` (`lcs-int-compare-after-float-compare-read-as-float.md`).
+2. Target and host both use little-endian IEEE-754 float/double; `unordered = (a != a) || (b != b)` (`const_sim.c:540`).
+3. `lcs_evaluate_fp_compare` returns `-1` in `default:` (`const_sim.c:549`), and `lcs_exec` bails when `taken < 0` (`const_sim.c:818-822`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 9 of 15 lines of lcs_evaluate_fp_compare ran; not: 543-549.
+
+**Open.**  `lcs_exec` (`const_sim.c:754-781`) missing `st->cmp_is_fp = 0;` is tracked in `libs/tinycc/docs/bugs/lcs-int-compare-after-float-compare-read-as-float.md`.
+
+## `lcs_any_mem_used_after`
+
+- hash: 799e1b9b09
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` if `st->mem` contains any modified slot (`written && known` and differing from `initial_value`) and any instruction at or after `from_idx` is indexed/postinc memory or directly references a `written` slot's stack offset, and `0` otherwise.
+
+**Needs.**
+1. `from_idx` is the loop's single exit target, and no control flow at or after `from_idx` jumps backward to instructions `< from_idx`.
+2. No instruction at `>= from_idx` accesses a modified stack slot indirectly through a pre-existing pointer `VAR`/`TEMP`, `INLINE_ASM`, or function call (`&slot` taken before `from_idx`).
+3. Every `written` slot in `st->mem` whose value changed is still `known` (not clobbered to `known = 0` by an overlapping store).
+
+**Checked by.**
+1. `lcs_fold_region` passes `exit_target` (`const_sim.c:1850`); backward jumps from `>= from_idx` to `< from_idx`: NOTHING (though `ssa_opt_loop_const_sim` rejects stack-slot memory in `loop_const_sim.c:79`).
+2. `LOAD_INDEXED`/`STORE_INDEXED`/`LOAD_POSTINC`/`STORE_POSTINC` return `1` (`const_sim.c:1401-1403`); direct `STACKOFF` operands match by offset (`const_sim.c:1411-1418`). Indirect dereferences through a pre-loop pointer `VAR`/`TEMP` (`!irop_is_local`): NOTHING.
+3. NOTHING (a `written && !known` slot is skipped at `const_sim.c:1386`; `ssa_opt_loop_const_sim` currently rejects stack-slot memory in `loop_const_sim.c:79`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  See `/tmp/pack_reviews/grp_const_sim__lcs_mem_get_18.findings.md`.
+
+## `lcs_var_used_after`
+
+- hash: 9ce1a3604e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Linearly scans instructions from `from_idx` to `ir->next_instruction_index` and returns `1` if `VAR(var_pos)` is read in `src1` or `src2` before any unconditional non-lvalue redefinition (`!saw_branch`), or `0` otherwise.
+
+**Needs.**
+1. `from_idx` is the loop's exit target, and no jump at `>= from_idx` transfers control to an instruction `< from_idx` that reads `VAR(var_pos)`.
+2. `VAR(var_pos)` is not read in `dest` (as `STORE` with `dest.is_lval`, `STORE_INDEXED`, or `STORE_POSTINC`), nor in slot 3 (`MLA`/`UMAAL` accumulator), nor through an alias/static chain.
+3. No `VAR(var_pos)` redefinition occurs after a conditional/indirect branch (`JUMP`, `JUMPIF`, `IJUMP`, `SWITCH_TABLE`) unless `saw_branch` suppresses killing.
+
+**Checked by.**
+1. `lcs_fold_region` passes `exit_target` (`const_sim.c:1872,1880,1919,1933`) and `ssa_opt_loop_const_sim` runs on outermost natural loops (`loop_const_sim.c:87`); backward jumps from `>= from_idx`: NOTHING.
+2. NOTHING for `dest` reads (`STORE` lval, `STORE_INDEXED`/`STORE_POSTINC` base, where line `1448` would treat `!dest.is_lval` `STORE_INDEXED` as a killing def) or slot 3 (`MLA` is formed later in `regalloc_entry.c:3425`).
+3. `saw_branch` is set on `JUMP`/`JUMPIF`/`IJUMP`/`SWITCH_TABLE` (`const_sim.c:1450-1452`) and gates the kill at `const_sim.c:1446`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 19 of 19 lines of lcs_var_used_after ran.
+
+**Open.**  `lcs_var_used_after` does not inspect `dest` on `STORE`/`STORE_INDEXED`/`STORE_POSTINC` or slot-3 `accum` on `MLA`; see `/tmp/pack_reviews/grp_const_sim__lcs_mem_get_18.findings.md`.
+
+## `lcs_find_single_exit_target`
+
+- hash: de2f63c01a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Scans `[start_idx, end_idx]` for `JUMP` and `JUMPIF` instructions and returns `1` with their unique NOP-normalized outside exit target in `*out_exit_target`, or `0` if zero or multiple distinct outside targets exist.
+
+**Needs.**
+1. `ir` and `out_exit_target` are non-null with `0 <= start_idx <= end_idx < ir->next_instruction_index`.
+2. Every exit from `[start_idx, end_idx]` goes through `JUMP` or `JUMPIF` (no `IJUMP`, `SWITCH_TABLE`, `RETURN*`, `TRAP`, `LONGJMP`, `asm goto`), and instruction `end_idx` does not fall through to `end_idx + 1` unless `end_idx` is a `JUMPIF` with `target_in_loop` (whose fall-through is recorded).
+
+**Checked by.**
+1. `lcs_fold_region` (`const_sim.c:1710`) passes valid `eff_start, eff_end` and `&exit_target`.
+2. `lcs_scan_body` (`const_sim.c:988`) rejects all opcodes outside `lcs_op_supported`; `lcs_cand_span` (`loop_cand.c`) provides natural loop spans ending in the latch branch (for a non-loop-targeting `JUMPIF` or non-branch at `end_idx`, fall-through is not checked by `lcs_find_single_exit_target` itself).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  None.
+
+## `lcs_residual_src`
+
+- hash: 2692d0674c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Constructs and returns an immediate `IROperand` (`F64`, `F32`, `IMM32`, or `I64` in `ir`'s constant pools) encoding `val` for operand type `btype`.
+
+**Needs.**
+1. `ir` is non-null with initialized `pool_f64` and `pool_i64` constant pools.
+2. For `IROP_BTYPE_FLOAT64` and `IROP_BTYPE_FLOAT32`, `val` holds the raw IEEE-754 bit pattern (low 32 bits for `FLOAT32`).
+3. For integer `btype`s (`INT8`, `INT16`, `INT32`, `INT64`), `val` fits `btype` and residual destinations preserve `is_unsigned` for narrow types.
+
+**Checked by.**
+1. `lcs_fold_region` passes active `ir` (`const_sim.c:1954,1970`); `tcc_ir_pool_add_f64`/`tcc_ir_pool_add_i64` grow pools as needed (`tccir_operand.c:125-161`).
+2. `lcs_eval_softcall` and `lcs_read_operand` store raw IEEE-754 bit patterns for `FLOAT32`/`FLOAT64`.
+3. `lcs_fold_region` copies `st.vars[p].is_unsigned` and `ms->is_unsigned` onto the residual destination operand (`const_sim.c:1941,1968`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 7 of 8 lines of lcs_residual_src ran; not: 1648.
+
+**Open.**  None.

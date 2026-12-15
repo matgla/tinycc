@@ -56,42 +56,41 @@
 
 ## `unary_builtin_alloca`
 
-- hash: fa072af908
+- hash: aa35f013fa
 - status: draft
-- report: alloca-size-not-converted.md, vla-scope-exit-frees-alloca.md, builtin-return-only-int-register.md, builtin-apply-drops-stack-args.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: alloca-pending-compare-not-materialized.md, builtin-apply-drops-stack-args.md, builtin-return-only-int-register.md, inline-alloca-body-in-caller-frame.md, apply-args-hard-float-vfp-args-not-saved.md, builtin-return-in-inlined-body-returns-from-caller.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: rewrites+reports
 
-**Says.**  Parses `alloca`/`__builtin_alloca`, `__builtin_apply_args`, `__builtin_apply`, `__builtin_return`, emits their IR and pushes the result.
+**Says.**  Parses `alloca`/`__builtin_alloca`, `__builtin_apply_args`, `__builtin_apply`, `__builtin_return`; emits VLA_ALLOC + SP save (alloca) or the BUILTIN_APPLY IR and pushes a void* (return: a return of the block's value).
 
 **Needs.**
-1. The alloca size is converted to size_t.
-2. A size in a delayed form (compare, `&&`, narrowing cast, bit-field) is materialised before `VLA_ALLOC` reads it.
-3. The block lives until return, or until an older VLA's scope ends; a nested VLA's exit keeps it.
-4. The block is 8-byte aligned and survives later calls, including one that takes it as a stack argument.
-5. A body with alloca is not expanded into a caller.
-6. The frame has a frame pointer.
-7. `__builtin_apply` forwards all arguments, stack ones included.
-8. The whole result (r0, r1) is saved and returned by the function's return type.
-9. `__builtin_return` leaves the function correctly (cleanups, inline expansion).
-10. `__builtin_apply_args` saves the incoming registers before they are clobbered.
+1. The size is converted to size_t and materialized as a value (not a raw compare/float); the result is a `void *` in every context, file scope included.
+2. The block lives until the function returns; SP restores must not free it.
+3. An inlined copy of a body with alloca releases it at the end of the inlined body (or such a body is not inlined), on every inline route.
+4. The frame pointer is forced and the stack protector is told.
+5. The result slot is distinct from every other local.
+6. `__builtin_apply` forwards the stack args per `size` and keeps all result registers.
+7. `__builtin_apply_args` block is saved before the argument registers (r0-r3, and s0-s15 under hard float) are clobbered and has room (20 bytes).
+8. `__builtin_return` returns from the function that contains it, also when that function is expanded inline.
 
 **Checked by.**
-1. NOTHING (fp.c:51) — report.
-2. NOTHING visible in this function (only the -b path calls `gv`, fp.c:64).
-3. NOTHING — report.
-4. fp.c:56-79 (alignment 8 passed at fp.c:73); stack-argument case not guarded here.
-5. NOTHING on most inline paths — known report inline-alloca-body-in-caller-frame.md.
-6. fp.c:54, fp.c:104.
-7. NOTHING (fp.c:142) — report.
-8. NOTHING (fp.c:148, 198) — report.
-9. NOTHING for cleanups and inline expansion.
-10. fp.c:103 sets the flag; the backend was not read.
+1. fp.c:53 ("l" conversion) — but compare operands are not, and without `tcc_state->ir` (file scope) the size stays on vtop as the result (fp.c:54 skips the push; open report alloca-pending-compare-not-materialized.md)
+2. NOTHING (vla-scope-exit-frees-alloca is open)
+3. NOTHING (inline-alloca-body-in-caller-frame.md; the always_inline route `call.c:2584-2598` is its second way)
+4. fp.c:47-48, 56
+5. fp.c:79
+6. NOTHING (open reports builtin-apply-drops-stack-args, builtin-return-only-int-register)
+7. fp.c:113-115 for r0-r3; NOTHING for VFP registers (apply-args-hard-float-vfp-args-not-saved.md)
+8. NOTHING: the inline gates test `inline_body_has_apply_args` (inline/analysis.c:229-250), which does not look for `__builtin_return`
 
 **Tried.**
-- 2: a1.c (bit-field, `(unsigned char)x`, `a>b`, `a&&b` sizes): same.
-- 4: a4.c (alloca as a call argument beside stack args, VLA loop): same; alignment not tested directly.
-- 5: a4.c (static inline alloca in a loop): same; not new, see report.
-- 9: not run.
+- al_st.c, al_in.c (static / inline callee in a loop): hit -O2/-Os, known inline-alloca-body-in-caller-frame.md; al_ai.c, alloca_inl.c (always_inline): hit -O1/-O2/-Os, second way of the same report (alloca-in-inlined-callee-never-released.md)
+- ret_inl2.c (`__builtin_return` inside a static inline callee): hit -O2/-Os, the caller returns: new report builtin-return-in-inlined-body-returns-from-caller.md
+- hf_apply.c (hard float apply_args after a float call): o0, known apply-args-hard-float-vfp-args-not-saved.md
+- gen_file.c (file-scope `_Generic(__builtin_alloca(4), ...)`): o0 (2 vs 1), known alloca-pending-compare-not-materialized.md (its file-scope part)
+- ret_mid.c, two_args.c, slot_reuse.c, glob_apply.c, ret_inl.c: same (67 of 99 lines)
+- args_mix.c, file_apply.c: rejected (clang has no `alloca` declaration / `__builtin_apply_args`): prove nothing
 
-**Open.**  `-b` path (fp.c:61-69, 84), `-Walloca`, stack protector, `apply_args` in variadic or struct-returning functions, `__builtin_return` with cleanups, struct and float results through apply, `goto` out of VLA scopes after alloca. clang lacks `__builtin_apply`, so b1-b3 give the hosts a direct call under `#ifdef __clang__`.
+**Open.**  No program ran: the `-b` path (fp.c:60-75) and objsize_alloca_result's effect, `-Walloca` (49-50), the stack protector note (47-48). Carried over from the 12-08 card: `apply_args` in variadic or struct-returning functions, `__builtin_return` with cleanups, struct results through apply, `goto` out of VLA scopes after alloca.
+

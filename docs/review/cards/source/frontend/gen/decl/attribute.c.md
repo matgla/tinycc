@@ -45,45 +45,45 @@
 
 - hash: 1aa6655d43
 - status: draft
-- report: returns-twice-attribute-ignored.md, naked-attribute-underscore-spelling-ignored.md, aligned-attribute-repeated-last-wins.md, mode-attribute-ignored-on-member-and-parameter.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: enum-mode-attribute-ignored.md, attribute-cleanup-non-ident-segfault.md, attribute-mode-non-ident-segfault.md, mode-attribute-ignored-on-member-and-parameter.md, mode-qi-int-takes-plain-char-unsignedness.md, mode-before-long-or-typedef-name-lost.md, attribute-empty-list-entry-rejected.md, attribute-empty-parentheses-rejected.md, naked-attribute-underscore-spelling-ignored.md, returns-twice-attribute-ignored-name-list.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: reports
 
-**Says.**  Consumes any run of `__attribute__((...))` lists and records the attributes it knows in `ad`; others are skipped.
+**Says.**  Reads a run of `__attribute__((...))` lists at the current token and records each attribute's meaning in `*ad`; unknown ones are warned about and their parenthesised arguments skipped.
 
 **Needs.**
-1. Every attribute that changes what the program means or what the optimizer may assume is recorded.
-2. Both spellings (`x`, `__x__`) of a handled attribute are handled.
-3. A recorded `mode` is applied in every position (specifier, declarator, member, parameter).
-4. Repeated `aligned` combines as on the host (the larger stays).
-5. `aligned` / `vector_size` arguments are positive powers of two that fit their field.
-6. The `cleanup` argument is an identifier that names a function.
-7. Parameters of a skipped attribute are consumed exactly, and the loop ends.
-8. Empty list entries (`((,unused))`) are accepted.
+1. Every attribute that changes the type (`mode`, `vector_size`, `aligned`, `packed`) reaches the type it names, whichever way it is spelled or placed.
+2. `mode(QI|HI|SI|DI)` yields the signedness of the type it rewrites.
+3. A repeated attribute combines as GCC does (`aligned`: the largest).
+4. `cleanup(f)`, `mode(x)` take an identifier; anything else is a diagnostic, not a crash.
+5. Argument constants are in range before they are used as shift counts or bitmasks (`aligned`, `nonnull`, `format`, `access`).
+6. Unknown attribute arguments are skipped to the matching `)`, strings and nested parentheses included.
+7. Empty list entries and empty `()` are accepted as GCC does.
+8. Every consumer of `ad` (members, parameters, enum bodies, post-declarator) reads what was set.
+9. Both spellings (`x`, `__x__`) of a handled attribute are handled.
 
 **Checked by.**
-1. NOTHING (879-913 drops `returns_twice`: report).
-2. NOTHING (`naked` has only TOK_NAKED1, line 748).
-3. NOTHING (applied in btype.c:504 and decl.c:2551; no use found in struct.c).
-4. NOTHING (line 736 overwrites).
-5. 728, 737, 821.
-6. 664 for declared names only; NOTHING that `tok` is an identifier (657-662).
-7. 901-911.
-8. NOTHING (645 rejects `,`).
+1. NOTHING (btype.c:524 and decl.c:2558 only; members, parameters, enum bodies have none)
+2. NOTHING
+3. 745 (`if (a > ad->a.aligned)`: the larger alignment stays)
+4. NOTHING (lines 661, 833-854 test no token class)
+5. 732 (aligned positive power of two), 742-743 (shift), 256/281/318/392 in parse_checked_attribute
+6. 905-916 (paren depth count; strings are single tokens)
+7. NOTHING (650 rejects a non-identifier entry)
+8. NOTHING
+9. NOTHING for `naked` (only TOK_NAKED1, line 756)
 
 **Tried.**
-1. out/rt_min.c, rt2_a.c, rt2_b.c: hit (report). out/rt_noattr.c (no attribute, asm label only): hit (report). out/rt_ctl3.c (`setjmp`), rt_qname.c (C name `qsetjmp`): same. out/rt_a.c, rt_b.c (longjmp branch first in source): same.
-2. out/nk4.c (`__naked__`, reads the 5th argument at [sp]): o0, -2147482092, host 55 (naked-attribute-underscore-spelling-ignored.md; with `naked` it prints 55). out/nk3.c (`__naked__`, adds to r0): same, so not every body shows it.
-3. out/mode_m.c (member, mode(QI)): o0, sizeof 4, host 1. out/md_param.c (parameter): o0, 4005, host 1005 (both mode-attribute-ignored-on-member-and-parameter.md). out/md_pre2.c (before the type, mode(DI)): same.
-4. out/al.c (`aligned(16), aligned(4)`): o0, alignof 4, host 16 (aligned-attribute-repeated-last-wins.md).
-6. out/cl_num.c (`cleanup(1)`, invalid program, compiled by hand): error, then SIGSEGV.
-8. out/empty2.c: tcc -O0 fails with "attribute name expected".
+1. Prefix `mode(QI)` on member and parameter with `int` (m1.c, m2.c, m3.c, m4.c): same. After `enum {}` (q2.c, mode_enum.c, d.c second line): o0, enum-mode-attribute-ignored.md (the enum type keeps 4 bytes; an object declared with it is retyped). `long`/typedef-name prefix (mode_long.c): o0, mode-before-long-or-typedef-name-lost.md.
+1. `char *p __attribute__((mode(SI)))` (c.c, mode_ptr.c with `// expect: 5`; typedef form g.c): tcc refuses ("pointer expected": decl.c:2558 replaces the pointer type by `int`). clang rejects pointer modes too (judge `rejected` for c.c, g.c); a GCC-only extension, not reported.
+2. q1.c, q3.c, mode_qi_neg.c, d.c first line: `int mode(QI)` is unsigned char: o0, mode-qi-int-takes-plain-char-unsignedness.md. mode_qi_sign.c (`extern s8 v; signed char v;`): `error`, incompatible redefinition, the same cause.
+3. Not run: line 745 keeps the largest.
+4. Not run: covered by two open reports.
+7. Not run: covered by two open reports.
+8. q2.c (new), mode_long.c, a.c (hosts disagree: unclean).
+Also: padded programs with ~40 attribute spellings (pad.inc) run clean (misc.c, m1-m4.c same); vec_arr.c, vec_ptr.c invalid (rejected). r2.c (cleanup order at return): o0, cleanup-attribute-runs-before-return-value-is-read.md. r1.c (local `aligned(32)` char array): o0, `&buf % 32` is 8, overaligned-local-slot-not-aligned.md.
 
-**Open.**
-- Items 2, 3, 4 fail at every level and have reports in this pack (see Tried). Item 8 (empty list entry rejected) is a compile error, not reported.
-- Which transformation produces the wrong value in the `returns_twice` report is not known.
-- Not attacked: items 5 and 7; section, alias, visibility, constructor/destructor, scalar_storage_order, dll*, `fallthrough`'s global flag, parse_checked_attribute.
-- `noipa` sets only noinline (line 688); whether IPA passes respect it was not looked at.
+**Open.**  Lines 797-820 (i386 only) not reviewed. Not reached by any program: 650 (non-identifier entry), 664-666 (cleanup of undeclared name), 669, 676-683, 701-708, 722, 733 (alignment error), 738, 744, 756-762 (naked), 787-800, 825-833, 855-859, 864-867, 871-874 (scalar_storage_order beyond one case), 880, 884, 900-901, 905. `naked`, `dllexport`/`dllimport` not tried. Carried over: which transformation produces the wrong value in the `returns_twice` report is not known; `noipa` sets only noinline and whether IPA passes respect it was not looked at; section, alias, visibility, constructor/destructor, `fallthrough`'s global flag were not attacked.
 
 ## `parse_checked_attribute`
 

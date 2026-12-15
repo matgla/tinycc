@@ -100,3 +100,349 @@
 - Loops with a deref store, or a body of more than a few instructions, are not rotated, so the pass never sees them; most shapes with several checks per trip were "missed".
 - Condition 4 for S in the recursion (a copy of a non-V VAR) and 6, 7, 8 are not shown false or true.
 - VLA `int a[n]` got no check under -fsanitize=bounds, so the Y-copy path (biv_holds, xb) was not reached.
+
+## `biv_next_real`
+
+- hash: 60d5cf9b54
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the smallest index in `[i, limit)` whose instruction is not `TCCIR_OP_NOP`, or `-1` if none exists.
+
+**Needs.**
+1. `ir` is valid and `limit <= ir->next_instruction_index`, `i >= 0`.
+
+**Checked by.**
+1. Callers (`biv_loop` L402) pass `j + 1` and `ir->next_instruction_index`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 4 of 5 lines of biv_next_real ran; not: 49.
+
+**Open.**  nothing
+
+## `biv_prev_real`
+
+- hash: 803f7f8089
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the largest index in `[limit, i]` whose instruction is not `TCCIR_OP_NOP`, or `-1` if none exists.
+
+**Needs.**
+1. `ir` is valid, `limit >= 0`, `i < ir->next_instruction_index`.
+
+**Checked by.**
+1. Callers (`biv_cmp_of` L304, `biv_loop` L349, L353, L366, L386) pass indices bounded by `start`/`end`/`0`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 4 of 5 lines of biv_prev_real ran; not: 57.
+
+**Open.**  nothing
+
+## `biv_plain_vreg`
+
+- hash: 9b821dd134
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `op` is a plain 32-bit integer register read (non-lval vreg, or local `VAR` home read), and 0 otherwise.
+
+**Needs.**
+1. A non-`IROP_BTYPE_INT32`, immediate, symbol, `llocal`, or pointer dereference operand is rejected.
+2. When `op.is_lval` is set, only a local `VAR` (`TCCIR_VREG_TYPE_VAR && irop_is_local(op)`) is accepted.
+
+**Checked by.**
+1. L65–66.
+2. L67–68.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 7 of 7 lines of biv_plain_vreg ran.
+
+**Open.**  nothing
+
+## `biv_plain_imm`
+
+- hash: a432604ca8
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 and stores the sign-extended 32-bit constant into `*v` when `op` is a plain non-64-bit immediate, or 0 otherwise.
+
+**Needs.**
+1. `op` is a plain immediate (`!irop_is_sym && !op.is_lval`) and not `IROP_BTYPE_INT64`.
+2. `*v` receives `(int64_t)(int32_t)imm` so signed and unsigned 32-bit comparisons see the canonical sign extension.
+
+**Checked by.**
+1. L74.
+2. L76.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 4 of 5 lines of biv_plain_imm ran; not: 75.
+
+**Open.**  nothing
+
+## `biv_defines`
+
+- hash: 26e484f0e1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `q` is a non-NOP instruction that defines register `vr` directly (excluding `FUNCPARAM*` and memory stores).
+
+**Needs.**
+1. `STORE_INDEXED`, `STORE_POSTINC`, `STORE` with `d.is_lval`, and `FUNCPARAMVAL`/`FUNCPARAMVOID` do not count as redefining `vr`.
+2. `INLINE_ASM` outputs or indirect writes through `&vr` are outside `biv_defines` (checked separately via `biv_addrtaken`).
+
+**Checked by.**
+1. L84–89.
+2. `biv_addrtaken` in `biv_loop`/`biv_holds` (note: non-addrtaken inline asm outputs appear as `INLINE_ASM` or `ASM_OUTPUT`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 8 of 8 lines of biv_defines ran.
+
+**Open.**  nothing
+
+## `biv_count_defs`
+
+- hash: b6e35f184b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Counts plain definitions of `vr` in `[from, to]` and optionally records the last defining index in `*last`.
+
+**Needs.**
+1. `0 <= from` and `to < ir->next_instruction_index`.
+
+**Checked by.**
+1. Callers pass `[0, next_instruction_index - 1]`, `[start, end]`, `[d + 1, end]`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 8 of 8 lines of biv_count_defs ran.
+
+**Open.**  nothing
+
+## `biv_addrtaken`
+
+- hash: e98b57fa8c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 0 for `TEMP` vregs, and returns 1 for `VAR`/`PARAM` vregs whose live interval is missing or marked `addrtaken`.
+
+**Needs.**
+1. No `TEMP` vreg ever has its address taken (`&t`).
+2. `li->addrtaken` reflects address-taking and nested-function captures.
+
+**Checked by.**
+1. L108–109.
+2. L110–111 (`tcc_ir_try_get_live_interval`, returns 1 conservatively if NULL).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 4 of 5 lines of biv_addrtaken ran; not: 109.
+
+**Open.**  nothing
+
+## `biv_scan_temps`
+
+- hash: c029f04247
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Populates `biv_tdefs[pos]` and `biv_tlast[pos]` with the plain-definition count and last defining instruction index for every `TEMP` vreg in `ir`.
+
+**Needs.**
+1. Memory allocated (`biv_tdefs`, `biv_tlast`) is freed at the end of `tcc_ir_opt_bounds_iv`.
+2. `biv_ntemps` covers `max(pos) + 1`.
+
+**Checked by.**
+1. `tcc_ir_opt_bounds_iv` L507–510.
+2. L131–145.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 20 of 20 lines of biv_scan_temps ran.
+
+**Open.**  nothing
+
+## `biv_through_copy`
+
+- hash: c234aa9f91
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Follows up to 4 single-def `ASSIGN`/`LOAD` copies of `TEMP` vregs defined in `[from, to)` back to their underlying source vreg.
+
+**Needs.**
+1. Each traversed `TEMP` has `biv_tdefs[pos] == 1` and was defined inside `[from, to)` (after loop start, before use).
+2. The underlying source is not redefined between its read at the copy and the use at `to` (assumed for single-def `TEMP` or loop-body `v`).
+
+**Checked by.**
+1. L157–159.
+2. L161–164 (`biv_plain_vreg(s)`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 10 of 12 lines of biv_through_copy ran; not: 163, 166.
+
+**Open.**  If a `VAR` is copied to `T` and then `VAR` changes before `to`, `biv_through_copy` returns `VAR` (for the loop counter `v`, `biv_loop` checks `v` has only one def at `def` right before the latch compare).
+
+## `biv_jumped_to`
+
+- hash: 5218d10655
+- status: draft
+- report: bounds-iv-ignores-asm-goto-entry.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if any instruction other than `skip` jumps to instruction `t`, or if any `IJUMP`/`SWITCH_TABLE` exists.
+
+**Needs.**
+1. Every branch target is represented by `JUMP`, `JUMPIF`, `IJUMP`, or `SWITCH_TABLE` (or `asm goto` targets).
+
+**Checked by.**
+1. L234–237 checks `JUMP`, `JUMPIF`, `IJUMP`, `SWITCH_TABLE`; NOTHING for `INLINE_ASM` `asm goto` targets (open report `bounds-iv-ignores-asm-goto-entry.md`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 9 of 11 lines of biv_jumped_to ran; not: 235-237.
+
+**Open.**  Does not check `tcc_ir_asm_goto_target` (open report `bounds-iv-ignores-asm-goto-entry.md`).
+
+## `biv_entered_from_outside`
+
+- hash: 0e84ca9ec8
+- status: draft
+- report: bounds-iv-ignores-asm-goto-entry.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if any instruction outside `[start, end]` jumps into `[start, end]`, or if any `IJUMP`/`SWITCH_TABLE` exists outside `[start, end]`.
+
+**Needs.**
+1. Every outside entry into the loop is a `JUMP`, `JUMPIF`, `IJUMP`, `SWITCH_TABLE`, or `asm goto`.
+
+**Checked by.**
+1. L251–258 checks `JUMP`, `JUMPIF`, `IJUMP`, `SWITCH_TABLE`; NOTHING for `asm goto` (`bounds-iv-ignores-asm-goto-entry.md`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 12 of 14 lines of biv_entered_from_outside ran; not: 255, 258.
+
+**Open.**  Misses `asm goto` entries from outside the loop (open report `bounds-iv-ignores-asm-goto-entry.md`).
+
+## `biv_same`
+
+- hash: ba04ec7455
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `a` and `b` represent the same plain 32-bit constant or the same plain 32-bit vreg.
+
+**Needs.**
+1. Both operands are plain 32-bit imms or plain 32-bit vregs.
+
+**Checked by.**
+1. L267–269 (`biv_plain_imm`, `biv_plain_vreg`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 3 of 4 lines of biv_same ran; not: 269.
+
+**Open.**  nothing
+
+## `biv_holds`
+
+- hash: 11f5f58eef
+- status: draft
+- report: bounds-iv-entry-copy-counter-redefined.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `k` equals `y` or is a single-def pre-loop straight-line copy of `y` (`k <- y`, not `addrtaken`) and `y` is not redefined from that copy through `end`.
+
+**Needs.**
+1. `k` and `y` are plain 32-bit vregs (`y` non-imm), `k` is not `addrtaken`.
+2. `k` has exactly one def `d < start` (`ASSIGN`/`LOAD` from `y`), no join target in `(d, start)`, and `y` has 0 defs in `[d + 1, end]`.
+3. `y` is not modified via `addrtaken`/alias in `[d + 1, end]`.
+
+**Checked by.**
+1. L280–286.
+2. L288–297 (`biv_count_defs`, `is_jump_target`).
+3. NOTHING explicit for `biv_addrtaken(ir, y)` inside `biv_holds` (caller `biv_loop` L377 checks `biv_addrtaken(ir, y)`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 3 of 19 lines of biv_holds ran; not: 282-297.
+
+**Open.**  Note `bounds-iv-entry-copy-counter-redefined.md` covers the related entry-guard copy hazard in `biv_loop`.
+
+## `biv_cmp_of`
+
+- hash: dfa5f74ce5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Checks that the real instruction before `JUMPIF` at `j` is a non-volatile, non-barrel-shifted `CMP` comparing counter `v` (via copy in `[from, c)`) against `*y`, returning the normalized condition token `*tok` and CMP index `*cmp_idx`.
+
+**Needs.**
+1. The `CMP` at `c` is the last real instruction before `j` and has no barrel shift or volatile flag.
+2. Swapping sides swaps the comparison direction via `vrp_swap_cmp_tok`.
+3. `JUMPIF` at `j` is adjacent to `c` with no intervening flag-modifying instruction or hidden jump target onto `j`.
+
+**Checked by.**
+1. L304–309.
+2. L312–318 (`vrp_swap_cmp_tok`).
+3. L304 (`biv_prev_real(ir, j - 1, from)`), NOTHING for `is_jump_target` on `j`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 12 of 18 lines of biv_cmp_of ran; not: 306, 309, 314-317, 320.
+
+**Open.**  `is_jump_target` on `j` is not checked at L304 (though `biv_entered_from_outside` and loop structure limit hidden entries).
+
+## `biv_entry_const`
+
+- hash: e409c536c4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Scans backwards up to `BIV_MAX_BACK` instructions along the straight-line fallthrough before `start` and returns 1 with `*c` if `v` is defined by a plain-imm `ASSIGN`/`STORE`.
+
+**Needs.**
+1. No jump target or unconditional/indirect branch (`is_jump_target`, `JUMP`, `IJUMP`, `SWITCH_TABLE`) lies between the defining instruction and `start`.
+2. `v` is not modified through an alias before `start`.
+
+**Checked by.**
+1. L336–337.
+2. Caller `biv_loop` L366 checks `biv_addrtaken(ir, v)`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 6 of 8 lines of biv_entry_const ran; not: 337-339.
+
+**Open.**  nothing
+
+## `tcc_ir_opt_bounds_iv`
+
+- hash: c1522bd8cc
+- status: draft
+- report: bounds-iv-entry-copy-counter-redefined.md, bounds-iv-ignores-asm-goto-entry.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Detects flat IR loops (`tcc_ir_detect_loops`), scans TEMP defs, runs `biv_loop` on each loop to fold provably true/false induction-variable bounds checks, frees temporary tables, and returns total changes.
+
+**Needs.**
+1. `ir` is non-NULL, non-empty, and has a backedge.
+2. Every loop folded by `biv_loop` satisfies entry-guard, non-aliasing, and single-step invariants (open reports cover `bounds-iv-entry-copy-counter-redefined.md` and `bounds-iv-ignores-asm-goto-entry.md`).
+3. Temporary `biv_tdefs`, `biv_tlast`, and `loops` are freed before returning.
+
+**Checked by.**
+1. L498–502.
+2. `biv_loop` L342–494.
+3. L507–511.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 15 of 16 lines of tcc_ir_opt_bounds_iv ran; not: 502.
+
+**Open.**  Open bugs `bounds-iv-entry-copy-counter-redefined.md` and `bounds-iv-ignores-asm-goto-entry.md` apply to `biv_loop`.

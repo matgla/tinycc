@@ -88,7 +88,7 @@
 
 - hash: 35b30d3c93
 - status: draft
-- report: format-printf-n-argument-type-unchecked.md
+- report: format-printf-n-argument-type-unchecked.md, format-scanf-C-expected-char-ptr.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 

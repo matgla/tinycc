@@ -538,21 +538,21 @@ Other widths that depend on `is_complex` outside this function (word copies, `fr
 
 ## `frame_escape`
 
-- hash: 343e444713
+- hash: d41627ccd8
 - status: draft
-- report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- report: ret-temp-argument-not-escaped.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Sets the `escaped` flag on segment `t` if `t` is non-negative.
+**Says.**  Marks frame segment `t` as escaped (`fl->seg[t].escaped = 1`) when `t >= 0`.
 
-**Needs.**  1. `t >= 0` (checked inline).
+**Needs.**  none beyond the types (`t < fl->nseg`, ensured by callers `frame_classify` and `frame_taint_merge`; callers decide which references escape, with open report `ret-temp-argument-not-escaped.md` in `frame_lifetimes`).
 
-**Checked by.**  1. L883
+**Checked by.**  `frame.c:883-884` (`if (t >= 0) fl->seg[t].escaped = 1;`).
 
-**Tried.**  r1_3.c, r1_4.c, r1_5.c, r2_1.c, r2_2.c, r1_1.c, r1_2.c, r1_6.c ran all 4 lines (including the t < 0 early return); verdict same.
+**Tried.**  —
 
-**Open.**  nothing.
+**Open.**  Nothing in `frame_escape` itself; `frame_lifetimes:2648` misses escaping `FRAME_OBJ_RET_TEMP` passed as a non-sret argument (`ret-temp-argument-not-escaped.md`).
 
 ## `frame_taint_merge`
 
@@ -1886,3 +1886,284 @@ n/a
 - v1.c (added by the verifier): `struct S { int a[3]; }` and `{ long long; int[2]; }` locals written at a variable index, then copied whole: same, 6 of 9 lines ran (only the store key decided; 1840-1844, the s/d/blk keys, never differed).
 
 **Open.**  Not looked at: the caller's use of the sorted runs (frame_word_copy body after 2297), which is where the open report word-copy-run-misses-call-write.md sits. Weak: only v1.c runs it, and only with records of one (s, d, blk) run.
+
+## `frame_word_access`
+
+- hash: 99c4dadf7a
+- status: draft
+- report: frame-complex-read-counts-half-the-bytes.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 and fills `*seg`, `*rel`, `*width`, `*write` when instruction `x` is a direct `LOAD` or `STORE` on segment `s` or `d` within bounds whose non-memory operand neither is a frame memory slot nor carries taint of `s`, `d`, or `TAINT_MULTI`; otherwise returns 0.
+
+**Needs.**
+1. Instruction `x` is `TCCIR_OP_LOAD` or `TCCIR_OP_STORE`.
+2. The non-memory operand `other` does not carry taint of `s`, `d`, or `TAINT_MULTI` and is not `FOP_MEM`.
+3. `mem` is a `FOP_MEM` operand belonging to `s` or `d` with a valid concrete frame offset in `[bottom, 0)`.
+4. `*width` equals the actual number of bytes accessed, `> 0`, and `[*rel, *rel + *width)` lies within `[0, seg[id].size]`.
+
+**Checked by.**
+1. `frame.c:1855-1860`.
+2. `frame.c:1861-1862`.
+3. `frame.c:1863,1865-1866`.
+4. `frame.c:1867-1868` — EXCEPT `frame_btype_width(mem)` returns half the size for `_Complex` types (`frame-complex-read-counts-half-the-bytes.md`).
+
+**Tried.**
+- `out/probe.c` (`f_word_disjoint`: non-member `s[2] = k + 50` inside `[lo, hi]`) and `out/p_word_copy_chain.c` (`f_chain`: `b[1] += 7` and `mid = b[m & 3]`), verified with `TCC_FRAME_DBG=1` and `gcc -O2` vs `armv8m-tcc -O0..-Os`.
+
+**Open.**  Nothing beyond `frame-complex-read-counts-half-the-bytes.md`.
+
+## `frame_obj_live_init`
+
+- hash: 025d6871dc
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Builds a per-segment compressed index (`first`, `count`, `idx`) over `ev->v` into `FrameObjLive *L`.
+
+**Needs.**
+1. Every event `ev->v[x].s` satisfies `0 <= s < fl->nseg`.
+2. `ev->v` is already sorted in ascending instruction-index order (`e->i`), with `FEV_USE` before `FEV_WRITE` at the same `i`, so per-segment index slices `L->idx[L->first[t]..]` preserve that order.
+
+**Checked by.**
+1. `frame_ev_operand` (`frame_lifetimes:2594` `t >= 0`, `frame_classify` bounds `s < nseg`).
+2. `frame_lifetimes:2735-2736` (`tcc_qsort(k->ev.v, k->ev.n, sizeof(FrameEv), frame_ev_cmp)` right before `frame_obj_live_init`).
+
+**Tried.**  —
+
+**Open.**  nothing.
+
+## `frame_obj_live_free`
+
+- hash: 9beb25fa6e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Frees all per-segment `out` bitarrays and the index arrays of `FrameObjLive`.
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  `frame.c:1979-1984`.
+
+**Tried.**  —
+
+**Open.**  nothing.
+
+## `frame_obj_scan`
+
+- hash: ea90484fea
+- status: draft
+- report: frame-complex-read-counts-half-the-bytes.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Scans object `t`'s events in block `b` strictly after instruction `after`, returning 1 if any unread-after-overwrite byte is used first, 0 if the whole object is overwritten or killed first, or -1 if neither occurs before the block ends.
+
+**Needs.**
+1. `L->idx + L->first[t]` is sorted ascending by `e->i` (so binary search finds the first event with `e->i > after && e->i >= lo`) and `FEV_USE` precedes `FEV_WRITE` at the same instruction `i`.
+2. For `size <= 64`, `cover` tracks bytes `[0, size)` written after `after` without 64-bit shift UB; for `size > 64`, only full-object writes (`e->off <= 0 && e->off + e->width >= size`) or `FEV_KILL` kill, and any `FEV_USE` returns 1.
+3. Each `FEV_USE` event's `e->width` covers all bytes the instruction actually reads (for `size <= 64`).
+
+**Checked by.**
+1. `frame_lifetimes:2736` (`frame_ev_cmp` sort) + `frame.c:2002-2010` (binary search) + `2013` (`e->i < hi`).
+2. `frame.c:2012,2017-2018,2022,2026-2033`.
+3. NOTHING when `e` comes from a `_Complex` operand (`frame_btype_width` returns half the size, `frame-complex-read-counts-half-the-bytes.md`).
+
+**Tried.**
+- `out/probe.c` (`f_word_disjoint`), `out/p_word_copy_chain.c` (`f_partial_and_large` with byte writes and >64-byte `big[20]`), `out/p_place_spans.c`.
+
+**Open.**  Nothing beyond `frame-complex-read-counts-half-the-bytes.md`.
+
+## `frame_obj_out`
+
+- hash: 6b8ee1a265
+- status: draft
+- report: frame-rpo-ignores-asm-goto-edges.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Computes and caches `L->out[t][b]`, whether object `t` may be read along some CFG path starting from the exit of block `b`.
+
+**Needs.**
+1. `cfg->succ` contains every control-flow edge out of every reachable block, and `cfg->post` lists all reachable blocks in post-order.
+2. `gk[b]` accurately classifies block `b` as transparent (0), kill (1), or gen (2) via `frame_obj_scan(fl, L, t, b, cfg->bstart[b] - 1) + 1`.
+3. Unreachable blocks (`!cfg->seen[b]`) conservatively report `out[b] = 1`.
+
+**Checked by.**
+1. `frame_rpo` (`frame.c:1117-1245`), EXCEPT `frame_rpo` omits `asm goto` edges (`frame-rpo-ignores-asm-goto-edges.md`).
+2. `frame.c:2048-2049,2054-2063`.
+3. `frame.c:2065-2067`.
+
+**Tried.**
+- `out/probe.c` (`f_word_disjoint` with `if`/`else` blocks after copy) and `out/p_word_copy_chain.c` (`f_chain`, `f_partial_and_large`).
+
+**Open.**  Nothing beyond `frame-rpo-ignores-asm-goto-edges.md`.
+
+## `frame_obj_live_at`
+
+- hash: 4a710e333c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if object `t` may be read after instruction `x` (or before `x` when `before` is nonzero), and 0 if it is dead there.
+
+**Needs.**
+1. `x` is a valid instruction index with `0 <= b = L->cfg->block_of[x] < L->cfg->nb`.
+2. In-block scan from `before ? x - 1 : x` decides intra-block liveness (`>= 0`), falling back to `frame_obj_out(fl, L, t)[b]` when transparent (`-1`).
+
+**Checked by.**
+1. Callers pass valid IR instruction indices `[0, n)` (when `before == 1` and `x == 0`, `after = -1` scans from the start of block 0).
+2. `frame.c:2077-2078`.
+
+**Tried.**
+- `out/probe.c` (`f_word_disjoint`), `out/p_word_copy_chain.c` (`f_chain`, `f_partial_and_large`).
+
+**Open.**  nothing.
+
+## `frame_objs_apart`
+
+- hash: 5b389e17ea
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 when, outside `[lo, hi]` (or everywhere if `lo > hi`), neither non-escaped object `a` nor `b` is written or non-`LOAD`-used while the other is live after that instruction, and no instruction touches both.
+
+**Needs.**
+1. Neither `a` nor `b` has escaped (`!seg[a].escaped && !seg[b].escaped`), so all reads/writes appear in `ev`.
+2. Any event of `t` outside `[lo, hi]` that is not `FEV_REF` and not a `TCCIR_OP_LOAD` `FEV_USE` requires the other object `o` to be dead after `e->i` (`!frame_obj_live_at(fl, L, o, e->i, 0)`) and not also touched at `e->i`.
+3. Note: skipping `FEV_USE` on `TCCIR_OP_LOAD` is sound provided any prior write to `o` outside `[lo, hi]` saw `t` live (checked by 2) and any write inside `[lo, hi]` left `t` dead on exit (`frame_word_copy_disjoint`).
+
+**Checked by.**
+1. Callers: `frame_word_copy_disjoint` (called only when `!gd->escaped`, with `!gs->escaped` checked at `frame.c:2277`) and `frame_groups_apart` (`frame.c:2887` checks `!escaped` on both).
+2. `frame.c:2096-2106`.
+3. `frame.c:2098` + `frame_word_copy_disjoint:2115`.
+
+**Tried.**
+- `out/probe.c` (`f_word_disjoint`: `d` written/read before `lo`, `s` overwritten/read after `hi`), `out/p_word_copy_chain.c` (`f_chain`, `f_partial_and_large`).
+
+**Open.**  nothing.
+
+## `frame_word_copy_disjoint`
+
+- hash: a605888240
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 when non-escaped `d` is dead entering `lo`, `s` is dead leaving `hi`, and `s` and `d` are kept apart by `frame_objs_apart` outside `[lo, hi]`.
+
+**Needs.**
+1. `!gd->escaped && !gs->escaped` (checked by caller `frame_word_copy_try` and `frame_find_word_copies`).
+2. `d` is dead before `lo`, `s` is dead after `hi`, and `frame_objs_apart(fl, L, s, d, lo, hi)` holds.
+
+**Checked by.**
+1. `frame.c:2277` (`!gs->escaped`) and `frame.c:2208` (branches on `gd->escaped`).
+2. `frame.c:2115-2116`.
+
+**Tried.**
+- `out/probe.c` (`f_word_disjoint`: `s` and `d` coalesce with `unit=0 -> -16` at `-O1`), `out/p_word_copy_chain.c` (`f_chain`).
+
+**Open.**  nothing.
+
+## `frame_copy_bounds`
+
+- hash: 58d611e2d1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if, in either source order or RPO, `gs`'s lifetime ends by `hi` and `gd`'s begins at or after `lo`.
+
+**Needs.**
+1. In the chosen order (source or RPO), every loop enclosing references of both `gs` and `gd` has already widened both lifetimes across the loop's back edge (or `frame_precise_lifetimes` has preserved live-across loop blocks in the hull).
+
+**Checked by.**
+1. `frame_lifetimes:2699-2727` (back-edge widening in both orders) and `frame_precise_lifetimes:1617-1635`; tested in `frame.c:2126`.
+
+**Tried.**
+- `out/probe.c` (`f_escape_and_bounds`), `out/p_word_copy_chain.c` (`f_chain`).
+
+**Open.**  nothing.
+
+## `frame_word_copy_try`
+
+- hash: da35063bb6
+- status: draft
+- report: word-copy-run-misses-call-write.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Checks whether the word moves `mv[0..nmv)` in block `blk` within `[lo, hi]` may coalesce `s` and `d` into one frame slot (setting `*precise` when liveness rather than lifetime hulls proves disjointness).
+
+**Needs.**
+1. Block `blk` does not have a self-loop back edge (`cfg->succ[k] != blk`), so `[lo, hi]` executes at most once per visit.
+2. Either `frame_copy_bounds` holds, or `blk` is reachable (`cfg->seen[blk]`) and either `frame_word_copy_ordered` (if `gd->escaped`) or `frame_word_copy_disjoint` (if `!gd->escaped`) holds.
+3. `frame_word_copy_sound` verifies symbolic byte equivalence across `[lo, hi]` with the moves deleted (including no call inside `[lo, hi]` reading or writing `s` or `d` via a `FUNCPARAMVAL` pushed before `lo`).
+
+**Checked by.**
+1. `frame.c:2203-2205`.
+2. `frame.c:2206-2212`.
+3. `frame.c:2213` — EXCEPT `frame_word_copy_sound` misses calls inside `[lo, hi]` whose `FUNCPARAMVAL` precedes `lo` (`word-copy-run-misses-call-write.md`).
+
+**Tried.**
+- `out/probe.c` (`f_word_disjoint`, `f_escape_and_bounds`) and `out/p_word_copy_chain.c` (`f_chain`), verified with `TCC_FRAME_DBG=1` and `gcc -O2` vs `armv8m-tcc -O0..-Os`.
+
+**Open.**  Nothing beyond `word-copy-run-misses-call-write.md`.
+
+## `frame_span_start_asc`
+
+- hash: c32c8e1dcc
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  `tcc_qsort` comparator ordering `FrameSpan` intervals by ascending `start` offset.
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  `frame.c:2784` (`x->start < y->start ? -1 : x->start > y->start`).
+
+**Tried.**  —
+
+**Open.**  nothing.
+
+## `frame_place`
+
+- hash: bbad42485e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Places the `nm` movable `FrameUnit`s in `order` bottom-up at the lowest non-overlapping alignment-compatible offset below the lowest pinned unit, updates every unit's `new_start`, and returns the 8-byte-aligned new frame bottom.
+
+**Needs.**
+1. `ceiling` is at or below the start of every pinned unit (`<= 0`).
+2. Two movable units `x` and `y` overlap iff their lifetimes overlap in both source order and RPO (`y->first[o] <= x->last[o] && x->first[o] <= y->last[o]`).
+3. Each `x->align` divides 8 (since `base` is aligned to `& ~7`) and divides `x->start`, so `base + d` preserves `x->start % x->align`.
+4. `spans` are sorted ascending by `start` and `d` skips every conflicting span `[start, end)` while maintaining `d ≡ x->start (mod x->align)`.
+5. `base = (ceiling - height) & ~7` places all movable `[base, base + height)` below `ceiling` and keeps the returned bottom 8-byte aligned and `<= ceiling`.
+
+**Checked by.**
+1. `frame.c:2795-2798`.
+2. `frame.c:2807-2808`.
+3. `frame_offset_align` (`frame.c:626-632`, capped at 8, dividing `g->start`) + `frame.c:2819,2829,2833`.
+4. `frame.c:2815,2820-2830`.
+5. `frame.c:2833-2839`.
+
+**Tried.**
+- `out/probe.c` (`f_place_vla` with mixed alignments and pinned VLA) and `out/p_place_spans.c` (`f_spans` packing 9 units with alignments 1, 2, 4, 8 across loops into `-72`), compiled at `-O0..-Os` and checked against host `gcc -O2`.
+
+**Open.**  nothing.

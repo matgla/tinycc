@@ -2,119 +2,111 @@
 
 ## `asm_instr`
 
-- hash: 6be719be64
+- hash: 8115754396
 - status: draft
-- report: entry-store-ignores-asm-output-in-entry-block.md, asm-output-narrow-lvalue-stored-as-word.md, asm-goto-output-not-stored-on-jump-edge.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: asm-input-bitfield-lvalue-read-as-raw-word.md, asm-empty-output-list-string-constant-expected.md, asm-m-input-inline-constant-param-becomes-immediate.md, asm-goto-label-number-ignores-plus-operand-hidden-input.md, asm-clobber-adjacent-string-literals-not-concatenated.md, inline-body-writes-ident-misses-parenthesised-write.md, entry-store-ignores-asm-output-in-entry-block.md, asm-vfp-register-constraint-t-unknown.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: rewrites+reports
 
-**Says.**  Parses an asm statement and its operands, then records it as ASM_INPUT / INLINE_ASM / ASM_OUTPUT (or, for
-system instructions at -O1+, as an internal call), or without IR assembles it directly.
+**Says.**  Parses a GCC `asm` statement (operands, clobbers, goto labels) and, in IR mode, records it as ASM_INPUT / INLINE_ASM / ASM_OUTPUT markers.
+
+(Line numbers are code.md's; the current tccasm.c has the same body 647 lines lower, asm_instr at 3015.)
 
 **Needs.**
-1. Every value the asm reads, including the address of an output that is written through a pointer, is a use before INLINE_ASM.
-2. Every output is a def or store after INLINE_ASM, of the operand's own width (char, short, bit-field).
-3. Passes treat the asm output and a "memory" clobber as a memory write.
-4. A memory-constraint operand stays an lvalue with an address, for every memory constraint letter.
-5. The saved operand's address vreg still exists at code generation.
-6. Flag and jump-chain input values become 0/1 before the next operand's code.
-7. With `asm goto`, outputs are valid on the jump edges as well as on fall-through.
-8. `asm goto` target labels are real CFG edges for every pass.
-9. The machine-call rewrite keeps operand order, width and memory effects.
-10. Operand and label count stay within MAX_ASM_OPERANDS.
+1. An empty output or input list before `)` parses (`asm("x" : )`).
+2. Every input operand is a loaded value (bit-field extracted, flags/jumps materialised, register lvalue loaded) unless it is "m".
+3. An operand naming an always_inline parameter that the asm writes is not replaced by the constant argument.
+4. An "m" operand is never replaced by a constant.
+5. Every output (incl. "=m" of an array element / member) is a store the optimisers see; a "=m"/"+m"/"=r"(*p) pointer is also a use.
+6. is_rw is computed for outputs before markers are emitted.
+7. An asm goto label that leaves a scope runs that scope's cleanups / VLA release (GNU semantics; see Tried).
+8. Output stubs exist for exactly the labels the asm text reaches.
+9. Clobber list, labels and operands stay under MAX_ASM_OPERANDS.
+10. Narrow (char/short/bit-field) outputs are stored at their width.
+11. A clobber made of adjacent string literals is their concatenation.
+12. A numbered label reference `%lN` uses GCC's numbering (one hidden input per "+" output before the labels).
 
 **Checked by.**
-1. 2149, 2217-2222
-2. NOTHING for width: 2230 passes the lvalue on, and the store emitted for it is a word `str` (asm-output-narrow-lvalue-stored-as-word.md)
-3. NOTHING in this function (marker only, 2230); left to each pass
-4. 2200-2210 marks the operand, but parse_asm_operands 1959 exempts only 'm' from gv, so "Q" is lost (see Open)
-5. NOTHING (open report asm-memory-operand-loses-its-address.md)
-6. 1967-1970
-7. NOTHING: 2228-2230 puts the outputs only after INLINE_ASM (asm-goto-output-not-stored-on-jump-edge.md)
-8. 2082-2097 records them; the passes are not checked here (many open asm-goto reports)
-9. 2171-2191; asm_machine_call_name was not read
-10. 1908, 2061
+1. NOTHING (2399 calls parse_asm_operands unconditionally; it returns early only on ':', 2282)
+2. NOTHING for VT_CONST bit-field lvalues (2337-2350 only cover register/LLOCAL/CMP/JMP)
+3. NOTHING here (2312 substitutes any input; the map entry is dropped only for C writes, analysis.c inline_body_writes_ident)
+4. NOTHING (2312 does not look at the constraint)
+5. 2550, 2610-2627 (marks every "m"-class operand's marker volatile_access, outputs included), 2632; the "=m" element output is marked, its wrong read comes from entry_store (pass), not from this function
+6. 2535-2541
+7. NOTHING
+8. 2469 asm_text_reaches_label
+9. 2441, 2287
+10. NOTHING (open report asm-output-narrow-lvalue-stored-as-word.md, not re-run)
+11. NOTHING (2419 takes one TOK_STR)
+12. NOTHING (2445 stores labels right after the operands; find_constraint indexes them directly)
 
 **Tried.**
-- 2: s1.c (bf), nar.c, mc2.c judged o0 (wrong at -O0; nar and s1 also at -O1/-O2) -> asm-output-narrow-lvalue-stored-as-word.md;
-  disassembly of ch.c and bf.c shows a word `str` at -O0 and -O2. s1.c's `arr` line also differs at -O1 (3031): the
-  known entry-store bug (right with TCC_DISABLE_PASS=entry_store).
-- 3: o1.c judged hit, right with TCC_DISABLE_PASS=entry_store (docs/bugs/entry-store-ignores-asm-output-in-entry-block.md); h1.c output in a non-entry block: same; mc.c "memory" clobber: same.
-- 4: q4.c fails to build at -O0 (`undefined symbol 'r0'`); m1.c ("o" constraint) fails with "unknown constraint 'o'"; q2.c at -O1 loads *p, then assembles `ldr r0, r0` as a pc-relative load.
-- 7: g1.c (local output), g2.c (global output) judged o0: the output is lost on the jump -> asm-goto-output-not-stored-on-jump-edge.md.
-- 9: mc3.c array, global and pointer outputs in a loop: same. mbf.c bit-field output keeps its neighbours at -O2.
-- 1, 6: s1.c, o1.c, h1.c pointer outputs and `&&` input: no difference attributable to these (attacked, not guarded).
+- 1: out/emptyout.c, e2.c -> error (asm-empty-output-list-string-constant-expected.md).
+- 2: out/bfin.c, a.c, d.c -> o0: global bit-field input is the raw word at every level; local and `p->c` fine (asm-input-bitfield-lvalue-read-as-raw-word.md).
+- 3: out/wr1.c, c2.c -> hit: known, second way of inline-body-writes-ident-misses-parenthesised-write.md.
+- 4: out/rdm.c, c.c `rd(5)` -> hit (compile error at -O1 up) (asm-inline-param-written-by-asm-output-keeps-constant-arg.md, rewritten to the "m" path only).
+- 5: out/mout.c, m.c -> hit: "=m"(arr[1]) / "=m"(t[1].b) read the initializer at -O1 up; right with TCC_DISABLE_PASS=entry_store: known entry-store-ignores-asm-output-in-entry-block.md. Scalar "=m"(par), "+m"(z), "=r"(*get(p)) right.
+- 7: out/clg.c, vlag.c, k.c -> o0 against the stated output, rejected: arm-none-eabi-gcc 15.2 skips the cleanup and keeps the VLA exactly as tcc does, clang refuses clg.c and leaks in vlag; only gcc 16 unwinds.
+- 8: b.c and i.c ran the output-stub path (2469-2488) with no difference.
+- 10: a.c narrow() cases ran without a difference for inputs.
+- 11: out/e5.c -> error (asm-clobber-adjacent-string-literals-not-concatenated.md).
+- 12: out/e4.c -> error, GCC compiles `%l2` (asm-goto-label-number-ignores-plus-operand-hidden-input.md).
+- g.c, j.c -> error `unknown constraint 't'`: known asm-vfp-register-constraint-t-unknown.md.
+- e1.c (`asm __inline__`), e3.c (`%=`) -> error: GNU extensions tcc does not implement; not filed.
+- h.c ran the machine-call path (2557-2584, mrs/msr) with no difference; b.c, i.c, n.c same.
 
-**Open.**
-The narrow/bit-field output and asm-goto output defects are filed in this pack (reports above). Not filed (verdict
-"error", tcc rejects valid code rather than miscompiling):
-- A "Q" input `*p` is turned into a value by parse_asm_operands (out/q4.c, out/q2.c); "o" is an unknown constraint (out/m1.c).
-Not run: lines 2245-2289 (non-IR path), check_only labels 2084-2086, backward `asm goto` label_jind. Not read: asm_machine_call_name,
-asm_check_constraints, tcc_ir_asm_add.
+**Open.**  No program ran: the clobber-list error paths and the label MAX_ASM_OPERANDS / "label identifier" errors (2441-2444), a label already LABEL_DECLARED (2455-2456), more than one goto label (2502), check_only mode (2460-2468), the "m"-operand addrtaken of a scalar local/param in a same program (2617-2626 ran only in hit programs), and the legacy non-IR tail (2659-2704). `asm inline` and `%=` are unimplemented GNU extensions. Whether an asm goto edge out of a cleanup/VLA scope should unwind stays open (compilers disagree).
 
 ## `asm_parse_directive`
 
-- hash: cb545d905a
+- hash: 7ef194bff3
 - status: draft
-- report: asm-balign-zero-crashes-compiler.md, asm-set-to-later-label-evaluates-to-zero.md, asm-org-thumb-function-symbol-off-by-one.md, asm-previous-ignores-text-data-bss.md, asm-elseif-and-other-if-forms-misassembled-in-skipped-block.md, asm-type-function-then-c-declaration-redefinition.md, asm-align-omitted-fill-and-max-skip-rejected.md, asm-section-entsize-group-args-rejected.md, asm-org-fill-argument-rejected.md, asm-macro-default-arguments-rejected.md, asm-common-gas-directives-unknown.md, asm-file-directive-breaks-later-strings.md, asm-nested-macro-endm-not-found.md, asm-type-hash-function-rejected.md, asm-long-symbol-plus-constant-rejected.md, asm-macro-arg-not-substituted-in-string.md, asm-balign-pads-code-with-zeros.md, asm-nested-rept-endr-not-found.md, asm-popsection-wrong-section-prev-pointer-not-stack.md, asm-int-expr-truncates-sizes-and-counts.md, asm-data-text-subsection-number-end-of-line-expected.md, asm-global-non-identifier-segfault.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
+- report: asm-section-text-name-not-executable-align-zero-pad.md, asm-size-before-label-definition-rejected.md, asm-if-logical-and-or-rejected.md, asm-macro-invocation-counter-at-rejected.md, asm-macro-empty-separator-rejected.md, asm-balign-zero-crashes-compiler.md, asm-org-thumb-function-symbol-off-by-one.md, asm-previous-ignores-text-data-bss.md, asm-section-entsize-group-args-rejected.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: reports
 
-**Says.**  Consumes one assembler directive and applies it: emits bytes/relocations at `ind`, switches sections, changes symbol attributes, or controls macro/rept/conditional expansion.
+**Says.**  Assembles one GAS directive at the current token (alignment/space, data, .fill, .rept, .macro, .org, symbol attributes, strings, sections, conditionals, .incbin, Thumb markers) into the current section.
 
 **Needs.**
-1. Alignment padding is never negative, for every accepted `n` (0 included).
-2. Every GAS operand form of an accepted directive is parsed to the end of the line.
-3. A symbol assigned by `.set`/`=` gets the expression's value, also when its symbol is defined later.
-4. `.org` measures a symbol's offset without the Thumb bit and never moves backwards.
-5. `.previous` returns to the section left by the last switch of any kind.
-6. `.popsection` returns to the section of the matching push.
-7. Skipping a conditional block stops at its own `.else`/`.endif`, whatever conditional forms are nested or chained.
-8. `.type`/`.globl`/`.weak` leave the symbol usable by the C code that declares it before or after.
-9. A new section gets the flags and type GAS would give it from the arguments or the name.
-10. Data directives emit the operand's value at the directive's width, with a relocation for a symbol, or an error.
-11. A NOBITS section gets no bytes but `ind` advances by the size.
-12. `.rept`/`.macro` collect the body up to the matching terminator.
-13. `.incbin` writes the requested bytes at `ind` of the current section.
-14. The directives GAS programs commonly use are recognised.
-15. A directive leaves the lexer flags as it found them.
-16. Padding that can be executed has no effect (nop in code).
+1. An alignment value is a power of two, and padding in an executable section is nop, not zero.
+2. A section opened by `.section` has the flags of its name/arguments (executable for code).
+3. `.skip/.space/.org/.fill/.align` advance `ind` by exactly the bytes emitted; NOBITS sections only advance `ind`.
+4. Data directives emit the width of their name (.word 4 on ARM, .short 2, .byte 1, .quad 8).
+5. `.globl/.weak/.hidden` change binding of an already-defined or later-defined label.
+6. `.org` target is not behind `ind`, and a symbol operand is in the current section.
+7. `.rept` body re-assembled count times, nested constructs closed correctly.
+8. `.ascii/.asciz/.string` emit exactly the string bytes (NUL only for the latter two).
+9. `.section/.pushsection/.previous/.popsection` restore the right section.
+10. `.type` sets ELF type and the Thumb bit once.
 
 **Checked by.**
-1. NOTHING for `.balign 0` (695 accepts it; 697 computes a negative size). Report.
-2. NOTHING (679, 710-714, 931-933, 867-877, 1162-1168). Reports.
-3. NOTHING (598-603 in set_symbol). Report.
-4. 929 (backwards); Thumb bit NOTHING (927). Report.
-5. NOTHING (only 1170). Report.
-6. NOTHING: open report asm-popsection-wrong-section-prev-pointer-not-stack.md.
-7. 649-657 for `.if/.ifdef/.ifndef` only. Report.
-8. NOTHING for `.type %function` followed by a C declaration (1099-1100). Report.
-9. NOTHING: 1133, 1157-1160 use only the `w`/`x` letters, and the section type argument is skipped (1167).
-10. 753-769, 978: word/quad/short/byte paths; `sym + constant` NOTHING (756 -> gen_expr32). Report. Widths over 32 bits: open report asm-int-expr-truncates-sizes-and-counts.md.
-11. 716, 752; strings and `.fill` through g(), with no test here (v_bss.c: same).
-12. `.macro` 883; `.rept` 836; nesting: open report asm-nested-rept-endr-not-found.md, `.macro` in `.macro` NOTHING (883). Report.
-13. 1372-1381, 1390.
-14. NOTHING (`.zero`, `.2byte`, `.4byte`, `.comm`, `.local`, `.equ`, ...). Report.
-15. NOTHING for `.file` (1020 clears PARSE_FLAG_TOK_STR and never restores it). Report. `.macro` restores its flag (902).
-16. NOTHING (709, 722): open report asm-balign-pads-code-with-zeros.md.
+1. 881 (power of two), 901-908 (nop only if SHF_EXECINSTR; see 2)
+2. NOTHING for name-derived defaults (1390, 1435-1439): reported, secnop.c
+3. 910-931, 978-981 (bss .fill/.byte path in bss.c)
+4. 940-951, 964-975
+5. 1204-1212 (setg.c, weak.c ran)
+6. 1175-1180 (orgabs.c)
+7. 1049-1055 (rept.c; nested .rept known)
+8. 1231-1234
+9. 1427-1431, 1446-1450: known reports (.previous, .popsection)
+10. 1360-1369
 
 **Tried.**
-- 9: `.section .data.mine` without flags: object flags are `A` (GNU as: `WA`), but a write from C worked on QEMU; `.noinit,"aw",%nobits` comes out PROGBITS. No wrong output seen, so no report.
-- 14: m.c, v_comm.c, v_local.c: error (report).
-- 2: `.type f, #function` (v_typehash.c): error (report).
-- 11: `.fill` and `.asciz` in `.bss` (v_bss.c): same.
-- 12: nested `.macro` (v_nmac.c): error (report).
-- 10: `.long tab_x + 4` (v_addend.c): error (report).
-- 9: l.c (`.section .data.mine` without flags): tcc prints `7` as it should; the o0 is the program's own `\\n` in the printf text, not a bug.
-- 15: `.file` then `.asciz` (v_file.c): error; `.file` then `.ident` (v_file2.c): compiler crash (report).
-- 10, 12, 13: `.fill`, `.rept`, `.string`/`.ascii`/`.asciz`, `.quad`, `.hword`, `.ident`, `.size`, `.weak`, `.hidden`, `.pushsection`/`.popsection`, `.macro` with `.if`/`.else` (v_cov.c): same (258 of 445 lines ran).
+- secnop.c: `.section .text.myfn` + `.balign` between cmp and beq: wrong code, new bug.
+- setg.c: `.set` twice then `.globl` + `.long`: same.
+- weak.c: `.weak` of undefined symbols: host differs only because the host folds `&wx == 0` itself (not a bug).
+- orgabs.c: `.org` to absolute offset in .data: same.
+- bss.c: .fill/.ascii/.byte/.long/.skip in .bss: same.
+- rept.c: .rept with .set counter, recursive macro with .if, `.rept 0`: same.
+- sec.c: `.section .data.mine` with no flags, written to at run time: same (section writable by linker default).
+- fill.c: `.fill` with a negative repeat: `error` here; GNU as only warns and ignores the `.fill`, clang's assembler crashes. The GAS manual wants repeat >= 0, so the program is invalid: not filed (see Open).
+- size2.c: `.size qq, 4` before `qq:`: `error` "label not found" (1321), GNU as accepts: asm-size-before-label-definition-rejected.md.
+- ifand.c: `.if (1 == 1) && (2 == 2)`: `error`, asm expressions have no `&&`/`||` (asm_expr, not this function): asm-if-logical-and-or-rejected.md.
+- macat.c: `\@` in a macro body: `error` (macro expansion in tcc_assemble_internal): asm-macro-invocation-counter-at-rejected.md.
+- macpar.c: `\v\()` in a macro body: `error` (same place): asm-macro-empty-separator-rejected.md.
+- s2.c, st.c: rejected by the host build (ARM-only asm / link), no verdict.
 
-**Open.**
-- The whole function was read. No program ran: `.incbin` (1305-1392), `.symver`, the x86 and RISC-V cases, `.text N` subsections (1011, open report), the `.fill` range errors.
-- `.incbin` (13): skip and count by reading only.
-- Emission in a dry run or under nocode_wanted: 716-725 and 752 test neither; `ir/codegen.c` skips INLINE_ASM in the dry run, by reading only.
-- `.space` of thousands of bytes between a literal load and its pool: see asm-literal-pool-not-flushed-before-large-inline-asm.md.
-- `.fill` with a negative repeat is a hard error here, a warning in GNU as.
+**Open.**  The card is weak: one run per directive family, 190-220 of 701 lines ran per program. Not run: .incbin, .macro attributes/defaults, .file, .ident, .type, .fpu, .cpu, the .if family past `.if`/`.else`, .string/.ascii in macros, .quad with symbols. `.org` with a negative expression (`size` goes negative) not tried (invalid in GAS). `@nobits` section type is ignored at 1419-1425 (the section stays PROGBITS; the earlier card saw `.noinit,"aw",%nobits` come out PROGBITS with no wrong output) and was not tested. Carried over from the earlier card: `.symver`, the x86 and RISC-V cases and the `.fill` range errors never ran; emission in a dry run or under nocode_wanted is checked by reading only; `.space` of thousands of bytes between a literal load and its pool: asm-literal-pool-not-flushed-before-large-inline-asm.md; `.fill` with a negative repeat is a hard error here, a warning in GNU as.
 
 ## `tcc_assemble_internal`
 
@@ -180,43 +172,51 @@ asm_check_constraints, tcc_ir_asm_add.
 
 - hash: 55958469b5
 - status: draft
-- report: asm-if-condition-truncated-to-int.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: asm-int-expr-truncates-sizes-and-counts.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Parses an expression and returns its value as int, error if it has a symbol.
+**Says.**  Evaluates an assembler expression, rejects any symbol reference, and returns `(int)e.v`.
 
-**Needs.**  1. The value fits in int (callers use it as a count, a size or an `.if` truth value).
-2. No symbol part remains.
+**Needs.**
+1. Expression has no symbol (`!e.sym`).
+2. 64-bit values above 32 bits are not silently truncated for directive sizes/counts.
 
-**Checked by.**  1. NOTHING (line 521 narrows uint64_t to int).
-2. line 519-520.
+**Checked by.**
+1. Lines `794-795`.
+2. NOTHING (line `796` silently returns `(int)e.v` — open report `asm-int-expr-truncates-sizes-and-counts.md`).
 
-**Tried.**  1. `.if 0x100000000`: judged `o0` (out/p1.c), new bug asm-if-condition-truncated-to-int.md.
+**Tried.**  `out/probe.c` (`.skip 1 * 4, 0`).
 
-**Open.**  pcrel flag is not checked, but a pcrel value keeps its sym so line 519 rejects it.
+**Open.**  `asm-int-expr-truncates-sizes-and-counts.md`.
 
 ## `asm_new_label1`
 
-- hash: ae6357ed66
+- hash: ea759fcfb6
 - status: draft
-- report: asm-thumb-func-consumed-by-assignment.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: asm-set-reassign-keeps-earlier-references-at-old-value.md
+- by: Antigravity, 2026-12-15
 - kind: reports
 
-**Says.**  Defines (or redefines) label LABEL in section SH_NUM at VALUE, applying a pending .thumb_func and the Thumb bit.
+**Says.**  Defines or updates an assembler symbol (`is_local` 0=label, 1=local/section anchor, 2=`.set`) with section `sh_num` and `value`, consuming `.thumb_func` and setting bit 0 for defined `STT_FUNC` Thumb symbols.
 
-**Needs.**  1. Redefinition only of .set/extern symbols or local labels.
-2. A pending .thumb_func goes only to a label, not to an assignment.
-3. A function symbol gets bit 0.
+**Needs.**
+1. Rejects defining/rebinding a C `r0/r1`-regpair-returning function in asm.
+2. Rejects redefining a non-local, non-`VT_EXTERN` label.
+3. Re-assigning a `.set` symbol (`is_local == 2`, `VT_EXTERN` set) updates the existing ELF symbol in place so prior references observe the new value.
+4. Only real labels (`is_local == 0`) consume `s1->thumb_func`; defined Thumb `STT_FUNC` symbols carry bit 0.
+5. Clears `VT_EXTERN` iff `is_local != 2`.
 
-**Checked by.**  1. lines 536-543.
-2. NOTHING (known report).
-3. lines 556-572.
+**Checked by.**
+1. Line `804` (`gfunc_regpair_asm_sym(..., REGPAIR_ASM_DEFINE)`).
+2. Lines `816-817`.
+3. NOTHING (line `814` takes `goto new_label` when `IS_ASM_SYM(sym) && (sym->type.t & VT_EXTERN)` and `st_shndx != SHN_UNDEF`, creating a second ELF symbol — open report `asm-set-reassign-keeps-earlier-references-at-old-value.md`).
+4. Lines `836-852`.
+5. Lines `854-855`.
 
-**Tried.**  2. known: asm-thumb-func-consumed-by-assignment.md.
+**Tried.**  `out/probe.c` (numeric local `1:`, global labels); `out/p_thumb_label.c` (`.thumb_func` sets `STT_FUNC` and `st_value & 1 == 1`).
 
-**Open.**  Local-label (is_local==1) redefinition path through goto new_label not run (41-542 not reached).
+**Open.**  `asm-set-reassign-keeps-earlier-references-at-old-value.md`.
 
 ## `asm_new_label`
 
@@ -238,25 +238,25 @@ asm_check_constraints, tcc_ir_asm_add.
 
 ## `set_symbol`
 
-- hash: 15c4082405
+- hash: 18b580dded
 - status: draft
-- report: asm-thumb-func-consumed-by-assignment.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: asm-set-thumb-function-symbol-off-by-one.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Handles `label = expr`: defines LABEL as a constant or symbol+offset in the symbol's section.
+**Says.**  Evaluates the RHS of `.set`/`.equ`/`=`/` .thumb_set` and either defines `label` immediately or queues a `PendingSet` if `e.sym` is not yet defined.
 
-**Needs.**  1. Value is expression value plus the base symbol's value (a Thumb function bit is included in st_value).
-2. A pcrel expression is not representable.
-3. No pending .thumb_func.
+**Needs.**
+1. When `e.sym` is defined, its section offset excludes the Thumb interworking bit (`asm_sym_offset(esym)`).
+2. When `e.sym` is undefined, `label` stays `SHN_UNDEF` with `ST_ASM_SET` and a `PendingSet` is added; otherwise `label` gets `esym->st_shndx` (or `SHN_ABS`) and prior pending sets for `sym->v` are cancelled.
 
-**Checked by.**  1. line 594-598 (asm_sym_offset not used, so a function base carries bit 0 into the assigned value).
-2. NOTHING (pcrel is dropped).
-3. NOTHING (known report).
+**Checked by.**
+1. NOTHING (line `877` adds raw `esym->st_value` — open report `asm-set-thumb-function-symbol-off-by-one.md`).
+2. Lines `878-892`.
 
-**Tried.**  2. Not run by Sonnet; verifier's out/p5.c (`.set five, 5` / `.set six, five + 1`) `same`, 9 of 10 lines. (`.equ` is not a known directive in tcc: "known instruction expected".)
+**Tried.**  `out/probe.c` (`.set p_fwd, p_later + 4` resolved to `p_later + 4`, cancelling earlier `.set p_fwd, p_later + 8`).
 
-**Open.**  `x = func + 4` gives the Thumb bit in x; GAS does the same for a function symbol, so not claimed. Not tested.
+**Open.**  `asm-set-thumb-function-symbol-off-by-one.md`.
 
 ## `use_section1`
 
@@ -296,40 +296,43 @@ asm_check_constraints, tcc_ir_asm_add.
 
 ## `push_section`
 
-- hash: 29120b631f
+- hash: b4ed1669c3
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Saves the current section in the new section's `prev` and switches to it.
+**Says.**  Pushes `(cur_text_section, last_text_section)` onto `pushed_sections`, updates `last_text_section = cur_text_section`, and switches to section `name`.
 
-**Needs.**  none beyond the types
+**Needs.**  none beyond the types.
 
-**Checked by.**  -
+**Checked by.**  Lines `912-921`.
 
-**Tried.**  out/g3.c (verifier): `.pushsection`/`.popsection` in a top-level asm, all lines ran, output correct.
+**Tried.**  `out/probe.c` (nested `.pushsection .rodata` / `.pushsection .data` / `.popsection` / `.previous` / `.popsection`).
 
-**Open.**  Same-section re-push and nesting are the known pop report's class (the `prev` pointer is not a stack).
+**Open.**  nothing.
 
 ## `pop_section`
 
-- hash: e43884d70f
+- hash: 9f619a211b
 - status: draft
-- report: asm-popsection-wrong-section-prev-pointer-not-stack.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: asm-popsection-without-pushsection-is-a-hard-error.md
+- by: Antigravity, 2026-12-15
 - kind: reports
 
-**Says.**  Switches back to the current section's `prev` and clears it.
+**Says.**  Pops the top `PushedSection` node, switches back to `p->sec`, and restores `last_text_section` (or `p->sec` if `p->last` was `NULL`).
 
-**Needs.**  1. `prev` is the section saved by the most recent push.
-2. A push exists.
+**Needs.**
+1. Empty `pushed_sections` emits a warning and keeps the current section instead of aborting compilation (matching GAS).
+2. Restores `p->sec` and `p->last` (defaulting `last_text_section` to `p->sec` when `p->last == NULL`).
 
-**Checked by.**  1. NOTHING (open report asm-popsection-wrong-section-prev-pointer-not-stack.md). 2. line 627.
+**Checked by.**
+1. NOTHING (lines `927-928` call `tcc_error` — open report `asm-popsection-without-pushsection-is-a-hard-error.md`).
+2. Lines `936-938`.
 
-**Tried.**  Known report, not reproduced. out/g3.c (verifier): a matched push/pop ran 6 of 7 lines, output correct.
+**Tried.**  `out/probe.c` (nested `.pushsection`/`.popsection` with `.previous`).
 
-**Open.**  nothing
+**Open.**  `asm-popsection-without-pushsection-is-a-hard-error.md`.
 
 ## `asm_skip_conditional`
 
@@ -467,39 +470,39 @@ asm_check_constraints, tcc_ir_asm_add.
 
 ## `asm_macros_free`
 
-- hash: 4b79528ef1
+- hash: 719b031f21
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Frees every macro body and node and empties the list.
+**Says.**  Frees all defined `AsmMacro` nodes, their default argument token strings (`defs[i]`), and their bodies, resetting `asm_macros` to `NULL`.
 
-**Needs.**  none beyond the types (each body freed once; list nodes malloc'd)
+**Needs.**  none beyond the types.
 
-**Checked by.**  trivial
+**Checked by.**  Lines `213-222`.
 
-**Tried.**  out/t2.c (verifier: .macro, numeric local label, label differences, `* / % << >> & | ^ >`): judge `same`, its lines ran.
+**Tried.**  not directly probed across multiple `TCCState` lifetimes; called from `tcc_asm_cleanup:227`.
 
-**Open.**  nothing
+**Open.**  nothing.
 
 ## `tcc_asm_cleanup`
 
-- hash: 9742f577ce
+- hash: 07df47fd16
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Frees macros and clears the static last_text_section when a TCCState dies.
+**Says.**  Tears down unit-level assembler state (`asm_macros`, `pending_sets`, unbalanced `pushed_sections`, and `last_text_section`) when `TCCState` is deleted.
 
-**Needs.**  none beyond the types
+**Needs.**  none beyond the types.
 
-**Checked by.**  trivial
+**Checked by.**  Lines `227-239`.
 
-**Tried.**  out/t2.c (verifier: .macro, numeric local label, label differences, `* / % << >> & | ^ >`): judge `same`, its lines ran.
+**Tried.**  not directly probed across multiple `TCCState` lifetimes; called from `tccpp.c:9581`.
 
-**Open.**  nothing
+**Open.**  nothing.
 
 ## `asm_get_prefix_name`
 
@@ -674,24 +677,29 @@ asm_check_constraints, tcc_ir_asm_add.
 
 ## `asm_expr_prod`
 
-- hash: 06a15d3204
+- hash: ad8dd90d4f
 - status: draft
-- report: asm-expr-signed-div-mod-evaluated-unsigned.md, asm-expr-shift-count-out-of-range.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: asm-expr-signed-div-mod-evaluated-unsigned.md
+- by: Antigravity, 2026-12-15
 - kind: reports
 
-**Says.**  Evaluates `* / % << >>` of two assembler operands on `uint64_t` values and rejects label operands.
+**Says.**  Evaluates multiplicative and shift operators (`*`, `/`, `%`, `<<`, `>>`) on `ExprValue` into `pe`.
 
-**Needs.**  1. Neither operand has a symbol.
-2. Divisor is not zero for `/` and `%`.
-3. `/` and `%` are signed as in GAS.
-4. A shift count is below 64.
+**Needs.**
+1. Both operands are pure constants (`!pe->sym && !e2.sym`).
+2. Division and modulo reject `e2.v == 0`.
+3. `/` and `%` perform signed 64-bit division/remainder (matching GAS) without `INT64_MIN / -1` UB.
+4. `<<` and `>>` check `e2.v < 64` (warning and yielding `0` otherwise); `>>` is logical shift right on 64-bit `uint64_t`.
 
-**Checked by.**  1. line 339. 2. lines 347, 355. 3. NOTHING (open report asm-expr-signed-div-mod-evaluated-unsigned.md). 4. NOTHING.
+**Checked by.**
+1. Lines `599-600`.
+2. Lines `607, 611`.
+3. NOTHING (lines `608, 613` divide `uint64_t` unsigned — open report `asm-expr-signed-div-mod-evaluated-unsigned.md`).
+4. Lines `619-639` (`e2.v` is `uint64_t`, so negative counts are `>= 64`).
 
-**Tried.**  Shift by 66: `mov %0, #(1 << 66) + 5` gives 9, GAS gives 5 (out/g2.c, o0): new report asm-expr-shift-count-out-of-range.md.
+**Tried.**  `out/probe.c` (`(6 * 7) / 3`, `19 % 5`, `1 << 3`, `16 >> 2`).
 
-**Open.**  `>>` logical matches GAS; INT64_MIN / -1 is not reachable while the division is unsigned.
+**Open.**  `asm-expr-signed-div-mod-evaluated-unsigned.md`.
 
 ## `asm_expr_logic`
 
@@ -850,3 +858,145 @@ asm_check_constraints, tcc_ir_asm_add.
 - 3,5: out/b2.c: label differences, `(b-a)-(b-a)`, `. - b` agree with hosts.
 
 **Open.**  Lines 417, 420, 434, 442, 449-455 ran only partly (b2.c: 21/31 lines). Not tried: `sym - label` in the cur section with sym undefined external, `-` with e2.sym of a weak/alias symbol, ARM function symbols (asm_sym_offset STT_FUNC), 32-bit wrap of `v`.
+
+## `pending_sets_cancel`
+
+- hash: 0e1b414283
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Marks every queued `PendingSet` entry for token `alias` as `done = 1` so a newer `.set`/`=` assignment supersedes earlier unresolved ones.
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  Lines `89-91` iterate `pending_sets` and set `p->done = 1` on `p->alias == alias`; both callers (`pending_set_add:98`, `set_symbol:892`) pass `sym->v` (post-`asm2cname`).
+
+**Tried.**  `out/probe.c` (`.set p_fwd, p_later + 8` followed by `.set p_fwd, p_later + 4` resolves to `p_later + 4`).
+
+**Open.**  nothing.
+
+## `pending_set_add`
+
+- hash: ea7fc29833
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Cancels any earlier pending assignment for `alias` and prepends a new `PendingSet(alias->v, target->v, addend)` onto `pending_sets`.
+
+**Needs.**
+1. `alias` and `target` are non-NULL and `sym_find(p->target)` resolves to the intended target `Sym` when `asm_resolve_pending_sets` runs.
+2. Any prior unresolved `PendingSet` for `alias->v` is marked `done`.
+
+**Checked by.**
+1. Caller `set_symbol:885-887` guarantees non-NULL `sym` and `e.sym`; `tcc_asm_end_file` resolves at file scope (and `asm_resolve_pending_sets(0)` runs after each asm unit, leaving unresolved entries for `tcc_asm_end_file`).
+2. Line `98`: `pending_sets_cancel(alias->v)`.
+
+**Tried.**  `out/probe.c` exercises superseded forward `.set` resolved at file end.
+
+**Open.**  nothing.
+
+## `pending_sets_free`
+
+- hash: 0af27d2a46
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Frees all nodes in `pending_sets` and resets `pending_sets` to `NULL`.
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  Lines `110-115`.
+
+**Tried.**  not directly probed; standard list teardown called at `tcc_asm_end_file` (`asm_resolve_pending_sets:196`) and `tcc_asm_cleanup:228`.
+
+**Open.**  nothing.
+
+## `tcc_asm_end_file`
+
+- hash: fa1351eb2b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Runs `asm_resolve_pending_sets(1)` at compilation-unit end to finalize all remaining pending `.set`/`=` assignments before `tccelf_end_file`.
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  Line `250`, called from `libtcc.c:2581`.
+
+**Tried.**  `out/probe.c` (`.set p_fwd, p_later + 4` resolved before ELF emission).
+
+**Open.**  nothing.
+
+## `asm_macro_name_char`
+
+- hash: 0976d2b558
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns non-zero iff `c` is an ASCII identifier character (`[a-zA-Z0-9_]`).
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  Line `257`.
+
+**Tried.**  `out/probe.c` (`\a-\b` inside string).
+
+**Open.**  GAS also allows `.` and `$` in macro parameter names, though `.macro` parameter parsing (`tccasm.c:1548`) already requires `tok >= TOK_IDENT`.
+
+## `asm_macro_arg_text`
+
+- hash: 61d9ca91d8
+- status: draft
+- report: asm-macro-quoted-arg-keeps-literal-quotes.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Appends the source-spelling text of macro argument token string `arg` into `out`.
+
+**Needs.**
+1. Empty arguments (`TOK_EOF` immediately) produce no text, and `TOK_LINENUM` tokens are skipped.
+2. `TOK_PPNUM` and `TOK_PPSTR` tokens append their raw payload (`cv.str.size - 1` bytes).
+3. Quoted macro arguments (`"hello"`, tokenized as `TOK_STR` under `PARSE_FLAG_TOK_STR`) match GAS's quote-stripped argument text when substituted into a body string.
+
+**Checked by.**
+1. Lines `271-274`.
+2. Lines `275-278`.
+3. NOTHING (`281-283` calls `get_tok_str(TOK_STR, &cv)` which wraps the string in quotes `\"hello\"`, so `.asciz "pre_\a"` with arg `"hello"` becomes `pre_"hello"` in `tcc` vs `pre_hello` in `gcc`/`clang`/GAS; candidate bug `out/p_macro_quoted_arg.c`).
+
+**Tried.**  `out/probe.c` (identifiers, numbers, multi-token `1+2`); `out/p_macro_quoted_arg.c` fails (`pre_"hello"` vs `pre_hello`).
+
+**Open.**  See `CANDIDATES.md` (`p_macro_quoted_arg.c`); also multi-token space-separated arguments (`a b`) are joined without spaces because `TokenString` does not preserve whitespace (and GAS splits space-separated args unless `<...>`).
+
+## `asm_macro_subst_string`
+
+- hash: 3f1822e3d5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Substitutes every `\name` matching a parameter of macro `m` inside raw string token `cv` (`TOK_PPSTR`) with `asm_macro_arg_text(arg_strs[k])`, emitting a raw `TOK_PPSTR` token into `expanded`.
+
+**Needs.**
+1. `\name` only matches when the full identifier run (`asm_macro_name_char`) equals `m->args[k]` (`\a_y` does not substitute `\a`).
+2. Unmatched `\name` and `\x` escapes are preserved verbatim for `next()` to convert, and the resulting `TOK_PPSTR` carries NUL-inclusive `size`.
+3. Special macro escapes (`\@` counter, `\()` empty separator) inside body strings are handled.
+
+**Checked by.**
+1. Lines `308-315`.
+2. Lines `324-331`.
+3. NOTHING for `\@` and `\()` (covered by `asm-macro-invocation-counter-at-rejected.md` and `asm-macro-empty-separator-rejected.md` for macro bodies in general).
+
+**Tried.**  `out/probe.c` (`"x-\a-\b"`, `"\a:\b"`); `armv8m-tcc -c` on `"x\a_y\b"` and `"\\a"`.
+
+**Open.**  nothing beyond the open macro escape reports (`\@`, `\()`, bad-escape diagnostic location).

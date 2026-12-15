@@ -115,64 +115,39 @@
 
 - hash: f23e064440
 - status: draft
-- report: weak-undefined-called-function-has-nonzero-address.md, pragma-option-g-crashes-in-tcc-debug-end.md, orphan-code-section-placed-in-ram-branch-out-of-range.md, weak-undefined-called-function-gets-plt-address.md, orphan-code-section-placed-in-ram-out-of-branch-range.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: fact
 
-**Says.**  Marks the sections reachable from roots through relocations, empties the other SHF_ALLOC sections, tombstones
-their symbols and makes undefined symbols that no remaining relocation names weak. (The report above is a side finding
-in `build_got_entries`, not a fault of this function.)
+**Says.**  Marks sections reachable from roots (special sections, entry/main, exported symbols, KEEP, non-ALLOC) through relocations, empties and de-ALLOCs the rest, tombstones symbols in them (SHN_ABS, 0xFFFFFFFF) and weakens undefined globals only dead code referenced.
 
 **Needs.**
-1. Every section the runtime reaches without a relocation is a root (init/fini arrays, vectors, notes, KEEP).
-2. The entry point and the startup symbols are roots.
-3. Every symbol another module can bind to is a root.
-4. Every reference from a live section to another section is a relocation in `rel_head` or `lazy_rels`.
-5. A symbol's section at mark time is the section its final definition lives in (linker-defined `__start_X`/`__stop_X`
-   and common symbols are already defined; weak/strong and alias resolution is done).
-6. Non-allocated sections give no liveness, and nothing the program reads at run time is non-allocated.
-7. A collected section's symbols are not used by anything that survives.
-8. The four canonical sections stay usable as coalesce targets after being emptied.
-9. An undefined symbol is demoted only if nothing left, nor anything added later, needs it defined.
-10. A symbol named only by the linker script or a command-line option (not a relocation) keeps its section.
+1. Every section a live section can reach by a relocation (eager or lazy) is marked, transitively.
+2. Every section reachable at run time without a relocation in the image (entry, main, exported/dynsym symbols, init/fini arrays, __start_/__stop_ groups, KEEP, asm-only references) is a root.
+3. Relocations from non-ALLOC sections (debug) do not keep code alive, but non-ALLOC sections themselves are kept.
+4. The linker's own text/data/rodata/bss sections are never de-ALLOCed.
+5. A collected section's relocation section and lazy relocations are released, so later passes read no stale data.
+6. No symbol keeps a live st_shndx into a collected section (tombstoned).
+7. An undefined global is weakened only if no remaining relocation names it.
+8. Index bounds: sh_info, st_shndx, sym_index all checked against nb / nb_syms.
 
 **Checked by.**
-1. 445-456 (types and exact names), 458-477 (KEEP); `.init_array.N` depends on KEEP or on the loader's naming.
-2. 508-518
-3. 520-544 (`elf_sym_is_module_local`, `tcc_dynsym_find`)
-4. 558-620 for what is in those lists; that codegen and the assembler always emit one: NOTHING here.
-5. `tccelf_output.c`: caller runs `resolve_common_syms` (line 1319, which calls `tcc_add_linker_symbols`) before 1344.
-6. 486, 579; the second half: NOTHING.
-7. 593-617 (a referenced section is marked), 689-699
-8. 664
-9. 712-742; later synthetic references (veneers, YAFF writer): NOTHING.
-10. NOTHING (only the entry name, 508).
+1. 566-621 (worklist over rel_head chains and lazy_rels).
+2. NOTHING for asm-only references to a section (asmx.c passed only because `used`/asm sections land in roots or share a section; the mechanism is outside this function); entry/main 508-518, exports 520-544, init arrays 453; __start_ groups: not in this function (start.c passed).
+3. 579 (skip non-ALLOC) and 486.
+4. 664.
+5. 651, 670-673 (and 727: data_offset 0 skips released relocs).
+6. 691-698.
+7. 711-742.
+8. 502, 561, 588, 591, 608, 611, 694.
 
 **Tried.**
-- 4: `out/asmref.c` (inline asm `bl` to a static, `ldr =sym`), `out/asmsec.c` (file-scope asm sections, `b.w` to a
-  static), `out/tail.c` (mutual recursion, static function table, label table): same.
-- 1: `out/ctors.c` (constructor, hand-placed `.init_array`/`.fini_array` entries): same.
-- 5: `out/startstop.c` (`__start_myreg`/`__stop_myreg` with a const custom section): same. `out/al1.c` (variable and
-  function aliases, weak function in a table), also with -rdynamic and -static: same.
-- 9: `out/undef.c` (dead references to symbols defined nowhere): links and runs under tcc -O0 (no host verdict). Lines
-  740-741 were not shown as run by any judged program.
-- 6, 10: not attacked.
-- Beside this function (verification): `out/wk.c`, `out/wk4.c`, `out/alias.c` are o0 from the weak-undefined PLT bug
-  (report). `out/orph.c`, `out/orph_dd.c`, `out/orph_dot.c`, `out/sect2.c` are o0 because a writable orphan lies
-  outside `__data_start__..__data_end__`, which the startup copies; GNU ld lays it out the same way with this script
-  (checked with arm-none-eabi-ld), so not a tcc bug. `out/sect.c` (error) is the orphan code placement
-  (orphan-code-section-placed-in-ram-branch-out-of-range.md). `out/dbg.c` (error) is
-  pragma-option-g-crashes-in-tcc-debug-end.md. `out/undef.c` is rejected (host link fails: undefined symbols).
+2: out/asmx.c (global asm with .word reference from a custom section, `used` statics), out/fall.c (two entry points in one asm routine), out/start.c, out/sects.c (__start_/__stop_ groups, zero-size and bss sections): all same.
+1: out/chain.c (const pointer chain, dead data and bss), out/alias.c (alias symbols to static and weak, function-pointer tables in custom sections): same.
+7: out/weak.c (weak undefined function and data referenced from dead code and live code): same.
+3, 6: out/demote.c and out/expdyn.c with -g were rejected by the hosts (unresolved externs), so the weak-demotion of undefined symbols with debug info is not run by a program; ctor.c (init_array/fini_array roots) same.
 
-**Open.**
-- The judge links one program with newlib. Not exercised: `lazy_rels` from separate objects (609), shared-library and
-  yasld output (542-543, line 540's dynsym branch), `KEEP` of a renamed `..<n>` section, verbose-independent debug
-  paths (481-482). Weak coverage for 3 and 9.
-- Seen, not this function: `#pragma comment(option, "-g")` makes the compiler segfault in tcc_debug_end (`out/dbg.c`;
-  reported at verification: pragma-option-g-crashes-in-tcc-debug-end.md).
-- A writable orphan section (`out/orph.c`) reads 0: the test script's copy range, GNU ld does the same (not a bug).
-  Code in an orphan `.init_x` section fails with "branch out of range" (`out/sect.c`), also without GC: reported at
-  verification (orphan-code-section-placed-in-ram-branch-out-of-range.md).
+**Open.**  Weak: the judge's runs never reached lines 443 (null section), 481-482 (debug sections kept under -g), 503 (symbol in an out-of-range section), 510-511 (-e entry), 522-523 (-rdynamic), 542-543 (shared/dynsym roots), 589/609 (out-of-range symbol index, eager and lazy relocations), 645 (null section in the sweep), 740-741 (the weakening itself: only reached when an undefined global is unreferenced; demote.c would need a host-valid way to supply missing_fn). Linker-script KEEP and -rdynamic/-shared were not exercised. No bug found; the guard for condition 2 for asm-only section references was not shown. Confirmed at verification (re-judge 2026-12-15): all eight programs the hosts accepted ran the same 145 of 160 lines (demote.c, expdyn.c rejected), so the list above is exactly what no program reached. Carried over from the old card (2026-12-08): a symbol named only by the linker script or a command-line option (not a relocation, not the entry name at 508) keeping its section: NOTHING; demotion (740-741) against references added after GC (veneers, YAFF writer): NOTHING; `lazy_rels` from separate objects (609), yasld/shared output (542-543) and KEEP of a renamed `<name>..<n>` section (465-473) not exercised.
 
 ## `tcc_output_binary`
 

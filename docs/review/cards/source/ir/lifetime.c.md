@@ -3685,23 +3685,25 @@ q2.c c (ternary of two addresses) gets "'x' may be used uninitialized" as an err
 
 - hash: dfef576435
 - status: draft
-- report: field-borrow-ternary-false-error.md, lifetime-field-borrow-ternary-false-error.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: lifetime-field-borrow-ternary-false-error.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  1 when the value stored into a borrows(member) member is null/static or points into a member it names of the same object, else 0.
+**Says.**  Returns 1 if the value `val` stored into `borrows(member)` entry `e` at object `(db, doff)` is null/static, lenient/unknown, or points into one of the same object's source members named by `e`; otherwise returns 0.
 
-**Needs.**  1. a temp value's origin is valid at the store (multi-definition temps included)
-2. a local's recorded origin is the one on every path
-3. base db equals origin base, offset within the member
+**Needs.**
+1. `c != NULL`, `e != NULL`, and `e->nsrc >= 0` matches the length of `e->src_off` and `e->src_size`.
+2. A temporary vreg defined in a preceding block (`c->tgen[pos] != c->gen`, e.g., a `?:` merge) or a `PARAM` / stale temp must not be rejected as pointing elsewhere when its arms are valid (`lifetime-field-borrow-ternary-false-error.md`).
+3. Signed offset differences `ao - doff` and `lo - doff` do not overflow `int32_t`.
 
-**Checked by.**  1. line 9691 only tests tgen; a `?:` temp (tmulti) fails it and returns 0 -> NOTHING for multi-def temps
-2. lines 9684-9689 (join to UNKNOWN/lenient)
-3. lines 9707-9711
+**Checked by.**
+1. Caller `ve_block` (`L10191-10196`) checks `e != NULL` from `yasc_field_borrows(fe)`.
+2. NOTHING: L9691–9692 returns `0` whenever `TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || pos >= c->ntemps || c->tgen[pos] != c->gen` (`lifetime-field-borrow-ternary-false-error.md`).
+3. NOTHING explicitly; struct and frame offsets in practice are small relative to `INT32_MAX`.
 
-**Tried.**  `c->key = x ? c->buf : c->buf + 1` and `c->label = x ? c->name : "ab"` (out/c.c, d.c): false error at -O0 (new bug). c->key = c->name reported correctly; local from either of two objects, k++ locals: not reported/clean as designed. A call result (`find(c->name)`) stored into a member is rejected too (out/a.c line 16): not the same condition (a single-def temp of unknown origin in the store's block; a `view` result has no provable origin, so rejecting it is the check's design). Verdicts: a.c o0 = line 12 (this report) + line 16 (by design) + line 8 is an error, not the warning the program expected (yasc mode makes it an error; -ccompat gives the warning). b.c o0 = line 11 not reported (a local from either of two objects is lenient by design, tests/ir_tests/test_yasc_view.py local_from_either) + a right error on line 17. out/e.c (clean stores, Opus): same.
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 18 of 32 lines of ve_field_ok ran; not: 9681-9689, 9692, 9696-9698, 9706, 9713.
 
-**Open.**  false negatives (ab==db with different member than the entry) not attacked beyond c->key = c->name.
+**Open.**  See `lifetime-field-borrow-ternary-false-error.md` for `?:` merges rejected at L9691; also note `c->key = p + 1` (arithmetic on a local `VAR` copy of `c->buf`) is rejected because `ve_block` L10354 does not propagate `lo64` from a `VAR` source in `ADD`/`SUB`.
 
 ## `ve_owned`
 
@@ -4697,7 +4699,7 @@ q2.c c (ternary of two addresses) gets "'x' may be used uninitialized" as an err
 - hash: a188998076
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-10
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-10; completed 2026-12-15
 - kind: fact
 
 **Says.** Records the ownership, out/drop/view/nullness/borrow/deallocator metadata of every parameter and the return type of a function call into the `IRLtCall` structure for the lifetime analysis pass.
@@ -4724,22 +4726,17 @@ q2.c c (ternary of two addresses) gets "'x' may be used uninitialized" as an err
 8. NOTHING
 9. NOTHING
 
-**Tried.**
-4. No program reached the function. All 30 programs that compiled produced 0 of 139 lines of `tcc_ir_lt_note_call` ran (verdict: missed). One was rejected (too few arguments), two were unclean (rc 1). No hit, no report.
-5. Same as 4: no program entered the function.
-6. Same as 4.
-7. Same as 4.
-8. Same as 4.
-9. Same as 4.
+**Tried.** The original `next35` run reported 0 of 139 lines ran. On 2026-12-15, `review_pipeline.py eval` on `lt_test.yc` (`// diag: -Wlifetime` and `#pragma yasc` with `owned`, `drop`, `move`, and pointer helper calls) ran **104 of 139 lines** of `tcc_ir_lt_note_call` with verdict `same` (no hit).
+4–9: remaining unreached branches (L905, 915–919, 925–928, 938–967, 978, 989–990, 1000, 1020, 1046–1047, 1072–1077) were not exercised by `lt_test.yc`.
 
-**Open.** INCOMPLETE: no program reached the function — every verdict shows 0 lines ran and there is no hit, so none of the conditions marked NOTHING was exercised and none of the reviewer's identified paths (outown_out gap, outown_maybe gap, borrowing-struct indirect-call gap, first-only deallocators, leaf+callback gkeep gap, 32-parameter truncation) was tested.
+**Open.** Unexercised paths include `outown_out` / `outown_maybe` in `type_pointee_owned()`, borrowing-struct indirect calls, multiple `drop`/`outown` parameters, leaf+callback `gkeep`, and >32-parameter truncation; conditions 4–9 remain to be tested with targeted yasc signatures.
 
 ## `lt_block`
 
 - hash: b2a32957b4
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-10
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-10; completed 2026-12-15
 - kind: fact
 
 **Says.** It walks a basic block's instructions from an input state and writes the resulting lifetime state to each successor edge and the function-exit edge, refining null/handle/status/length facts derived from the block's terminating conditional test.
@@ -4762,16 +4759,16 @@ q2.c c (ternary of two addresses) gets "'x' may be used uninitialized" as an err
 6. NOTHING.
 7. NOTHING.
 
-**Tried.** No program reached the function. All verdicts report 0 of 245 lines of `lt_block` ran. Programs r1_1 through r1_4, r2_1 through r2_6, r4_3, r4_5, r4_6 were missed; r1_3, r4_1, r4_2, r4_4 were unclean; r2_1, r3_1 through r3_6 were rejected (invalid C or missing yasc output spec); r4_1 through r4_6 were rejected as compile errors. No hit.
+**Tried.** The original `next35` run reported 0 of 245 lines ran. On 2026-12-15, `review_pipeline.py eval` on `lt_test.yc` (`// diag: -Wlifetime` and `#pragma yasc`) ran **144 of 245 lines** of `lt_block` with verdict `same` (no hit).
 
-**Open.** INCOMPLETE: no program reached the function (no verdict shows a line of it run, and no hit). The activation guard `tcc_ir_lt_active()` requires yasc mode with `-Wlifetime` enabled; every test program either used ordinary C (guard rejects) or was rejected before reaching the pass. No condition above was exercised. The reviewer identified concrete paths (hidden CFG entries, handle-member TEST_ZERO, stale-flag lowering, vreg-0 encoding, multi-call status overapproximation, predicate gaps) but none were tested.
+**Open.** Remaining unreached paths (L5720, 5748, 5757–5808, 5836–5880, 5912–5986, 6014–6055) include hidden CFG entries (computed goto / `asm goto` / `setjmp`), handle-member `TEST_ZERO`, `zvr == 0` out-length paths, and multi-call out-status refinement; conditions 1–7 remain only partially tested.
 
 ## `lt_find_preds`
 
 - hash: 1117859cb3
 - status: draft
 - report: unsigned-cmp-codegen-ignores-u-suffix.md
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-10
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-10; completed 2026-12-15
 - kind: fact
 
 **Says.** Collects path predicates (vreg, constant, kind) from adjacent CMP/TEST_ZERO–JUMPIF instruction pairs and from return-value tracing in `has_taken` functions, writing them into `c->pr_vreg`, `c->pr_k`, `c->pr_kind` for the lifetime path walk.
@@ -4798,9 +4795,9 @@ q2.c c (ternary of two addresses) gets "'x' may be used uninitialized" as an err
 8. NOTHING.
 9. NOTHING.
 
-**Tried.** No program reached `lt_find_preds`. All ordinary-C programs (`r1_*`, `r2_*`, `r4_*` in the first batch) reported "0 of 90 lines of lt_find_preds ran"; the yasc programs (`r3_*`, `r4_*` in the second batch) were rejected or errored due to unrecognized yasc syntax (`out`, `taken`, `maybe`, `?owned`). The three `o0` verdicts (`r1_2.c`, `r2_2.c`, `r4_2.c`) are an unsigned-comparison codegen miscompile unrelated to `lt_find_preds` (the report `unsigned-cmp-codegen-ignores-u-suffix.md` confirms the lifetime pass was inactive and disabling it does not change the result).
+**Tried.** The original `next35` ordinary-C programs missed `lt_find_preds`; the three `o0` verdicts (`r1_2.c`, `r2_2.c`, `r4_2.c`) are an unsigned-comparison codegen miscompile unrelated to `lt_find_preds` (`unsigned-cmp-codegen-ignores-u-suffix.md`). On 2026-12-15, `review_pipeline.py eval` on a valid yasc diagnostic program (`lt_test.yc` with `// diag: -Wlifetime` and `#pragma yasc`) ran **48 of 90 lines** of `lt_find_preds` with verdict `same`.
 
-**Open.** INCOMPLETE: no program reached the function. The function requires a yasc translation unit with `-Wlifetime` active and yasc ownership constructs (`out`, `takes`, `owned`, `maybe`) to populate `ir->lt_vars` and set `c->ret_status` / `c->has_taken` / `loop_preds`; every program supplied was ordinary C (which never enters the lifetime pass) or a yasc program that failed to compile. Conditions 2–9 are untested. Whether the function's internal guards hold under a real yasc lifetime context is unknown.
+**Open.** Unreached branches in `lt_test.yc` (L6198–6203, 6209, 6214–6216, 6219, 6224, 6228, 6232, 6244–6269, 6272–6274, 6289, 6294–6297) include `kind == 1` status-sign predicates, `kind == 2` loop-bound predicates, `has_taken` return-temp tracing, and the 64-candidate / 32-predicate caps; conditions 2–9 remain only partially checked.
 
 ## `lt_block_scope_check`
 
@@ -5195,3 +5192,2542 @@ uninitialised-read and (yasc) address-without-value diagnostics, then frees the 
 
 **Open.**  `&v` temps across chunks (7647-7663) with more than 32 yasc variables; `*t = value` partial stores through a
 cast address (7652-7663 counts them as a full set); asm goto edges in yasc; `tcc_ir_cfg_build` itself not read.
+
+## `dp_loc`
+
+- hash: 6e64e504eb
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Looks up (and when `add` is non-zero, inserts) the global `SYMREF` destination `dest` by `(sym, addend)` in `c->locs`, returning its item index `c->nv + i`, or `-1` if `dest` is not a `SYMREF` lvalue or is absent with `add == 0`.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and if `c->nlocs > 0`, `c->locs` holds `c->nlocs` valid entries.
+2. `dest` is a valid `IROperand`; `irop_get_sym_ex` / `irop_get_symref_ex` return non-null `sym` for `IROP_TAG_SYMREF`.
+3. Every `c->nv + i` item index fits in `DpCtx` bitmask chunks (`c->base .. c->base + 31`) when later queried with `add == 0` after `c->nv` is finalized.
+4. `sym` identity (`c->locs[i].sym == sym`) corresponds 1-to-1 with the global storage object (no alias symbols).
+
+**Checked by.**
+1. `lt_dangling_check` (`lifetime.c:8703-8761`) zero-initializes `c` and sets `c.ir = ir`; `lt_grow` (`L72-77`) allocates/doubles `c->locs` at powers of 2.
+2. L8511-8515 checks `irop_is_none(dest)`, `irop_get_tag(dest) != IROP_TAG_SYMREF`, `!dest.is_lval`, and `!(sym = irop_get_sym_ex(c->ir, dest))`, and guards `ref ? ref->addend : 0`.
+3. `lt_dangling_check` (`L8740`) calls `dp_loc(&c, dest, 1)` during the prepass before `c.nv` is finalized, and `dp_block` (`L8577`) calls `dp_loc(c, dest, 0)` in chunk loops `for (c.base = 0; ... c.base < nitems; c.base += 32)` (`L8777`).
+4. NOTHING (exposed to `alias-symbol`: two `Sym *` for one object produce distinct entries).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 15 of 16 lines of dp_loc ran; not: 8520.
+
+**Open.**  Non-zero `addend` (`g.field = &x`), `add == 0` miss on untracked globals, and `alias-symbol` pairs were not exercised.
+
+## `dp_var_name`
+
+- hash: cabb9d1e31
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the token name string of followed variable `c->vars[v]`, or `"a pointer"` if `dp_name` finds no name record.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `0 <= v < c->nv`.
+2. `get_tok_str(n->tok, NULL)` returns a valid NUL-terminated string.
+
+**Checked by.**
+1. `dp_block` (`L8551-8553`) passes `DP_INDEX(v1)` where `v1` has `DP_VIA`, which is only encoded from `v < c->nv` (`dp_value` / `dp_block`).
+2. L8531 falls back to `"a pointer"` when `dp_name` (`L8369-8375`) returns `NULL`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Returning a local's address held in a variable (`DP_VIA` at `TCCIR_OP_RETURNVALUE`, triggering `dp_var_name` at `L8553`) was not triggered in the clean probe.
+
+## `bs_in`
+
+- hash: cfdef7fae2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns non-zero iff instruction index `i` lies within the tracked block scope range `[c->start, c->end)`.
+
+**Needs.**
+1. `c` is non-null and `[c->start, c->end)` bounds the block-scoped object's instructions.
+
+**Checked by.**
+1. Caller `bs_block` (`L8959`) and `lt_block_scope_check` (`L9196`) pass instruction indices from the function's IR and `BsCtx` initialized for one block scope.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 2 of 2 lines of bs_in ran.
+
+**Open.**  Nothing.
+
+## `bs_var`
+
+- hash: 5be5ff3b06
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the index in `c->vars[0 .. c->nv - 1]` matching `vreg`, or `-1` if not found.
+
+**Needs.**
+1. `c` is non-null, and if `c->nv > 0`, `c->vars` has at least `c->nv` entries.
+
+**Checked by.**
+1. Callers `bs_vreg` (`L8887`) and `bs_block` (`L9005`) run after `lt_block_scope_check` populates `c.vars` and `c.nv`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of bs_var ran.
+
+**Open.**  Nothing.
+
+## `bs_vreg`
+
+- hash: b2b7030fe1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the block-scope liveness flag (`BS_LIVE`, `BS_DEAD`, or `0`) currently held by `vreg` and writes the tracked variable index (or `-1`) to `*var`.
+
+**Needs.**
+1. `c` and `var` are non-null.
+2. For `TCCIR_VREG_TYPE_TEMP`, `pos < c->ntemps` and `c->tgen[pos] == c->gen` before reading `c->tvar[pos]` and `c->tflag[pos]`.
+3. For `TCCIR_VREG_TYPE_VAR`, `v = bs_var(c, vreg)` is within the current 32-variable chunk `[c->base, c->base + 32)` so `v - c->base` is in `0..31`.
+
+**Checked by.**
+1. Callers (`bs_value` `L8906`, `bs_deref` `L8935`) pass `&var` / `&var1` / `&var2`; L8876 initializes `*var = -1`.
+2. L8877-8886 checks `vreg < 0`, `pos >= c->ntemps`, and `c->tgen[pos] != c->gen`.
+3. L8887 checks `TCCIR_DECODE_VREG_TYPE(vreg) != TCCIR_VREG_TYPE_VAR || (v = bs_var(c, vreg)) < c->base || v >= c->base + 32`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 13 of 14 lines of bs_vreg ran; not: 8878.
+
+**Open.**  Multi-chunk (`c->nv > 32`) `bs_vreg` calls and `BS_DEAD` state reads were not triggered in the clean probe.
+
+## `bs_value`
+
+- hash: c6b283c5b3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `BS_LIVE` if `op` is the stack address (or `first && TCCIR_OP_LEA` address) of the tracked block-scoped local, else delegates to `bs_vreg` if `op` is a vreg value, or returns `0`.
+
+**Needs.**
+1. `c`, `q`, and `var` are non-null.
+2. `lt_is_addr(op)` or `(first && lt_lea_of_local(q, op))` guarantees `op` is a `STACKOFF` whose `irop_get_stack_offset(op)` is a frame offset comparable to `[c->lo, c->hi)`.
+3. Non-address value operands are filtered by `irop_is_vreg_value(op)` before calling `bs_vreg`.
+
+**Checked by.**
+1. L8896 initializes `*var = -1`; `bs_block` (`L8961-8962`) passes valid `q` and `&var1`/`&var2`.
+2. L8899 checks `lt_is_addr(op) || (first && lt_lea_of_local(q, op))`, both of which (`L1954-1964`) require `IROP_TAG_STACKOFF && irop_is_local && !irop_is_llocal`.
+3. L8904-8906 checks `!irop_is_vreg_value(op)`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 10 of 10 lines of bs_value ran.
+
+**Open.**  `TCCIR_OP_LEA` (`lt_lea_of_local`) branch was not specifically verified in IR.
+
+## `bs_report`
+
+- hash: c1cee5a5d2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Emits a `-Wdangling-pointer` warning once per followed variable `var` (or anonymously when `var < 0` or unnamed) when `c->report` is non-zero.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `c->oname` is a valid token id.
+2. If `var >= 0`, `var < c->nv` and `c->said` has at least `c->nv` bytes.
+
+**Checked by.**
+1. L8912 returns immediately when `!c->report`; `lt_block_scope_check` initializes `c.oname` and `c.said` (`tcc_mallocz(c.nv)`).
+2. `var` comes from `bs_vreg` (`*var = v` in `[c->base, c->base + 32)` where `v < c->nv`, or `tvar[pos] - 1` copied from `var1`/`var2`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Warning emission (`tcc_warning_c(warn_dangling_pointer)` at L8922 and L8927) was not triggered by the clean probe.
+
+## `bs_deref`
+
+- hash: 6f18fe2959
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Reports a block-scope dangling-pointer warning via `bs_report` when lvalue vreg operand `op` dereferences a `BS_DEAD` pointer.
+
+**Needs.**
+1. `c` is non-null and `op` is a valid `IROperand`.
+2. Only `op.is_lval && irop_get_tag(op) == IROP_TAG_VREG` operands are checked via `bs_vreg`.
+
+**Checked by.**
+1. `bs_block` (`L8963-8965`) passes valid `c` and operands `src1`, `src2`, `dest`.
+2. L8934-8935 checks `!irop_is_none(op) && op.is_lval && irop_get_tag(op) == IROP_TAG_VREG` and `bs_vreg(...) == BS_DEAD`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 3 of 5 lines of bs_deref ran; not: 8935-8936.
+
+**Open.**  The `bs_vreg(...) == BS_DEAD` true branch (dangling dereference after block end) was not triggered in the clean probe.
+
+## `bs_kill`
+
+- hash: e1490f80b6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Transitions all currently `BS_LIVE` variables in `c->live` into `c->dead` and clears `c->live` when leaving a block scope mid-block.
+
+**Needs.**
+1. `c` is non-null.
+2. Any `TEMP` holding `BS_LIVE` defined inside `[c->start, c->end)` cannot be read outside `[c->start, c->end)` in the same basic block, because `bs_kill` only moves `c->live` to `c->dead` and does not kill `c->tflag`.
+
+**Checked by.**
+1. `bs_block` (`L8959-8960`) calls `bs_kill` with valid `c` when `i > bb->start_idx && bs_in(c, i - 1) && !bs_in(c, i)`.
+2. NOTHING (standard C compound blocks cannot yield a value/temp across `}`, though GNU statement expressions `({ ... })` would if their `end` were tracked at the inner `}`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 4 lines of bs_kill ran.
+
+**Open.**  Interaction with any temporary surviving past `c->end` in the same block is unguarded in `bs_kill`.
+
+## `lt_selfwd_check`
+
+- hash: 8808be0189
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Scans IR instructions linearly and warns under `-Wlifetime` if the result of a `selfwd` call (one whose return type is owned or borrowed depending on a choosing parameter) is stored, tested, or used for anything other than `TEMP`-to-`TEMP` `ASSIGN` or direct `RETURNVALUE`.
+
+**Needs.**
+1. `ir` and `calls` are non-null; `nt = ir->next_temporary_variable >= 0`.
+2. When `q->op == TCCIR_OP_ASSIGN` overwrites a `dtemp` with a non-forwarded source, `fwd[dpos]` must be cleared (or not falsely propagated).
+3. `q->op == TCCIR_OP_FUNCCALLVAL` must not skip checking `ops[0]` if `ops[0]` is a forwarded temp (e.g. indirect call target).
+4. Control-flow merges (`?:`) must not let one forwarded arm pass when another arm is non-forwarded (covered by `sel-return-forwarded-checks-one-ternary-arm.md` in `lt_sel_forwarded`).
+
+**Checked by.**
+1. L9025-9029 checks `!any || !n` and allocates `fwd` of size `nt + 1`; L9038 and L9044 check `< nt`.
+2. NOTHING (`L9073` explicitly skips `q->op != TCCIR_OP_ASSIGN`, leaving stale `fwd[dpos]` if `ASSIGN` assigns a non-forwarded source to `dtemp`).
+3. NOTHING (`L9043` unconditionally skips `q->op == TCCIR_OP_FUNCCALLVAL` for both `s = 0` and `s = 1`, unlike `FUNCCALLVOID`).
+4. `lt_sel_forwarded` / `lt_selfwd_check` linear scan (see `sel-return-forwarded-checks-one-ternary-arm.md`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 29 of 38 lines of lt_selfwd_check ran; not: 9048-9051, 9054-9059, 9067-9069.
+
+**Open.**  Warning branches (`L9055`, `L9067`) and `ASSIGN`-to-`TEMP` propagation (`L9048-9051`) were not triggered by the clean probe.
+
+## `ve_item`
+
+- hash: 2b3664a278
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the slot index (`0..63`) in `c` for `(base, start, e, idx)`, creating one if absent and setting `c->overflow = 1` (returning `-1`) if all 64 slots are full.
+
+**Needs.**
+1. `c` is non-null and `0 <= c->nitems <= 64`.
+2. Callers check for `< 0` return when `c->overflow` occurs so `-1` is never shifted into a `uint64_t` bitmask.
+
+**Checked by.**
+1. L9339-9343 bounds `c->nitems` at `64`, setting `c->overflow = 1` and returning `-1`.
+2. `ve_kill_item` (`L9390`) checks `if (it < 0 ...)` and `ve_kill_sources` (`L9427, L9429`) checks `it >= 0`; `ve_block` (`L10107, L10142`) checks `it >= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 9 lines of ve_item ran; not: 9341-9342.
+
+**Open.**  The `c->nitems == 64` overflow path was not exercised.
+
+## `ve_item_alias`
+
+- hash: 2f8524af82
+- status: draft
+- report: lifetime-ve-item-alias-misses-inner-index-across-bases.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns non-zero if tracked `borrows(member)` items `i` and `j` (of the same field-borrows entry `c->ient`) may refer to the same member instance through aliasing bases or variable/unknown indices.
+
+**Needs.**
+1. `c` is non-null and `0 <= i, j < c->nitems`.
+2. When `c->ibase[i] != c->ibase[j]` and `ve_base_alias(c, c->ibase[i], c->ibase[j], 0)` is true (e.g., `h->in[i]->arr[k].buf` vs `h->in[0]->arr[0].v`), inner element indices/offsets must still be checked for aliasing even when `c->iidx[i] != c->iidx[j]` or `c->istart[i] != c->istart[j]`.
+3. When `c->ibase[i] == c->ibase[j]`, distinct struct arrays at different `istart` must not false-alias, or at least same-array aliasing must be preserved.
+
+**Checked by.**
+1. Callers (`ve_kill_sources` `L9429-9430`, `ve_block` `L10108-10109`) pass valid indices `0 <= i, j < c->nitems`.
+2. NOTHING (`L9358-9359` requires `c->istart[i] == c->istart[j] && c->iidx[i] == c->iidx[j]`, missing aliasing between `h->in[i]->arr[k].buf` and `h->in[0]->arr[0].v`; verified with `./libs/tinycc/armv8m-tcc -Wlifetime` on `test_ve4.yc`).
+3. L9360-9361 checks `(c->iidx[i] != -1 || c->iidx[j] != -1)` and excludes same non-negative index variable with differing `istart` (`arr[k]` vs `arr[k + 1]`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 7 lines of ve_item_alias ran.
+
+**Open.**  See findings report: `ve_item_alias` misses aliasing when `c->ibase[i] != c->ibase[j]` (`ve_base_alias != 0`) and the items differ in inner index (`k` vs `-1` or `k` vs `m`) or constant offset (`arr[k]` vs `arr[1]`).
+
+## `ve_fload`
+
+- hash: 361bac8dea
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Searches `ir->lt_floads` for `vreg` and returns its `YascFieldBorrows` entry index, or `-1` if `vreg` is not a recorded `borrows(member)` load address.
+
+**Needs.**
+1. `ir` is non-null, and `ir->lt_floads` holds `2 * ir->lt_nb_floads` entries.
+
+**Checked by.**
+1. `ve_block` (`L10099-10100`) passes `c->ir` and `mv >= 0` (`IROP_TAG_VREG`); `lt_floads` is populated during frontend lowering.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of ve_fload ran.
+
+**Open.**  Nothing.
+
+## `ve_kill_item`
+
+- hash: fed0625fa6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Marks `borrows(member)` item `it` as dead (with `VE_SURE` if `sure`, and recording alias `cause` in `VE_ALIAS`/`icause` if `cause >= 0` and not already dead), unless `it < 0` or `it` is detached (`VE_DET`).
+
+**Needs.**
+1. `c` is non-null; if `it >= 0`, `it < 64` (so `1ull << it` is defined) and `c->ikline`/`c->icause` are in bounds.
+2. `VE_DEAD`, `VE_SURE`, `VE_DET`, `VE_ALIAS` point into `c->cur[c->nv + 2 * c->nov + 0..4]` within `c->nw`.
+
+**Checked by.**
+1. L9390 checks `it < 0` and `VE_DET`; `ve_item` caps `nitems` at `64`.
+2. `tcc_ir_view_escape_check` (`L10653, L10656`) sets `c.nw = c.nv + 2 * c.nov + 5` and allocates `c.cur` of `c.nw + 1` `uint64_t`s.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 12 of 12 lines of ve_kill_item ran.
+
+**Open.**  Alias-cause killing (`cause >= 0`) on an item that is detached (`VE_DET`) was not exercised.
+
+## `ve_kill_sources`
+
+- hash: be7c9e48b7
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  For every `YascFieldBorrows` entry in `c->fent` with a matching source member at `(base, off)` (or `(base, ic, ix)`), kills the borrowing member item at `(base, off - src_off)` and all items that `ve_item_alias` says may alias it.
+
+**Needs.**
+1. `c` is non-null, `c->nfent <= 16`, and `yasc_field_borrows(c->fent[f])` returns valid entries or `NULL`.
+2. When `off == VE_OFF_ANY` and `ix < 0`, an unknown-index item (`-2`) is created only when `sure` is true (to avoid killing every member on unrelated unannotated variable-index stores).
+3. `ve_item_alias` returns 1 for every already-tracked item that may alias `it`.
+
+**Checked by.**
+1. L9408 returns early for `base == -1 || base == VE_BASE_LENIENT`; L9414 checks `e && k < e->nsrc`; `tcc_ir_view_escape_check` (`L10504`) caps `c.nfent < 16`.
+2. L9422-9425 creates `(base, VE_OFF_ANY, fent, -2)` only `else if (sure)` and `continue`s otherwise.
+3. NOTHING (relies on `ve_item_alias`, which has the `ibase[i] != ibase[j]` bug noted above).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 15 of 21 lines of ve_kill_sources ran; not: 9409, 9419, 9422-9425, 9428.
+
+**Open.**  `off == VE_OFF_ANY && ix < 0 && sure` (marking `VE_LOST` for `-2` index) was not exercised.
+
+## `ve_addr_ix`
+
+- hash: 988c882f0d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Retrieves the variable-index vreg `*ix` (or `-1` if none) and constant offset `*ic` recorded for block-local temp `vr`.
+
+**Needs.**
+1. `c`, `ix`, and `ic` are non-null.
+2. `pos < c->ntemps` and `c->tgen[pos] == c->gen` before reading `c->tix[pos]` and `c->tco[pos]`.
+
+**Checked by.**
+1. Callers (`ve_block` `L10358, L10386`) pass valid pointers.
+2. L9439-9442 checks `vr >= 0`, `TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP`, `pos < c->ntemps`, and `c->tgen[pos] == c->gen`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 6 lines of ve_addr_ix ran.
+
+**Open.**  Nothing.
+
+## `ve_path`
+
+- hash: efeb322fbd
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Interns a loaded-pointer path `(base, off, idx)` into `c->pb/po/pix/ptk`, returning `VE_PATH0 - k`, or sets `c->overflow = 1` and returns `-1` if `VE_NPATH` paths are already used.
+
+**Needs.**
+1. `c` is non-null and `0 <= c->np <= VE_NPATH`.
+2. Callers handle `-1` on overflow without constructing out-of-range `VE_PATH0 - k` or treating `-1` as a valid path.
+
+**Checked by.**
+1. L9454-9458 checks `c->np == VE_NPATH`, sets `c->overflow = 1`, and returns `-1`.
+2. `ve_loaded_path` (`L9528-9529`) checks `id == -1 ? t : id`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 9 lines of ve_path ran; not: 9456-9457.
+
+**Open.**  The `c->np == VE_NPATH` overflow path was not exercised.
+
+## `ve_base_alias`
+
+- hash: 5b863ff24e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `2` if bases `a` and `b` are identical, `1` if both are `VE_PATH` chains whose base pointers may alias at the same or potentially equal indices, or `0` if provably distinct (or `depth > 32`).
+
+**Needs.**
+1. `c` is non-null, `depth >= 0`, and `VE_IS_PATH(a)`/`VE_IS_PATH(b)` imply `0 <= VE_PATH0 - a < c->np` (and `< VE_NPATH`).
+2. Recursion terminates on acyclic paths (bounded by `depth > 32`).
+
+**Checked by.**
+1. L9469 checks `!VE_IS_PATH(a) || !VE_IS_PATH(b) || depth > 32`; `VE_IS_PATH` (`L9446`) bounds `VE_PATH0 - b` to `[0, VE_NPATH)`.
+2. L9469 bounds `depth > 32`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 11 lines of ve_base_alias ran; not: 9468, 9471-9476.
+
+**Open.**  Multi-hop `VE_PATH` chains (`depth >= 1`) with `ve_base_alias == 1` vs `0` (different constant offsets at same index) were not exhaustively covered.
+
+## `ve_path_uses`
+
+- hash: 30b77beee0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Walks a `VE_PATH` chain starting at `base` (up to `VE_NPATH` hops) and returns `1` if any path step uses index variable `v`, else `0`.
+
+**Needs.**
+1. `c` is non-null and `VE_IS_PATH(base)` guarantees `0 <= VE_PATH0 - base < VE_NPATH`.
+2. Bounded iteration in case of malformed path cycles.
+
+**Checked by.**
+1. `VE_IS_PATH(base)` (`L9446`) ensures `0 <= VE_PATH0 - base < VE_NPATH`.
+2. L9482 bounds `d < VE_NPATH`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 6 lines of ve_path_uses ran; not: 9485.
+
+**Open.**  Nothing.
+
+## `ve_member_tok`
+
+- hash: 18154a351c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Looks up `vr` in `ir->lt_members` and returns its member name token (`ntok` if non-zero, else `tok`), or `0` if not found.
+
+**Needs.**
+1. `ir` is non-null, and `ir->lt_members` has `ir->lt_nb_members` entries.
+
+**Checked by.**
+1. `ve_loaded_path` (`L9528`) passes `c->ir`; L9494 checks `vr >= 0 && k < ir->lt_nb_members`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 5 lines of ve_member_tok ran; not: 9496.
+
+**Open.**  Nothing.
+
+## `ve_loaded`
+
+- hash: 986d9da3ed
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff `t` is a current-block `TEMP` vreg holding a loaded pointer (`c->tab[pos] == -1 && c->tla[pos] >= 0`), else `0`.
+
+**Needs.**
+1. `c` is non-null.
+2. `t >= 0`, `TCCIR_VREG_TYPE_TEMP`, `pos < c->ntemps`, and `c->tgen[pos] == c->gen`.
+
+**Checked by.**
+1. L9505-9507 checks all four conditions before indexing `c->tgen`, `c->tab`, and `c->tla`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 4 lines of ve_loaded ran.
+
+**Open.**  Nothing.
+
+## `ve_loaded_path`
+
+- hash: 34c2917e7c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves the address temp `c->tla[pos]` that temp `t` was loaded from and returns its interned `VE_PATH` id (or `t` if the base is unknown/lenient or the path table overflowed).
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `t` satisfies `ve_loaded(c, t)` (so `pos < c->ntemps` and `c->tla[pos] >= 0`).
+2. Mutual recursion with `ve_resolve_addr` is bounded via `depth + 1`.
+
+**Checked by.**
+1. Callers (`ve_resolve_addr` `L9548` guarded by `ve_loaded(c, b)`, and `L9570` guarded by `L9539-9540` and `c->tla[pos] >= 0`).
+2. `ve_resolve_addr` (`L9539`) terminates when `depth > 8`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 10 of 12 lines of ve_loaded_path ran; not: 9520, 9526.
+
+**Open.**  `b == -1 || b == VE_BASE_LENIENT` fallback (`L9519`) and `idx = -2` unknown-index path (`L9526`) were not triggered.
+
+## `ve_resolve_addr`
+
+- hash: 7148e65546
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Decomposes operand vreg `vr` into `(*base, *off)` (or `*off = VE_OFF_ANY` with index `*ix` and constant `*ic`), resolving loaded base pointers into `VE_PATH` ids and folding pointer-load arithmetic.
+
+**Needs.**
+1. `c`, `base`, `off`, `ix`, and `ic` are non-null.
+2. `vr` is validated for `TEMP`, `pos < c->ntemps`, `c->tgen[pos] == c->gen`, and `depth <= 8` before indexing temp arrays or recursing.
+
+**Checked by.**
+1. L9538 initializes all four outputs; callers (`ve_loaded_path`, `ve_block`) pass addresses of stack locals.
+2. L9539-9541 checks `vr < 0 || depth > 8 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || pos >= c->ntemps || c->tgen[pos] != c->gen`; `ve_loaded(c, b)` (`L9546`) validates `b` before indexing `bp`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 17 of 27 lines of ve_resolve_addr ran; not: 9541, 9554, 9558, 9561-9562, 9567, 9570-9574.
+
+**Open.**  Cases with `c->tfx[bp] >= 0` (arithmetic folded into a loaded pointer, `L9553-9558`, `L9574`) were not specifically verified in IR.
+
+## `ve_root`
+
+- hash: b5f2f5f8dc
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Follows `VE_PATH` parent links `c->pb` up to `VE_NPATH` steps and returns the root variable, parameter, or base vreg.
+
+**Needs.**
+1. `c` is non-null; `VE_IS_PATH(base)` guarantees `0 <= VE_PATH0 - base < VE_NPATH`.
+2. Bounded loop in case of unexpected cycle.
+
+**Checked by.**
+1. `VE_IS_PATH(base)` (`L9446`) ensures valid index into `c->pb[VE_NPATH]`.
+2. L9582 bounds `d < VE_NPATH`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 4 lines of ve_root ran.
+
+**Open.**  Nothing.
+
+## `ve_under`
+
+- hash: faf15cd939
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff `base` is equal to `VE_PATH` `p` or reaches `p` along its `c->pb` chain within `VE_NPATH` hops.
+
+**Needs.**
+1. `c` is non-null; `VE_IS_PATH(base)` implies `0 <= VE_PATH0 - base < VE_NPATH`.
+2. Bounded iteration (`d < VE_NPATH`).
+
+**Checked by.**
+1. L9590 checks `VE_IS_PATH(base)`.
+2. L9590 bounds `d < VE_NPATH`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  The `L10128` (`z->in = w` overwrite of a path pointer) call site was not exercised.
+
+## `ve_index`
+
+- hash: 69db55a17e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Extracts linear index representation `(var + *a) * *sc` into `(*v, *a, *sc)` when `op` is a `VAR`/`PARAM` value or a current-block `TEMP` carrying an affine index expression, returning `1` on success or `0` otherwise.
+
+**Needs.**
+1. `c`, `v`, `a`, and `sc` are non-null.
+2. `op` is a vreg value (`!irop_is_none(op) && irop_is_vreg_value(op)` and `r >= 0`).
+3. For `TEMP`, `pos < c->ntemps`, `c->tgen[pos] == c->gen`, and `c->txv[pos] >= 0` before reading `txv/txa/txs`.
+
+**Checked by.**
+1. Callers (`ve_block` `L10334, L10368, L10397-10405`) pass stack variable addresses.
+2. L9602-9605 checks `irop_is_none(op) || !irop_is_vreg_value(op)` and `r < 0`.
+3. L9612-9616 checks `TCCIR_VREG_TYPE_TEMP`, `pos < c->ntemps`, `c->tgen[pos] == c->gen`, and `c->txv[pos] >= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 13 of 13 lines of ve_index ran.
+
+**Open.**  Nothing.
+
+## `ve_origin`
+
+- hash: fe19d9a988
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Packs `(base, off)` into a 64-bit origin tag, returning `VE_ORIGIN_UNKNOWN` if `base == -1` or the packed value collides with `VE_ORIGIN_NONE` or `VE_ORIGIN_UNKNOWN`.
+
+**Needs.**
+1. `base` is never `1` when `off == 0`, because `(1ull << 32)` is `VE_ORIGIN_NOTHING` (`L9623`).
+
+**Checked by.**
+1. `TCCIR_ENCODE_VREG` encodes `VAR`/`PARAM`/`TEMP` vregs with type `>= 1` at bit 29 (`>= 0x20000000`), and `VE_FRAME_BASE`/`VE_PATH0`/`VE_BASE_LENIENT` are negative (`<= -2`), so `base` is never `1`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 3 of 3 lines of ve_origin ran.
+
+**Open.**  Nothing.
+
+## `ve_origin_join`
+
+- hash: bcbd6f042a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Joins two 64-bit origin facts `a` and `b` across CFG edges: `VE_ORIGIN_NONE` acts as identity, equal origins keep their value, and differing origins yield `VE_ORIGIN_UNKNOWN`.
+
+**Needs.**
+1. Unreached/uninitialized origin slots are initialized to `VE_ORIGIN_NONE` (`0ull`).
+
+**Checked by.**
+1. `tcc_ir_view_escape_check` (`L10654, L10663`) zero-initializes `in` with `tcc_mallocz` / `memset(..., 0, ...)`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 2 of 2 lines of ve_origin_join ran.
+
+**Open.**  Nothing.
+
+## `ve_ovar`
+
+- hash: 22b6ee1a7a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the index in `c->ovar[0 .. c->nov - 1]` matching `vreg`, or `-1` if `vreg` is not tracked as a local origin variable.
+
+**Needs.**
+1. `c` is non-null and `0 <= c->nov <= 16`.
+
+**Checked by.**
+1. `tcc_ir_view_escape_check` (`L10590`) inserts at most `c.nov < 16` entries into `c.ovar[16]`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of ve_ovar ran.
+
+**Open.**  Nothing.
+
+## `ve_addr`
+
+- hash: 1ade16e73a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Extracts `(base, off)` from vreg `vr` using the current block's `c->tab`/`c->tao` when `vr` is a valid temp with `c->tab[pos] != -1`, otherwise returning `(vr, 0)`.
+
+**Needs.**
+1. `c`, `base`, and `off` are non-null.
+2. `vr >= 0` (if `vr < 0`, `TCCIR_DECODE_VREG_POSITION(vr)` is masked, and `TCCIR_DECODE_VREG_TYPE(vr)` is negative so it does not equal `TCCIR_VREG_TYPE_TEMP`).
+3. `pos < c->ntemps` and `c->tgen[pos] == c->gen` before reading `c->tab[pos]` and `c->tao[pos]`.
+
+**Checked by.**
+1. Callers (`ve_field_ok`, `ve_block` `L10167, L10195, L10325, L10357, L10385`) pass stack variable addresses.
+2. Callers ensure `vr >= 0` (or `TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP` when `vr < 0`, since `vr >> 29 < 0`).
+3. L9649 checks `TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP && pos < c->ntemps && c->tgen[pos] == c->gen && c->tab[pos] != -1`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 9 of 9 lines of ve_addr ran.
+
+**Open.**  Nothing.
+
+## `lt_handle`
+
+- hash: 62b3ab3e78
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns non-zero iff tracked variable or member path `v` is in `[0, c->nvars + c->npaths)` and holds an int handle (`LTV_HANDLE`).
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `c->ir->lt_vars` has at least `c->nvars + c->npaths` allocated entries.
+
+**Checked by.**
+1. L2978 checks `v >= 0 && v < c->nvars + c->npaths`; `LtCtx` allocates `lt_vars` sized for `nvars + pcap` (`pcap >= npaths`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 2 of 2 lines of lt_handle ran.
+
+**Open.**  Nothing.
+
+## `lt_handle_null`
+
+- hash: ff1f2d40ed
+- status: draft
+- report: lifetime-handle-member-lt0-and-ternary-missed.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `LT_N_NULL`, `LT_N_SET`, or `LT_N_NULL | LT_N_SET` indicating whether int-handle operand `op` is invalid (`< 0`), valid (`>= 0`), or either.
+
+**Needs.**
+1. `c` and `c->ir` are non-null.
+2. For a handle member path read in place (`op.is_lval == 1`, where `lt_read_var` returns `-1` and `lt_value_null` resolves `lt_deref_path`), a narrowed `LT_N_NULL` (definitely invalid) state must be preserved as `LT_N_NULL`, not collapsed into `LT_N_SET`.
+3. For a non-variable `TEMP` holding integer handle constants (e.g., `c ? -1 : 1` or `c ? -1 : -2`), validity must be determined by `< 0` rather than pointer `== 0` (`lt_value_null`).
+
+**Checked by.**
+1. L2985-2988 checks `irop_is_none(op)` and `irop_is_immediate(op) && !op.is_lval`.
+2. NOTHING (`L2993` tests `lt_value_null(c, op) == (LT_N_NULL | LT_N_SET) ? LT_N_NULL | LT_N_SET : LT_N_SET`, discarding `LT_N_NULL` for `if (p->fd < 0) use_fd(p->fd);` — verified with `test_handle4.yc`).
+3. NOTHING (`L2993` delegates to `lt_value_null`, which checks `== 0` rather than `< 0` — verified with `test_handle3.yc`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 10 lines of lt_handle_null ran; not: 2986-2988, 2992.
+
+**Open.**  See findings report: `lt_handle_null` silently drops `LT_N_NULL` when a handle member read in place (`p->fd`) was narrowed to `< 0`, and treats ternary integer handle constants (`c ? -1 : 1`) as valid.
+
+## `lt_null_arg`
+
+- hash: 000884993b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Emits a `-Wlifetime` warning at `line` when argument `k` (0-based) of `callee` (or an indirect call when `callee == 0`) is passed a pointer with null-state `st` to a non-`?` parameter.
+
+**Needs.**
+1. `st` is `LT_N_NULL` or `LT_N_NULL | LT_N_SET` (`lt_null_what(st)`), `k >= 0`, and caller checked `c->report`.
+2. If `callee != 0`, `get_tok_str(callee, NULL)` returns a valid name.
+
+**Checked by.**
+1. Callers (`lt_instr` `L4487-4488` guarded by `c->report` and `st & LT_N_NULL`, and `L5192-5194` guarded by `c->report` and `null_in & LT_N_NULL`).
+2. L3000 checks `if (callee)` before calling `get_tok_str(callee, NULL)`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Diagnostic emission (`L3001`, `L3004`) was not triggered in the clean probe.
+
+## `lt_report_unnamed`
+
+- hash: afc7f84cda
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Emits a `-Wlifetime` warning for dereferencing an unnamed pointer value (`st`) at `line`, suppressing repeats in an inlined body (`c->cur_inl`) and deduplicating up to the last 8 lines in `c->unnamed_lines`.
+
+**Needs.**
+1. `c` is non-null, `c->unnamed_lines` has capacity `8`, and `st` is `LT_N_NULL` or `LT_N_NULL | LT_N_SET`.
+
+**Checked by.**
+1. L3010 returns when `!c->report || c->cur_inl`; L3012-3015 bounds loop `k < 8 && k < c->nunnamed` and stores modulo `8`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Warning emission (`L3016`) was not triggered in the clean probe.
+
+## `lt_deref`
+
+- hash: 82eddb75a0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Checks whether tracked `?` variable or member path `v` may be null on dereference at `line`, emitting a diagnostic (via `lt_report_unnamed` if `LTV_RESULT`, else directly if not silent) and marking `v` non-null (`LT_N_SET`) afterward.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `0 <= v < c->nvars + c->npaths` (`c->cur[v]` and `lt_vars[v]` in bounds).
+
+**Checked by.**
+1. Callers (`lt_instr` `L4194-4199`) pass `v` from `lt_deref_var(c, op) >= 0`, which bounds `v` via `lt_map` (`0 <= v < c->nvars + c->npaths`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 9 lines of lt_deref ran; not: 3025, 3028-3031, 3034.
+
+**Open.**  Diagnostic paths (`st & LT_N_NULL` at `L3023`) were not triggered by the clean probe.
+
+## `lt_deref_value`
+
+- hash: 4289392b72
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Checks an unnamed temp pointer operand `op` dereferenced as an lvalue (such as a call result or `?:` merge, or an offset `c->tderiv[pos]` from one), reports via `lt_report_unnamed` if it may be null, and clears its null bit to `LT_N_SET`.
+
+**Needs.**
+1. `c` is non-null, and if `c->tglob && c->tglob[pos] >= 0`, `c->gslot + g` is within `c->cur`.
+2. Temp `op` is a valid `IROP_TAG_VREG` lvalue of `TCCIR_VREG_TYPE_TEMP` within `c->nalias` and current generation (`c->gen`).
+
+**Checked by.**
+1. L3044-3045 checks `lt_temp_valid(c, vreg)`; L3054 checks `lt_tpos_valid(c, pos)`; L3062-3066 updates `c->cur[c->gslot + g]` when `g >= 0` else `c->tnull[pos]`.
+2. L3044-3049 skips non-lval/non-vreg/invalid temps and values aliased to a variable (`c->palias[pos] >= 0 || c->alias[pos] >= 0`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 11 of 19 lines of lt_deref_value ran; not: 3053-3055, 3060-3066.
+
+**Open.**  Diagnostic emission (`st & LT_N_NULL` at `L3058`) and `c->tderiv[pos] >= 0` offset chains were not triggered with null results in the clean probe.
+
+## `lt_out_read`
+
+- hash: 229cfb3b4c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Records a read-before-write flag (`LT_IO_RBW`) for `inout` parameters or warns under `-Wlifetime` when an `out` parameter's target `*p` is read while still in `LT_W_NO`, then marks it `LT_W_YES`.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `0 <= v < c->nvars` (or `c->cur[v]` in bounds when `lt_out` / `lt_inout` is checked).
+2. If `c->io` is used, `v < c->nvars`.
+
+**Checked by.**
+1. `lt_inout` (`L1871-1874`) checks `v >= 0 && v < c->nvars`; `lt_instr` (`L4194-4197`) passes `v` from `lt_deref_var`, and `lt_out` checks `lt_vars[v].kind & LTV_OUT` (only set on `v < c->nvars`); `lt_inout_pass` (`L3149`) is called under `lt_inout(c, pv)`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 11 of 13 lines of lt_out_read ran; not: 3082-3084.
+
+**Open.**  The read-before-write warning (`L3083-3085`) was not triggered in the clean probe.
+
+## `lt_out_write`
+
+- hash: 2111c770e6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Marks `out` or `inout` parameter `v` as written (`LT_W_YES`) in `c->cur[v]`, and sets `LT_IO_WRITTEN` in `c->io[v]` for `inout` parameters when reporting.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `v < c->nvars + c->npaths` (when `v >= 0`).
+
+**Checked by.**
+1. `lt_inout` (`L1873`) checks `v >= 0 && v < c->nvars`; L3098 checks `v >= 0 && lt_out(c, v)`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 8 lines of lt_out_write ran.
+
+**Open.**  Nothing.
+
+## `lt_outmaybe_arg`
+
+- hash: f5f3ff2eda
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff `q` is a `TCCIR_OP_FUNCPARAMVAL` passing an argument to a known callee's `?out` parameter (`call->outmaybe`), else `0`.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, `q` is a valid `IRQuadCompact`, and `src2` holds an encoded `(call_id, param_idx)` when `q->op == TCCIR_OP_FUNCPARAMVAL`.
+2. Adjusted parameter index `k - call->implicit` is in `[0, 32)` before shifting `call->outmaybe >> k`.
+
+**Checked by.**
+1. L3108 checks `q->op != TCCIR_OP_FUNCPARAMVAL`; L3112 bounds `call_id >= 0 && call_id < c->ir->lt_nb_calls`.
+2. L3113 checks `(k -= call->implicit) >= 0 && k < 32 && k < call->nparams`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 8 lines of lt_outmaybe_arg ran.
+
+**Open.**  Nothing.
+
+## `lt_outmaybe_bind`
+
+- hash: 7dfec01f86
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff `q` (`ASSIGN` or `STORE`) binds `dest` to an inlined callee's `?out` parameter (`out_maybe && arg_index >= 0`), else `0`.
+
+**Needs.**
+1. `c`, `c->ir`, and `q` are non-null.
+2. `dest` defines a valid `TCCIR_VREG_TYPE_VAR` mapped to `0 <= d < c->nvars`.
+
+**Checked by.**
+1. L3122-3124 checks `q->op`, `!irop_is_none(dest)`, `irop_dest_defines_vreg(dest)`, `dv >= 0`, `TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_VAR`, and `(d = lt_map(c, dv)) >= 0 && d < c->nvars`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 6 lines of lt_outmaybe_bind ran.
+
+**Open.**  Nothing.
+
+## `lt_inout_pass`
+
+- hash: b5b7e2322b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  When an `inout` parameter's pointer `v` is passed to a call, stored, or returned, marks it read (`lt_out_read`) and/or written (`lt_out_write`) depending on whether the callee parameter is `out`/`?out` (`rd = 0`) or `in` (`keep`, `wr = 0`).
+
+**Needs.**
+1. `c` and `q` are non-null, and `0 <= v < c->nvars` satisfies `lt_inout(c, v)`.
+2. For `FUNCPARAMVAL`, `call_id` and `k - call->implicit` are bounds-checked before indexing `lt_calls` and shifting 32-bit bitmasks `call->out`, `call->outmaybe`, `call->keep`.
+
+**Checked by.**
+1. Caller `lt_instr` (`L4325`) checks `lt_inout(c, pv)`.
+2. L3139-3140 checks `call_id >= 0 && call_id < c->ir->lt_nb_calls` and `(k -= call->implicit) >= 0 && k < 32 && k < call->nparams`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Passing an `inout` parameter directly to another call's `out` or `in` parameter (`L3135-3147`) was not explicitly exercised in `probe.yc`.
+
+## `lt_note_move`
+
+- hash: 9ae709daeb
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Emits a diagnostic note showing the source line and action (`"moved"`, `"freed"`, or `"released"`) where tracked variable/path `v` was previously consumed.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `0 <= v < c->nvars + c->npaths` so `c->move_line[v]`, `c->move_drop[v]`, `lt_name(c, v)`, and `lt_freed(c, v)` are in bounds.
+
+**Checked by.**
+1. Callers (`lt_brow_use` `L3194`, `lt_members_handed` `L2860`, `lt_instr` `L4383`) pass owned variable indices from `brow_own` (`< nvars`) or valid `ov`/`v`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Note emission (`L3156`) was not triggered in the clean probe.
+
+## `lt_brow_set_st`
+
+- hash: 9e8e918b9b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Updates borrower row `r`'s per-owner state slots in `c->cur + c->bbase + c->brow_at[r]` to `ost` for owner `o` (or copies from source borrower row `sr` when `sr >= 0`), setting all other owners in row `r` to `LT_UNINIT`.
+
+**Needs.**
+1. `c` is non-null, `0 <= r` is a valid borrower row index, and if `sr >= 0`, `sr` is a valid borrower row index.
+2. `c->brow_at[r] + c->brow_n[r]` and `c->brow_at[sr] + c->brow_n[sr]` fit inside `c->cur + c->bbase`, and `c->brow_n[r] <= LT_MAX_BOWN`.
+
+**Checked by.**
+1. Callers (`lt_brow_set` `L3177`, `lt_so_set` `L3633`, `lt_instr` `L5244`) check `c->vbrow[v] >= 0` / `c->sbrow[k] >= 0` / `c->gbrow[g] >= 0` before calling.
+2. `LtCtx` sizes `brow_at`, `brow_n`, `brow_own` (`LT_MAX_BOWN` columns per row), and `cur` for all borrower rows.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 10 of 10 lines of lt_brow_set_st ran.
+
+**Open.**  Nothing.
+
+## `lt_brow_set`
+
+- hash: 89bc0b44da
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Calls `lt_brow_set_st(c, r, o, LT_OWN, sr)` to set borrower row `r` to own-borrowing from `o` or copying row `sr`.
+
+**Needs.**
+1. All preconditions of `lt_brow_set_st` with `ost = LT_OWN`.
+
+**Checked by.**
+1. L3177 delegates directly; callers (`lt_out_borrows` `L3516`, `lt_instr` `L4978, L5244`) guard row indices `>= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 3 of 3 lines of lt_brow_set ran.
+
+**Open.**  Nothing.
+
+## `lt_brow_use`
+
+- hash: a133e674f3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Checks borrower row `r` on a read of `name`; if any owner it may borrow from has `LT_MOVED` set, emits a `-Wlifetime` warning (with `lt_note_move`) when `!silent && c->report`, and resets all entries in row `r` to `LT_UNINIT`.
+
+**Needs.**
+1. `c` is non-null, `name` is a valid string, and `r` is a valid borrower row index.
+2. Every `o = c->brow_own[r * LT_MAX_BOWN + j]` is a valid tracked owned variable index in `[0, c->nvars)`.
+3. Diagnostic wording assumes `o` is memory (`"freed"` vs `"moved"` at `L3193`, unlike `lt_note_move` which uses `lt_freed(c, o)` -> `"released"` for int handles).
+
+**Checked by.**
+1. Callers (`lt_use` `L3241`, `lt_so_use` `L3639`) guard `c->vbrow[v] >= 0` / `c->sbrow[k] >= 0` and pass `lt_name(c, v)` / `get_tok_str(...)`.
+2. `brow_own` is populated from `vbset`/`sbset`/`gbset`, which hold owned variable indices `< c->nvars`.
+3. NOTHING (L3193 hardcodes `"freed"` rather than `lt_freed(c, o)`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 14 lines of lt_brow_use ran; not: 3188-3198.
+
+**Open.**  Warning emission (`e[j] & LT_MOVED` at `L3186`) was not triggered in the clean probe.
+
+## `lt_out_borrows`
+
+- hash: 90cbf947f6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Updates view variable `v` written via an `out T *borrows(s) *` call argument to record that it now borrows from owned variable `from` (or resets to `LT_UNINIT` if `from` is invalid/unknown).
+
+**Needs.**
+1. `c` and `c->ir` are non-null.
+2. `v` is a non-owned, tracked local/param `< c->nvars`, and `from` is validated as a distinct owned variable `< c->nvars` before updating `borrow[v]` / `vbset` / `cur[v]` / `vbrow[v]`.
+
+**Checked by.**
+1. Caller `lt_instr` (`L4568-4569`) checks `c->call_tvar[call_id] >= 0`.
+2. L3505-3508 checks `v < 0 || v >= c->nvars || lt_owned(c, v) || c->ir->lt_vars[v].untracked` and `from >= 0 && (from == v || from >= c->nvars || !lt_owned(c, from))`; L3515 checks `c->vbrow && c->vbrow[v] >= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 10 of 13 lines of lt_out_borrows ran; not: 3506-3508, 3516.
+
+**Open.**  `from < 0` or `c->borrow[v] == -2` (multi-owner `out borrows`) branches were not exercised.
+
+## `lt_so_at`
+
+- hash: c071ae75db
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Finds the tracked borrowing-struct object index `k` whose frame extent `[so[k].off, so[k].off + so[k].size)` contains `off`, setting `*word` to `(off - so[k].off) >> 2`, or returns `-1`.
+
+**Needs.**
+1. `c`, `c->ir`, and `word` are non-null, and `c->nsobj <= c->ir->lt_nb_sobjs`.
+
+**Checked by.**
+1. `lt_sobj_prepare` (`L3829-3831`) sets `c->nsobj = ir->lt_nb_sobjs` and allocates `c->so_untracked`; callers (`lt_sobj_instr`, `lt_sres_at`, `lt_sobj_prepare`) pass `&w`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 7 lines of lt_so_at ran.
+
+**Open.**  Nothing.
+
+## `lt_so_tpos`
+
+- hash: cb2aee8d38
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the temp position `pos` if `op` is a `TCCIR_VREG_TYPE_TEMP` vreg with `pos < c->nalias`, else `-1`.
+
+**Needs.**
+1. `c` is non-null and `c->nalias` equals the allocated size of `so_tfa`, `so_tld`, `so_tcw` (minus 1).
+
+**Checked by.**
+1. `lt_sobj_prepare` (`L3757-3773`) allocates `c->nalias + 1` elements; L3551 checks `vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || (pos = TCCIR_DECODE_VREG_POSITION(vr)) >= c->nalias`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of lt_so_tpos ran.
+
+**Open.**  Nothing.
+
+## `lt_so_addr`
+
+- hash: b956a57772
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the frame offset that `op`'s value represents (a direct `&local`, `LEA` of local when `first`, or a temp's recorded `c->so_tfa[pos]`), or `LT_NOADDR`.
+
+**Needs.**
+1. `c`, `c->ir`, and `q` are non-null (`q` only dereferenced when `first` is non-zero).
+
+**Checked by.**
+1. L3560-3566 checks `irop_is_none(op)`, `lt_is_addr(op) || (first && lt_lea_of_local(q, op))`, `irop_get_vreg(op) < 0`, `!op.is_lval && irop_get_tag(op) == IROP_TAG_VREG`, and `lt_so_tpos(c, op) >= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 8 lines of lt_so_addr ran; not: 3561.
+
+**Open.**  Nothing.
+
+## `lt_so_mem`
+
+- hash: 3ca9f29677
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the frame offset accessed by lvalue memory operand `op` (direct `STACKOFF` or dereferenced temp via `c->so_tfa[pos]`), or `LT_NOADDR`.
+
+**Needs.**
+1. `c` and `c->ir` are non-null.
+
+**Checked by.**
+1. L3573-3579 checks `irop_is_none(op) || !op.is_lval`, `IROP_TAG_STACKOFF && irop_is_local && irop_get_vreg < 0`, and `IROP_TAG_VREG && lt_so_tpos(c, op) >= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 8 lines of lt_so_mem ran.
+
+**Open.**  Nothing.
+
+## `lt_so_word_ptr`
+
+- hash: 0c884c3b0a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns non-zero iff 32-bit word `w` (`0 <= w < 64`) of borrowing-struct object `k` holds a pointer according to `lt_sobjs[k].pmask`.
+
+**Needs.**
+1. `c` and `c->ir` are non-null and `0 <= k < c->nsobj`.
+
+**Checked by.**
+1. L3584 checks `w >= 0 && w < 64` before shifting `pmask >> w`; callers (`lt_sobj_instr` `L3653, L3669`) pass `k = lt_so_at(...) >= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 2 of 2 lines of lt_so_word_ptr ran.
+
+**Open.**  Nothing.
+
+## `lt_so_set_list`
+
+- hash: 833e38a06d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Assigns borrowing-struct object `k` the list of `n` owner indices `own` (or marks overflow if `n < 0`), recording them in `c->sbset`/`c->sbcnt` during collection and setting row `c->sbrow[k]` in `c->cur`.
+
+**Needs.**
+1. `c` is non-null, `0 <= k < c->nsobj`, and if `n > 0`, `own` has at least `n` entries.
+2. When `c->sbrow && c->sbrow[k] >= 0`, `c->brow_at[r] + c->brow_n[r]` fits in `c->cur + c->bbase` and `brow_own` has `LT_MAX_BOWN` entries per row.
+
+**Checked by.**
+1. L3591-3596 clamps negative `n` to `0` after setting `c->sbcnt[k] = LT_MAX_BOWN + 1`; callers (`lt_sobj_instr`, `lt_sres_at`) pass valid `k` and `own[4]`.
+2. L3600 checks `c->sbrow && c->sbrow[k] >= 0`; `LtCtx` sizes borrower rows and `cur`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 15 of 18 lines of lt_so_set_list ran; not: 3593-3595.
+
+**Open.**  The `n < 0` overflow branch (`L3591-3596`) was not triggered.
+
+## `lt_so_set`
+
+- hash: d7c7ee44ee
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Updates borrowing-struct object `k` to hold owner `o` (in state `ost`) or copy the owners of borrowing-struct object `sk`, recording into `sbset`/`sbcnt` during collection and updating `c->sbrow[k]`.
+
+**Needs.**
+1. `c` is non-null and `0 <= k < c->nsobj`; if `sk >= 0`, `0 <= sk < c->nsobj`.
+
+**Checked by.**
+1. Callers (`lt_sobj_instr` `L3668, L3685, L3699`) pass `k = lt_so_at(...) >= 0` and `sk = so_tld[sp]`, which `lt_sobj_prepare` (`L3854-3855`) sets from `lt_so_at(...) >= 0`.
+2. L3623 and L3632 guard `sk != k`; L3627 bounds `j < n && j < LT_MAX_BOWN`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 13 lines of lt_so_set ran; not: 3625-3629.
+
+**Open.**  Nothing.
+
+## `lt_so_use`
+
+- hash: 73cf6260b7
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Checks borrowing-struct object `k`'s borrower row via `lt_brow_use` when a pointer word of `k` is read or passed to a `keep` parameter at `line`.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `0 <= k < c->nsobj`.
+2. `get_tok_str(c->ir->lt_sobjs[k].tok, NULL)` is safe even if `tok == 0` (anonymous silent temp struct).
+
+**Checked by.**
+1. Callers (`lt_sobj_instr` `L3654, L3697`) pass `k = lt_so_at(...) >= 0`; L3638 checks `c->sbrow && c->sbrow[k] >= 0`.
+2. `lt_sobj_prepare` (`L3824`) sets `o->silent = 1` when `o->tok == 0`, so `lt_brow_use` does not format `name` into a diagnostic (`if (!silent && c->report)`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 4 lines of lt_so_use ran.
+
+**Open.**  Nothing.
+
+## `lt_sres_at`
+
+- hash: aed871ed51
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Applies all inlined borrowing-struct call results scheduled at instruction `i` (`c->sres_first[i] .. c->sres_first[i + 1]`) by mapping their argument owner bindings through `c->bind_owner` into `lt_so_set_list`.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, `0 <= i <= c->n`, and `c->sres_first` has `c->n + 2` entries.
+2. Each `lt_sres` record has `0 <= r[2] <= 4` (since `own` has 4 elements) and `c->bind_owner` is valid for `[0, c->nvars)`.
+
+**Checked by.**
+1. `lt_sobj_prepare` (`L3768-3772`) allocates `c->sres_first` of size `c->n + 2`; `lt_instr` (`L4188-4189`) runs for `0 <= i < c->n`.
+2. L3739-3740 skips `k < 0`; L3742 checks `r[3 + j] >= 0 && r[3 + j] < c->nvars && c->bind_owner[r[3 + j]] >= 0` (`r[2]` is capped at 4 when `lt_sres` is recorded).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 9 of 10 lines of lt_sres_at ran; not: 3740.
+
+**Open.**  Nothing.
+
+## `lt_arg_source`
+
+- hash: cd895aedef
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Identifies the underlying memory source of `restrict`-call argument `op` at instruction `i`, returning `1 + v` (variable or borrowed owner), `-2 - k` (frame object `k`), or `0` when unknown.
+
+**Needs.**
+1. `c`, `c->ir`, and `c->cfg` are non-null, and `0 <= i < c->cfg->num_instrs`.
+2. Within the block-local def chain (`d < 6`), `ix_def` only walks backward in the same basic block (`[from, at)`).
+
+**Checked by.**
+1. L3906 checks `irop_is_none(op)`; L3907 checks `v >= 0 && v < c->nvars`; L3919-3924 bounds `k < ir->frame_obj_count`.
+2. L3913 bounds `d < 6`; L3927 checks `vr < 0 || TCCIR_VREG_TYPE_TEMP`; L3929-3934 checks `j < 0` and limits opcodes to `ASSIGN`, `LEA`, `ADD`, `SUB`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 12 of 29 lines of lt_arg_source ran; not: 3909-3911, 3925-3941.
+
+**Open.**  Variable-backed and borrowed-pointer `restrict` arguments (`L3907-3912`) were not exercised in `probe.yc`.
+
+## `lt_source_name`
+
+- hash: 35587a51da
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the human-readable name for a source key from `lt_arg_source` (`key > 0`: variable name via `lt_name`; `key <= -2`: frame object name formatted into `buf`; else `"the same object"`).
+
+**Needs.**
+1. `c`, `c->ir`, and `buf` are non-null (`size > 0`), and `key <= -2` satisfies `-2 - key < c->ir->frame_obj_count`.
+2. If `key > 0`, `key - 1 < c->nvars + c->npaths`.
+
+**Checked by.**
+1. Caller `lt_restrict_call` (`L3976`) passes `ra[2]` from `lt_arg_source` (which returns `1 + v` with `v < c->nvars`, `-2 - k` with `0 <= k < frame_obj_count`, or `0`) and a 64-byte stack buffer `nb`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  `lt_source_name` is only called when `lt_restrict_call` emits a warning, so it was not executed by the clean probe.
+
+## `lt_restrict_call`
+
+- hash: ebea0769ec
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Checks all recorded arguments in `c->rarg` for `call_id`, warning under `-Wlifetime` whenever a `restrict` parameter shares a non-zero source key with another argument, then compacts `c->rarg` to remove `call_id`'s entries.
+
+**Needs.**
+1. `c` and `call` are non-null, and `c->rarg` holds `4 * c->nrarg` entries.
+2. Recorded parameter indices `ra[1]` and `rb[1]` are in `[0, 32)` before shifting `call->restricts`.
+
+**Checked by.**
+1. `lt_instr` (`L4541-4545`) calls `lt_restrict_call` only when `c->report && c->nrarg && call->restricts`; L3968 skips `ra[2] == 0`.
+2. `lt_instr` (`L4533`) ensures `(k -= call->implicit) >= 0 && k < 32` before recording into `c->rarg`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 14 of 21 lines of lt_restrict_call ran; not: 3976-3981, 3988.
+
+**Open.**  The diagnostic emission branch (`L3977`) was not triggered in the clean probe (non-aliasing buffers).
+
+## `lt_in_clear`
+
+- hash: 7e04d712f9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff instruction `i` falls inside a recorded automatic-object pre-initializer zero-clear range (`lt_istores` entry with `r[2] < 0`), else `0`.
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `c->ir->lt_istores` has `3 * c->ir->lt_nb_istores` entries.
+
+**Checked by.**
+1. L3995 loops `k < c->ir->lt_nb_istores`; `lt_instr` (`L4661`) calls `lt_in_clear` with valid `c` and instruction index `i`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 5 lines of lt_in_clear ran; not: 3998.
+
+**Open.**  Partial initializer zero-clearing of a struct containing a non-`?` pointer (`lt_istores` with `r[2] < 0`) was not specifically verified in IR.
+
+## `lt_init_store`
+
+- hash: ecda913688
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  For a `TCCIR_OP_STORE` at instruction `i` falling within an initializer-store range (`r[2] >= 0`), checks `lt_value_null(c, src1)` and warns with a fix-it note if a possibly-null pointer initializes a non-`?` struct member (`r[2] > 0`) or array element (`r[2] == 0`).
+
+**Needs.**
+1. `c` and `c->ir` are non-null, and `c->ir->lt_istores` has `3 * c->ir->lt_nb_istores` entries.
+2. If `r[2] > 0`, `r[2]` is a valid token id for `get_tok_str`.
+
+**Checked by.**
+1. `lt_instr` (`L4181-4182`) guards `q->op == TCCIR_OP_STORE && ir->lt_nb_istores && c->report && !c->cur_inl`.
+2. `lt_istores` records `r[2]` from the member token (`> 0`) or `0` for array elements.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 15 lines of lt_init_store ran; not: 4011-4015, 4019-4023.
+
+**Open.**  Warning emission (`st & LT_N_NULL` at `L4013` and `L4019`) was not triggered in the clean probe.
+
+## `sc_join`
+
+- hash: 61736f722e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the joined state of all elements and overlapping ranges of class `k` (indices `0..0x7fff`) by calling `sc_join_range(c, st, k, 0, 0x7fff)`.
+
+**Needs.**
+1. All array element indices in class `k` lie within `[0, 0x7fff]` and `k >= 0`.
+
+**Checked by.**
+1. Caller `sc_refresh` passes `k = c->cls[v] >= 0`; `0x7fff` exceeds `IR_LT_MAX_ELEM` / array slot limits (NOTHING enforces `idx <= 0x7fff` inside `sc_join`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 2 of 2 lines of sc_join ran.
+
+**Open.**  nothing
+
+## `sc_trip_start`
+
+- hash: 5d7c5cf514
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Initializes the loop vitem `st[pr->vit]` at the start of an exact loop's trip from either `st[pr->rng]` (plus other overlapping ranges) when `pr->exact == 2 && st[pr->rng]`, or `sc_join_range(c, st, k, pr->lo, pr->hi)` otherwise.
+
+**Needs.**
+1. `c != NULL`, `st != NULL`, `pr != NULL`, with `pr->exact != 0`, `c->nslot <= pr->vit < c->nslot + c->nvit`, and `c->cls[pr->vit] >= 0`.
+2. If `pr->exact == 2`, `pr->rng` is a valid state index in `[0, c->ni)`.
+
+**Checked by.**
+1. Callers (`sc_index_written` L11758, `sc_loop_edge` L11774) check `pr->exact` before calling `sc_trip_start`.
+2. `tcc_ir_slot_check` (`L12771-12794`) assigns `pr->rng` in `[0, c->ni)` for every `exact == 2` pair.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 9 of 10 lines of sc_trip_start ran; not: 11696.
+
+**Open.**  nothing
+
+## `sc_flush`
+
+- hash: 184d705158
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Propagates a modified vitem state `s` (when `(s & SC_STBITS) && (s & SC_VIA)`) into every constant slot `x` of `v`'s class `k` whose `SC_STBITS` would change, setting `SC_VIA | SC_VAGUE` and copying `move_drop`.
+
+**Needs.**
+1. `c != NULL`, `st != NULL`, `0 <= v < c->ni`, and `c->cls[v] >= 0`.
+2. Calling `sc_flush` only when `v` has been modified since refresh (`s & SC_VIA`).
+
+**Checked by.**
+1. L11709 guards on `(s & SC_STBITS) && (s & SC_VIA)`; L11712 checks `c->cls[x] == k`.
+2. Callers (`sc_const_elem`, `sc_index_written`, `sc_loop_edge`, `sc_leak_point`) pass vitems or `pr->vit` with `c->cls[v] >= 0` (note `sc_leak_point` L11872 calls `sc_flush` unconditionally, relying on L11709 to return if `!(s & SC_VIA)`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 9 of 9 lines of sc_flush ran.
+
+**Open.**  nothing
+
+## `sc_refresh`
+
+- hash: f7a7fed197
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resets vitem `v`'s state `st[v]` to `sc_join(c, st, c->cls[v])` and, if `st[v] & SC_MOVED`, copies `move_drop` from the first `SC_MOVED` slot or `exact == 2` range in class `k`.
+
+**Needs.**
+1. `c != NULL`, `st != NULL`, `c->nslot <= v < c->nslot + c->nvit`, and `c->cls[v] >= 0`.
+
+**Checked by.**
+1. Callers (`sc_const_elem`, `sc_access`, `sc_index_written`, `sc_loop_edge`) only pass vitems from `c->nslot .. c->nslot + c->nvit - 1`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 12 of 12 lines of sc_refresh ran.
+
+**Open.**  Branch L11733–11738 (`move_drop` copied from an `exact == 2` range when no constant slot has `SC_MOVED`) was not exercised by a variable-bound move loop followed by another vitem refresh.
+
+## `sc_index_written`
+
+- hash: 8d2fa3f219
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  When instruction `i` defines vreg `v`, updates every tracked vitem indexed by `v`: if `i` is a summarised loop's step (`pr->step == i`), saves `c->cur[x]` into `c->cur[pr->res]`, refreshes `x`, and restarts the trip (`sc_trip_start`); otherwise flushes and refreshes `x`.
+
+**Needs.**
+1. `c != NULL`, `c->nvit > 0`, and `0 <= i < c->n`.
+2. Every `pr->step` in `c->pair` corresponds to the single step instruction of a loop whose body modifies `v` nowhere else.
+
+**Checked by.**
+1. `sc_block` (`L12105-12106`) calls `sc_index_written` only when `c->nvit && !irop_is_none(dest) && irop_dest_defines_vreg(dest)`.
+2. `sc_find_loops` (`L12286-12299`) rejects any loop where `iv` is written at any instruction other than `s`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 14 of 14 lines of sc_index_written ran.
+
+**Open.**  Non-loop write to an index variable (`p == c->npair` at L11756) can be exercised by writing `i = 0` outside a summarised loop; in `probe.yc`, `i` and `j` are read-only parameters in `sc_test_guards_and_vitems`, so L11756 was not hit directly there.
+
+## `sc_loop_edge`
+
+- hash: 159eccae34
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Updates loop-related states on CFG edge `b -> t` (`t == -1` on function exit): initializes `pr->res` and `pr->vit` on entry to loop header `pr->hb`, summarizes `pr->res` into `pr->rng` (`exact == 2`) or constant slots (`exact == 1`) on the normal exit `hb -> exit_b`, or flushes `pr->res | st[v]` on any other exit from the loop.
+
+**Needs.**
+1. `c != NULL`, `st != NULL`, `0 <= b < c->cfg->num_blocks`, and `t` is `-1` or `< c->cfg->num_blocks`.
+2. For `exact == 1` (`L11805`), `r == 0` (header's zero-trip exit before any iteration) can safely clear `st[x]` to `0` because `pr->lo <= pr->hi` ensures at least one trip executes and joins back in.
+3. For `exact == 2`, `b == pr->hb && t == pr->exit_b` only takes effect on `st[pr->rng]` when `r & SC_VIA` (trips that wrote nothing leave `st[pr->rng]` untouched).
+
+**Checked by.**
+1. Caller `sc_block` (`L12175-12186`) passes `b`, `bb->succs[s]` or `-1`, and `out + s * c->ni`.
+2. `sc_find_loops` (`L12413`) requires `lo <= hi` for `exact == 1` and checks that `hb -> e` is the only exit (`L12364-12377`).
+3. L11787 checks `if (r & SC_VIA)`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 39 of 41 lines of sc_loop_edge ran; not: 11818-11819.
+
+**Open.**  Early/abnormal loop exits (`t < 0 || !pr->blk[t]` with `!(b == pr->hb && t == pr->exit_b)`, L11816–11820) were not included in `probe.yc`.
+
+## `sc_sel`
+
+- hash: 831fc56711
+- status: draft
+- report: slot-return-in-block-leak-missed.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if item `x`'s scope ends at instruction `sel` (when `sel >= 0`, `c->end[x] == sel`) or lasts to the end of the function (when `sel < 0`, `c->end[x] < 0 || c->end[x] >= c->n`).
+
+**Needs.**
+1. `c != NULL` and `0 <= x < c->ni`.
+2. Early exits from inner scopes (`return`, `break`, `goto` out of a block) are also checked, not only `sel < 0` or falling through `c->end[x]`.
+
+**Checked by.**
+1. Callers (`sc_leak_point` L11841, L11853, L11868, L11877) iterate over valid indices `0 <= x < c->ni` / `pr->vit`.
+2. NOTHING: `return`/`break`/`goto` inside an inner block passes `sel = -1`, skipping inner-block items whose `0 <= c->end[x] < c->n` (`slot-return-in-block-leak-missed.md`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 2 of 2 lines of sc_sel ran.
+
+**Open.**  See `slot-return-in-block-leak-missed.md` for inner-scope items missed on early `return`/`break`/`goto`.
+
+## `sc_leak_point`
+
+- hash: ce9a42f4c2
+- status: draft
+- report: slot-return-in-block-leak-missed.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Flushes loop results and checks for leaks among all ranges, vitems, and constant slots whose scope matches `sel` at `line` (`where`), resetting their state when `reset` is non-zero.
+
+**Needs.**
+1. `c != NULL`, `where != NULL`, `c->cur` has length `>= c->ni`, and `c->ldone` has length `>= c->nslot`.
+2. Every exit from an item's scope invokes `sc_leak_point` with a matching `sel` (not missed on `return`/`break`/`goto` out of a block).
+3. For `exact == 2` ranges (`L11855-11861`), `c->cls[pr->vit]` is in `[0, c->nslot)` so `c->ldone[k]` is in bounds.
+
+**Checked by.**
+1. `tcc_ir_slot_check` allocates `c.ldone` of size `nslot + 1` and `c.cur` of size `c.ni + 1`.
+2. NOTHING for early exits from inner scopes (`slot-return-in-block-leak-missed.md`).
+3. `sc_make_vitem` sets `c->cls[pr->vit] = e0` with `0 <= e0 < nslot`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 23 of 31 lines of sc_leak_point ran; not: 11843-11844, 11856-11859, 11863, 11871, 11874.
+
+**Open.**  Warning emission (`L11859`) for a leaked `exact == 2` range was not triggered by the leak-free `probe.yc`; see `slot-return-in-block-leak-missed.md` for early exits from inner blocks.
+
+## `sc_bound_root`
+
+- hash: 7f21d298c2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Traces a variable loop bound `v` back through up to 4 single-definition `ASSIGN`/`LOAD` copies to return the parameter vreg whose value is invariant across loops, or `0` if `v` is address-taken, multiply defined, or modified.
+
+**Needs.**
+1. `ir != NULL`, `0 <= n <= ir->next_instruction_index`, and `v >= 0` is a valid vreg.
+2. Copy chains of depth `<= 4` from an unmodified parameter cover the variable bounds that should share a range.
+
+**Checked by.**
+1. Caller `sc_find_loops` (`L12402`) passes `ir`, `c->n`, and `bv` from `ix_var >= 0`.
+2. L12205 checks `!lt_vreg_addrtaken(ir, v)`; L12214–12224 checks `PARAM` with `nd == 0`, or `VAR` with `nd == 1`, `ASSIGN`/`LOAD`, and non-addr `VAR`/`PARAM` source; depth > 4 conservatively returns `0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 18 of 22 lines of sc_bound_root ran; not: 12217, 12220, 12224-12226.
+
+**Open.**  nothing
+
+## `sc_make_vitem`
+
+- hash: c12bdc9b20
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Finds or allocates (when `ix` has a source name and `c->nvit < SC_MAX_VIT`) the vitem slot for array class `e0` indexed by `ix + dl`, returning its index or `-1`.
+
+**Needs.**
+1. `c != NULL`, `0 <= e0 < nslot`, `c->it` has capacity `>= nslot + SC_MAX_VIT`, and `c->it[e0].pre <= c->it[e0].suf <= strlen(c->it[e0].name)`.
+2. Callers handle `-1` (when `ix_name` is 0 or `c->nvit == SC_MAX_VIT`) by marking the local untracked (`SC_ESCAPE`).
+
+**Checked by.**
+1. Callers (`tcc_ir_slot_check` L12583, L12694) pass `e0` found in `0..nslot-1` and allocate `cap = nslot + SC_MAX_VIT + 2 * SC_MAX_PAIR + 1`; `c->it[e0]` is built by the frontend with valid `pre`/`suf`.
+2. `tcc_ir_slot_check` (`L12583-12584`, `L12598`) triggers `SC_ESCAPE` on `< 0` when indexing memory; L12694 leaves `escape = 1` and triggers `SC_ESCAPE` at L12714.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 19 of 19 lines of sc_make_vitem ran.
+
+**Open.**  `SC_MAX_VIT` (16) overflow path was not exercised.
+
+## `sc_escape_said`
+
+- hash: 5de740e926
+- status: draft
+- report: slot-address-to-variable-unfollowed.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Emits a once-per-local `-Wlifetime` warning that item `x`'s local is reached in a way the check does not follow, extracting the root variable name before `[` or `.`.
+
+**Needs.**
+1. `c != NULL`, `0 <= x < c->nslot`, and `c->it[x].name` is NUL-terminated.
+2. Callers mark `c->untracked` after calling `sc_escape_said` (L12528–12529) and invoke it for all escape paths, not only variable-index escapes.
+
+**Checked by.**
+1. `SC_ESCAPE` macro (`L12524-12530`) iterates `x_ < nslot`.
+2. NOTHING for escapes where `say` is 0 (e.g. local's address copied to a variable or stored, see `slot-address-to-variable-unfollowed.md`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  `sc_escape_said` is not exercised at runtime by `probe.yc` because `probe.yc` avoids unfollowed index expressions (`a[i * 2]`) and escaping element addresses; see `slot-address-to-variable-unfollowed.md`.
+
+## `tcc_ir_note_tagged`
+
+- hash: 0cb00e6293
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Appends an `IRTagNote` recording a tagged-union member access (`kind`, `vr`, `off`, `sym`, `tu`, `m`, `line`) at `ir->next_instruction_index` to `ir->tag_notes`.
+
+**Needs.**
+1. `ir != NULL` and `ir->tag_notes` / `ir->nb_tag_notes` are initialized (zero/NULL initially).
+
+**Checked by.**
+1. Caller (`unary.c:817-823`) passes `tcc_state->ir`; `lt_grow` handles initial NULL / power-of-two reallocations.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 7 lines of tcc_ir_note_tagged ran.
+
+**Open.**  Global tagged-union access (`kind == 2`, `sym != NULL`) was not included in `probe.yc`.
+
+## `tg_def`
+
+- hash: fa4f2f6e25
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the instruction index defining temporary vreg `vr` in `[max(from, at - IX_REACH), at)`, or falls back to its unique function-wide definition `tg_tdef[pos]` if it has one (`-1` otherwise).
+
+**Needs.**
+1. `ir != NULL`, `vr >= 0` is a `TCCIR_VREG_TYPE_TEMP`, and `tg_tdef` / `tg_ntdef` have been initialized by `tcc_ir_tag_check`.
+2. If `tg_tdef[pos] >= 0`, that unique definition dominates the use at `at`.
+
+**Checked by.**
+1. Caller `tg_vreg_addr` (`L12959-12964`) checks `TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP` before calling `tg_def`, and `tcc_ir_tag_check` (`L13412-13438`) initializes `tg_tdef`/`tg_ntdef`.
+2. `tg_tdef[p]` is only non-negative when `vr` has a single definition in the entire function (`L13434`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 6 lines of tg_def ran.
+
+**Open.**  Cross-block `tg_tdef` fallback (when `ix_def` returns `-1`) was not specifically isolated, though `switch (w->k)` may exercise it depending on IR layout.
+
+## `tg_same_base`
+
+- hash: 60fa333329
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if two `TgKey` descriptors `a` and `b` have the same `kind`, `id`, and `sym`, else 0.
+
+**Needs.**
+1. `a != NULL` and `b != NULL`.
+2. Distinct symbols represent distinct objects (no symbol aliasing).
+
+**Checked by.**
+1. Callers (`tg_find`, `tg_forget_base`, `tg_item_at`, `tg_instr`) pass valid `TgKey *` pointers.
+2. NOTHING for aliased global symbols (exposed to `alias-symbol` bug class).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 2 of 2 lines of tg_same_base ran.
+
+**Open.**  Aliased global symbols (`alias-symbol`) were not tested.
+
+## `tg_mem`
+
+- hash: 2797f9b236
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves a memory lvalue operand `op` at instruction `i` into its `TgKey` `*k` by stripping `is_lval` and calling `tg_vreg_addr` from the enclosing block start.
+
+**Needs.**
+1. `ir != NULL`, `cfg != NULL`, `k != NULL`, and `0 <= i < ir->next_instruction_index`.
+
+**Checked by.**
+1. L13002 returns 0 if `irop_is_none(op) || !op.is_lval`; callers (`tg_value_key`, `tg_value_item`, `tg_instr`, `tcc_ir_tag_check`) pass valid instruction indices `i` in `[0, n)`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 6 lines of tg_mem ran.
+
+**Open.**  nothing
+
+## `tg_addr`
+
+- hash: c419ce53f3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves a non-lvalue address operand `op` at instruction `i` into its `TgKey` `*k` via `tg_vreg_addr` from the enclosing block start.
+
+**Needs.**
+1. `ir != NULL`, `cfg != NULL`, `k != NULL`, and `0 <= i < ir->next_instruction_index`.
+
+**Checked by.**
+1. L13012 returns 0 if `irop_is_none(op) || op.is_lval`; caller `tg_instr` (`L13295`) passes valid `i` from block walk.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 3 of 4 lines of tg_addr ran; not: 13013.
+
+**Open.**  nothing
+
+## `tg_released`
+
+- hash: 64da56b5d0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Marks owned item `it` (`key * YASC_TAG_MAXOWN + item + 1`) of a tagged union as no longer owning (`TG_OWN` cleared) and released (`TG_REL` set) in state `st`.
+
+**Needs.**
+1. `t != NULL`, `st != NULL`, `it >= 1`, `(it - 1) / YASC_TAG_MAXOWN < t->nkeys`, and `(it - 1) % YASC_TAG_MAXOWN < 32`.
+
+**Checked by.**
+1. Callers (`tg_instr` L13292–13294, L13311–13313) guard on `it != 0` from `tg_value_item`, which only returns `x * YASC_TAG_MAXOWN + item + 1` with `0 <= x < t->nkeys` and `0 <= item < y->nown <= YASC_TAG_MAXOWN`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 6 lines of tg_released ran.
+
+**Open.**  nothing
+
+## `tg_find`
+
+- hash: 6db47d36be
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the tag key index in `t->keys[0 .. t->nkeys - 1]` matching `k` (`tg_same_base` and `off == k->off`), or `-1` if not found.
+
+**Needs.**
+1. `t` and `k` are non-null, and `t->keys` has at least `t->nkeys` entries.
+
+**Checked by.**
+1. `tcc_ir_tag_check` allocates `t.keys` of size `nn >= t.nkeys`; callers (`tg_value_key`, `tg_instr`, `tcc_ir_tag_check`) pass valid `k`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of tg_find ran.
+
+**Open.**  Nothing.
+
+## `tg_bit`
+
+- hash: c075de6632
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the single bit `1u << i` for named tag value `v` in `yasc_tagged[tu]`, or `YASC_TAG_OTHER` if `v` is not one of the union's named `when(...)` values.
+
+**Needs.**
+1. `0 <= tu < yasc_ntagged`, and `yasc_tagged[tu].nvals <= YASC_TAG_MAXVALS` (`< 32`).
+
+**Checked by.**
+1. `yasc_tagged_when` (`struct.c:773`) caps `nvals < YASC_TAG_MAXVALS`; `tg_where` (`L13131`) and `tg_instr` (`L13349`) pass `no->tu` / `t->ktu[j]`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 6 lines of tg_bit ran; not: 13067.
+
+**Open.**  Nothing.
+
+## `tg_negate`
+
+- hash: 76943033e5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the logical complement of comparison token `cond` (`TOK_EQ`/`TOK_NE`, signed/unsigned `<`/`<=`/`>`/`>=`), or `0` for unrecognized codes.
+
+**Needs.**
+1. None beyond valid token code `cond`.
+
+**Checked by.**
+1. `tg_where` (`L13113`) handles `cond == 0` by returning `~0u` (unknown/all values).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 13 lines of tg_negate ran; not: 13076-13085.
+
+**Open.**  Nothing.
+
+## `tg_holds`
+
+- hash: e725a4e277
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Evaluates `x COND c` as 32-bit unsigned (for `EQ`, `NE`, `ULT`, `UGE`, `ULE`, `UGT`) or 32-bit signed (for `LT`, `GE`, `LE`, `GT`), returning `1` for unrecognized `cond`.
+
+**Needs.**
+1. Tag values fit in 32-bit `int32_t`/`uint32_t` (matching `yasc_tagged_resolve` which restricts tags to integer/enum members).
+
+**Checked by.**
+1. `yasc_tagged_resolve` (`struct.c:848`) enforces integer/enum tag members; L13105 conservatively returns `1` on unknown `cond`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 15 lines of tg_holds ran; not: 13096-13105.
+
+**Open.**  Nothing.
+
+## `tg_where`
+
+- hash: 4133dde50a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Computes the bitmask of `yasc_tagged[tu]` values (including `YASC_TAG_OTHER` unless all satisfying values lie in a small `0..64` named range) consistent with `tag COND c`.
+
+**Needs.**
+1. `0 <= tu < yasc_ntagged`.
+2. Any unnamed integer value satisfying `tag COND c` causes `YASC_TAG_OTHER` to be set (conservative over-approximation).
+
+**Checked by.**
+1. `tcc_ir_tag_check` (`L13614`) passes `t.ktu[key]` from valid `IRTagNote.tu`.
+2. L13115-13133 sets named bits via `tg_holds`, and returns `m | YASC_TAG_OTHER` unless `cond` is `EQ`/`ULT`/`ULE` over a range `[lo, hi]` with `hi - lo <= 64` where every integer is a named value (`(uint32_t)c` safely falls back to `YASC_TAG_OTHER` for negative `c`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 17 of 22 lines of tg_where ran; not: 13114, 13123-13125, 13129, 13132.
+
+**Open.**  Nothing.
+
+## `tg_vl`
+
+- hash: 3dc8e75d2b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the index in `t->vl[0 .. t->nvl - 1]` matching vreg `vr` (a local or dispatch temp holding a copied tag), or `-1` if absent.
+
+**Needs.**
+1. `t` is non-null, and if `t->nvl > 0`, `t->vl` has `t->nvl` entries.
+
+**Checked by.**
+1. `tcc_ir_tag_check` (`L13518-13535`) grows `t.vl` on each addition; `tg_value_key` and `tg_instr` pass `t` after `t.vl` is built.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of tg_vl ran.
+
+**Open.**  Nothing.
+
+## `tg_value_key`
+
+- hash: f35d26528e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the tag key index whose value `op` holds at instruction `i` (from copied-tag tracking `t->vl`, a direct memory read `tg_mem`, or precomputed temp map `t->tkey`), or `-1` if unknown.
+
+**Needs.**
+1. `t`, `t->ir`, `t->cfg`, and `st` are non-null, `st` has at least `t->nkeys + t->nvl` entries, and `0 <= i < t->cfg->num_instrs`.
+
+**Checked by.**
+1. L13148-13170 checks `irop_is_none(op)`, `vr >= 0`, `op.is_lval`, `TCCIR_DECODE_VREG_TYPE(vr)`, `j >= 0 && st[t->nkeys + j]`, and `p < t->ntemp`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 10 of 18 lines of tg_value_key ran; not: 13149, 13162-13170.
+
+**Open.**  Nothing.
+
+## `tg_unknown`
+
+- hash: cbf2ea7414
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resets tag key `x` in `st` to unknown (`~0u`), marks all owned items of `x` as possibly owning and none released, and invalidates all `t->vl` locals/temps currently linked to `x`.
+
+**Needs.**
+1. `t` and `st` are non-null, `0 <= x < t->nkeys`, and `st` has size at least `2 * t->nkeys + t->nvl + t->nkeys` (`rel0 + t->nkeys`).
+
+**Checked by.**
+1. `tcc_ir_tag_check` (`L13560-13563`) sizes `cur`/`in`/`edge` to `rel0 + t.nkeys`; callers (`tg_forget_base`, `tg_instr`) pass `0 <= x < t->nkeys`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 8 lines of tg_unknown ran.
+
+**Open.**  Nothing.
+
+## `tg_forget_base`
+
+- hash: 30d3c9dc0a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Marks every tag key in `t` sharing `base` (`tg_same_base`) as unknown in `st` via `tg_unknown`.
+
+**Needs.**
+1. `t`, `st`, and `base` are non-null, and `st` satisfies `tg_unknown`'s sizing.
+
+**Checked by.**
+1. Callers (`tg_instr` `L13296, L13324`) pass `&k` on stack and valid `t`/`st`; L13188 loops `0 <= i < t->nkeys`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 5 lines of tg_forget_base ran; not: 13190.
+
+**Open.**  `tg_forget_base` on base pointer reassignment or non-`keep` call was not triggered in `test_tg_union`.
+
+## `tg_live_own`
+
+- hash: 23038fe921
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the bitmask of owned members `k` of tag key `x` that may still own memory (`TG_OWN`) and whose variant `y->own_mask[k]` overlaps the active tag mask `st[x]`.
+
+**Needs.**
+1. `t` and `st` are non-null, `0 <= x < t->nkeys`, `0 <= t->ktu[x] < yasc_ntagged`, and `y->nown <= 32`.
+
+**Checked by.**
+1. `yasc_tagged_owned` (`struct.c:805`) caps `y->nown <= YASC_TAG_MAXOWN`; callers (`tg_instr` `L13343, L13354`) pass `0 <= j < t->nkeys`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 7 lines of tg_live_own ran; not: 13200.
+
+**Open.**  Nothing.
+
+## `tg_item_at`
+
+- hash: 96e15d292e
+- status: draft
+- report: lifetime-tagged-union-same-offset-owned-variants.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Searches `t->keys[0 .. t->nkeys - 1]` for an owned member matching `k`'s base and offset (`t->keys[x].off - y->tag_rel + y->own_off[j] == k->off`), returning key index `x` and setting `*item = j`, or `-1`.
+
+**Needs.**
+1. `t`, `k`, and `item` are non-null.
+2. When multiple variants in the same tagged union have owned members at the same offset (`y->own_off[0] == y->own_off[1]`), `tg_item_at` must distinguish which variant/member is accessed rather than always returning the first offset match (`j = 0`).
+
+**Checked by.**
+1. Callers (`tg_value_item` `L13227`, `tg_instr` `L13351`) pass valid `t`, `&k`, `&item`.
+2. NOTHING (`L13212-13214` compares only `off`, causing missed dangling-member errors, missed leaks, and false-positive errors on second-variant owned members at the same union offset; verified with `test_tg.yc` and `test_tg2.yc`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 9 of 9 lines of tg_item_at ran.
+
+**Open.**  See findings report: `tg_item_at` misattributes accesses/writes/releases of any second+ owned variant sharing an offset with an earlier owned variant.
+
+## `tg_value_item`
+
+- hash: ec8d85c18c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the encoded owned-item identifier (`x * YASC_TAG_MAXOWN + item + 1`) that `op` at instruction `i` was read from (directly via `tg_mem`+`tg_item_at`, or via `t->titem[p]`), or `0` if none.
+
+**Needs.**
+1. `t`, `t->ir`, and `t->cfg` are non-null, and `0 <= i < t->cfg->num_instrs`.
+2. `tg_item_at` returns the accurate `item` when multiple variants share an offset.
+
+**Checked by.**
+1. L13224-13232 checks `irop_is_none(op)`, `op.is_lval`, `vr < 0`, `TCCIR_VREG_TYPE_TEMP`, `!t->titem`, `p < t->ntemp`, and `t->titem[p] > 0`.
+2. NOTHING (inherits `tg_item_at`'s offset-only collision bug when two owned variants share an offset).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 9 of 10 lines of tg_value_item ran; not: 13225.
+
+**Open.**  Same offset-collision limitation from `tg_item_at` (`test_tg.yc`).
+
+## `tg_own_said`
+
+- hash: 16fe8c342e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Emits a `-Wlifetime` warning using `fmt` at `line` for each owned item bit `k` set in `live` of tag key `x`, formatting `y->own_name[k]` and `get_tok_str(y->tag_tok, NULL)`, when `t->report` is non-zero.
+
+**Needs.**
+1. `t` and `fmt` are non-null, `0 <= x < t->nkeys`, `0 <= t->ktu[x] < yasc_ntagged`, and `fmt` expects `(int line, const char *own_name, const char *tag_name)`.
+
+**Checked by.**
+1. L13238 checks `if (!t->report) return;`; callers (`tg_exit` `L13258`, `tg_instr` `L13343, L13354`) pass valid `x`, `y->nown`-bounded `live` masks, and matching 3-specifier format strings.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 7 lines of tg_own_said ran; not: 13242.
+
+**Open.**  Warning emission (`live >> k & 1` at `L13241`) was not triggered in the clean probe.
+
+## `sc_leak_ex`
+
+- hash: b9481b32d0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Emits a `-Wlifetime` leak diagnostic for tracked item `x` at `line` (`where`), aggregating variable-index and multi-index array classes once per `c->lgen` when `agg` is non-zero.
+
+**Needs.**
+1. `c` is non-null, `0 <= x < c->ni`, and `c->cur`, `c->it`, `c->cls`, `c->untracked`, `c->kind` are valid for `x`.
+2. If `c->kind[x] == SC_K_VIT || ((full & SC_VIA) && k >= 0 && agg)`, `k` (`c->cls[x]`) must be `0 <= k < c->nslot` so `c->multi[k]` and `c->ldone[k]` are in bounds.
+3. For a variable-indexed class (`c->kind[x] != SC_K_VIT`, `(full & SC_VIA) && k >= 0 && agg`, `!own_name`), `sc_first_vit(c, k)` must find a valid vitem (`>= 0`).
+4. `name` and `sc_what(c, x)` are non-null NUL-terminated strings.
+
+**Checked by.**
+1. Callers (`sc_leak`, `sc_leak_point`) pass `x` in `[0, c->ni)`; L11417 skips `c->kind[x] == SC_K_RES`.
+2. L11421 checks `k >= 0` on the non-`SC_K_VIT` branch; for `SC_K_VIT`, `sc_make_vitem` sets `cls[w] = e0` with `0 <= e0 < nslot`.
+3. L11438–11440 checks `if (v < 0) return;`.
+4. `c->it[x].name` is populated in `tcc_ir_slot_check` / `sc_make_vitem`; `sc_what` always returns a string literal.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 25 lines of sc_leak_ex ran; not: 11419-11421, 11425-11442, 11445-11447.
+
+**Open.**  Diagnostic emission (`L11447`) and `own_name` aggregation were not triggered because `probe.yc` is leak-free.
+
+## `sc_leak`
+
+- hash: 31f3c23aaa
+- status: draft
+- report: lifetime-out-param-member-address-writes-every-item.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Calls `sc_leak_ex(c, x, line, where, 0)` to report an immediate (non-aggregated) leak of item `x` at `line`.
+
+**Needs.**
+1. All preconditions of `sc_leak_ex` with `agg = 0`.
+2. Caller `sc_block` (`outown_out` branch) only passes items actually at the target address when `&local.member` is passed to an out-parameter.
+
+**Checked by.**
+1. L11453 delegates directly to `sc_leak_ex`.
+2. NOTHING: `sc_block` (`lifetime.c:11986-11992`) passes every item of the local's frame object when `sc_addr` succeeds (`lifetime-out-param-member-address-writes-every-item.md`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 3 of 3 lines of sc_leak ran.
+
+**Open.**  See `lifetime-out-param-member-address-writes-every-item.md`.
+
+## `sc_use`
+
+- hash: b6ba435c45
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Emits a `-Wlifetime` use-after-move or use-after-free/release warning if item `x` may have been moved (`SC_MOVED`) and is not masked by `SC_VAGUE`.
+
+**Needs.**
+1. `c != NULL`, `0 <= x < c->ni`, and `c->cur`, `c->it`, `c->move_drop` are valid at `x`.
+2. `c->it[x].name` and `sc_freed(c, x)` are valid strings.
+
+**Checked by.**
+1. Callers (`sc_move`, `sc_self_arg`, `sc_block`) pass valid item indices `0 <= x < c->ni`.
+2. `c->it[x].name` is initialized by slot setup; `sc_freed` returns `"released"` or `"freed"`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 6 lines of sc_use ran; not: 11460-11461.
+
+**Open.**  The warning-emission branch (`st & SC_MOVED`) was not triggered by the clean `probe.yc`.
+
+## `sc_guard_var`
+
+- hash: f53eabb802
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 and stores the vreg into `*v` when `op` is the value (not address) of an integer local variable or parameter whose address is not taken; otherwise returns 0.
+
+**Needs.**
+1. `ir != NULL` and `v != NULL`.
+2. `op` is not a `volatile` variable whose value could change between guard and use.
+
+**Checked by.**
+1. Caller `sc_find_guards` (`L11495-11496`) passes `c->ir` and local `&va`/`&vb`.
+2. L11468 checks `!irop_is_none(op)`, `irop_is_vreg_value(op)`, `!lt_is_addr(op)`, `*v >= 0`; L11471 checks `VAR`/`PARAM` and `!lt_vreg_addrtaken(ir, *v)` (no volatile check: NOTHING).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 5 lines of sc_guard_var ran; not: 11469.
+
+**Open.**  `volatile` non-addrtaken guard variable behavior was not checked.
+
+## `sc_find_guards`
+
+- hash: 46dd780339
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Scans CFG blocks ending in `CMP va, vb` followed by `JUMPIF ==`/`!=` to record `(va, vb, target_block)` triples in `c->dg` where `va != vb` holds throughout `target_block`'s dominated region without either variable being written.
+
+**Needs.**
+1. `c->ir` and `c->cfg` are valid, `c->n` equals `ir->next_instruction_index`, and `c->cfg->instr_to_block` maps `[0, c->n)`.
+2. `target_block` (`s`) has no hidden CFG entries (computed goto `&&l`, `asm goto`) not counted in `num_preds`.
+
+**Checked by.**
+1. L11489–11518 checks `num_succs == 2`, `JUMPIF`/`CMP`, `num_preds == 1`, and no writes to `va`/`vb` in dominated blocks.
+2. NOTHING beyond `num_preds == 1` (exposed to `hidden-entry`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 38 of 40 lines of sc_find_guards ran; not: 11504, 11518.
+
+**Open.**  Hidden CFG entries and `TOK_EQ` early-return guard form were not probed separately.
+
+## `sc_distinct`
+
+- hash: 94f4a20652
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if any recorded `(i, j, s)` guard in `c->dg` has its guard-target block `s` dominating the current instruction's block `c->cfg->instr_to_block[c->at]`, else returns 0.
+
+**Needs.**
+1. `0 <= c->at < c->n` and dominators were computed when `c->ndg > 0`.
+
+**Checked by.**
+1. `sc_block` sets `c->at = i` in range; `sc_find_guards` (`L11506`) computes dominators before appending to `c->dg`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 7 lines of sc_distinct ran; not: 11532-11533.
+
+**Open.**  nothing
+
+## `sc_move`
+
+- hash: 6fe7388b76
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Marks item `x` as `SC_MOVED` (recording `line` and `drop`, and `SC_VIA` for vitems), reporting use-after-move or double-free if already moved, and conservatively marks possibly-aliasing vitems `w` of the same class as `SC_MOVED`.
+
+**Needs.**
+1. `c != NULL`, `0 <= x < c->ni`, and `c->cur`, `c->kind`, `c->it`, `c->cls`, `c->vivr`, `c->vdelta`, `c->move_line`, `c->move_drop` are allocated.
+2. When `c->kind[x] == SC_K_VIT`, `c->nslot + c->nvit <= c->ni` and `c->at` is valid for `sc_distinct`.
+
+**Checked by.**
+1. Callers (`sc_self_arg`, `sc_block`) pass valid item indices `x`.
+2. `tcc_ir_slot_check` sets `c->ni >= nslot + nvit` and `sc_block` sets `c->at = i`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 15 of 18 lines of sc_move ran; not: 11542-11543, 11546.
+
+**Open.**  Diagnostic emission (`L11542-11546`) and non-distinct aliasing propagation (`L11561-11565`) were not triggered by the clean `probe.yc`.
+
+## `sc_handed`
+
+- hash: 2ae856c389
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Checks an owned member `x` of a local struct handed to a method's `self` parameter (`call`), warning if it is moved/freed (when `!drop`, returning 1) or uninitialized (when `!(st & SC_MOVED)`, returning 0).
+
+**Needs.**
+1. `c != NULL`, `0 <= x < c->ni`, `call != NULL`, and `c->cur`, `c->it`, `c->move_drop` are valid at `x`.
+2. Caller `sc_self_arg` handles `drop == 1` via `sc_move`.
+
+**Checked by.**
+1. `sc_self_arg` passes valid `x` and non-null `call`.
+2. L11578 skips the moved warning when `drop` is 1; `sc_self_arg` (`L11610-11611`) calls `sc_move(c, x, 1, line)`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 15 lines of sc_handed ran; not: 11580-11584, 11587-11588.
+
+**Open.**  Warning branches (`L11578-11589`) were not triggered by the valid `probe.yc`.
+
+## `sc_self_arg`
+
+- hash: 46d856a245
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Updates every tracked item `x` inside the local object containing frame offset `off` when `&local` is passed as `self` (`sk == 3` drop, `2` const view, `1` mutable view) to `call` at `line`.
+
+**Needs.**
+1. `c != NULL`, `call != NULL`, and `sk` is 1, 2, or 3.
+
+**Checked by.**
+1. Callers (`sc_block` L11923, L11973) pass valid `sk` (1, 2, or 3) and `&fake`/`call`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 18 of 21 lines of sc_self_arg ran; not: 11605-11606, 11615.
+
+**Open.**  `LTV_OBJECT` branch (`L11603-11607`) was not included in `probe.yc`.
+
+## `sc_null_said`
+
+- hash: 159d02aab4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns non-zero when item `x` may be null/invalid (`SC_N_NULL`), has not been moved (`!(cur[x] & SC_MOVED)`), and is not a vague item that may also be set (`!((cur[x] & SC_VAGUE) && (cur[x] & SC_N_SET))`).
+
+**Needs.**
+1. `c != NULL` and `0 <= x < c->ni`.
+
+**Checked by.**
+1. Callers (`sc_block` L11948, L12064) check `x >= 0` before calling `sc_null_said`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 2 of 2 lines of sc_null_said ran.
+
+**Open.**  nothing
+
+## `sc_ranges`
+
+- hash: b8db41cdfd
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the bitwise OR of states (excluding `SC_VIA`) across all variable-bound (`exact == 2`) loop range entries in class `k` overlapping `[lo, hi]`, skipping `except`.
+
+**Needs.**
+1. `c != NULL`, `st != NULL`, and `pr->rng < c->ni`, `0 <= pr->vit < c->ni` for all `exact == 2` pairs.
+
+**Checked by.**
+1. `tcc_ir_slot_check` (`L12761-12795`) allocates `pr->rng` within `c->ni` and `pr->vit` from `sc_make_vitem`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 7 lines of sc_ranges ran.
+
+**Open.**  Multiple overlapping `exact == 2` ranges with distinct `broot`/`lo` in the same class were not tested.
+
+## `sc_join_range`
+
+- hash: 86393e64b9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Joins (bitwise ORs, clearing `SC_VIA`) the states in `st` of all constant slots in class `k` with index in `[lo, hi]` together with any overlapping variable-bound loop ranges from `sc_ranges`.
+
+**Needs.**
+1. `c != NULL`, `st != NULL`, and `0 <= k < c->nslot`.
+
+**Checked by.**
+1. Callers (`sc_join`, `sc_trip_start`) only pass `k = c->cls[v]` for vitems `v` (`k >= 0`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 6 lines of sc_join_range ran.
+
+**Open.**  nothing
+
+## `sc_fold_ranges`
+
+- hash: 62f1d40fa6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Folds every non-zero variable-bound (`exact == 2`) loop range state in class `k` into all constant slots of class `k` within `[pr->lo, pr->hi]`, propagating `move_drop` and `SC_VIA`, then clears `st[pr->rng]`.
+
+**Needs.**
+1. `c != NULL`, `st != NULL`, `k >= 0`, and `c->move_drop` has length `>= c->nslot`.
+
+**Checked by.**
+1. Callers (`sc_const_elem` L11321, `sc_loop_edge` L11803) ensure `k >= 0`; `tcc_ir_slot_check` allocates `c->move_drop` of size `c->ni + 1`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 12 lines of sc_fold_ranges ran; not: 11669-11676.
+
+**Open.**  Folding a non-zero `exact == 2` range via `sc_const_elem` was not separately tested.
+
+## `rs_frame_obj`
+
+- hash: 8cbbf72c41
+- status: draft
+- report: restrict-member-borrow-whole-object-false-error.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the index `k` of the frame object in `ir->frame_objs` whose offset range `[o[0], o[0] + max(o[1], 1))` contains `off`, or `-1` if none matches.
+
+**Needs.**
+1. `ir != NULL` and `ir->frame_objs` has at least `FRAME_OBJ_WORDS * ir->frame_obj_count` entries.
+2. Callers needing member-level granularity (e.g., `r = s.a` vs `s.b[0] = x`) cannot rely solely on whole-object frame bounds (`restrict-member-borrow-whole-object-false-error.md`).
+
+**Checked by.**
+1. Callers (`rs_source` L10804, `rs_touches` L10843) pass `c->ir`; `ir->frame_obj_count` is maintained by the frontend.
+2. NOTHING: `rs_frame_obj` maps any offset within a local struct to the whole frame object (`restrict-member-borrow-whole-object-false-error.md`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 6 lines of rs_frame_obj ran; not: 10789.
+
+**Open.**  See `restrict-member-borrow-whole-object-false-error.md`.
+
+## `rs_source`
+
+- hash: b7b6952cc4
+- status: draft
+- report: restrict-view-defined-by-add-not-checked.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Traces operand `op` backwards up to 6 intra-block definitions through `ASSIGN`, `LEA`, `ADD`, `SUB`, and vreg-value `LOAD` instructions (marking `chain[j] = 1`), returning the source variable/parameter vreg (`>= 0`), `-2 - frame_obj_idx`, or `-1` if unresolved.
+
+**Needs.**
+1. `ir != NULL`, `cfg != NULL`, `chain != NULL` (length `>= ir->next_instruction_index`), and `0 <= i < ir->next_instruction_index`.
+2. Caller `tcc_ir_restrict_check` also invokes `rs_source` (or handles self-advancing `r`) when `r` itself is defined by `ADD`/`SUB` (`restrict-view-defined-by-add-not-checked.md`).
+3. Chain depth `<= 6` and intra-block def window (`IX_REACH`) cover the pointer calculation.
+
+**Checked by.**
+1. Caller `tcc_ir_restrict_check` (`L10899`) passes valid `ir`, `cfg`, `i`, and `chain` allocated to `n + 1`.
+2. NOTHING: `tcc_ir_restrict_check` (`L10897-10900`) only calls `rs_source` for `ASSIGN`, `LEA`, and `LOAD`, dropping `r = buf + i` and `r = r + 1` (`restrict-view-defined-by-add-not-checked.md`).
+3. Depth `6` and `ix_def` conservatively return `-1` if exceeded.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 26 lines of rs_source ran; not: 10807-10808, 10811-10828.
+
+**Open.**  See `restrict-view-defined-by-add-not-checked.md` and `restrict-member-borrow-whole-object-false-error.md`.
+
+## `rs_touches`
+
+- hash: 1e49c92e86
+- status: draft
+- report: restrict-member-borrow-whole-object-false-error.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if operand `op` directly names `key` (by vreg when `key >= 0`, or by matching frame object `-2 - key` when `key < -1` and `op` is a local stack offset/address), else 0.
+
+**Needs.**
+1. `ir != NULL` and `key != -1` (`key >= 0` is a vreg, `key <= -2` encodes frame object `-2 - key`).
+2. Comparing whole frame objects must not conflate disjoint struct members (`restrict-member-borrow-whole-object-false-error.md`).
+
+**Checked by.**
+1. Caller `tcc_ir_restrict_check` (`L10906`) ensures `key != -1`.
+2. NOTHING: L10843 compares whole `rs_frame_obj` IDs (`restrict-member-borrow-whole-object-false-error.md`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  See `restrict-member-borrow-whole-object-false-error.md`.
+
+## `rs_in_inline`
+
+- hash: 101160fad4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if instruction index `i` falls inside any inlined-callee instruction interval `[lt_inl[2*k], lt_inl[2*k+1])`, else 0.
+
+**Needs.**
+1. `ir != NULL` and `ir->lt_inl` holds at least `2 * ir->lt_nb_inl` entries.
+
+**Checked by.**
+1. Caller `tcc_ir_restrict_check` (`L10954`) passes `ir`; `ir->lt_inl` is maintained alongside `ir->lt_nb_inl`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  nothing
+
+## `rs_name`
+
+- hash: a85470cac0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the source name of restrict target `key` (looking up `lt_vars` for `key >= 0`, or formatting `lt_fnames` for frame object `-2 - key` into `buf`), or `NULL` if unnamed.
+
+**Needs.**
+1. `ir != NULL`, `key != -1`, and if `key < -1`, `-2 - key < ir->frame_obj_count` and `buf != NULL` with `size > 0`.
+
+**Checked by.**
+1. Caller `tcc_ir_restrict_check` (`L10906`, `L10958`) guarantees `key != -1` from `rs_source` and passes `char buf[64]`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  `rs_name` is only called when emitting a restrict-violation warning, which the clean `probe.yc` does not trigger.
+
+## `sc_item_at`
+
+- hash: 1f9a16eb80
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the index `i` in `[0, c->nslot)` of the tracked constant slot whose frame offset equals `off`, or `-1` if none exists or it is untracked.
+
+**Needs.**
+1. `c != NULL` and `c->it` / `c->untracked` have at least `c->nslot` entries.
+
+**Checked by.**
+1. `tcc_ir_slot_check` initializes `c.it` and `c.untracked` for `c.nslot`; callers (`sc_access` L11347, L11351) pass frame offsets from `IROP_TAG_STACKOFF` or `c->tfa[pos]`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of sc_item_at ran.
+
+**Open.**  nothing
+
+## `sc_temp`
+
+- hash: 7cf7c4b0ba
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the temporary-variable position (`pos`) of operand `op` if `op` holds a `TCCIR_VREG_TYPE_TEMP` vreg within `[0, c->ntemps)` and its generation matches `c->gen`, else `-1`.
+
+**Needs.**
+1. `c != NULL` and `c->tgen` has at least `c->ntemps` entries.
+
+**Checked by.**
+1. L11274–11275 checks `v >= 0`, `TCCIR_DECODE_VREG_TYPE(v) == TCCIR_VREG_TYPE_TEMP`, `pos < c->ntemps`, and `c->tgen[pos] == c->gen`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 6 lines of sc_temp ran.
+
+**Open.**  nothing
+
+## `sc_addr`
+
+- hash: 44e86fbdbe
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  If `op` evaluates to a constant frame address (not at a variable index), stores the frame offset in `*off` and returns 1; otherwise returns 0.
+
+**Needs.**
+1. `c != NULL`, `c->ir != NULL`, and `off != NULL`.
+
+**Checked by.**
+1. L11284 checks `irop_is_none(op)`; L11286 checks `lt_is_addr(op) && irop_get_vreg(op) < 0`; L11291 checks `!op.is_lval`, `sc_temp >= 0`, `c->tfa[pos] != SC_NOADDR`, and `c->tix[pos] < 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 9 of 10 lines of sc_addr ran; not: 11285.
+
+**Open.**  nothing
+
+## `sc_vitem`
+
+- hash: 1533b21457
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Finds the tracked vitem index for the array element at `fa + (ix + d) * isc` by locating a class element at `fa` with element size `isc` and matching `(cls, ix, d + idx)`, returning `-1` if not found or untracked.
+
+**Needs.**
+1. `c != NULL`, `isc > 0` (to avoid matching non-array items with `esize == 0`).
+
+**Checked by.**
+1. Callers (`sc_access` L11354, `sc_ix_addr` L11380) pass `c->tisc[pos]` produced by `ix_scaled_d` (only positive scale); L11305 matches `c->it[x].esize == isc && c->cls[x] >= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 9 lines of sc_vitem ran; not: 11310.
+
+**Open.**  nothing
+
+## `sc_const_elem`
+
+- hash: 135dba2fb5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  When constant-index slot `x` is accessed, folds any `exact == 2` ranges of its class into the constant slots and flushes/refreshes any non-loop vitem of the same class that was modified (`SC_VIA`), returning `x`.
+
+**Needs.**
+1. `c != NULL`, and if `x >= 0`, `x < c->nslot` and `c->cls[x] < c->nslot`.
+
+**Checked by.**
+1. L11321 and L11325 guard on `x >= 0` and `c->cls[x] >= 0`; `sc_item_at` returns `< c->nslot`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 7 of 12 lines of sc_const_elem ran; not: 11330-11335.
+
+**Open.**  Flushing a modified non-loop vitem (`SC_VIA` at L11328–11336) during a subsequent constant-index access was not separately probed after `b[i]` was written.
+
+## `sc_access`
+
+- hash: 679a817e2c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves a memory lvalue operand `op` to its tracked constant slot (via `sc_const_elem`) or variable-index vitem (refreshing un-modified non-loop vitems while preserving `SC_MOVED`), returning `-1` if untracked or index-modified.
+
+**Needs.**
+1. `c != NULL`, `c->ir != NULL`, and `0 <= c->at < c->n`.
+
+**Checked by.**
+1. L11344 checks `irop_is_none(op) || !op.is_lval`; L11352 checks `!ix_written(..., c->at, c->tix[pos])`; L11359 checks `v >= 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 17 of 20 lines of sc_access ran; not: 11351-11353, 11366.
+
+**Open.**  Refreshing a non-loop vitem while preserving `moved` (`L11360-11367`) was not hit cleanly without a subsequent warning, though `b[i]` after `b[0]` exercises the non-moved refresh path.
+
+## `sc_ix_addr`
+
+- hash: 2852ab5337
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the vitem index for a non-lvalue operand `op` holding the address of a variable-indexed array element whose index has not been written since, or `-1` otherwise.
+
+**Needs.**
+1. `c != NULL`, `c->ir != NULL`, and `0 <= c->at < c->n`.
+
+**Checked by.**
+1. L11377–11378 checks `irop_is_none(op)`, `op.is_lval`, `sc_temp >= 0`, `c->tfa[pos] != SC_NOADDR`, `c->tix[pos] >= 0`, and `!ix_written`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 5 lines of sc_ix_addr ran; not: 11379.
+
+**Open.**  nothing
+
+## `sc_value`
+
+- hash: 76bdb08418
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the tracked item index whose value `op` holds—either from `c->titem[pos]` when `op` is a valid non-lvalue temp, or by calling `sc_access(c, op)` for a folded memory read.
+
+**Needs.**
+1. `c != NULL`.
+
+**Checked by.**
+1. L11386 checks `!op.is_lval` and `sc_temp(c, op) >= 0`; otherwise delegates to `sc_access`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of sc_value ran.
+
+**Open.**  nothing
+
+## `sc_freed`
+
+- hash: 881f2cc0d5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `"released"` if item `x` is a handle or object (`LTV_HANDLE | LTV_OBJECT`), or `"freed"` otherwise.
+
+**Needs.**
+1. `c != NULL` and `0 <= x < c->ni`.
+
+**Checked by.**
+1. Callers (`sc_use`, `sc_move`, `sc_handed`) only invoke `sc_freed` for valid `x` when reporting a use-after-release/double-free.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Not triggered at runtime by `probe.yc` because `probe.yc` has no double-free or use-after-free.
+
+## `sc_first_vit`
+
+- hash: 73cae07079
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the index of the first vitem in `c->nslot .. c->nslot + c->nvit - 1` belonging to class `k`, or `-1` if none exists.
+
+**Needs.**
+1. `c != NULL` and `c->cls` has at least `c->nslot + c->nvit` entries.
+
+**Checked by.**
+1. `tcc_ir_slot_check` allocates `c->cls` of size `cap >= nslot + SC_MAX_VIT`; caller `sc_leak_ex` (`L11439`) handles `< 0`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Not reached at runtime by `probe.yc` because `probe.yc` does not leak any variable-indexed array element.
+
+## `sc_what`
+
+- hash: 1d1a850859
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `"a handle"`, `"what it holds"`, or `"memory"` describing the resource kind owned by item `x`.
+
+**Needs.**
+1. `c != NULL` and `0 <= x < c->ni`.
+
+**Checked by.**
+1. Callers (`sc_leak_ex`, `sc_leak_point`) pass valid tracked item indices `x` (excluding `SC_K_RES`).
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.**  Not reached at runtime by `probe.yc` because `probe.yc` has no leaks.

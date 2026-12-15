@@ -3524,3 +3524,171 @@ every edge into the header is taken only with the incoming value below Y.
 - 3: not run; I found no source that puts a store or redefinition between a CMP and its JUMPIF (the front end emits them adjacent, the CMP operands are SSA temps here).
 
 **Open.**  Weak: the fold fires only on the nested-if shape and the lval/memory-operand paths (the only ones where 3 and 4 matter) never ran. Not looked at: cond_util.c token functions, ssa_drop_phi_edge, 64-bit and float CMP forms, CMP operands with a barrel shift (open report). h1.c (a[0]/a[1] offsets) was missed.
+
+## `sv64_src32`
+
+- hash: 2379863989
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Computes a non-negative `[lo, hi]` value range (`*lo >= 0`) for a 32/16/8-bit IR operand `op` (used by 64-bit zero-extension tracking) by querying `sv_operand_range` or tracing up to 4 single-def non-barrel-shifted instructions (`SETIF`, `BOOL_*`, `ASSIGN` including bounded 64-bit narrowing, `UBFX`, `AND #k`, `SHR #k`).
+
+**Needs.**
+1. Restricts input `op.btype` to `INT32`/`INT16`/`INT8` and refuses barrel-shifted definitions, dereferences, symbols, or multi-def vregs (`ssa_opt_def_total(vi) != 1`).
+2. `TCCIR_OP_ASSIGN` from `INT64` verifies `!d1.is_lval && uhi <= INT32_MAX` so the low word equals the full 64-bit value.
+3. `TCCIR_OP_UBFX` maps width `0` -> `8` and requires `width < 32` before `(1LL << width) - 1`; `TCCIR_OP_SHR` checks `1 <= k <= 31`.
+
+**Checked by.**
+1. vrp.c:655,660-667 check btype, `depth > 3`, `!is_lval`, temp vreg, single-def `def_instr >= 0`, and `!tcc_ir_barrel_shift_at`.
+2. vrp.c:681-693 enforce `INT64` `uhi <= INT32_MAX` or recurse with `!d1.is_lval` and `depth + 1`.
+3. vrp.c:696-722 handle UBFX width `0 -> 8` and `< 32`, `AND k >= 0`, and `SHR 1 <= k <= 31`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 38 of 57 lines of `sv64_src32` ran; not: 656, 662, 665, 668, 681-682, 685-693, 697, 701-703, 715, 723-725.
+
+**Open.** Nothing.
+
+## `sv_midpoint`
+
+- hash: 2144a2a56e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Recognizes binary-search midpoint patterns `x + (t >> k)` / `x + (t / 2^k)` (`ADD` arm) or `(x + y) >> 1` / `(x + y) / 2` (`SAR`/`DIV` arm without `-fwrapv`) and outputs ordered endpoints `*xo <= vr <= *yo` (plus `*strict` for `vr < *yo`).
+
+**Needs.**
+1. Bails immediately under `-fwrapv` (`s->wrapv`) or non-32-bit-word definitions (`!sv_word_def`).
+2. In the `ADD` arm, when `enc != 0` (`order == 0` only), checks barrel shift is `LSR` (`2`) or `ASR` (`3`) with count >= 1; without barrel shift, checks `DIV k >= 1` (`halves` requires `k >= 2`) or `SAR`/`SHR` with `1 <= k <= 31`, and checks `sv_is_span(sv_strip_bias(t), x, yo, &lt)`.
+3. In `(x + y) >> 1` / `(x + y) / 2`, requires `sv_nsw` on `x + y`, `!tcc_ir_barrel_shift_at`, and `x <= y` (or symmetric `y <= x` swapped) via `sv_rel_at`, setting `*strict` only for floor `SAR >> 1` with `x < y`.
+
+**Checked by.**
+1. vrp.c:1647-1650 guard `s->wrapv` and `sv_word_def`.
+2. vrp.c:1661-1689 enforce `enc` order/shift type, shift bounds, `k >= 2` for `DIV`, and `sv_is_span`.
+3. vrp.c:1696-1727 check `sv_strip_bias`, `sv_nsw`, `sv_rel_at`, swap when `y <= x`, and `floor_div && LT`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 53 of 63 lines of `sv_midpoint` ran; not: 1648, 1662, 1701, 1708, 1712, 1716-1720, 1723.
+
+**Open.** Nothing.
+
+## `sv_sym_le`
+
+- hash: 82647860cd
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Proves the symbolic signed 32-bit inequality `a <= b + c` at `block` by structurally unfolding `ADD`/`SUB #k` (requiring `sv_nsw`), `SELECT`, `sv_midpoint`, and non-loop PHIs (`sv_sym_le_phi`), bounded by search budgets and active hypotheses `y->hyp`.
+
+**Needs.**
+1. Checks extreme bounds `c >= UINT32_MAX` (always true) and `a < 0 || b < 0 || c <= -UINT32_MAX` (false) before recursing, and bounds budget/depth (`<= 10`).
+2. Every constant-offset step requires `!tcc_ir_barrel_shift_at`, `sv_word_def`, and `sv_nsw`.
+3. Only invokes `sv_sym_le_via` transitive search at top level (`depth == 0`).
+
+**Checked by.**
+1. vrp.c:1840-1847 handle extremes, identity `a == b`, and budget/depth caps (`y->budget`, `s->sym_budget`, `depth > 10`).
+2. vrp.c:1860-1895 enforce `sv_word_def`, `!tcc_ir_barrel_shift_at`, and `sv_nsw`.
+3. vrp.c:1902 checks `depth == 0`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 44 of 52 lines of `sv_sym_le` ran; not: 1841-1843, 1847, 1852-1855, 1882, 1901.
+
+**Open.** Nothing.
+
+## `sv_cmp_verdict`
+
+- hash: 64a51ae74b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Decides whether comparison instruction `cmp_idx` (under relation `tok`) is statically true (`1`), false (`0`), or unknown (`-1`), checking volatile guards, 64-bit verdicts, 32-bit type-bound tautologies, non-zero/interval bounds, phi-operand exclusions, and two-register interval/relational/symbolic proofs.
+
+**Needs.**
+1. Refuses to fold any comparison accessing volatile memory (`tcc_ir_instr_access_is_volatile`).
+2. Checks 64-bit path `sv64_cmp_verdict` first; on 32-bit immediate path, only applies `INT32_MIN`/`INT32_MAX`/`-1` bounds when `cmp->x.btype != IROP_BTYPE_INT64`.
+3. Register-register path checks `cq->op == TCCIR_OP_CMP` and `!tcc_ir_barrel_shift_at(ir, cq)` before reading `a`/`b` ranges/relations, and records `cmp->xvr` / `*b_vr` when decided.
+
+**Checked by.**
+1. vrp.c:2611 checks `tcc_ir_instr_access_is_volatile`.
+2. vrp.c:2616-2642 delegate 64-bit first and guard `btype != IROP_BTYPE_INT64` on 32-bit extreme tautologies.
+3. vrp.c:2670-2691 guard `TCCIR_OP_CMP`, `!tcc_ir_barrel_shift_at`, and write `xvr`/`b_vr`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 46 of 62 lines of `sv_cmp_verdict` ran; not: 2608, 2612, 2623, 2644-2649, 2654-2655, 2662-2663, 2671, 2675, 2682-2684.
+
+**Open.** Nothing (note `vrp-edge-deref-compare-pins-pointer-phi.md` affects `sv_apply_edge` consuming `cmp.xvr`, not `sv_cmp_verdict` itself).
+
+## `sv_seed_loop_phi`
+
+- hash: 65495781e2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Seeds the initial interval of a single-def `IROP_BTYPE_INT32` loop header PHI `p` by taking the hull `[lo, hi]` of all non-dominated entry edges and proving lower/upper bounds inductively across back-edges (`sv_ind_vr`) or via back-edge range narrowing (`sv_range_on_edge`).
+
+**Needs.**
+1. Only handles `IROP_BTYPE_INT32` PHIs with `ssa_opt_def_total == 1` and at least one non-dominated entry edge whose range is known.
+2. Uses `sv_ind_vr` with hypothesis `[bound[side], dir]` only when `bound[side]` stays strictly inside `(INT32_MIN, INT32_MAX]` / `[INT32_MIN, INT32_MAX)`.
+3. For any side unproven by induction, falls back to back-edge `sv_range_on_edge` hull combined with entry `[lo, hi]`, enforcing strict bounds `olo > INT32_MIN` / `ohi < INT32_MAX`.
+
+**Checked by.**
+1. vrp.c:3297-3316 check `INT32`, `def_total == 1`, valid pred blocks, known entry ranges, and `entries != 0`.
+2. vrp.c:3319-3330 guard `INT32_MIN`/`INT32_MAX` endpoints and require all dominated back-edges satisfy `sv_ind_vr`.
+3. vrp.c:3338-3362 intersect `blo`/`bhi` across all back-edges with strict `INT32_MIN`/`INT32_MAX` checks before calling `sv_set`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 50 of 52 lines of `sv_seed_loop_phi` ran; not: 3316, 3357.
+
+**Open.** Nothing.
+
+## `sv_prove_below`
+
+- hash: bd6458f3fb
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Recursively proves unsigned 32-bit ordering `v <u y` (if `strict`) or `v <=u y` (if `!strict`) via equality, constant zero, interval bounds, decrement-IV entry guards (`sv_dec_iv`), non-loop PHIs, `VAR` all-stores traversal (`sv_load_var_writes`), and `w + 1` / `w - 1` (`sv_nonzero`) chaining.
+
+**Needs.**
+1. Requires `v.btype == IROP_BTYPE_INT32`, checks `vl >= 0 && yl >= 0` for unsigned-range comparisons, and respects recursion cap (`sv_chain_step`) and `s->stored` VAR re-entry guard.
+2. When inspecting a `VAR` write list `w`, rejects `lval` values or stale non-current writes (`!sv_write_is_current`).
+3. For `w - 1 <= y` / `< y` (`!strict` or `strict` via `c == -1`/`1`), requires `sv_nonzero(s, a, depth + 1)` so `a = 0` cannot wrap around to `UINT32_MAX`.
+
+**Checked by.**
+1. vrp.c:4142,4152-4162 enforce `INT32`, non-negativity, `sv_chain_step`, and `s->stored` check.
+2. vrp.c:4195-4206 verify `!wv.is_lval` and `sv_write_is_current` inside `s->stored++`/`--` bracket.
+3. vrp.c:4212-4222 guard `!tcc_ir_barrel_shift_at`, plain `INT32` `a`, and call `sv_nonzero` on the decrement path.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 32 of 58 lines of `sv_prove_below` ran; not: 4143, 4148, 4151, 4154-4156, 4162, 4177-4179, 4183-4186, 4195-4206, 4214, 4218, 4222.
+
+**Open.** Nothing.
+
+## `sv_visit`
+
+- hash: 81fc236c02
+- status: draft
+- report: vrp-regreg-fold-ignores-barrel-shift.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Dominator-tree block visitor for `ssa:vrp`: seeds block PHI/def intervals and `sv_strnlen_zero` facts, runs conditional branch/setif/select and scalar identity/div/sext/zero/modulo/singleton folds, invalidates `term[block].state` on compare folds, and records outgoing PHI edge ranges.
+
+**Needs.**
+1. Skips `NOP`s between `CMP`/`TEST_ZERO` and its paired `JUMPIF`/`SETIF`/`SELECT`, and clears `s->term[block].state = 0` whenever a compare/branch fold fires.
+2. Compare/reg-reg fold `sv_try_fold_regreg` (L4588) must not ignore barrel shifts on the `CMP` instructions (`vrp-regreg-fold-ignores-barrel-shift.md`).
+3. Always finishes the block by calling `sv_record_phi_edges(s, block)`.
+
+**Checked by.**
+1. vrp.c:4577-4600 skip NOPs cleanly and reset `s->term[block].state = 0` if `fired`.
+2. L4588 calls `sv_try_fold_regreg` without filtering barrel shifts (`vrp-regreg-fold-ignores-barrel-shift.md`).
+3. vrp.c:4619 calls `sv_record_phi_edges(s, block)`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 47 of 50 lines of `sv_visit` ran; not: 4613-4615.
+
+**Open.** Links open report `vrp-regreg-fold-ignores-barrel-shift.md` (reached from L4588).

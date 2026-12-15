@@ -1871,3 +1871,838 @@ A user definition of `fmin`/`fminf` next to `@min` is untested. Hardware-FPU con
 - ra_build_call_prefix (condition 6) and the strldr cache invalidation (condition 9) not read.
 - Hard-float, text_and_data_separation not tried.
 - Weak: about 12 of 40 programs, almost all through strcpy and struct init; memcpy of a const array and the stack-const-string source (ir_opt_eval_stack_const_string) not tried.
+
+## `thumb_callee_in_this_module`
+
+- hash: d9624a5b43
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff `func_mop` is a symbol operand defined in the current translation unit (`thumb_sym_in_this_module`).
+
+**Needs.**
+1. Only `MACH_OP_SYMBOL` operands are tested; non-symbol operands return 0.
+2. Definition check delegates cleanly to `thumb_sym_in_this_module(func_mop->u.sym.sym)`.
+
+**Checked by.**
+1. arm-thumb-call.c:2351 checks `func_mop->kind != MACH_OP_SYMBOL`.
+2. arm-thumb-call.c:2353 delegates to `thumb_sym_in_this_module`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `thumb_callee_noreturn`
+
+- hash: 414c483efa
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff `func_mop` is a non-field function symbol marked `_Noreturn` / `func_noreturn`.
+
+**Needs.**
+1. Non-symbol, NULL-symbol, or `SYM_FIELD` operands must return 0.
+2. Only `VT_FUNC` symbols with valid `type.ref` may read `type.ref->f.func_noreturn`.
+3. `type.ref->f.func_noreturn` is accurate for this callee alone (note open frontend report `noreturn-collapse-publishes-noreturn-on-shared-function-type.md`).
+
+**Checked by.**
+1. arm-thumb-call.c:2362 checks `func_mop->kind != MACH_OP_SYMBOL || !(sym = func_mop->u.sym.sym) || (sym->v & SYM_FIELD)`.
+2. arm-thumb-call.c:2364 checks `(sym->type.t & VT_BTYPE) == VT_FUNC && sym->type.ref && sym->type.ref->f.func_noreturn`.
+3. NOTHING (caller/frontend invariant).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Open report `noreturn-collapse-publishes-noreturn-on-shared-function-type.md` covers frontend sharing of `type.ref`.
+
+## `tcc_gen_machine_callee_in_this_module`
+
+- hash: bed2dcfd62
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Machine-independent hook returning whether `sym` is defined in an executable section of the current module.
+
+**Needs.**
+1. Delegates directly to `thumb_sym_in_this_module(sym)`.
+
+**Checked by.**
+1. arm-thumb-call.c:2369 calls `thumb_sym_in_this_module(sym)`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `handle_return_value_mop`
+
+- hash: b305ef054d
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Moves the call result from AAPCS return register(s) (`s0`, `d0`, `R0:R1`, or `R0`) into `dest_mop`, or does nothing when `drop_value` is nonzero.
+
+**Needs.**
+1. Ignored return values (`drop_value != 0`) emit no move.
+2. Hard-float `float`/`double` non-complex results use VFP `s0`/`d0` unless `soft_float_return` (`__aeabi_*` helper returns in core reg(s)).
+3. For 64-bit `d0` split into two core halves, `rlo` and `rhi` must be distinct registers (`(1u << rlo)` exclude mask).
+4. For 64-bit integer writeback (`R0` then `R1`), `mach_writeback_dest(&lo, ARM_R0)` must not overwrite `ARM_R1` before `mach_writeback_dest(&hi, ARM_R1)`.
+
+**Checked by.**
+1. arm-thumb-call.c:2374 checks `if (drop_value) return;`.
+2. arm-thumb-call.c:2379,2400 check `tcc_state->float_abi == ARM_HARD_FLOAT && !soft_float_return` (plus `dest_mop->btype` and `!dest_mop->is_complex`).
+3. arm-thumb-call.c:2408-2409 pass `(1u << (uint32_t)rlo)` when allocating `rhi`.
+4. arm-thumb-call.c:2424-2425 write `lo` then `hi` assuming regalloc never maps `lo` to `R1`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 14 of 37 lines of handle_return_value_mop ran; not: 2380-2385, 2389-2395, 2401-2414.
+
+**Open.** Condition 4 is minor (regalloc invariant); verify execution in probe.
+
+## `thumb_copy_arg_word_aligned`
+
+- hash: 8b03584519
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff IR operand `op` is a non-lval, non-llocal address of a word-aligned frame slot (`STACKOFF` with `vreg < 0`) or a `STB_LOCAL` symbol defined in a section aligned >= 4 at a 4-byte-aligned offset.
+
+**Needs.**
+1. Dereferenced (`is_lval`) or register-backed local-addr (`irop_is_llocal`) pointers cannot qualify.
+2. Frame offsets require `irop_is_local(op) && irop_get_vreg(op) < 0` and `(offset & 3) == 0` (frame base is 8-aligned).
+3. Symbol refs must be `STB_LOCAL`, defined in an ordinary section index (`shndx != SHN_UNDEF && shndx < SHN_LORESERVE && shndx < nb_sections`), with `sec->sh_addralign >= 4` and `((st_value + addend) & 3) == 0`.
+
+**Checked by.**
+1. arm-thumb-call.c:2454 checks `if (op.is_lval || irop_is_llocal(op)) return 0;`.
+2. arm-thumb-call.c:2457-2458 check tag, `irop_is_local`, `irop_get_vreg(op) < 0`, and `!(irop_get_stack_offset(op) & 3)`.
+3. arm-thumb-call.c:2464-2469 check `elfsym`, section bounds, `ELFW(ST_BIND)(esym->st_info) != STB_LOCAL`, `sec->sh_addralign >= 4`, and `((esym->st_value + sr->addend) & 3) == 0`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `thumb_copy_args_overlap`
+
+- hash: b77ffe3b27
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 when two `IROP_TAG_STACKOFF` copy pointers (`args[0]`, `args[1]`) point to distinct but overlapping `[offset, offset + n)` stack ranges.
+
+**Needs.**
+1. Returns 0 when either arg is not `IROP_TAG_STACKOFF` (two coincident slots `d == 0` also return 0 because exact same address is safe to copy forward).
+2. If `__aeabi_memmove` is called on two `IROP_TAG_SYMREF` addresses within the same static/global object (`dst = sym + off1`, `src = sym + off2`), returning 0 allows forward copy even when ranges partially overlap.
+
+**Checked by.**
+1. arm-thumb-call.c:2476-2479 check `IROP_TAG_STACKOFF` and `d && d > -n && d < n`.
+2. NOTHING (`SYMREF` overlap is not checked here; relies on callers/frontend not generating overlapping `SYMREF` `__aeabi_memmove`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Check probe behavior if user or IR emits `__aeabi_memmove` on overlapping `STB_LOCAL` `SYMREF`s.
+
+## `thumb_inline_copy_mode`
+
+- hash: 92c44452a2
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Classifies an aligned/provably-aligned constant-size block copy call (`__aeabi_memcpy*`/`memmove*`) as 0 (keep call), 1 (word loop), 2 (unrolled LDM/STM or stub), or 3 (volatile unrolled).
+
+**Needs.**
+1. Requires direct symbol call with zero addend, `argc == 3`, and non-lval `IMM32` byte count `n > 0`.
+2. Under `-Os`, copies larger than `COPY_STUB_MAX_WORDS * 4` keep the call (return 0).
+3. Volatile accesses (`tcc_ir_access_is_volatile`) avoid opaque helpers/stubs and require `(n & 3) == 0` (plain variants with byte tail keep the call).
+4. Plain `__aeabi_memcpy`/`__aeabi_memmove` additionally require `n >= 8`, both args `thumb_copy_arg_word_aligned`, and `!thumb_copy_args_overlap(args, n)`.
+
+**Checked by.**
+1. arm-thumb-call.c:2500-2506 check symbol, addend, argc, immediate non-lval `n`, and `2529` checks `n <= 0 || (n & 3)`.
+2. arm-thumb-call.c:2509 checks `TCC_OPT(tcc_state, optimize_size) && n > COPY_STUB_MAX_WORDS * 4`.
+3. arm-thumb-call.c:2518,2525,2531 check `copy_volatile` and `!(n & 3)`.
+4. arm-thumb-call.c:2522-2525 check `n >= 8`, `inline_copy_max()`, `thumb_copy_arg_word_aligned`, and `!thumb_copy_args_overlap`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 17 of 23 lines of thumb_inline_copy_mode ran; not: 2505, 2510, 2523-2525, 2530.
+
+**Open.** Nothing.
+
+## `thumb_inline_aligned_copy_call`
+
+- hash: a998d00d85
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Emits an inline word/LDM/STM copy or compact copy stub for an aligned constant-size copy call according to `thumb_inline_copy_mode`, returning 1 if emitted or 0 to fall back to a normal call.
+
+**Needs.**
+1. Must handle `mode == 0` (fallback), `mode == 1` (`thumb_emit_word_copy_r0_r1`), `mode == 3` (avoid `__tcc_wcopy_N` stub inside stub window so volatile accesses stay in this function), and `mode == 2` (`thumb_copy_stub_call` else unrolled 16/8/4-byte chunks).
+2. Unrolled `n` remainder (`n < 16`, `(n & 3) == 0`) handles 4, 8, and 12 bytes without reading beyond `R1` or clobbering live non-caller-saved regs (uses only `R2, R3, R12, LR`).
+
+**Checked by.**
+1. arm-thumb-call.c:2550-2572 dispatch modes 0, 1, 3, and 2.
+2. arm-thumb-call.c:2573-2589 handle `>= 16` loop (`ldmia`/`stmia` `{r2,r3,ip,lr}`) and `n == 4` (`ldr`/`str`), `8` (`{r2,r3}`), `12` (`{r2,r3,ip}`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 17 of 26 lines of thumb_inline_aligned_copy_call ran; not: 2556-2557, 2567-2568, 2581-2582, 2586-2588.
+
+**Open.** Nothing.
+
+## `thumb_is_machine_call`
+
+- hash: 6381a86a5b
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff `func_mop` is a zero-addend symbol whose name begins with the 9-character `prefix`.
+
+**Needs.**
+1. Only safe when `prefix` is at least 9 characters (`strncmp(..., prefix, 9)`).
+2. Checks `func_mop.kind == MACH_OP_SYMBOL`, non-NULL `sym`, and `addend == 0`.
+
+**Checked by.**
+1. Call sites pass 9-char prefixes (`"__tcc_mc_"`, `"__tcc_ax_"`).
+2. arm-thumb-call.c:2606-2607 check kind, sym, addend, and `strncmp`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 3 of 3 lines of thumb_is_machine_call ran.
+
+**Open.** Nothing.
+
+## `thumb_atomic_load_ex`
+
+- hash: c547a334d3
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Emits an exclusive load (`LDAEX*` when `acq` is set, else `LDREX*`) for width `size` (1, 2, or 4) from `[rn]` into `rt`.
+
+**Needs.**
+1. Size 1 emits byte exclusive load (`th_ldaexb`/`th_ldrexb`), size 2 halfword, else word with 0 offset.
+2. ARMv7 cores without `LDAEX` must pass `acq == 0` (handled by caller using explicit `DMB`).
+
+**Checked by.**
+1. arm-thumb-call.c:2612-2617 branch on `size == 1`, `size == 2`, else 32-bit.
+2. Caller `thumb_inline_atomic_call` (line 2867) masks `acq` based on architecture ARMv8-M vs ARMv7-M.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `thumb_atomic_store_ex`
+
+- hash: 97ed73011c
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Constructs and returns the `thumb_opcode` for an exclusive store (`STLEX*` when `rel` is set, else `STREX*`) of `rt` to `[rn]` with status in `rd` for width `size`.
+
+**Needs.**
+1. Returns exact `thumb_opcode` so caller can check `.size` before emitting inside IT/loop constraints.
+2. Operand order matches encoder: `th_strexb(rd, rt, rn)` / `th_stlex*(rd, rt, rn)` and `imm = 0` for 32-bit.
+
+**Checked by.**
+1. arm-thumb-call.c:2622-2626 return `thumb_opcode` directly; caller validates `store.size` at line 2887.
+2. Encoder definitions in `thop_ldaex.c`/`thop_ldrex.c`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_cas_branch_offer`
+
+- hash: 2b6b3cbc7e
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Records a following `CMP lhs, rhs; JUMPIF cond -> target_ir` offer in file-static `cas_branch` state for possible fusion into the immediately preceding inline CAS loop.
+
+**Needs.**
+1. Sets `offered = 1`, resets `taken = 0`, and stores `lhs`, `rhs`, `cond`, `target_ir`, `cmp_ir`.
+
+**Checked by.**
+1. arm-thumb-call.c:2652-2658 assign all fields unconditionally and clear `taken = 0`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 9 of 9 lines of tcc_gen_machine_cas_branch_offer ran.
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_cas_branch_taken`
+
+- hash: 407133e72d
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Consumes and resets `cas_branch` state after a call, writing `cas_branch.branch_addr` to `*branch_addr` and returning 1 if the inline CAS fused the offered branch.
+
+**Needs.**
+1. Always resets both `offered` and `taken` to 0 so stale offers never leak to subsequent calls.
+
+**Checked by.**
+1. arm-thumb-call.c:2664-2668 save `taken`, conditionally write `*branch_addr`, and reset `cas_branch.offered = cas_branch.taken = 0`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 5 of 6 lines of tcc_gen_machine_cas_branch_taken ran; not: 2666.
+
+**Open.** Nothing.
+
+## `mach_same_reg`
+
+- hash: 9ede68202b
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff `MachineOperand *a` is a direct 32-bit register operand (`!needs_deref`, `!is_64bit`) matching physical register `reg`.
+
+**Needs.**
+1. Excludes indirect/dereferenced operands (`!a->needs_deref`) and 64-bit register pairs (`!a->is_64bit`).
+
+**Checked by.**
+1. arm-thumb-call.c:2673 checks `a->kind == MACH_OP_REG && !a->needs_deref && !a->is_64bit && a->u.reg.r0 == reg`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `cas_branch_expected_is`
+
+- hash: 106bfb1a56
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff the CAS branch's `rhs` operand matches the CAS instruction's `expected` operand (equal 32-bit register or equal 32-bit immediate).
+
+**Needs.**
+1. Rejects 64-bit or memory-dereferenced operands on either side.
+2. Compares 32-bit immediates as `(uint32_t)` and registers via `mach_same_reg`.
+
+**Checked by.**
+1. arm-thumb-call.c:2680-2681 check `!is_64bit` and `!needs_deref` on both operands.
+2. arm-thumb-call.c:2682-2684 handle `MACH_OP_IMM` and register equality.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `thumb_vfp_ret_transfer`
+
+- hash: b1370e5858
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Recognizes internal `__tcc_vfp_ret_ld` / `__tcc_vfp_ret_st` marker calls, returning the register count `n` (1..8) and setting `*load` to 1 for load or 0 for store (or returning 0 for other calls).
+
+**Needs.**
+1. Requires direct symbol with `argc == 2` and exact name match.
+2. Validates `n` is an immediate in `[1, 8]` via `tcc_ice`.
+3. `*load` distinguishes `__tcc_vfp_ret_ld` (`nm[14] == 'l'`) from `__tcc_vfp_ret_st`.
+
+**Checked by.**
+1. arm-thumb-call.c:3084-3088 check symbol kind, `argc == 2`, and `strcmp`.
+2. arm-thumb-call.c:3089-3091 check `1 <= n && n <= 8`.
+3. arm-thumb-call.c:3092 sets `*load = nm[14] == 'l'`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 6 of 11 lines of thumb_vfp_ret_transfer ran; not: 3089-3093.
+
+**Open.** Nothing.
+
+## `thumb_vfp_ret_store_check`
+
+- hash: b73bcc3862
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Verifies by scanning backward from `call_idx` to the preceding call that no instruction with non-lval `FLOAT32`/`FLOAT64` operands sits between a hard-float struct call and its `__tcc_vfp_ret_st`.
+
+**Needs.**
+1. Stops cleanly when reaching the preceding `FUNCCALLVAL` / `FUNCCALLVOID`, ignoring `TCCIR_OP_NOP`.
+2. Rejects any non-lval float/double dest/src1/src2 in between (`tcc_ice`).
+
+**Checked by.**
+1. arm-thumb-call.c:3100-3106 stop on `FUNCCALLVAL`/`FUNCCALLVOID` and skip `NOP`.
+2. arm-thumb-call.c:3107-3117 check `dest`/`src1`/`src2` via `irop_config` and ICE on float/double value use.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `can_narrow_backward_branch`
+
+- hash: e1863004fe
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff a backward branch from `current_ir_idx` at `ind` to `target_ir` fits in 16-bit Thumb T1 (conditional) or T2 (unconditional) without triggering an immediate pool flush.
+
+**Needs.**
+1. Requires `ir_to_code_mapping` valid, `0 <= target_ir < current_ir_idx`, and negative Thumb PC-relative `offset = target_addr - ind - 4`.
+2. Refuses if emitting a 2-byte instruction would first flush the literal pool (`th_literal_pool_would_flush_for(2)`), which would push `ind` forward and invalidate `offset`.
+
+**Checked by.**
+1. arm-thumb-call.c:3590-3607 check array bounds, `target_ir >= current_ir_idx`, and `offset >= 0`.
+2. arm-thumb-call.c:3613-3616 check `!th_literal_pool_would_flush_for(2)` and `branch_fits_t1`/`t2(offset)`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 12 of 15 lines of can_narrow_backward_branch ran; not: 3591, 3607, 3614.
+
+**Open.** Nothing.
+
+## `rehearsal_max_growth_between`
+
+- hash: a9859d959e
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns an upper bound (`pads * align_pad_max`) on how many extra alignment-pad bytes the real pass can insert in `(from_ir, to_ir]` relative to the wide-branch rehearsal.
+
+**Needs.**
+1. Fast-paths to 0 when `align_pad_max == 0`.
+2. Counts `align_target` flags strictly after `from_ir` and up to `to_ir` (clamped by `next_instruction_index`) because `to_ir`'s pad precedes `dry[to_ir]`.
+
+**Checked by.**
+1. arm-thumb-call.c:3652-3653 return 0 if `!align_pad_max`.
+2. arm-thumb-call.c:3655-3658 iterate `k = from_ir + 1` through `min(to_ir, next_instruction_index - 1)` summing `align_target * align_pad_max`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 8 of 8 lines of rehearsal_max_growth_between ran.
+
+**Open.** Nothing.
+
+## `ir_call_is_inline_cas`
+
+- hash: 6779925e4d
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff IR instruction `k` is a `TCCIR_OP_FUNCCALLVAL` calling `__tcc_ax_cas*`.
+
+**Needs.**
+1. Guards `op == TCCIR_OP_FUNCCALLVAL` and `src1` `IROP_TAG_SYMREF` with non-NULL `sym`.
+
+**Checked by.**
+1. arm-thumb-call.c:3665-3669 check `q->op`, `IROP_TAG_SYMREF`, non-NULL `sym`, and `strncmp(..., "__tcc_ax_cas", 12)`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `rehearsal_max_shrink_between`
+
+- hash: 80097767eb
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns an upper bound on how many bytes the real pass can shed strictly between `from_ir` and `to_ir` (via branch narrowing/dropping, CBZ fusion, `-Os` outlining, and dropped alignment pads).
+
+**Needs.**
+1. Tracks the last two non-NOP IR ops preceding `from_ir` / each `k` so `JUMPIF` preceded by `CMP`/`TEST_ZERO` accounts for CBZ fusion (4 bytes, or 6 bytes when preceded by inline CAS `cmp`).
+2. `JUMP`/`RETURNVALUE`/`RETURNVOID` accounts for 4 bytes when `tcc_ir_codegen_jump_may_drop` holds, else 2.
+3. Adds `tcc_gen_machine_outline_shrink_between(from_ir, to_ir)` and `rehearsal_max_growth_between(ir, from_ir, to_ir)` (lost alignment pads).
+
+**Checked by.**
+1. arm-thumb-call.c:3693-3724 maintain `prev_op` and `prev2` skipping `TCCIR_OP_NOP`, crediting 6 for inline CAS CBZ, 4 for normal CBZ, 2 for other JUMPIF.
+2. arm-thumb-call.c:3715-3716 dispatch on `tcc_ir_codegen_jump_may_drop(ir, k, from_ir)`.
+3. arm-thumb-call.c:3728-3729 add outline shrink and max pad growth.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 21 of 25 lines of rehearsal_max_shrink_between ran; not: 3696, 3710-3713.
+
+**Open.** Nothing.
+
+## `rehearsal_range_has_asm`
+
+- hash: 14a6305774
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff `(from_ir, to_ir]` contains any `TCCIR_OP_INLINE_ASM` instruction whose zero-sized rehearsal layout would under-approximate real code size.
+
+**Needs.**
+1. Fast-paths to 0 when `ir->inline_asm_count == 0`.
+2. Scans `k = from_ir + 1 .. to_ir` clamped by `next_instruction_index`.
+
+**Checked by.**
+1. arm-thumb-call.c:3739-3744 implement exact fast-path and bounded scan.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 6 of 7 lines of rehearsal_range_has_asm ran; not: 3740.
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_cbz_forward_ok`
+
+- hash: 6a9ba40d89
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff a `CMP; JUMPIF` pair at `current_ir_idx` branching forward to `target_ir` can safely fuse into a 16-bit `CBZ`/`CBNZ` (`0 <= real_offset <= 126` under `-8` fusion bias).
+
+**Needs.**
+1. Delegates to `cbz_forward_ok_biased(target_ir, current_ir_idx, -8)` because fusing 6 bytes (`CMP` + wide `B`) into 2 (`CBZ`) subtracts 4 extra bytes beyond the 4-byte pipeline bias.
+
+**Checked by.**
+1. arm-thumb-call.c:3764 calls `cbz_forward_ok_biased(target_ir, current_ir_idx, -8)`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 2 of 2 lines of tcc_gen_machine_cbz_forward_ok ran.
+
+**Open.** Nothing.
+
+## `cbz_forward_ok_biased`
+
+- hash: 0889c9aa82
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Soundly bounds both minimum and maximum possible real offset `[min_offset, max_offset]` against `[0, 126]` and rejects if inline asm or a literal-pool flush could occur in the range.
+
+**Needs.**
+1. Requires dry mappings (`codegen_cbz_dry_mapping`, `codegen_dry_pool_entries`), forward target (`target_ir > current_ir_idx`, supporting epilogue `next_instruction_index` via `codegen_rehearsal_end`), and `dry_dist >= 0`.
+2. Finds the consumed `TCCIR_OP_JUMPIF` after `current_ir_idx` (skipping `NOP`s) so `rehearsal_max_shrink_between` starts strictly after that `JUMPIF`.
+3. Enforces `min_offset >= 0 && max_offset <= 126`, no inline asm in range, no immediate pool flush (`th_literal_pool_would_flush_for(2)`), and `entries_in_range >= 0` with `pressure < THUMB_POOL_RANGE_LIMIT - THUMB_POOL_FLUSH_SLACK - 64`.
+
+**Checked by.**
+1. arm-thumb-call.c:3772-3787 validate mappings, indices, epilogue sentinel, and `dry_dist`.
+2. arm-thumb-call.c:3791-3797 locate `jump_ir` and compute `max_offset`/`min_offset`.
+3. arm-thumb-call.c:3798-3822 check range `[0, 126]`, `rehearsal_range_has_asm`, immediate flush, `entries_in_range`, and pool pressure cushion.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 26 of 37 lines of cbz_forward_ok_biased ran; not: 3773-3775, 3779, 3787, 3793-3795, 3799-3801, 3807, 3810, 3822.
+
+**Open.** Nothing.
+
+## `pool_flush_growth_bound`
+
+- hash: 2322369785
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns a worst-case upper bound on literal-pool dump bytes (pending entries, entries added in range, `B.W` + alignment halfword per entry, plus 64-byte dry-vs-real drift cushion).
+
+**Needs.**
+1. Accounts for existing `thumb_gen_state.pool_bytes`, `(8 + 6)` per possible entry in range, initial jump/align overhead `+ 6`, and `+ 64` safety margin.
+
+**Checked by.**
+1. arm-thumb-call.c:3838 computes `thumb_gen_state.pool_bytes + entries_in_range * (8 + 6) + 6 + 64`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `can_narrow_epilogue_branch`
+
+- hash: c0a88df530
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff a forward jump to the epilogue (`target_ir == -1` or `next_instruction_index`) fits in 16-bit Thumb T1/T2 even after maximum alignment pads and worst-case in-range pool flushes.
+
+**Needs.**
+1. Only handles epilogue targets (`-1` or `next_instruction_index`) with valid dry rehearsal mappings and `codegen_rehearsal_end != 0`.
+2. Checks `fits(est_offset)` where `est_offset = dry_dist - 4 + rehearsal_max_growth_between(...)`, and no inline asm in remaining body.
+3. Rejects immediate pool flush and requires `fits(est_offset + pool_flush_growth_bound(entries_in_range))` whenever `pressure` may trigger a flush.
+
+**Checked by.**
+1. arm-thumb-call.c:3854-3865 check epilogue target, dry mappings, and `dry_dist >= 0`.
+2. arm-thumb-call.c:3866-3872 check `fits(est_offset)` and `!rehearsal_range_has_asm`.
+3. arm-thumb-call.c:3874-3887 check immediate flush, `entries_in_range >= 0`, and `pool_flush_growth_bound` under pressure.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 23 of 31 lines of can_narrow_epilogue_branch ran; not: 3859-3861, 3865, 3870, 3875, 3883, 3886-3887.
+
+**Open.** Nothing.
+
+## `can_narrow_forward_branch`
+
+- hash: 40e85992ab
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff a forward branch (`target_ir > current_ir_idx`) safely fits in 16-bit Thumb T1/T2 under conservative rehearsal-distance, alignment-pad, asm, and pool-flush bounds.
+
+**Needs.**
+1. Checks valid dry mappings, `0 <= current_ir_idx < target_ir < next_instruction_index`, and `dry_dist >= 0`.
+2. Checks `branch_fits_t1/t2(est_offset)` including `rehearsal_max_growth_between`, and rejects inline asm in range.
+3. Rejects immediate pool flush and, if `pressure` may flush in range, requires `est_offset + pool_flush_growth_bound(entries_in_range)` to still fit.
+
+**Checked by.**
+1. arm-thumb-call.c:3895-3905 validate dry mappings and forward range.
+2. arm-thumb-call.c:3910-3914 test `branch_fits_t1`/`t2(est_offset)` and `!rehearsal_range_has_asm`.
+3. arm-thumb-call.c:3917-3930 test immediate flush, `entries_in_range`, and pooled worst-case fit.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 20 of 28 lines of can_narrow_forward_branch ran; not: 3900, 3905, 3912-3914, 3918, 3923, 3929-3930.
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_jump_mop`
+
+- hash: 3e07efdbc4
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Emits a Thumb unconditional branch (`th_b_t2` 16-bit if safe backward/forward/epilogue narrowing holds, else `th_b_t4` 32-bit, and always `th_b_t4` in dry runs) and returns byte size (2 or 4).
+
+**Needs.**
+1. Dry run must always emit the 32-bit (`th_b_t4`) form so rehearsal never under-sizes real code.
+2. Real pass narrows only when `can_narrow_backward_branch || can_narrow_forward_branch || can_narrow_epilogue_branch` holds.
+
+**Checked by.**
+1. arm-thumb-call.c:3938-3943 emit `th_b_t4(0)` when `dry_run_state.active`.
+2. arm-thumb-call.c:3946-3956 dispatch narrow `th_b_t2` (2 bytes) vs `th_b_t4` (4 bytes).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 10 of 10 lines of tcc_gen_machine_jump_mop ran.
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_conditional_jump_mop`
+
+- hash: bc2103af6d
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Maps IR condition code via `mapcc` and emits a 16-bit `th_b_t1` if safe narrowing holds in the real pass, else 32-bit `th_b_t3`, returning 2 or 4.
+
+**Needs.**
+1. Dry run must always emit 32-bit `th_b_t3` (4 bytes).
+2. Real pass narrows conditional branch (`is_conditional = 1`) only via the three range checkers.
+
+**Checked by.**
+1. arm-thumb-call.c:3963-3968 handle `dry_run_state.active`.
+2. arm-thumb-call.c:3971-3981 pass `is_conditional = 1` to the three checkers and emit `th_b_t1` or `th_b_t3`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 11 lines of tcc_gen_machine_conditional_jump_mop ran.
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_pending_pool_size`
+
+- hash: 3773f0c26b
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns the upper bound (`count * 4 + (count > 0 ? 2 : 0)`) in bytes of a pending literal pool dump in either dry or real codegen state.
+
+**Needs.**
+1. Reads `dry_run_literal_pool_count` during dry runs and `thumb_gen_state.literal_pool_count` during the real pass.
+
+**Checked by.**
+1. arm-thumb-call.c:3988-3989 select counter via `dry_run_state.active` and add 2-byte alignment worst-case when non-empty.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `thumb_emit_parallel_arg_moves`
+
+- hash: c815c32630
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Schedules outgoing argument register moves in dependency order and breaks register-permutation cycles by parking a conflicted read register in a temporary scratch register (excluded from all pending reads/writes, `SP`, `PC`), restoring scratches in reverse order.
+
+**Needs.**
+1. Empty/non-positive `move_count` returns immediately (`move_count <= 16` matching `done[16]`).
+2. Checks the FULL write register set (`arg_move_write_set`, including multi-reg 64-bit/struct writes) against all other pending moves' reads.
+3. Reuses the last scratch only when no remaining move reads it (`!(reads & (1u << tmp_alloc[ntmp - 1].reg))`), and bounds `ntmp < 4` via `tcc_ice`.
+
+**Checked by.**
+1. arm-thumb-call.c:569-570 guard `move_count <= 0`; caller layouts fit `<= 16` args.
+2. arm-thumb-call.c:588-593 test full `reads & arg_move_write_set(&moves[i])`.
+3. arm-thumb-call.c:625-649 guard `ntmp`, materialize `tmp`, redirect reads cleanly, and restore `tmp_alloc` in reverse order.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 21 of 57 lines of `thumb_emit_parallel_arg_moves` ran; not: 597-622, 625-640, 649.
+
+**Open.** Nothing.
+
+## `place_stack_arg_64bit`
+
+- hash: 12395d43a4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Stores a 64-bit outgoing call argument (`reg pair`, `imm64`, dereferenced pointer, or split frame/memory operand) into two adjacent outgoing `[SP + stack_offset, +4]` slots, using `STRD` when two distinct non-colliding registers hold the halves.
+
+**Needs.**
+1. Hardware reg pair skips `r0 <= R3 || r1 <= R3` because `presave_stack_args_from_arg_regs` already wrote them before arg shuffles.
+2. `IMM64` handles `find_call_scratch` collision (`hi_scr == scr` fallback) sequentially before attempting `tcc_gen_machine_try_strd_base`.
+3. Dereferenced pointer path (`mop->needs_deref && !mach_op_64_names_memory`) guarantees `base != scr` and keeps `1u << base` live across `store_word_to_stack_keep`.
+4. Generic fallback overrides `lo.btype`/`hi.btype` to `IROP_BTYPE_INT32` so 64-bit loads never push an extra scratch and shift `SP` under stack offsets.
+
+**Checked by.**
+1. arm-thumb-call.c:1346-1347 check `r0 <= ARM_R3 || r1 <= ARM_R3`.
+2. arm-thumb-call.c:1373-1388 handle `hi_scr == scr` fallback and `store_word_to_stack_keep`.
+3. arm-thumb-call.c:1411-1425 exclude `1u << scr` when materializing `base` and keep `1u << base` across low store.
+4. arm-thumb-call.c:1439-1448 force `INT32` halves and call `mach_release_all` between loads.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 43 of 59 lines of `place_stack_arg_64bit` ran; not: 1347, 1353-1354, 1377-1380, 1387-1388, 1417-1422, 1429.
+
+**Open.** Nothing.
+
+## `emit_vfp_composite_arg`
+
+- hash: aaae438e5b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Loads a homogeneous floating-point aggregate or `_Complex float` argument into consecutive VFP `s`-registers (`sbase .. sbase+words-1`) via `vmov`, direct `vldr` for aligned frame/memory objects in `[-1020, 1020]`, or core-reg word loads when packed/unaligned.
+
+**Needs.**
+1. `_Complex float` (`words == 2`) handles both register-pair (`r0, r1`) and `MACH_OP_IMM` inputs without taking `get_struct_base_addr_mop`.
+2. Direct frame `th_vldr` verifies 4-byte alignment (`!(off & 3)`) and full span within `[-1020, 1020]`, and general memory `th_vldr` requires `align >= 4`.
+3. Packed (`align < 4`) loop chooses scratch `r` excluding `1u << base` so `load_struct_word_into` does not clobber `base`.
+
+**Checked by.**
+1. arm-thumb-call.c:1629-1645 dispatch `_Complex` register-pair and imm64 paths.
+2. arm-thumb-call.c:1653-1662,1672-1677 check alignment, `words` span, and `align >= 4`.
+3. arm-thumb-call.c:1678 passes `1u << base` as exclude mask.
+
+**Tried.** Compiled `/tmp/pack_reviews4/arm_thumb_call/probe.c` (`struct F2`) cleanly with `armv8m-tcc -ccompat -mfpu=fpv5-sp-d16 -mfloat-abi=hard -O1 -c` (did not run under default soft-float `eval` flags).
+
+**Open.** Nothing.
+
+## `emit_vfp_arg_moves`
+
+- hash: 2dca507950
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Executes phase 0 (register/frame-aligned VFP args, VFP composite args, and reg-pair/deref doubles) or phase 1 (materialized memory/imm floats and doubles) of hard-float argument placement, breaking VFP-to-VFP move cycles via `VFP_SCRATCH0` (`s14`).
+
+**Needs.**
+1. Guards `n < 16` and `ndbl < 16` against fixed-size local staging arrays.
+2. Preserves live core registers (`gpr_excl_all = registers_map & 0xffffu`) across `mach_ensure_in_reg` / `emit_vfp_double_arg` so phase 0/1 never clobber live caller or core-arg registers.
+3. Cycle-breaking moves park one pending `VFP_REG` source in `VFP_SCRATCH0` (`s14`, never allocated as ABI arg `s0..s15` after `s14` unless caller-reserved; note ABI uses VFP regs up to `s15`).
+
+**Checked by.**
+1. arm-thumb-call.c:1731,1745 enforce `< 16` bounds.
+2. arm-thumb-call.c:1729,1794,1831 pass `gpr_excl` / `gpr_excl_all`.
+3. arm-thumb-call.c:1804-1810 break cycles using `VFP_SCRATCH0`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 17 of 72 lines of `emit_vfp_arg_moves` ran (under soft-float); also compiled cleanly with `armv8m-tcc -ccompat -mfpu=fpv5-sp-d16 -mfloat-abi=hard -O1 -c`.
+
+**Open.** Nothing.
+
+## `thumb_machine_insn_call`
+
+- hash: b7c2d80c6e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Decodes a `__tcc_mc_<op>_...` internal machine-call symbol into Thumb special instructions (`wfe`/`wfi`/`sev`/`nop`/`yield`/`isb`/`dsb`/`dmb`/`clrex`/`cps*`/`mrs`/`msr`), optionally materializing a single input `rin` or writing back `rout`.
+
+**Needs.**
+1. Requires `argc == 0` or `argc == 1` (enforced via `tcc_ice`) and frees `layout.locs` after reading input operand.
+2. Allocates `rout` excluding `1u << rin` when `rin >= 0`, validates `msr` / `mrs` 5-char segment length, and catches unrecognized opcodes or trailing characters via `tcc_ice`.
+3. Releases `mctx` scratches after optional `mach_writeback_dest(&dest_mop, rout)`.
+
+**Checked by.**
+1. arm-thumb-call.c:3023-3027 validate `argc == 1` / layout return and free `layout.locs`.
+2. arm-thumb-call.c:3030,3034-3072 bound `code[16]`, check `n == 5` and `rin >= 0`, and ICE on unknown op or non-NUL `*p`.
+3. arm-thumb-call.c:3073-3075 perform writeback and `mach_release_all`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 22 of 54 lines of `thumb_machine_insn_call` ran; not: 3020-3027, 3030, 3041-3045, 3048-3060, 3063-3069, 3072-3074.
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_vla_mop`
+
+- hash: fd76017ad6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.** Generates Thumb code for dynamic stack allocation (`VLA_ALLOC`, maintaining an 8-byte-aligned block above `vla_outgoing_reserve()`), saving logical stack top (`VLA_SP_SAVE`), and restoring SP below the outgoing area (`VLA_SP_RESTORE`).
+
+**Needs.**
+1. `VLA_ALLOC` enforces power-of-2 `align >= 8` (via `tcc_error`), preserves live `size_reg` (if `!reg_value_dies_here`, ICEing in real pass if scratch would stack-save), and forbids `r == R_SP`.
+2. Restores outgoing argument reservation (`vla_reserve`) both above the newly aligned `r` and below the final `SP` (`gadd_sp(-vla_reserve)`).
+3. `VLA_SP_SAVE` handles direct register `dest` vs scratch writeback cleanly; `VLA_SP_RESTORE` moves `saved_sp` to `R_SP` before subtracting `vla_outgoing_reserve()` so a live vreg `src1` is never mutated.
+
+**Checked by.**
+1. arm-thumb-call.c:4199-4221 check alignment power-of-2, `reg_value_dies_here`, `would_save && !dry_run_state.active`, and `r == R_SP`.
+2. arm-thumb-call.c:4223-4262 adjust `r += vla_reserve`, `bic ~(align - 1)`, `SP = r`, and `gadd_sp(-vla_reserve)`.
+3. arm-thumb-call.c:4272-4306 handle `VLA_SP_SAVE` fast path / scratch path and `VLA_SP_RESTORE` read-only `saved_sp`.
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 36 of 60 lines of `tcc_gen_machine_vla_mop` ran; not: 4203, 4215-4217, 4221, 4232-4235, 4239-4242, 4252-4255, 4273-4280, 4287, 4303-4304.
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_select_mop`
+
+- hash: 0829204002
+- status: draft
+- report: select-equal-slot-arms-drops-second-it-load.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.** Lowers conditional select `dest = cond_code ? then_val : else_val` into a 1-instruction `IT` (when either arm is already `dest_reg`) or 2-instruction `ITE` block, pre-materializing multi-instruction arms before the `IT` block so CMP flags are preserved.
+
+**Needs.**
+1. Non-inline arms are materialized BEFORE `th_it` with `excl` excluding `dest_reg` and earlier arms so `CMP` flags are untouched and registers do not alias.
+2. `th_literal_pool_reserve_upcoming_bytes` prevents literal pool dumps inside `IT`/`ITE`.
+3. `select_emit_inline` inside `ITE` must emit every instruction conditionally rather than eliding redundant loads (`select-equal-slot-arms-drops-second-it-load.md`).
+
+**Checked by.**
+1. arm-thumb-call.c:4430-4439 pre-materialize `!inline` arms with updated `excl`.
+2. arm-thumb-call.c:4455,4479,4496 reserve literal pool space before `th_it`.
+3. NOTHING inside `select_emit_inline` -> `tcc_machine_load_spill_slot` (`select-equal-slot-arms-drops-second-it-load.md`).
+
+**Tried.** `probe.c` (`review_pipeline.py eval` same): 27 of 56 lines of `tcc_gen_machine_select_mop` ran; not: 4432-4433, 4437-4438, 4447-4450, 4454-4463, 4472-4475, 4479-4487, 4504, 4511.
+
+**Open.** Links open report `select-equal-slot-arms-drops-second-it-load.md`.

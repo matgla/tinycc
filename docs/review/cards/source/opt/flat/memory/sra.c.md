@@ -907,3 +907,629 @@ The callers still demand a single definition (defs[t]==1) and check the src oper
 **Tried.**  Did not reproduce the open report. p1.c ran 6/8 lines (the early return and sra_var_lo/hi branch not reached), no difference.
 
 **Open.**  The sra_var_lo/hi branch (3291) was not attacked; a run with several field VARs and a later pass reading them was not tried.
+
+## `sra_partial_only`
+
+- hash: df47eaefd3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` if `TCC_SRA_PARTIAL_ONLY` is unset or contains `lo` as a comma-separated decimal token, and `0` otherwise.
+
+**Needs.**
+1. `lo` formatted in decimal with `NUL` fits in `char buf[16]`.
+2. `TCC_SRA_PARTIAL_ONLY` env var (when set) uses comma-delimited decimal integers without whitespace around tokens.
+
+**Checked by.**
+1. `int` (`int32_t`) decimal representation is at most 12 bytes including sign and `NUL` (`sra.c:84-85`).
+2. `sra_partial_only` is a debug bisection filter (`sra.c:74-75`) checking `p == list || p[-1] == ','` and `p[n] == 0 || p[n] == ','` (`sra.c:87`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 5 of 10 lines of sra_partial_only ran; not: 85-89.
+
+**Open.**  None.
+
+## `sra_n`
+
+- hash: e84cda6e9b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `u->hi - u->lo` clamped to `[0, SRA_MAX_BYTES]` (`64`).
+
+**Needs.**
+1. `u` is non-null and `u->hi - u->lo` does not overflow signed `int`.
+
+**Checked by.**
+1. `sra_objects` initializes `u[k].lo` and `u[k].hi` from frame object extents (`sra.c:1950-1951`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 3 of 3 lines of sra_n ran.
+
+**Open.**  None.
+
+## `sra_bytes`
+
+- hash: ef0f318d82
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Lazily allocates and zeroes `u->b` (`SraBytes` with per-byte tables sized by `sra_n(u)`) and initializes `pad` from `tcc_ir_frame_padding` unless `sra_pad_off()`, returning `u->b`.
+
+**Needs.**
+1. `u` is non-null, `sra_ir` points to the active `TCCIRState`, and callers only index `u->b` per-byte arrays at offsets `< sra_n(u)`.
+2. `u->b->pad` accurately marks bytes not covered by any member type (no live value is stored in padding bytes).
+
+**Checked by.**
+1. `sra_objects` sets `sra_ir = ir` before allocating tables (`sra.c:1944`), and callers check `at < n` / `at + bytes <= u->hi - u->lo` / `at + bytes <= SRA_MAX_BYTES` (`sra.c:332,521`).
+2. `tcc_ir_frame_padding` (`frame.c:225-235`) returns `0` if any overlapping object lacks padding info or `hi - lo > 64`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 15 of 15 lines of sra_bytes ran.
+
+**Open.**  None.
+
+## `sra_var`
+
+- hash: 5dbb1bdc7a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Lazily allocates `u->b->var` as an array of `max(sra_n(u), 1)` `int32_t` entries initialized to `-1`, and returns it.
+
+**Needs.**
+1. `u` is non-null and callers only index `t->var` at `0 <= at < sra_n(u)`.
+
+**Checked by.**
+1. Callers check `at` against `sra_n(u)` or field bounds (`sra.c:1137,3035,3085,3134,3202`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 8 of 8 lines of sra_var ran.
+
+**Open.**  None.
+
+## `sra_bytes_free`
+
+- hash: f3841e5e87
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Frees `u->b->var` (if `u->b` is non-null) and `u->b`, setting `u->b = NULL`.
+
+**Needs.**
+1. `u` is non-null, and if `u->b` is non-null then `u->b` and `u->b->var` were allocated with `tcc_malloc`/`tcc_mallocz` (or `NULL`).
+
+**Checked by.**
+1. `sra_bytes` and `sra_var` allocate `u->b` and `u->b->var` (`sra.c:159,181`), and `sra_bytes_free` sets `u->b = NULL` so double-free at `sra.c:2894,3276` is safe.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 6 of 6 lines of sra_bytes_free ran.
+
+**Open.**  None.
+
+## `sra_untouched`
+
+- hash: daa24173f9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff `u` has no allocated `b` table and zero `refs`, `whole_w`, `whole_r`, and `param_words`.
+
+**Needs.**
+1. Any analysis pass that records state for `u` (including `word_cmp` in `u->b`) mutates at least one of `b`, `refs`, `whole_w`, `whole_r`, or `param_words`.
+
+**Checked by.**
+1. `sra_objects` allocates `u->b` via `SB(&u[k])` for `word_cmp`, `sra_note_field`, `sra_note_wide` and increments `refs`/`whole_w`/`whole_r`/`param_words` (`sra.c:2541,2561,2570,2622,2624,2730,2732`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 2 of 2 lines of sra_untouched ran.
+
+**Open.**  None.
+
+## `sra_why`
+
+- hash: 079b434aa1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: rewrites
+
+**Says.**  Records the first rejection reason `(why, op, sra_dbg_at)` for `u` in `sra_whys[u - sra_whys_base]` when `sra_whys` is non-null.
+
+**Needs.**
+1. Whenever `sra_whys != NULL`, `u` points to an element within the `SraUnit` array starting at `sra_whys_base` of the same length `nu` as `sra_whys`.
+
+**Checked by.**
+1. `sra_objects` sets `sra_whys_base = u` and allocates `nu` entries for both `u` and `sra_whys`, freeing and nulling `sra_whys` on exit (`sra.c:1943-1947,3278-3279`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 4 of 5 lines of sra_why ran; not: 223.
+
+**Open.**  None.
+
+## `sra_ref_kind`
+
+- hash: c19e09c311
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns a static diagnostic label classifying why operand `o` in slot `s` of opcode `op` was not accepted as a scalar field reference.
+
+**Needs.**
+1. None beyond valid `op`, `s`, and `o` (pure diagnostic string classifier).
+
+**Checked by.**
+1. Only called for `TCC_SRA_DBG` diagnostic logging (`sra.c:2630`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 9 of 11 lines of sra_ref_kind ran; not: 237-239.
+
+**Open.**  None.
+
+## `sra_concrete`
+
+- hash: ebbf3c4df6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` and writes `*off = irop_get_stack_offset(op)` if `op` directly names a non-parameter frame slot (`IROP_TAG_STACKOFF` or local/llocal `IROP_TAG_VREG` with `vreg < 0`), and `0` otherwise.
+
+**Needs.**
+1. `off` is non-null.
+2. `irop_get_stack_offset(op)` returns the frame offset for both scalar and `IROP_BTYPE_STRUCT` operands.
+
+**Checked by.**
+1. Callers pass `&off` / `&aoff` (`sra.c:844,2020,2104,2134,2211,2288,2473,2517,2539,3170`).
+2. `irop_get_stack_offset` (`tccir_operand.c:2105-2110`) reads `u.s.aux_data` for `IROP_BTYPE_STRUCT` and `u.imm32` otherwise.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 8 of 8 lines of sra_concrete ran.
+
+**Open.**  None.
+
+## `sra_type_has_float`
+
+- hash: b607015c66
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Recursively returns `1` if CType `t` (up to nesting depth `8`) contains any `VT_FLOAT`, `VT_DOUBLE`, or `VT_LDOUBLE` member or array element (or exceeds depth `8`), and `0` otherwise.
+
+**Needs.**
+1. `t` is non-null, and `sym_first(t->ref)` is used so spilled struct member lists are loaded before traversal.
+2. Storage-only half-float types (`VT_HALF`, `VT_BF16`) travel in core registers under AAPCS and do not trigger VFP HFA rules.
+
+**Checked by.**
+1. `sra_struct_is_word` and `sra_struct_param_words` check `!ct` before calling `sra_type_has_float(ct, 0)` (`sra.c:284-287,312-316`); `sra_type_has_float` uses `sym_first(t->ref)` (`sra.c:267`) and bounds recursion with `depth > 8` (`sra.c:259`).
+2. `VT_HALF`/`VT_BF16` are storage-only (`tcc.h:3220-3226`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 13 lines of sra_type_has_float ran; not: 260, 265.
+
+**Open.**  None.
+
+## `sra_struct_is_word`
+
+- hash: ed7b5b9f07
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` if `op` is a non-llocal, non-complex `IROP_BTYPE_STRUCT` operand of size `4`, alignment `<= 4`, and free of floating-point members (always `0` on `TCC_TARGET_X86_64`), else `0`.
+
+**Needs.**
+1. `tcc_state` and `tcc_state->ir` are valid when `irop_get_ctype(op)` is called.
+2. On the target ABI, a 4-byte, `align <= 4`, float-free struct argument/return value travels in a single 32-bit core register identically to an `INT32` word.
+
+**Checked by.**
+1. `tcc_ir_opt_sra` checks `if (!ir || !tcc_state ...)` (`sra.c:3285`), and `sra_struct_is_word` checks `!ct` (`sra.c:284`).
+2. `x86_64` returns `0` (`sra.c:276-280`), and ARM AAPCS passes/returns 4-byte float-free composites in one core register (`sra.c:286-287`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 5 of 7 lines of sra_struct_is_word ran; not: 282, 285.
+
+**Open.**  None.
+
+## `sra_struct_param_words`
+
+- hash: 44e67ac958
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `size / 4` if `op` is a non-llocal, non-complex lvalue `IROP_BTYPE_STRUCT` with `8 <= size <= sra_param_max()`, `size % 4 == 0`, `align <= 4`, `irop_aapcs_alignment(op) <= 4`, and no float members (0 on `x86_64` and `ARM_HARD_FLOAT`), else `0`.
+
+**Needs.**
+1. `tcc_state` and `tcc_state->ir` are valid, and the target ABI is base/softfp AAPCS where N consecutive 32-bit word arguments match passing the struct by value.
+2. `sra_param_max()` does not exceed `SRA_MAX_BYTES` (`64`) and `u[k].hi - u[k].lo >= size`, because `sra_objects` (`sra.c:2787-2796`) indexes `SB(&u[k])->has64[b]` up to `4 * u[k].param_words - 1` without rechecking `b < sra_n(&u[k])`.
+
+**Checked by.**
+1. `tcc_ir_opt_sra` checks `tcc_state` (`sra.c:3285`), `sra_struct_param_words` returns `0` on `x86_64` (`sra.c:300-304`) and `ARM_HARD_FLOAT` (`sra.c:308-309`), and checks `align <= 4`, `irop_aapcs_alignment(op) <= 4`, and `!sra_type_has_float(ct, 0)` (`sra.c:315-316`).
+2. Default `sra_param_max` is `32 <= 64` (`sra.c:56`), and `sra_objects` requires `off == u[k].lo` (`sra.c:2566`); bounds check at `sra.c:2790` if `TCC_SRA_PARAM_MAX > 64`: NOTHING.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 13 lines of sra_struct_param_words ran; not: 309, 313.
+
+**Open.**  If `TCC_SRA_PARAM_MAX` is overridden `> 64`, `sra.c:2790` could read past the 64-entry `SraBytes` tables.
+
+## `sra_btype_bytes`
+
+- hash: f169589eb3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `4`, `2`, or `1` for `IROP_BTYPE_INT32`, `IROP_BTYPE_INT16`, or `IROP_BTYPE_INT8` respectively, and `0` for all other `btype`s.
+
+**Needs.**
+1. None beyond valid `int` argument `bt`.
+
+**Checked by.**
+1. Exhaustive ternary checks on `bt` (`sra.c:323`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 2 of 2 lines of sra_btype_bytes ran.
+
+**Open.**  None.
+
+## `sra_note_field`
+
+- hash: 05ab479164
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Records a `bytes`-wide load or store (`is_store`) and signedness (`is_unsigned`) at `off` in `u`'s `acc`, `sgn`, `field_refs`, and `nloads` fields, marking `u->bad = 1` if out of bounds or misaligned relative to `u->lo`.
+
+**Needs.**
+1. `u` is non-null, `bytes` is in `{1, 2, 4}`, and `u->lo` has at least `bytes`-byte alignment on the stack.
+2. `at >= 0`, `at + bytes <= SRA_MAX_BYTES`, `at + bytes <= u->hi - u->lo`, and `(at & (bytes - 1)) == 0`.
+
+**Checked by.**
+1. Callers pass `bytes` from `sra_slot_bytes`/`sra_btype_bytes` (`1, 2, 4`) or `4` (`sra.c:2442,2622,2690`); frame allocator aligns objects >= 4 bytes to >= 4 bytes.
+2. Explicit guard at `sra.c:332` sets `u->bad = 1` and returns before touching `SB(u)`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 12 of 12 lines of sra_note_field ran.
+
+**Open.**  None.
+
+## `sra_padded_widths`
+
+- hash: dceee00bb5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns a bitmask (`1` for byte, `2` for halfword) of partial store widths at offset `b` within a 4-byte field at `at` whose remaining bytes in `[at, at + 4)` are all padding in `SB(u)->pad`.
+
+**Needs.**
+1. `u` is non-null, `at >= 0`, `b >= at`, and `at + 4 <= 64` (within `uint64_t pad`).
+2. Bytes marked in `SB(u)->pad` are never read by any instruction on `u` (so `sra_partial_store_padded` may overwrite them).
+
+**Checked by.**
+1. `sra_padded_widths` checks `w != 4 || at + 4 > 64` (`sra.c:370`), and callers iterate `b` in `[at, at + w)` (`sra.c:444-446,455-457`).
+2. `tcc_ir_frame_padding_map` (`frame.c:181-223`) only marks bytes uncovered by every overlapping frame object's type.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 10 of 12 lines of sra_padded_widths ran; not: 371, 379.
+
+**Open.**  None.
+
+## `sra_partial_cost`
+
+- hash: 5a6979930f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Marks `u->bad = 1` (`"partial-cost"`) when `!u->bad && u->partial && u->npart > u->nloads + 4 * whole`.
+
+**Needs.**
+1. `u` is non-null, and `sra_resolve_fields` has already populated `u->partial`, `u->npart`, and `u->nloads`.
+
+**Checked by.**
+1. `sra_objects` calls `sra_resolve_fields(&u[k], has_whole[k])` immediately before `sra_partial_cost(&u[k], has_whole[k])` (`sra.c:2702-2703`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 3 of 5 lines of sra_partial_cost ran; not: 499-500.
+
+**Open.**  None.
+
+## `sra_index_fields`
+
+- hash: 4d228b37fa
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Initializes `SB(u)->fstart[0..sra_n(u)-1]` to `0xFF` and maps each byte covered by a field in `SB(u)->width` to that field's starting offset.
+
+**Needs.**
+1. `u` is non-null, `sra_n(u) <= 255` (so `0xFF` is a valid sentinel and `(uint8_t)at` does not truncate), and all fields in `SB(u)->width` are disjoint.
+
+**Checked by.**
+1. `sra_n(u) <= SRA_MAX_BYTES == 64 < 255` (`sra.c:148`), and `sra_objects` enforces `sra_fields_disjoint(&u[k])` (`sra.c:2781-2782`) before calling `sra_index_fields` only on `!u[k].bad` units (`sra.c:2887-2888`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 7 of 7 lines of sra_index_fields ran.
+
+**Open.**  None.
+
+## `sra_note_wide`
+
+- hash: e97b576364
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Records an 8-byte aligned 64-bit access at `off` in `SB(u)->has64[at] = 1` (incrementing `u->field_refs`), or marks `u->bad = 1` if out of bounds or not 8-byte aligned relative to `u->lo`.
+
+**Needs.**
+1. `u` is non-null, `at >= 0`, `at + 8 <= SRA_MAX_BYTES`, `at + 8 <= u->hi - u->lo`, and `(at & 7) == 0`.
+
+**Checked by.**
+1. Explicit bounds and alignment check at `sra.c:521` marks `u->bad = 1` and returns early.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 5 of 8 lines of sra_note_wide ran; not: 523-525.
+
+**Open.**  None.
+
+## `sra_resolve_wide`
+
+- hash: b71de6e2dc
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Resolves each 8-byte slot `at` with `has64[at]` into either an 8-byte field (`width[at] = 8`) or two 4-byte word fields (`width[at] = width[at + 4] = 4`, `split[at] = 1`), marking `u->bad = 1` if non-word fields overlap or fall inside it.
+
+**Needs.**
+1. `u` is non-null, `sra_resolve_fields` has already populated `SB(u)->width`, and `sra_note_wide` rejected any `has64` at `at + 8 > sra_n(u)` or misaligned offsets.
+2. No non-4-byte field starts at `at` or `at + 4`, and no field starts at `at + 1..3` or `at + 5..7`.
+
+**Checked by.**
+1. `sra_objects` runs `sra_resolve_fields` (`sra.c:2702`) before `sra_resolve_wide` (`sra.c:2709`), and `sra_note_wide` guards bounds and `(at & 7) == 0` (`sra.c:521`).
+2. `sra_resolve_wide` checks `b != 4 && SB(u)->width[at + b]` (`sra.c:542-548`) and `(w0 && w0 != 4) || (w1 && w1 != 4)` (`sra.c:549-555`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 12 of 18 lines of sra_resolve_wide ran; not: 545-547, 552-554.
+
+**Open.**  None.
+
+## `sra_narrow_fields_unsigned`
+
+- hash: ca93205eff
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff every narrow field (`0 < SB(u)->width[at] < 4`) has `SB(u)->sign[at] == 2` (purely unsigned), and `0` otherwise.
+
+**Needs.**
+1. `u` is non-null and `sra_resolve_fields` has already populated `SB(u)->width` and `SB(u)->sign`.
+
+**Checked by.**
+1. `sra_objects` runs `sra_resolve_fields` (`sra.c:2702`) before `sra_narrow_fields_unsigned` (`sra.c:2779,2781`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 4 of 5 lines of sra_narrow_fields_unsigned ran; not: 593.
+
+**Open.**  None.
+
+## `sra_temp_pos`
+
+- hash: 90225f8b0e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the `TEMP` vreg position of `o` if `o` is a `TCCIR_VREG_TYPE_TEMP` vreg with position `< ntemp`, and `-1` otherwise.
+
+**Needs.**
+1. `ntemp >= 0` matches the size of any `TEMP`-indexed arrays indexed by the return value.
+
+**Checked by.**
+1. `sra_objects` sets `ntemp = ir->next_temporary_variable` (`sra.c:1968`) and guards `ntemp > 0` or `pos < ntemp` (`sra.c:600`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 5 of 5 lines of sra_temp_pos ran.
+
+**Open.**  None.
+
+## `sra_field_mask`
+
+- hash: 38b7be14e3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `0xff` for `bytes == 1`, `0xffff` for `bytes == 2`, and `-1` otherwise.
+
+**Needs.**
+1. Callers only pass `bytes` in `{1, 2, 4}`.
+
+**Checked by.**
+1. Callers pass `bytes` from `sra_btype_bytes` / `sra_slot_bytes` / `smask` (`1, 2, 4`) (`sra.c:628,681,921,947,955,987,1012,1024`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 2 of 2 lines of sra_field_mask ran.
+
+**Open.**  None.
+
+## `sra_narrow_store_fits`
+
+- hash: 05a941ec5d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` if the value stored by narrow `STORE`/`STORE_INDEXED` `q` (`bytes` wide) already has zero upper bits outside `sra_field_mask(bytes)` (an in-range `IMM32` or a single-def `TEMP` from `AND #mask` or `LOAD`/`ASSIGN` of an unsigned operand `<= bytes` wide), else `0`.
+
+**Needs.**
+1. `ir` and `q` are non-null, `bytes` is in `{1, 2}`, and `def` maps each `TEMP` `< ntemp` to its unique defining instruction index or `-1`.
+2. Any `LOAD` or `ASSIGN` `src1` operand `a` with `a.is_unsigned && ab <= bytes` holds a zero-extended value with bits above `8 * ab` already zero.
+
+**Checked by.**
+1. `sra_objects` builds `def_idx` with unique-definition counts (`sra.c:1995-2005`) and passes `bytes < 4` (`sra.c:2608,2675`).
+2. Hardware `LDRB`/`LDRH` (`LOAD`) and frontend narrow casts (`ASSIGN` from unsigned narrow local/cast) zero-extend; `AND` checks `IMM32` operand `(imm & ~mask) == 0` (`sra.c:641-642`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 17 of 20 lines of sra_narrow_store_fits ran; not: 633, 636, 642.
+
+**Open.**  None.
+
+## `sra_narrow_store_typed`
+
+- hash: 385430ca90
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff `q`'s `src1` is a non-lvalue, non-llocal `VREG` operand whose `btype` is `1` or `2` bytes (`<= bytes`) and `is_unsigned == 1`, else `0`.
+
+**Needs.**
+1. `ir` and `q` are non-null and `bytes` is in `{1, 2}`; callers do not assume upper bits of `src1` are already zero and mask it via `sra_store_as_def(..., mask_bytes)`.
+
+**Checked by.**
+1. `sra_objects` sets `smask[i] = (uint8_t)bytes` (`sra.c:2613,2681`) and passes `smask[i]` to `sra_store_as_def` (`sra.c:3060,3231`) and `sra_partial_store` (`sra.c:3029,3195`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 5 of 6 lines of sra_narrow_store_typed ran; not: 662.
+
+**Open.**  None.
+
+## `sra_store_as_def`
+
+- hash: cb5a09e108
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: rewrites
+
+**Says.**  Rewrites the `STORE` or constant-offset `STORE_INDEXED` at instruction `i` into a definition of `rep` (`rep.is_lval = 0`), emitting `AND rep <- (uint32_t)src1, #mask` when `mask_bytes != 0` or `ASSIGN rep <- src1` otherwise.
+
+**Needs.**
+1. `ir` is non-null, `0 <= i < ir->next_instruction_index`, and instruction `i` is a `STORE` or constant-offset `STORE_INDEXED` whose `src1` is the stored value (with no barrel-shift annotation).
+2. When `mask_bytes == 0`, `src1` already fits in `rep`'s width without truncation; when `mask_bytes != 0`, `src1` is a non-64-bit register/vreg value and `mask_bytes` is `1` or `2`.
+
+**Checked by.**
+1. Callers only invoke `sra_store_as_def` on `STORE` / constant-offset `STORE_INDEXED` (`sra.c:1166,3060,3231`), which cannot carry barrel-shift annotations.
+2. Narrow fields enforce `sra_narrow_store_fits` or set `smask[i]` from `sra_narrow_store_typed` (`sra.c:2610-2615,2678-2683`), and `sra_rewrite_wide` (`sra.c:1166`) uses `INT64` `rep` for `width == 8`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 10 of 10 lines of sra_store_as_def ran.
+
+**Open.**  None.
+
+## `sra_fields_disjoint`
+
+- hash: 4e9ca9eee0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff no two non-zero field entries in `SB(u)->width[0..sra_n(u)-1]` overlap, and `0` otherwise.
+
+**Needs.**
+1. `u` is non-null and `SB(u)->width[at]` holds the byte width of every field starting at `at`.
+
+**Checked by.**
+1. `sra_objects` calls `sra_fields_disjoint` after `sra_resolve_fields` and `sra_resolve_wide` (`sra.c:2777,2781`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 8 of 9 lines of sra_fields_disjoint ran; not: 697.
+
+**Open.**  None.
+
+## `sra_find_unit`
+
+- hash: fe507db3ca
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Binary-searches `units[0..nu-1]` for the unit covering frame offset `off` (`lo <= off < hi`), returning its index or `-1`.
+
+**Needs.**
+1. `units[0..nu-1]` is sorted by `lo` and non-overlapping (`units[m].hi <= units[m+1].lo`), and `nu >= 0`.
+
+**Checked by.**
+1. `sra_objects` populates `u[0..nu-1]` directly from `ir->frame_index` (`sra.c:1939-1952`), which stores sorted merged non-overlapping frame extents.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 9 of 10 lines of sra_find_unit ran; not: 716.
+
+**Open.**  None.
+
+## `sra_slot_bytes`
+
+- hash: a7694f7025
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the scalar field width (`1`, `2`, or `4`) if operand `o` in slot `s` of opcode `op` is a non-llocal, non-complex, non-volatile lvalue usable as a scalar field (scalar `LOAD`/`ASSIGN`/`STORE`, `INT32` `CMP`, or 4-byte word-struct call/return), else `0`.
+
+**Needs.**
+1. `ir` is non-null, and for `IROP_BTYPE_STRUCT`, `o` accesses the base of the 4-byte object (`off == u[k].lo`).
+2. Any `CMP` instruction matched does not carry a barrel shift or unmodeled addressing on `o`.
+
+**Checked by.**
+1. `sra_objects` checks `irop_get_btype(o) != IROP_BTYPE_STRUCT || off == u[k].lo` (`sra.c:2606`).
+2. `tcc_ir_barrel_shift_fusion` only annotates non-lvalue register `src2` operands, never lvalue stack slots (`o.is_lval` is checked at `sra.c:724`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 15 lines of sra_slot_bytes ran; not: 725, 728-729, 735.
+
+**Open.**  None.
+
+## `sra_wide_reader`
+
+- hash: a320482959
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` if `op` is a 64-bit integer instruction whose `src1`/`src2` reads a plain 64-bit value (`ADD`, `SUB`, `MUL`, `AND`, `OR`, `XOR`, `SHL`, `SAR`, `SHR`, `CMP`, `FUNCPARAMVAL`, `RETURNVALUE`, `LOAD`, `ASSIGN`, `STORE`), and `0` otherwise.
+
+**Needs.**
+1. Every opcode returning `1` permits replacing a 64-bit lvalue source in `src1`/`src2` with a 64-bit `VAR` or a `PACK64`-constructed `TEMP`.
+
+**Checked by.**
+1. `sra_rewrite_wide` (`sra.c:1159-1218`) handles `width == 8` (64-bit `VAR`) and `split` (`PACK64` `TEMP`) for all listed ops (`sra.c:744-763`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 4 of 6 lines of sra_wide_reader ran; not: 762-763.
+
+**Open.**  None.
+
+## `sra_wide_access`
+
+- hash: d46933310f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `1` iff `o` in slot `s` of `q` is a non-llocal, non-complex, non-volatile `IROP_BTYPE_INT64` lvalue that is either a `STORE` (`s == 0`) of a plain value (`VREG >= 0`, `IMM32`, or `I64`) or a read (`s == 1 || s == 2`) in a `sra_wide_reader` op, else `0`.
+
+**Needs.**
+1. `ir` and `q` are non-null.
+2. For `s == 0` (`STORE`), `src1` is a plain value (`!v.is_lval && !v.is_complex`, not a local address `STACKOFF`), so `sra_store_as_def` / `sra_rewrite_wide` can turn the store into a `VAR` definition.
+
+**Checked by.**
+1. Callers pass valid `ir` and `q` (`sra.c:2559`).
+2. `sra_wide_access` checks `!v.is_lval && !v.is_complex` and `tag == IROP_TAG_VREG` (`vreg >= 0`) / `IMM32` / `I64` (`sra.c:780-784`); a local address has `IROP_TAG_STACKOFF`, not `IROP_TAG_VREG`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 13 lines of sra_wide_access ran; not: 779, 783.
+
+**Open.**  None.

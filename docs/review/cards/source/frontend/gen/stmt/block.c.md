@@ -106,3 +106,576 @@ emits RETURNVALUE / the struct copy, or inside an inline expansion writes (or re
 
 **Open.**
 Weak: no new bug and no known bug was hit; the open reports named in Checked by were not reproduced (not tried). p9.c was rejected by clang (nested function), so it proves nothing. Never ran in the 12 programs (lines named by the judge): the yasc-only paths (defer, errdefer, unsafe, error-union return 998-1002, 1489-1509), debug_modes/tcov, the -W check paths (dangling else 864-865, empty body, fallthrough placement), `return` in a void function 1023-1025, objsize hooks, and the switch of an error union (1217-1219). Condition 2 (the label turns code on) and 4 have no line in this function. Not tried: tcc -g, -fsanitize and -format, the tir round trip, float-abi hard.
+
+## `vla_restore`
+
+- hash: 45d50eb1fb
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Emits a VLA stack-pointer restore from frame slot `loc` via IR (`tcc_ir_gen_vla_sp_restore`) or legacy backend (`gen_vla_sp_restore`), doing nothing when `loc == 0`.
+
+**Needs.**
+1. Returns immediately when `loc == 0`.
+2. Dispatches cleanly between IR mode (`tcc_state->ir != NULL`) and direct backend mode.
+
+**Checked by.**
+1. block.c:31 checks `if (!loc) return;`.
+2. block.c:34-41 branch on `tcc_state->ir`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 6 lines of vla_restore ran; not: 40.
+
+**Open.** Nothing.
+
+## `vla_leave`
+
+- hash: cf67d946c4
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Walks active scopes inward-out from `cur_scope` down to (excluding) `o` and restores SP from the outermost scope carrying a VLA (`locorig`).
+
+**Needs.**
+1. Loop stops at `c == o || !c` and tracks the outermost VLA-owning scope in `(o, cur_scope]`.
+2. Only calls `vla_restore(v->vla.locorig)` when `v != NULL`.
+
+**Checked by.**
+1. block.c:47-51 assign `v = c` across `c = c->prev` up to `o`, restoring outermost `v->vla.locorig`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 8 lines of vla_leave ran.
+
+**Open.** Nothing.
+
+## `new_scope`
+
+- hash: 7a0fcd6cd8
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Links a new lexical scope `o` onto `cur_scope`, zeroes per-scope VLA slots and `kind`, records symbol/label/IR positions, and increments `local_scope`.
+
+**Needs.**
+1. Clears `cur_scope->vla.{num,loc,locorig}` after `*o = *cur_scope` so parent VLA slots are not reused on scope exit.
+2. Null-guards `tcc_state` / `tcc_state->ir` before reading frame/insn/var counters.
+
+**Checked by.**
+1. block.c:59-67 copy `*cur_scope` and reset `vla.num/loc/locorig`.
+2. block.c:77-84 guard `tcc_state && tcc_state->ir`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 17 of 17 lines of new_scope ran.
+
+**Open.** Nothing.
+
+## `prev_scope`
+
+- hash: b608d341cf
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Closes scope `o`: restores VLAs, runs scope cleanups and frees defers, notifies `-Wlifetime` scope end, pops labels/symbols/nested functions, records frame object liveness, and restores `cur_scope`.
+
+**Needs.**
+1. Restores VLAs before running cleanups and pops lifetime before popping `local_stack` symbols.
+2. Skips `tcc_ir_frame_scope_block` for statement-expressions (`is_expr`) and inline expansions (`in_inline_expansion`), whose objects may outlive braces.
+
+**Checked by.**
+1. block.c:89-121 order `vla_leave(o->prev)` -> `block_cleanup`/`defer_free_entries` -> `tcc_ir_lt_scope_end` -> `label_pop` -> `pop_local_syms` -> `nested_*`.
+2. block.c:130-131 guard `!is_expr && !tcc_state->in_inline_expansion`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 21 of 21 lines of prev_scope ran.
+
+**Open.** Nothing.
+
+## `block_declared_in_loop`
+
+- hash: 5132e045ef
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff `Sym *s` lies on `local_stack` above `lt_loop_lstk` (i.e. declared inside the innermost loop body).
+
+**Needs.**
+1. Stops walking at `p == NULL` or `p == lt_loop_lstk`.
+
+**Checked by.**
+1. block.c:146-149 terminate cleanly on `p && p != lt_loop_lstk`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `leave_scope`
+
+- hash: 04d8010174
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Runs scope cleanups down to `o->cl.s`, unwinds nested VLAs inside `o`, and ends `-Wlifetime` owned vars above `body_lstk` when jumping via `break`/`continue`/`goto`/`return`.
+
+**Needs.**
+1. Null-checks `o` and checks `body_lstk && tcc_state->ir && tcc_state->ir->lt_nb_vars` before `tcc_ir_lt_scope_end`.
+
+**Checked by.**
+1. block.c:155-160 check `if (!o) return;` and `body_lstk && ...`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 7 lines of leave_scope ran; not: 156.
+
+**Open.** Nothing.
+
+## `new_scope_s`
+
+- hash: 5adf66b8e7
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Opens a lightweight tag-only scope for `if`/`while`/`switch` control headers by recording `local_stack` and incrementing `local_scope`.
+
+**Needs.**
+1. Must be paired with `prev_scope_s(&o)` before leaving the construct.
+
+**Checked by.**
+1. Callers in `block.c` (`TOK_IF`, `TOK_WHILE`, `TOK_SWITCH`) balance `new_scope_s`/`prev_scope_s`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 4 lines of new_scope_s ran.
+
+**Open.** Nothing.
+
+## `prev_scope_s`
+
+- hash: aac1eec530
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Pops any symbols/tags pushed during a lightweight header scope (`sym_pop` to `o->lstk`) and decrements `local_scope`.
+
+**Needs.**
+1. Paired with `new_scope_s`.
+
+**Checked by.**
+1. block.c:173-174 pop back to `o->lstk` and decrement `local_scope`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 4 lines of prev_scope_s ran.
+
+**Open.** Nothing.
+
+## `lblock`
+
+- hash: 00079cc3ad
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Compiles a loop or `switch` body `block(0)` with saved/restored break/continue chains and `-Wlifetime` loop/switch stack marks (`lt_loop_lstk`, `lt_switch_lstk`).
+
+**Needs.**
+1. Updates `loop_scope`, `csym`, and `lt_loop_lstk` when `csym != NULL`, else updates `lt_switch_lstk`, and always restores prior values afterwards.
+
+**Checked by.**
+1. block.c:182-202 save and restore `co->bsym`, `co->csym`, `loop_scope`, `lt_loop_lstk`, `lt_switch_lstk`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 18 of 18 lines of lblock ran.
+
+**Open.** Nothing.
+
+## `yasc_mark_unused_ok`
+
+- hash: f4dad00c82
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Marks `SYM_UNUSED_OK` on local/parameter `s` and, when `s` is a parameter (`sym_scope(s) == 1`), on its matching prototype parameter in `f->type.ref`.
+
+**Needs.**
+1. Masks `& ~SYM_FIELD` when comparing parameter names in `f->type.ref`.
+
+**Checked by.**
+1. block.c:228-237 check `sym_scope(s) == 1 && f && f->type.ref` and compare `(p->v & ~SYM_FIELD) == s->v`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 8 lines of yasc_mark_unused_ok ran.
+
+**Open.** Nothing.
+
+## `yasc_unused_stmt`
+
+- hash: b9d7760f77
+- status: draft
+- report: none
+- by: Antigravity
+- kind: reports
+
+**Says.** Parses yasc `unused(a, b);` and marks listed local variables or parameters intentionally unused via `yasc_mark_unused_ok`, erroring on non-locals/functions/enums/typedefs.
+
+**Needs.**
+1. Rejects identifiers that are not scoped variables/parameters (`!s || !sym_scope(s) || IS_ENUM_VAL || VT_TYPEDEF || VT_FUNC`).
+
+**Checked by.**
+1. block.c:246-249 enforce full identifier validation before `yasc_mark_unused_ok`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 13 of 16 lines of yasc_unused_stmt ran; not: 245, 249, 254.
+
+**Open.** Nothing.
+
+## `yasc_unsafe_suppress_stmt`
+
+- hash: 0775c27c61
+- status: draft
+- report: none
+- by: Antigravity
+- kind: reports
+
+**Says.** Parses yasc `unsafe_suppress(leak, a, b);`, verifies `leak` selector and owned/`drop` variable kind, suppresses leak checking via `tcc_ir_lt_suppress_leak`, marks variables used, and logs a `-funsafe-report` note.
+
+**Needs.**
+1. Requires `'leak'` as first argument and `(type_yasc(&s->type) & (YASC_OWNED | YASC_DROP)) != 0` for each variable.
+2. Suppresses leaks on active IR and marks `yasc_mark_unused_ok` so unused warnings do not fire.
+
+**Checked by.**
+1. block.c:272-285 validate `"leak"`, local var, and `YASC_OWNED | YASC_DROP`.
+2. block.c:286-296 call `tcc_ir_lt_suppress_leak`, `yasc_mark_unused_ok`, and `tcc_unsafe_note`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 21 of 26 lines of yasc_unsafe_suppress_stmt ran; not: 273, 277, 281, 285, 292.
+
+**Open.** Nothing.
+
+## `check_fallthrough`
+
+- hash: 95a9edba88
+- status: draft
+- report: none
+- by: Antigravity
+- kind: reports
+
+**Says.** Emits `-Wimplicit-fallthrough` warning at `stmt_ft_line` with note at `line` when `ft_entry == FT_FALLS`, warnings are active, no fall-through comment marks `line`, and not already diagnosed.
+
+**Needs.**
+1. Suppresses when annotated by a fallthrough comment (`DIAG_KEY_FALLTHROUGH_COMMENT`) or already reported (`!tcc_diag_first`).
+
+**Checked by.**
+1. block.c:305-313 guard `FT_FALLS`, `fe_check_on`, comment marker, and `tcc_diag_first`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 3 of 9 lines of check_fallthrough ran; not: 308-313.
+
+**Open.** Nothing.
+
+## `check_fallthrough_placement`
+
+- hash: bc607bbdd7
+- status: draft
+- report: none
+- by: Antigravity
+- kind: reports
+
+**Says.** Warns when `fallthrough;` attribute precedes something other than `case`, `default`, `else`, or the closing `}` of the enclosing `switch` body.
+
+**Needs.**
+1. Exempts `}` at `compound_depth == cur_switch->body_depth` as well as `TOK_CASE`, `TOK_DEFAULT`, `TOK_ELSE`.
+
+**Checked by.**
+1. block.c:325-331 check switch context, token/depth exceptions, `fe_check_on(WARN_ON)`, and `tcc_diag_first`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 3 of 8 lines of check_fallthrough_placement ran; not: 327-331.
+
+**Open.** Nothing.
+
+## `check_switch_enum`
+
+- hash: c6b0a57daf
+- status: draft
+- report: none
+- by: Antigravity
+- kind: reports
+
+**Says.** For `switch` over an `enum` when `-Wswitch` is active, warns on single `case` values absent from the enum and (if no reachable `default`) on unhandled enumerators (deduplicating equal numeric values).
+
+**Needs.**
+1. Uses type-width conversion `value64(..., t)` consistently and compares signed vs unsigned ranges according to `t & VT_UNSIGNED`.
+2. Skips missing-enumerator warnings when a reachable `default:` exists (`sw->def_sym && !sw->def_unreachable`).
+
+**Checked by.**
+1. block.c:352-375 handle `value64`, `VT_UNSIGNED` range comparisons, and duplicate-value check `e2 != e`.
+2. block.c:361-362 return early on reachable `default:`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 26 of 33 lines of check_switch_enum ran; not: 344, 348, 353, 358-359, 362, 376.
+
+**Open.** Nothing.
+
+## `check_switch_tagged`
+
+- hash: 394c8d5598
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Checks that a yasc `switch` on a tagged union's tag with no reachable `default` handles every tag value used by union members, reporting missing tag names/values once.
+
+**Needs.**
+1. Handles signed vs unsigned case ranges via `t & VT_UNSIGNED` and keeps formatted list bounded in `char missing[256]`.
+
+**Checked by.**
+1. block.c:393-404 format with `snprintf(..., sizeof missing - l, ...)` where `l = strlen(missing)` after guaranteed-terminated buffer.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 15 of 21 lines of check_switch_tagged ran; not: 399-403, 407-409.
+
+**Open.** Nothing.
+
+## `check_empty_body`
+
+- hash: d962312057
+- status: draft
+- report: none
+- by: Antigravity
+- kind: reports
+
+**Says.** Emits `-Wempty-body` warning once for an `if` or `else` whose immediate body is an empty `;` statement at `line`.
+
+**Needs.**
+1. Checks `fe_check_on(tcc_state->warn_empty_body)` and `tcc_diag_first(..., DIAG_KEY_EMPTY_BODY)`.
+
+**Checked by.**
+1. block.c:415-417 guard both checks before warning.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `check_cond_assign`
+
+- hash: 4c27d37dd6
+- status: draft
+- report: none
+- by: Antigravity
+- kind: reports
+
+**Says.** Emits `-Wparentheses` warning once when the condition just parsed was an unparenthesized assignment (`expr_eq_assigned != 0`).
+
+**Needs.**
+1. Guards `expr_eq_assigned`, `fe_check_on(tcc_state->warn_parentheses)`, and `tcc_diag_first`.
+
+**Checked by.**
+1. block.c:424-427 enforce all three guards.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 3 of 5 lines of check_cond_assign ran; not: 425-427.
+
+**Open.** Nothing.
+
+## `yasc_sel_return_cast`
+
+- hash: dc6afca17b
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** For functions returning a pointer with a `YASC_PARAM_SEL` (`? borrows(p) :`) parameter, classifies `vtop` (null / parameter borrow / owned / static other) and casts borrow/other returns to the corresponding `YASC_VIEW` borrow set.
+
+**Needs.**
+1. Only runs in yasc mode outside C headers and inline expansion, for `VT_PTR` return types with selector parameter index `< YASC_BORROWS_MAX_PARAMS`.
+2. Wraps `gen_assign_cast` in `yasc_returning = 1`/`0` after computing `kind`.
+
+**Checked by.**
+1. block.c:602-616 check `yasc`, `!pp_in_c()`, `!in_inline_expansion`, `VT_PTR`, `YASC_PARAM_SEL`, `k < YASC_BORROWS_MAX_PARAMS`, and `body` parameter lookup.
+2. block.c:628-639 skip cast for null/owned and cast with `yasc_returning = 1` for borrow/other.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 30 of 35 lines of yasc_sel_return_cast ran; not: 612, 616, 619, 623, 629.
+
+**Open.** Nothing.
+
+## `return_falls_into_cleanups`
+
+- hash: 8ca324d98f
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Returns 1 iff active scope cleanups exist (`cur_scope->cl.s != root_scope->cl.s`) and the last emitted IR instruction is not `TCCIR_OP_RETURNVALUE`.
+
+**Needs.**
+1. Must guard `!ir || !cur_scope->cl.s || cur_scope->cl.s == root_scope->cl.s` and `ir->next_instruction_index > 0`.
+
+**Checked by.**
+1. block.c:647-650 guard all pointers and bounds before indexing `compact_instructions[next - 1]`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 6 lines of return_falls_into_cleanups ran; not: 649-650.
+
+**Open.** Nothing.
+
+## `gen_return_jump`
+
+- hash: 9091852c3a
+- status: draft
+- report: none
+- by: Antigravity
+- kind: rewrites
+
+**Says.** Notifies `-Wlifetime` of a return (outside inline expansion) and emits a `TCCIR_OP_JUMP` chained onto `rsym`.
+
+**Needs.**
+1. Only calls `tcc_ir_lt_return` when `lt_nb_vars && !in_inline_expansion` and resets `gen_return_line` afterwards.
+
+**Checked by.**
+1. block.c:658-665 check guards, reset `gen_return_line = 0`, and chain `rsym`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 10 of 10 lines of gen_return_jump ran.
+
+**Open.** Nothing.
+
+## `block_jump`
+
+- hash: 4b54e90f8a
+- status: draft
+- report: none
+- by: Antigravity
+- kind: rewrites
+
+**Says.** Emits an unconditional `TCCIR_OP_JUMP` to chain head `target` (`-1` for sentinel) and returns its IR instruction index.
+
+**Needs.**
+1. Marks `dest` as `VT_CONST` with `vr = -1` and `c.i = target` so IR encodes target in `u.imm32`.
+
+**Checked by.**
+1. block.c:676-681 initialize `SValue` cleanly and return `tcc_ir_put` index.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 6 of 6 lines of block_jump ran.
+
+**Open.** Nothing.
+
+## `block_stmt_attributes`
+
+- hash: f9608bb8b6
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Pushes back token `t`, parses any GNU `__attribute__` or C23 `[[...]]` attributes at statement start, sets `attr_fallthrough_seen`, and returns 1 if a statement follows (i.e. `tok != ';'`).
+
+**Needs.**
+1. Stops `[[` parsing loop when `parse_c23_attribute` returns 0.
+
+**Checked by.**
+1. block.c:690-703 unget `t`, clear `attr_fallthrough_seen`, loop safely, and return `tok != ';'`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.
+
+## `block_label_attributes`
+
+- hash: 91701c2294
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Parses optional `__attribute__` after a label colon and returns whether `unused` was present.
+
+**Needs.**
+1. Zero-initializes temporary `AttributeDef` before `parse_attribute`.
+
+**Checked by.**
+1. block.c:709-712 zero `ad_tmp` and return `ad_tmp.attr_unused`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 4 of 4 lines of block_label_attributes ran.
+
+**Open.** Nothing.
+
+## `block_switch_value_copy`
+
+- hash: 5907b125f4
+- status: draft
+- report: none
+- by: Antigravity
+- kind: rewrites
+
+**Says.** Copies the `vtop` switch expression into a fresh typed temporary IR vreg and updates `vtop` to reference that temp.
+
+**Needs.**
+1. Copies `vtop->type` onto `dest` so 64-bit `VT_LLONG` switch values allocate 8-byte spill slots.
+
+**Checked by.**
+1. block.c:719-726 allocate temp vreg, preserve `dest.type = vtop->type`, emit `TCCIR_OP_ASSIGN`, and clear `vtop->r`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 8 of 8 lines of block_switch_value_copy ran.
+
+**Open.** Nothing.
+
+## `block_nonlocal_goto`
+
+- hash: 28d0b93067
+- status: draft
+- report: none
+- by: Antigravity
+- kind: rewrites
+
+**Says.** Emits `TCCIR_OP_NL_LONGJMP` taking a frame-offset `VT_LOCAL` (`vr = -1`) `SValue` representing the parent function's nested-goto capture buffer at `buf_off`.
+
+**Needs.**
+1. Must keep `vr = -1` and `!VT_LVAL` so lowering forms a chain-relative address (`MACH_OP_CHAIN_REL` without deref).
+
+**Checked by.**
+1. block.c:736-745 set `buf_sv.r = VT_LOCAL`, `c.i = buf_off`, `vr = -1`, and emit `TCCIR_OP_NL_LONGJMP`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 9 of 9 lines of block_nonlocal_goto ran.
+
+**Open.** Nothing.
+
+## `block_recover_get`
+
+- hash: b41d4b2667
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Snapshots current loop/switch stack markers and compound brace depth for parser error recovery.
+
+**Needs.**
+1. Writes `*lt_loop`, `*lt_switch`, `*depth` from module globals.
+
+**Checked by.**
+1. block.c:1645-1647 copy `lt_loop_lstk`, `lt_switch_lstk`, `compound_depth`.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): 5 of 5 lines of block_recover_get ran.
+
+**Open.** Nothing.
+
+## `block_recover_set`
+
+- hash: 16759ab9c2
+- status: draft
+- report: none
+- by: Antigravity
+- kind: fact
+
+**Says.** Restores saved loop/switch stack markers and brace depth after parser error recovery and resets fallthrough/dangling-else statement state.
+
+**Needs.**
+1. Resets `stmt_dangling`, `stmt_diverges`, `stmt_ft = FT_LABEL`, `stmt_ft_line`, `attr_fallthrough_seen` alongside restoring markers.
+
+**Checked by.**
+1. block.c:1652-1659 restore and reset all statement state fields.
+
+**Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
+
+**Open.** Nothing.

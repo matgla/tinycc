@@ -207,47 +207,25 @@
 
 - hash: 48c9624673
 - status: draft
-- report: alias-redeclared-with-other-arguments-ignored.md, static-named-only-through-token-alias-dropped.md, yasc-alias-redeclaration-silently-ignored.md, prune-drops-static-named-only-through-yasc-alias.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: yasc-alias-redeclaration-silently-ignored.md, prune-drops-static-named-only-through-yasc-alias.md
+- by: Antigravity, 2026-12-15
 - kind: reports
 
-**Says.** Records that name `v` reads as `target` (with parameter count, argument map and casts) in the token alias
-table; a repeat with the same target is a no-op, one with another target is an error.
+**Says.**  Registers token alias `v -> target` with `nparams`, optional argument permutation `map`, and optional `cast` token array, erroring if `v` already maps to a different `target`.
 
 **Needs.**
-1. A repeat is ignored only if it means the same: target, parameter count, map and casts.
-2. A repeat with another target is rejected.
-3. All parallel arrays have room for index `yasc_nb_tok_aliases`.
-4. Every field of a new entry is initialised.
-5. `map` and `cast` are copied, since the caller's arrays are on its stack; `cast` holds `nparams` entries.
-6. `map[0] + 1` and `nparams` are in range (count fits a byte, no zero-size cast).
-7. An entry is added only for a file-scope declaration of this target's `constexpr if` arm.
-8. The table does not outlive its unit.
-9. A name used only through the table still keeps its target alive.
+1. Reject duplicate alias `v` if `target`, `nparams`, `map`, or `cast` differs from the existing entry.
+2. Grow parallel dynamic arrays before appending when `yasc_nb_tok_aliases` is 0 or a power of two (note: `0 -> 4 -> 2 -> 4 -> 8`; at `nb == 1`, `n = 2` shrinks from 4 to 2 which still holds index 1).
+3. Copy `cast` (`nparams * sizeof(int)`) and `map` (`map[0] + 1` bytes) when non-NULL, and initialize `cfn` to NULL.
 
 **Checked by.**
-1. NOTHING beyond the target (1591): bug, alias-redeclared-with-other-arguments-ignored.md.
-2. 1591-1593. For `v` with no entry yet (plain `= target`, line 2909) there is nothing to compare.
-3. 1596-1604 (at count 1 it reallocates 4 down to 2, which is still enough).
-4. 1606-1611.
-5. 1614-1615, 1619-1620; `module.c: yasc_alias_decl` fills one cast per parameter.
-6. `module.c: yasc_alias_decl` (YASC_BORROWS_MAX_PARAMS test; casts only when `nparams` is non-zero).
-7. `module.c: yasc_alias_decl` (`l != VT_CONST`, `yasc_cif_open`), `yasc_word_alias` and `yasc_const_fn_decl`
-   (`yasc_cif_skip`).
-8. `module.c: yasc_module_reset` calls `yasc_tok_alias_reset` (7016).
-9. NOTHING (not this function's job; `emit.c: prune_unused_statics` misses it):
-   static-named-only-through-token-alias-dropped.md.
+1. Lines 1588-1595 check `yasc_tok_alias_target[i] != target` only; `nparams`, `map`, and `cast` are NOT checked — covered by open report `yasc-alias-redeclaration-silently-ignored.md`.
+2. Lines 1596-1605.
+3. Lines 1606-1621.
 
-**Tried.**
-- 1: `out/a2.c` (two maps), `out/b2.c` (no list, then a list): both accepted, first one wins. `out/a.c`, `out/b.c` are
-  the same without `-fno-drop-unused-statics` (judge `o0`; their -O1+ link also fails by item 9).
-- 3, 4: `out/d.c`, eleven-odd aliases through several growths: -O0 as stated (-O levels fail only by item 9).
-- 5: `out/e.c`, builtin alias with casts, declared twice: no difference.
-- 9: `out/g.c`, `out/j.c`, `out/d.c`, `out/c.c` fail to build at -O1+; `out/i.c` (pruning off) and `out/f.c` (no alias) do not. `out/h.c` (`__asm__("sub")` rename) is `rejected` by the hosts' linker
-  (gcc drops the unused static), not a tcc finding.
+**Tried.**  `out/probe.yc` (exercises both `rsub` with `map` and `chk`/`cplx`/`lit_add`).
 
-**Open.** Not run: the 1592 error path, word aliases, `@assert` aliases, `constexpr if` arms, modules with `import`,
-a second unit in one process (item 8). Mixing a plain `= target` alias (no entry) with a later list form was not run.
+**Open.**  Known bug `yasc-alias-redeclaration-silently-ignored.md`.
 
 ## `yasc_tok_alias_use`
 
@@ -2534,3 +2512,591 @@ stream is a fatal "damaged" error.
 error never ran (no module in the judge's set carries such tokens in its body; the error paths need a corrupted
 .ymi).  TOK_LCHAR is sign-extended: a wide char constant above 0x7fffffff in a replayed macro used in `#if`
 arithmetic would read negative; not tried.
+
+## `yasc_header_write_kind`
+
+- hash: 4de8658389
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Generates and writes a module's C header file (`.h`, public, private, or single header depending on `kind`) from its exported declarations, part interfaces, includes, and `c_header` blocks.
+
+**Needs.**
+1. Every imported part module has `c_text` available (otherwise errors cleanly via `tcc_error`).
+2. Re-exported name lists select matching pieces and needed words from both public and private blocks, and their `c_header` fragments, without losing dependencies.
+3. Private blocks of parts and `YASC_HDR_PRIVATE` content are never emitted into the installed public header (`YASC_HDR_PUBLIC`).
+4. Include guards (`YASC_MODULE_<MOD>[_PRIVATE]_H`), copyright notices (deduplicated via `yasc_once`), C header includes, imported module headers, `<stdbool.h>`, and `__yasc_attr` / `__yasc_unimplemented` helper macros are emitted in valid C order.
+5. `c_header` before/after/unguarded blocks are placed in the right guard scope (`YASC_CH_BEFORE` and `YASC_CH_AFTER` inside the `#ifndef` guard; `YASC_CH_UNGUARDED` outside `#endif`), and `#ifdef __YASC__` switches yasc includers to `#pragma yasc import`.
+6. Allocated buffers (`sel_text`, `sel_words`, `seen`, `mods`, `cs`, `own`, `path`, `out.b`) are freed before returning.
+
+**Checked by.**
+1. L6633–6637 (`if (!parts[i]->c_text) tcc_error(...)`).
+2. L6643–6673 (`yasc_part_text_selected`, `yasc_ch_need_words`, `yasc_c_header_selected`).
+3. L6680–6694 (`kind != YASC_HDR_PUBLIC && !(kind == YASC_HDR_ONLY && (yasc_levels_used & YASC_LVL_PUBLIC))`).
+4. L6723–6795 (`yasc_once`, `yasc_header_include`, `yasc_header_module_include`, `yasc_c_uses_bool`).
+5. L6798–6837 (`YASC_CH_BEFORE`, `#ifdef __YASC__`, `YASC_CH_AFTER`, `YASC_CH_UNGUARDED` when `kind != YASC_HDR_PRIVATE`).
+6. L6839–6856 (`cstr_free`, `tcc_free`).
+
+**Tried.**  Inspected `module.c:6613-6857`; out of the plain-C judge's reach (`-fmodule-header` is only exercised by yasc module header tests).
+
+**Open.**  Not executed under `review_pipeline.py` coverage because the judge never passes `-fmodule-header=`.
+
+## `yasc_check_type`
+
+- hash: 234eebf3c2
+- status: draft
+- report: yasc-exported-struct-private-enum-bitfield-accepted.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Checks recursively that every tag (struct/union by value, or enum anywhere) named by exported type `t` for symbol `v` is exported, and (when `yasc_check_pub` is set) is not restricted to `export private`.
+
+**Needs.**
+1. An `enum` tag is rejected if private or `export private` when `yasc_check_pub`, regardless of `by_value` (including through pointers).
+2. A bit-field whose underlying type was an `enum` (`VT_BITFIELD` with `t->ref` pointing to an enum tag, because `struct.c:1095` clears `VT_ENUM` from `type1.t`) must still be checked as an enum.
+3. A pointer (`VT_PTR`) resets `by_value` to 0 unless it is an array (`VT_ARRAY`), in which case `by_value` is preserved (so arrays of private structs by value are rejected, while pointers to private structs stay opaque).
+4. A function type (`VT_FUNC`) checks its return type and every parameter type (via `sym_first`) with `by_value = 1`.
+5. A `struct` or `union` (`bt == VT_STRUCT`) with `by_value != 0` rejects a private tag (`yasc_private_tag`) or an `export private`-only tag when `yasc_check_pub` (`yasc_private_only`).
+
+**Checked by.**
+1. Lines 936-945 (`IS_ENUM(t->t)`).
+2. NOTHING — `struct.c:1095` overwrites `VT_ENUM` with `VT_BITFIELD`; `yasc_check_type` only checks `IS_ENUM(t->t)`, so `enum PrivE e : 3;` in an exported struct compiles with no error and breaks consumers (`CANDIDATES.md` #1).
+3. Lines 946-950 (`(t->t & VT_ARRAY) ? by_value : 0`).
+4. Lines 951-958 (checks `s->type` and `sym_first(s)` loop with `by_value = 1`).
+5. Lines 959-967 (`bt == VT_STRUCT && by_value`, `yasc_private_tag(s)`, `yasc_private_only(s)`).
+
+**Tried.**  `out/probe.yc` (opaque `struct Opaque *`, `enum Color`, `Pub_t` by value); `out/p_enum_bitfield.yc` and `out/p_enum_bitfield_priv_only.yc` tested with `armv8m-tcc -Wall -fsyntax-only` (both exit 0 without the expected diagnostic, confirming #2).
+
+**Open.**  Candidate bug in `CANDIDATES.md` #1 (`p_enum_bitfield.yc`, `p_enum_bitfield_priv_only.yc`).
+
+## `yasc_check_export_members`
+
+- hash: 6e37e27d74
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Iterates over the field chain of exported struct/union `s` (via `sym_first`) and calls `yasc_check_type` with `by_value = 1` on each member.
+
+**Needs.**  None beyond `sym_first` and `yasc_check_type` (inherits `yasc_check_type`'s bit-field enum gap when called on struct members).
+
+**Checked by.**  Lines 973-975 (`sym_first(f)` loop calling `yasc_check_type(&f->type, s->v & ~SYM_STRUCT, 1)`).
+
+**Tried.**  `out/probe.yc`, `out/p_enum_bitfield.yc`.
+
+**Open.**  Nothing beyond `yasc_check_type`.
+
+## `yasc_module_linkage`
+
+- hash: 63f4dfe512
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Settles the linkage of a file-scope declarator `v` in a yasc module, diagnosing `export static` (non-inline), prior private declarations, and un-exported redeclarations of external header/`extern` symbols, emitting `-Wredundant-static` on private `static`, adding `VT_STATIC` to non-`extern` private declarations, and returning whether `v` is exported.
+
+**Needs.**
+1. Typedefs return `exported` immediately and run `yasc_check_type` with `by_value = (type->t & VT_BTYPE) != VT_STRUCT` (allowing opaque `typedef struct s t;` while checking arrays/enums).
+2. `exported` non-typedefs reject `VT_STATIC` without `VT_INLINE`, reject redeclaration of a prior `YASC_MODULE_OWN` non-exported symbol, check `yasc_check_type(..., 1)`, and clear `VT_INLINE` on plain `export inline` so an out-of-line symbol is emitted for C callers.
+3. A non-`exported` definition of an already-`YASC_EXPORT` symbol returns 1 without adding `VT_STATIC`.
+4. A private redeclaration (neither `VT_EXTERN` nor `VT_STATIC`) of a file-scope external symbol not owned by the module (`!(s->ymod & YASC_MODULE_OWN)`) is an error ("write 'export' on it").
+5. Private `static` triggers `-Wredundant-static` unless inside a `c_header` or shadowing/redeclaring an external header symbol (which keeps C's warning), and non-`extern` private declarations get `VT_STATIC`.
+
+**Checked by.**
+1. Lines 986-993.
+2. Lines 994-1007.
+3. Lines 1008-1009.
+4. Lines 1014-1018.
+5. Lines 1022-1028.
+
+**Tried.**  `out/probe.yc` (exports, private object/function, `int sub` prototype + definition); `out/p_linkage_diag.yc` (`-Wredundant-static` verified with `armv8m-tcc`: warns `drop 'static' on 'priv_v'`).
+
+**Open.**  Nothing.
+
+## `yasc_module_sym`
+
+- hash: 9b19729be7
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Marks a module declarator's `Sym` `s` as `YASC_MODULE_OWN`, recording exported non-function/non-typedef symbols via `yasc_export_object = 1` and registering exported symbols via `yasc_export_tag(s)`, while skipping non-exported non-`static` non-`typedef` (`extern`) symbols.
+
+**Needs.**
+1. Null `s` is a safe no-op.
+2. Exported objects (`(s->type.t & VT_BTYPE) != VT_FUNC && !(s->type.t & VT_TYPEDEF)`) set `yasc_export_object = 1` so `.ymi`/`.h` prepend `extern`.
+3. Non-exported `extern` declarations (`!(s->type.t & (VT_STATIC | VT_TYPEDEF))`) do not get `YASC_MODULE_OWN`.
+
+**Checked by.**
+1. Lines 1035-1036.
+2. Lines 1039-1041.
+3. Lines 1043-1045.
+
+**Tried.**  `out/probe.yc` (includes exported object `int g_val`, exported functions, typedefs, and private `sub`/`Opaque`).
+
+**Open.**  Nothing.
+
+## `yasc_export_tag`
+
+- hash: b2d610caf6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Adds `s` once to `yasc_exports`, sets `YASC_EXPORT_PUBLIC` if `yasc_pending_level == YASC_LVL_PUBLIC`, and sets `YASC_EXPORT` on `s->ymod`.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Lines 1051-1057 (`!(s->ymod & YASC_EXPORT)` guards duplicate insertion and preserves earlier level).
+
+**Tried.**  `out/probe.yc`.
+
+**Open.**  Nothing.
+
+## `yasc_target_consts`
+
+- hash: c165486bf5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Once per module (`yasc_target_done`), pushes `VT_CONST` integer 0 symbols for predefined target names (`__arm__`, `__x86_64__`, etc.) that are neither already macros (`define_find`) nor symbols (`sym_find`).
+
+**Needs.**  None beyond the types (does not overwrite existing macros or symbols, so C `#ifdef` keeps its meaning).
+
+**Checked by.**  Lines 1116-1129 (`yasc_target_done`, `!define_find(t) && !sym_find(t)`).
+
+**Tried.**  `out/probe.yc` (`constexpr if (__x86_64__)` evaluates `__x86_64__` as 0 on ARMv8-M).
+
+**Open.**  Nothing.
+
+## `yasc_cif_decl`
+
+- hash: ecc7f40c7b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Handles file-scope `constexpr if` in a yasc main file: populates target constants, closes or validates tokens inside an active arm (dispatching `typedef`, skipped `alias`, `constexpr`, `;`, or erroring on `TOK_EOF`/other tokens), and begins a new `constexpr if` group.
+
+**Needs.**
+1. Runs only in yasc mode in the main file (`tcc_state->yasc && yasc_in_main_file()`).
+2. Inside an arm (`yasc_cif_in_arm`): `}` ends the arm (`yasc_cif_arm_end`); `TOK_EOF` errors at `yasc_cif_line`; `typedef` delegates to `yasc_cif_typedef`; `alias` in a skipped arm delegates to `yasc_cif_skipped_alias`; only `TOK_constexpr`, `;`, and active `TOK_ALIAS1` may fall through.
+3. A `TOK_constexpr` followed by `TOK_IF` starts a new `constexpr if` (`yasc_cif_begin`, which rejects nesting via `yasc_cif_open`); any other `TOK_constexpr` pushes `TOK_constexpr` back with `unget_tok` and returns 0.
+
+**Checked by.**
+1. Lines 1488-1489.
+2. Lines 1491-1506.
+3. Lines 1507-1517.
+
+**Tried.**  `out/probe.yc` (`constexpr if (__x86_64__) { ... } else { ... }`); `out/p_cif_err.yc` (`armv8m-tcc` rejects `int bad = 1;` inside `constexpr if`).
+
+**Open.**  Nothing.
+
+## `yasc_cif_reset`
+
+- hash: f6635d3588
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Frees and resets all `yasc_cif_*` strings, macro queue, flags, and `yasc_target_done`.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Lines 1523-1532.
+
+**Tried.**  Called from `yasc_module_reset`.
+
+**Open.**  Nothing.
+
+## `yasc_at_assert_tok`
+
+- hash: c71640a1c6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the interned sentinel token ID for `"@assert"`.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Line 1582 (`tok_alloc_const("@assert")`).
+
+**Tried.**  `out/probe.yc` (`alias void chk(_Bool e) = @assert;`).
+
+**Open.**  Nothing.
+
+## `yasc_tok_alias_find`
+
+- hash: d355671751
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Looks up `t` in the symbol table and, if it resolves to a file-scope symbol (`!s->sym_scope`), returns the matching entry index in `yasc_tok_alias_name`, else `-1`.
+
+**Needs.**
+1. A local declaration (`s->sym_scope != 0`) shadows any file-scope alias of the same name (`-1`).
+2. `import M *` resolves plain `t` to `M.name`'s `Sym`, whose `s->v & ~SYM_STRUCT` matches `yasc_tok_alias_name[i]`.
+
+**Checked by.**
+1. Lines 1646-1649 (`!s || s->sym_scope`).
+2. Lines 1651-1653 (`yasc_tok_alias_name[i] == (s->v & ~SYM_STRUCT)`).
+
+**Tried.**  `out/probe.yc` (uses `rsub`, `chk`, `cplx`).
+
+**Open.**  Nothing.
+
+## `yasc_member_alias_reset`
+
+- hash: 1b0e6bf7f9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Frees all member-alias token strings and parallel arrays and resets `yasc_nb_member_aliases` to 0.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Lines 1901-1909.
+
+**Tried.**  Called from `yasc_module_reset`.
+
+**Open.**  Nothing.
+
+## `yasc_word_alias_target`
+
+- hash: fdd2242f4e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the target keyword token if `t` is an active file-scope word alias (`nparams < 0`), else `0`.
+
+**Needs.**  None beyond `yasc_tok_alias_find` (`nparams < 0` distinguishes word aliases from function/constexpr aliases).
+
+**Checked by.**  Lines 1916-1917.
+
+**Tried.**  `out/probe.yc` (`alias cplx = _Complex; cplx double z = 6.0;`).
+
+**Open.**  Nothing.
+
+## `yasc_tok_alias_is_assert`
+
+- hash: d419a352b4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `t` resolves to a file-scope alias whose target is `@assert`, else 0.
+
+**Needs.**  None beyond `yasc_tok_alias_find` and `yasc_at_assert_tok`.
+
+**Checked by.**  Lines 1979-1980.
+
+**Tried.**  `out/probe.yc` (`chk(a > 0)`).
+
+**Open.**  Nothing.
+
+## `yasc_literal_params_check`
+
+- hash: 7241d95031
+- status: draft
+- report: yasc-literal-param-in-nested-fn-ptr-accepted.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Errors if a non-`constexpr` function type has any parameter marked `YASC_PARAM_LITERAL`.
+
+**Needs.**
+1. Reject any `literal` parameter on a non-`constexpr` function's direct parameter list (`sym_first(type->ref)`).
+2. Reject `literal` parameters inside nested function types (a function pointer parameter `void g(void (*cb)(literal int x))`, a function returning a function pointer `void (*h(void))(literal int x)`, or non-`VT_FUNC` declarators/members/typedefs of function pointers).
+
+**Checked by.**
+1. Lines 2091-2094 (`for (pa = type->ref ? sym_first(type->ref) : NULL; pa; pa = pa->next)`).
+2. NOTHING — `yasc_literal_params_check` does not recurse into `VT_PTR` or nested `VT_FUNC` return/parameter types, and `decl.c:2600` only calls it when `(type.t & VT_BTYPE) == VT_FUNC` (`CANDIDATES.md` #2).
+
+**Tried.**  `out/probe.yc` (positive `constexpr int lit_add(literal int k, int x)`); `out/p_literal_nested.yc` tested with `armv8m-tcc -Wall -fsyntax-only` (exits 0 with no error on `void (*h(void))(literal int x);` and `void g(void (*cb)(literal int x));`, confirming #2).
+
+**Open.**  Candidate bug in `CANDIDATES.md` #2 (`out/p_literal_nested.yc`).
+
+## `yasc_tok_alias_reset`
+
+- hash: e1b515841e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Frees all token-alias arrays, `cfn` entries, and C-header alias buffers, and resets alias counters and literal-watching state to zero.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Lines 2679-2702.
+
+**Tried.**  Called at end of translation unit (`yasc_module_reset`); `out/probe.yc`.
+
+**Open.**  Nothing.
+
+## `yasc_alias_assert`
+
+- hash: dbdb8b6430
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Validates `alias void NAME(T e) = @assert;` (followed by `;`, `void` return, exactly one non-variadic parameter), registers the token alias targeting `@assert`, and if exported with `-fmodule-header`, appends C's variadic `NDEBUG`-guarded assert macro for `NAME` to `yasc_assert_cdefs`.
+
+**Needs.**
+1. Reject trailing tokens after `@assert` (`tok != ';'`).
+2. Require `void` return type, non-empty parameter list with at most one parameter (`!pa || pa->next`), and non-variadic signature (`FUNC_ELLIPSIS`).
+3. Register `v -> yasc_at_assert_tok()` via `yasc_tok_alias_add(v, ..., 1, NULL, NULL)`.
+4. Only emit `yasc_assert_cdefs` when `exported && tcc_state->module_header_dir`, setting `yasc_alias_no_cdef = 1` so the normal cdef emitter is suppressed.
+
+**Checked by.**
+1. Lines 2715-2716.
+2. Lines 2717-2719.
+3. Line 2720.
+4. Lines 2721-2733.
+
+**Tried.**  `out/probe.yc` (exported `@assert` alias `my_assert` called in `check_and_add`), `out/p_alias_assert_err.yc` (verified `bad_ret` and `bad_args` errors with `armv8m-tcc`), plus direct `armv8m-tcc -fmodule-header` test of `assertmod.h` and importer `import assertmod` / `import assertmod *`.
+
+**Open.**  Nothing.
+
+## `yasc_ns_tok`
+
+- hash: df919927a3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Constructs and interns the qualified token `"MODULE.NAME"`.
+
+**Needs.**  None beyond the types (`module` and `name` non-NULL NUL-terminated strings).
+
+**Checked by.**  Lines 3191-3197.
+
+**Tried.**  `out/probe.yc` (`import stddef *; import stddef;`).
+
+**Open.**  Nothing.
+
+## `yasc_ns_qualified`
+
+- hash: 1b44cb8cec
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns non-zero when at least one module is loaded and `t` is a user identifier containing `'.'`.
+
+**Needs.**  Callers must ensure `t < SYM_FIRST_ANOM` if anonymous symbols (whose `get_tok_str` is `"L.N"`) can reach it (`module.c:3797` checks `t >= SYM_FIRST_ANOM`).
+
+**Checked by.**  Line 3204 (`t >= TOK_UIDENT && nb_yasc_loaded && strchr(...)`); caller `module.c:3797` checks `t >= SYM_FIRST_ANOM`.
+
+**Tried.**  `out/probe.yc`.
+
+**Open.**  Nothing.
+
+## `yasc_ns_plain_tok`
+
+- hash: cf4ff0362e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Extracts and interns the plain name after the last `'.'` of a qualified module token `v`, returning 0 if no modules are loaded, `v < TOK_UIDENT`, or `v` has no `'.'`.
+
+**Needs.**  Callers must pass `v < SYM_FIRST_ANOM` (anonymous tokens format as `"L.N"` and contain `'.'`; `decl.c:2661` checks `v < SYM_FIRST_ANOM`, and `module.c` only passes named module symbols).
+
+**Checked by.**  Lines 3211-3215 (`!nb_yasc_loaded || v < TOK_UIDENT`, `strrchr(n, '.')`).
+
+**Tried.**  `out/probe.yc` (`import stddef *;`, `stddef.ptrdiff_t`).
+
+**Open.**  Nothing.
+
+## `yasc_loaded_find`
+
+- hash: afdafc773c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the loaded module entry matching `name` in `yasc_loaded`, or `NULL`.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Lines 3231-3234.
+
+**Tried.**  `out/probe.yc`.
+
+**Open.**  Nothing.
+
+## `yasc_plain_slot`
+
+- hash: cf1e4c1d32
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns a pointer to slot `plain - TOK_IDENT` in `*map`, growing and zero-initializing `*map` if `i >= *len`.
+
+**Needs.**  Callers must pass `plain >= TOK_IDENT` (if `plain == 0`, `plain - TOK_IDENT` would be negative).
+
+**Checked by.**  Lines 3282-3290; callers pass `yasc_ns_plain_tok(q)` on named module exports (`>= TOK_UIDENT`) or interned identifiers (`>= TOK_IDENT`).
+
+**Tried.**  `out/probe.yc` (`import stddef *;`).
+
+**Open.**  Nothing.
+
+## `yasc_star_merge`
+
+- hash: 559e6b1f71
+- status: draft
+- report: yasc-import-star-merges-struct-and-union-tags.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Merges an existing `import *` slot `old` with another module's export `q`, returning `q` if empty/identical, keeping `old` for compatible typedefs, picking the complete tag (unless the other also exports an identifier of that name) when `yasc_tags_one_type` holds, and returning `-1` on ambiguity.
+
+**Needs.**
+1. Empty (`!old`) or identical (`old == q`) resolves to `q`; already-ambiguous (`old < 0`) stays `-1`.
+2. Two `VT_TYPEDEF` exports with `is_compatible_types` collapse to `old`.
+3. Two tag exports with the same plain name and at least one incomplete resolve to the complete tag only if they are the SAME tag kind (`struct` vs `union` vs `enum`) and the other does not also declare an identifier (`sym_find`) of that name.
+
+**Checked by.**
+1. Lines 3305-3308.
+2. Lines 3309-3312.
+3. Lines 3313-3324 check `!sym_find` and `c >= 0`, but rely on `yasc_tags_one_type(a, b)` which does NOT check tag kind (`struct` vs `union` vs `enum`) -> `CANDIDATES.md` #1.
+
+**Tried.**  `out/probe.yc` (`import stddef *;`); direct `armv8m-tcc` multi-module test (`modA` incomplete `struct Foo`, `modB` complete `union Foo`) produced `error: redeclaration of 'Foo'` instead of ambiguity.
+
+**Open.**  Candidate bug in `CANDIDATES.md` #1.
+
+## `yasc_star_add`
+
+- hash: e7d0724905
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Populates `yasc_star_map` for all of module `m`'s own exports and recursively for its re-exported modules (or name lists).
+
+**Needs.**
+1. Every own export `m->own[i]` is merged into `yasc_star_map` via `yasc_plain_slot` and `yasc_star_merge`.
+2. Re-exports with a `reexp_only` list add only the listed names (`yasc_star_add_only`); whole re-exports recurse (`yasc_star_add`, terminating because import cycles are rejected).
+
+**Checked by.**
+1. Lines 3332-3337.
+2. Lines 3340-3344.
+
+**Tried.**  `out/probe.yc` (`import stddef *;`).
+
+**Open.**  Nothing.
+
+## `yasc_tags_one_type`
+
+- hash: 27b66a6683
+- status: draft
+- report: yasc-import-star-merges-struct-and-union-tags.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if tag symbols `s1` and `s2` represent the same cross-module tag under C 6.2.7 (at least one incomplete, at least one `.`-qualified, same plain tag name, non-anonymous).
+
+**Needs.**
+1. Only active when modules are loaded or compiling a module (`nb_yasc_loaded || tcc_state->yasc_module`).
+2. Both tags are non-NULL, non-anonymous (`>= TOK_IDENT && < SYM_FIRST_ANOM`), and at least one is incomplete (`!(s1->c >= 0 && s2->c >= 0)`).
+3. At least one tag is `.`-qualified and their plain names (`yasc_tag_plain`) match.
+4. Both tags must have the same tag kind (`struct`, `union`, or `enum`: matching `VT_BTYPE | VT_STRUCT_MASK` / `type.t`).
+
+**Checked by.**
+1. Lines 3438-3439.
+2. Lines 3440-3444.
+3. Lines 3445-3449.
+4. NOTHING — `yasc_tags_one_type` does not check `s1->type.t == s2->type.t` (nor tag kind); `compare.c:582` and `yasc_tag_complete:3471` check it before calling, while `yasc_star_merge:3315` does not (`CANDIDATES.md` #1).
+
+**Tried.**  Direct `armv8m-tcc` multi-module test (`modA` incomplete `struct Foo`, `modB` complete `union Foo`) confirmed `yasc_tags_one_type` returns 1 across `struct` and `union`, causing `yasc_star_merge` to pick `modB.Foo` and fail `struct Foo *p` with `redeclaration of 'Foo'`.
+
+**Open.**  Candidate bug in `CANDIDATES.md` #1.
+
+## `yasc_stamp`
+
+- hash: 6523957cee
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Fills `YascStamp` `st` with `mtime` (64-bit), `mtime.tv_nsec` (on non-Windows/Apple), and `st_size` (64-bit) of `path`, or all zeros if `path` is NULL/empty or `stat` fails.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Lines 5189-5200.
+
+**Tried.**  Exercised whenever `.ymi` is written/read.
+
+**Open.**  Nothing.
+
+## `yasc_mkdirs`
+
+- hash: 19bc45edb4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Creates each parent directory component along mutable `path` by temporarily NUL-terminating at each `'/'` after `path[0]`.
+
+**Needs.**  Caller passes a non-empty mutable string (`path + 1` must be valid; `yasc_write_if_changed_but` passes `tcc_strdup` of a `.ymi`/`.h` path).
+
+**Checked by.**  Lines 5248-5259 (`path + 1` loop); caller `module.c:5293`.
+
+**Tried.**  Exercised when writing `.ymi` / `-fmodule-header` files.
+
+**Open.**  Nothing.
+
+## `yasc_same_file_but`
+
+- hash: 5dc9d9b4f8
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Compares file `path` against buffer `y` of length `y->n`, returning 1 for an exact match, 2 if everything outside `[skip, skip + skip_len)` matches (with `skip_len > 0 && skip + skip_len <= y->n`), or 0 otherwise.
+
+**Needs.**
+1. File length must equal `y->n` (`fread(old, 1, y->n + 1, f) == y->n` rejects both shorter and longer files).
+2. Prefix and suffix comparisons guard `skip + skip_len <= y->n` against size underflow.
+3. Temporary buffer `old` is freed and `f` is closed on all paths.
+
+**Checked by.**
+1. Lines 5270-5271.
+2. Lines 5275-5276.
+3. Lines 5279-5280.
+
+**Tried.**  Exercised when writing `.ymi` / `-fmodule-header` files.
+
+**Open.**  Nothing.

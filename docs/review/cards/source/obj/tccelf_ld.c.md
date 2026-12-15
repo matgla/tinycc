@@ -4,50 +4,43 @@
 
 - hash: 5bfbe0a75a
 - status: draft
-- report: ld-boundary-names-override-user-definitions.md, const-named-section-writable-reads-zero-bare-metal.md, const-array-named-section-made-writable.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: ld-heap-start-ignores-align-after-unaligned-ram-end.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: fact
 
-**Says.** Rewrites the values of linker-script symbols (and the script's recorded output-section VMA/LMA) from the
-final section layout.
+**Says.**  Rewrites the linker-script symbol values (boundary, section-relative, LOADADDR) and the saved LMA/VMA tables of `ld` from the final section layout, placing NOLOAD sections (.heap, .stack) after the last allocated section of their memory region.
 
 **Needs.**
-1. An allocated section at address 0 counts like any other.
-2. An output section's address is the lowest address of the allocated inputs placed in it.
-3. Only an output section with no inputs is placed after its region's contents.
-4. A section placed there honours the alignment its script body asks for (`. = ALIGN(n)`), also in the symbols.
-5. A symbol after input statements lies past those inputs, plus any later `. +=` or `ALIGN`.
-6. LMAs do not overlap other loaded contents (orphans included), and the startup copy ranges cover all moved bytes.
-7. Boundary-name defaults never replace an object's definition or a script assignment.
-8. The defaults match what the names mean (no matching section; `.text` also holding rodata).
-9. LOADADDR(s) is the address where s's bytes are loaded.
+1. A NOLOAD output section starts at an address honouring the script's `. = ALIGN(n)`.
+2. Symbols assigned inside an output section get section base + offset, past input patterns already placed.
+3. Boundary symbols (`__bss_end__`, `end`, ...) are updated only if the script/inputs do not define them.
+4. `__data_end__`/`_end` etc. cover every input section of the class, including padded sizes where the script intends.
+5. LMA of each output section follows its region's load counter, alignment, AT/AT> forms.
+6. A section with sh_addr == 0 is not mistaken for absent (address 0 regions).
+7. Arrays of LD_MAX_OUTPUT_SECTIONS / LD_MAX_MEMORY_REGIONS are indexed only below the counts (`ld_idx`, `mr`, `lma_cur[mr]`).
+8. `mr_end` / NOLOAD placement does not use the section with `output_section_addrs[j] == 0` for sections that exist at 0.
 
 **Checked by.**
-1. NOTHING (lines 779, 930, 992 skip `sh_addr == 0`; 954 takes address 0 as "no inputs")
-2. 822-831 (except address 0)
-3. 954 (wrong test, see 1)
-4. NOTHING (962-964 use the unaligned region end and the parse-time offset)
-5. 985-1000 covers "past the inputs" only; the later `. +=` / `ALIGN` part: NOTHING
-6. NOTHING for orphans (861-898 walk script sections only)
-7. 1033 for in-section assignments only; otherwise NOTHING
-8. NOTHING
-9. 869-898, 1013-1018
+1. NOTHING (new bug: ld-heap-start-ignores-align-after-unaligned-ram-end.md)
+2. 984-1000
+3. NOTHING (attacked, not guarded; open report ld-boundary-names-override-user-definitions.md covers it; 1037-1081 assign by name)
+4. 799-800, 998 (data_offset) -- only the name-based class symbols
+5. 883-897
+6. NOTHING (`!s->sh_addr` skip at 779, 930, 992 treats address 0 as absent; not tried, the test script has no region at 0)
+7. 826, 839, 881, 960, 974, 1013 (bounds against nb_*); nb_output_sections vs LD_MAX_OUTPUT_SECTIONS: caller/parser
+8. NOTHING (954 uses 0 as "no ELF section")
 
 **Tried.**
-1. out/ls/z.ld (FLASH at 0), linked, not run: `__tbeg` = 0x20000048 instead of 0, `_etext` = 0. Broken; not judged.
-4. out/ls/a.ld: `__heap` after `. = ALIGN(256)` = 0x20000048. Broken; not judged. out/align.c, out/align2.c: same
-   (the judge's region end was not shown to be unaligned).
-5. Nothing run.
-6. out/orphan.c: o0, a const array made writable by the front end (report const-named-section-writable-reads-zero-bare-metal.md).
-   out/orphanw.c: o0, but GNU ld with this script also leaves a writable orphan past `__data_end__` (test script, not a bug).
-7. out/endvar.c (`int end`, script without `end`) and out/usersym2.c: o0 (report ld-boundary-names-override-user-definitions.md).
-   out/usersym.c (`int _etext`): `error`, "'_etext' defined twice" from tcc_add_linker_symbols, also without a script;
-   `_etext` is a reserved name, not filed.
-8. Nothing run.
+- heapal.c, heapdbl.c: 12-byte orphan section last in RAM -> `__heap_start__` 4 mod 8 (bug above, o0).
+- heap4.c: 4-byte orphan, aligned (same).
+- bound.c: data/bss boundaries with aligned sections: bounds hold (same).
+- al1.c, al3.c: bss of 4 and 20 bytes: heap aligned, above __bss_end__ (same).
+- ctor.c: constructors, aligned data, .data.zz/.bss.zz: correct (same).
+- orph.c: orphan code sections called from .text: `error` (branch out of range), known report orphan-code-section-placed-in-ram-out-of-branch-range.md (sort_sections, not this function).
+- orphrw.c: orphan rw section: same.
+- al2.c, stkal.c: same. o.c, p.c, q.c, h2.c: rejected by the host build (link fails), no verdict.
 
-**Open.** Needs 1 and 4 are real by the linked images but have no judged program, so no report: the judge's script is
-fixed (FLASH at 0x10000000). Lines 871-872, 876-877, 880, 903-904, 948, 959, 1012, 1049-1050 never ran under the
-judge. AT(lma), scripts without MEMORY, and needs 5, 8 and 9 were not attacked.
+**Open.**  Conditions 6 and 8 (regions or sections at address 0), 7 (more than LD_MAX_* sections), the AT/AT> LMA paths at 871-880, 903-904 and the lines the judge never ran (948, 959, 1012, 1049-1050) were not exercised. Code mostly ran with one script, the mps2-an505 one. Carried over from the earlier card: a script with FLASH at 0 (old out/ls/z.ld, linked, not run) gave `__tbeg` = 0x20000048 and `_etext` = 0 (needs 6/8, no judged program: the judge's script is fixed); a symbol after a later `. +=` / `ALIGN` past the inputs, LMA overlap with orphans, LOADADDR, scripts without MEMORY, and whether the boundary-name defaults mean what the names say (no matching section, `.text` also holding rodata) were not attacked.
 
 ## `set_ver_to_ver`
 

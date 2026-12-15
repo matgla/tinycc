@@ -502,3 +502,617 @@ list was filled, 695-703).
 
 **Open.**  Line 694 (-Os no_remat) and 650 (a TEMP position past the interval table) not run; machine_op's use of the
 mark (machine_op.c:342) not read in detail.
+
+## `ra_def_temp_of`
+
+- hash: c5e87228bd
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns the `TEMP` index (`0 <= t < ntmp`) defined as a plain non-lvalue destination by instruction `q`, or `-1` when `q` does not define a plain `TEMP`.
+
+**Needs.**
+1. `q->op` is not `NOP`, has a destination (`irop_config[q->op].has_dest`), and is not a store-class or `FUNCPARAM*` op whose slot-0 operand is an address/non-def.
+2. `dest` is a non-lvalue `TCCIR_VREG_TYPE_TEMP` with position `< ntmp`.
+3. `q` is not a `TCCIR_OP_JUMP`/`TCCIR_OP_JUMPIF` whose `has_dest` holds an immediate target.
+4. No non-`STORE` op with `has_dest` defines a `TEMP` via an `is_lval` or `STACKOFF` operand; any other multi-block-def `TEMP` is also caught by the caller's use scan.
+
+**Checked by.**
+1. `regalloc_entry.c:52-57`.
+2. `regalloc_entry.c:58-62`.
+3. `regalloc_entry.c:58-59` (`tcc_ir_op_dest_vreg` returns `-1` for immediates).
+4. `regalloc_entry.c:59` (`tcc_ir_op_dest_is_lval(ir, q)`) and `ssa.c` (`STORE` with `StackLoc(V)`/`TEMP` only exists post-`ssa_rename`, whereas `ra_promote_multidef_temps_to_vars` runs before `tcc_ir_ssa_construct` at `2935`).
+
+**Tried.**  `out/p_multidef_temp.c`.
+
+**Open.**  Nothing.
+
+## `ra_blockset_mix`
+
+- hash: 1aaf992284
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Mixes a 64-bit hash key for the open-addressed `(TEMP, block)` membership table.
+
+**Needs.** none beyond the types.
+
+**Checked by.**  `regalloc_entry.c:72-73`.
+
+**Tried.**  `out/p_multidef_temp.c`.
+
+**Open.**  Nothing.
+
+## `ra_blockset_add`
+
+- hash: 63bbc4de99
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Inserts `key` (stored biased as `key + 1`) into the power-of-two linear-probing table `set[0..cap-1]`.
+
+**Needs.**
+1. `cap` is a power of two `>= 2` and `set` is zero-initialized with strictly fewer than `cap` distinct keys inserted (caller sizes at `>= 2 * ndefs`).
+2. `key != UINT64_MAX` so `k = key + 1 != 0` (since `0` marks an empty slot).
+
+**Checked by.**
+1. Caller `regalloc_entry.c:174-176` (`dcap = 16; while (dcap < ndefs * 2) dcap <<= 1;`, `tcc_mallocz`).
+2. Caller `regalloc_entry.c:181` (`(uint64_t)t * nblk + (uint64_t)cfg->instr_to_block[i]`, where `cfg->instr_to_block[i] >= 0` in `cfg.c:300-310`).
+
+**Tried.**  `out/p_multidef_temp.c`.
+
+**Open.**  Nothing.
+
+## `ra_blockset_has`
+
+- hash: 38ce1389b4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `key` (`key + 1`) is present in the open-addressed table `set[0..cap-1]`, and 0 otherwise.
+
+**Needs.**
+1. `cap` is a power of two `>= 2` and `set` contains at least one `0` slot so the probe loop terminates.
+2. `key != UINT64_MAX` so `k = key + 1 != 0`.
+
+**Checked by.**
+1. Caller `regalloc_entry.c:174-176` (load factor `<= 0.5`).
+2. Caller `regalloc_entry.c:195, 200` (`cfg->instr_to_block[i] >= 0`).
+
+**Tried.**  `out/p_multidef_temp.c`.
+
+**Open.**  Nothing.
+
+## `ra_unhoist_op_ok`
+
+- hash: 211514c821
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 when opcode `op` accepts a restored `SYMREF`, `IMM32`, or `STACKOFF` operand in place of a hoisted/rematerialized temporary vreg.
+
+**Needs.**
+1. Every opcode returning 1 lowers correctly in codegen when any of its non-def operand slots holds `SYMREF`, `IMM32`, or `STACKOFF` (`&local`).
+2. No opcode returning 1 carries a side-table annotation (such as `barrel_shifts`) that forbids replacing `src2` with an immediate (`tccir_operand.c:1709`).
+3. When the caller substitutes the restored operand into `slot`, it preserves narrow `btype` (for `STORE_INDEXED` `src1`, which encodes store width `STRB`/`STRH`/`STR`) and `IROP_AUX_UNDERALIGN` (for packed accesses).
+
+**Checked by.**
+1. `regalloc_entry.c:255-273` (allowlist matches `global_addr_hoist.c:238-270`).
+2. `regalloc_entry.c:3545-3738` vs `source/backend/generators/regalloc.c:571` (`tcc_ir_barrel_shift_fusion` runs in `run_post_ra_optimizations` *after* `tcc_ir_ssa_regalloc`, so `barrel_shifts` is not populated yet).
+3. NOTHING in `ra_unhoist_one` (`331-339`) or `ra_remat_rewrite` (`543-548`): both preserve only `o.is_unsigned`, overwriting `o.btype` with `IROP_BTYPE_PTR` / `IROP_BTYPE_INT32` (which widens `STORE_INDEXED` `src1` when `o.btype` was `INT8`/`INT16`) and clearing `o.aux` (`IROP_AUX_UNDERALIGN`).
+
+**Tried.**  `out/p_unhoist.c`, `out/p_remat_spilled.c`.
+
+**Open.**  See `CANDIDATES.md` (#2).
+
+## `ra_unhoist_spilled_intervals`
+
+- hash: cf94b1e444
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Between linear scan and spill splitting, restores hoisted addresses/constants in `ir->hoisted_addr` that spilled (`r0 < 0 && stack_location != 0`) back to per-use operands via `ra_unhoist_one`, returning the count undone.
+
+**Needs.**
+1. `ha->vreg` is checked against `iv[i].vreg` after coalesced-member allocations have been propagated from their representatives.
+2. `ra_unhoist_one` verifies `ha->vreg` has a single `ASSIGN` definition matching `(ha->sym, ha->addend)` and all uses are in `ra_unhoist_op_ok` ops.
+3. `ra_unhoist_one` distinguishes a `TCCIR_OP_STORE` whose `dest` (`slot == 0`) is an in-place `!is_lval` vreg def from a memory store use, and preserves `o.btype` (`STORE_INDEXED` `src1`) and `o.aux` (`IROP_AUX_UNDERALIGN`) when restoring operands.
+
+**Checked by.**
+1. Caller `regalloc_entry.c:3627-3657` (coalesced allocations propagated before calling `ra_unhoist_spilled_intervals`).
+2. `regalloc_entry.c:295-315` (`ra_unhoist_one`).
+3. NOTHING in `ra_unhoist_one`: `295` skips `IR_HZ_MEM_WRITE` on `slot == 0`, `331-335` drops `o.btype` (`!o.is_lval`) and `o.aux`. (`global_addr_hoist` only creates fresh single-`ASSIGN` temps, mitigating the `STORE`-def check, but `o.btype`/`o.aux` are dropped on restored uses.)
+
+**Tried.**  `out/p_unhoist.c`.
+
+**Open.**  See `CANDIDATES.md` (#2).
+
+## `ra_remat_imm_cheap`
+
+- hash: 193ec46f58
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `v` can be materialized on Thumb-2 in a single `MOVW`/`MOV`/`MVN` without a literal-pool load (or unconditionally 1 on `x86_64`).
+
+**Needs.** none beyond the types (cost heuristic; either answer is safe, and `398-407` accurately matches Thumb-2 `0..0xFFFF`, replicated-byte patterns, and 8-bit rotated modified immediates and their bitwise complements).
+
+**Checked by.**  `regalloc_entry.c:398-408`.
+
+**Tried.**  `out/p_remat_spilled.c`.
+
+**Open.**  Nothing.
+
+## `ra_remat_spilled_temps`
+
+- hash: ae9bc52cbe
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Post-allocation, finds spilled non-address-taken non-volatile `TEMP`s whose single definition chain resolves to a cheap immediate or frame address (`&local`) and delegates to `ra_remat_rewrite` to inline the source at every use and NOP the def.
+
+**Needs.**
+1. Only truly spilled temps (`(r0 & PREG_SPILLED) || offset != 0`, and `r0 == PREG_NONE || (r0 & PREG_SPILLED)`) that are not `addrtaken` or `is_volatile` are passed in `want[]`.
+2. `ra_remat_census` sees EVERY definition of each candidate `TEMP` (including an in-place `TCCIR_OP_STORE` def `T <- val [STORE]` where `d.tag == IROP_TAG_VREG && !d.is_lval`) and rejects multi-def temps.
+3. `ra_remat_census` rejects `slot == 0` in `TCCIR_OP_STORE` unless `o.is_lval` is set (only a deref store uses `o` as an address; `!o.is_lval` is an in-place def).
+4. `ra_remat_rewrite` preserves `o.btype` when rewriting `STORE_INDEXED` `src1` (store width) and `o.aux` (`IROP_AUX_UNDERALIGN`).
+
+**Checked by.**
+1. `regalloc_entry.c:579-584`.
+2. NOTHING: `ra_remat_census:428-430` skips any op with `IR_HZ_MEM_WRITE`, so an in-place `TCCIR_OP_STORE` def of a `TEMP` (produced by `ssa_rename` at `ssa.c:1117-1122`) is not counted as a second def.
+3. NOTHING: `ra_remat_census:496-497` allows `slot == 0` whenever `ir_op_has(q->op, IR_HZ_MEM_WRITE)` is true, so `ra_remat_rewrite:545` would overwrite the `dest` of an in-place `TCCIR_OP_STORE` def with `#imm` or `&local`.
+4. NOTHING: `ra_remat_rewrite:543-548` only copies `nw.is_unsigned = o.is_unsigned`, overwriting `o.btype` on `STORE_INDEXED` `src1` with `INT32`.
+
+**Tried.**  `out/p_remat_spilled.c`.
+
+**Open.**  See `CANDIDATES.md` (#1, #2). Also `ra_remat_spilled_temps` does not check `iv->no_remat` (unlike `ra_mark_rematerializable:693`), though `os_const_share` shares `-Os` constants outside `0..255` with `no_remat = 1`.
+
+## `ra_unhoist_spilled_addrs`
+
+- hash: 15a88d31fa
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Post-allocation, restores any remaining `ir->hoisted_addr` entries whose interval ended up spilled (`(r0 & PREG_SPILLED) || offset != 0`) back to per-use operands via `ra_unhoist_one`.
+
+**Needs.**
+1. Only spilled intervals (`tcc_ir_try_get_live_interval` non-NULL, spilled, not in a register) are unhoisted.
+2. Same `ra_unhoist_one` conditions as `ra_unhoist_spilled_intervals` (preserving `o.btype` on `STORE_INDEXED` `src1` and `o.aux` `IROP_AUX_UNDERALIGN`).
+
+**Checked by.**
+1. `regalloc_entry.c:605-609`.
+2. NOTHING in `ra_unhoist_one:331-339` (see `ra_unhoist_spilled_intervals`).
+
+**Tried.**  `out/p_unhoist.c`.
+
+**Open.**  See `CANDIDATES.md` (#2).
+
+## `ra_cfg_cleanup`
+
+- hash: cfc413a999
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: rewrites
+
+**Says.**  Runs an iterative flat CFG/DCE cleanup cascade (`jump_threading`, `bool_diamond_branch`, `eliminate_fallthrough`, `jumpif_invert(0)`, `compact_nops`, `orphan_cmp_elim`, `dce`) followed by `gens_call_result_ex` and `ra_late_cleanup_group` up to 3 outer rounds.
+
+**Needs.**
+1. Each constituent pass preserves labels (`&&label`, `asm goto`), volatile accesses, and switch tables.
+2. `tcc_ir_opt_jumpif_invert(ir, 0)` is called with `allow_backward = 0` so loop latches are preserved for `ssa:loop_rotate`.
+3. `compact_nops` cleans NOPs left by the CFG passes before `dce` / downstream loop passes.
+
+**Checked by.**
+1. Delegated to constituent passes (see open reports `jumpif-invert-ignores-label-address.md`, `label-addresses-of-dropped-blocks-compare-equal.md`, `orphan-cmp-elim-drops-volatile-flag-compare-argument.md`).
+2. `regalloc_entry.c:736`.
+3. `regalloc_entry.c:737-738` (note: if `orphan_cmp_elim` or `dce` makes changes on `i == 7` or when `jump_threading..jumpif_invert` return `0` on the next iteration, `compact_nops` is skipped until `ra_late_cleanup_group` changes or `regalloc_entry.c:2891`).
+
+**Tried.**  `out/p_cfg_cleanup.c`.
+
+**Open.**  Delegates to passes with existing open reports (`jumpif-invert-ignores-label-address.md`, `label-addresses-of-dropped-blocks-compare-equal.md`, `orphan-cmp-elim-drops-volatile-flag-compare-argument.md`).
+
+## `ra_split_flag_reader`
+
+- hash: 693af96e42
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if opcode `op` reads condition flags (`ir_op_has(op, IR_HZ_FLAGS_READ)`).
+
+**Needs.** none beyond the types (all flag-reading ops carry `IR_HZ_FLAGS_READ` in `op_props.c`).
+
+**Checked by.**  `regalloc_entry.c:764` and `op_props.c`.
+
+**Tried.**  `out/p_split_flags_and_calls.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_flag_setter`
+
+- hash: f3164e71e0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if opcode `op` writes condition flags (`ir_op_has(op, IR_HZ_FLAGS_SET)`).
+
+**Needs.** none beyond the types (all flag-setting ops carry `IR_HZ_FLAGS_SET` in `op_props.c`).
+
+**Checked by.**  `regalloc_entry.c:769` and `op_props.c`.
+
+**Tried.**  `out/p_split_flags_and_calls.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_flags_live_before`
+
+- hash: 88bd393b86
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Forward-scans from instruction `i` within the current fall-through region and returns 1 if a flag reader is reached before any flag setter, jump target, unconditional jump, or return.
+
+**Needs.**
+1. Flags are not live into a jump target (`k > i && q->is_jump_target` stops the scan) or across an unconditional `JUMP` or `RETURN*`.
+2. Any non-fallthrough block terminator (`IJUMP`, `SWITCH_TABLE`, `LONGJMP`, `NL_LONGJMP`, `BUILTIN_RETURN`, `TRAP`) stopping fall-through does not hide a live-flags cross-block path (returning 1 conservatively across it is safe).
+3. Every flag reader/setter in the IR is classified by `ra_split_flag_reader` / `ra_split_flag_setter`.
+
+**Checked by.**
+1. `regalloc_entry.c:779-786`.
+2. `regalloc_entry.c:777-788` (if a non-fallthrough terminator precedes a flag reader without `is_jump_target`, returning 1 is safe).
+3. `regalloc_entry.c:781-784`.
+
+**Tried.**  `out/p_split_flags_and_calls.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_op_excluded`
+
+- hash: d868f1a3ad
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 for IR opcodes whose operands cannot be split (post-inc, inline asm, call-seq/varargs, switch/ijump, block-copy, VLA, setjmp/longjmp, nested-chain, 64-bit mul/pack, zext/bfi, carry-flag ops, return-address).
+
+**Needs.**
+1. Every opcode that updates an operand in place, reads extra operands beyond `dest`/`src1`/`src2`/`accum`, requires register pairs/pinned positions, or relies on exact op coupling is excluded.
+2. Callers (`ra_split_spilled:1293, 1306`, `ra_split_def_kind:1037`, `ra_bump_sink:2113, 2245`) check `ra_split_op_excluded` before rewriting operands or reordering instructions.
+
+**Checked by.**
+1. `regalloc_entry.c:795-809` (cross-checked against `op_props.c:21-144`; `SELECT` `pool[+3]` is an immediate condition, `LOAD_INDEXED`/`STORE_INDEXED` `pool[+3]` is an immediate scale).
+2. `regalloc_entry.c:1037, 1293, 2113, 2245`.
+
+**Tried.**  `out/p_split_flags_and_calls.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_is_call`
+
+- hash: e031eaa804
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if instruction `q` clobbers caller-saved registers (a non-inline-machine `FUNCCALL*`, `BUILTIN_APPLY`, soft-float implicit call, or `BLOCK_COPY` lowering to `memcpy`).
+
+**Needs.**
+1. Must agree exactly with `ra_build_call_prefix` (`regalloc.c:73-96`) so `SPLIT_REGION_OK(ra_split_is_call ? d + 1 : d, eff)` matches `call_prefix`.
+
+**Checked by.**
+1. `regalloc_entry.c:815-821` matches `regalloc.c:83-92` condition-for-condition.
+
+**Tried.**  `out/p_split_flags_and_calls.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_use_operand`
+
+- hash: 1cf8df6de3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 (and writes the temp operand `to` to `*out` if non-NULL) when `s` reads a split candidate in a shape a scalar temp can replace (`VREG`, or `is_local && is_lval` spill-encoded var value), and 0 otherwise.
+
+**Needs.**
+1. `s` is not an `llocal` (`*slot`), struct, or complex operand.
+2. If `s` is `is_local`, `s.is_lval` is set (value read, not the variable's address `Addr[StackLoc]`); otherwise `s.tag == IROP_TAG_VREG`.
+3. `s` is not a 64-bit register pair on 32-bit targets (a single temp cannot hold a pair when split copies are 32-bit).
+4. `s`'s width (`btype`), signedness (`is_unsigned`), dereference bit (`is_lval` when `!is_local`), and alignment `aux` flags are preserved on `*out`, while `tag = IROP_TAG_VREG`, `is_param = 0`, `u.imm32 = 0`.
+
+**Checked by.**
+1. `regalloc_entry.c:831` (`if (irop_is_llocal(s) || s.btype == IROP_BTYPE_STRUCT || s.is_complex) return 0;`).
+2. `regalloc_entry.c:834-839`.
+3. Caller `regalloc_entry.c:1144` (`iv->reg_type != LS_REG_TYPE_INT`, `ra_split_spilled` filters out `LS_REG_TYPE_LLONG` and FP intervals).
+4. `regalloc_entry.c:833, 837, 840-843` (`IROperand t = s;` preserves `btype`, `is_unsigned`, `aux`, and `is_lval` when `!irop_is_local(s)`).
+
+**Tried.**  `out/p_split_def_reload.c`, `out/p_split_flags_and_narrow.c`, `out/p_split_loop_lt.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_rename_uses`
+
+- hash: 7d482f20a1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: rewrites
+
+**Says.**  Rewrites every use operand of `from` in instruction `q` (`src1`, `src2`, MAC `accum`, and `STORE`/`STORE_INDEXED` `dest`) to `to` via `ra_split_use_operand`.
+
+**Needs.**
+1. Every instruction slot that can read `from` as a use is visited (including `src1`, `src2`, MAC `accum`, and `STORE`/`STORE_INDEXED` base/pointer `dest`).
+2. `q` is not an op with extra/pinned/updated-in-place operands (`LOAD_POSTINC`, `STORE_POSTINC`, `INLINE_ASM`, `ASM_INPUT`, `ASM_OUTPUT`, `BFI`, etc.).
+3. For `TCCIR_OP_STORE`, `dest` is only renamed when it is a pointer-deref use (`d.is_lval && !irop_is_local(d)`), NOT when `q` is a `STORE`-form def (`StackLoc(V)` or in-place `TEMP`) that also happens to read `from` in `src1`.
+
+**Checked by.**
+1. `regalloc_entry.c:853-872` (`has_src1`, `has_src2`, `tcc_ir_op_is_mac`, `TCCIR_OP_STORE`, `TCCIR_OP_STORE_INDEXED`; `TCCIR_OP_SELECT` `pool[+3]` is an immediate condition).
+2. Caller `regalloc_entry.c:1293, 1306-1307` (`ra_split_op_excluded(q->op)` disqualifies candidate `c` if it appears in any excluded op).
+3. NOTHING in `ra_split_rename_uses` itself: `ra_split_use_operand` accepts `irop_is_local && is_lval` (VAR slot def) and `IROP_TAG_VREG && !is_lval` (TEMP in-place def). Caller `ra_split_spilled:1387-1393` puts `dk > 0` in `defs[]`, not `uses[]`, so only a `TCCIR_OP_STORE` that both defines `V` (`dk == 2`) and reads `V` in `src1` (e.g. `STORE StackLoc(V) <-- V`) could enter `uses[]` and have its `dest` overwritten.
+
+**Tried.**  `out/p_split_def_reload.c`, `out/p_split_excluded_ops.c`, `out/p_split_loop_lt.c`.
+
+**Open.**  Whether a self-storing `TCCIR_OP_STORE StackLoc(V) <-- V` can survive to `ra_split_spilled` (see `CANDIDATES.md`).
+
+## `ra_split_copy_btype`
+
+- hash: c4d01d834d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns `IROP_BTYPE_INT64` (and marks both `a` and `b` 64-bit) when either vreg is 64-bit under `TCC_TARGET_X86_64`, and `IROP_BTYPE_INT32` otherwise.
+
+**Needs.**
+1. On 32-bit targets (`!TCC_TARGET_X86_64`), neither `a` nor `b` is a 64-bit register pair or FP interval.
+2. On `x86_64`, 64-bit int/double operands use `IROP_BTYPE_INT64` and both endpoints share 64-bit live-interval type bits.
+
+**Checked by.**
+1. Caller `regalloc_entry.c:1144` (`iv->reg_type != LS_REG_TYPE_INT` excludes `LS_REG_TYPE_LLONG`, `FLOAT`, `DOUBLE` on ARM).
+2. `regalloc_entry.c:880-888`.
+
+**Tried.**  `out/p_split_def_reload.c`, `out/p_split_flags_and_narrow.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_rename_def`
+
+- hash: 2e92211b2d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: rewrites
+
+**Says.**  Rewrites the destination vreg of defining instruction `q` from `from` to `to`, converting a `TCCIR_OP_STORE`-form def into `TCCIR_OP_ASSIGN`.
+
+**Needs.**
+1. `q` defines `from` as a plain register value or `STORE`-form def (not a deref store `*from = x`, `STORE_INDEXED`, `STORE_POSTINC`, narrow `STORE`, or excluded op).
+2. When `q->op == TCCIR_OP_STORE`, `dest` and `src1` share pool slots 0 and 1 with `TCCIR_OP_ASSIGN`, and `src1` is a valid source for `TCCIR_OP_ASSIGN`.
+3. The converted `TCCIR_OP_ASSIGN` dest gets the copy `btype` from `ra_split_copy_btype(ir, from, to)`, while non-`STORE` ops keep `d`'s original `btype` and `is_unsigned`.
+
+**Checked by.**
+1. Caller `regalloc_entry.c:1318-1322, 1387-1389` (`ra_split_def_kind(ir, q, dv) > 0`).
+2. `source/ir/gen/config.c:56-57` (`STORE` and `ASSIGN` both `{1, 1, 0}`) and `arm-thumb-alu.c:3291` (`tcc_gen_machine_assign_mop` supports all `src1` operand kinds).
+3. `regalloc_entry.c:905, 911-912`.
+
+**Tried.**  `out/p_split_def_reload.c`, `out/p_split_flags_and_narrow.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_copy_cmp`
+
+- hash: bef135e3bb
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Total-order `qsort` comparator for `RaSplitCopy` records ordering by `(before, land, entry)` ascending.
+
+**Needs.** none beyond the types.
+
+**Checked by.**  `regalloc_entry.c:999-1009` (uses `<` / `-` on bounded 0/1 flags `land` and `entry`).
+
+**Tried.**  `out/p_split_def_reload.c`, `out/p_split_loop_lt.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_def_kind`
+
+- hash: b349efb441
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Classifies `q`'s destination w.r.t. `v`: returns `0` if `q` does not define `v` (including pointer-deref stores `STORE`/`STORE_INDEXED`/`STORE_POSTINC`), `2` for a full-word `TCCIR_OP_STORE`-form def (`VAR` slot or in-place `TEMP`), `1` for a splittable normal def, and `-1` for an unsplittable def.
+
+**Needs.**
+1. Instructions without `has_dest` or whose dest vreg != `v` return `0`.
+2. `STORE_INDEXED` and `STORE_POSTINC` return `0` (their `dest` is a base address use, never a def of `v`).
+3. `TCCIR_OP_STORE` returns `-1` for non-`INT32` or complex dests, `2` for `VAR` `STACKOFF && is_local && is_lval && !is_llocal` or `TEMP` `VREG && !is_lval && !is_local && !is_llocal`, and `0` for pointer-deref stores (which the caller validates).
+4. Normal defs require `!ra_split_op_excluded(q->op)`, `VREG`, `!is_lval`, `!is_local`, `!is_llocal`, `!is_complex`, and integer word/narrow `btype` (`INT32`/`INT8`/`INT16`).
+
+**Checked by.**
+1. `regalloc_entry.c:1017-1021`.
+2. `regalloc_entry.c:1034-1035`.
+3. `regalloc_entry.c:1023-1033`.
+4. `regalloc_entry.c:1036-1040`.
+
+**Tried.**  `out/p_split_def_reload.c`, `out/p_split_flags_and_narrow.c`, `out/p_split_excluded_ops.c`.
+
+**Open.**  Nothing.
+
+## `ra_split_lt_point`
+
+- hash: 0116f46e5b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns a safe copy-insertion index at the end of block `[start, term]` (`term` a `JUMP`/`JUMPIF`) where condition flags are dead (backing up before the feeding flag-setter if needed), setting `*land = 1` when that index is the block's jump-target start, or `-1` if none exists.
+
+**Needs.**
+1. If condition flags are live before `term`, the copy moves before the unique preceding flag-setter in `[start, term - 1]`.
+2. No flag-reader sits between the chosen `at` and `term`, and flags are not live before `at` itself (nor is `at` itself a flag-reader).
+3. If `ir->compact_instructions[at].is_jump_target` is set, `at` must equal `start` and `*land = 1` is reported so every entry to the block executes the copy.
+4. No non-flag-setter/reader instruction in `(at, term)` clobbers flags in codegen (copies only occur where `flags_live_before` is 0).
+
+**Checked by.**
+1. `regalloc_entry.c:1050-1061`.
+2. `regalloc_entry.c:1059, 1062-1063`.
+3. `regalloc_entry.c:1065-1069`.
+4. Caller `ra_split_spilled` bails on `inline_asm_count > 0` (`1130`), and `ra_split_lt_point` stops at any flag-reader (`1059`).
+
+**Tried.**  `out/p_split_loop_lt.c`.
+
+**Open.**  Note that `ra_split_spilled`'s loop group (`regalloc_entry.c:1851-1855`) places `T <- V` at `term` (`JUMPIF`) directly without calling `ra_split_lt_point` or `ra_split_flags_live_before`.
+
+## `ra_loop_members`
+
+- hash: 46a8ec5774
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Marks `member[]` with header `h` and every block that can reach any back-edge latch of `h` without passing through `h`, returning the member block count.
+
+**Needs.**
+1. `cfg` has valid dominators computed (`tcc_ir_cfg_dominates` works) and `member` / `walk` have at least `cfg->num_blocks` elements.
+2. Every back edge `p -> h` where `h` dominates `p` is seeded, and the reverse predecessor walk stops at `h`.
+3. All control-flow predecessors are present in `cfg->preds` (no hidden entries via `IJUMP`, `asm goto`, or `SETJMP`).
+
+**Checked by.**
+1. Caller `regalloc_entry.c:1250, 1482-1483`.
+2. `regalloc_entry.c:1082-1102`.
+3. Caller `regalloc_entry.c:1130` (`if (ir->func_has_label_addr || ir->inline_asm_count > 0 || tcc_ir_calls_returns_twice(ir)) return 0;`).
+
+**Tried.**  `out/p_split_loop_lt.c`, `out/p_split_switch_fallthrough.c`.
+
+**Open.**  Nothing.
+
+## `ra_term_falls_through`
+
+- hash: 990d1d0a38
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 when a block ending in `op` can fall through in layout order (i.e. `op` is neither `TCCIR_OP_SWITCH_TABLE` nor `TCCIR_OP_IJUMP`).
+
+**Needs.** none beyond the types (callers at `1630-1632` and `1851-1856` already require `p` in `hbb->preds`, `pb->end_idx == hbb->start_idx`, `op != JUMP/JUMPIF`, and bail on `INLINE_ASM`/`SETJMP` at `1130`).
+
+**Checked by.**  `regalloc_entry.c:1119`.
+
+**Tried.**  `out/p_split_switch_fallthrough.c`.
+
+**Open.**  Nothing.
+
+## `ra_bump_operand_hit`
+
+- hash: 3ef169436b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 when operand `o` holds a non-immediate vreg equal to `v`.
+
+**Needs.** none beyond the types (`v >= 0` in `ra_bump_sink:2107, 2233`, and `ra_bump_sink` checks `is_local`/`is_llocal` and def vs read separately).
+
+**Checked by.**  `regalloc_entry.c:2081`.
+
+**Tried.**  `out/p_bump_sink.c`.
+
+**Open.**  Nothing.
+
+## `ra_addr_slot`
+
+- hash: 2908bfb613
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  (`#if PTR_SIZE == 8`, x86_64 only) Returns a pointer to the address-tracking byte `a->b[type][pos]` for a valid `VAR`/`TEMP`/`PARAM` vreg `vr`, or `NULL`.
+
+**Needs.** none beyond the types (`vr >= 0`, decoded type in `[VAR, PARAM]`, `pos < a->n[t]` checked at `2335`).
+
+**Checked by.**  `regalloc_entry.c:2335`.
+
+**Tried.**  Compiled on ARMv8-M (`PTR_SIZE == 4`, compiled out); audited by inspection for `PTR_SIZE == 8`.
+
+**Open.**  Compiled out on ARMv8-M (`PTR_SIZE == 4`).
+
+## `ra_addr_operand`
+
+- hash: 6d499eb78f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  (`#if PTR_SIZE == 8`, x86_64 only) Returns 1 when non-lvalue operand `o` is a symbol reference, a local stack address (`STACKOFF` with `vreg < 0`), or a vreg marked as holding an address in `a`.
+
+**Needs.**
+1. Dereference operands (`o.is_lval`) are excluded (they read memory, not an address).
+2. `SYMREF` and negative-vreg `STACKOFF` (`&local`) return 1; `VREG`s consult `ra_addr_slot(a, vreg)`.
+3. Any non-`LEA` op taking `&V` (`STACKOFF` with `vreg >= 0`) of an address-taken `VAR` would return 0 (handled for `TCCIR_OP_LEA` by `ra_lp64_widen_addresses:2390`).
+
+**Checked by.**
+1. `regalloc_entry.c:2343`.
+2. `regalloc_entry.c:2345-2351`.
+3. `regalloc_entry.c:2390` (`case TCCIR_OP_LEA: addr = 1;`).
+
+**Tried.**  Compiled on ARMv8-M (`PTR_SIZE == 4`, compiled out); audited by inspection for `PTR_SIZE == 8`.
+
+**Open.**  Compiled out on ARMv8-M (`PTR_SIZE == 4`); `ra_lp64_widen_addresses` has open report `lp64-widen-addresses-widens-narrowed-int.md`.
+
+## `restamp_cmp`
+
+- hash: f8352345fa
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  (`#if LDOUBLE_SIZE == 16 && !TCC_IR_SMALL_QUAD`, x86_64 only) Total-order `qsort` comparator for `int64_t` values.
+
+**Needs.** none beyond the types.
+
+**Checked by.**  `regalloc_entry.c:2495-2496` (comparison without subtraction overflow).
+
+**Tried.**  Compiled on ARMv8-M (`LDOUBLE_SIZE == 8`, compiled out); audited by inspection.
+
+**Open.**  Compiled out on ARMv8-M (`LDOUBLE_SIZE == 8`).

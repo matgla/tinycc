@@ -74,8 +74,8 @@ location, and returns the masks of registers it used.
 
 - hash: 2a74a86e3b
 - status: draft
-- report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-07
+- report: loop-phi-coalesce-exit-block-reads-old-value.md, deferred-param-loop-phi-coalesce.md
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-07; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns 1 when a loop-update interval `cur` and its back-edge phi partner can safely share a physical register (no second def of `cur`, no other use of `partner` after the def except the back-edge copy `partner ← cur`), or 0 otherwise.
@@ -114,9 +114,9 @@ location, and returns the masks of registers it used.
 13. NOTHING.
 14. NOTHING.
 
-**Tried.** No program reached this function: all 24 verdicts show 0 of 72 lines ran (missed), one errored at compile, one was rejected by asan, one was unclean. None of conditions 9–14 were exercised by any program.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ra_d1.c` ran **51 of 72 lines** of `ra_safe_loop_phi_coalesce` with verdict `same`. Running `sonnet55/regalloc_scan__ra_safe_loop_phi_coalesce/out/d1.c` reproduced `loop-phi-coalesce-exit-block-reads-old-value.md` (`hit` at `-O1`/`-O2`/`-Os`, `irexec: regalloc`). Condition 9 is broken and filed in `deferred-param-loop-phi-coalesce.md`; condition 12 is broken and filed in `loop-phi-coalesce-exit-block-reads-old-value.md`.
 
-**Open.** INCOMPLETE: no program reached the function (all verdicts show 0 lines ran, no hit). Conditions 9–14 remain untested. The deferred-param path (condition 9) is named in the open report `deferred-param-loop-phi-coalesce.md` but no program in this pack produced the required lowered phi hint. The pair-typed hazard (condition 14) is named in `asm-input-int64-register-value-loses-high-word.md` but the shown call sites restrict to single-register integer/float intervals, so the predicate was never invoked for pairs. The CFG-reachability assumption (condition 12) and interval-accuracy assumption (condition 13) are structural dependencies of the linear scan that no program could exercise without first reaching the function.
+**Open.** Unreached lines in `ra_d1.c` (L90, 103, 121, 124–125, 133–135, 155, 165, 168–170, 174–178, 185–186, 197) include `allow_escape == 1` float MAC paths (L124–125, 133–135), second-def rejection (L155), and the inline-asm / multi-holder / pair-interval hazards (conditions 10, 11, 13, 14).
 
 ## `ra_alive_build`
 

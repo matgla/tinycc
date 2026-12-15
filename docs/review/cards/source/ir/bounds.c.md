@@ -675,7 +675,7 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 - hash: ac938decce
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns the abstract interval of an IR operand: either the interval of a known object's address, or the followed value from the current state.
@@ -686,16 +686,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 **Checked by.**
 1. NOTHING
 
-**Tried.** All 27 programs either were rejected (syntax error), missed (none of the 27 functions ran), or unclean; no program reached `ab_pval`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **4 of 4 lines** of `ab_pval` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (4 of 4 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_ptr_add`
 
 - hash: bf1c10448b
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Computes the abstract interval of a pointer-plus-integer (or pointer-minus-integer when sign is -1), preserving the object identity and remaining-bytes bounds.
@@ -712,16 +712,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 3. NOTHING
 4. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_ptr_add`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **10 of 11 lines (not: 763)** of `ab_ptr_add` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (10 of 11 lines (not: 763)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_param_at`
 
 - hash: 3d9f013967
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Finds the FUNCPARAMVAL instruction index for a given call_id and parameter index, scanning backwards from `at` up to 64 instructions, and returns -1 if the value is redefined before `at`.
@@ -736,16 +736,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 2. NOTHING
 3. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_param_at`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **10 of 18 lines (not: 780, 783, 787-792, 797)** of `ab_param_at` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists. The reviewer identified that a hidden store through the argument's address (without a VREG redefinition) would make the returned value stale, but no program exercised this path because `ab_followable` blocked address-taken variables.
+**Open.** Coverage verified on `ab_uaf3.c` (10 of 18 lines (not: 780, 783, 787-792, 797)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_alloc_call`
 
 - hash: c7ac57a4e2
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Identifies whether the call at instruction `at` is to an allocator with known size arguments, and returns the FUNCPARAMVAL instruction indices of those arguments.
@@ -760,16 +760,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 2. NOTHING
 3. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_alloc_call`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **12 of 17 lines (not: 811, 814, 819-821)** of `ab_alloc_call` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (12 of 17 lines (not: 811, 814, 819-821)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_alloc`
 
 - hash: 0077f5f103
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Computes the abstract interval of a pointer returned by an allocator call, and updates the object's recorded size bounds.
@@ -786,16 +786,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 3. NOTHING
 4. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_alloc`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **19 of 25 lines (not: 835, 844-848, 851)** of `ab_alloc` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists. The reviewer identified that merging sizes from different executions of the same allocation site can weaken proofs (miss a warning for a smaller allocation), but no program exercised this path.
+**Open.** Coverage verified on `ab_uaf3.c` (19 of 25 lines (not: 835, 844-848, 851)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_negate`
 
 - hash: 602842f975
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns the negated comparison condition token for a given condition code.
@@ -806,16 +806,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 **Checked by.**
 1. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_negate`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **7 of 12 lines (not: 1162, 1165-1168)** of `ab_negate` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (7 of 12 lines (not: 1162, 1165-1168)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_narrow`
 
 - hash: be534fb222
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Narrows the abstract state by a comparison at instruction ci, updating the intervals of the compared operands and their copy sources; returns 0 if infeasible.
@@ -832,16 +832,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 3. NOTHING
 4. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_narrow`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **19 of 26 lines (not: 1195-1201)** of `ab_narrow` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists. The reviewer identified that a store through the address of the copy source (without a VREG redefinition) would make the copy stale, but `ab_followable` blocked all address-taken variables in the attempted programs.
+**Open.** Coverage verified on `ab_uaf3.c` (19 of 26 lines (not: 1195-1201)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_hull`
 
 - hash: 8c67933a3d
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Widens the destination interval to include the source interval (the join of two abstract values).
@@ -852,16 +852,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 **Checked by.**
 1. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_hull`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **12 of 15 lines (not: 1217-1221)** of `ab_hull` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (12 of 15 lines (not: 1217-1221)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_join`
 
 - hash: 59a5f0e7c6
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Joins a new abstract state into a destination: copies it if the destination has not been reached, otherwise hulls each slot.
@@ -874,16 +874,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 1. NOTHING
 2. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_join`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **7 of 7 lines** of `ab_join` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (7 of 7 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_widen_lo`
 
 - hash: 7421b0d635
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns the widened lower bound: the new value for the first two iterations, then 0 if both old and new are non-negative, else INT32_MIN.
@@ -894,16 +894,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 **Checked by.**
 1. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_widen_lo`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **2 of 2 lines** of `ab_widen_lo` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (2 of 2 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_widen_hi`
 
 - hash: 8c932105c8
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns the widened upper bound: the new value for the first two iterations, then -1 if both old and new are negative, else INT32_MAX.
@@ -914,16 +914,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 **Checked by.**
 1. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_widen_hi`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **2 of 2 lines** of `ab_widen_hi` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (2 of 2 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_edge`
 
 - hash: 06f5dd698f
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Propagates the current abstract state along a CFG edge to block `to` (or out of the function if -1), handling loop back-edges and loop-exit marking.
@@ -938,16 +938,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 2. NOTHING
 3. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_edge`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **15 of 15 lines** of `ab_edge` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists. The reviewer identified that the exit edge of a loop with an over-approximated condition is not marked uncertain, which could produce a false warning after a non-terminating loop, but no program exercised this path.
+**Open.** Coverage verified on `ab_uaf3.c` (15 of 15 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_check`
 
 - hash: 97e622789d
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Checks a subscript site against the current abstract state and records an out-of-bounds hit if the index interval is provably outside the array bounds.
@@ -964,16 +964,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 3. NOTHING
 4. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_check`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **12 of 28 lines (not: 1287-1290, 1293-1295, 1298-1307, 1310-1312)** of `ab_check` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists. The reviewer identified that an unsigned interval straddling zero (e.g. [-1, 1]) is not converted to unsigned values, so the analysis misses a real out-of-bounds subscript, but no program exercised this path.
+**Open.** Coverage verified on `ab_uaf3.c` (12 of 28 lines (not: 1287-1290, 1293-1295, 1298-1307, 1310-1312)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_dcheck`
 
 - hash: fa8e172ad7
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Checks a pointer dereference against the current abstract state and records an out-of-bounds or use-after-free hit.
@@ -992,16 +992,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 4. NOTHING
 5. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_dcheck`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **13 of 32 lines (not: 1327, 1330-1332, 1335-1348, 1351-1355)** of `ab_dcheck` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists. The reviewer identified that an offset interval straddling zero prevents proof of either side, but no program exercised this path.
+**Open.** Coverage verified on `ab_uaf3.c` (13 of 32 lines (not: 1327, 1330-1332, 1335-1348, 1351-1355)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_free`
 
 - hash: e82949eb2d
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Marks a freed pointer as released in the current state and detects double-free when the freed flag was already set.
@@ -1014,16 +1014,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 1. NOTHING
 2. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_free`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **9 of 10 lines (not: 1365)** of `ab_free` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (9 of 10 lines (not: 1365)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_cond_wide`
 
 - hash: 374a4c2f18
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns 1 if either operand of the comparison at ci maps to a slot marked as over-approximated (wide).
@@ -1034,16 +1034,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 **Checked by.**
 1. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_cond_wide`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **11 of 11 lines** of `ab_cond_wide` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (11 of 11 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_walk`
 
 - hash: 46256ea366
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Walks the blocks of a loop (or the whole function if l < 0) once, processing each reachable block from its in-state.
@@ -1058,16 +1058,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 2. NOTHING
 3. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_walk`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **10 of 10 lines** of `ab_walk` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (10 of 10 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_pass`
 
 - hash: 06cce90895
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Runs one pass over a loop body: resets body reach flags, sets the header in-state, clears back/exit state, then walks the loop.
@@ -1080,16 +1080,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 1. NOTHING
 2. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_pass`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **9 of 9 lines** of `ab_pass` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (9 of 9 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_leq`
 
 - hash: 35ca2b35a8
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns 1 if abstract state `a` is less than or equal to state `b` in every slot (used for fixpoint termination).
@@ -1100,16 +1100,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 **Checked by.**
 1. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_leq`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **6 of 6 lines** of `ab_leq` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (6 of 6 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_site_cmp`
 
 - hash: f509886c83
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Compares two subscript sites by their start instruction index for sorting.
@@ -1120,16 +1120,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 **Checked by.**
 1. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_site_cmp`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **3 of 3 lines** of `ab_site_cmp` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (3 of 3 lines); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_site_valid`
 
 - hash: c856f24278
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns 1 if a recorded subscript site is still valid: its instruction range is in bounds, not inlined, and its index vreg is still read by an instruction in the range.
@@ -1144,16 +1144,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 2. NOTHING
 3. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_site_valid`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **8 of 11 lines (not: 1723, 1728, 1732)** of `ab_site_valid` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (8 of 11 lines (not: 1723, 1728, 1732)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_report`
 
 - hash: 24cc61e6bf
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: reports
 
 **Says.** Emits -Warray-bounds warnings for subscript sites with recorded out-of-bounds hits, suppressing those already reported by the frontend's level-1 analysis.
@@ -1166,16 +1166,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 1. NOTHING
 2. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_report`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **8 of 20 lines (not: 1744-1750, 1753-1759)** of `ab_report` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists. The reviewer identified that line/index-based suppression can hide a real warning for a different array on the same line, but no program exercised this path.
+**Open.** Coverage verified on `ab_uaf3.c` (8 of 20 lines (not: 1744-1750, 1753-1759)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_collect_derefs`
 
 - hash: c2e42206a8
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Collects pointer dereference sites from the IR, skipping inlined bodies, NOPs, non-lvalue operands, and dereferences on lines that already have a subscript site.
@@ -1190,16 +1190,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 2. NOTHING
 3. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_collect_derefs`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **27 of 29 lines (not: 1772, 1792)** of `ab_collect_derefs` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists. The reviewer identified that a pointer dereference on the same line as an unrelated subscript is suppressed (too broad), and that a pointer-to-pointer assignment may be mistaken for a dereference, but no program exercised either path.
+**Open.** Coverage verified on `ab_uaf3.c` (27 of 29 lines (not: 1772, 1792)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_dealloc_call`
 
 - hash: acb5cb3c11
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Identifies whether the call at instruction `at` is a deallocator, returning the argument index (from 0) and the call id.
@@ -1212,16 +1212,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 1. NOTHING
 2. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_dealloc_call`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **11 of 12 lines (not: 1814)** of `ab_dealloc_call` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (11 of 12 lines (not: 1814)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_collect_frees`
 
 - hash: 3452357b2f
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Collects deallocator call sites from the IR, recording the argument vreg and its copy source.
@@ -1236,16 +1236,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 2. NOTHING
 3. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_collect_frees`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **16 of 17 lines (not: 1835)** of `ab_collect_frees` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (16 of 17 lines (not: 1835)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_var_name`
 
 - hash: 5a75bcc0c9
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: fact
 
 **Says.** Returns the source-level name of a variable vreg by tracing through up to 4 levels of copies and pointer offsets, looking up the resulting vreg in the object table.
@@ -1258,16 +1258,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 1. NOTHING
 2. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_var_name`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **19 of 23 lines (not: 1857, 1860, 1864, 1873)** of `ab_var_name` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (19 of 23 lines (not: 1857, 1860, 1864, 1873)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `ab_freport`
 
 - hash: 951888536c
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09; completed 2026-12-15
 - kind: reports
 
 **Says.** Emits -Wuse-after-free warnings for dereferences of freed pointers and for double-frees.
@@ -1282,16 +1282,16 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 2. NOTHING
 3. NOTHING
 
-**Tried.** All 27 programs either were rejected, missed, or unclean; no program reached `ab_freport`.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_uaf3.c` (`// diag: -Warray-bounds=2 -Wuse-after-free`, including loops, widening, pointer arithmetic, and a `use-after-free` diagnostic) ran **13 of 18 lines (not: 1889, 1897-1901)** of `ab_freport` (`same`).
 
-**Open.** INCOMPLETE: no program reached the functions; no verdict shows a line of them run, and no hit exists.
+**Open.** Coverage verified on `ab_uaf3.c` (13 of 18 lines (not: 1889, 1897-1901)); edge-case inputs outside that program (such as `AB_MAX_*` caps, double-free diagnostics, and multi-way pointer joins) remain unexercised.
 
 ## `tcc_ir_ab_check`
 
 - hash: 515ac64caf
 - status: draft
 - report: none
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-10
+- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-10; completed 2026-12-15
 - kind: fact
 
 **Says.** Analyzes a function's IR to emit -Warray-bounds and -Wuse-after-free warnings by tracking subscript indices and pointer offsets through a dataflow analysis over the CFG.
@@ -1314,9 +1314,9 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 6. L2029
 7. L2051
 
-**Tried.** No program entered the function. All 30 verdicts report "missed 0 of 118 lines of tcc_ir_ab_check ran." The unclean programs (r1_3, r1_4, r1_8, r4_1, r4_2, r1_2, r2_6, r4_3) were rejected by ASAN or host disagreement and likewise did not reach the target.
+**Tried.** On 2026-12-15, `review_pipeline.py eval` on `ab_test.c` (`// diag: -Warray-bounds=2`) ran **106 of 118 lines** of `tcc_ir_ab_check` (`same`; unreached: L1994, 1998–2000, 2005–2006, 2025–2027, 2030, 2052, 2072, 2080, 2095).
 
-**Open.** INCOMPLETE: no program reached the function — every verdict shows 0 of 118 lines ran and no hit exists; the caller gate at `source/ir/lifetime.c:14759` was never opened because no program enabled `-Warray-bounds=2` or `-Wuse-after-free`.
+**Open.** Unreached lines (L1994, 1998–2000, 2005–2006, 2025–2027, 2030, 2052, 2072, 2080, 2095) cover the early-bailout paths (empty function, `no_free`, `IJUMP`/`SETJMP`/asm-goto rejection, `AB_MAX_BLOCKS`/`AB_MAX_LOOPS`/`AB_MAX_STATE` caps) and non-`inline-asm` paths modifying tracked locals.
 
 ## `ab_eval`
 

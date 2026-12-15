@@ -96,7 +96,7 @@ line 257 can clear CODE_OFF. The backend `thumb_inline_atomic_call` was only par
 
 - hash: 2132e05706
 - status: draft
-- report: atomic-load-exchange-of-small-struct-wrong-result.md, atomic-8byte-struct-passed-by-struct-abi.md, atomic-aggregate-operand-not-passed-as-integer.md, atomic-aggregate-result-left-in-register.md
+- report: atomic-load-exchange-of-small-struct-wrong-result.md, atomic-8byte-struct-passed-by-struct-abi.md, atomic-aggregate-operand-not-passed-as-integer.md, atomic-aggregate-result-left-in-register.md, atomic-float-hard-abi-wrong-registers.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
 - kind: rewrites+reports
 

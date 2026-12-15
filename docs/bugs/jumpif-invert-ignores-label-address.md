@@ -66,4 +66,7 @@ int main(void){
 
 claude-opus-5-5 judged the program again on 2026-12-03: same output.
 
+## Second way: `asm goto` target on the deleted `JUMP`
+`tcc_ir_opt_jumpif_invert` (`targeted` scan at `source/opt/flat/cfg/jumpif_invert.c:57-78`) also omits `asm goto` targets held by `INLINE_ASM`. On `asm_goto_1.c` (see `select-ignores-label-address.md`, `## Second way`), normally `tcc_ir_opt_select` rewrites `0004: JMP to 6 if "=="; 0005: JMP to 7` first (`-O0`/`-O1`/`-O2`/`-Os` print `10` on QEMU `mps2-an505` vs host `99`); with `TCC_DISABLE_PASS=select`, `-O0` prints `99` while `-O2` still prints `10` because `ra_cfg_cleanup` (`source/ir/regalloc_entry.c:736`) runs `tcc_ir_opt_jumpif_invert(ir, 0)` and transforms the same pair to `0004: JMP to 6 if "!="` + `P2 <-- #10 [STORE]`, putting `L1` (`0x15`, Thumb `0x14`) on `movs r5, #10` (`250a`) instead of `L2`. Note that checking `IR_FN_IJUMP` alone does not catch `asm goto`, because `INLINE_ASM` does not set `IR_FN_IJUMP`.
+
 **Related:** `tcc_ir_opt_post_ra_forward_diamond` (if_convert.c) has the same gap, hidden today by this bug: fix both together (its review card, Open).

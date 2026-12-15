@@ -86,8 +86,8 @@
 
 - hash: 51c57672ee
 - status: draft
-- report: always-inline-complex-param-loses-imaginary-part.md
-- by: MiniMax-M4 (high), 2026-12-04
+- report: none
+- by: MiniMax-M4 (high), 2026-12-04; re-reviewed 2026-12-15 (dropped closed always-inline-complex-param-loses-imaginary-part.md)
 - kind: rewrites
 
 **Says.**  When a STORE's value operand is a dereference of a TEMP that a single `ADD(base, #imm)` defines and

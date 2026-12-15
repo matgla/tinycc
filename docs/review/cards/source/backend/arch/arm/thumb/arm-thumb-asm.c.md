@@ -2,25 +2,27 @@
 
 ## `constraint_priority`
 
-- hash: 93863d672b
+- hash: 1ac0d3f073
 - status: draft
-- report: asm-memory-constraints-q-and-o.md, asm-constraint-k-l-unknown.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: asm-memory-constraints-q-and-o.md, asm-vfp-register-constraint-t-unknown.md, asm-constraint-preference-star-hash-rejected.md
+- by: Antigravity, 2026-12-15
 - kind: reports
 
-**Says.**  Returns the highest priority number (3 register, 4 other) over the letters of a constraint; errors on an unknown letter.
+**Says.**  Computes the register-allocation priority (max of letter priorities: 3 for `l`/`r`/`p`, 4 for immediates/memory/`g`/`X`) of constraint string `str`, erroring on any unknown constraint letter.
 
 **Needs.**
-1. every letter asm_compute_constraints accepts has a case
-2. letters outside the table are really invalid
+1. Every supported ARM/generic constraint letter (`o`, `V`, `t`, `w`, etc.) is accepted.
+2. GCC register-preference hints `*` (ignore next letter) and `#` (ignore rest of alternative) are accepted (as `asm_check_constraints:939-950` strips them) when `asm_compute_constraints:1034` calls `constraint_priority(str)`.
+3. Register-only constraints (`r`, `l`, `p`) get lower priority number (3, allocated earlier) than immediate/memory/multi-class constraints (4).
 
 **Checked by.**
-1. NOTHING: K and L are accepted by asm_compute_constraints (line ~1035) but absent from the switch (703-728)
-2. default: tcc_error
+1. NOTHING (`o` missing -> `asm-memory-constraints-q-and-o.md`; `t`/`w` missing -> `asm-vfp-register-constraint-t-unknown.md`).
+2. NOTHING (`asm_compute_constraints:1034` passes raw `str` containing `*`/`#` without stripping, and `constraint_priority` rejects `*`/`#` at line `888` — candidate new bug `out/p_constraint_star.c`).
+3. Lines `864-886`.
 
-**Tried.**  out/k1.c ("K"(5)) and out/k2.c ("L"(5)): 'unknown constraint' at -O0, but GCC rejects both values ("impossible constraint"), so they prove nothing; out/k3.c ("K"(-1)) and out/k4.c ("L"(-5)), which GCC accepts, give the same error at every level: asm-constraint-k-l-unknown.md. out/p1-p3.c (r, I, m, =&r): same.
+**Tried.**  `out/probe.c` (`=r`, `r`, `I`); `out/p_constraint_star.c` fails on `armv8m-tcc` (`unknown constraint '*'`) while compiling cleanly on host `gcc -O2` and `clang -O2`.
 
-**Open.**  Letters w, o, V, <, > not checked (o/Q covered by open asm-memory-constraints-q-and-o.md).
+**Open.**  See `CANDIDATES.md` (`p_constraint_star.c`); also `asm-k-l-i-j-constant-range-unchecked.md` in `asm_compute_constraints`.
 
 ## `skip_constraint_modifiers`
 
@@ -318,23 +320,25 @@
 
 ## `thumb_movt_opcode`
 
-- hash: 7090eac5e5
+- hash: 4b5b62f242
 - status: draft
 - report: asm-math-opcode-operand-kind-unchecked.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Parses two operands and encodes MOVT Rd, #imm16.
+**Says.**  Parses two operands for `movt Rd, #imm16` (or `#:upper16:sym`), emitting `R_ARM_THM_MOVT_ABS` for `OP_IM32SYM` and `th_movt`.
 
-**Needs.**  1. two operands parsed
-2. ops[0] is a register
-3. ops[1] is an immediate (e.v valid), <= 0xffff
+**Needs.**
+1. `ops[0]` is a GPR (`thumb_operand_is_register`) and `ops[1]` is an immediate (`thumb_operand_is_immediate` or `OP_IM32SYM`).
+2. `OP_IM32SYM` emits `R_ARM_THM_MOVT_ABS` and encodes `(uint32_t)ops[1].e.v & 0xffffu` as the signed 16-bit REL addend.
 
-**Checked by.**  1. line 3516. 2. NOTHING. 3. imm range: th_movt table / thumb_emit_opcode error (tested `#0x12345` rejected); immediate-ness NOTHING.
+**Checked by.**
+1. NOTHING (`movt s0, #1` emits `movt r0, #1`, `movt r0, r1` reads uninitialized `ops[1].e.v` — open report `asm-math-opcode-operand-kind-unchecked.md`).
+2. Lines `3943-3947`.
 
-**Tried.**  `movt r0, r1` rejected only because uninitialised e.v is out of range (not guaranteed). `movt r0,#0x12345` rejected correctly. t2.c 'same'.
+**Tried.**  `out/probe.c` (`movt %0, #0x1234`).
 
-**Open.**  Symbolic immediate (`:upper16:`) goes through parse_operand returning false -> 'two operands' error; not examined.
+**Open.**  `asm-math-opcode-operand-kind-unchecked.md`.
 
 ## `thumb_parse_special_register_mask`
 
@@ -413,25 +417,27 @@
 
 ## `thumb_data_processing_opcode`
 
-- hash: 31d7658451
+- hash: acd314d72e
 - status: draft
-- report: asm-teq-register-form-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: deciding
+- report: asm-teq-register-form-rejected.md, thumb-asm-three-operand-mov-not-rejected.md, asm-data-processing-operand-kind-unchecked.md, asm-add-pc-shortcut-misses-reg-type.md
+- by: Antigravity, 2026-12-15
+- kind: reports
 
-**Says.**  Parses 2 or 3 operands (duplicating the destination for 2), an optional shift, and emits the encoding chosen by thumb_generate_opcode_for_data_processing (or adr for `add Rd, pc, #imm`).
+**Says.**  Parses 2 or 3 operands (duplicating `ops[0]` into `ops[1]` for 2-operand form) plus optional shift, routes `add Rd, pc, #imm` to `th_adr_imm`, and dispatches all other data-processing ops to `thumb_generate_opcode_for_data_processing`.
 
-**Needs.**  1. at least two operands
-2. ops[0] is a register (expect() is fatal)
-3. ops[2] kind matches the encoder picked (imm vs reg) for every token
-4. 2-operand form only valid for tokens with implicit destination (cmp/tst/mov... use ops[1],ops[2] after the copy)
-5. `add Rd, pc, #imm` third operand immediate
+**Needs.**
+1. `nb_ops >= 2`, and 2-operand-only mnemonics (`neg`, `negs`, `cpy`, `mov`, `movs`, `mvn`, `mvns`, `cmp`, `cmn`, `tst`, `teq`) reject `nb_ops > 2`.
+2. `ops[0].type == OP_REG32`.
+3. The `add Rd, pc, #imm` ADR shortcut (`4178`) checks `ops[1].type == OP_REG32` (not just `ops[1].reg == R_PC`, which aliases `s15`/`p15`/`c15` or uninitialized `#15`) and `shift.type == THUMB_SHIFT_NONE`.
 
-**Checked by.**  1. line 3717. 2. 3732 (error via expect, fatal). 3. only partly: tst, cmp, cmn, add, sub test the kind; teq (2341) does NOT: NOTHING -> bug file. 4. the copy at 3724 makes `cmp r0, r1` read ops[1]/ops[2] correctly. 5. 3741.
+**Checked by.**
+1. Line `4156` checks only `neg`/`negs`/`cpy` (`mov` 3-op -> `thumb-asm-three-operand-mov-not-rejected.md`; `mvn`/`mvns` has same gap).
+2. Line `4168`.
+3. NOTHING (`add r0, s15, #4`, `add r0, p15, #4`, `add r0, #15, #4` emit `a001` = `add r0, pc, #4`, and `add r0, pc, #4, lsl #1` drops the shift — candidate new bug `out/p_add_s15_imm.c`).
 
-**Tried.**  `teq r0, r1` rejected (judged t1.c: error). `teq r0,#5` ok. Other tokens (bfc, sxtb with imm) share the unchecked-kind class.
+**Tried.**  `out/probe.c` (`add`, `adds`, `andeq`, `orr`, `eor`); `out/p_add_s15_imm.c` tested against `armv8m-tcc` and `arm-none-eabi-as`.
 
-**Open.**  mvn/mov with three operands, `clz` 3-op form (ops[1],ops[2] used, ops[0] checked loosely) not probed; `bfc` check uses && instead of ||.
+**Open.**  See `CANDIDATES.md` (`p_add_s15_imm.c`), plus `thumb-asm-three-operand-mov-not-rejected.md` and `asm-data-processing-operand-kind-unchecked.md`.
 
 ## `thumb_process_control`
 
@@ -455,145 +461,135 @@
 
 ## `thumb_process_generic_data_op`
 
-- hash: 5a9b5c110a
+- hash: 67c8efa4cf
 - status: draft
-- report: asm-math-opcode-operand-kind-unchecked.md, asm-shift-by-zero-encodes-shift-by-32.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: asm-math-opcode-operand-kind-unchecked.md, asm-shift-by-zero-encodes-shift-by-32.md, asm-data-processing-operand-kind-unchecked.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Picks the immediate or register encoder for a 3-operand ALU instruction and chooses 16/32-bit encoding from IT scope, S-suffix and `.w`.
+**Says.**  Dispatches generic 3-op/2-op data-processing instructions (`adc`, `and`, `bic`, `eor`, `mvn`, `orn`, `orr`, `rsb`, `sbc`) to `thumb_data_proc_imm` or `data.generate_reg_opcode`, enforcing 32-bit encoding on register forms where required by IT/flags/width rules.
 
 **Needs.**
-1. ops[2] is an immediate or a register (nb_ops==3, ops[1] a register).
-2. An immediate fits 32 bits (v is passed on as int).
-3. S-variant in an IT block / non-S outside one must use the 32-bit form.
-4. `.w` is honoured.
+1. `ops[0].type` and `ops[1].type` are GPRs (`thumb_operand_is_register`, not VFP/coprocessor/immediate), and `ops[2]` is immediate or GPR.
+2. On the immediate path (`2210-2213`), `shift.type == THUMB_SHIFT_NONE`, `ops[2].e.v` fits in 32 bits without truncation, and `.w` (`THUMB_HAS_WIDE_QUALIFIER_FROM_STATE()`) propagates `ENFORCE_ENCODING_32BIT`.
+3. On the register path (`2215-2224`), `S`-variant inside IT block and non-`S` variant outside IT block use `ENFORCE_ENCODING_32BIT` (since 16-bit T1 sets flags only outside IT).
 
 **Checked by.**
-1. 1947/1950 test the kind; anything else returns {0,0} -> thumb_emit_opcode error. ops[1] kind: NOTHING (caller).
-2. NOTHING: `add r0,r1,#0x100000001` assembles as `add.w r0,r1,#1` (objdump).
-3. 1954-1955 (checked on `addseq` in IT: 32-bit eb11).
-4. 1954 for the register form only; the immediate form passes ENFORCE_ENCODING_NONE (1946-1948), so `adds.w r0,r1,#1` came out 32-bit only because the encoder needs it - size not forced.
+1. Caller `thumb_data_processing_opcode:4168` checks `ops[0]` only; NOTHING checks `ops[1]` (`adc r0, s1, #2` encodes `adc.w r0, r1, #2` — open report `asm-data-processing-operand-kind-unchecked.md`).
+2. NOTHING (`shift` is ignored on immediate path, `(uint32_t)ops[2].e.v` truncates `#0x100000001` to `#1`, `encoding` stays `ENFORCE_ENCODING_NONE` on immediate path).
+3. Lines `2219-2223`.
 
-**Tried.**  Negative immediates (-1 -> modified constant 0xffffffff, correct), IT + S register form, `.w` on register form. out/asm_ops.c (`add %0,%1,#5`, `adds`, `sub.w`; opus verification): same, immediate path ran (5 of 11 lines).
+**Tried.**  `out/probe.c` (`orr`, `eor`, `it eq` + `andeq`); `armv8m-tcc -c` on `adc r0, s1, #2` and `add r0, r1, #0x100000001`.
 
-**Open.**  Truncation at 2 is an invalid-input acceptance, not provable as a miscompile of a valid program; the immediate-form `.w` was not tested where a 16-bit form exists (`add.w r0,r0,#1`).
+**Open.**  Immediate-path `shift` rejection, 64-bit immediate range check, and `.w` propagation.
 
 ## `thumb_cps_opcode`
 
-- hash: 8c439451ff
+- hash: 7547283f93
 - status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
+- report: asm-cps-flag-substring-and-case-sensitive.md
+- by: Antigravity, 2026-12-15
+- kind: reports
 
-**Says.**  Parses the i/f flags of cpsid/cpsie from the current token string and emits CPS.
+**Says.**  Parses `cpsid`/`cpsie` interrupt/fault mask operand (`i`/`f`/`if`) and emits `th_cps(!enable, interruptmask, faultmask)`.
 
 **Needs.**
-1. The current token is a name made of i/f letters.
-2. At least one flag is given.
+1. Numeric tokens (`TOK_HAS_VALUE(tok)`) do not reach `get_tok_str(tok, NULL)`.
+2. A non-empty flag operand is present, and the entire token (case-insensitively) is one of `i`, `f`, `if`, `fi`; unknown flags (`cpsid foo`, `cpsid ifoo`) and missing flags (`cpsid`) are rejected, and uppercase (`cpsid I`, `cpsie F`) is accepted.
 
 **Checked by.**
-1. NOTHING: `strchr(target,'i')` on any token; `cpsid I` errors only because the token is left over; `cpsid ifx` would also set both.
-2. NOTHING: `cpsid` alone emits `cpsid` with no flags (b670).
+1. Lines `2237-2240`.
+2. NOTHING (`2242-2249` uses case-sensitive `strchr`: `cpsid foo` emits `cpsid f`, `cpsid ifoo` emits `cpsid if`, bare `cpsid` emits `0xb670` UNPREDICTABLE, and `cpsid I` fails with `end of line expected` — candidate new bugs `out/p_cps_bad_flag.c`, `out/p_cps_uppercase.c`).
 
-**Tried.**  cpsid i, cpsie f, cpsid if, `cpsid` + newline, `cpsid ; nop`: all encode as listed.  out/asm_ops.c `cpsid i` / `cpsie i`: same (11 of 12 lines). `cpsid 1` (invalid gas input) segfaults armv8m-tcc (opus, run by hand): the same get_tok_str(tok, NULL) hazard as asm-barrier-numeric-option-segfault.md.
+**Tried.**  `out/probe.c` (`cpsid i`, `cpsie i`); `out/p_cps_bad_flag.c` and `out/p_cps_uppercase.c` tested against `armv8m-tcc` and `arm-none-eabi-as`.
 
-**Open.**  `cpsid 1` crashes (invalid input, so a crash instead of an error; noted in asm-barrier-numeric-option-segfault.md).
+**Open.**  See `CANDIDATES.md` (`p_cps_bad_flag.c`, `p_cps_uppercase.c`).
 
 ## `thumb_synchronization_barrier_opcode`
 
-- hash: b2701982a8
+- hash: f677265120
 - status: draft
-- report: asm-barrier-numeric-option-segfault.md, asm-barrier-option-ish-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Consumes an optional `sy` and emits DMB or ISB with option 0xf.
+**Says.**  Parses optional barrier option via `thumb_barrier_option` and emits `th_dmb` or `th_isb`.
 
-**Needs.**
-1. The token after the mnemonic is a name token (get_tok_str with NULL cv).
-2. Any option other than full-system is parsed and encoded.
-3. `op` is set (token is dmb or isb).
+**Needs.**  none beyond the types.
 
-**Checked by.**
-1. NOTHING -> NEW bug: `isb 15` segfaults (asm-barrier-numeric-option-segfault.md).
-2. NOTHING -> NEW bug: `dmb ish` rejected (asm-barrier-option-ish-rejected.md).
-3. The only caller passes dmb/isb (arm-thumb-asm.c:4297-4299).
+**Checked by.**  Lines `2316-2327`.
 
-**Tried.**  isb/dmb with no operand, `sy`, `SY` fine. out/asm_ops.c `dmb sy`, `isb`: same (14 of 14 lines).
+**Tried.**  `out/probe.c` (`dmb sy`, `isb 0`); `armv8m-tcc -c` on `dmb ish`, `dmb 15`, `dmb foo`.
 
-**Open.**  nothing
+**Open.**  nothing.
 
 ## `thumb_dsb_opcode`
 
-- hash: bd4d8653bc
+- hash: 2782c9261e
 - status: draft
-- report: asm-barrier-numeric-option-segfault.md, asm-barrier-option-ish-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Consumes an optional `sy` and emits DSB with option 0xf.
+**Says.**  Parses optional barrier option via `thumb_barrier_option` and emits `th_dsb`.
 
-**Needs.**
-1. The operand token is a name token.
-2. Non-sy options are parsed.
+**Needs.**  none beyond the types.
 
-**Checked by.**
-1. NOTHING: `dsb 15` segfaults (same defect as the isb one; verified by running armv8m-tcc on `dsb 15`).
-2. NOTHING: `dsb ishst` rejected.
+**Checked by.**  Line `2332`.
 
-**Tried.**  `dsb sy`, bare `dsb`. out/asm_ops.c `dsb sy`: same (7 of 7 lines).
+**Tried.**  `out/probe.c` (`dsb ish`).
 
-**Open.**  nothing
+**Open.**  nothing.
 
 ## `thumb_adr_opcode`
 
-- hash: 9e743fc9ff
+- hash: 7e6af0227a
 - status: draft
-- report: asm-backward-adr-ldr-label-addend-dropped.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: thumb-adr-forward-label-wrong-pc-immediate.md, asm-adr-accepts-sp-and-ignores-numeric-expr.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Assembles `adr Rd, expr`: a PC-relative offset when the symbol is defined here, otherwise a relocation.
+**Says.**  Parses `adr Rd, expr`, folds same-section defined offsets via `asm_sym_here` or emits `R_ARM_THM_ALU_PREL_11_0`, and emits `th_adr_imm`.
 
 **Needs.**
-1. The offset to a local symbol includes the expression addend.
-2. The offset is word-aligned-PC based.
-3. Relocation path forces 32-bit.
+1. Destination `op` is a GPR (`thumb_operand_is_register`) and is neither `R_PC` nor `R_SP` (`r13` is UNPREDICTABLE).
+2. Constant expression without symbol (`e.sym == NULL`, e.g. `adr r0, 16`) computes PC-relative offset from `e.v` (or rejects), rather than leaving `jump_addr = 0`.
+3. Forward same-section label takes the relocation path rather than folding an uninitialized `st_value`.
 
 **Checked by.**
-1. NOTHING: open report (addend dropped, 2042).
-2. 2041-2042 uses ind&-4 and -4.
-3. 2048.
+1. Line `2348` checks `thumb_operand_is_register`; `th_adr_imm` rejects `R_PC`, but NOTHING rejects `R_SP` (`adr sp, 1b` silently emits `subw sp, pc, #4` — candidate new bug `out/p_adr_sp.c`).
+2. NOTHING (`if (e.sym)` at `2354` has no `else`: `adr r0, 16` silently emits `add r0, pc, #0` vs GAS `addw r0, pc, #12` at offset 0 — candidate new bug in `CANDIDATES.md`).
+3. Line `2357` (`asm_sym_here`), though open report `thumb-adr-forward-label-wrong-pc-immediate.md` exists for `adr %0, .Fwd`.
 
-**Tried.**  Not re-derived, per the report. out/asm_ops.c `adr r1, 1b` (backward label, no addend): same (16 of 18 lines).
+**Tried.**  `out/probe.c` (backward `adr %7, 1b`); `out/p_adr_sp.c` and `adr r0, 16` tested against `armv8m-tcc` and `arm-none-eabi-as`.
 
-**Open.**  Forward-label addend on the relocation path (jump_addr = e.v) not checked against the relocation addend.
+**Open.**  See `CANDIDATES.md` (`p_adr_sp.c`, `adr r0, 16`), plus `thumb-adr-forward-label-wrong-pc-immediate.md`.
 
 ## `thumb_single_memory_transfer_literal_opcode`
 
-- hash: 9d3747cba2
+- hash: 2b6d164bd9
 - status: draft
-- report: asm-backward-adr-ldr-label-addend-dropped.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: asm-strd-literal-and-ldrd-op1-unchecked.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Assembles a literal-pool style `ldr* Rt, label` as a PC-relative load, choosing U bit by sign.
+**Says.**  Assembles a PC-relative literal load (`ldr`/`ldrb`/`ldrh`/`ldrsb`/`ldrsh`/`ldrd`), folding local defined symbols via `asm_sym_here` or emitting `R_ARM_THM_PC8` (`ldrd`) / `R_ARM_THM_PC12`.
 
 **Needs.**
-1. Offset includes the addend (same as adr).
-2. Negative offsets flip U and negate.
-3. ldrd uses PC8 reloc, others PC12.
+1. Only instructions with a PC-relative literal form are accepted (`strd` has NO PC-relative form and is UNPREDICTABLE with `Rn=PC`).
+2. Both `op0` and (for `ldrd`) `op1` are GPRs (`thumb_operand_is_register`).
+3. Constant expression without symbol (`e.sym == NULL`, e.g. `ldr r0, 16`) is rejected or uses `e.v`, not silently `[pc, #0]`.
+4. Negative offsets clear the `U` bit (`puw &= ~2`) and negate `jump_addr`.
 
 **Checked by.**
-1. NOTHING: open report.
-2. 2397-2401.
-3. 2385-2392.
+1. NOTHING (`2808-2809` accepts `TOK_ASM_strd` with `Rn = R_PC`, emitting `e9cf 0100` / `e94f 0103` and even attaching `R_ARM_THM_PC12` to an 8-bit immediate `strd` — candidate new bug `out/p_strd_literal.c`).
+2. Caller `2916` checks `ops[0]`, but NOTHING checks `op1` (`op2reg` parsed at `2928`: `ldrd r0, #5, 1f` / `ldrd r0, s1, 1f` emit `ldrd r0, r5/r1, [pc]` — candidate new bug in `CANDIDATES.md`).
+3. NOTHING (`if (e.sym)` at `2766` has no `else`: `ldr r0, 16` silently emits `ldr.w r0, [pc]`).
+4. Lines `2788-2792`.
 
-**Tried.**  Not re-derived, per the report. out/asm_ops.c `ldr r0, 1b`: same (17 of 36 lines).
+**Tried.**  `out/probe.c` (`ldr`, `ldrb`, `ldrh`, `ldrsb`, `ldrsh`, `ldrd` with backward labels); `out/p_strd_literal.c` and `ldrd r0, #5, 1f` tested against `armv8m-tcc` and `arm-none-eabi-as`.
 
-**Open.**  Mixed-section (undefined symbol) `ldrd` with e.v addend not tried.
+**Open.**  See `CANDIDATES.md` (`p_strd_literal.c`, `ldrd` `op1` check, `e.sym == NULL`).
 
 ## `thumb_block_memory_transfer_opcode`
 
@@ -950,25 +946,23 @@
 
 - hash: 3612b39167
 - status: draft
-- report: asm-backward-adr-ldr-label-addend-dropped.md, thumb-adr-forward-label-wrong-pc-immediate.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: thumb-adr-forward-label-wrong-pc-immediate.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Returns 1 when esym is defined in the current text section (and, with split-by-function pending, at or after the current function's start), so a branch/adr to it can be resolved without a relocation; else 0.
+**Says.**  Returns 1 iff `esym` is defined in `cur_text_section` and (when `text_split_pending` is active on `text_section`) lies at or past `split_func_start`, so its PC-relative offset can be folded at assembly time.
 
 **Needs.**
-1. esym is non-null and defined in cur_text_section (st_shndx matches).
-2. With text_split_pending, a symbol before split_func_start gets a section of its own, so it answers 0; the Thumb bit of st_value must not matter.
-3. The caller adds the expression addend itself (not this function).
+1. `esym` is non-NULL and belongs to `cur_text_section` (`st_shndx == cur_text_section->sh_num`).
+2. When `text_split_pending` splits `.text` by function, symbols from earlier functions (`(st_value & ~1) < split_func_start` or `split_func_start < 0`) return 0 so they still get relocations.
 
 **Checked by.**
-1. line 109.
-2. lines 111-112 (st_value & ~1 compared to split_func_start; -1 gives 0).
-3. NOTHING here: the caller at 2036-2043 uses esym->st_value and drops e.v (open report asm-backward-adr-ldr-label-addend-dropped.md).
+1. Line `111`: `!esym || esym->st_shndx != cur_text_section->sh_num`.
+2. Lines `113-114`: `tcc_state->split_func_start >= 0 && (esym->st_value & ~(addr_t)1) >= (addr_t)tcc_state->split_func_start`.
 
-**Tried.**  Judge programs p1 and p3 reached lines 109,110,111,113 (the non-split path); the split branch (line 112) needs an object built with function sections and was not reachable from the judge.
+**Tried.**  `out/probe.c` (backward same-function `adr` and literal `ldr`/`ldrd` fold locally; external `g_val` gets relocation).
 
-**Open.**  Line 112 never ran: split mode with a branch to an earlier function is untested by me.
+**Open.**  nothing.
 
 ## `thumb_operand_is_immediate`
 
@@ -1094,27 +1088,25 @@
 
 ## `gen_expr32`
 
-- hash: 8a7406d5ca
+- hash: 35b0f854bb
 - status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: asm-sym-minus-dot-emitted-as-abs32-pcrel-ignored.md
+- by: Antigravity, 2026-12-15
 - kind: fact
 
-**Says.**  Emits a .word/.long value: a relocated placeholder for a symbol operand, else the constant.
+**Says.**  Emits a 32-bit little-endian value for `pe`, adding an `R_ARM_ABS32` relocation with 0 ELF addend (carrying `pe->v` in the section word per ARM REL rules) when `pe->sym` is set.
 
 **Needs.**
-1. A symbol is emitted with R_ARM_ABS32 at the exact byte offset of the placeholder (greloca ind before gen_le32).
-2. Nothing is recorded when the bytes are not written (nocode_wanted, dry run).
-3. A symbol with a non-zero addend: REL target, addend must go in the placeholder or be rejected.
+1. On ARM REL, relocation entry has addend 0 and `pe->v` is written into the 32-bit section word.
+2. When `pe->pcrel` is set (`sym - .` across sections), emits a PC-relative relocation (or refuses) rather than `R_ARM_ABS32`.
 
 **Checked by.**
-1. line 203 then 204 (ind unchanged between).
-2. NOTHING in this function (greloca is called before gen_le32's nocode_wanted test); the asm statement is skipped before it under nocode_wanted (p1 never reached line 182), so the path was not reachable.
-3. greloca / the linker ('non-zero addend on REL architecture' at link time, p1 first attempt), not here.
+1. Lines `211-212`: `greloca(cur_text_section, pe->sym, ind, R_ARM_ABS32, 0); gen_le32(pe->v);`.
+2. NOTHING (`pe->pcrel` is ignored — open report `asm-sym-minus-dot-emitted-as-abs32-pcrel-ignored.md`).
 
-**Tried.**  p1: `if (c<0 && 0) asm(".word g")` and a `switch(0)` dead case: same at all levels, the asm never reaches gen_expr32 in dead code.
+**Tried.**  `out/probe.c` (`ldr %0, =0x12345678` and `ldr %1, =g_val` emit `R_ARM_ABS32` inline literal words).
 
-**Open.**  A dry-run pass over an asm .word with a symbol would add a reloc with the dry-run ind; not reached.
+**Open.**  `asm-sym-minus-dot-emitted-as-abs32-pcrel-ignored.md`.
 
 ## `gen_expr64`
 
@@ -1552,3 +1544,522 @@ out/nonreg.c (asm-data-processing-operand-kind-unchecked); out/addneg.c, movneg.
 
 **Open.**  No program ran 2214 and 2308 (the two `expect` errors, for clz and bfc) and 2412 (the final return: unreachable,
 every token `asm_opcode` sends here has a case). `.n` was compared for `mov.n`, `adds.n`, `add.n` only.
+
+## `subst_asm_operand`
+
+- hash: ea68028017
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Appends the textual form of one inline-asm operand (#imm / sym+off / [sp,#off] / [rN] / rN) to the asm string.
+
+**Needs.**  
+1. sv->r selects exactly one operand shape; a register operand has a physical reg < VT_CONST.
+2. For VT_SYM constants `sv->sym` is valid and gfunc_regpair_address_sym gives the right adapter.
+3. VT_LOCAL offsets are final (frame relayout pinned them) and fit [base,#imm12].
+4. Negative symbol addends must not print as 'sym+-5'.
+
+**Checked by.**  
+1. Source L260/L314 branches on VT_VALMASK; L308/L316 `reg >= VT_CONST` -> tcc_internal_error.
+2. NOTHING for sym validity beyond caller (asm.c operand setup).
+3. L300 `off < 0 || off > 4095` -> tcc_error.
+4. L284 `val >= 0` adds '+' only for non-negative offsets.
+
+**Tried.**  Compiled /tmp/pack_reviews2/thumbasm/probe.c with armv8m-tcc -c: 'r', '=r', '=m' local and pointer-deref ([%1]) operands assembled without error. Global-symbol, 'n'/'c' modifier and VT_PARAM paths not exercised; no line-coverage run (eval pending).
+
+**Open.**  Size/'b','w','k' modifiers compute `size` but the switch's only arm is default, so the modifier is a no-op for registers (no sub-register names on ARM, probably intended). The 'P'/'c' constant forms and a modifier 'n' with symbols untested.
+
+## `asm_machine_call_name`
+
+- hash: eb2c0d46a4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Recognises asm bodies made only of wfi/wfe/sev/nop/yield/barriers/cpsid/cpsie/mrs/msr(primask..control) with at most one 'r' operand, and builds the name '__tcc_mc_<insn>...' of a library routine to call instead of inlining; returns 0 if not matched.
+
+**Needs.**  
+1. Operand/constraint shape: at most one operand, '=r' for an output / 'r' for an input, no register variables, 32-bit-or-narrower int types.
+2. No clobbers (clobber_regs all 0).
+3. Each instruction has <=4 words, <=63 chars; words split at blank/comma.
+4. mrs uses output operand, msr uses the input one, referenced as %N and nothing trailing.
+5. Built name fits `size`.
+
+**Checked by.**  
+1. Source L1332/L1334/L1341 early `return 0`.
+2. L1334-1336 loop over NB_ASM_REGS.
+3. L1352-L1356 line overflow returns 0; L1366 nw==4 returns 0.
+4. L1392 find_constraint / `*end` / reads-writes checks, and final L1408 `writes==nb_outputs && reads==nb_inputs`.
+5. L1403-L1405 `len >= size` returns 0 (snprintf with size-len when len<size).
+
+**Tried.**  Probe function machine_call in /tmp/pack_reviews2/thumbasm/probe.c uses mrs/msr primask, cpsid/cpsie i, wfi, nop, dmb; compiled fine. Which route (call vs inline) was taken was not inspected; negative shapes (two operands, clobbers) not run.
+
+**Open.**  `cpsi%c` builds the name from word[0][4] (index 4 of 'cpsid' is 'd'? it is the 5th char) and word[1][1]; reading word[0][4] relies on mc_ieq already having matched 5 chars, OK. word[1] length-2 'if' test is the only word[1][1] read. Not fuzzed. With a name longer than `size`, `len < size ? size-len : 0` then len>=size check returns 0 - fine.
+
+## `parse_asm_suffix`
+
+- hash: e1697fde14
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Splits a mnemonic string into condition-code and .w/.n width suffix, filling `suffix` and returning the suffix length (0 if none).
+
+**Needs.**  
+1. `token_str` and `suffix` non-NULL.
+2. Base mnemonic consists only of letters (isalpha), digits would end the base early.
+3. cond_names table is ordered so the first prefix match is right.
+
+**Checked by.**  
+1. NOTHING (function is marked unused, no caller in the tree).
+2. Source L1779 `while isalpha`, no digit handling.
+3. NOTHING: the loop at L1790 takes the first strncmp prefix match, e.g. 'umlal' -> 'uml'+'al' (cf. report).
+
+**Tried.**  Dead code (`__attribute__((unused))`): cannot be exercised by any asm input, so nothing was run.
+
+**Open.**  This is the pattern behind asm-width-suffix-on-al-ending-mnemonic-rejected.md but the live splitter is get_base_instruction_name, not this function; I did not confirm this one is dead everywhere (grep only).
+
+## `thumb_data_proc_imm`
+
+- hash: 5b2eb27732
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Encodes a data-processing immediate with `primary`, and if that is invalid tries `pair` with ~imm (complement) or -imm.
+
+**Needs.**  
+1. `primary` non-NULL; `pair` may be NULL.
+2. is_valid_opcode distinguishes real encodings from the {0,0} failure.
+3. The pair mapping is the correct identity for the op (e.g. MOV/MVN ~imm, ADD/SUB -imm, AND/BIC ~imm, CMP/CMN -imm).
+
+**Checked by.**  
+1. Source L2169 `is_valid_opcode(op) || !pair`.
+2. NOTHING in this helper: each caller passes the right (pair, complement) combination.
+3. imm is uint32 so -imm wraps correctly modulo 2^32.
+
+**Tried.**  Reached when probe.c's asm bodies run through the add/sub/mov/and immediate paths; I ran no dedicated 'add r0, r0, #-4' probe so the pair path itself is unverified.
+
+**Open.**  Whether flags/encoding semantics survive swapping op (e.g. ADDS #-1 -> SUBS #1 changes carry) is not handled here; not tested.
+
+## `th_mov_imm_pair`
+
+- hash: 3bc7de7984
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Adapter giving th_mov_imm the thumb_generate_generic_imm_opcode signature (ignores rn).
+
+**Needs.**  
+1. `rd` fits uint16 register number.
+2. caller passes the (possibly complemented) imm for MVN.
+
+**Checked by.**  
+1. Cast at L2181 only; callers in the data-proc table.
+
+**Tried.**  Not run directly.
+
+**Open.**  MVN/MOV flag behaviour is decided by th_mov_imm; not read.
+
+## `th_addw_pair`
+
+- hash: f685777766
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Adapter calling th_addw(rd, rn, imm), dropping flags/encoding (ADDW never sets flags).
+
+**Needs.**  
+1. Caller only uses it when flags are not required to be set (non-S op, imm <= 4095).
+
+**Checked by.**  
+1. NOTHING here: ignores `flags`, so an ADDS caller reaching this fallback loses its flag update unless the caller excludes it.
+
+**Tried.**  Not run directly.
+
+**Open.**  Whether a flag-setting variant (adds) can be routed to this adapter (silently dropping S) was not checked in the call sites.
+
+## `th_subw_pair`
+
+- hash: 0ef824cbef
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Adapter calling th_subw(rd, rn, imm), dropping flags/encoding.
+
+**Needs.**  
+1. Same as th_addw_pair: only for non-flag-setting ops, imm <= 4095.
+
+**Checked by.**  
+1. NOTHING here (ignores `flags`).
+
+**Tried.**  Not run directly.
+
+**Open.**  Same open as th_addw_pair.
+
+## `thumb_barrier_option`
+
+- hash: 5c7544b070
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Parses the option of dmb/dsb/isb (a 0..15 constant or a name like sy/ish) and returns the 4-bit option, defaulting to 0xf.
+
+**Needs.**  
+1. If the next token is a numeric constant the operand is an immediate in 0..15 with no symbol.
+2. A name token is looked up case-insensitively; an unknown identifier is left unconsumed (later 'end of line expected').
+3. Token has a string only when tok >= TOK_IDENT (get_tok_str on constants would crash).
+
+**Checked by.**  
+1. Source L2291 range/sym check and tcc_error.
+2. L2295 `tok >= TOK_IDENT` guard before get_tok_str, L2287 TOK_HAS_VALUE handles numbers.
+3. NOTHING: an unknown identifier leaves tok unconsumed and returns sy (0xf).
+
+**Tried.**  Probe uses 'dmb ish', 'isb', 'dsb sy'; separately ran 'dmb ish' via -c and objdump: f3bf 8f5b dmb ish (correct). Out-of-range / unknown names not run.
+
+**Open.**  A typo such as 'dmb ishh' yields option 0xf then fails on trailing token (ok), but `dmb foo` against plain trailing IDENT is a leftover; behaviour for symbols with value (`dmb sym`) goes through TOK_HAS_VALUE? not run.
+
+## `thumb_cache_preload_opcode`
+
+- hash: 3b773a7585
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Parses pld/pli ([Rn], [Rn,#imm], [Rn,Rm{,shift}], or a literal label) and tbb/tbh ([Rn,Rm]), returning the opcode.
+
+**Needs.**  
+1. Bracket forms have 1 or 2 operands; ops[1] zero-initialised so the 1-operand form means imm 0.
+2. For tbb/tbh ops[0].reg and ops[1].reg are registers.
+3. Literal form: e.sym resolved or relocated (R_ARM_THM_PC12); a literal with no sym gives jump_addr 0.
+4. A shift is only allowed with a register ops[1].
+
+**Checked by.**  
+1. Source L2821 form selection; the ops[] = {} initialisation L2817.
+2. NOTHING: tbb with one operand (`tbb [r0]`) would use ops[1].reg = 0 (r0) silently; no nb check.
+3. L2836-L2838 shift parsed only if ops[1] is a register.
+4. NOTHING for literal-without-symbol (jump_addr stays 0).
+
+**Tried.**  Probe pld_forms in /tmp/pack_reviews2/thumbasm/probe.c ('pld [r0]', '#4', [r0,r1,lsl #2]) assembled. Standalone: 'pld [r0]' f890 f000, 'pld [r0,#-4]' f810 fc04, 'pld [r0,r1,lsl #2]' f810 f021, 'tbb [r0,r1]' e8d0 f001 all disassembled as expected by objdump. Not run: literal pld, pli, tbh, malformed forms.
+
+**Open.**  `tbb [r0]` / `pld [r0],r1` shapes untested for the missing-operand bug class (same family as the ssat finding). A negative/large pld imm is not range-checked here (th_pld_imm may).
+
+## `thumb_vcmp_opcode`
+
+- hash: 34af2e9cfc
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Parses `vcmp.f32/f64 Dd, Dm` operands and returns th_vcmp_f for the size taken from the mnemonic text.
+
+**Needs.**  
+1. Exactly two VFP register operands of the size given in `orig_token_str`.
+2. A '.suffix' left in the token stream is skipped as two tokens.
+3. The zero-compare form `vcmp.f32 s0, #0` is not required to work.
+
+**Checked by.**  
+1. Source L3498 nb_ops != 2 -> expect().
+2. thumb_vfp_expect_operand at L3503-L3504 checks register class/size.
+3. NOTHING for the dot-skip at L3488-L3491 (next() twice with no kind check).
+
+**Tried.**  Probe vfp() in /tmp/pack_reviews2/thumbasm/probe.c has 'vcmp.f32 s0, s1'; also compiled standalone: eeb4 0a60 vcmp.f32 s0, s1 (correct). Zero-immediate form not run.
+
+**Open.**  The `vcmp.f32 s0, #0` form is the known gap (asm-vcmp-zero-form-rejected.md exists; I did not re-verify it).
+
+## `thumb_vmrs_opcode`
+
+- hash: 262e06ebf3
+- status: draft
+- report: asm-ite-vmrs-vmsr-numeric-operand-segfault.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Parses `vmrs Rt, fpscr` and returns th_vmrs(Rt).
+
+**Needs.**  
+1. First operand is a core register (not APSR_nzcv, which is rejected).
+2. Second operand token is an identifier spelled 'fpscr'.
+3. The token after the comma has a string form (not a numeric constant).
+
+**Checked by.**  
+1. Source L3528 register check, L3535 strcmp to fpscr.
+2. NOTHING for numeric second operand: get_tok_str(tok, NULL) at L3534 on a TOK_CINT crashes.
+
+**Tried.**  vmrs r0, fpscr (in probe vfp()) assembles. Verified crash: `vmrs r0, 5` -> compiler rc 139 (SIGSEGV).
+
+**Open.**  Also `vmrs APSR_nzcv, fpscr` is refused (vmrs-apsr-nzcv-rejected.md); not re-run. Trailing-garbage after fpscr is left to the caller.
+
+## `thumb_vmsr_opcode`
+
+- hash: f6a53e4e8e
+- status: draft
+- report: asm-ite-vmrs-vmsr-numeric-operand-segfault.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Parses `vmsr fpscr, Rt` and returns th_vmsr(Rt).
+
+**Needs.**  
+1. First token is the identifier fpscr.
+2. Rt is a core register other than sp/pc (<=14, !=13).
+3. First token has a string form.
+
+**Checked by.**  
+1. Source L3549 strcmp(get_tok_str(tok,NULL), 'fpscr').
+2. L3557 operand check (reg > 14 || == 13).
+
+**Tried.**  Valid form assembled (probe vfp()). Verified crash: `vmsr 5, r0` -> rc 139.
+
+**Open.**  The crash is the same bug as vmrs (get_tok_str on a numeric tok).
+
+## `thumb_coproc_operand_imm`
+
+- hash: 4ce3bd954a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Parses one immediate operand and returns it if it is a symbol-free constant <= max.
+
+**Needs.**  
+1. The operand is an immediate with no symbol.
+2. Value is within 0..max (negative values must be rejected).
+
+**Checked by.**  
+1. Source L3581 immediate/sym check.
+2. L3582 `op.e.v > max` (compared unsigned) so negatives also fail.
+
+**Tried.**  Ran `mcr p15, #-1, r0, c1, c1` and `... , #-1` as opc2: both rejected ('must be in range 0..7').
+
+**Open.**  none
+
+## `thumb_coproc_operand_reg`
+
+- hash: 83b7a8c5c4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Parses one operand and returns its register number if its operand type equals `want_type`.
+
+**Needs.**  
+1. `want_type` is the exact OP_COPROC/OP_CREG/OP_REG32 type.
+2. Register number is within the field (p0..p15, c0..c15, r0..r15).
+
+**Checked by.**  
+1. Source L3589 type equality.
+2. NOTHING for the register range (tokens come from the asm register table).
+
+**Tried.**  Probe coproc() uses p15/p1, c-registers and r-registers; `mcr p15, 1, r0, c1` correctly gave "expected ','" through the caller.
+
+**Open.**  SP/PC as Rt for MCR/MRC are accepted here (architecturally constrained/UNPREDICTABLE); not tested.
+
+## `thumb_coproc_comma`
+
+- hash: 1303b5a1af
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Consumes a ',' or reports 'mnemonic: expected ,'.
+
+**Needs.**  
+1. Current token is ','.
+
+**Checked by.**  
+1. Source L3596 test and tcc_error.
+
+**Tried.**  Hit through `mcr p15, 1, r0, c1` (error message verified).
+
+**Open.**  none
+
+## `thumb_coproc_opcode`
+
+- hash: 4064bb6b9d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Parses cdp/mcr/mrc/mcrr/mrrc and their '2' forms and returns the encoded opcode (opc2 optional, default 0).
+
+**Needs.**  
+1. Operand order: coproc, opc1, [Rt, Rt2 | CRd/Rt, CRn], CRm [, opc2].
+2. opc1 <= 15 for CDP/MCRR/MRRC, <= 7 for MCR/MRC; opc2 <= 7.
+3. CDP dest is a coprocessor register, MCR/MRC a core register.
+4. Token is one of the ten coproc mnemonics (otherwise falls through to mrc).
+
+**Checked by.**  
+1. Source L3631 opc1_max; L3641/L3668 operand_imm range checks.
+2. L3635-L3640/L3654 reg type checks.
+3. NOTHING for the final fallback: any other token reaching it is encoded as mrc (L3671).
+4. Caller dispatch (asm_opcode) selects the token.
+
+**Tried.**  Probe coproc() assembles 'mcr p15,0,%0,c7,c10,4', 'mrc', 'cdp p1,2,...', 'mcrr p1,3,...'. I did not disassemble the result against GNU as, so the encoded bit patterns are unchecked here.
+
+**Open.**  Trailing tokens after the last operand are left to the caller; SP/PC as Rt not rejected; encodings of the '2' variants unverified.
+
+## `thumb_vcvt_opcode`
+
+- hash: ca2e1a0203
+- status: draft
+- report: asm-conditional-vcvt-rejected.md
+- by: Antigravity, 2026-12-15
+- kind: reports
+
+**Says.**  Builds a vcvt/vcvtr/vcvta/n/p/m opcode from the dotted mnemonic types (dest.src) and two VFP register operands, patching rounding-mode bits.
+
+**Needs.**  
+1. `orig_token_str` is the full mnemonic 'vcvt[rm].<dst>.<src>' with two dots.
+2. Exactly two operands of the sizes th_vcvt_convert expects.
+3. Rounding-mode letter only with an integer destination (s32/u32); mlen 4 or 5 only.
+4. Mnemonic has no condition suffix (otherwise rejected).
+
+**Checked by.**  
+1. Source L3693 two-operand count, L3699 result.size == 0 -> tcc_error unsupported.
+2. L3715-L3724: mode letter / to_int check else 'unsupported VFP instruction'.
+3. NOTHING for operand register classes (ops[0].reg/ops[1].reg used with no type check).
+4. NOTHING: a condition suffix (vcvtne) reaches the L3723 error even when valid inside an IT block.
+
+**Tried.**  Standalone -c + objdump: vcvt.s32.f32 s0,s1 -> eebd 0ae0, vcvtr.s32.f32 -> eebd 0a60, vcvta.u32.f32 -> febc 0a60, vcvt.f32.s32 -> eeb8 0ae0 (all as objdump disassembles). `vcvt.f32.u32 s0` (one operand) gives 'two operands expected'. Conditional vcvt was not rerun; the report matches the L3723 error text.
+
+**Open.**  The rewrite of result.opcode in the 'a/n/p/m' branch masks 0xffff0000 etc. and was only checked for vcvta.u32.f32, not n/p/m or s32 with f64; with a src of f64 not run. Half-precision/fixed forms are in other reports.
+
+## `thumb_ssat_opcode`
+
+- hash: a96ac460f5
+- status: draft
+- report: asm-ssat-usat-operand-range-unchecked.md, asm-ssat-pkhbt-missing-operand-count-check.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Parses `ssat/usat Rd, #sat, Rn{, shift}` and returns th_ssat/th_usat.
+
+**Needs.**  
+1. Three operands were parsed (Rd reg, immediate, Rn reg).
+2. sat in 1..32 (ssat) / 0..31 (usat), shift LSL 0..31 or ASR 1..31, Rn not SP/PC.
+3. ops[1] is an immediate (e.v valid).
+
+**Checked by.**  
+1. NOTHING: process_operands return value discarded at L3747, `Operand ops[3]` is uninitialised.
+2. NOTHING (ranges): values go straight to th_ssat (matches asm-ssat-usat-operand-range-unchecked.md).
+3. NOTHING: no check that ops[1] is immediate.
+
+**Tried.**  Probe bits() has 'ssat %0,#8,%1' and 'usat %0,#7,%0' (assemble). Verified missing-operand bug: `ssat r0, #8` -> f302 0007 'ssat r0, #8, r2'; `ssat r0` -> 'ssat r0, #16, r2'; `usat r0, #8` -> usat r0,#8,r2 (stack garbage in Rn). See /tmp/pack_reviews2/thumbasm.findings.md #1.
+
+**Open.**  Range report already open; the missing-operand-count bug is new and only filed in my findings file (not in docs/bugs/).
+
+## `thumb_tt`
+
+- hash: 9a6f07e2e7
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Parses `tt/tta/ttt/ttat Rd, Rn` and returns th_tt with the A/T bits derived from the mnemonic.
+
+**Needs.**  
+1. Two operands are present (both registers).
+2. Token is one of tt/tta/ttt/ttat (else a plain tt).
+
+**Checked by.**  
+1. Source L3772 `nb_ops < 2 -> expect()` (noreturn; return after it is dead).
+2. NOTHING for operand kind: ops[].reg is used without a register type check.
+
+**Tried.**  Probe secure() assembles all four; `tt r0` -> 'two operands expected', `tta r0, r1, r2` -> 'end of line expected'; `tta r0, r1` -> e841 f080 (objdump 'tta r0, r1').
+
+**Open.**  `tt r0, #3` (immediate operand) uses ops[1].reg unchecked; not run.
+
+## `thumb_bitmanipulation_opcode`
+
+- hash: 32f7687092
+- status: draft
+- report: asm-bfi-sbfx-lsb-width-unchecked.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Parses `bfi/sbfx Rd, Rn, #lsb, #width` and returns th_bfi/th_sbfx.
+
+**Needs.**  
+1. Four operands: two registers then two immediates.
+2. 0 <= lsb <= 31 and 1 <= width <= 32-lsb.
+3. No symbolic immediates.
+
+**Checked by.**  
+1. Source L3802 nb_ops < 4 and L3808/L3813 register/immediate type checks.
+2. NOTHING for ranges.
+3. NOTHING for e.sym.
+
+**Tried.**  Probe bits() uses bfi/sbfx with valid values. Verified bug: `bfi r0,r1,#30,#8` -> f361 7085 (objdump: bfi r0,r1,#30,#4294967272, UNPREDICTABLE), `bfi r0,r1,#4,#0` -> f361 1003, `sbfx r0,r1,#0,#33` -> `sbfx ... #0,#1` (wrapped). See /tmp/pack_reviews2/thumbasm.findings.md #2. No existing docs/bugs entry found.
+
+**Open.**  Other tokens (ubfx, bfc) reach `return {0,0}` here; related to asm-ubfx-uxtab-mnemonics-unknown.md. Report field left as none since the range bug isn't filed in docs/bugs yet.
+
+## `thumb_pkhbt_opcode`
+
+- hash: ae2bd55e83
+- status: draft
+- report: asm-ssat-pkhbt-missing-operand-count-check.md
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Parses `pkhbt/pkhtb Rd, Rn, Rm{, shift}`; pkhtb with no shift becomes pkhbt with swapped sources; checks LSL/ASR shift kind.
+
+**Needs.**  
+1. Three operands parsed.
+2. pkhbt allows only LSL, pkhtb only ASR; shift amount in range.
+3. Operands are registers.
+
+**Checked by.**  
+1. Source L3836/L3844 shift kind checks.
+2. NOTHING: process_operands result ignored at L3830 (`Operand ops[3]` uninitialised).
+3. NOTHING for shift value range (0..31 / 1..32).
+
+**Tried.**  Probe bits() has pkhbt with lsl #8 and pkhtb without shift; standalone `pkhtb r0,r1,r2` -> eac2 0001 pkhbt r0,r2,r1 as designed. Verified bug: `pkhbt r0, r1` -> eac1 0052 (UNDEFINED), `pkhbt r0` -> ead0 0052, same family as thumb_ssat_opcode (findings #1).
+
+**Open.**  Not filed in docs/bugs/; only in my findings file.
+
+## `thumb_data_shift_opcode`
+
+- hash: 35d4b4c6dd
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Parses asr/lsl/lsr/ror/rrx (and the flag-setting 's' forms), expands 1/2-operand forms, picks flags and encoding, and returns a th_mov_reg with the shift.
+
+**Needs.**  
+1. 1..3 operands; first two are registers; third is an immediate or a register.
+2. Immediate shift amount in the range valid for the type (checked by th_mov_reg).
+3. Outside an IT block a non-S shift must use the 32-bit encoding; inside one S needs 32-bit.
+4. RRX ignores a third operand.
+
+**Checked by.**  
+1. Source L4178-L4181 operand expansion; L4191 register check (expect).
+2. NOTHING for nb_ops==0 (ops[0] read uninitialised? process_operands returns 0 and ops[] is uninit: not tested).
+3. L4233/L4247 IT-block/S-variant encoding rules.
+4. th_mov_reg: shift value range.
+
+**Tried.**  Probe shifts() uses lsl #3, lsrs, ror reg, rrx; standalone `lsls r0,r1,#31` -> 07c8 (16-bit), `rrx r0,r1` -> mov.w r0,r1,rrx; `lsl r0,r1,#32` -> 'cannot be encoded'. `asr r0,r1,#0` assembles as mov.w r0,r1 (GNU as emits the identical `ea4f 0001 mov.w r0, r1`).
+
+**Open.**  asr #0 matches GNU as (verified). The 0-operand case was not run. IT-block flag handling untested.

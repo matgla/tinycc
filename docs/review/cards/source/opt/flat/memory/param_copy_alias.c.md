@@ -4,66 +4,40 @@
 
 - hash: 1372e7e7b0
 - status: draft
-- report: pca-sret-copy-at-jump-target.md, pca-local-source-rename-truncates-struct-offset.md
-- by: Claude Sonnet 5.5 (high), 2026-12-04
+- report: pca-local-source-rename-truncates-struct-offset.md, pca-overaligned-local-renamed-onto-param.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
 - kind: rewrites
 
-**Says.**  Given a word-by-word (or memmove) copy `dst = src` that fills a whole local `dst`, it renames every reference to `dst` onto
-`src` (a by-value parameter's memory, a local source with no other use, or the buffer a struct-returning call filled right before)
-and turns the copy into NOPs; returns 1 if it did.
+**Says.**  Renames every reference to a local struct copy `dst` onto its source (a by-value parameter, a local, or a call's sret buffer) and NOPs the copy, when the source is not touched and the destination is only used after the copy.
 
 **Needs.**
-1. `dst` is exactly one whole frame object, the copy covers it, and overshoots it by less than a word.
-2. A local source is one whole frame object the copy reads completely, does not overlap `dst`, and lies below the frame base.
-3. For a parameter source: the template is not a STRUCT operand and `0 <= src`, `src + size <= 32767`.
-4. For every STRUCT-typed operand renamed, the new offset (`noff`) fits the 16-bit `aux_data` it is stored in.
-5. Nothing but the copy reads the parameter (any other reference to it rejects); a local source is not read or written after the copy.
-6. Before the copy a local source is written only by the prologue's stores, or (call-buffer shape) only by the one struct-returning call whose
-   hidden pointer is parameter 0, whose recorded result size equals the copy size.
-7. `dst` is not read or written before the copy (entry-block shape); a volatile `dst` or volatile copy word keeps its copy.
-8. Every reference to `dst` is a plain frame slot (not a spilled address, not vreg-backed) and every operand slot of every instruction is looked at.
-9. The copy runs once, before anything can run it again (entry shape), or runs only directly after its call (call-buffer shape): no jump
-   target at or inside the copy, none between the call and the copy.
-10. In the call-buffer shape the address of `dst` never escapes, so the call cannot see its buffer under another name.
-11. Nothing names `dst` outside the IR operands (inline asm "m" operands lowered from saved SValues, a frame reachable otherwise); no non-local
-    exit (`longjmp`) leaves the call-buffer half written while `dst` is still read.
-12. The renamed `dst` keeps what the objects were: alignment of `dst` (`_Alignas`), width, signedness, volatility, and lifetime scope of the source object
-    (the source's block may end before `dst` is last used).
-13. The renamed operand copies btype, lval, unsigned, complex, long-double and aux of the old operand.
+1. dst and src are whole frame objects of the copy's size, not overlapping.
+2. The source is not written, nor its address taken, anywhere except the entry prologue stores or the sret call that fills it (and a param source is never touched at all).
+3. The destination is only referenced after the copy (or the call buffer shape), by plain slots, not volatile, and not stored to when the source is the call's buffer.
+4. The sret call is immediately before the copy, with no jump target between, and dst's address does not escape.
+5. The renamed offset fits the operand: STRUCT operands keep it in int16.
+6. Every operand type of the pool is visited: operand count (pca_nops) covers every op's slots.
+7. The destination's alignment is not larger than the source's: the object lives at the source's address afterwards.
+8. Address of the renamed object, if taken, means the same thing (identity, ordering of `&dst` vs `&src` unobservable).
 
 **Checked by.**
-1. param_copy_alias.c 392-394.
-2. 398-401 (`ssz`, `pca_in` both ways) and 402 (`offset + size > 0`).
-3. 405.
-4. NOTHING for a local source (405 bounds only a parameter source; line 504 truncates `(int16_t)noff`): bug pca-local-source-rename-truncates-struct-offset.md.
-5. 429-430 (parameter: any reference, local: `i > c->first`), 431-438.
-6. 431-438 with `pca_is_sret_buffer_arg` 322-332 (param idx 0, `ir->sret_calls[call_id] == c->size`) and `pca_sret_copy_follows_its_call` 343-364.
-7. 448 (`i < c->first && !sret_src`), 452, 454-455; volatile words of the copy: 176 in `pca_match_chain`.
-8. 442-449 (`pca_is_local_slot`, `irop_is_llocal`, `irop_get_vreg(op) < 0`), 49-50 `pca_nops` (the UMAAL operand is deliberately not counted: not looked at).
-9. Entry shape: 531-549 (`entry_end` at the first jump target or control transfer; instruction 0 as a target rejects) and the chain `limit` at 563.
-   Call-buffer shape: NOTHING (`pca_sret_copy_follows_its_call` looks at instruction kinds only, never `is_jump_target`): bug pca-sret-copy-at-jump-target.md.
-10. 465-466 (`tcc_ir_frame_range_escapes`; the analysis itself is another function, not reviewed).
-11. NOTHING (top guard 526-527 lists debug, bounds, static chain, captured, nested, label address; not `inline_asm_count` as `nrvo_frame_hidden` does, not setjmp).
-12. NOTHING for alignment and scope of the source object (see Tried); width/signedness/volatility: 483-492, 452, 176.
-13. 483-492 (btype, is_lval, is_unsigned, is_complex, `irop_copy_ldouble`, aux).
+1. 404, 409-412 (sizes, overlap); 
+2. 433-450 (any reference to the source other than the allowed ones returns 0), 440 for params, 476 for escapes of sret case; asm/address-taken writes: reference scan at 433 sees the operand of `&src` too.
+3. 459-466; 463 volatile.
+4. 419 + pca_sret_copy_follows_its_call (356-358, 359-373), 476.
+5. line 416 bounds a parameter source; local source: NOTHING (open report pca-local-source-rename-truncates-struct-offset.md).
+6. 428 pca_nops (not exercised for exotic ops).
+7. NOTHING.
+8. NOTHING (only the identity of dst vs src; not independently probed).
 
 **Tried.**
-- Condition 9, call-buffer shape: `out/h1.c` (backward `goto` to the copy) and `out/h2.c` (do-while around the copy) are judged "hit": the loop runs the copy without the call and `t` is `s`.
-- Condition 4: `out/i1.c`, a 40000-byte array between `t` and the source, is judged "hit": the by-value argument reads `StackLoc[25492]` for `StackLoc[-40044]`.
-- Condition 12, scope of the source object: `out/a2.c`, `out/f1.c`, `out/f2.c`, `out/n1.c` (source in an inner block, `t` outside, escaped pointer read after a later block whose local could take the bytes, also in a loop, also a volatile later local): "same"; the colouring did not share the bytes in any of them, so this is attacked, not guarded.
-- Condition 12, alignment: `out/m1.c`, `out/m2.c` (`_Alignas(8)` dst, 4-aligned source, address printed): "same"; the frame happened to put the source on 8 bytes.
-- Condition 5, parameter read in other forms: `out/d1.c` (`&a1` taken): "missed", rejected at 430 because the PARAM vreg matches; `out/e1.c`, `out/e2.c` (static inline callee called twice with the same struct): "same". The partial-copy-of-a-larger-parameter forms (`out/b1.c`-`out/c4.c`) are lowered through a pointer, not a direct slot chain: "missed", the pass never matched them.
-- Condition 11, inline asm: `out/j1.c` (parameter source, `"m"(t.a[2])`) is "hit" but `out/j3.c` (same asm, no copy at all) is "hit" too: that is known `asm-memory-operand-loses-its-address.md`, which hides this condition. `out/j2.c` (`"r"(&t)`): "same", the LEA is an IR operand.
-- Condition 11, longjmp: `out/g1.c`, `out/g2.c` (setjmp around `s = f(k); t = s;`), `out/l1.c`, `out/l2.c` (callee reads a global pointer to `t`): "missed" or "same"; the front end puts a temporary and a memmove between call and copy, or the dst reference before the call rejects (449), and tcc's callee copies its result only at its end, so no half-written buffer was ever observed.
-- Condition 9, `asm goto` jump back to a label before an entry-block copy (`out/k1.c`): "missed", the label ends the entry block.
-- Conditions 1-3, 6-8 and the chain/memmove matching: only the positive shapes ran (`a1.c`, `a2.c`, `e1.c`, `e2.c`, `m1.c`, `m2.c`: 54-66 of 79 lines each); no program was built against 1, 2, 7 or 8 on their own, so those lines are read, not attacked. The `memmove` form (`pca_match_call`) was never reached by any program.
+5. Open report covers it; not reproduced again.
+7. out/align.c: `_Alignas(8) struct S l = p;` with p a stack parameter: -O1/-O2/-Os give address & 7 == 4, hosts 0: new bug, pca-overaligned-local-renamed-onto-param.md. out/s3.c: `f` (aligned(16) copy of a param) is wrong at -O0 itself (o0, known overaligned-local-slot-not-aligned.md); `g` (a local source `t` copied into `_Alignas(8) l`) prints 0 everywhere: the local-source branch was not taken, so the local-source half of item 7 is unproven.
+8. out/escape.c, out/end.c (address of local used as loop end, `(&l + 1) - &l`, pointer stored in a global then call): same, but only 55-58 of 79 lines ran; the escape lines did not.
+2. out/slot.c, rec.c (recursive param rotation), out/s1.c, s2.c, r1.c, r2.c (sret copy into second local in branches, loops, goto into the middle, volatile read, escape through a global, source re-called after the copy): same. r1.c reached the sret path (444-448, 476); 449, 460, 464-466, 472 never ran.
+out/asm.c, asmp.c: hits, but asmp.c has no copy at all (the pass changes nothing); that is the open asm-memory-operand-read-forwarded-to-a-value.md (deref_indexed fusion turns the "m" marker `&P4 + 4` deref into a LOAD_INDEXED value), not this function. out/asmm.c and out/lj.c: missed (0 lines).
 
-**Open.**
-- Not reviewed: `tcc_ir_frame_range_escapes` / `nrvo_uses` (condition 10), `pca_match_chain`/`pca_match_call` only read (a jump target inside a chain is the same root as the first bug), the callers' use counts (`PcaUses`) beyond reading.
-- Condition 11 (inline asm naming `dst` through a saved SValue): no program could separate it from the known asm "m" bug; `pca_try` itself does not test `inline_asm_count`. Worth a retest once that bug is fixed, with a parameter source and `"m"(t.a[2])`.
-- Condition 12 (scope, alignment) not guarded in this function and never broken; the frame colouring may protect it by accident.
-- `longjmp` out of the sret call was not shown to matter; it needs a callee that writes its hidden buffer early (NRVO) and a caller shape where the call and the copy are adjacent.
-- 30 of the 40 allowed programs were used; 5 were "hit" (h1, h2, i1, and j1, j3 which are the known asm bug); the other 25 were "same" or "missed" and prove nothing.
+**Open.**  Weak: the local-source branch (413-415, 417), the volatile-destination (460, 464) and the sret-store lines (465-466) were never reached; out/lj.c (setjmp/longjmp around an sret copy) was "missed" (0 lines). Callers' matching (pca_match_chain, pca_match_call) were not reviewed. The first-operand-of-asm and tail-call cases were not tried beyond escape.c.
 
 ## `pca_nops`
 
