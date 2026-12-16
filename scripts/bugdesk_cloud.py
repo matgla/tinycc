@@ -22,8 +22,10 @@ card is merged and reports are written.  How, and where: docs/review/cloud.md.
 import fcntl, glob, json, os, re, subprocess, sys, time
 
 H = os.path.expanduser("~")
-B = H + "/.cache/tinycc-review"
-TREE = os.environ.get("TCC_REVIEW_ROOT") or H + "/repos/yasos.zig/libs/tinycc"
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import bugdesk_config as CFG
+B = CFG.CACHE
+TREE = CFG.TREE
 QUEUE = B + "/cloud-queue.json"
 LOG = B + "/cloud-queue.log"
 UNIT = "bugdesk-cloud"

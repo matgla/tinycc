@@ -41,8 +41,8 @@ sys.path.insert(0, HERE)
 import bugdesk_ai as ai
 
 H = os.path.expanduser("~")
-F = H + "/.cache/tinycc-review/fsec"
-TRI = H + "/.cache/tinycc-review/triage"
+F = ai.FSEC
+TRI = ai.CFG.CACHE + "/triage"
 TREE = ai.TREE
 UNIT = "bugdesk-review"
 LOG = F + "/bugdesk-review.log"
@@ -212,8 +212,8 @@ def task(path, func, extra=()):
     j = t + "/judge"
     open(j, "w").write('#!/bin/bash\n# judge FILE.c ...: the irexec judge (frontend IR dumps into ../ir next to out/)\n'
                        'f=(); for x in "$@"; do f+=("$(realpath "$x")"); done\nd="$(dirname "${f[0]}")/../ir"\n'
-                       'cd %s && TCC_REVIEW_ROOT=%s exec %s/.cache/tinycc-review/slot python3 %s/review_pipeline.py eval '
-                       '--func %s:%s --ir-dump "$d" "${f[@]}"\n' % (TREE, TREE, H, HERE, path, func))
+                       'cd %s && TCC_REVIEW_ROOT=%s exec %s/slot python3 %s/review_pipeline.py eval '
+                       '--func %s:%s --ir-dump "$d" "${f[@]}"\n' % (TREE, TREE, ai.CFG.CACHE, HERE, path, func))
     os.chmod(j, 0o755)
     return t, name
 
@@ -233,8 +233,8 @@ def group_task(pack):
     j = t + "/judge"
     open(j, "w").write('#!/bin/bash\n# judge FILE.c ...: the irexec judge, every function of the group\n'
                        'f=(); for x in "$@"; do f+=("$(realpath "$x")"); done\nd="$(dirname "${f[0]}")/../ir"\n'
-                       'cd %s && TCC_REVIEW_ROOT=%s exec %s/.cache/tinycc-review/slot python3 %s/review_pipeline.py eval '
-                       '%s --ir-dump "$d" "${f[@]}"\n' % (TREE, TREE, H, HERE,
+                       'cd %s && TCC_REVIEW_ROOT=%s exec %s/slot python3 %s/review_pipeline.py eval '
+                       '%s --ir-dump "$d" "${f[@]}"\n' % (TREE, TREE, ai.CFG.CACHE, HERE,
                                                          " ".join("--func %s:%s" % (a, b) for a, b in funcs)))
     os.chmod(j, 0o755)
     return t, name
@@ -451,9 +451,9 @@ def reviewed():
     """'FILE FUNC' of every function a pack already has (a cloud sandbox pack, an earlier local review task) and
     'STEM FUNC' of the older single-function sandbox dirs <file stem>__<func>, which have no functions file"""
     s = set()
-    for f in glob.glob(H + "/.cache/tinycc-review/*/grp_*/functions") + glob.glob(F + "/tasks/*/functions"):
+    for f in glob.glob(ai.CFG.CACHE + "/*/grp_*/functions") + glob.glob(F + "/tasks/*/functions"):
         s |= {" ".join(l.split()[:2]) for l in open(f) if l.strip()}
-    for c in glob.glob(H + "/.cache/tinycc-review/*/*__*/code.md") + glob.glob(F + "/*/*__*/code.md"):
+    for c in glob.glob(ai.CFG.CACHE + "/*/*__*/code.md") + glob.glob(F + "/*/*__*/code.md"):
         n = os.path.basename(os.path.dirname(c))
         if not n.startswith("grp_"): s.add(n.replace("__", " ", 1))
     return s
@@ -667,12 +667,12 @@ def taken_elsewhere(setup, it, cards=None):
         [tuple(l.split()[:2]) for l in open(os.path.abspath(it[1]) + "/functions") if l.strip()]
     keys = {"%s %s" % (p, f) for p, f in fns} | {"%s %s" % (os.path.splitext(os.path.basename(p))[0].replace("-", "_"), f)
                                                  for p, f in fns}
-    for c in glob.glob(H + "/.cache/tinycc-review/*/*__*/code.md") + glob.glob(F + "/*/*__*/code.md"):
+    for c in glob.glob(ai.CFG.CACHE + "/*/*__*/code.md") + glob.glob(F + "/*/*__*/code.md"):
         d = os.path.realpath(os.path.dirname(c))
         if os.path.dirname(d) in mine: continue
         n = os.path.basename(d)
         if not n.startswith("grp_") and n.replace("__", " ", 1) in keys: return d
-    for f in glob.glob(H + "/.cache/tinycc-review/*/grp_*/functions") + glob.glob(F + "/*/grp_*/functions") + \
+    for f in glob.glob(ai.CFG.CACHE + "/*/grp_*/functions") + glob.glob(F + "/*/grp_*/functions") + \
             glob.glob(F + "/tasks/*/functions"):
         d = os.path.realpath(os.path.dirname(f))
         if os.path.dirname(d) in mine or (it[0] == "group" and d == os.path.realpath(it[1])): continue

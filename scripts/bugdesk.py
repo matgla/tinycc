@@ -18,7 +18,10 @@ Flash-Next, one refix of a rejection, deliver to the shared tinycc tree (a rejec
 """
 import calendar, json, os, re, shutil, sys, threading, time, glob, subprocess, urllib.parse
 from collections import deque
-B = os.path.expanduser("~/.cache/tinycc-review"); V = ("hit", "irexec", "o0", "same", "missed", "unclean", "rejected", "error")
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import bugdesk_config as CFG
+if __name__ == "__main__": CFG.require()
+B = CFG.CACHE; V = ("hit", "irexec", "o0", "same", "missed", "unclean", "rejected", "error")
 FN = ("setif_window_fuse", "dce_unreachable", "umaal_try")
 ALL = "--all" in sys.argv
 OLD = "--old" in sys.argv   # without it only round 2 (Qwen4 IQ4_XS / Q8 vs Qwen3.8-Flash-Next) is shown
@@ -315,8 +318,10 @@ def ctxcol(s, run, local):
     c = (C["r"] if cur > 0.8 * lim else C["y"] if cur > 0.6 * lim else "") if lim else ""
     t = "%5s %4s" % (hm(cur), pc); k = " x%d" % n if n else ""
     return c + t + (C["x"] if c else "") + (C["y"] + k + C["x"] if n else "") + " " * (15 - len(t) - len(k))
-GPU_CHOICES = (("7900", "7900 XTX"), ("b50", "B50"), ("7900,b50", "7900+B50"))
-GPU_LABELS = {"7900": "7900 XTX", "b50": "B50"}
+GPU_CHOICES = tuple((g["key"], g["label"]) for g in CFG.gpus())
+if len(GPU_CHOICES) > 1:
+    GPU_CHOICES += ((",".join(k for k, _ in GPU_CHOICES), "+".join(k.upper() for k, _ in GPU_CHOICES)),)
+GPU_LABELS = {g["key"]: g["label"] for g in CFG.gpus()}
 
 
 def parse_gpus(val=None):
@@ -427,9 +432,9 @@ def _drm_cards():
         drv = (re.search(r"^DRIVER=(\S+)", txt, re.M) or [None, ""])[1]
         pci = ((re.search(r"^PCI_ID=(\S+)", txt, re.M) or [None, ""])[1]).upper()
         slot = (re.search(r"^PCI_SLOT_NAME=(\S+)", txt, re.M) or [None, ""])[1]
-        key, label = (("7900", "7900 XTX") if pci == "1002:744C" else
-                      ("b50", "B50") if pci == "8086:E212" else (card, card))
-        cards.append((0 if key == "7900" else 1 if key == "b50" else 2, key, label, card, dev, drv, slot))
+        known = [(n, g) for n, g in enumerate(CFG.gpus()) if g.get("pci", "").upper() == pci]
+        order, key, label = (known[0][0], known[0][1]["key"], known[0][1]["label"]) if known else (len(CFG.gpus()), card, card)
+        cards.append((order, key, label, card, dev, drv, slot))
     return sorted(cards)
 
 
@@ -483,7 +488,7 @@ def fsec_live():
     """decode progress of the trial's llama-server on :8199 (only when it is ours)"""
     try:
         import urllib.request
-        sl = json.load(urllib.request.urlopen("http://127.0.0.1:8199/slots", timeout=0.5))
+        sl = json.load(urllib.request.urlopen("http://127.0.0.1:%d/slots" % CFG.PORT_LLAMA, timeout=0.5))
     except Exception: return ""
     for s in sl if isinstance(sl, list) else []:
         if s.get("is_processing"):
@@ -502,7 +507,7 @@ def fsec_slot():
     v = None
     try:
         import urllib.request
-        for sl in json.load(urllib.request.urlopen("http://127.0.0.1:8199/slots", timeout=0.5)) or []:
+        for sl in json.load(urllib.request.urlopen("http://127.0.0.1:%d/slots" % CFG.PORT_LLAMA, timeout=0.5)) or []:
             if sl.get("is_processing"):
                 nt = sl.get("next_token"); nt = nt[0] if isinstance(nt, list) and nt else nt if isinstance(nt, dict) else {}
                 v = dict(prompt=sl.get("n_prompt_tokens") or 0, done=sl.get("n_prompt_tokens_processed") or 0,
@@ -929,8 +934,8 @@ def _run_gpu_label(r, batch_gpus=None):
 
 
 def llama_logs():
-    return sorted(glob.glob(os.path.expanduser("~/bench-work/tinycc-agent/q4/llama-qwen4-*.log")) + glob.glob(os.path.expanduser("~/.cache/tinycc-review/local/llama-*.log"))
-                  + glob.glob(os.path.expanduser("~/bench-work/tinycc-agent/batches/*/llama.log")), key=os.path.getmtime)
+    return sorted(glob.glob((CFG.BENCH_WORK + "/q4/llama-qwen4-*.log")) + glob.glob((CFG.CACHE + "/local/llama-*.log"))
+                  + glob.glob((CFG.BENCH_WORK + "/batches/*/llama.log")), key=os.path.getmtime)
 
 
 _CFG_CACHE = {}
@@ -955,11 +960,11 @@ def _gpu_servers():
             mp = re.search(r"--port\s+(\d+)", args)
             cfg_p = mc[1] if mc else ""
             cfg = _read_cfg_cached(cfg_p) if cfg_p else {}
-            port = int(mp[1]) if mp else int(cfg.get("port") or 8096)
+            port = int(mp[1]) if mp else int(cfg.get("port") or CFG.PORT_STRATA)
             if port in seen_ports: continue
             seen_ports.add(port)
             be = (cfg.get("backend") or "").lower()
-            gpu_id = "b50" if (be == "sycl" or "b50" in cfg_p.lower() or port == 8097) else "7900"
+            gpu_id = "b50" if (be == "sycl" or "b50" in cfg_p.lower() or port == CFG.PORT_STRATA_B50) else "7900"
             a = cfg.get("args") or []
             ctx = next((a[i + 1] for i, x in enumerate(a) if x in ("--max-context", "--max-ctx") and i + 1 < len(a)), "?")
             srvs.append({"kind": "strata", "gpu": gpu_id, "port": port, "cfg_path": cfg_p, "cfg": cfg,
@@ -997,13 +1002,13 @@ def _strata_cfg_path():
     for s in _gpu_servers():
         if s["kind"] == "strata" and s["cfg_path"] and os.path.exists(s["cfg_path"]):
             return s["cfg_path"]
-    p = "/shared/data/strata-q8/strata-q8.json"
-    return p if os.path.exists(p) else os.path.expanduser("~/repos/Strata-new/strata-qwen-iq3_xxs.json")
+    found = CFG.strata_configs()
+    return next((p for p in found if os.path.exists(p)), found[-1] if found else "")
 
 
 def _judge_live(bname=None):
     """Live state of judge_llm (Strata direct): {active, batch, label, task, strata, mtime}."""
-    T = os.path.expanduser("~/bench-work/tinycc-agent/")
+    T = (CFG.BENCH_WORK + "/")
     jl = T + "judge-strata.log"
     streams = [T + "judge/runs/%s/stream.txt" % bname] if bname else glob.glob(T + "judge/runs/*/stream.txt")
     streams = [s for s in streams if os.path.exists(s)]
@@ -1092,7 +1097,7 @@ def _strata_server_lines(srv, multi=False):
             return [line, C["y"] + "  generating now: " + live_txt + C["x"]]
         return [line]
     # fallback: matching requests.jsonl
-    rq = sorted((f for f in glob.glob(os.path.expanduser("~/bench-work/tinycc-agent/*/runs/*/requests.jsonl"))
+    rq = sorted((f for f in glob.glob((CFG.BENCH_WORK + "/*/runs/*/requests.jsonl"))
                  if os.path.exists(os.path.dirname(f) + "/strata.log") and (_run_meta(os.path.dirname(f)).get("gpu") or "7900") == srv["gpu"]),
                 key=os.path.getmtime)
     if rq and time.time() - os.path.getmtime(rq[-1]) < 3600:
@@ -1194,7 +1199,7 @@ def llama_stats():
 # each change is appended to RC_LOG, so the line also shows the change over the last 24 hours.
 RC = {"t": 0, "busy": False, "v": None}
 RC_EVERY = 120
-RC_LOG = os.path.expanduser("~/.cache/tinycc-review/review-coverage.jsonl")
+RC_LOG = (CFG.CACHE + "/review-coverage.jsonl")
 
 
 def rc_compute():
@@ -1264,7 +1269,7 @@ def review_coverage_line():
         + C["d"] + ("   (change since %s)" % time.strftime("%m-%d %H:%M", time.localtime(a["t"])) if a and a["t"] != v["t"] else "") + C["x"])
 
 
-MON_STATE = os.path.expanduser("~/.cache/tinycc-review/monitor-state.json")
+MON_STATE = (CFG.CACHE + "/monitor-state.json")
 
 
 def mon_load():
@@ -1373,7 +1378,7 @@ def screen():
             rows.append((run, jmt, line))
             if run and (not clr or jmt > clr): ev += [(x[0], name, x[1], x[2]) for x in s["ev"][-60:]]
     # bug-fix runs of ~/repos/llm_runner/bench/tinycc_agent of the last 12 hours
-    for f in sorted(glob.glob(os.path.expanduser("~/bench-work/tinycc-agent/*/runs/*/opencode.jsonl")), key=os.path.getmtime):
+    for f in sorted(glob.glob((CFG.BENCH_WORK + "/*/runs/*/opencode.jsonl")), key=os.path.getmtime):
         if time.time() - os.path.getmtime(f) > 43200: continue
         if not OLD and not re.match(r"q4-|Q5$|q(?:[5-9]|\d\d)", os.path.basename(os.path.dirname(f))): continue
         r = os.path.dirname(f); s = scan(f, False); m = re.search(r'"timestamp":(\d+)', open(f).read(4000))
@@ -1529,10 +1534,10 @@ def _render_stream_pane(f, W, n, clr=0, gpu_tag="", fallback=None):
 def stream_box(W, n, clr=0):
     """USER 2026-12-04: the model's output as it streams (run.py's proxy writes runs/<tag>/stream.txt per request).
     When 2 GPUs (7900 XTX + B50) are active, splits vertically in half (left = 7900 XTX, right = B50)."""
-    fs = glob.glob(os.path.expanduser("~/bench-work/tinycc-agent/*/runs/*/stream.txt")) + glob.glob(os.path.expanduser("~/.cache/tinycc-review/local/stream/*/stream.txt"))  # + local reviews via sproxy.py
-    fs += glob.glob(os.path.expanduser("~/bench-work/tinycc-agent/judge/runs/*/stream.txt"))
-    fs += glob.glob(os.path.expanduser("~/.cache/tinycc-review/fsec/stream/*/stream.txt"))   # + the local review trial (fsec/run.py)
-    fs += glob.glob(os.path.expanduser("~/.cache/tinycc-review/chat/stream.txt"))   # + the AI chat (bugdesk_ai.py)
+    fs = glob.glob((CFG.BENCH_WORK + "/*/runs/*/stream.txt")) + glob.glob((CFG.CACHE + "/local/stream/*/stream.txt"))  # + local reviews via sproxy.py
+    fs += glob.glob((CFG.BENCH_WORK + "/judge/runs/*/stream.txt"))
+    fs += glob.glob((CFG.CACHE + "/fsec/stream/*/stream.txt"))   # + the local review trial (fsec/run.py)
+    fs += glob.glob((CFG.CACHE + "/chat/stream.txt"))   # + the AI chat (bugdesk_ai.py)
     now = time.time()
     srvs = _gpu_servers()
     srv_gpus = {s["gpu"] for s in srvs}
@@ -1751,7 +1756,7 @@ def _cut(x, W):
 def qwen_rows(W=150, clr=0):
     # one row per Qwen task of qwen2/{series,slot,queue}.sh: stage while it runs, the grade when done
     import os as _os
-    Q = _os.path.expanduser("~/bench-work/tinycc-agent/qwen2/"); T = _os.path.expanduser("~/bench-work/tinycc-agent/"); tag = "qwen-next-iq3"; out = []
+    Q = (CFG.BENCH_WORK + "/qwen2/"); T = (CFG.BENCH_WORK + "/"); tag = "qwen-next-iq3"; out = []
     live = "queue.sh" in proc_comms() if OLD else False
     for sh in (("series", "slot", "queue") if OLD else ()):
         try: src = open(Q + sh + ".sh").read()
@@ -1818,14 +1823,14 @@ def task_links(T, bd, t, rd):
     import os as _os
     if t not in _TASK_REP:
         try:
-            _TASK_REP[t] = json.load(open(_os.path.expanduser("~/repos/llm_runner/bench/tinycc_agent/tasks/%s/task.json" % t)))["report"]
+            _TASK_REP[t] = json.load(open((CFG.BENCH + "/tasks/%s/task.json" % t)))["report"]
         except Exception:
             _TASK_REP[t] = None
     rep = _TASK_REP[t]
-    shared = _os.path.expanduser("~/repos/yasos.zig/libs/tinycc/")
+    shared = (CFG.TREE + "/")
     r = next((p for p in ([rd + "/work/" + rep, T + t + "/template/" + rep, shared + rep] if rep else []) if _os.path.exists(p)), None)
     pr = next((p for p in (rd + "/prompt.md", bd + "/fallback/%s/prompt.md" % t,
-                           _os.path.expanduser("~/repos/llm_runner/bench/tinycc_agent/tasks/%s/prompt.md" % t)) if _os.path.exists(p)), None)
+                           (CFG.BENCH + "/tasks/%s/prompt.md" % t)) if _os.path.exists(p)), None)
     fi = next((p for p in (bd + "/review/finding-%s.md" % t, bd + "/findings/finding-%s.md" % t) if _os.path.exists(p)), None)
     grp = [(n, p) for n, p in (("report", r), ("prompt", pr), ("finding", fi)) if p]
     for _, p in grp: LINKGROUP[_realpath(p)] = grp
@@ -2074,7 +2079,7 @@ def batch_rows(W=150, clr=0):
     # batch.py pipeline: one line per batch (stage = last line of batch.out), then the tasks as compact cells,
     # as many per line as the window is wide (merge tasks included)
     import os as _os
-    T = _os.path.expanduser("~/bench-work/tinycc-agent/"); out = []
+    T = (CFG.BENCH_WORK + "/"); out = []
     alive = proc_comms()
     # USER 2026-12-04: one batch only, the one whose batch.out moved last
     bjs = sorted(glob.glob(T + "batches/*/batch.json"), key=lambda x: _os.path.getmtime(_os.path.dirname(x) + "/batch.out") if _os.path.exists(_os.path.dirname(x) + "/batch.out") else 0)
@@ -2207,8 +2212,8 @@ def batch_rows(W=150, clr=0):
 
 # ---------------------------------------------------------------- bugfix mode and queue (USER 2026-12-05)
 import fcntl
-BENCH = os.path.expanduser("~/repos/llm_runner/bench/tinycc_agent")
-BW = os.path.expanduser("~/bench-work/tinycc-agent")
+BENCH = CFG.BENCH
+BW = CFG.BENCH_WORK
 QUEUE = BW + "/bugfix-queue.json"
 
 
@@ -2363,7 +2368,7 @@ def gpu_busy(cached=False, gpus=None):
     else:
         if "7900" in gs:
             try:
-                llm_p = os.path.expanduser("~/repos/llmutils")
+                llm_p = CFG.LLMUTILS
                 if llm_p not in sys.path: sys.path.insert(0, llm_p)
                 from llmutils.client import Client
                 h = Client(name="bugdesk-queue").holder()
@@ -2541,7 +2546,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugdesk_ai as AI
 CH = {"on": False, "buf": "", "mode": "plan", "scroll": 0, "hist": None, "draft": "", "tab": None}
 # USER 2026-12-06: the chat input keeps a history (Up/Down, across restarts) and suggests the commands as you type
-CH_HIST = os.path.expanduser("~/.cache/tinycc-review/chat/input-history")
+CH_HIST = (CFG.CACHE + "/chat/input-history")
 
 
 _CH_HIST_CACHE = {}
@@ -2842,7 +2847,7 @@ def tab_bar(W):
 
 # ---------------------------------------------------------------- sessions tab
 # All bugfix, local review, and cloud review sessions with status; Enter continues, d/x/Del removes from list
-SESS_HIDDEN = os.path.expanduser("~/.cache/tinycc-review/sessions-hidden.json")
+SESS_HIDDEN = (CFG.CACHE + "/sessions-hidden.json")
 SESS_FILTERS = ("all", "interrupted", "bugfix", "review", "cloud")
 SS = {"on": False, "cur": 0, "filter": 0, "show_hidden": False, "msg": "", "t": 0, "rows": [], "busy": False}
 _BATCH_SESS_CACHE = {}
@@ -3219,7 +3224,7 @@ def sessions_key(k):
 # USER 2026-12-06: the packs the verifier did not accept (incomplete, or a report rejected), from the run reports
 # docs/review/local/*.md: what it said, the reports (the rejected one too), and what to do with it
 VF = {"on": False, "cur": 0, "view": 0, "scroll": 0, "msg": "", "t": 0, "rows": [], "show_all": False}
-VF_HANDLED = os.path.expanduser("~/.cache/tinycc-review/verify-handled.json")
+VF_HANDLED = (CFG.CACHE + "/verify-handled.json")
 
 
 def vf_handled():
@@ -3389,7 +3394,7 @@ LINKS = []        # (row, first column, last column, path) of the links on the s
 LINKGROUP = {}    # realpath -> [(label, path)]: files a link belongs with (a batch task's report, prompt, finding)
 VW = {"on": False, "files": [], "view": 0, "scroll": 0, "title": "", "cache": None}
 _OSC = re.compile(r"(\033\[[0-9;]*m|\033\]8;[^;\033]*;[^\033]*\033\\)")
-TREE = os.path.expanduser("~/repos/yasos.zig/libs/tinycc")
+TREE = CFG.TREE
 
 
 def scan_links(lines):

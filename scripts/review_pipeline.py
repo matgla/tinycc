@@ -18,6 +18,7 @@ It writes only to ~/.cache/tinycc-review (TCC_REVIEW_DIR), never to docs/: repor
 the hits.  config.json there overrides EXECUTORS.  Programs run in bwrap: read-only file system, no network.
 """
 import argparse
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__))); import bugdesk_config as CFG
 import concurrent.futures
 import curses
 import datetime
@@ -41,7 +42,7 @@ import review_list  # noqa: E402
 
 # TCC_REVIEW_ROOT: the tree whose armv8m-tcc and tests/ir_tests the judge uses (a worktree of this script without a build)
 ROOT = pathlib.Path(os.environ["TCC_REVIEW_ROOT"]).resolve() if os.environ.get("TCC_REVIEW_ROOT") else review_list.ROOT
-WORK = pathlib.Path(os.environ.get("TCC_REVIEW_DIR", "~/.cache/tinycc-review")).expanduser()
+WORK = pathlib.Path(CFG.CACHE)
 PAUSE = WORK / "PAUSE"
 TCC = ROOT / "armv8m-tcc"
 JOBS = 4
@@ -49,7 +50,7 @@ LEVELS = ("1", "2", "s")
 
 # daily_calls 0: no limit.  Used in this order; the first one that is enabled, within its limit and not backing off.
 EXECUTORS = {
-    "strata": {"enabled": True, "url": "http://127.0.0.1:8080/v1/chat/completions", "model": "strata-coder",
+    "strata": {"enabled": True, "url": "http://127.0.0.1:%d/v1/chat/completions" % CFG.PORT_ROUTER, "model": "strata-coder",
                "daily_calls": 0, "max_tokens": 24000, "timeout": 2400},
 }
 

@@ -19,9 +19,11 @@ python3 bugdesk_reports.py --candidates LOOP... the open reports the duplicate c
 import glob, json, os, re, shutil, subprocess, sys, time
 
 H = os.path.expanduser("~")
-FSEC = H + "/.cache/tinycc-review/fsec"
-CHAT = H + "/.cache/tinycc-review/chat"
-TREE = os.environ.get("TCC_REVIEW_ROOT") or H + "/repos/yasos.zig/libs/tinycc"
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import bugdesk_config as CFG
+FSEC = CFG.CACHE + "/fsec"
+CHAT = CFG.CACHE + "/chat"
+TREE = CFG.TREE
 os.environ.setdefault("TCC_REVIEW_ROOT", TREE)
 sys.path.insert(0, os.environ.get("BUGFIX_REVIEW_SCRIPTS") or os.path.dirname(os.path.abspath(__file__)))   # review_pipeline with the irexec verdict sits next to this file
 _rp = None

@@ -24,51 +24,23 @@ a batch or an experiment holds the card, and stops itself after IDLE seconds wit
 import fcntl, glob, json, os, re, shutil, subprocess, sys, time, urllib.request
 
 H = os.path.expanduser("~")
-CHAT = H + "/.cache/tinycc-review/chat"
-FSEC = H + "/.cache/tinycc-review/fsec"
-TREE = os.environ.get("TCC_REVIEW_ROOT") or H + "/repos/yasos.zig/libs/tinycc"
-BENCH = H + "/repos/llm_runner/bench/tinycc_agent"
-BW = H + "/bench-work/tinycc-agent"
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import bugdesk_config as CFG
+CHAT = CFG.CACHE + "/chat"
+FSEC = CFG.CACHE + "/fsec"
+TREE = CFG.TREE
+BENCH = CFG.BENCH
+BW = CFG.BENCH_WORK
 UNIT = "bugdesk-ai"
 IDLE = 900
-PORT = 8199
-LS = H + "/repos/llama.cpp-qwen4/build/bin/llama-server"
-OPENCODE = H + "/.local/lib/opencode-limited/bin/opencode"
-M = H + "/.lmstudio/models"
-NOLAZY = ["--load-mode", "none", "--lazy-mode", "off"]
-ONE = ["--device", "Vulkan1", "--split-mode", "none", "-ngl", "99"]
+PORT = CFG.PORT_LLAMA
+LS = CFG.LLAMA_SERVER
+OPENCODE = CFG.OPENCODE
 
-# name: engine, how to serve it, sampling for chat and for opencode
-MODELS = {
-    "qwen4-35b": dict(engine="strata", config="/shared/data/strata-q8/strata-q8.json",
-                      label="Qwen4-35B-A3B Q8_0 (Strata)", ctx=262144,
-                      body={"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}),
-    "flash-next": dict(engine="strata", config=H + "/repos/Strata-new/strata-qwen-iq3_xxs.json",
-                       label="Qwen3.8-Flash-Next (Strata)", ctx=262144,
-                       body={"temperature": 0.6, "top_p": 0.95, "top_k": 20}),
-    "qwen4-35b-iq4": dict(engine="llama", label="Qwen4-35B-A3B IQ4_XS",
-                          path=M + "/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
-                          args=ONE + NOLAZY + ["-ctk", "q8_0", "-ctv", "q8_0", "--spec-type", "draft-mtp",
-                                               "--spec-draft-n-max", "2", "--spec-draft-sampling", "probabilistic"],
-                          ctx=131072, body={"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}),
-    "gemma-26b": dict(engine="llama", label="Gemma 4 26B-A4B",
-                      path=M + "/unsloth/gemma-4-26B-A4B-it-qat-GGUF/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
-                      args=ONE + ["-ctk", "q8_0", "-ctv", "q8_0"], ctx=131072,
-                      body={"temperature": 1.0, "top_p": 0.95, "top_k": 64,
-                            "chat_template_kwargs": {"enable_thinking": True}}),
-    "bolt": dict(engine="llama", label="Nemotron 3.5 Bolt 74B-A9B",
-                 path=M + "/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf",
-                 args=ONE, ctx=65536, body={"temperature": 1.0, "top_p": 0.95,
-                                            "chat_template_kwargs": {"enable_thinking": True}}),
-    # small and fast: the triage of bugdesk_review.py (thinking off: one score line per function)
-    "qwen-9b": dict(engine="llama", label="Qwen3.5-9B Q4_K_M",
-                    path=M + "/bartowski/Qwen_Qwen3.5-9B-GGUF/Qwen_Qwen3.5-9B-Q4_K_M.gguf",
-                    args=ONE + ["-ctk", "q8_0", "-ctv", "q8_0"], ctx=65536,
-                    body={"temperature": 0.7, "top_p": 0.8, "top_k": 20,
-                          "chat_template_kwargs": {"enable_thinking": False}}),
-}
-DEFAULT = {"plan": "qwen4-35b", "implement": "qwen4-35b"}
-FALLBACK_MODEL = "flash-next"
+# name: engine, how to serve it, sampling for chat and for opencode ([models.NAME] of the config)
+MODELS = CFG.models()
+DEFAULT = CFG.default_models()
+FALLBACK_MODEL = CFG.role("fallback")
 
 PLAN_SYSTEM = """You are the AI of the bug fixer of a TinyCC fork (ARM Thumb-2 target, SSA/IR optimizer; the tree is
 {TREE}). The user runs local models that find miscompiles (an analyst writes paths, a coder writes C programs, a judge
@@ -258,7 +230,7 @@ class Engine:
             cfg = Path(m["config"]) if m.get("config") else judge_llm.CONFIG
             self.ctx = judge_llm.FlashNext(wait_note, config=cfg); self.ctx.__enter__()
         else:
-            sys.path.insert(0, H + "/repos/llmutils"); from llmutils.client import Client
+            sys.path.insert(0, CFG.LLMUTILS); from llmutils.client import Client
             self.client = Client(name=self.me)
             self.claim = self.client.claim(self.me, "%s: %s" % (self.me, name), loading=True, lease=4 * 3600)["claim"]
             self.client.sweep(self.claim, self.me)
@@ -467,7 +439,7 @@ def implement(eng, st, note):
     if not plan and not note.strip():
         post("system", "Nothing to implement: write a plan in plan mode first (or say what to do)."); return
     name = st["models"]["implement"]
-    ts = time.strftime("%Y%m%d-%H%M%S"); br = "ai/" + ts; wt = H + "/repos/tinycc-ai-" + ts
+    ts = time.strftime("%Y%m%d-%H%M%S"); br = "ai/" + ts; wt = CFG.WORKTREES + "/tinycc-ai-" + ts
     r = subprocess.run(["git", "-C", TREE, "worktree", "add", "-q", "-b", br, wt, "HEAD"], capture_output=True, text=True)
     if r.returncode: post("system", "git worktree add failed: " + r.stderr.strip()); return
     base = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -486,7 +458,7 @@ def implement(eng, st, note):
 # ---------- /deliver ----------
 
 DELIVER_BRANCH = "deliver/readonly"
-DELIVER_MODEL = "qwen4-35b"
+DELIVER_MODEL = CFG.role("deliver")
 
 
 def _git(repo, *args):
@@ -779,7 +751,7 @@ def deliver(eng, args):
     while True:
         suf = "" if not n else "-%d" % n
         tmp_br = "deliver-tmp/" + ts + suf
-        dwt = H + "/repos/tinycc-deliver-" + ts + suf
+        dwt = CFG.WORKTREES + "/tinycc-deliver-" + ts + suf
         if not os.path.exists(dwt) and _git(TREE, "rev-parse", "--verify", "refs/heads/" + tmp_br).returncode:
             break
         n += 1
@@ -901,7 +873,7 @@ def deliver(eng, args):
 
 # ---------- /selfdev ----------
 
-SELFDEV_MODEL = "qwen4-35b"
+SELFDEV_MODEL = CFG.role("selfdev")
 
 
 def selfdev(eng, st, args):
@@ -917,7 +889,7 @@ def selfdev(eng, st, args):
     while True:
         suf = "" if not n else "-%d" % n
         br = "ai/selfdev-" + ts + suf
-        wt = H + "/repos/tinycc-selfdev-" + ts + suf
+        wt = CFG.WORKTREES + "/tinycc-selfdev-" + ts + suf
         if not os.path.exists(wt) and _git(TREE, "rev-parse", "--verify", "refs/heads/" + br).returncode:
             break
         n += 1

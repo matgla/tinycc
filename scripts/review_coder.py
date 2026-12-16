@@ -5,7 +5,9 @@ code.md) -> more programs.  --resume K rebuilds the talk from DIR/fsec/r1..rK.md
 and goes on with round K+1.  Log in DIR/fsec/."""
 import json, os, re, subprocess, sys, time, urllib.request
 
-URL = os.environ.get("FSEC_URL", "http://127.0.0.1:8199/v1/chat/completions")
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import bugdesk_config as CFG
+URL = os.environ.get("FSEC_URL", "http://127.0.0.1:%d/v1/chat/completions" % CFG.PORT_LLAMA)
 d = os.path.abspath(sys.argv[1]); rounds = 2; maxtok = 24000
 a = sys.argv[2:]
 if "--rounds" in a: rounds = int(a[a.index("--rounds") + 1])
@@ -141,7 +143,7 @@ def chat(msgs, tag):
     if os.environ.get("FSEC_TOP_K"): body["top_k"] = int(os.environ["FSEC_TOP_K"])
     if os.environ.get("FSEC_KWARGS"): body["chat_template_kwargs"] = json.loads(os.environ["FSEC_KWARGS"])
     model = os.path.basename(os.path.dirname(d)); task = os.path.basename(d)
-    sd = os.path.join(os.environ.get("FSEC_STREAM_DIR") or os.path.expanduser("~/.cache/tinycc-review/fsec/stream"), model); os.makedirs(sd, exist_ok=True)
+    sd = os.path.join(os.environ.get("FSEC_STREAM_DIR") or CFG.CACHE + "/fsec/stream", model); os.makedirs(sd, exist_ok=True)
     sf = open(os.path.join(sd, "stream.txt"), "a", buffering=1)
     sf.write("\x01H%s %s %s %s\n" % (time.strftime("%T"), model, task, tag))
     t = time.time(); think, ans, kind, fin, usage, timings = [], [], None, None, {}, {}
@@ -256,7 +258,7 @@ twin. The format:
 
 {TIRDOC}"""
 if os.environ.get("FSEC_TIR"):   # 2026-12-06: the coder may write IR bodies (feat/ir-load)
-    root = os.environ.get("TCC_REVIEW_ROOT") or os.path.expanduser("~/repos/yasos.zig/libs/tinycc")
+    root = CFG.TREE
     doc = open(os.path.join(root, "docs/ir_checks.md")).read()
     doc = doc.split("## IR files", 1)[1].split("\n## ", 1)[0] if "## IR files" in doc else ""
     code += TIR_NOTE.replace("{TIRDOC}", "## IR files" + doc)

@@ -16,8 +16,10 @@ hand Flash-Next the first 70 lines of eight of them, so a "Second way" section f
 import glob, json, os, re, subprocess, sys
 
 H = os.path.expanduser("~")
-TREE = os.environ.get("TCC_REVIEW_ROOT") or H + "/repos/yasos.zig/libs/tinycc"
-WORK = os.environ.get("TCC_REVIEW_DIR") or H + "/.cache/tinycc-review"
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import bugdesk_config as CFG
+TREE = CFG.TREE
+WORK = CFG.CACHE
 CACHE = WORK + "/bugtags.json"
 
 PASS_RE = re.compile(r"\b((?:ssa|flat|ra|gen|sra|ipa|post|mach|abi|asm|cg):[a-z][a-z0-9_]+(?::[a-z][a-z0-9_]+)?)")

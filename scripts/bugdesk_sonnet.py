@@ -29,13 +29,13 @@ import bugdesk_reports as br
 
 ROOT = rv.F + "/sonnet55"
 ME = "bugdesk-sonnet"
-VERIFIER, DEDUPER = "qwen4-35b", "qwen4-35b"   # USER 2026-12-15: all on Qwen4-35B-Q8
+VERIFIER, DEDUPER = rv.ai.CFG.role("verify"), rv.ai.CFG.role("dedup")   # USER 2026-12-15: all on Qwen4-35B-Q8
 V = r"(hit|irexec|o0|same|missed|unclean|rejected|error)"
 by_line = lambda: "Sonnet 5.5 (Claude Code), verified by qwen4-35b-q8, %s" % time.strftime("%F")
 say = rv.say
 
 
-STRATA = "http://127.0.0.1:8096/v1"
+STRATA = "http://127.0.0.1:%d/v1" % rv.ai.CFG.PORT_STRATA
 BUDGET = 6000   # USER 2026-12-07: the verifier thinks at most 6k tokens (16k took ~3 min a question)
 EFFORT = "low"  # USER 2026-12-07 (later): verification at reasoning effort low
 

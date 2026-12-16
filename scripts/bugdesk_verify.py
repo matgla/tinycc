@@ -30,11 +30,11 @@ sys.path.insert(0, HERE)
 import bugdesk_review as rv
 
 H = os.path.expanduser("~")
-B = H + "/.cache/tinycc-review"
+B = rv.ai.CFG.CACHE
 NOTIFY = B + "/notify.jsonl"
 TREE = rv.TREE
 BRANCH = "deliver/readonly"
-VERIFIER = "qwen4-35b"
+VERIFIER = rv.ai.CFG.role("verify")
 EFFORT = "low"   # USER 2026-12-07: the verification (reports, cards) at reasoning effort low
 SKEL = "One sentence: what it returns or rewrites."
 by_line = lambda: "qwen4-35b-q8 (local), verified by qwen4-35b-q8, %s" % time.strftime("%F")

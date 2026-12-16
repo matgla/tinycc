@@ -5,7 +5,8 @@ the source file named on the first line of DIR/code.md.  Every `- by:` line of t
 "GLM-5.4, 2026-12-06").  A function that already has a section there stops the merge (assert): a card is written
 once; a re-review replaces the old section by hand.  The process around it: docs/review/cloud.md."""
 import os, sys, re, pathlib
-ROOT = pathlib.Path(os.environ.get("TCC_REVIEW_ROOT") or pathlib.Path.home() / "repos/yasos.zig/libs/tinycc"); C = ROOT / "docs/review/cards"
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__))); import bugdesk_config as CFG
+ROOT = pathlib.Path(CFG.TREE); C = ROOT / "docs/review/cards"
 by = sys.argv[1]
 for d in map(pathlib.Path, sys.argv[2:]):
     first = re.match(r"# \S+ in (\S+)", (d / "code.md").read_text().splitlines()[0])[1]

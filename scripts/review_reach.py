@@ -12,10 +12,11 @@ coverage compiler at the judge's levels (yasc files too: the judge has a yasc mo
 rebuilt when the coverage compiler is newer.  `unreachable(path, func)` says whether a function is out of the judge's
 reach: its file is instrumented and no corpus program ran it.  ROOT is TCC_REVIEW_ROOT or the shared tree."""
 import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__))); import bugdesk_config as CFG
 
 HERE = pathlib.Path(__file__).resolve().parent
-ROOT = pathlib.Path(os.environ.get("TCC_REVIEW_ROOT") or os.path.expanduser("~/repos/yasos.zig/libs/tinycc")).resolve()
-WORK = pathlib.Path(os.environ.get("TCC_REVIEW_DIR", "~/.cache/tinycc-review")).expanduser()
+ROOT = pathlib.Path(CFG.TREE).resolve()
+WORK = pathlib.Path(CFG.CACHE)
 OUT = WORK / "reach.json"
 LEVELS = ("0", "1", "2", "s")   # the levels the judge's coverage counts (review_pipeline.lines_run_many: -O0 too, 2026-12-10)
 JOBS = 16
