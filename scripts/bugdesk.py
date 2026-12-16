@@ -20,6 +20,7 @@ import calendar, json, os, re, shutil, sys, threading, time, glob, subprocess, u
 from collections import deque
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import bugdesk_config as CFG
+import bugdesk_engine as host
 if __name__ == "__main__": CFG.require()
 B = CFG.CACHE; V = ("hit", "irexec", "o0", "same", "missed", "unclean", "rejected", "error")
 FN = ("setif_window_fuse", "dce_unreachable", "umaal_try")
@@ -455,6 +456,8 @@ def gpu():
             r.append("%s %d%% %.1f/%.1f GB" % (label, busy, used / 1e9, tot / 1e9))
     m = dict(re.findall(r"(\w+): +(\d+)", open("/proc/meminfo").read()))
     res = "   ".join(r) + "   RAM free %.0f GB   load %s" % (int(m["MemAvailable"]) / 1e6, open("/proc/loadavg").read().split()[0])
+    if host.remote():
+        res = "LLM host: %s   |   here: %s" % (host.query("gpu", 5.0, "unreachable"), res.strip())
     with _CACHE_LOCK:
         _GPU_CACHE.update(t=time.time(), v=res)
     return res
@@ -471,6 +474,8 @@ def active_units(force=False):
     for l in out.splitlines():
         parts = l.split()
         if parts: units.add(parts[0].removesuffix(".service"))
+    if host.remote():   # the engines run there
+        units |= {u for u in host.query("units", 3.0, []) if u in host.ENGINE_UNITS}
     with _CACHE_LOCK:
         _UNITS.update(t=time.time(), v=units)
         return units
@@ -952,6 +957,8 @@ def _read_cfg_cached(p):
 
 def _gpu_servers():
     """Active strata / llama-server instances across GPUs: [{kind, gpu, port, cfg_path, cfg, ctx, log, unit}]."""
+    if host.remote():
+        return host.query("servers", 3.0, [])
     srvs = []
     seen_ports = set()
     for _, comm, args in _proc_snap()["entries"]:
@@ -2365,6 +2372,8 @@ def gpu_busy(cached=False, gpus=None):
     if unit_active("bench-go"): res = "bench-go runs"
     elif any(re.search(r"\bbatch\.py (base|add|auto|run|go|approve|merge|judge|refix|fallback|deliver)\b", c) for c in procs()):
         res = "a batch runs"
+    elif host.remote():
+        res = host.query("busy", 5.0, "LLM host %s unreachable" % host.HOST)
     else:
         if "7900" in gs:
             try:
@@ -3718,28 +3727,37 @@ def draw(o):
     sys.stdout.write("\033[H" + "\033[K\n".join(o) + "\033[K\033[J"); sys.stdout.flush()
 
 
-if "--runner" in sys.argv:
-    sys.exit(runner())
-if "--once" in sys.argv:
-    if not any(x in sys.argv for x in ("--help-screen", "--chat", "--bugfix", "--verify", "--sessions")):
-        RC.update(v=rc_compute(), t=time.time())
-    print("\n".join(help_screen() if "--help-screen" in sys.argv else chat_screen() if "--chat" in sys.argv else bugfix_screen() if "--bugfix" in sys.argv else verify_screen() if "--verify" in sys.argv else sessions_screen() if "--sessions" in sys.argv else screen())); sys.exit(0)
-tty_in = sys.stdin.isatty()
-if tty_in:
-    import termios, tty
-    fd = sys.stdin.fileno(); saved = termios.tcgetattr(fd); tty.setcbreak(fd); sys.stdout.write("\033[?25l\033[?1000h\033[?1006h")   # mouse: clicks + wheel, SGR reports
-try:
-    while True:
-        W, Hh = shutil.get_terminal_size((150, 45))
-        o = {"help": help_screen, "chat": chat_screen, "bugfix": bugfix_screen, "verify": verify_screen, "sessions": sessions_screen, "monitor": screen, "view": viewer_screen}[tab()]()
-        nb = notice_bar(W)   # USER 2026-12-06: the verifier's notices, on every tab until seen
-        if tab() != "chat": o = o[:Hh - 2 - len(nb)]   # the chat leaves the bar its line itself (its input line is the last)
-        else: o = o[len(nb):]
-        draw([tab_bar(W)] + nb + o)
-        if not tty_in: time.sleep(2); continue
-        for k in keys(0.5 if CH["on"] else 2):
-            LAST_DRAW["dirty"] = True; handle(k)
-except KeyboardInterrupt: pass
-finally:
-    if tty_in: termios.tcsetattr(fd, termios.TCSADRAIN, saved); sys.stdout.write("\033[?1006l\033[?1000l\033[?25h\n")
+def main():
+    global W, Hh   # the screens read the terminal size
+    if host.remote():
+        try: host.tunnel()
+        except RuntimeError as e: print("bugdesk: %s" % e, file=sys.stderr)
+    if "--runner" in sys.argv:
+        sys.exit(runner())
+    if "--once" in sys.argv:
+        if not any(x in sys.argv for x in ("--help-screen", "--chat", "--bugfix", "--verify", "--sessions")):
+            RC.update(v=rc_compute(), t=time.time())
+        print("\n".join(help_screen() if "--help-screen" in sys.argv else chat_screen() if "--chat" in sys.argv else bugfix_screen() if "--bugfix" in sys.argv else verify_screen() if "--verify" in sys.argv else sessions_screen() if "--sessions" in sys.argv else screen())); sys.exit(0)
+    tty_in = sys.stdin.isatty()
+    if tty_in:
+        import termios, tty
+        fd = sys.stdin.fileno(); saved = termios.tcgetattr(fd); tty.setcbreak(fd); sys.stdout.write("\033[?25l\033[?1000h\033[?1006h")   # mouse: clicks + wheel, SGR reports
+    try:
+        while True:
+            W, Hh = shutil.get_terminal_size((150, 45))
+            o = {"help": help_screen, "chat": chat_screen, "bugfix": bugfix_screen, "verify": verify_screen, "sessions": sessions_screen, "monitor": screen, "view": viewer_screen}[tab()]()
+            nb = notice_bar(W)   # USER 2026-12-06: the verifier's notices, on every tab until seen
+            if tab() != "chat": o = o[:Hh - 2 - len(nb)]   # the chat leaves the bar its line itself (its input line is the last)
+            else: o = o[len(nb):]
+            draw([tab_bar(W)] + nb + o)
+            if not tty_in: time.sleep(2); continue
+            for k in keys(0.5 if CH["on"] else 2):
+                LAST_DRAW["dirty"] = True; handle(k)
+    except KeyboardInterrupt: pass
+    finally:
+        if tty_in: termios.tcsetattr(fd, termios.TCSADRAIN, saved); sys.stdout.write("\033[?1006l\033[?1000l\033[?25h\n")
 
+
+
+if __name__ == "__main__":
+    main()

@@ -95,3 +95,12 @@ args = ["-ctk", "q8_0", "-ctv", "q8_0"]
 ctx = 65536
 args_prefix = ["one"]
 body = { temperature = 0.7, top_p = 0.8, top_k = 20, chat_template_kwargs = { enable_thinking = false } }
+
+# Engines on another machine (laptop): the desk, builds and tests run here, only the models run there.
+# Leave host empty on the machine with the card.  Both machines need this file with the same [models] names; the host
+# needs these scripts, bench and llmutils.  ssh to it must work without a password.
+# [llm]
+# host = "user@pc"
+# scripts = "repos/yasos.zig/libs/tinycc/scripts"   # on the host, relative to its home
+# python = "python3"
+# hold_hours = 6      # the host frees the card by itself after this

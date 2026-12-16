@@ -44,6 +44,7 @@ def strata_live():
     """a Strata already serving on :8096 (strata-bench): use it as it is, start nothing"""
     import urllib.request
     try:
+        rv.ai.host.tunnel()
         ids = [m["id"] for m in json.load(urllib.request.urlopen(STRATA + "/models", timeout=5))["data"]]
         return any("qwen4-35b-q8" in i or "flash-next" in i for i in ids)
     except Exception:

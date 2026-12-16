@@ -26,6 +26,7 @@ import fcntl, glob, json, os, re, shutil, subprocess, sys, time, urllib.request
 H = os.path.expanduser("~")
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import bugdesk_config as CFG
+import bugdesk_engine as host
 CHAT = CFG.CACHE + "/chat"
 FSEC = CFG.CACHE + "/fsec"
 TREE = CFG.TREE
@@ -204,8 +205,7 @@ class Engine:
 
     def url(self):
         if self.name and MODELS[self.name]["engine"] == "strata":
-            sys.path.insert(0, BENCH); import run as benchrun
-            return "http://127.0.0.1:%d/v1" % benchrun.STRATA_PORT
+            return "http://127.0.0.1:%d/v1" % CFG.PORT_STRATA
         return "http://127.0.0.1:%d/v1" % PORT
 
     def use(self, name):
@@ -219,7 +219,11 @@ class Engine:
         m = MODELS[name]
         self.status("loading " + m["label"])
         t = time.time()
-        if m["engine"] == "strata":
+        if host.remote():   # loaded by `bugdesk_engine.py hold` there, reached through the tunnel
+            log = _p(self.me + "-llama.log") if m["engine"] == "llama" else CFG.BENCH_WORK + "/judge-strata.log"
+            host.start(["model", name], say=self.status, log=log)
+            self.unit = host.UNIT
+        elif m["engine"] == "strata":
             from pathlib import Path
             sys.path.insert(0, BENCH); import judge_llm
             # USER 2026-12-08: Strata waits for RAM/llama-bench before starting; say why (once per change)
@@ -261,6 +265,8 @@ class Engine:
             try: self.ctx.__exit__(None, None, None)
             finally: self.ctx = None
             subprocess.run(["systemctl", "--user", "stop", "strata-bench"], capture_output=True, timeout=120)
+        if self.unit and host.remote():
+            host.stop(self.unit); self.unit = None
         if self.unit:
             subprocess.run(["systemctl", "--user", "stop", self.unit], capture_output=True, timeout=120); self.unit = None
         if self.client and self.claim: self.client.release(self.claim); self.claim = None
