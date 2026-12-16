@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bugdesk_verify.py: after a local /review run, Qwen3.8-Flash-Next verifies the whole set and commits it.
+"""bugdesk_verify.py: after a local /review run, Qwen4-35B-Q8 verifies the whole set and commits it (falls back to Flash-Next after 2x fail).
 
 USER 2026-12-06: the verifier is Flash-Next, not Opus.  When every pack of a run is done (`/review -n N`), this:
   1. checks each pack with the tool: every loop has paths, a coder that reached its last round, verdicts; a loop with
@@ -34,10 +34,10 @@ B = H + "/.cache/tinycc-review"
 NOTIFY = B + "/notify.jsonl"
 TREE = rv.TREE
 BRANCH = "deliver/readonly"
-VERIFIER = "flash-next"
+VERIFIER = "qwen4-35b"
 EFFORT = "low"   # USER 2026-12-07: the verification (reports, cards) at reasoning effort low
 SKEL = "One sentence: what it returns or rewrites."
-by_line = lambda: "qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, %s" % time.strftime("%F")
+by_line = lambda: "qwen4-35b-q8 (local), verified by qwen4-35b-q8, %s" % time.strftime("%F")
 
 
 def notify(level, text, path=None):
@@ -350,20 +350,42 @@ def reworked(setup, it):
 def finish(eng, setup, done, lst, say=print, rework=None):
     """done: [(item, results or None, error)] of this run, in order.  rework(item, why, rejected) -> results: called once
     for a pack the verifier does not accept (incomplete, or a report rejected); the pack is then judged again"""
-    use = lambda: (eng.use(VERIFIER), setattr(eng, "stream", rv.F + "/stream/verify/stream.txt"), setattr(eng, "effort", EFFORT))
+    import http.client
+    import bugdesk_ai as ai
+
+    def use(model=VERIFIER):
+        eng.use(model)
+        eng.stream = rv.F + "/stream/verify/stream.txt"
+        eng.effort = EFFORT
+
+    used_models = set()
 
     def ask(p, label):
-        """a dead engine (refused connection, a stream cut off) is loaded again once; then EngineDown"""
-        import http.client
-        for k in (0, 1):
-            try: return eng.chat([{"role": "user", "content": p}], label)
-            except (OSError, http.client.HTTPException) as e:
-                if k: raise EngineDown("the verifier's engine failed twice: %s" % e)
-                say("verify: the verifier's engine does not answer (%s): loading it again" % e)
+        """Try VERIFIER (Qwen4-35B-Q8) 2x; if it fails twice, fall back to Flash-Next; then EngineDown."""
+        eng.stream = rv.F + "/stream/verify/stream.txt"
+        eng.effort = EFFORT
+        last_err = None
+        for model in (VERIFIER, ai.FALLBACK_MODEL):
+            tries = (0, 1) if model == VERIFIER else (0,)
+            for k in tries:
+                try:
+                    if eng.name != model:
+                        use(model)
+                    out = eng.chat([{"role": "user", "content": p}], label)
+                    if out.strip():
+                        used_models.add(model)
+                        return out
+                    last_err = RuntimeError("%s returned empty response" % model)
+                except (OSError, http.client.HTTPException, RuntimeError) as e:
+                    last_err = e
+                say("verify: %s failed (%s)%s" % (model, last_err, "; retrying" if k == 0 and tries == (0, 1) else ""))
                 try: eng.stop()
                 except Exception: pass
-                eng.name = None; use()
-    use()
+                eng.name = None
+            if model == VERIFIER:
+                say("verify: %s failed 2x, falling back to %s" % (VERIFIER, ai.FALLBACK_MODEL))
+        raise EngineDown("the verifier's engine failed (including fallback): %s" % last_err)
+    use(VERIFIER)
     stamp = time.strftime("%Y%m%d-%H%M")
     rows, files, filed, warn = [], set(), [], []
     readme, run_new = [], []
@@ -416,10 +438,11 @@ def finish(eng, setup, done, lst, say=print, rework=None):
         add_readme(readme); files.add("docs/bugs/README.md")
     os.makedirs(os.path.join(TREE, "docs/review/local"), exist_ok=True)
     rp = "docs/review/local/%s.md" % stamp
-    text = ("# Local review %s (%s)\n\nBatch `%s`, %d packs; verified and filed by qwen3.8-flash-next.\n\n"
+    v_who = "qwen4-35b-q8" + (" (+ flash-next fallback)" if "flash-next" in used_models else "")
+    text = ("# Local review %s (%s)\n\nBatch `%s`, %d packs; verified and filed by %s.\n\n"
             "| pack | functions | hits | filed | state |\n|---|---|---|---|---|\n%s\n\n"
             "%s\n" % (time.strftime("%F %T"), setup, os.path.basename(lst) if lst else "(command line)", len(done),
-                      "\n".join(rows), ("## Incomplete or rejected\n\n" + "\n".join("- " + w for w in warn)) if warn
+                      v_who, "\n".join(rows), ("## Incomplete or rejected\n\n" + "\n".join("- " + w for w in warn)) if warn
                       else "Every pack is complete."))
     open(os.path.join(TREE, rp), "w").write(text); files.add(rp)
     subprocess.run([sys.executable, TREE + "/scripts/review_list.py"], cwd=TREE, capture_output=True)
@@ -435,7 +458,7 @@ def finish(eng, setup, done, lst, say=print, rework=None):
         git("add", "--", *sorted(files))
         body = "%s\n\nBatch %s with %s; cards, reports and the run's report %s.\nFiled: %s\n\n%s" % (
             "review: " + msg, os.path.basename(lst) if lst else "-", setup, rp, ", ".join(filed) or "none",
-            "Verified-by: qwen3.8-flash-next (local)")
+            "Verified-by: %s (local)" % v_who)
         r = git("commit", "-q", "-m", body, "--", *sorted(files))
         if r.returncode: warn.append("commit failed: " + (r.stderr or r.stdout).strip()[-300:])
         else: msg += " (commit %s)" % git("rev-parse", "--short", "HEAD").stdout.strip()

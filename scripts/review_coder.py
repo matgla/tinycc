@@ -135,8 +135,9 @@ def chat(msgs, tag):
     (\x01H request start, \x01T thinking, \x01S answer: the live view's stream box reads it)"""
     body = {"model": os.environ.get("FSEC_MODEL", "fsec"), "messages": msgs, "max_tokens": maxtok, "stream": True,
             "stream_options": {"include_usage": True},
-            "temperature": float(os.environ.get("FSEC_TEMP", "0.3")), "top_p": float(os.environ.get("FSEC_TOP_P", "1.0")),
-            "dry_multiplier": float(os.environ.get("FSEC_DRY", "0.8"))}
+            "temperature": float(os.environ.get("FSEC_TEMP", "0.3")), "top_p": float(os.environ.get("FSEC_TOP_P", "1.0"))}
+    if float(os.environ.get("FSEC_DRY", "0.8")):
+        body["dry_multiplier"] = float(os.environ.get("FSEC_DRY", "0.8"))
     if os.environ.get("FSEC_TOP_K"): body["top_k"] = int(os.environ["FSEC_TOP_K"])
     if os.environ.get("FSEC_KWARGS"): body["chat_template_kwargs"] = json.loads(os.environ["FSEC_KWARGS"])
     model = os.path.basename(os.path.dirname(d)); task = os.path.basename(d)

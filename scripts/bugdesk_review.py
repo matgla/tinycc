@@ -51,6 +51,10 @@ SYSTEM = "You are an expert reviewer of C compiler optimizer code."
 # name: analyst (None: the coder works alone), coder, loops (2: the analyst revises from the coder's programs, verdicts,
 # unreached lines and IR, and a fresh coder tries again), coder rounds per loop
 SETUPS = {
+    "qwen35": dict(analyst="qwen4-35b", coder="qwen4-35b", loops=2, rounds=2, how="""\
+Qwen4-35B-Q8 (Strata) analyses the pack, writes programs for 2 rounds, revises from verdicts/IR, and tries 2 more
+rounds (falls back to Flash-Next after 2x fail).""",
+                   found="""default setup (USER 2026-12-15)."""),
     "next35": dict(analyst="flash-next", coder="qwen4-35b", loops=2, rounds=2, how="""\
 Flash-Next (Strata) analyses the pack: what the pass rewrites, the conditions with the line that ensures each or
 NOTHING, and for each gap a path (missing condition, the IR the pass must see, the C shape that makes it, inputs and
@@ -96,7 +100,7 @@ Flash-Next alone: card + programs, 3 rounds with the judge.""",
                         found="""\
 not run alone; as the coder in bolt-next it reached every line and found nothing."""),
 }
-DEFAULT = "next35"
+DEFAULT = "qwen35"
 
 STAGE1 = """Below is code.md for a function of a TinyCC fork (ARM Thumb-2 target, SSA/IR optimizer): its body with line
 numbers, the helpers it uses, the IR ops, the bug classes it is exposed to and its callers.
@@ -277,17 +281,32 @@ def revision_prompt(d):
 
 
 def analyse(eng, model, prompt, d, stream):
-    eng.use(model); eng.stream = os.path.join(F, "stream", stream, "stream.txt")
+    eng.stream = os.path.join(F, "stream", stream, "stream.txt")
     t = time.time()
-    out = eng.chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}], "analyst")
-    if not out.strip():   # 2026-12-06: Strata died reading a 92k-token group revision; the coder then ran without paths
-        raise RuntimeError("analyst %s gave no answer after %.0f s (prompt %d chars; engine crash or context?); see "
-                           "the engine log" % (model, time.time() - t, len(prompt)))
+    try:
+        out = eng.ask_with_fallback(model, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+                                    "analyst")
+    except Exception as e:
+        raise RuntimeError("analyst %s gave no answer after %.0f s (prompt %d chars; %s); see "
+                           "the engine log" % (model, time.time() - t, len(prompt), e))
     open(d + "/paths.md", "w").write(out)
-    say("%s: analyst %s %.0f s, paths.md %d bytes" % (d.split("/fsec/")[-1], model, time.time() - t, len(out)))
+    say("%s: analyst %s %.0f s, paths.md %d bytes" % (d.split("/fsec/")[-1], eng.name or model, time.time() - t, len(out)))
 
 
 REWORK_ROUNDS = 2
+
+
+def _coder_env(eng, model, d, paths, tir):
+    eng.use(model)
+    m = ai.MODELS[model]; b = m["body"]
+    env = dict(os.environ, FSEC_URL=eng.url() + "/chat/completions",
+               FSEC_MODEL=ai._strata_model(m) if m["engine"] == "strata" else model, FSEC_DRY="0",
+               FSEC_TEMP=str(b.get("temperature", 0.6)), FSEC_TOP_P=str(b.get("top_p", 0.95)))
+    if b.get("top_k"): env["FSEC_TOP_K"] = str(b["top_k"])
+    if b.get("chat_template_kwargs"): env["FSEC_KWARGS"] = json.dumps(b["chat_template_kwargs"])
+    if paths: env["FSEC_PATHS"] = d + "/paths.md"
+    if tir: env["FSEC_TIR"] = env["REVIEW_TIR"] = "1"   # the coder may write IR bodies; the judge dumps IR files
+    return env
 
 
 def code(eng, model, d, rounds, paths, tir=False, rework=None):
@@ -295,15 +314,7 @@ def code(eng, model, d, rounds, paths, tir=False, rework=None):
     log = d + ".log"   # fsec/<variant>/<task>.log, as the experiments wrote it (the monitor reads it)
     if not rework and os.path.exists(log) and "judge r%d:" % rounds in open(log).read():
         say(d.split("/fsec/")[-1], "coder already done"); return
-    eng.use(model)
-    m = ai.MODELS[model]; b = m["body"]
-    env = dict(os.environ, FSEC_URL=eng.url() + "/chat/completions",
-               FSEC_MODEL="judge" if m["engine"] == "strata" else model, FSEC_DRY="0",
-               FSEC_TEMP=str(b.get("temperature", 0.6)), FSEC_TOP_P=str(b.get("top_p", 0.95)))
-    if b.get("top_k"): env["FSEC_TOP_K"] = str(b["top_k"])
-    if b.get("chat_template_kwargs"): env["FSEC_KWARGS"] = json.dumps(b["chat_template_kwargs"])
-    if paths: env["FSEC_PATHS"] = d + "/paths.md"
-    if tir: env["FSEC_TIR"] = env["REVIEW_TIR"] = "1"   # the coder may write IR bodies; the judge dumps IR files
+    env = _coder_env(eng, model, d, paths, tir)
     args = ["--rounds", str(rounds)]
     if rework:
         last = max([int(m) for f in glob.glob(d + "/fsec/r*.verdicts") for m in re.findall(r"/r(\d+)\.verdicts$", f)] or [0])
@@ -312,13 +323,14 @@ def code(eng, model, d, rounds, paths, tir=False, rework=None):
         else:   # the coder judged nothing (an empty answer): the rounds again from the start
             say(d.split("/fsec/")[-1], "rework: no round to resume, the coder starts again")
     t = time.time()
+    used_model = model
     with open(log, "a" if rework else "w") as lg:   # a rework appends: the log keeps "judge r<rounds>:" of the review
         if rework: lg.write("\n# rework\n"); lg.flush()
         for attempt in (1, 2):
             subprocess.run([sys.executable, HERE + "/review_coder.py", d, "--max-tokens", "32000"] + args,
                            env=env, stdout=lg, stderr=subprocess.STDOUT)
             # USER 2026-12-07: a loop whose coder judged nothing (no program in any round, even when asked again) does not
-            # just end: it starts again once in a fresh talk, then the pack stops with a reason
+            # just end: it starts again once in a fresh talk, and after 2x fail falls back to Flash-Next
             if glob.glob(d + "/fsec/r*.verdicts"): break
             lg.flush()
             if attempt == 1:
@@ -326,13 +338,26 @@ def code(eng, model, d, rounds, paths, tir=False, rework=None):
                 lg.write("\n# the coder wrote no program: the loop starts again\n"); lg.flush()
                 for f in glob.glob(d + "/fsec/r*") + glob.glob(d + "/out/r*.c"): os.unlink(f)
                 args = ["--rounds", str(rounds)]; env.pop("FSEC_REWORK", None)
+            elif model != ai.FALLBACK_MODEL:
+                say(d.split("/fsec/")[-1], "%s failed 2x: falling back to %s" % (model, ai.FALLBACK_MODEL))
+                lg.write("\n# %s failed 2x: falling back to %s\n" % (model, ai.FALLBACK_MODEL)); lg.flush()
+                for f in glob.glob(d + "/fsec/r*") + glob.glob(d + "/out/r*.c"): os.unlink(f)
+                args = ["--rounds", str(rounds)]; env.pop("FSEC_REWORK", None)
+                used_model = ai.FALLBACK_MODEL
+                env = _coder_env(eng, used_model, d, paths, tir)
+                subprocess.run([sys.executable, HERE + "/review_coder.py", d, "--max-tokens", "32000"] + args,
+                               env=env, stdout=lg, stderr=subprocess.STDOUT)
+                if not glob.glob(d + "/fsec/r*.verdicts"):
+                    lg.write("\n# fallback %s wrote no program: the pack stops\n" % used_model)
+                    raise RuntimeError("%s: coder failed 2x on %s and fallback %s wrote no program"
+                                       % (d.split("/fsec/")[-1], model, used_model))
             else:
                 lg.write("\n# the coder wrote no program twice: the pack stops\n")
                 raise RuntimeError("%s: the coder wrote no program, twice (an empty answer: the model spent it on "
                                    "thinking); the loop was started again once" % d.split("/fsec/")[-1])
     lines = open(log).read().split("\n")
     if rework: lines = lines[len(lines) - lines[::-1].index("# rework"):]
-    say("%s: %scoder %s %.0f s: %s" % (d.split("/fsec/")[-1], "rework " if rework else "", model, time.time() - t,
+    say("%s: %scoder %s %.0f s: %s" % (d.split("/fsec/")[-1], "rework " if rework else "", used_model, time.time() - t,
                                        " | ".join(l for l in lines if re.match(r"(judge r\d+:)", l))))
 
 
@@ -374,10 +399,10 @@ def report_loops(eng, done, report=True):
         say("%s: %d hit%s" % (d.split("/fsec/")[-1], n, "" if n == 1 else "s"))
         if n and report and not os.path.exists(d + "/report.md"):
             import bugdesk_reports as br
-            # USER 2026-12-07: Qwen4-35B (still loaded after the coder) checks for duplicates and writes the report;
-            # Flash-Next only analyses and verifies the whole pack
-            eng.use("qwen4-35b"); eng.stream = F + "/stream/report/stream.txt"
-            p, msg = br.report(d.split("/fsec/")[-1], lambda pr, label: eng.chat([{"role": "user", "content": pr}], label), say)
+            # USER 2026-12-15: Qwen4-35B-Q8 checks for duplicates and writes the report (2x fail -> Flash-Next)
+            eng.stream = F + "/stream/report/stream.txt"
+            ask = lambda pr, label: eng.ask_with_fallback("qwen4-35b", [{"role": "user", "content": pr}], label)
+            p, msg = br.report(d.split("/fsec/")[-1], ask, say)
             say(d.split("/fsec/")[-1], "report:", msg, p or "")
         elif n and os.path.exists(d + "/report.md"):
             msg = "report.md (earlier)"
@@ -500,7 +525,7 @@ def group_packs(stem, n, family=None):
     return keep
 
 
-def triage(eng, model="qwen-9b", family=None, prefix=None, risks=("high", "mid"), n=20, chunk=10, cap=70, groups=0):
+def triage(eng, model="qwen4-35b", family=None, prefix=None, risks=("high", "mid"), n=20, chunk=10, cap=70, groups=0):
     os.makedirs(TRI, exist_ok=True)
     stem = os.path.join(TRI, time.strftime("%Y%m%d-%H%M"))
     rs = candidates(family, prefix, risks)
@@ -515,24 +540,30 @@ def triage(eng, model="qwen-9b", family=None, prefix=None, risks=("high", "mid")
                     if r: inpack[(a, b)] = pk; rs.append(r)
     if not rs: raise RuntimeError("no candidate function")
     say("triage: %d functions with %s (%d in %d group packs)" % (len(rs), model, len(packs) and len(inpack), len(packs)))
-    eng.use(model); eng.stream = os.path.join(F, "stream", "triage", "stream.txt")
+    eng.stream = os.path.join(F, "stream", "triage", "stream.txt")
+    prev_eff = getattr(eng, "effort", None)
+    if model == "qwen4-35b": eng.effort = "low"
     scored, files = [], {}
-    for i in range(0, len(rs), chunk):
-        part = rs[i:i + chunk]; text = []
-        for r in part:
-            ls = files.setdefault(r["path"], open(os.path.join(TREE, r["path"])).readlines())
-            body = ls[r["line"] - 1:r["line"] - 1 + min(r["loc"], cap)]
-            text.append("## %s (%s)\n```c\n%s%s```" % (r["name"], r["path"], "".join(body),
-                                                        "  ...\n" if r["loc"] > cap else ""))
-        out = eng.chat([{"role": "user", "content": TRIAGE.replace("{FUNCS}", "\n".join(text))}], "triage %d" % i)
-        got = {}
-        for l in out.splitlines():
-            m = re.match(r"\W*([A-Za-z_]\w*)\W*\|\s*(\d)\s*\|\s*(.*)", l)
-            if m: got[m[1]] = (int(m[2]), m[3].strip())
-        for r in part:
-            sc, why = got.get(r["name"], (-1, "(no score)"))
-            scored.append((sc, r, why))
-        say("triage: %d/%d" % (min(i + chunk, len(rs)), len(rs)))
+    try:
+        for i in range(0, len(rs), chunk):
+            part = rs[i:i + chunk]; text = []
+            for r in part:
+                ls = files.setdefault(r["path"], open(os.path.join(TREE, r["path"])).readlines())
+                body = ls[r["line"] - 1:r["line"] - 1 + min(r["loc"], cap)]
+                text.append("## %s (%s)\n```c\n%s%s```" % (r["name"], r["path"], "".join(body),
+                                                            "  ...\n" if r["loc"] > cap else ""))
+            out = eng.ask_with_fallback(model, [{"role": "user", "content": TRIAGE.replace("{FUNCS}", "\n".join(text))}],
+                                        "triage %d" % i)
+            got = {}
+            for l in out.splitlines():
+                m = re.match(r"\W*([A-Za-z_]\w*)\W*\|\s*(\d)\s*\|\s*(.*)", l)
+                if m: got[m[1]] = (int(m[2]), m[3].strip())
+            for r in part:
+                sc, why = got.get(r["name"], (-1, "(no score)"))
+                scored.append((sc, r, why))
+            say("triage: %d/%d" % (min(i + chunk, len(rs)), len(rs)))
+    finally:
+        eng.effort = prev_eff
     scored.sort(key=lambda x: (-x[0], x[1]["path"], x[1]["line"]))
     open(stem + ".md", "w").write("# triage %s by %s (%s)\n\n| score | function | risk | loc | why |\n|---|---|---|---|---|\n"
                                   % (time.strftime("%F %T"), model, family or prefix or "all") + "".join(
@@ -746,7 +777,7 @@ def main(argv):
     eng = ai.Engine(lambda x: say(x), me=UNIT)
     try:
         if cmd == "triage":
-            triage(eng, opt("--model", "qwen-9b"), opt("--family"), opt("--path"),
+            triage(eng, opt("--model", "qwen4-35b"), opt("--family"), opt("--path"),
                    tuple(opt("--risk", "high,mid").split(",")), int(opt("-n", "20")), groups=int(opt("--groups", "10")))
             return 0
         if cmd == "rework":   # rework SETUP PACK [--force]: the bug desk's verify tab (USER 2026-12-06)

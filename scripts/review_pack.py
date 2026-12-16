@@ -4,7 +4,7 @@
   review_pack.py func  DIR (--list FILE | --next N [--seed S] [--high-first] [--low] [--min-loc N])
         one directory per function: code.md (body, helpers of the file, callees elsewhere, the IR ops it touches with
         their meaning, the bug classes it is exposed to, open reports about its file, callers), card.md, judge, TASK.md
-  review_pack.py group DIR [--max-loc 60] [--max-lines 350] [--max-funcs 15] [--risk low,mid] [--family F] [-n N]
+  review_pack.py group DIR [--max-loc 60] [--max-lines 350] [--max-funcs 15] [--risk low,mid] [--family F] [--cross] [-n N]
         small functions of one file together: one code.md, one card.md with a section each, one judge for all of them
   review_pack.py class DIR CLASS [--chunk 12] [--guarded] [--family F]
         one condition across the tree: the functions where the class can happen, grouped by file, the past reports of
@@ -435,24 +435,54 @@ def cmd_func(tree, a):
                                                      (d / "code.md").stat().st_size // 1024))
 
 
+def cut(recs, a):
+    """recs, in order, cut into groups of at most --max-lines lines and --max-funcs functions"""
+    res, cur, lines = [], [], 0
+    for r in recs:
+        # one card section and one `functions` line a name: two statics of one name go apart
+        if cur and (lines + r["loc"] > a.max_lines or len(cur) >= a.max_funcs or r["name"] in {x["name"] for x in cur}):
+            res.append(cur)
+            cur, lines = [], 0
+        cur.append(r)
+        lines += r["loc"]
+    return res + [cur] if cur else res
+
+
+def unpacked(recs):
+    """--cross: without the never-reviewed functions another review's pack already holds (a STALE one had its pack long
+    ago and is wanted again)"""
+    import bugdesk_review as rv
+    cards = rv.card_states()
+    return [r for r in recs if r["status"] != "todo" or
+            not rv.taken_elsewhere("none", ("func", r["path"], r["name"]), cards)]
+
+
+def bucket(recs, a, key):
+    """the groups of recs, made inside each value of key(rec)"""
+    by = collections.defaultdict(list)
+    for r in sorted(recs, key=lambda r: (r["path"], r["line"])):
+        by[key(r)].append(r)
+    return [g for k in sorted(by) for g in cut(by[k], a)]
+
+
 def groups(tree, a):
     risks = set(a.risk.split(","))
     todo = [r for r in tree.funcs.values() if eligible(tree, r, low=True) and r["risk"] in risks and
             r["loc"] <= a.max_loc and a.family in (None, r["family"])]
-    by_path = collections.defaultdict(list)
-    for r in todo:
-        by_path[r["path"]].append(r)
-    res = []
-    for path in sorted(by_path):
-        cur, lines = [], 0
-        for r in sorted(by_path[path], key=lambda r: r["line"]):
-            if cur and (lines + r["loc"] > a.max_lines or len(cur) >= a.max_funcs):
-                res.append(cur)
-                cur, lines = [], 0
-            cur.append(r)
-            lines += r["loc"]
-        if cur:
-            res.append(cur)
+    if a.cross:
+        import review_reach as RR
+        mode = {(r["path"], r["name"]): RR.mode(r["path"], r["name"]) or "" for r in todo}
+        todo = unpacked(todo)
+
+        def where(r, up):   # one judge mode a group: the pack has one judge and one task note
+            d = pathlib.Path(r["path"]).parent
+            return (str(d.parents[up - 1] if up and len(d.parents) >= up else d), mode[r["path"], r["name"]])
+        res = bucket(todo, a, lambda r: where(r, 0))
+        # a small directory's rest goes with its neighbours
+        rest = [r for g in res if len(g) < a.min_funcs for r in g]
+        res = [g for g in res if len(g) >= a.min_funcs] + bucket(rest, a, lambda r: where(r, 1))
+    else:
+        res = bucket(todo, a, lambda r: r["path"])
     # a lone function is a func task, not a group
     res = [g for g in res if len(g) >= a.min_funcs]
     # the hardest first: loops, phis, aliasing, overflow... (review_list.HARD) per group, then rewrites, then lines;
@@ -469,7 +499,10 @@ def cmd_group(tree, a):
     for g in gs:
         if made >= a.n:
             break
-        d = a.dir / ("%s__%s_%d" % (pathlib.Path(g[0]["path"]).stem.replace("-", "_"), g[0]["name"], len(g)))
+        stem = pathlib.Path(g[0]["path"]).stem.replace("-", "_")
+        files = sorted({r["path"] for r in g})
+        # grp_*: what bugdesk_review.taken_elsewhere reads the functions file of
+        d = a.dir / (("grp_%s__%s_%d" if a.cross else "%s__%s_%d") % (stem, g[0]["name"], len(g)))
         if taken(d):
             continue
         made += 1
@@ -478,9 +511,12 @@ def cmd_group(tree, a):
         (d / "card.md").write_text("\n".join(card(r) for r in g))
         (d / "functions").write_text("".join("%s %s\n" % (r["path"], r["name"]) for r in g))
         judge_sh(d, g)
-        task_md(d, "group", a.by)
-        print("%3d funcs %4d lines  %-40s code.md %d KB" % (len(g), sum(r["loc"] for r in g), g[0]["path"],
-                                                           (d / "code.md").stat().st_size // 1024))
+        note = ("\n## Functions of several files\nThis pack's functions come from %d files (%s), not from one: DIR/functions "
+                "names the file of each. Keep one card section per function; each is filed under its own file.\n"
+                % (len(files), ", ".join(files))) if len(files) > 1 else ""
+        task_md(d, "group", a.by, extra=note, recs=g if a.cross else None)
+        print("%3d funcs %4d lines  %-40s code.md %d KB" % (len(g), sum(r["loc"] for r in g),
+              files[0] + (" +%d" % (len(files) - 1) if len(files) > 1 else ""), (d / "code.md").stat().st_size // 1024))
 
 
 def candidates(tree, key, guarded=False, family=None):
@@ -600,6 +636,8 @@ def main():
     p.add_argument("--risk", default="low,mid")
     p.add_argument("--family")
     p.add_argument("-n", type=int, default=10, help="groups to set up (0: only count)")
+    p.add_argument("--cross", action="store_true", help="a group may take functions of several files of one directory "
+                   "(try --max-loc 150 --max-lines 500)")
     p = sub.add_parser("class")
     p.add_argument("dir", type=pathlib.Path)
     p.add_argument("cls", choices=sorted(CLASSES))

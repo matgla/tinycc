@@ -1,6 +1,6 @@
 # Review a group of small functions of one file of a C compiler
 
-DIR = {DIR}. DIR/functions lists the functions, all from one file; DIR/code.md has every body with line numbers, then
+DIR = {DIR}. DIR/functions lists the functions, all from one file unless this task says otherwise below; DIR/code.md has every body with line numbers, then
 what they share: helpers in the file, callees elsewhere, the meaning of the IR ops they name, the bug classes they are
 exposed to, the open reports about the file, and the callers of each. Read the tree only for what code.md lacks. Do
 not read the cards under docs/review/cards for this file.

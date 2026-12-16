@@ -29,9 +29,9 @@ import bugdesk_reports as br
 
 ROOT = rv.F + "/sonnet55"
 ME = "bugdesk-sonnet"
-VERIFIER, DEDUPER = "qwen4-35b", "qwen4-35b"   # USER 2026-12-07: all on Qwen4-35B, 6k thinking
+VERIFIER, DEDUPER = "qwen4-35b", "qwen4-35b"   # USER 2026-12-15: all on Qwen4-35B-Q8
 V = r"(hit|irexec|o0|same|missed|unclean|rejected|error)"
-by_line = lambda: "Sonnet 5.5 (Claude Code), verified by qwen4-35b-a3b, %s" % time.strftime("%F")
+by_line = lambda: "Sonnet 5.5 (Claude Code), verified by qwen4-35b-q8, %s" % time.strftime("%F")
 say = rv.say
 
 
@@ -41,11 +41,11 @@ EFFORT = "low"  # USER 2026-12-07 (later): verification at reasoning effort low
 
 
 def strata_live():
-    """a Strata already serving Flash-Next on :8096 (strata-bench): use it as it is, start nothing"""
+    """a Strata already serving on :8096 (strata-bench): use it as it is, start nothing"""
     import urllib.request
     try:
         ids = [m["id"] for m in json.load(urllib.request.urlopen(STRATA + "/models", timeout=5))["data"]]
-        return any("flash-next" in i for i in ids)
+        return any("qwen4-35b-q8" in i or "flash-next" in i for i in ids)
     except Exception:
         return False
 
@@ -233,8 +233,9 @@ def assess(eng, d, run_new):
             else:
                 open(ld + "/report.md", "w").write(open(rep).read())
             say("son55 %s: %s: %s%s" % (name, os.path.basename(rep), verdict, " of " + known if known else ""))
-    eng.use(VERIFIER); eng.stream = rv.F + "/stream/verify/stream.txt"
-    ask = lambda p, label: eng.chat([{"role": "user", "content": p}], label)
+    eng.stream = rv.F + "/stream/verify/stream.txt"
+    ask = lambda p, label: (eng.ask_with_fallback(VERIFIER, [{"role": "user", "content": p}], label)
+                            if hasattr(eng, "ask_with_fallback") else eng.chat([{"role": "user", "content": p}], label))
     reports = []
     for rep, ld, ev, k in loops:
         try: kind, v = bv.verify_report(ask, ld)
@@ -336,7 +337,7 @@ def verify(packs, do_rework=True, commit=True):
     rp = "docs/review/local/%s-son55.md" % stamp
     open(os.path.join(bv.TREE, rp), "w").write(
         "# Sonnet review %s\n\n%d packs reviewed by Sonnet 5.5 (Claude Code); programs judged again, reports and cards "
-        "verified by qwen4-35b-a3b (duplicate check on qwen4-35b-a3b).\n\n| pack | hits | outcome | state |\n"
+        "verified by qwen4-35b-q8 (duplicate check on qwen4-35b-q8).\n\n| pack | hits | outcome | state |\n"
         "|---|---|---|---|\n%s\n\n%s\n" % (time.strftime("%F %T"), len(packs), "\n".join(rows),
         ("## Incomplete or rejected\n\n" + "\n".join("- " + w for w in warn)) if warn else "Every pack is complete."))
     files.add(rp)
@@ -351,7 +352,7 @@ def verify(packs, do_rework=True, commit=True):
     else:
         bv.git("add", "--", *sorted(files))
         body = "review: %s\n\nPacks of fsec/sonnet55; cards, reports and the run's report %s.\nFiled: %s\n\n%s" % (
-            msg, rp, ", ".join(filed) or "none", "Reviewed-by: claude-sonnet-5-5 (Claude Code)\nVerified-by: qwen4-35b-a3b (local, 6k thinking)")
+            msg, rp, ", ".join(filed) or "none", "Reviewed-by: claude-sonnet-5-5 (Claude Code)\nVerified-by: qwen4-35b-q8 (local, 6k thinking)")
         r = bv.git("commit", "-q", "-m", body, "--", *sorted(files))
         if r.returncode: warn.append("commit failed: " + (r.stderr or r.stdout).strip()[-300:])
         else: msg += " (commit %s)" % bv.git("rev-parse", "--short", "HEAD").stdout.strip()

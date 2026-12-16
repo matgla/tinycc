@@ -94,7 +94,7 @@ Rules:
   End with `**Fix complexity:** S|M|L`, then a `## Missing evidence` section (what you needed and did not get, and which
   tool below would give it, or that none does), then a `## Full program` section.
 - Header: Status open, Severity correctness (miscompile), Found {DATE} (local review pipeline), Reported by
-  {CODER} (report, reproducer) + qwen3.8-flash-next (analysis).
+  {CODER} (report, reproducer) + {ANALYST} (analysis).
 - Output only the report in Markdown, nothing before or after it.
 
 # Report format (docs/bugs/README.md)
@@ -121,7 +121,7 @@ commands and options the tool facts name; say "not verified" for any output you 
 
 Then write each gap as a bug report in the project's format below, one report per gap, separated by a line with exactly
 `=====`. Header: **Status:** open · **Severity:** tooling (blocks bug finding) · **Priority:** top · **Found:** {DATE}
-(report review) · **Reported by:** qwen3.8-flash-next. Sections: Summary; Reproducer (program, commands, what the tool
+(report review) · **Reported by:** qwen4-35b-q8. Sections: Summary; Reproducer (program, commands, what the tool
 prints now vs what it should); Root cause (which tool, file, what it lacks); Regression lock: None; Likely fix (one or
 two options with cost, "Not verified"); **Fix complexity:** S|M|L. Start with the analysis, then a line `## Reports`.
 
@@ -341,7 +341,16 @@ def evidence(d):
 
 def coder_of(d):
     lg = d + "/../" + os.path.basename(d) + ".log"
-    return "qwen4-35b-a3b"   # every loop so far: the coder of exp3-exp9 is Qwen4-35B-A3B (nextgem: Gemma, see the log)
+    if "/nextgem" in d: return "gemma-4-26b-a4b"
+    if "/next35" in d or "/exp" in d or "/bolt35" in d: return "qwen4-35b-a3b"
+    return "qwen4-35b-q8"
+
+
+def analyst_of(d):
+    if "/qwen35" in d: return "qwen4-35b-q8"
+    if "/gem35" in d: return "gemma-4-26b-a4b"
+    if "/bolt" in d: return "nemotron-3.5-bolt"
+    return "qwen3.8-flash-next"
 
 
 def _pass_sites(name):
@@ -399,7 +408,7 @@ and what is the same or different.
 
 Then, only for second-way, the section to append to that report, in its style:
 ## Second way: <one line>
-<who found it: "program from the local review pipeline (qwen3.8-flash-next + {CODER}), {DATE}">, the program (shortest
+<who found it: "program from the local review pipeline ({ANALYST} + {CODER}), {DATE}">, the program (shortest
 hit), the -O levels with correct and wrong output, what the IR shows (from the evidence), and "Missing condition here:" if
 it differs in wording. Plain facts only; nothing after the section.
 
@@ -413,7 +422,7 @@ it differs in wording. Plain facts only; nothing after the section.
 DEDUP_CHARS = 280000   # all candidates together (~80k tokens): Qwen4-35B's context is 131072 with the evidence
 
 
-def dedup(d, ev, ask, say=print, coder="qwen4-35b-a3b"):
+def dedup(d, ev, ask, say=print, coder="qwen4-35b-q8", analyst="qwen4-35b-q8"):
     """(verdict, file or None, text): LOOP/dedup.md.  The tool picks candidates by their tags (review_bugtags); the
     model reads them whole, so a "Second way" section at a report's end counts.  USER 2026-12-07: the model is
     Qwen4-35B (report_loops), not Flash-Next."""
@@ -430,7 +439,7 @@ def dedup(d, ev, ask, say=print, coder="qwen4-35b-a3b"):
                                                         "\n[... cut at %d characters]" % cap if len(t) > cap else "")
                          for (f, _, h), t in zip(cands, texts))
     txt = ask(DEDUP.replace("{EVIDENCE}", ev).replace("{CANDIDATES}", ctext).replace("{DATE}", time.strftime("%F"))
-              .replace("{CODER}", coder), "dedup " + d.split("/fsec/")[-1]).strip()
+              .replace("{CODER}", coder).replace("{ANALYST}", analyst), "dedup " + d.split("/fsec/")[-1]).strip()
     open(d + "/dedup.md", "w").write(txt + "\n\n<!-- candidates (tags): %s -->\n" % ", ".join(
         "%s %d" % (os.path.basename(f), s) for f, s, _ in cands))
     m = re.search(r"^\W*VERDICT\W*\s*(duplicate|second-way|new)\b\s*`?(\S+?\.md)?", txt, re.M | re.I)
@@ -448,9 +457,10 @@ def report(loop, ask, say=print):
     ev = evidence(d)
     if ev is None: return None, "%s has no hit" % d
     open(d + "/report.evidence.md", "w").write(ev)
-    coder = "gemma-4-26b-a4b" if "/nextgem" in d else coder_of(d)
+    coder = coder_of(d)
+    analyst = analyst_of(d)
     # 2026-12-06 USER: check the known reports first; write a report only for a new bug (a section for a new shape)
-    verdict, known, txt = dedup(d, ev, ask, say, coder)
+    verdict, known, txt = dedup(d, ev, ask, say, coder, analyst)
     if verdict == "duplicate":
         open(d + "/report.md", "w").write("<!-- duplicate of docs/bugs/%s: nothing to write; see dedup.md -->\n" % known)
         return d + "/dedup.md", "duplicate of %s (dedup.md)" % known
@@ -460,7 +470,8 @@ def report(loop, ask, say=print):
         open(d + "/report.md", "w").write("<!-- append to docs/bugs/%s; see dedup.md -->\n%s" % (known, body.strip() + "\n"))
         return d + "/report.md", "a second way of %s: section in report.md" % known
     p = (REPORT.replace("{DATE}", time.strftime("%F")).replace("{FORMAT}", fmt()).replace("{TOOLS}", TOOLS)
-         .replace("{CODER}", coder).replace("{EVIDENCE}", ev).replace("{PATHS}", open(d + "/paths.md").read())
+         .replace("{CODER}", coder).replace("{ANALYST}", analyst).replace("{EVIDENCE}", ev)
+         .replace("{PATHS}", open(d + "/paths.md").read())
          .replace("{CODE}", open(d + "/code.md").read().split("\n# the whole file ", 1)[0][:120000]))
     if os.path.exists(d + "/rework.report.md"):   # a rework: the verifier rejected the earlier report, and why
         p += ("\n\n# A verifier rejected the earlier version of this report\n\nIts reason is below, then the rejected "
