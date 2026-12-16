@@ -2443,6 +2443,11 @@ def runner():
                                 "--working-directory=" + BENCH, "/bin/bash", "-c",
                                 "BENCH_GPUS=%s ./batch.py go --gpus %s --reports %s >> %s/batches/go.out 2>&1" % (garg, garg, ",".join(item["reports"]), BW)])
             rc, batch_res = r.returncode, ",".join(sorted(set(os.listdir(BW + "/batches")) - before))
+        try:
+            import bugdesk_cleanup
+            bugdesk_cleanup.clean(apply=True, say=say)
+        except Exception as e:   # the queue goes on; the copies wait for the next item
+            say("cleanup failed: %r" % e)
         item.update(ended=time.strftime("%F %T"), rc=rc, batch=batch_res)
         say("item %d ended rc=%d batch=%s" % (item["id"], rc, item["batch"]))
         with qlock():

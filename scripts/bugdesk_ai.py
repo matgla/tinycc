@@ -434,6 +434,16 @@ def _opencode_with_fallback(eng, name, wt, title, prompt, run, status, label, fa
     return rc, last_text, elapsed, used
 
 
+def _drop_worktree(wt):
+    """after implement / selfdev: the commits are on the branch, so the directory goes; uncommitted work keeps it.
+    Returns the note for the message."""
+    st = _git(wt, "status", "--porcelain", "--ignore-submodules=dirty")
+    if st.returncode or st.stdout.strip():
+        return "worktree kept: `%s` (uncommitted changes)" % wt
+    r = _git(TREE, "worktree", "remove", "--force", wt)
+    return "worktree kept: `%s` (%s)" % (wt, r.stderr.strip()) if r.returncode else "worktree removed, the branch stays"
+
+
 def implement(eng, st, note):
     plan = last_plan(st)
     if not plan and not note.strip():
@@ -450,8 +460,8 @@ def implement(eng, st, note):
         eng, name, wt, br, prompt, run, "implementing with %s in %s" % (name, wt), "implement")
     log = subprocess.run(["git", "-C", wt, "log", "--oneline", base + "..HEAD"], capture_output=True, text=True).stdout.strip()
     stat = subprocess.run(["git", "-C", wt, "diff", "--stat", base], capture_output=True, text=True).stdout.strip()
-    post("assistant", "**implement done** (%s, %.0f min, exit %d)\n\nworktree `%s`, branch `%s`\n\ncommits:\n```\n%s\n```\nchanges since the base:\n```\n%s\n```\n\n%s"
-         % (MODELS[used]["label"], elapsed / 60, rc, wt, br, log or "(none)", stat or "(none)", last_text[-3000:]),
+    post("assistant", "**implement done** (%s, %.0f min, exit %d)\n\nbranch `%s`, %s\n\ncommits:\n```\n%s\n```\nchanges since the base:\n```\n%s\n```\n\n%s"
+         % (MODELS[used]["label"], elapsed / 60, rc, br, _drop_worktree(wt), log or "(none)", stat or "(none)", last_text[-3000:]),
          mode="implement", model=used)
 
 
@@ -924,8 +934,8 @@ def selfdev(eng, st, args):
     elif not auto_deliver:
         note = "\n\nnext: `/deliver %s` to land onto `%s`, then `/reload` (and restart `trial.py` if `bugdesk.py` changed)" % (br, DELIVER_BRANCH)
 
-    post("assistant", "**selfdev done** (%s, %.1f min, exit %d)\n\nworktree `%s`, branch `%s`\n\ncommits:\n```\n%s\n```\ndiffstat:\n```\n%s\n```%s%s"
-         % (MODELS[used_model]["label"], elapsed / 60, rc, wt, br, log or "(none)", stat or "(none)", note,
+    post("assistant", "**selfdev done** (%s, %.1f min, exit %d)\n\nbranch `%s`, %s\n\ncommits:\n```\n%s\n```\ndiffstat:\n```\n%s\n```%s%s"
+         % (MODELS[used_model]["label"], elapsed / 60, rc, br, _drop_worktree(wt), log or "(none)", stat or "(none)", note,
             "\n\n" + last_text[-2500:] if last_text else ""),
          mode="selfdev", model=used_model)
 
