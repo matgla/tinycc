@@ -55,3 +55,30 @@ none
 Set `dst.vr`/`result.vr`/`res.vr` to `mat_vr` at cast.c:745, 759, 789, 801.
 
 **Fix complexity:** S
+
+## Second way
+
+`~(_Complex long long)(-3 + 4i)`, one cast and a unary `~`, is not conjugated at -O1, -O2 and -Os.
+
+**Found:** 2026-12-16 (Sonnet review of `gen_complex_negate_parts`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-sonnet-5-5 (verification)
+
+```c
+#include <stdio.h>
+int main(void)
+{
+  long long _Complex r = ~(long long _Complex)(-3 + 4i);
+  printf("%lld %lld\n", __real__ r, __imag__ r);
+  return 0;
+}
+```
+
+| | output |
+|---|---|
+| hosts, tcc -O0 | `-3 -4` |
+| tcc -O1, -O2, -Os | `-3 4` |
+
+`gen_cast` pushes the materialised constant with `vr = -1`, so `gen_complex_negate_parts`
+(source/frontend/gen/op/complex.c:750) gets the same slot for its result and conjugates in place: the -O0 disassembly
+loads the operand's imaginary part from `[sp, #32]` and stores the negated value to `[sp, #32]`. The slot then has two
+names (an offset for the operand, a temp vreg for the result). At -O1 `TCC_DISABLE_PASS=sl_forward` gives `-3 -4`
+(`esp_cleanup`, `ssa:sccp` and `sccp` disabled do not).

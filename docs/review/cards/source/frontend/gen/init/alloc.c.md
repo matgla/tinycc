@@ -2,68 +2,57 @@
 
 ## `decl_initializer_alloc`
 
-- hash: c12eb59aaa
+- hash: 7eb8e130f4
 - status: draft
-- report: const-init-buffer-survives-array-decay-escape.md, cleanup-runs-on-variable-whose-initializer-jumped-out.md, packed-attribute-lowers-variable-alignment.md, typedef-flex-array-size-leaks-into-compound-literal.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: initializer-statement-expr-label-duplicate.md, const-init-buffer-survives-nested-function-write.md, const-init-buffer-survives-asm-output.md, const-init-buffer-survives-array-decay-escape.md, const-init-buffer-survives-interior-address-escape.md, template-probe-drops-statement-expr-side-effect.md, local-array-template-misses-range-and-override.md, typedef-flex-array-size-leaks-into-compound-literal.md, packed-attribute-lowers-variable-alignment.md, overaligned-local-slot-not-aligned.md, vla-aligned-attribute-ignored.md, tentative-redecl-section-attr-ignored.md, const-array-named-section-made-writable.md, cleanup-runs-on-variable-whose-initializer-jumped-out.md, entry-store-ignores-asm-output-in-entry-block.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-sonnet-5-5, 2026-12-16
 - kind: reports
 
-**Says.**  Allocates a declared object (frame slot, vreg, VLA or section bytes), declares its symbol or pushes a reference,
-and parses its initializer into it.
+**Says.**  Gives a declared object or compound literal its storage (frame slot, section, COMMON or VLA) and symbol, then parses its initializer into it.
 
 **Needs.**
-1. Static-storage objects are emitted even in dead code; dead anonymous objects take no data.
-2. A flexible or unsized array's size set for this declaration is visible to this object only.
-3. The object's alignment is never below its type's; a variable's `packed` does not lower it.
-4. A local without a vreg has a slot of `size` bytes that is its own.
-5. A cleanup runs only for an object whose initialization was reached and finished.
-6. The const_init buffer (arrays and vectors up to 256 bytes) is read only while it equals the object's bytes.
-7. The rodata-template probe drops no side effect of the initializer.
-8. NRVO: the callee cannot see the destination object while writing its result.
-9. A tentative definition's bytes are reused only if section, size and alignment fit.
-10. A VLA gets the requested alignment, and `= {}` zeroes it.
+1. A throw-away parse of the initializer (size pass, template probe) leaves no compile state behind.
+2. A const_init buffer is valid only while it equals the object's bytes, whoever writes them.
+3. The template is used only if every byte the per-element pass would write is in the probe buffer.
+4. The probe succeeds only if every element is a constant without side effects.
+5. A size taken from the initializer is private to this declaration (flexible arrays, typedef'd arrays).
+6. A flexible array's `c` is put back to -1 after the initializer.
+7. The storage is aligned as declared.
+8. A local that gets no vreg gets a frame slot of its own.
+9. An NRVO destination is not read or written through another path while the callee fills it, and has the callee's return type.
+10. A redeclared or tentative global keeps one object with the merged size and alignment.
+11. A read-only section holds only objects nothing writes at run or load time.
+12. A VLA scope saves the SP before its first VLA and restores it on exit.
+13. `nocode_wanted`, the macro stack and the NRVO state are restored.
 
 **Checked by.**
-1. 660-661, 781-784.
-2. 680 (top-level array only). Struct member 693/699 and union member 718/1344: NOTHING (the member's array Sym, possibly
-   a typedef's, holds this object's size while the initializer is parsed).
-3. With `aligned`: 770-775, which only ever raise `align` (773), so it stays at least the type's. With `packed` and no
-   `aligned`: NOTHING; 776-779 set `align` to 1, below the type's alignment.
-4. 812-846.
-5. NOTHING: 912-919 registers the cleanup before 1321 parses the initializer.
-6. 1309-1310 (expression initializer); later writes: vstore.c, load.c (address of the base), const_init_forget_all.
-   Array decay to a pointer: NOTHING.
-7. NOTHING: no line tests side effects as such. decl_init_template keeps the template only if `const_probe_failed` is
-   clear (555, 561), and initializer.c sets it for an element that is not a load-time constant (1095, 1102), which
-   covers calls and `++` indirectly; an effect inside an element that still folds to a constant (`f(1)*0`) is not
-   checked. Attacked (out/a.c, out/l.c same), not proved.
-8. 1276-1277 (nrvo_rhs_is_direct_call); an argument naming the destination: NOTHING.
-9. tentative_storage_reuse 467.
-10. NOTHING: 1144 overwrites the alignment with the type's; the VLA branch (1110) never reaches 1258.
+1. NOTHING (alloc.c:542-544, 750-756) -> broken, new report
+2. vstore.c:275-297, load.c:119-135, alloc.c:1329-1330; NOTHING for nested-function and asm-output writes -> broken, two new reports
+3. alloc.c:537-541, NOSTATIC_WANTED sends strings element by element (initializer.c); ranges and overrides: known report
+4. initializer.c:1056-1104 (values); side effects: known report
+5. alloc.c:680; flexible members: known report
+6. alloc.c:1359, 1364
+7. alloc.c:770-778, 844, 992-996, 1005-1006; packed, over-aligned local, VLA: known reports
+8. alloc.c:812-813 matches the vreg test in symtab.c `sym_push`
+9. infix.c `nrvo_rhs_is_direct_call`, call.c:1686-1688 (size, align); aliasing: tcc_ir_sret_dealias (not read); return type: NOTHING
+10. alloc.c:974-1008, 1062
+11. alloc.c:1019-1045; relocation from an integer-typed initializer under -share-rodata: NOTHING
+12. alloc.c:1141-1162, 1194, 1204-1205
+13. alloc.c:1349-1354, 1368-1372
 
 **Tried.**
-No program was judged "hit"; the failures below are judged "o0" (tcc -O0 already differs from the hosts) and were
-confirmed at -O0 and -O1 on QEMU; each is filed in this pack (report named per line). e.c and f.c got the verdict
-"error" (tcc -O0 failed to compile them).
-- 6, out/k.c: `w((int*)arr, x)` or `w(a, x)` on a local array, then a vector add: o0, stale "2 4" (hosts "2 100", "2 18"). Wrong: const-init-buffer-survives-array-decay-escape.md.
-- 6, out/j.c: `memcpy(arr, src, 16)` then `arr[0]*arr[0]`: o0, "1 4" (hosts "81 81"). Wrong: const-init-buffer-survives-array-decay-escape.md. A write via `v4 *p = arr` was right.
-- 6, out/n.c, out/o.c: inline vector parameter written via &, address in a switch, asm "+m": same.
-- 5, out/b.c (`return` in initializer), out/q.c (`continue`): o0, cleanup runs on the unfinished object. Wrong: cleanup-runs-on-variable-whose-initializer-jumped-out.md.
-- 2, out/m.c: `{ sizeof((A){1}), {5,6,7,8} }` with `typedef int A[]` member: o0, 16, hosts 4. Wrong: typedef-flex-array-size-leaks-into-compound-literal.md.
-- 2, out/e.c: `{ (A){1,2,3,4}, {5} }`: verdict "error", tcc -O0 says "e.c:4: error: too many initializers" (judged twice). Wrong; likely the same shared Sym, noted in typedef-flex-array-size-leaks-into-compound-literal.md.
-- 3, out/i.c: `long long v __attribute__((packed))` o0: `&v & 7` is 1 (hosts 0), then tcc -O0 exits 1 before the
-  third line (hosts print 8); QEMU prints HardFault CFSR=0x01000000 (UNALIGNED). Wrong: packed-attribute-lowers-variable-alignment.md.
-- 7, out/a.c, out/l.c: call, `h++`, `f(1)*0`, `0 && f()` in a >256-byte initializer: same. out/h.c (first form of l.c) was
-  "rejected" (clang: unsequenced modifications of `h`) and proves nothing; l.c replaces it.
-- 8, out/c.c: `struct S s = f(&s);`: hosts disagree, no verdict.
-- 10, out/f.c: `int a[n] = {};`: verdict "error", "variable length array cannot be initialized" (C23 form not supported). out/p.c: `aligned(8)` VLA: same
-  (not guarded; SP alignment may hide it).
+- 2: out/asmctl.c (control, no initializer, asm output to `a[0]`): hit at -O1/-O2/-Os, right with entry_store off; known entry-store-ignores-asm-output-in-entry-block.md.
+- 2: out/nestadd.c, out/nestvec.c, out/nestvec3.c (nested function write): o0, const-init-buffer-survives-nested-function-write.md. out/asmout.c: o0, const-init-buffer-survives-asm-output.md.
+- 4 (size pass and probe): out/label.c, out/label2.c: verdict "error", initializer-statement-expr-label-duplicate.md.
+- 4: `&&`, `||`, `?:`, comparisons, `x++`, inline call, `__builtin_abs` as elements of an 80-int array: same.
+- 9: `_Complex int` call into `_Complex float` and the reverse: same. Callee reading the destination's old value through a pointer across a backward goto (struct, `_Complex double`): same.
+- 10: extern array then definition, `static int t;` twice, const tentative, aligned redeclaration, static locals with -fcommon: same.
+- 11: not run: the judge links statically, so -share-rodata shows nothing. `type_contains_pointer` says no for `const int x = (int)&y;`.
+- 12: VLAs in a loop with switch, nested blocks, goto and statement expression: same.
 
-**Open.**
-- out/d.c (nested compound literal of the same FAM struct) is rejected by clang; not judged.
-- Union with a second FAM struct member (only the first gets flex_array_ref, 722) not run.
-- Not run: 706-722 (union FAM), 781-783, bcheck paths, yasc diagnostics (865-897), asm register variables,
-  struct with VLA member (1188-1256), check_only, share_rodata.
+**Open.**  Not run: union-with-FAM branch (703-726, clang refuses such initializers, so the judge rejects), struct with VLA member (1207-1277), -b, yasc lifetime lines (867-897), x86 huge local, warn_vla. tcc_ir_sret_dealias and decl_initializer's designator handling were not reviewed.
+Lines no program of this review ran: 674, 706-722, 734, 761, 778 (packed), 783, 790, 795, 825 (asm register variable), 843, 854, 863, 866, 869-870, 875, 880-887, 890, 896-897, 907-909 and 914-918 (cleanup), 946-956 (compound literal const_init), 1020-1021, 1038 (share_rodata), 1054, 1059 (check_only), 1067, 1111-1115, 1124-1127, 1135, 1158, 1170-1171, 1184, 1198, 1202, 1208, 1214-1276, 1322-1323, 1330, 1364 (union_flex reset).
+From the earlier card, still open: a union with a second FAM struct member (only the first gets flex_array_ref, 722); a nested compound literal of the same FAM struct (clang rejects it, not judged).
 
 ## `decl_initializer`
 

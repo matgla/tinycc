@@ -73,50 +73,58 @@
 
 ## `next_nomacro_raw`
 
-- hash: 1516c39d24
+- hash: fefde87a16
 - status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: pp-formfeed-vtab-not-whitespace.md, pp-ucn-in-identifier-rejected.md, pp-utf8-bom-rejected.md, pp-digit-separator-rejected.md, lone-cr-not-a-line-break.md, utf16-utf32-utf8-string-and-char-prefixes-rejected.md, digraphs-not-recognized.md, backtick-pp-token-rejected.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-sonnet-5-5, 2026-12-16
 - kind: reports
 
-**Says.**  Reads the next preprocessing token from the file buffer into `tok`/`tokc`, runs directives met at line start, pops finished includes and updates `tok_flags`.
+**Says.** Lexes the next preprocessing token at `file->buf_ptr` into `tok`/`tokc` without macro expansion, running directives and popping finished includes on the way.
 
 **Needs.**
-1. A backslash-newline (LF or CRLF) anywhere in or between tokens is invisible.
-2. A token continuing past the buffer end is read whole.
-3. Every C punctuator is recognised by longest match, digraphs included.
-4. Every literal and pp-number form of the language is one token (u/U/u8 prefixes, C23 digit separators).
-5. Identifiers, including UTF-8 and universal character names, map to one TokenSym per spelling.
-6. Any other non-space character is a pp-token of its own, an error only if it survives preprocessing.
-7. `#` starts a directive only as the first token of a line (comments and spaces allowed before it).
-8. End of file ends the line, checks the #if depth and returns to the includer.
-9. An include guard is recorded only if nothing follows its `#endif`.
-10. A comment is one space.
+1. All non-newline whitespace and comments separate tokens, and show as space tokens under `PARSE_FLAG_SPACES`.
+2. Line splices are invisible inside every token and between tokens.
+3. One spelling gives one TokenSym on the fast path, the splice/refill path and for lazy builtins.
+4. Every valid identifier spelling is one identifier (ASCII, `$`, UTF-8, UCN).
+5. A leading BOM is not a token.
+6. `#` is a directive only as the first token of a line; comments and whitespace keep that state.
+7. A pp-number takes the whole C pp-number (C23 digit separators included); u/U/u8 prefixes belong to their literal.
+8. Longest-match punctuators, digraphs included; `..` gives two `.` tokens. Any other non-space character is a pp-token, an error only if it survives preprocessing.
+9. `L` is a string/char prefix only when a quote follows, splices aside.
+10. At the end of a file: an implicit newline, the guard macro recorded only if nothing follows `#endif`, include popped.
+11. A directive or `#embed` leaves beginning-of-line state right for the next token.
+12. A GAS dot-digit directive is told from a number, also across a buffer refill (asm files).
 
 **Checked by.**
-1. 6538, 6591-6596, 6721, 6771, PEEKC at each lookahead; parse_pp_string and the comment readers.
-2. 6538, 6721, 6771, PEEKC; 6848-6852 may write into `file->unget[]`.
-3. NOTHING for digraphs (6877-7081 have none); the others 6829-7053.
-4. NOTHING for u/U/u8 (only `L`, 6769) and for `'` in a pp-number (6812).
-5. 6729-6749, 6765, 7083. NOTHING for universal character names (6536 treats `\u` as a stray).
-6. NOTHING: 7087-7088 errors at once for a character such as a backtick, also under `#x`.
-7. 6613, 6604, 6527.
-8. 6544-6590.
-9. 6574-6581, with 7095 clearing TOK_FLAG_ENDIF at any later token.
-10. 7027, 7041.
+1. Lines 6525-6530, 7049-7050 and 7063-7064 for space, tab and comments; NOTHING for `\f` `\v` `\r` (6531-6535).
+2. Lines 6538, 6596, 6721-6764 (`PEEKC`).
+3. Lines 6729-6748, 6765 (`tok_alloc`).
+4. Lines 6658-6660, 6718, 7105 for ASCII, `$`, UTF-8; NOTHING for UCN.
+5. NOTHING.
+6. Lines 6604, 6613, 7117-7118.
+7. Lines 6812-6817 for the C11 pp-number; NOTHING for `'` or for u/U/u8 (only `L`, 6769-6783).
+8. Lines 6864-6876 and the operator cases 6883-7075; NOTHING for digraphs, nor for a stray character under `#x` (7104-7115 errors).
+9. Lines 6771-6789.
+10. Lines 6541-6590, 7117.
+11. Lines 6613-6633.
+12. NOTHING (6840-6848 read `p - 1` and scan only the current buffer).
 
 **Tried.**
-- 1, 3: splices inside operators, identifiers, `L` literals, numbers, comments, `#define`, LF and CRLF (splice.c, splice_crlf.c): same.
-- 7, 9, 10: self-include inside and outside a guard, `/* */ #define`, stringified punctuators and comments (guard.c): same.
-- 3: `<:` `<%` (std.c): tcc -O0 rejects ("declaration expected").
-- 4: `u"ab"` (lit.c): tcc -O0 rejects ("'u' undeclared").
-- 6: `STR(\`)` (lit.c): tcc -O0 rejects ("unrecognized character \x60").
-- 8: no trailing newline with self-include (eof.c): same.
+- 1: `out/ws.c`, `out/ws_fv.c` o0, `out/wsdef.c` error: bug (pp-formfeed-vtab-cr-not-whitespace.md; its CR case is lone-cr-not-a-line-break.md).
+- 4: `out/ucn.c` error: pp-ucn-in-identifier-rejected.md.
+- 5: `out/bom.c` error: pp-utf8-bom-rejected.md.
+- 2, 3: `out/splice.c`, `out/splice2.c`, `out/utfsplice.c` same (splices in `...`, operators, numbers, `L` names, a UTF-8 name).
+- 7: `out/sep.c` rejected (the judge does not take `-std=c23`); `out/sep2.c` error: pp-digit-separator-rejected.md.
+- 10: `out/self.c` rejected (the judge forbids `#embed`); `out/self2.c` same (self-include, no final newline).
+- 8, 11: `out/splice.c`, `out/asm.c` (`@`, `.2byte` in inline asm) same.
+- 12: not run; the judge takes no `.S` file, and inline asm is lexed from one buffer.
 
 **Open.**
-- Rejections of valid code (3, 4, 6) fail at -O0 too, so they are not judge "hit"s and have no report.
-- Digit separators and universal character names were read from the code, not run.
-- Not run: asm-file paths, -E flags (PARSE_FLAG_SPACES/ACCEPT_STRAYS), `#embed` resume (judge forbids it), yasc `c_header`, comment-across-refill warnings, buffer-refill boundaries.
+- No program ran (counted runs): lines 6547, 6555, 6562-6564 (end-of-file errors), 6623-6628 (`#embed` resume), 6658-6660 (`$`), 6815-6817, 6903-6904, 6911-6912, 6941, 6977-6978, 7013-7014, 7043-7047, 7058-7062 (fallthrough comment marks), 7068-7069, 7103-7115 (`@`, stray characters; 7105 is reached by bom.c only, not counted).
+- `#embed` (6619-6633) is forbidden by the judge; a self-include does not show whether the guard cache was right.
+- A `.4byte` cut by a buffer end in a `.S` file looks wrong from the code; unconfirmed.
+- Not run: asm-file paths, -E flags beyond white space, yasc `c_header`, comment-across-refill warnings, buffer-refill boundaries.
+- The rejections of u/U/u8, digraphs and backtick are filed reports (read from the earlier card, not rerun here).
 - Lexing is shared by all levels, so the judge's level comparison says little here.
 
 ## `parse_number`

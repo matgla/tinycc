@@ -4,50 +4,55 @@
 
 - hash: cae825f152
 - status: draft
-- report: nan-div-zero-folds-to-inf.md, const-real-times-complex-folds-to-nan.md, complex-mul-no-infinity-recovery.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: complex-const-mul-folds-with-double-rounding.md, complex-const-div-by-zero-or-inf-folds-to-nan.md, nan-inf-compare-fold-drops-volatile-read.md, const-real-times-complex-folds-to-nan.md, nan-div-zero-folds-to-inf.md, complex-double-division-static-initializer-not-constant.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-sonnet-5-5, 2026-12-16
 - kind: fact
 
-**Says.**  Folds a floating operation or comparison on the top one or two stack values into a constant when it can, and otherwise emits it to the IR.
+**Says.**  Folds a float or complex operation on constants (and NaN/infinity comparisons with one constant), otherwise emits the IR float op.
 
 **Needs.**
-1. An operand taken as a constant has no register, lvalue or symbol.
-2. Both operands have the type `bt` (and complexness) that is used to read and write them.
-3. The value is read from the CValue member that matches the target type.
-4. A fold rounds as the target does (float in float, double and long double in double).
-5. A comparison decided by one NaN or infinity constant is false/true for every value of the other operand.
-6. An operand dropped by such a fold has no effect left to perform (volatile read).
-7. A constant division by zero gives NaN for a zero or NaN dividend, else a signed infinity.
-8. Outside constant contexts, operations that raise FP exceptions are left to run time.
-9. A complex fold gives what the same operation gives at run time, including mixed real/complex.
-10. Complex special values follow Annex G.
-11. Swapping operands is done only for commutative operations.
-12. TOK_NEG flips the sign only.
+1. An operand counts as constant only if it is a plain VT_CONST (no symbol, no lvalue).
+2. Both operands have the type `bt` says.
+3. A complex fold rounds each operation to the element type.
+4. A complex product with a real source operand multiplies part by part.
+5. A complex division fold matches `__divsc3` for zero and infinite operands.
+6. A dropped non-constant operand has no side effect still to be emitted.
+7. NaN comparisons: only `!=` is true.
+8. The infinity fold applies only to the strict relation that no value satisfies, on the right side.
+9. A scalar fold rounds in the operand's precision.
+10. Outside constant contexts, arithmetic that the fold must not do is left to run time.
+11. A constant `x / 0` gives NaN for x zero or NaN, else a signed infinity.
+12. TOK_NEG flips only the sign bit, NaN included.
+13. Swapping the operands of `+` and `*` does not change the value.
 
 **Checked by.**
 1. float.c:80-81
-2. op.c: gen_op (gen_cast_s, lines 1336-1338)
-3. float.c:151-156, 192-206 (long double is VT_DOUBLE|VT_LONG on ARM)
-4. float.c:227-228, 232-233, 237-238, 264-265
-5. float.c:158, 167-179
-6. NOTHING
-7. float.c:256 tests only zero: NaN dividend fails (report)
-8. float.c:251 for `/0`; line 210 sends only (non-finite f1, finite f2) to run time, so `1.0 - inf` or `inf - inf` fold: NOTHING for exceptions
-9. NOTHING (report)
-10. NOTHING (report)
-11. float.c:330
-12. float.c:269, 318 (gen_negf)
+2. op.c:gen_op (combine_types, gen_cast_s before the call), for scalars and complex `*` `/`
+3. NOTHING (complex-const-mul-folds-with-double-rounding.md)
+4. NOTHING (const-real-times-complex-folds-to-nan.md)
+5. NOTHING (complex-const-div-by-zero-or-inf-folds-to-nan.md)
+6. NOTHING (nan-inf-compare-fold-drops-volatile-read.md)
+7. float.c:158-160
+8. float.c:172, 177
+9. float.c:227-265 (scalar only)
+10. float.c:251 for `/0`; line 210 sends only a non-finite f1 with a finite f2 to run time, so `1.0 - inf`, `inf - inf`, `0 * inf` fold: NOTHING for FP exceptions
+11. float.c:256-260, except a NaN dividend (nan-div-zero-folds-to-inf.md)
+12. float.c:268-269 and 318; for a constant signaling NaN: NOTHING (it passes through `long double`)
+13. float.c:330; NaN payload order: NOTHING
 
 **Tried.**
-- 6: `volatile double v; v < NAN` and `v > INFINITY` at -O1 compile to `return 0` with no load (out/vol.c, objdump). The judge cannot observe it, so no report.
-- 8: not run; FP exception flags were not tested.
-- 2, 4, 5: out/nancmp.c same (56 of 158 lines); out/ldfold2.c differs from hosts only because host long double is wider (not a bug).
-- 7: out/nan0.c o0; signed `x / 0.0` forms in out/cplxdiv2.c same.
-- 9: out/cplxloc.c o0; out/cplxdiv2.c (float complex `/`, `-`, `==`, `!=`) same.
-- 10: out/cplxinf.c o0.
+- 12: `-__builtin_nansf("")`, `-__builtin_nans("")`: tcc does not link these builtins (undefined symbol), so no constant signaling NaN was made; not filed, not a gen_opif fault.
+- 3: `out/cmulround.c` o0, `out/lv_cmul.c`, `out/cmulrt.c`: complex-const-mul-folds-with-double-rounding.md.
+- 4: not rerun (const-real-times-complex-folds-to-nan.md is filed).
+- 5: `out/cdivzero.c`, `out/cdivinf.c` o0, `out/lv_dz.c`, `out/lv_di.c`; `out/ctl2.c` (run time) matches the hosts: complex-const-div-by-zero-or-inf-folds-to-nan.md. `out/ctl.c`, `out/ctl3.c` unclean (the hosts differ on `*`), no verdict.
+- 6, 7, 8: `out/volcmp.c` o0, `out/lv_vol.c`, `out/vol.c`: nan-inf-compare-fold-drops-volatile-read.md.
+- 11: not rerun (nan-div-zero-folds-to-inf.md is filed).
+- 13: not run.
 
 **Open.**
-- Static initializer with `_Complex double` division is rejected ("initializer element is not constant", out/cplxdiv0.c): gen_op spills the constants to the frame before gen_opif. Valid code, outside this function; judge verdict "error", so no report.
-- Related bug outside this function: real-minus-complex-loses-negative-zero.md.
-- Complex division by zero or with infinities in the fold (lines 116-118) has no Annex G handling; only reachable with float elements, not run.
-- Lines 204-205 and 310 appear unreachable on ARM.
+- Non-finite scalar folds (`inf - inf`, `0 * inf`) are computed on x86, whose default NaN has the sign bit set; NaN sign is unspecified, not filed.
+- Complex `*` with infinities has no Annex G recovery, in the fold or in the run-time decomposition; not tested.
+- `_Complex double` division is not folded on ARM (op.c moves the constant to a frame slot; complex-double-division-static-initializer-not-constant.md); x86_64 folding of it was not run.
+- No program ran (counted runs): the unary-minus operand pick (76), the real-operand reads (93, 98), complex `+` `-` `==` `!=` (102-109, 121-132), the whole scalar constant fold (192-306, including arithmetic, comparisons and TOK_NEG), `gen_negf` (318) and the commutative swap (331).
+- Lines 204-205 and 310 (long double other than double) appear unreachable on ARM.
+

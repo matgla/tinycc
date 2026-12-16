@@ -83,52 +83,49 @@
 
 - hash: 079d9a54d4
 - status: draft
-- report: complex-ternary-treated-as-element-scalar.md, imag-of-complex-rvalue-shifts-int.md, complex-select-stores-dropped.md, cond-complex-double-loses-imaginary-part.md, imag-of-complex-float-rvalue-shifts-int.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: complex-llong-const-cast-temp-slot-not-held.md, creal-cimag-conj-builtin-argument-not-converted.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-sonnet-5-5, 2026-12-16
 - kind: fact
 
-**Says.**  Replaces the complex value in vtop by its negation (`neg_real`) or conjugate, folded if constant, else built part by part in a temporary.
-(None of the three reports is a fault of this function; they were met while attacking it.)
+**Says.**  Replaces the complex value on vtop by its conjugate (`neg_real` 0) or negation (`neg_real` 1): a new constant, or a temp local holding both parts.
 
 **Needs.**
-1. Constant fold: both parts are really in `c`, in the layout of the element type, for every element width.
-2. Float negation flips the sign (-0.0 included); integer parts wrap in the element width.
-3. The result slot does not overlap a source part that is still to be read.
-4. The source slot stays unclobbered after line 892 takes it off the vstack.
-5. The result slot is not handed out again while the result is live.
-6. Each part is read at the right address for every kind of lvalue (local, param, global, indirect, packed).
-7. Each part has the element's type, signedness and volatility.
-8. A non-lvalue operand is copied whole into a temporary.
-9. A volatile operand's parts are each read once.
-10. The result of the unary operator is an unqualified rvalue.
+1. The operand is converted to the type the operator or builtin works on.
+2. `neg_real` 1 only for floating complex (908-912 is the int path).
+3. The element size and type match the base type (char, short, int, long, llong, float, double, long double).
+4. A constant int operand's `c.i` packs real and imaginary at the element width, and fits in 64 bits.
+5. A floating constant is read and written in the layout of its type; signs of zero are kept.
+6. A non-constant, non-lvalue operand is stored whole before it is split.
+7. An lvalue of each kind (local, vreg local, param, global, pointer, spilled pointer, captured) can be retyped to its element and offset by one element.
+8. The second-part access of a packed (underaligned) object stays marked underaligned.
+9. The result slot is distinct from the operand's, or both are seen as one object.
+10. The result slot stays held while the result is on the vstack and until it is consumed.
+11. Int negation of a narrow or unsigned part is stored truncated to the element type.
 
 **Checked by.**
-1. float 724-737, double 739-745, int up to 32 bits 712-722. Int with 64-bit parts: NOTHING (line 717 makes imag 0, line 721 shifts by 64).
-2. 733-735, 915, 953, 910-912, 947-949, vstore at 928 and 960.
-3. 750 (operand still on vstack, temp slots only). A source reached through a pointer into a dead temporary: NOTHING.
-4. NOTHING (relies on the scalar ops and stores at 906-960 not taking a temp slot).
-5. 969 pushes it with `res_vr`; `load.c: get_temp_local_var` sees it on the vstack. `res_vr == -1` (slots exhausted) gives a fresh slot each time.
-6. 896-904, 933-942.
-7. 754-762, 898, 903, 936, 940.
-8. 766-888.
-9. 895 and 932, one load each (by reading).
-10. NOTHING (line 965 keeps `const` / `volatile`).
+1. NOTHING for `__builtin_conj*` (primary.c:1109; known report). `~` and `-` take the operand as is (unary.c).
+2. unary.c:1400 (`is_float && VT_COMPLEX`).
+3. complex.c:703-706, 755-762.
+4. complex.c:714-721 for widths up to 32 bits. For llong, `imag_part = 0` (717) relies on a VT_CONST llong complex having no imaginary part: NOTHING.
+5. complex.c:724-745, `cplx_const_get`/`cplx_const_set`.
+6. complex.c:766-887.
+7. complex.c:896-904, 933-942; `incr_offset`.
+8. NOTHING seen in `incr_offset` (load.c:249).
+9. NOTHING: `get_temp_local_var` at 750 sees an operand only if it carries a temp vreg.
+10. `get_temp_local_var` scanning the vstack (load.c), result pushed with `res_vr` (967).
+11. `vstore` to `elem_type` (928, 960).
 
 **Tried.**
-- 1, 64-bit parts: `~(5LL+7LLi)` and `~(_Complex long long)3` (out/a.c, f.c). The first is wrong without `~` too (known const-cast slot and imaginary-constant reports); the second is right. No program showed that lines 712-722 can receive a 64-bit-part constant.
-- 3: `-mk(1).f`, `~mk(4).d`, call results as arguments (out/b.c): same, apart from the ternary line.
-- 4, 5: nested `~~p`, several results pending as call arguments (out/b.c, c.c): no fault attributed here.
-- 6, 7: global/indirect/volatile `_Complex long long`, packed `_Complex short` (out/e.c, h.c, i.c): same.
-- 8: conditional and assignment operands (out/o.c, p.c, r.c): faults are in the conditional, present without negation; o.c's `-O1` hit is complex-select-stores-dropped.
-- 10: not run (only affects diagnostics and `typeof`).
+- 4: `~(long long _Complex)(-3+4i)` gives the new hit (9). `~(long long _Complex)5` was same. Whether a llong complex constant with a nonzero imaginary part can reach 717 as VT_CONST was not settled.
+- 8: packed `_Complex double`/`float`/`long long`/`int`/`short` through a pointer, and a packed global: same (`out/lv2.c`).
+- 6: results of functions returning each complex type, assignment values, statement expressions, comma, casts, va_arg: no difference from this function, but lines 769-887 never ran.
+- 7: locals, params, globals, pointers, array items, `*b++`, captured variables of a nested function: same (`out/lv2.c`, `out/nest.c`).
 
 **Open.**
-- Weak on constants: out/d.c was "missed" (19 of 165 lines), so the float and double folds have no run evidence.
-- Dead by reading: 772-864 (`is_const` returned at 722/737/744); integer `neg_real` at 908-912 (`unary.c` calls negate only for floating complex).
-- out/c.c and j.c differences come from complex-narrow-int-argument-size-differs-caller-callee.
-- out/l.c (`5LL + 7i` into `_Complex long long`), a.c and f.c (`5LL + 7LLi`): complex-llong-const-cast-temp-slot-not-held. The verifier's -O0 IR of `_Complex long long b = 5LL + 7i;` stores both materialised constants to StackLoc[-32] and adds the slot to itself.
-- out/k.c (`_Complex float w = k ? p : r;`) hit at -O1/-O2/-Os (`5 2`): complex-select-stores-dropped, like o.c.
-- o0 programs by report: t, v, w, n, p, q, r, s (complex-ternary-treated-as-element-scalar); m, g, b's ternary line (imag-of-complex-rvalue-shifts-int).
+- Lines no `same` program ran: 720, 769-779, 784-800, 805-821, 824-832, 837-847, 852-862, 869-877, 882-887, 910-912: 6 is untested. 774-864 look dead (`is_const` at 772 repeats the test at 710, which returns). 908-912 are dead for the current callers.
+- The x87 `long double` paths (x86_64) were not run.
+- Met, known reports: conj builtin argument, static `_Complex long long` initializer, complex conversion through a pointer, a complex product written over its negated first operand (`out/mm.c`, `out/rv.c` print `-4 -13.75`: complex-mul-result-overwrites-operand.md), `1.0 - 0.0i` losing -0 (`out/rv.c`: complex-real-operand-add-loses-negative-zero-imag.md).
+- `out/sa.c` (`_Complex unsigned char` as 7th argument reads `0 0`, no negation involved): complex-narrow-int-argument-size-differs-caller-callee.md (the `_Complex short` before it; right without that parameter). `out/lv.c` shows the same, the static `_Complex long long` and the through-pointer conversion (`-3 -3`, also `out/bz.c`).
 
 ## `gen_complex_float_arith`
 

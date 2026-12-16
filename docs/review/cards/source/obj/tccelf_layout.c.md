@@ -41,54 +41,51 @@
 
 - hash: 4a8d7601ac
 - status: draft
-- report: const-array-makes-named-section-writable.md, orphan-code-section-placed-in-ram-out-of-branch-range.md, const-array-named-section-made-writable.md
-  tccelf_output__elf_output_file/constructor-destructor-priority-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: orphan-code-section-placed-in-ram-out-of-branch-range.md, orphan-data-section-after-ramfunc-has-no-load-address.md, phdr-count-short-on-alternating-memory-regions.md, linker-script-output-sections-past-32-interleaved.md, const-array-named-section-made-writable.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-sonnet-5-5, 2026-12-16
 - kind: fact
 
-**Says.** Orders the output sections (by default class, or by linker-script output section and pattern), fills
-`sec_order` and the per-slot segment flags, sets `d->shnum`, and returns the number of PT_LOAD headers wanted.
+**Says.**  Writes into `sec_order` the layout order of all sections and, in its second half, each one's segment flags (bit 8 = starts a header); returns the counted number of headers; sets `d->shnum`; adds `SHF_WRITE` to sections of class 0x140-0x14f.
 
 **Needs.**
-1. Each section 1..n-1 gets exactly one slot, and every class indexes inside `count`.
-2. Allocated sections of a script output section are contiguous, in script order, then in pattern/SORT order.
-3. An orphan goes where its attributes allow: code and constants in loaded (FLASH) memory, within branch range.
-4. A writable orphan with file contents never follows NOBITS inside one PT_LOAD.
-5. The section flags it reads (WRITE, EXEC) describe the objects in the section.
-6. The returned count is at least the number of PT_LOADs `layout_sections` creates.
-7. `.got` (file-backed) does not follow `.bss` when there is no script.
-8. RELRO sections are recognised for PT_GNU_RELRO.
+1. Every section 1..n-1 appears in `sec_order` exactly once, and both halves of the array are large enough.
+2. A section that goes to the file has a class below 0x900, one without a name does not, and `shnum` counts exactly the former.
+3. In one segment with the same flags, no section with file contents follows a NOBITS one.
+4. Each linker script output section has its own class, so its inputs stay contiguous and in script order.
+5. Within an output section the order is pattern, then name for SORT(), then input order.
+6. A writable orphan with file contents gets a place that is loaded or copied by startup.
+7. Flags added here (`SHF_WRITE`) do not change how a later rule of this function places the section.
+8. A section not in the script is placed with sections of matching permissions (code in executable memory, read-only data in ROM).
+9. The returned count is at least the number of PT_LOADs `layout_sections` opens.
+10. RELRO sections are marked (bit 4) so PT_GNU_RELRO covers them.
 
 **Checked by.**
-1. 608-622 (counting sort; max_k tracked at 601-602).
-2. 564-584, 626-627 (`ld_order_within_output_sections`); more than 32 output sections are merged by 582-583.
-3. NOTHING (592-596 puts every non-writable orphan after all script sections, that is, in the last region, RAM).
-4. 586-591 when `data_os >= 0`; NOTHING when it is -1.
-5. NOTHING here; `alloc.c:999` gets it wrong for const arrays (the report above).
-6. `layout_sections` adds regions-1 and 2 per explicit address; NOTHING for a script that alternates regions.
-7. 499 on x86_64 only; NOTHING on ARM (class 0x70 is shared with `.bss`).
-8. NOTHING: 539 marks class 0x140, but 648 tests 0x240, which no code produces.
+1. 608-622 (counting sort, `count` of size max_k+2, classes >= 0); caller `tccelf_output.c:1509` allocates 2*nb_sections.
+2. 429-446, 637-638.
+3. Classes 0x70 / NOBITS at 520, x86 `.got` 499, writable orphans 586-591. NOTHING for NOBITS and PROGBITS inputs matched into one script group (583-584 drops the sub-class), nor for ARM `.got` (class 0x170, same as `.bss`) without a script.
+4. 582-584 only for indices 0..31. NOTHING above: `LD_MAX_OUTPUT_SECTIONS` is 64, and 583 merges outputs 31..63.
+5. 364-391 (only for classes below 0x120, which 4 covers).
+6. 416-423, 586-590; TLS and `.data.ramfunc` cases: see the report.
+7. NOTHING: 542 adds `SHF_WRITE` before 586 reads it, so a const object with relocations in an unlisted section is placed as writable data.
+8. NOTHING beyond the data rule at 586 (see the orphan-code report).
+9. 639-658 count flag changes; the margin is in `layout_sections` (see the phdr report).
+10. NOTHING: 648 tests class 0x240, which no section can have (`j` is 0x100 for every ALLOC section), so 649 is dead.
 
-**Tried.**
-3. out/orphan_code_call.c (direct call to a function in section "mycode"): tcc -O0 fails to link, "branch out of range";
-   judge verdict `error`; filed at verification as orphan-code-section-placed-in-ram-out-of-branch-range.md (out/a.c
-   hits it too). GNU ld with the same script (out/ld/o.elf) puts `mycode` in FLASH after
-   `.text`. Constant orphans also land in RAM with a RAM load address (readelf of out/orphan_data_startstop.c): it runs
-   under QEMU, but a FLASH boot would not have them. A const scalar orphan sits below `__heap_start__` (out/g.c).
-4. Not run: the judge's libraries always give `data_os >= 0`.
-5. out/const_array_section.c and out/d.c: `o0` (report const-array-makes-named-section-writable.md).
-6. Not run: the judge's script has one FLASH-to-RAM switch.
-7. Not run: the judge always links with a script.
-8. readelf only: the PT_GNU_RELRO header of the linked test is all zeros.
+**Tried.** (all through `out/`; "same" = attacked, not guarded)
+- 3: `e.c` asm `%nobits` `.data.aaa` before initialised `.data.zzz`: same, but tcc's assembler made it PROGBITS, so the condition was not attacked. `f.c` -fPIC weak and `.bss`: same. `c.c` named writable/bss/empty sections: same.
+- 4: judge cannot pass a script. Link only, not run: `out/many.ld` + `out/many.c` with `-Wl,-oformat=elf32-littlearm`: outputs `.a {.a0 .a1}` and `.b {.b0 .b1}` (indices 31, 32) come out as `.a0 .b0 .a1 .b1`. Condition false; confirmed against arm-none-eabi-ld at verification (linker-script-output-sections-past-32-interleaved.md).
+- 7: `a.c` const struct with pointer in `mycfg`, `b.c` two of them via `__start_/__stop_`, `g.c` with -ffunction/data-sections, `i.c` names `.ARM.*`, `.rodata.*`, `.data.rel.ro.*`, `.text.*` with -g -fsanitize=undefined: all same (the mps2 script copies the orphan with `.data`).
+- 8: `i.c`, `c.c` read-only orphans: same.
+- 10: no runtime effect on bare metal; not tested.
+- `d.c` constructors, destructor, const pointer arrays: same. `h.c` `_Thread_local`: known refusal (thread-local-not-implemented.md).
 
 **Open.**
-- Weak: no program got a `same` verdict, so there are no line counts. a.c stopped at the link error of item 3, b.c is
-  `error` on constructor priority syntax (tccelf_output__elf_output_file/constructor-destructor-priority-rejected.md),
-  c.c was unclean on the host, g.c rejected (host link).
-- out/orphan_data_startstop.c is judged `o0` (a writable orphan reads 0) but is not filed: GNU ld also leaves such an
-  orphan outside `__data_start__..__data_end__` with its load address in FLASH, so this follows from the test script
-  and startup code. That GNU result was seen in the headers of out/ld/o.elf, not by running it.
-- Items 4, 6, 7, 8, TLS, NetBSD, non-ELF output formats and scripts with more than 32 output sections were not attacked.
+- 643-646 (NetBSD) is not compiled for this target; TLS flags were not attacked (tcc refuses `_Thread_local`).
+- Carried over: a script that alternates memory regions (item 9) cannot be run by the judge; the section flags are taken as given (a const array flagged writable, const-array-named-section-made-writable.md, is placed as data).
+- Lines that never ran: 442 (non-ELF output), 460, 466, 473, 479, 504-506, 510, 516, 524, 583, 649. Non-ELF (YAFF) output and the x86_64 no-script layout were not judged.
+- The clamp at 583 (and `os <= 31` at 421) needs a script with more than 32 output sections. With the default YAFF output such a script is refused for other reasons, so only ELF output is affected.
+- Every `.rodata` is class 0x140 and so gets `SHF_WRITE` at 542: its segment is RW. No program output depends on it on bare metal; on a hosted ELF target it would lose write protection.
+- ARM ELF without a linker script (`.got` after `.bss`, the case the comment at 408-411 describes) was not run.
 
 ## `fill_got_entry`
 

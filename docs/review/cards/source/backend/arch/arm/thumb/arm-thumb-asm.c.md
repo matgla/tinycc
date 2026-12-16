@@ -747,52 +747,62 @@
 
 ## `asm_gen_code`
 
-- hash: 36fbbd167c
+- hash: d0679b3f66
 - status: draft
-- report: asm-output-narrow-lvalue-stored-as-word.md
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
+- report: asm-output-store-scratch-clobbers-pending-output.md, asm-vfp-clobber-recorded-as-core-register.md, asm-r-operand-allocated-to-frame-pointer-r7.md, asm-input-load-park-pop-outside-ot.md, asm-input-int64-register-value-loses-high-word.md, asm-output-narrow-lvalue-stored-as-word.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-sonnet-5-5, 2026-12-16
 - kind: reports
 
-**Says.**  Generates the prolog (callee-saved register save and ordered operand loads) and epilog (output store-back and register restore) for an inline asm statement, writing Thumb-2 machine code into the output stream.
+**Says.**  Emits the asm statement's prologue (save clobbered r4-r11, load operands as a parallel move) or epilogue (write outputs back as a parallel move, restore).
 
 **Needs.**
-1. Every callee-saved register touched by an operand, including the high half of a register pair (`op->reg_pair`), must appear in `saved_regset` so it is saved and restored.
-2. The prolog load sequence must not emit a load whose destination is still read by another pending load (parallel-move correctness).
-3. Any temporary stack push made to break a permutation cycle must be reflected in `asm_save_sp_bias` for the duration it is active, so that SP-relative frame accesses emitted between the push and pop use the correct bias.
-4. The load graph must record all register dependencies, including the high half of a source register pair, as blocking sources.
-5. A memory operand whose address has been moved into an assigned `op->reg` must have that address-register dependency represented in the load graph.
-6. No stale machine-cache equivalence (e.g. a false register-equality left by a prior IT block) may exist when the prolog loads are emitted.
-7. Machine caches must be reset before the epilog stores outputs.
-8. An output whose IR home is a callee-saved register in `saved_regset` must be written into the correct save slot so the restore preserves the new value.
-9. The save-slot formula at line 669 must match the actual stack layout (no untracked pushes active).
-10. An output store must use the lvalue's own width, not always a 32-bit word.
-11. The epilog must not inherit a Thumb IT conditional scope left by the user's inline-asm body.
-12. A `VT_LLOCAL` output with `!op->is_memory` must load the pointer from the correct frame slot and store through it.
+1. Every callee-saved register the statement changes (r4-r11, s16-s31) is preserved.
+2. A clobbered lr does not lose the return address.
+3. No operand or clobber takes the register that addresses the frame while it is still used.
+4. STMDB/LDMIA.W of the save list is a valid encoding (at least two registers).
+5. A load is emitted only after every pending load that reads its destination (pairs and registers used for a dereference included).
+6. SP-relative accesses account for the register save and any parked pair.
+7. No load or store takes a scratch register that holds a not-yet-consumed operand or output.
+8. A store is emitted only after every pending store that reads its destination (source or address register).
+9. `out_reg` holds no output already written to its home and no live value.
+10. An output whose home is a saved register is written to the save slot.
+11. The whole width of each operand is moved.
+12. Register-content caches do not describe what the asm body or the raw pops changed.
 
 **Checked by.**
-1. NOTHING (lines 430–435 mark only `op->reg`; no corresponding mark for `op->reg + 1` when `op->reg_pair` is true).
-2. L532–552, L595–608 (the parallel-move sequencing loop and cycle-break).
-3. NOTHING (line 451 sets `asm_save_sp_bias` only for the initial callee-saved save; the cycle-break push at 601–602 does not update it).
-4. NOTHING (line 517 records only `probe.u.reg.r0` as `src_reg`; the high half of a pair source is never recorded).
-5. NOTHING (line 517 sets `src_reg = -1` for memory operands; the assigned address register is not tracked as a dependency).
-6. NOTHING (no cache reset before the prolog load loop at 478–580).
-7. L618–620 (`tcc_gen_machine_imm_cache_reset`, `tcc_gen_machine_mov_equiv_reset`, `tcc_gen_machine_strldr_cache_reset`).
-8. L663–672 (the code attempts the save-slot store, but its correctness depends on condition 9).
-9. NOTHING (line 669 computes the slot assuming no additional stack movement occurred).
-10. NOTHING (no width check; the store path at 674 delegates to `tcc_gen_mach_store_from_reg` with whatever `btype` the IR operand carries).
-11. NOTHING (no clearing of `thumb_conditional_scope` before the epilog).
-12. `source/backend/arch/arm/thumb/arm-thumb-asm.c: asm_operand_irop` (the helper resolves the frame slot; the caller guarantees the SValue is correctly formed).
+1. r4-r11: `arm-thumb-asm.c` lines 437-452. s16-s31: NOTHING (report: `asm_clobber` records a VFP name as a core register index).
+2. `regalloc.c: tcc_ir_backend_analyze_leaf_and_tail_calls` (line 421, `ir_asm_clobbers_lr`).
+3. NOTHING: `asm_compute_constraints` reserves r11, not r7 (report).
+4. NOTHING: lines 459-460 and 839-840 emit `e92d`/`e8bd` with one register (seen: `stmdb sp!, {r7}`), UNPREDICTABLE by the architecture manual.
+5. Lines 553-563 for plain registers and pairs. Dereference sources: NOTHING (line 528 gives -1; comment only).
+6. Line 462 for the save. Parked pair: line 544 loop order only (leaf loads drain before a cycle is broken; reasoning, not a test).
+7. NOTHING (report).
+8. Line 746 for the source. Address register of an lvalue home: NOTHING (lines 646-651 are a comment).
+9. NOTHING: line 692 is a comment, and `codegen.c` un-reserves operand value registers.
+10. Lines 713-719 and 781-786.
+11. NOTHING for 64-bit values and narrow lvalues (known reports).
+12. Lines 629-631 and 792/827 (`ot_check`). Prologue pops: known report (park pop outside ot).
 
 **Tried.**
-1. `r2_3.c` ran the 64-bit pair load path (lines 574–577) in both loop-1 and loop-2 verdicts, but the C expression only used the low half, so the high half's absence from `saved_regset` was not observable. No report shows it broken.
-2. No program reached lines 595–608; the cycle-break code was never exercised in any verdict.
-3. No program produced a load graph where a pair high half was a source dependency.
-4. No program reached lines 491–493 or 498–500 (memory operand with assigned `op->reg`).
-5. No program tested a stale cache before prolog loads.
-6. `r1_4.c` and `r2_4.c` hit this: both show a `o0` verdict with incorrect narrow-lvalue store results (e.g. `2 65408` instead of `32514 32640`). Report: `asm-output-narrow-lvalue-stored-as-word.md`.
-7. No program tested an IT scope leaking into the epilog.
+- 4: a lone `"r7"` clobber runs correctly under QEMU; an emulator cannot show this, so no report.
+- 5: `"r"(*p)` inputs (int, volatile, 4-byte struct): the IR loads them into registers first; same.
+- 6: four-load permutations from dereferenced pointers (`e.c`): same.
+- 8: `"=r"(*p)` with `"=r"(y)`, and `"=r"(p), "=r"(*p)`: same.
+- 9: spilled-pointer outputs under pressure or clobbers (`llocal.c`, `ll2.c`, `ll3.c`): the `ST_LLOCAL` path (lines 757-778) never ran.
+  `ll2.c` is judged `o0` only because its `expect` line is wrong (41 + 12 is 53, not 61); `out/v_ll2.c` with `53 42`: same.
+- 9/5: input value registers live after the asm (`live.c`, `live2.c`): same.
+- Output permutation into call arguments, park and pop (`sw.c`): same. `"m"` address moved off a clobber (`mm.c`): same.
+- 1: `"s0"`-`"s15"` clobbers with an `"r"` operand (`out/v_fpclob.c`): refused (VFP report). `s16x.c` is `rejected` (host
+  build, unknown register name `s16`): proves nothing.
+- 11: `"+r"` on unsigned long long and double (`rw64.c`): same. Narrow register-home outputs (`d.c`): same.
+- 11: `"=r"(u64)` with only `%0` written gives a garbage high word (`o64.c`, judge `o0`). Not counted: the program leaves the high word unwritten; the output side is named in the int64 report.
 
-**Open.**  Conditions 1, 2, 3, 4, 5, 6, 9, 11 were not reached by any program in this pack; their correctness is untested. The reviewer's analysis identifies specific C shapes that would exercise each (forced register permutation for 2–3, 64-bit constant with observable high half for 1, clobbered memory base for 5, IT block in asm body for 11), but none were produced by the generated programs. The save-slot formula (condition 9) is correct only in the absence of cycle-break pushes; no combination of cycle-break and saved-register output home was tested. The narrow-lvalue bug (condition 10) is covered by `asm-output-narrow-lvalue-stored-as-word.md`.
+**Open.**
+- No program ran: 502-504 (memory reference through `VT_LLOCAL`), 517 and 709 (`long long` errors), 585-588 (64-bit
+  constant pair load), 619 and 833 (ICE), 676, 687-697 (`VT_LLOCAL` output), 701-703 and 753-759 (`ST_MEM`), 763-778
+  (`ST_LLOCAL`).
+- The three new bugs are wrong at -O0, -O1, -O2 and -Os (run by the verifier).
+- `%H0`/`%Q0`/`%R0` are refused ("invalid operand reference after %"): template substitution, outside this function, not reported.
 
 ## `thumb_single_memory_transfer_opcode`
 
@@ -1494,56 +1504,51 @@
 
 ## `thumb_generate_opcode_for_data_processing`
 
-- hash: a63a291599
+- hash: 1a87d96122
 - status: draft
-- report: asm-symbolic-immediate-dropped-operand.md, asm-negated-immediate-alias-rejected.md, asm-add-pc-register-rejected.md, asm-movw-lower16-operator-rejected.md, asm-data-processing-operand-kind-unchecked.md, asm-neg-negs-cpy-mnemonics-unknown.md, asm-teq-register-form-rejected.md, asm-shift-by-register-encoded-as-immediate.md, asm-shift-by-zero-encodes-shift-by-32.md, thumb-asm-three-operand-mov-not-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-14
+- report: asm-movw-movt-symbol-half-modifier-ignored.md, asm-data-processing-operand-kind-unchecked.md, asm-shift-by-register-encoded-as-immediate.md, asm-shift-by-zero-encodes-shift-by-32.md, asm-teq-register-form-rejected.md, asm-symbolic-immediate-dropped-operand.md, thumb-asm-three-operand-mov-not-rejected.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-sonnet-5-5, 2026-12-16
 - kind: fact
 
-**Says.**  Returns the Thumb encoding of one data-processing instruction from its mnemonic, shift and three normalised operands (size 0 if none).
+**Says.**  Returns the Thumb encoding of an inline-asm data-processing instruction (size 0 if none), and adds the MOVW
+relocation for a symbolic mov.
 
 **Needs.**
-1. A mnemonic without S leaves NZCV unchanged outside an IT block.
-2. An S mnemonic sets NZCV, also inside an IT block (no 16-bit implicit-S form there).
-3. An instruction inside an IT block is not given a form whose flag behaviour differs from the written one.
-4. Every operand used as a register is a register, and one used as an immediate is a known immediate.
-5. The operand count and any shift are legal for the mnemonic.
-6. An immediate GNU as can encode (also through the paired instruction) is encoded with the same value.
-7. SP and PC operands select a form that means the same, or are refused.
-8. A case never runs into the next case's encoder.
-9. `mov pc, rm` writes PC with the 16-bit form.
+1. Every operand encoded has the kind the case expects, and no case runs into the next.
+2. A written S suffix sets NZCV, also inside an IT block.
+3. No S suffix outside an IT block leaves NZCV unchanged.
+4. An immediate replaced by the complementary instruction gives the same value and flags.
+5. `:lower16:` / `:upper16:` of a symbol selects the matching relocation.
+6. The fields of `bfc` are in range.
+7. A shift operand is one the chosen encoding can express.
+8. `mov pc, Rm` / `add pc, Rm` use a form that may write PC.
 
 **Checked by.**
-1. thumb.c: thop_emit (706, implicit_s refused under FLAGS_BEHAVIOUR_BLOCK); arm-thumb-asm.c 2181-2184, 2368-2371, 1954
-2. thumb.c: thop_emit (701); arm-thumb-asm.c 2185, 2193, 2288, 2372, 2384, 1955
-3. arm-thumb-asm.c 4228-4229 (scope count), 1915-1925
-4. NOTHING (only generic ops, 1947-1950; report asm-data-processing-operand-kind-unchecked, asm-symbolic-immediate-dropped-operand)
-5. NOTHING (reports: three-operand mov, shift by register / zero, operand-kind)
-6. NOTHING (report asm-negated-immediate-alias-rejected)
-7. thop_shapes_def.h register constraints, 2168, 2355 (`add pc, rm` is taken by the caller first: report asm-add-pc-register-rejected). NOTHING for SP/PC in sdiv, clz, mul: accepted (report asm-data-processing-operand-kind-unchecked)
-8. NOTHING for add/cmn/sub with another operand kind (report asm-data-processing-operand-kind-unchecked)
-9. arm-thumb-asm.c 2300-2301
+1. NOTHING in general (only clz 2488, neg 2561, cpy 2604/2616); covered by asm-data-processing-operand-kind-unchecked.
+2. `thumb_process_generic_data_op` (2219-2220), 2459, 2467, 2595, 2710, 2722; `muls` in IT: 2121 (error). `neg`/`rsb #0`: no line, but TH_RSB_IMM has only the 32-bit form (thop_alu_imm.c:75). SP forms and immediate `rsbs`: the encoder tables.
+3. NOTHING in this function; the encoder tables (FLAGS_BEHAVIOUR_BLOCK), mul: thop_mul.c `t16_possible`.
+4. 2154-2175 (`thumb_data_proc_imm`); cmp/cmn 2501, 2516.
+5. NOTHING (2624-2627): bug.
+6. NOTHING (2641-2645): bug (asm-data-processing-operand-kind-unchecked, which covers the range of `bfc`).
+7. NOTHING here; open reports on shifts.
+8. 2634-2636; `add pc`: table.
 
-**Tried.**  All `same` through the judge:
-- out/flags.c: CMP, then non-S add/sub/and/orr/eor/mvn/mul/bic/rsb and register-shifted mov, then `it ne`.
-- out/itforms.c, out/aliasmov.c: add/subs/mov/movs inside IT blocks, `mov rX, rm, lsl #2` in IT, cmn/tst/rrx.
-- out/extrot.c: extends with rotation, rev16, rbit, clz, shifted register operands.
-- out/spops.c: add/sub with SP as source and destination (the first run's difference was my wrong expectation).
-- out/misc.c (verdict `same`): addw/subw, bfc, mul/muls, div, adcs/sbc, `moval pc, r12` in IT.
-- out/rest.c: cmn register, `subseq.w`, teq/tst, uadd8/usub8/sel, sxth/rev/revsh.
-- out/cmpneg.c, out/subpc.c: `cmp #-1`, `sub rX, pc, #imm`.
-- out/v_cov.c (verification): `addw`/`subw rd, sp, #imm`, `addseq`/`subseq rd, rn, #imm` in IT (32-bit, flags set).
-- About 70 single instructions compared with arm-none-eabi-as by objdump; the differences are the reports above. tcc's
-  `ands.w r0, r1, r0` and `rsbs.w r0, r1, #0` are only longer than GNU as's 16-bit forms.
+**Tried.**
+- 5: `:upper16:` on movw/mov (`out/upper16.c`): wrong half at every level (upper16 report).
+- 6: `bfc %0, #8, #0` (`out/bfcw.c`): assembled, the run exits 1 (known report).
+- 2: `negsne`, `rsbsne` in IT then `movmi`: same. `adds`/`subs`/`addseq` with SP: same. `muls r8, r8, r9` (`out/mulhi.c`, verdict `error`): tcc refuses, as GNU as does; not a bug.
+- 3: chain of unsuffixed mov/add/sub/logical/mvn/rsb/neg/adc/sbc/mul/orn/movw/addw/subw between `cmp` and `ite eq`: same.
+- 4: `add #-4095`, `adds #-255`, `andseq #0xffffff00`, `mvnseq #-101`, `cmp #-5`, `cmn.w #5`: same.
+- 8: `mov pc, lr` with a Thumb address: same.
 
-Wrong or refused, with the report that explains each: out/fwdset.c, out/v_fwdldr.c (asm-symbolic-immediate-dropped-operand);
-out/nonreg.c (asm-data-processing-operand-kind-unchecked); out/addneg.c, movneg.c, andinv.c
-(asm-negated-immediate-alias-rejected); out/addpc.c (asm-add-pc-register-rejected; out/v_addpc_word.c, the same branch as
-`.short`, prints the expected 7); out/lower.c, v_halves.c (asm-movw-lower16-operator-rejected); out/v_neg.c
-(asm-neg-negs-cpy-mnemonics-unknown); out/fwdequ.c (`.equ`: asm-common-gas-directives-unknown.md).
-
-**Open.**  No program ran 2214 and 2308 (the two `expect` errors, for clz and bfc) and 2412 (the final return: unreachable,
-every token `asm_opcode` sends here has a case). `.n` was compared for `mov.n`, `adds.n`, `add.n` only.
+**Open.**  No program of this pack ran (coverage of the `same` programs): 2446 (`addw rd, sp`), 2468 (`adds` register
+in IT), 2486-2492 (`clz`), 2518-2527 (`cmn` fallback and register form), 2563 and 2567 (`neg` errors), 2605 (`cpy`
+error), 2617, 2660-2669 (`sdiv`, `rbit`, `rev*`), 2697, 2703 (`subw`), 2711, 2720, 2723, 2728-2732 (`sxtb`, `sxth`,
+`teq`), 2735-2750 (`tst`, `udiv`, DSP, `uxt*`, final return). 2626-2627 (symbolic `movw`) and 2639-2645 (`bfc`) ran only
+in the `o0` programs. The final return is probably unreachable (every token sent here has a case). Register forms of
+orn/bic/eor/adc/sbc with S in IT were not tried. `.n` was compared with GNU as only for `mov.n`, `adds.n`, `add.n`
+(previous review). `addw`/`subw` with a register third operand is assembled as `add`/`sub`; GNU as refuses it
+(the missing operand-kind check of asm-data-processing-operand-kind-unchecked).
 
 ## `subst_asm_operand`
 

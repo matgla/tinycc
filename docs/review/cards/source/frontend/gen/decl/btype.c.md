@@ -2,66 +2,46 @@
 
 ## `parse_btype_body`
 
-- hash: adb308a012
+- hash: 24606dc72f
 - status: draft
-- report: bitint-width-then-unsigned-rejected.md, plain-complex-is-complex-int.md, typedef-aligned-applies-to-pointer.md, typeof-typedef-loses-alignment.md, mode-before-long-or-typedef-name-lost.md, yasc-errunion-slice-prefixes-drop-each-other.md, overaligned-local-slot-not-aligned.md, mode-qi-int-takes-plain-char-unsignedness.md, alignas-last-specifier-wins-not-strictest.md, alignof-of-local-ignores-declared-alignment.md, typeof-array-qualifier-written-before-stays-on-array.md, vector-size-qualifier-goes-to-element.md, packed-enum-attribute-ignored.md, vla-address-of-gives-slot-address.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
+- report: typedef-packed-attribute-packs-members.md, long-double-int-accepted.md, yasc-inout-name-read-as-qualifier.md, bitint-width-then-unsigned-rejected.md, mode-before-long-or-typedef-name-lost.md, mode-qi-int-takes-plain-char-unsignedness.md, plain-complex-is-complex-int.md, typeof-array-qualifier-written-before-stays-on-array.md, typeof-typedef-loses-alignment.md, vector-size-qualifier-goes-to-element.md, yasc-errunion-slice-prefixes-drop-each-other.md, typedef-aligned-applies-to-pointer.md, vla-empty-initializer-rejected.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-sonnet-5-5, 2026-12-16
 - kind: reports
 
-**Says.**  Reads a run of declaration specifiers into `type` and `ad` and returns whether there was any.
+**Says.**  Reads a declaration-specifier run into `type` and `ad`, returns whether a type was there, and stops at the first token that is not part of it.
 
 **Needs.**
-1. Base type words give the same type in any order.
-2. `signed` with `unsigned` is refused, and nothing else is refused as that.
-3. `_Complex` takes the written base type, or double when none is written.
-4. Qualifiers written before or after an array typedef or `typeof` go to the element, on a copy.
-5. A typedef name is read as a type only when no type specifier came before it.
-6. The typedef's attributes reach the declaration only as far as they belong to the declared type.
-7. A type name inside `typeof` / `_Atomic()` keeps everything the type had.
-8. `mode` decides the final basic type wherever it stands.
-9. Plain `char` gets the target's signedness; `signed char` and `_BitInt` do not.
-10. Storage classes written before or after the type survive; two different ones are refused.
-11. `vector_size` wraps the finished base type once and keeps the storage flags.
-12. yasc words are keywords only in yasc files and only in their positions.
-13. yasc prefixes (`[]`, `!`) keep what the inner type said.
+1. Every order of basic type words gives the C type; conflicting words are refused.
+2. `signed`/`unsigned` apply in any order; only plain `char` takes the target's signedness.
+3. Qualifiers reach the element of an array typedef without changing the shared typedef.
+4. Only the typedef attributes that C/GCC carry to a use reach `ad`.
+5. Alignment: the strictest of `_Alignas`, `aligned` and the typedef's.
+6. A typedef name after a type specifier is the declarator; before `:` (ignore_label) it is a label.
+7. A contextual word (yasc) that names a variable stays a name.
+8. `mode`, `vector_size`, `_Complex`, `_BitInt`, `typeof`, `_Atomic(T)` give the right type in any position.
 
 **Checked by.**
-1. 214, 221, 242-253, 321-323, 358-366
-2. 451, 479 (479 also refuses `_BitInt(N) unsigned`: report)
-3. 299, 226 for a written base; NOTHING for none (report)
-4. 423, 444 via `parse_btype_qualify` 39-44, 888-889; qualifiers before `typeof`: typeof-array-qualifier-written-before-stays-on-array.md
-5. 832-833, 865-866
-6. NOTHING (892: report)
-7. NOTHING (551: report)
-8. NOTHING (226, 884: report; variables repaired by `decl.c: decl`)
-9. 915 (`signed` sets VT_DEFSIGN at 453); wrong for a `mode(QI)` int: mode-qi-int-takes-plain-char-unsignedness.md
-10. 499, 885-886, 547, 401
-11. 950-955 (qualifiers: vector-size-qualifier-goes-to-element.md)
-12. 650, 691, 711, 783, 821 (by reading; hardly run)
-13. NOTHING (149-159, 124-129: report)
+1. btype.c:212-224, 248-260, 327-330 (rejection is partial: long-double-int-accepted.md).
+2. btype.c:457, 485, 919-923; mode(QI) and `_BitInt ... unsigned` are reports.
+3. btype.c:890-896 and btype.c:37 `parse_btype_qualify`.
+4. NOTHING (btype.c:898 merges all; `packed` is a bug).
+5. btype.c:243 and attr_merge.c `merge_symattr` (max).
+6. btype.c:838-839, 875-880.
+7. btype.c:662, 710, 828, 843 for `takes`/`maybe`/`alias`/`error`, 803/817 for `literal`/`unused` (typedef only); `inout` at 780 NOTHING (bug).
+8. reports above; NOTHING for the rest.
 
 **Tried.**
-2. `bitint_after.c` (`_BitInt(12) unsigned a`): error at every level, gcc and clang accept it.
-3. `plain_complex.c` (`_Complex x`, `__complex__ y`): 8 bytes, not 16.
-6. `td_ptr_align.c`, `x.c` (`A *p`, `A (*f)(void)` members): 16-aligned.
-7. `typeof_align.c` (`__typeof__(A)` member): alignment lost.
-8. `mode_other.c` (`mode` before a typedef name / `long` on members and parameters): ignored; `mode_pre.c` (variables): same.
-13. `y_es_diag.c` (`![]int`, o0), `y_se.c` (`[]!int`, compiled only): accepted, a prefix dropped.
-1. `long unsigned long`, `int long unsigned`, `double long`, `_Complex long double`, `int short signed`: same.
-4. `const` array typedef, `volatile` after `typeof(int[3])`, `_Atomic(int *) const`, `const` VLA typedef: same.
-5. `unsigned T`, label `T:` with `T` a typedef: same.
-`misc2.c`: hit (-O1 only), the `_Alignas(16)` local is not aligned: overaligned-local-slot-not-aligned.md, not this function.
-Invalid programs, prove nothing: `bi_s.c`, `bi_u.c` (no main), `mode_fn.c`, `mode_ptr.c` (clang refuses `mode` there), `yasc1.c`, `y_in.c`
-(`in` on a parameter that is no view is refused), `y_es.c`, `y_es_ctl.c` (an error union cannot hold a slice).
+4. typedef `packed` member: broke (new report). `__typeof__`/`_Atomic` of a packed+aligned struct as a member: same.
+7. `inout` broke; `out drop in literal unused takes` as variables: same.
+8. 1-D and 2-D array typedefs with const/volatile, `_BitInt(12/40)`, vector typedef: same. VLA typedef with volatile/const: same.
+1/5/6. long/int/signed permutations, typedef name as label, unnamed bit-field, `_Alignas` with typedef and struct alignment: same or host-width-only differences (`out/j.c` o0 is only `sizeof(long double _Complex)`, 24 on the i386 host, 16 on ARM: no bug).
+1. `long double int` (`out/o.c`): accepted (report).
+7. `owned`, `view` as variables (`out/f.c`): refused with `'view' is a yasc keyword` by design.
 
-**Open.**  Lines 406-459 (`constexpr`, `const?`), 553-635 (`@` words) and 646-855 (yasc words, `error`) were read only
-in part and hardly run. `_Alignas` of typedefs not attacked. Volatile/const written before `!T` seems dropped at line
-161 (not tested). 
-Lines no `same` program ran: 195-197, 215-216, 222, 238-240 (`_Alignas`; `misc2.c` ran it), 305-319 (decimal), 332-384 (half and `_FloatN`
-types, enum, struct in part), 407-437, 457-458, 476-477, 510-513, 527-539, 553-643 (`@` words), 652-846 (yasc words, `error`), 872-881,
-906-911, 940-942 (handles), 952-955 (vector_size; `misc2.c` ran it).
-From the first review: several alignment specifiers keep the last, not the strictest (line 239,
-alignas-last-specifier-wins-not-strictest.md); whether the lost vector or typeof-array `volatile` removes accesses at -O1 up was not shown.
+**Open.**  Little of the yasc code ran: slices, `!T`, `takes`, handles, `const?`, `@` words, `alias` (most yasc-only branches between lines 540 and 857 did not run). `_Float*`, `_Decimal*`, `__bf16`, `auto`/`__auto_type` were not attacked. `owned`/`view` are reserved by design (`yasc_keyword_as_name`).
+The VLA `= {}` report (vla-empty-initializer-rejected.md) is in `decl`, not this function.
+Volatile/const written before `!T` seems dropped at line 161 (not tested; from the earlier review). Whether the lost `vector_size` or typeof-array `volatile` removes accesses at -O1 and up was not shown.
+Lines no `same` program ran: 195-197, 215-216, 222, 283, 287, 290-292, 306, 311-325, 338, 342-344, 347-353, 357-358, 364-374, 384-390, 412-413, 421-424, 434, 439-443, 458, 463-464, 470, 474-477, 486, 506, 516-519, 526-527, 530-535, 538-542, 545, 555, 559, 564, 567-573, 576-582, 586-597, 600-610, 613-619, 625-631, 640, 643-644, 648-649, 658-689, 699-707, 712-715, 719-740, 743-761, 764-773, 782-784, 791-795, 802-807, 816-821, 828-835, 845-852, 857-859, 866-867, 884-887, 900, 903, 912, 915-917, 932, 946-948, 958-961.
 
 ## `sym_to_attr`
 
