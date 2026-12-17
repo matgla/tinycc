@@ -27,5 +27,6 @@
 thumb_opcode th_bfc(uint32_t rd, uint32_t lsb, uint32_t width);
 thumb_opcode th_bfi(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width);
 thumb_opcode th_sbfx(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width);
+thumb_opcode th_ubfx(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width);
 thumb_opcode th_ssat(uint32_t rd, uint32_t imm, uint32_t rn, thumb_shift shift);
 thumb_opcode th_usat(uint32_t rd, uint32_t imm, uint32_t rn, thumb_shift shift);

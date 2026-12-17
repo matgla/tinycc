@@ -963,6 +963,10 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op)
     return;
   }
 
+  case MACH_OP_VFP_REG:
+    ot_check(th_vmov_gp_sp((uint16_t)dest_reg, (uint16_t)op->u.reg.r0, 1));
+    return;
+
   default:
   {
     /* Fallback: use scratch + mov for anything unexpected. */

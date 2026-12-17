@@ -249,6 +249,7 @@ DEF_ASM_BASE(sbc)
 DEF_ASM_BASE(sbcs)
 
 DEF_ASM_BASE(sbfx)
+DEF_ASM_BASE(ubfx)
 
 DEF_ASM_BASE(rbit)
 DEF_ASM_BASE(revsh)
@@ -487,6 +488,11 @@ DEF_ASM_BASE(sxtb16)
 DEF_ASM_BASE(sxtab16)
 DEF_ASM_BASE(uxtb16)
 DEF_ASM_BASE(uxtab16)
+/* the word / halfword extend-and-add siblings of the *16 forms */
+DEF_ASM_BASE(sxtah)
+DEF_ASM_BASE(uxtah)
+DEF_ASM_BASE(sxtab)
+DEF_ASM_BASE(uxtab)
 
 /* floating point */
 DEF_ASM_BASE(vpush)
@@ -518,5 +524,13 @@ DEF_ASM_BASE(mcrr)
 DEF_ASM_BASE(mcrr2)
 DEF_ASM_BASE(mrrc)
 DEF_ASM_BASE(mrrc2)
+
+/* VFP load/store and the FPv5 data-processing mnemonics whose encoders the
+ * backend already has (th_vldr / th_vstr, vfp_arith2_emit): see
+ * docs/bugs/asm-vldr-vstr-vabs-vsqrt-rejected.md */
+DEF_ASM_BASE(vldr)
+DEF_ASM_BASE(vstr)
+DEF_ASM_BASE(vabs)
+DEF_ASM_BASE(vsqrt)
 
 /* multiplication */

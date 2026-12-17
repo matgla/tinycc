@@ -286,6 +286,16 @@ TH_TABLE(TH_VFNMS_F_SP, "vfnms.f32", {THOP_SHAPE_VFP_SP, 0xee900a00, THOP_CUSTOM
 TH_TABLE(TH_VNEG_F_SP, "vneg.f32", {THOP_SHAPE_VFP_SP, 0xeeb10a40, THOP_CUSTOM_vfp_arith2_emit});
 TH_TABLE(TH_VNEG_F_DP, "vneg.f64", {THOP_SHAPE_VFP_DP, 0xeeb10b40, THOP_CUSTOM_vfp_arith2_emit});
 
+/* VABS.F32 / VABS.F64 (VFPv5): the VMOV (register) / VNEG encoding with the
+ * abs bit (bit 7) set -- vabs s14, s15 is eeb0 7ae7, vsqrt the same in the
+ * vneg group (verified against arm-none-eabi-as -mcpu=cortex-m33). */
+TH_TABLE(TH_VABS_F_SP, "vabs.f32", {THOP_SHAPE_VFP_SP, 0xeeb00ac0, THOP_CUSTOM_vfp_arith2_emit});
+TH_TABLE(TH_VABS_F_DP, "vabs.f64", {THOP_SHAPE_VFP_DP, 0xeeb00bc0, THOP_CUSTOM_vfp_arith2_emit});
+
+/* VSQRT.F32 / VSQRT.F64 (VFPv5): the VNEG encoding with the sqrt bit set. */
+TH_TABLE(TH_VSQRT_F_SP, "vsqrt.f32", {THOP_SHAPE_VFP_SP, 0xeeb10ac0, THOP_CUSTOM_vfp_arith2_emit});
+TH_TABLE(TH_VSQRT_F_DP, "vsqrt.f64", {THOP_SHAPE_VFP_DP, 0xeeb10bc0, THOP_CUSTOM_vfp_arith2_emit});
+
 /* VCMP.F32 / VCMP.F64 */
 TH_TABLE(TH_VCMP_F_SP, "vcmp.f32", {THOP_SHAPE_VFP_SP, 0xeeb40a40, THOP_CUSTOM_vfp_arith2_emit});
 TH_TABLE(TH_VCMP_F_DP, "vcmp.f64", {THOP_SHAPE_VFP_DP, 0xeeb40b40, THOP_CUSTOM_vfp_arith2_emit});
@@ -402,6 +412,20 @@ thumb_opcode th_vneg_f(uint32_t vd, uint32_t vm, uint32_t sz)
   if (sz == 0)
     return thop_emit_table(&TH_VNEG_F_SP, (thop_args){.rd = vd, .rm = vm});
   return thop_emit_table(&TH_VNEG_F_DP, (thop_args){.rd = vd, .rm = vm});
+}
+
+thumb_opcode th_vabs_f(uint32_t vd, uint32_t vm, uint32_t sz)
+{
+  if (sz == 0)
+    return thop_emit_table(&TH_VABS_F_SP, (thop_args){.rd = vd, .rm = vm});
+  return thop_emit_table(&TH_VABS_F_DP, (thop_args){.rd = vd, .rm = vm});
+}
+
+thumb_opcode th_vsqrt_f(uint32_t vd, uint32_t vm, uint32_t sz)
+{
+  if (sz == 0)
+    return thop_emit_table(&TH_VSQRT_F_SP, (thop_args){.rd = vd, .rm = vm});
+  return thop_emit_table(&TH_VSQRT_F_DP, (thop_args){.rd = vd, .rm = vm});
 }
 
 thumb_opcode th_vcmp_f(uint32_t vd, uint32_t vm, uint32_t sz, int is_signalling)

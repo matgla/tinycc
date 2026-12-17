@@ -86,3 +86,9 @@ TH_DSP_DEF(SXTB16, "sxtb16", EXTEND16, 0xfa2ff080)
 TH_DSP_DEF(SXTAB16, "sxtab16", EXTADD16, 0xfa20f080)
 TH_DSP_DEF(UXTB16, "uxtb16", EXTEND16, 0xfa3ff080)
 TH_DSP_DEF(UXTAB16, "uxtab16", EXTADD16, 0xfa30f080)
+/* the word / halfword extend-and-add siblings: Rd = Rn +/- extend-and-add of
+ * Rm (byte or halfword, signed or unsigned), optional ROR #0/8/16/24. */
+TH_DSP_DEF(SXTAH, "sxtah", EXTADD16, 0xfa00f080)
+TH_DSP_DEF(UXTAH, "uxtah", EXTADD16, 0xfa10f080)
+TH_DSP_DEF(SXTAB, "sxtab", EXTADD16, 0xfa40f080)
+TH_DSP_DEF(UXTAB, "uxtab", EXTADD16, 0xfa50f080)

@@ -26,7 +26,7 @@
 /* ═══════════════════════════════════════════════════════════════════
  *  Bitfield / saturation — shared 32-bit shapes
  *
- *  BFX instructions (bfc, bfi, sbfx) share a common skeleton:
+ *  BFX instructions (bfc, bfi, sbfx, ubfx) share a common skeleton:
  *    - rd in bits [11:8], rn in bits [19:16]
  *    - lsb is split into imm3[14:12] and imm2[7:6] by the engine
  *    - the 5-bit payload (msb / width-1 / sat_imm) is passed as imm2
@@ -49,6 +49,7 @@
 TH_TABLE(TH_BFC, "bfc", V_BFX(0xf36f0000));
 TH_TABLE(TH_BFI, "bfi", V_BFX(0xf3600000));
 TH_TABLE(TH_SBFX, "sbfx", V_BFX(0xf3400000));
+TH_TABLE(TH_UBFX, "ubfx", V_BFX(0xf3c00000));
 TH_TABLE(TH_SSAT, "ssat", V_SSAT_LSL(0xf3000000), V_SSAT_ASR(0xf3200000));
 TH_TABLE(TH_USAT, "usat", V_USAT_LSL(0xf3800000), V_USAT_ASR(0xf3a00000));
 
@@ -69,6 +70,11 @@ thumb_opcode th_bfi(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width)
 thumb_opcode th_sbfx(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width)
 {
   return thop_emit_table(&TH_SBFX, (thop_args){.rd = rd, .rn = rn, .imm = lsb, .imm2 = width - 1});
+}
+
+thumb_opcode th_ubfx(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width)
+{
+  return thop_emit_table(&TH_UBFX, (thop_args){.rd = rd, .rn = rn, .imm = lsb, .imm2 = width - 1});
 }
 
 thumb_opcode th_ssat(uint32_t rd, uint32_t imm, uint32_t rn, thumb_shift shift)

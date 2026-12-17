@@ -2702,6 +2702,7 @@ TEST_FILES = [
     ("1037_abi_arg_align256.c", 0),
     ("1016_asm_sym_minus_dot_pcrel.c", 0),
     ("1017_asm_plus_branch_drops_pcrel.c", 0),
+    ("1016_asm_ubfx_uxtab_mnemonics.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3278,6 +3279,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1018_vcmpe_signalling.c", 0),
     ("1019_atomic_fetch_ptr.c", 0),
     ("1016_asm_vcvt_half_fixed.c", 0),
+    ("1016_asm_vldr_vstr_vabs_vsqrt.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

@@ -3445,6 +3445,60 @@ static thumb_opcode thumb_vldmstm_opcode(TCCState *s1, int token)
   return th_vldmstm(load, db, ops[0].reg, writeback, ops[1].regset, ops[1].type == OP_VREGSETD32);
 }
 
+/* vldr / vstr Sd|Dd, [Rn{, #±imm}] -- the immediate is a multiple of 4 and
+ * |imm| <= 1020 (th_vldr / th_vstr pre-scale it into imm8).  Size comes from
+ * the register: s -> single (f32), d -> double (f64); an explicit .f32/.f64
+ * suffix is accepted and ignored.  The "=label" / PC-relative forms of GNU as
+ * are not implemented (the report lists them as optional). */
+static thumb_opcode thumb_vldr_vstr_opcode(TCCState *s1, int is_load)
+{
+  // Skip suffix tokens if present (e.g., "vldr.f32" splits into "vldr", ".", "f32")
+  if (tok == '.')
+  {
+    next(); // skip the dot
+    next(); // skip the suffix
+  }
+
+  Operand vd_op = {}, rn_op = {}, imm_op = {};
+  parse_operand(s1, &vd_op);
+  if (vd_op.type != OP_VREG32 && vd_op.type != OP_VREG64)
+    expect("VFP s or d register");
+  if (tok != ',')
+    expect("comma after the VFP register");
+  next();
+  if (tok != '[')
+    expect("'[' (vldr/vstr take [Rn{, #imm}])");
+  skip('[');
+  parse_operand(s1, &rn_op);
+  if (!thumb_operand_is_register(rn_op.type) || rn_op.reg == R_PC)
+    expect("base register");
+
+  int32_t offset = 0;
+  if (tok == ',')
+  {
+    next();
+    int neg = 0;
+    if (tok == '-')
+    {
+      neg = 1;
+      next();
+    }
+    else if (tok == '+')
+      next();
+    parse_operand(s1, &imm_op);
+    if (!thumb_operand_is_immediate(imm_op.type) || imm_op.e.sym != NULL)
+      expect("constant offset");
+    offset = neg ? -(int32_t)imm_op.e.v : (int32_t)imm_op.e.v;
+    if (offset % 4 != 0 || offset < -1020 || offset > 1020)
+      tcc_error("vldr/vstr offset %d is not a multiple of 4 in [-1020, 1020]", offset);
+  }
+  skip(']');
+
+  uint32_t is_double = vd_op.type == OP_VREG64;
+  return is_load ? th_vldr(vd_op.reg, rn_op.reg, offset, is_double)
+                 : th_vstr(vd_op.reg, rn_op.reg, offset, is_double);
+}
+
 static uint32_t thumb_vfp_size_from_token_str(const char *token_str)
 {
   return (token_str && strstr(token_str, ".f64")) ? 1 : 0;
@@ -3472,7 +3526,8 @@ static thumb_opcode thumb_vfp_arith_opcode(TCCState *s1, int token, const char *
   Operand ops[3] = {};
   const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
   const uint32_t sz = thumb_vfp_size_from_token_str(orig_token_str);
-  const bool is_unary = (orig_token_str && strncmp(orig_token_str, "vneg", 4) == 0);
+  const bool is_unary = (orig_token_str && (strncmp(orig_token_str, "vneg", 4) == 0 || strncmp(orig_token_str, "vabs", 4) == 0 ||
+                                            strncmp(orig_token_str, "vsqrt", 4) == 0));
   const int needed = is_unary ? 2 : 3;
 
   if (nb_ops != needed)
@@ -3497,6 +3552,10 @@ static thumb_opcode thumb_vfp_arith_opcode(TCCState *s1, int token, const char *
     return th_vdiv_f(ops[0].reg, ops[1].reg, ops[2].reg, sz);
   if (orig_token_str && strncmp(orig_token_str, "vneg", 4) == 0)
     return th_vneg_f(ops[0].reg, ops[1].reg, sz);
+  if (orig_token_str && strncmp(orig_token_str, "vabs", 4) == 0)
+    return th_vabs_f(ops[0].reg, ops[1].reg, sz);
+  if (orig_token_str && strncmp(orig_token_str, "vsqrt", 4) == 0)
+    return th_vsqrt_f(ops[0].reg, ops[1].reg, sz);
 
   tcc_error("unsupported VFP instruction '%s'", orig_token_str ? orig_token_str : "(null)");
   return (thumb_opcode){0, 0};
@@ -4024,6 +4083,8 @@ static thumb_opcode thumb_bitmanipulation_opcode(TCCState *s1, int token)
     return th_bfi(ops[0].reg, ops[1].reg, ops[2].e.v, ops[3].e.v);
   case TOK_ASM_sbfx:
     return th_sbfx(ops[0].reg, ops[1].reg, ops[2].e.v, ops[3].e.v);
+  case TOK_ASM_ubfx:
+    return th_ubfx(ops[0].reg, ops[1].reg, ops[2].e.v, ops[3].e.v);
   }
   return (thumb_opcode){0, 0};
 }
@@ -4793,9 +4854,15 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   }
   if (strncmp(orig_token_str, "vadd", 4) == 0 || strncmp(orig_token_str, "vsub", 4) == 0 ||
       strncmp(orig_token_str, "vmul", 4) == 0 || strncmp(orig_token_str, "vdiv", 4) == 0 ||
-      strncmp(orig_token_str, "vneg", 4) == 0)
+      strncmp(orig_token_str, "vneg", 4) == 0 || strncmp(orig_token_str, "vabs", 4) == 0 ||
+      strncmp(orig_token_str, "vsqrt", 4) == 0)
   {
     thumb_emit_opcode(thumb_vfp_arith_opcode(s1, token, orig_token_str));
+    return;
+  }
+  if (strncmp(orig_token_str, "vldr", 4) == 0 || strncmp(orig_token_str, "vstr", 4) == 0)
+  {
+    thumb_emit_opcode(thumb_vldr_vstr_opcode(s1, strncmp(orig_token_str, "vldr", 4) == 0));
     return;
   }
   if (strncmp(orig_token_str, "vcmp", 4) == 0)
@@ -4898,6 +4965,7 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     return thumb_emit_opcode(thumb_data_shift_opcode(s1, token));
   case TOK_ASM_bfi:
   case TOK_ASM_sbfx:
+  case TOK_ASM_ubfx:
     return thumb_emit_opcode(thumb_bitmanipulation_opcode(s1, token));
   case TOK_ASM_clrex:
     return thumb_emit_opcode(th_clrex());
