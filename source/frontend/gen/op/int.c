@@ -348,6 +348,8 @@ void gen_opic(int op)
                   (nocode_wanted && r == (VT_LOCAL | VT_LVAL) && (vtop[-1].type.t & VT_BTYPE) == VT_PTR)))
     {
       /* symbol + constant case */
+      if (PTR_SIZE == 4 && t2 != VT_LLONG && (vtop[-1].type.t & VT_BTYPE) == VT_PTR)
+        l2 = (int32_t)l2;
       if (op == '-')
         l2 = -l2;
       l2 += vtop[-1].c.i;

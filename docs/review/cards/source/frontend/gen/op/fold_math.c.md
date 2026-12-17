@@ -66,26 +66,6 @@
 
 **Open.**  Backward-goto gap is real in the code (fact stale on the 2nd trip) but observable only as a missing fortify abort on an overflowing (invalid) program. Const objects with a later write via cast not tried.
 
-## `objsize_vreg_facts_switch_ir`
-
-- hash: 80ab58e2d8
-- status: draft
-- report: objsize-vreg-facts-survive-ir-free.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Clears the vreg fact table when the IR state pointer differs from the last one seen.
-
-**Needs.**
-1. A new IR state never has the address of a freed one that was the last seen.
-
-**Checked by.**
-1. NOTHING (known open report).
-
-**Tried.**  Not reproduced: open report.
-
-**Open.**  nothing beyond the report.
-
 ## `objsize_vreg_fact_find`
 
 - hash: 414dee1fee

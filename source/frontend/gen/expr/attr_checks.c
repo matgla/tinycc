@@ -342,14 +342,14 @@ static struct
      for its result (res_at, res_sv) */
   struct FmtArms
   {
-    unsigned char n, nonlit; /* nonlit: an arm that is no literal */
-    char *s[8];
+    int n, cap;
+    unsigned char nonlit; /* nonlit: an arm that is no literal */
+    char **s;
   } res;
   SValue *res_at;
   SValue res_sv;
 } fmt_cap;
 typedef struct FmtArms FmtArms;
-#define FMT_ARMS_MAX 8
 #define FMT_COND_DEPTH 16
 /* the conditionals being parsed inside a format argument */
 static FmtArms fmt_arms_pool[FMT_COND_DEPTH];
@@ -671,7 +671,7 @@ typedef struct FmtRun
   const FmtArgRec *args;
   int kind, first, nargs, pos, line, end_line, fmt_line;
   /* the conversion (or '*') checked now */
-  int cur_start, cur_len, cur_star, cur_conv, cur_cls, cur_lm;
+  int cur_start, cur_len, cur_star, cur_conv, cur_cls, cur_lm, cur_m;
   /* `%N$` operands: -1 not known yet, 1 every one numbered, 0 none */
   int dollar, dollar_max, seq;
   unsigned char *used; /* by number: the arguments a `$` names */
@@ -723,7 +723,16 @@ static int fmt_dollar(FmtRun *r, const char **pp, int needed)
     memset(r->used + r->used_cap, 0, cap - r->used_cap);
     r->used_cap = cap;
   }
-  r->used[n - 1] = 1;
+  if (r->kind == ATTR_FMT_SCANF && r->used[n - 1])
+  {
+    if (r->used[n - 1] == 1)
+    {
+      attr_warn(ATTR_OPT(warn_format), r->fmt_line, "format argument %d used more than once in scanf format", n);
+      r->used[n - 1] = 2;
+    }
+  }
+  else
+    r->used[n - 1] = 1;
   if (n > r->dollar_max)
     r->dollar_max = n;
   return n;
@@ -772,7 +781,7 @@ static void fmt_use(FmtRun *r, int k, int star)
 static int fmt_directive(FmtRun *r)
 {
   const char *p = r->fmt + r->pos, *start;
-  int main_n, nstar = 0, star_n[2], suppress = 0, lm = LM_NONE, cls, i;
+  int main_n, nstar = 0, star_n[2], suppress = 0, m = 0, lm = LM_NONE, cls, i;
   while (*p && *p != '%')
     p++;
   if (!*p)
@@ -848,8 +857,8 @@ static int fmt_directive(FmtRun *r)
       suppress = 1, p++;
     while (*p >= '0' && *p <= '9')
       p++;
-    if (*p == 'm') /* allocate: char ** */
-      p++;
+    if (*p == 'm') /* allocate: char ** / wchar_t ** */
+      m = 1, p++;
   }
   switch (r->kind == ATTR_FMT_STRFMON ? 0 : *p)
   {
@@ -904,6 +913,11 @@ static int fmt_directive(FmtRun *r)
       goto stop;
     }
   }
+  if (r->kind == ATTR_FMT_SCANF)
+  {
+    if (m && cls != 's')
+      attr_warn(ATTR_OPT(warn_format), r->line, "'m' flag used with '%%%c' in scanf format", *p);
+  }
   if (cls == 'n' && r->kind == ATTR_FMT_PRINTF)
     attr_warn(ATTR_OPT(warn_format_n), r->line, "'%%n' in format writes through its argument");
   r->pos = p + 1 - r->fmt;
@@ -912,6 +926,7 @@ static int fmt_directive(FmtRun *r)
   r->cur_conv = *p;
   r->cur_cls = cls;
   r->cur_lm = lm;
+  r->cur_m = m;
   for (i = 0; i < nstar; i++)
     fmt_use(r, star_n[i] ? star_n[i] : ++r->seq, 1);
   if (cls == 'm' || suppress)
@@ -1022,16 +1037,19 @@ static void fmt_expected(FmtRun *fc, char *buf, int size)
   case 'u':
     if (fc->kind == ATTR_FMT_PRINTF && (lm == LM_HH || lm == LM_H))
       lm = LM_NONE; /* promoted */
-    if (fc->kind == ATTR_FMT_PRINTF && fc->cur_conv == 'n')
-      star = " *";
     snprintf(buf, size, "%s%s", fmt_int_name(lm, cls == 'u'), star);
     return;
   case 'c':
     pstrcpy(buf, size, lm == LM_L || fc->cur_conv == 'C' ? "wint_t" : "int");
     return;
   case 's':
-    pstrcpy(buf, size, lm == LM_L || fc->cur_conv == 'S' ? "wchar_t *" : "char *");
+  {
+    const char *w = (lm == LM_L || fc->cur_conv == 'S' || (fc->kind == ATTR_FMT_SCANF && fc->cur_conv == 'C'))
+                        ? "wchar_t"
+                        : "char";
+    snprintf(buf, size, "%s %s", w, fc->cur_m ? "**" : "*");
     return;
+  }
   case 'p':
     pstrcpy(buf, size, fc->kind == ATTR_FMT_SCANF ? "void **" : "void *");
     return;
@@ -1062,6 +1080,11 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
 {
   int t = type->t, bt = t & VT_BTYPE, cls = fc->cur_cls, lm = fc->cur_lm;
   int is_ptr = bt == VT_PTR || bt == VT_FUNC;
+#ifdef TCC_TARGET_PE
+  const int wchar_bt = VT_SHORT;
+#else
+  const int wchar_bt = VT_INT;
+#endif
   CType *pt = bt == VT_PTR ? pointed_type(type) : NULL;
 
   if (fc->kind == ATTR_FMT_STRFMON)
@@ -1087,14 +1110,14 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
     {
     case 'd':
     case 'u':
-      if (fc->cur_conv == 'n')
-        goto int_pointer;
       return fmt_int_match(t, lm == LM_HH || lm == LM_H ? VT_INT : fmt_lm_int(lm));
+    case 'n':
+      goto int_pointer;
     case 'c':
       return fmt_int_match(t, VT_INT);
     case 's':
       if (lm == LM_L || fc->cur_conv == 'S')
-        return is_ptr;
+        return pt && fmt_int_match(pt->t, wchar_bt);
       return pt && (pt->t & VT_BTYPE) == VT_BYTE;
     case 'p':
       return is_ptr;
@@ -1115,9 +1138,15 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
         return (pt->t & VT_BTYPE) == VT_BYTE;
       return fmt_int_match(pt->t, fmt_lm_int(lm));
     case 's':
+      if (fc->cur_m)
+      {
+        if (!pt || (pt->t & VT_BTYPE) != VT_PTR)
+          return 0;
+        pt = pointed_type(pt);
+      }
       if (lm == LM_L || fc->cur_conv == 'S' || fc->cur_conv == 'C')
-        return is_ptr;
-      return pt && ((pt->t & VT_BTYPE) == VT_BYTE || (pt->t & VT_BTYPE) == VT_PTR);
+        return pt && fmt_int_match(pt->t, wchar_bt);
+      return pt && (pt->t & VT_BTYPE) == VT_BYTE;
     case 'p':
       return pt && (pt->t & VT_BTYPE) == VT_PTR;
     case 'f':
@@ -1157,7 +1186,19 @@ static void fmt_arms_free(FmtArms *a)
 {
   for (int i = 0; i < a->n; i++)
     tcc_free(a->s[i]);
-  a->n = a->nonlit = 0;
+  tcc_free(a->s);
+  a->s = NULL;
+  a->n = a->cap = a->nonlit = 0;
+}
+
+static void fmt_arms_push(FmtArms *a, char *str)
+{
+  if (a->n >= a->cap)
+  {
+    a->cap = a->cap ? a->cap * 2 : 8;
+    a->s = tcc_realloc(a->s, a->cap * sizeof *a->s);
+  }
+  a->s[a->n++] = str;
 }
 
 /* no conditional open (error recovery, a new unit) */
@@ -1191,16 +1232,15 @@ void attr_format_cond_arm(void *arms, int live)
   if (fmt_vtop_cond())
   {
     for (int i = 0; i < fmt_cap.res.n; i++)
-      if (a->n < FMT_ARMS_MAX)
-        a->s[a->n++] = fmt_cap.res.s[i];
-      else
-        tcc_free(fmt_cap.res.s[i]), a->nonlit = 1;
+      fmt_arms_push(a, fmt_cap.res.s[i]);
     a->nonlit |= fmt_cap.res.nonlit;
-    fmt_cap.res.n = fmt_cap.res.nonlit = 0;
+    tcc_free(fmt_cap.res.s);
+    fmt_cap.res.s = NULL;
+    fmt_cap.res.n = fmt_cap.res.cap = fmt_cap.res.nonlit = 0;
     fmt_cap.res_at = NULL;
   }
-  else if (fmt_vtop_literal() && a->n < FMT_ARMS_MAX)
-    a->s[a->n++] = tcc_strdup(fmt_cap.str.data ? fmt_cap.str.data : "");
+  else if (fmt_vtop_literal())
+    fmt_arms_push(a, tcc_strdup(fmt_cap.str.data ? fmt_cap.str.data : ""));
   else
     a->nonlit = 1;
   fmt_cap.fa_at = NULL;
@@ -1215,7 +1255,8 @@ void attr_format_cond_end(void *arms)
   fmt_arms_depth--;
   fmt_arms_free(&fmt_cap.res);
   fmt_cap.res = *a;
-  a->n = 0;
+  a->s = NULL;
+  a->n = a->cap = 0;
   fmt_cap.res_at = vtop;
   fmt_cap.res_sv = *vtop;
 }
@@ -1247,9 +1288,11 @@ void attr_format_arg(FmtCheck *fc, int argno)
         fc->fmts = tcc_malloc(fmt_cap.res.n * sizeof *fc->fmts);
         memcpy(fc->fmts, fmt_cap.res.s, fmt_cap.res.n * sizeof *fc->fmts);
       }
+      tcc_free(fmt_cap.res.s);
+      fmt_cap.res.s = NULL;
       fc->nfmts = fmt_cap.res.n;
       fc->nonliteral = fmt_cap.res.nonlit;
-      fmt_cap.res.n = fmt_cap.res.nonlit = 0;
+      fmt_cap.res.n = fmt_cap.res.cap = fmt_cap.res.nonlit = 0;
     }
     else if (fmt_vtop_literal())
     {

@@ -936,6 +936,11 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
   if (!(flags & DIF_SIZE_ONLY) && c - corig < al && !(type->t & VT_BITFIELD))
   {
     decl_design_delrels(p->sec, c, elem_size * nb_elems);
+    if (p->sec && !NOSTATIC_WANTED)
+    {
+      init_assert(p, c + elem_size * nb_elems);
+      memset(p->sec->data + c, 0, (size_t)elem_size * nb_elems);
+    }
     flags &= ~DIF_CLEAR; /* mark stack dirty too */
   }
 
@@ -1151,18 +1156,10 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
     }
 
     /* XXX: make code faster ? */
+    /* Compound literals pass as anon symbols; ignore pointer types (e.g.
+       char *p = "string") which use the same representation. */
     if ((vtop->r & (VT_SYM | VT_CONST)) == (VT_SYM | VT_CONST) && vtop->sym->v >= SYM_FIRST_ANOM &&
-        /* XXX This rejects compound literals like
-           '(void *){ptr}'.  The problem is that '&sym' is
-           represented the same way, which would be ruled out
-           by the SYM_FIRST_ANOM check above, but also '"string"'
-           in 'char *p = "string"' is represented the same
-           with the type being VT_PTR and the symbol being an
-           anonymous one.  That is, there's no difference in vtop
-           between '(void *){x}' and '&(void *){x}'.  Ignore
-           pointer typed entities here.  Hopefully no real code
-           will ever use compound literals with scalar type.  */
-        (vtop->type.t & VT_BTYPE) != VT_PTR)
+        !(type->t & VT_BITFIELD) && (vtop->type.t & VT_BTYPE) != VT_PTR)
     {
       /* These come from compound literals, memcpy stuff over.  */
       Section *ssec;
@@ -1204,6 +1201,18 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
       {
         int bit_pos, bit_size, bits, n;
         unsigned char *p, v, m;
+        if ((vtop->r & (VT_SYM | VT_CONST)) == (VT_SYM | VT_CONST) && vtop->sym->v >= SYM_FIRST_ANOM &&
+            (vtop->type.t & VT_BTYPE) != VT_PTR)
+        {
+          ElfSym *esym = elfsym(vtop->sym);
+          Section *ssec = tcc_state->sections[esym->st_shndx];
+          unsigned long base = esym->st_value + (int)vtop->c.i;
+          long avail = (long)esym->st_size - (long)vtop->c.i;
+          int nbytes = avail > 0 ? (avail > (long)sizeof(val) ? (int)sizeof(val) : (int)avail) : 0;
+          val = 0;
+          if (nbytes > 0)
+            memcpy(&val, ssec->data + base, (size_t)nbytes);
+        }
         /* a big-endian scalar_storage_order unit: its bit position counts
            from the LSB of the swapped value */
         const Sym *bf = type->ref;

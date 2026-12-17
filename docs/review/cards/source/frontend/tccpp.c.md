@@ -954,28 +954,6 @@ none
 
 **Open.**  A directory name returns 2 instead of 0; not tried with the judge.
 
-## `pp_assertion_macro_defined`
-
-- hash: 22f06c1402
-- status: draft
-- report: pp-assertion-treated-as-macro.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Answers whether a predefined assertion value exists by looking for a macro NAME, __NAME__ or __NAME.
-
-**Needs.**
-1. the answer depends only on the predefined assertions, not on user macros
-2. buffer fits
-
-**Checked by.**
-1. NOTHING: define_find sees user macros (4120, 4131, 4136)
-2. 4123
-
-**Tried.**  Program out/a3.c (`#define __foo__ 1`, `#if #cpu(foo)`): tcc -O0 gives 6, expected 5: o0 hit.
-
-**Open.**  none
-
 ## `pp_assertion_value`
 
 - hash: 9c036519e8

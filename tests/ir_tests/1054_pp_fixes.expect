@@ -1,0 +1,7 @@
+assert=1
+sep=4
+elif=256
+uns=7
+skip=1
+lf=gen.y:10
+lm=s.c:300:301

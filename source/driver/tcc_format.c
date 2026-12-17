@@ -848,11 +848,29 @@ static void ft_mark_verbatim(FmtState *st)
       i = k - 1;
     } else if ((t->kind == FK_LCOM || t->kind == FK_BCOM) && ft_comment_says(st, i, "off")) {
       int from = ft_tok_end_line(st, i);
+      int last_v = -1;
       for (k = i + 1; k < st->ntoks; k++) {
-        if ((st->toks[k].kind == FK_LCOM || st->toks[k].kind == FK_BCOM) && ft_comment_says(st, k, "on"))
+        if ((st->toks[k].kind == FK_LCOM || st->toks[k].kind == FK_BCOM) && ft_comment_says(st, k, "on")) {
+          if (last_v >= 0 && st->toks[k].line <= ft_tok_end_line(st, last_v)) {
+            int end_line = ft_tok_end_line(st, last_v);
+            for (; k < st->ntoks && st->toks[k].line <= end_line; k++) {
+              if (ft_tok_end_line(st, k) > end_line)
+                end_line = ft_tok_end_line(st, k);
+              st->toks[k].verbatim = 2;
+              if ((st->toks[k].kind == FK_LCOM || st->toks[k].kind == FK_BCOM) && ft_comment_says(st, k, "off")) {
+                from = end_line;
+                last_v = k;
+                goto resume_off;
+              }
+            }
+          }
           break;
-        if (st->toks[k].line > from && !st->toks[k].verbatim)
+        }
+        if (st->toks[k].line > from && !st->toks[k].verbatim) {
           st->toks[k].verbatim = 2;
+          last_v = k;
+        }
+      resume_off:;
       }
       i = k - 1;
     }
@@ -1838,6 +1856,8 @@ static void ft_sig(FmtState *st, int i)
     ft_newline(st, brk == 2);
     ft_indent(st, indent);
   } else if (p >= 0) {
+    if (st->sink == &st->out && st->naligns > 0 && st->aligns[st->naligns - 1].line == st->out_line)
+      st->naligns--;
     if (st->prev_any != p)
       sp = t->gap > 0; /* after a comment: as written */
     else
@@ -2083,15 +2103,16 @@ static void ft_add_align(FmtState *st, int ws_start, int code_col, int src_col)
 static void ft_comment(FmtState *st, int i)
 {
   FmtTok *t = &st->toks[i];
-  int ends_line = i + 1 >= st->ntoks || st->toks[i + 1].nl > 0;
   int single = t->kind == FK_LCOM || !memchr(st->src + t->start, '\n', t->len);
   if (t->nl == 0 && st->prev_any >= 0) {
     /* trailing */
     int ws = st->sink->size, code_col = st->col;
     int sp = t->kind == FK_LCOM ? 1 : (t->gap > 0);
+    if (st->sink == &st->out && st->naligns > 0 && st->aligns[st->naligns - 1].line == st->out_line)
+      st->naligns--;
     if (sp)
       ft_putc(st->sink, ' '), st->col++;
-    if (ends_line && single && st->sink == &st->out)
+    if (single && st->sink == &st->out)
       ft_add_align(st, ws, code_col, t->col);
     ft_write_tok(st, i);
   } else {

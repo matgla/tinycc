@@ -1589,6 +1589,7 @@ typedef struct BufferedFile
   unsigned char sys;       /* found on a system include path (or next to such a header) */
   unsigned char pp_sys;    /* tcc -E: the sys of the last line marker written (flag 3) */
   unsigned char yasc_dir;  /* found through -iyasc (1), its #pragma yasc written by tcc -E (2) */
+  unsigned char bom_checked; /* 1 once initial UTF-8 BOM check ran at offset 0 */
   unsigned char unget[8];  /* what is put back before buffer[0]: next to it */
   unsigned char buffer[1]; /* extra size for CH_EOB char */
 } BufferedFile;
@@ -4120,6 +4121,7 @@ ST_FUNC int yasc_cfn_pp(TokenString *str);
 #define PARSE_FLAG_SPACES 0x0010        /* next() returns space tokens (for -E) */
 #define PARSE_FLAG_ACCEPT_STRAYS 0x0020 /* next() returns '\\' token */
 #define PARSE_FLAG_TOK_STR 0x0040       /* return parsed strings instead of TOK_PPSTR */
+#define PARSE_FLAG_NO_COMMENTS 0x0080   /* suppress block and line comments (:paste:) */
 
 /* isidnum_table flags: */
 #define IS_SPC 1

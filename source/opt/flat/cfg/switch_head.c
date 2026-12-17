@@ -161,6 +161,21 @@ int tcc_ir_opt_switch_head(TCCIRState *ir)
       for (int j = 0; tbl->targets && j < tbl->num_entries; j++)
         tbl->targets[j] = sh_map(b, d, e, tbl->targets[j]);
     }
+    /* Re-anchor any label resolving to `b` (the jump we are moving) onto the
+     * dispatch's first instruction `d` before sh_map() slides it to `b`. */
+    if (ir->label_count)
+    {
+      tcc_ir_label_sync(ir);
+      int d_orig = ir->compact_instructions[d].orig_index;
+      for (int l = 0; l < ir->label_count; l++)
+      {
+        if (ir->label_pos[IR_LABEL_WORDS * l + 1] == b)
+        {
+          ir->label_pos[IR_LABEL_WORDS * l + 1] = d;
+          ir->label_pos[IR_LABEL_WORDS * l + 2] = d_orig;
+        }
+      }
+    }
     /* A label's fallback index, should its anchor instruction go. */
     for (int l = 0; l < ir->label_count; l++)
       ir->label_pos[IR_LABEL_WORDS * l + 1] = sh_map(b, d, e, ir->label_pos[IR_LABEL_WORDS * l + 1]);
@@ -196,5 +211,7 @@ int tcc_ir_opt_switch_head(TCCIRState *ir)
     moved++;
   }
   ir->switch_heads_n = 0;
+  if (moved)
+    tcc_ir_asm_mark_targets(ir);
   return moved;
 }

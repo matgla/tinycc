@@ -4,7 +4,6 @@
 #include "../frontend/gen/expr/attr_checks.c"
 #undef ATTR_OPT
 #undef DEP_PENDING_MAX
-#undef FMT_ARMS_MAX
 #undef FMT_CALL_DEPTH
 #undef FMT_COND_DEPTH
 #include "../frontend/gen/expr/cond.c"

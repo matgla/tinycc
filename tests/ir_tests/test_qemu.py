@@ -2718,6 +2718,9 @@ TEST_FILES = [
     ("1051_c23_attrs_and_chk_builtins.c", 0),
     ("1052_complex_types_folds_and_cmps.c", 0),
     ("1053_codegen_label_addr_and_cmp_fold.c", 0),
+    ("1054_pp_fixes.c", 0),
+    ("1055_static_and_objsize_fixes.c", 0),
+    ("1056_switch_and_asm_goto_fixes.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -2729,6 +2732,7 @@ TEST_FILE_DEFINES = {
 # Per-test extra compiler flags (the dialect a test is written in), added to the -O level
 TEST_FILE_CFLAGS = {
     "1032_args_parser_group_c.c": "-Wl,--start-group,--end-group",
+    "1054_pp_fixes.c": "-std=c23",
     "bug_c23_va_start_one_arg.c": "-std=c23",
 }
 
@@ -3315,6 +3319,8 @@ HARD_FLOAT_TEST_FILES = [
     ("1051_c23_attrs_and_chk_builtins.c", 0),
     ("1052_complex_types_folds_and_cmps.c", 0),
     ("1053_codegen_label_addr_and_cmp_fold.c", 0),
+    ("1055_static_and_objsize_fixes.c", 0),
+    ("1056_switch_and_asm_goto_fixes.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

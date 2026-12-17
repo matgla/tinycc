@@ -1360,6 +1360,9 @@ typedef struct TCCIRState
    * otherwise.  Answers tcc_ir_vreg_has_single_use/_single_def/_multi_def and
    * tcc_ir_find_defining_instruction without a whole-function scan. */
   struct IRVregIndex *vreg_index;
+  void *objsize_vreg_facts;
+  int objsize_vreg_fact_count;
+  int objsize_vreg_fact_capacity;
 } TCCIRState;
 
 /* The constant temp VREG is rematerialized as (remat_kind 1). */

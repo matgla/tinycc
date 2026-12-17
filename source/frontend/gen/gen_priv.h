@@ -957,7 +957,8 @@ typedef struct FmtCheck
 {
   unsigned char kind, idx, first; /* ATTR_FMT_*, the format's argument, the first formatted (from 1) */
   unsigned char state;            /* 0 off, 1 before the format, 2 checking arguments, 3 a va_list */
-  unsigned char saved_armed, saved_seen, nonliteral, nfmts;
+  unsigned char saved_armed, saved_seen, nonliteral;
+  int nfmts;
   char **fmts;     /* the literal, or each arm of a conditional (`c ? "%d" : _("%s")`) */
   FmtArgRec *args; /* the arguments from `first` on */
   int nargs, fmt_line;
@@ -1139,6 +1140,7 @@ void gen_instrument_call(Sym *cur_func_sym, const char *hook_name);
 
 /* --- stmt/switch.c --- */
 int case_cmp(uint64_t a, uint64_t b);
+int switch_promoted_type(int t);
 void case_sort(struct switch_t *sw);
 void end_switch(void);
 int gcase(struct case_t **base, int len, int dsym);

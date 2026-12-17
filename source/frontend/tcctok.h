@@ -99,6 +99,8 @@ DEF(TOK_INCLUDE_NEXT, "include_next")
 DEF(TOK_IFDEF, "ifdef")
 DEF(TOK_IFNDEF, "ifndef")
 DEF(TOK_ELIF, "elif")
+DEF(TOK_ELIFDEF, "elifdef")
+DEF(TOK_ELIFNDEF, "elifndef")
 DEF(TOK_ENDIF, "endif")
 DEF(TOK_DEFINED, "defined")
 /* C23 spells _Static_assert as static_assert; an identifier before C23 */
