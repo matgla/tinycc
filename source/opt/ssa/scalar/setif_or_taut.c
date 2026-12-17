@@ -63,46 +63,7 @@ static int so_cond_is_unsigned(int tok)
   return (tok == 0x92 || tok == 0x93 || tok == 0x96 || tok == 0x97);
 }
 
-/* Whether any instruction directly writes vr (as a non-lval dest). */
-static int so_vreg_ever_written(TCCIRState *ir, int32_t vr)
-{
-  int n = ir->next_instruction_index;
-  for (int i = 0; i < n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
-      continue;
-    /* A PARAM written as itself is a STACKOFF lvalue: a write all the same. */
-    IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_get_vreg(d) == vr && irop_dest_defines_vreg(d))
-      return 1;
-  }
-  return 0;
-}
-
-/* A compared operand that holds ONE value across the OR'd SETIFs (else the
- * mask-union tautology is unsound): a single-def TEMP (SSA value), or a PARAM
- * never written and whose address is never taken (a constant input).  A VAR is
- * memory, and a multi-def TEMP (regalloc-fallback reuse) can vary — both rejected. */
-static int so_stable(IRSSAOptCtx *ctx, int32_t vr)
-{
-  int ty = TCCIR_DECODE_VREG_TYPE(vr);
-  if (ty == TCCIR_VREG_TYPE_TEMP)
-  {
-    IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
-    return vi && vi->def_count <= 1;
-  }
-  if (ty == TCCIR_VREG_TYPE_PARAM)
-  {
-    TCCIRState *ir = ctx->ir;
-    int n = ir->next_instruction_index;
-    return !so_vreg_ever_written(ir, vr) &&
-           !ir_opt_vreg_address_taken_between(ir, vr, -1, n);
-  }
-  return 0;
-}
-
-/* Snapshot a CMP operand: plain immediate, or a single-valued vreg (so_stable). */
+/* Snapshot a CMP operand: plain immediate, or a single-valued vreg. */
 static int so_snapshot(IRSSAOptCtx *ctx, IROperand op, int32_t *out_vr, int64_t *out_imm)
 {
   if (irop_is_plain_imm(op))
@@ -112,7 +73,7 @@ static int so_snapshot(IRSSAOptCtx *ctx, IROperand op, int32_t *out_vr, int64_t 
     return 1;
   }
   int32_t vr = irop_get_vreg(op);
-  if (vr < 0 || op.is_lval || irop_is_sym(op) || !so_stable(ctx, vr))
+  if (vr < 0 || op.is_lval || irop_is_sym(op) || !ssa_opt_vreg_is_stable(ctx, vr))
     return 0;
   *out_vr = vr;
   *out_imm = 0;

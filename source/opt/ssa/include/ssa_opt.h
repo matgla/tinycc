@@ -129,6 +129,9 @@ int ssa_opt_run_gens(IRSSAOptCtx *ctx, const IRSSAOptGen *gens, int count);
  * ============================================================================ */
 
 IRSSAVregInfo *ssa_opt_vinfo(IRSSAOptCtx *ctx, int32_t vreg);
+/* Non-zero if `vr` holds one value across the function: a single-def (or
+ * zero-def) TEMP, or a PARAM never directly written and never address-taken. */
+int ssa_opt_vreg_is_stable(IRSSAOptCtx *ctx, int32_t vr);
 void ssa_opt_vinfo_grow(IRSSAOptCtx *ctx, int new_cap);
 void ssa_opt_add_use_instr(IRSSAVregInfo *vi, int instr_idx);
 void ssa_opt_add_use_phi(IRSSAVregInfo *vi, int block, int slot);

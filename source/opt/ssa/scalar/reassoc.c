@@ -15,6 +15,7 @@
 #include "opt_dsl_ssa.h"
 #include "opt/ssa/reassoc.h"
 #include "opt/ssa/ssa_opt_helpers.h"
+#include "opt_inst_combine.h"
 
 /* ============================================================================
  * Reassociation: reorder associative/commutative operations so that constant
@@ -381,29 +382,20 @@ static int reassoc_addsub_dispatch(IRSSAOptCtx *ctx, int i)
   return opt_dsl_dispatch_reassoc_addr_chain(ctx, i);
 }
 
-/* ADD tries the cancel pattern first, then the generic constant merge. */
-static int reassoc_add_dispatch(IRSSAOptCtx *ctx, int i)
-{
-  int r = opt_dsl_dispatch_reassoc_add_cancel(ctx, i);
-  if (r)
-    return r;
-  return reassoc_addsub_dispatch(ctx, i);
-}
-
-static const IRSSAOptGen reassoc_gens[] = {
-  { TCCIR_OP_ADD, reassoc_add_dispatch,         "reassoc_add" },
-  { TCCIR_OP_SUB, reassoc_addsub_dispatch,      "reassoc_sub" },
-  { TCCIR_OP_MUL, opt_dsl_dispatch_reassoc_bin, "reassoc_mul" },
-  { TCCIR_OP_AND, opt_dsl_dispatch_reassoc_bin, "reassoc_and" },
-  { TCCIR_OP_OR,  opt_dsl_dispatch_reassoc_bin, "reassoc_or" },
-  { TCCIR_OP_XOR, opt_dsl_dispatch_reassoc_bin, "reassoc_xor" },
-  { TCCIR_OP_SHL, opt_dsl_dispatch_reassoc_bin, "reassoc_shl" },
-  { TCCIR_OP_SHR, opt_dsl_dispatch_reassoc_bin, "reassoc_shr" },
-  { TCCIR_OP_SAR, opt_dsl_dispatch_reassoc_bin, "reassoc_sar" },
-  { TCCIR_OP_ROR, opt_dsl_dispatch_reassoc_bin, "reassoc_ror" },
-};
-
 int ssa_opt_reassoc(IRSSAOptCtx *ctx)
 {
-  return ssa_opt_run_gens(ctx, reassoc_gens, OPT_DSL_TABLE_COUNT(reassoc_gens));
+  OPT_SSA_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_ADD: {
+      int r = opt_dsl_dispatch_reassoc_add_cancel(ctx, i);
+      _comb_changes += r ? r : reassoc_addsub_dispatch(ctx, i);
+      break;
+    }
+    case TCCIR_OP_SUB:
+      _comb_changes += reassoc_addsub_dispatch(ctx, i);
+      break;
+    case TCCIR_OP_MUL: case TCCIR_OP_AND: case TCCIR_OP_OR: case TCCIR_OP_XOR:
+    case TCCIR_OP_SHL: case TCCIR_OP_SHR: case TCCIR_OP_SAR: case TCCIR_OP_ROR:
+      _comb_changes += opt_dsl_dispatch_reassoc_bin(ctx, i);
+      break;
+  );
 }

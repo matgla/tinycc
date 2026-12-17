@@ -18,6 +18,7 @@
 #include "opt_xform.h"
 #include "opt_utils.h"
 #include "opt_range.h"
+#include "opt_inst_combine.h"
 
 /* 32-bit immediate, inline (IMM32) or pooled (I64 tag on a non-64-bit operand);
  * pool constants keep only their low 32 bits — exact for 32-bit arithmetic. */
@@ -569,52 +570,44 @@ static int fold_bitcomp_inner_matches(IROperand xs1, IROperand xs2, IROperand a)
          irop_get_vreg(x_inner) == irop_get_vreg(a);
 }
 
-/* a | (a ^ -1) = -1;  a & (a ^ -1) = 0.  Same-block defs only — keeps the
- * fold safe under control-flow joins (mirrors try_resolve_const_vreg).
- * A fused barrel shift on either instruction breaks the identity — the real
- * operand is `(src2 SHIFT #n)`, so `a | ((a ^ -1) LSL #n)` is not -1. */
-OPT_GEN_SSA(fold_bitcomp_src2, -1) {
-  MATCH();
-  BIND(dest);
-  BIND(src1);
-  BIND(src2);
-  PAIR(.link = IR_PAIR_DEF_OF_SRC2, .op = TCCIR_OP_XOR);
-  PBIND(src1);
-  PBIND(src2);
-  GUARD(
-    when(q->op == TCCIR_OP_OR || q->op == TCCIR_OP_AND);
-    and(src1.tag == IROP_TAG_VREG && !src1.is_lval && irop_get_vreg(src1) >= 0);
-    and(pvi->def_count == 1);
-    and_not(tcc_ir_barrel_shift_at(ir, q));
-    and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
-    and(ctx->cfg && ctx->cfg->instr_to_block[pidx] == ctx->cfg->instr_to_block[i]);
-    and(fold_bitcomp_inner_matches(psrc1, psrc2, src1)));
-  opt_dsl_drop_use(ctx, &src1, i);
-  opt_dsl_drop_use(ctx, &src2, i);
+static int fold_bitcomp_arm(IRSSAOptCtx *ctx, int i, uint8_t link,
+                            IROperand pair_src, IROperand other_src)
+{
+  TCCIRState *ir = ctx->ir;
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  if (other_src.tag != IROP_TAG_VREG || other_src.is_lval || irop_get_vreg(other_src) < 0)
+    return 0;
+  IRSSAVregInfo *pvi = opt_dsl_pair_find(ctx, i, (IROptPairSpec){ .link = link, .op = TCCIR_OP_XOR });
+  if (!pvi || pvi->def_count != 1)
+    return 0;
+  int pidx = pvi->def_instr;
+  IRQuadCompact *pq = &ir->compact_instructions[pidx];
+  if (tcc_ir_barrel_shift_at(ir, q) || tcc_ir_barrel_shift_at(ir, pq))
+    return 0;
+  if (!ctx->cfg || ctx->cfg->instr_to_block[pidx] != ctx->cfg->instr_to_block[i])
+    return 0;
+  IROperand psrc1 = tcc_ir_op_get_src1(ir, pq);
+  IROperand psrc2 = tcc_ir_op_get_src2(ir, pq);
+  if (!fold_bitcomp_inner_matches(psrc1, psrc2, other_src))
+    return 0;
+  IROperand dest = tcc_ir_op_get_dest(ir, q);
+  opt_dsl_drop_use(ctx, &other_src, i);
+  opt_dsl_drop_use(ctx, &pair_src, i);
   int32_t v = (q->op == TCCIR_OP_OR) ? -1 : 0;
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(v, dest.btype));
 }
 
-OPT_GEN_SSA(fold_bitcomp_src1, -1) {
+/* a | (a ^ -1) = -1;  a & (a ^ -1) = 0 (either arm order).  Same-block defs
+ * only — keeps the fold safe under control-flow joins.  A fused barrel shift
+ * on either instruction breaks the identity. */
+OPT_GEN_SSA(fold_bitcomp, -1) {
   MATCH();
-  BIND(dest);
+  if (q->op != TCCIR_OP_OR && q->op != TCCIR_OP_AND)
+    return 0;
   BIND(src1);
   BIND(src2);
-  PAIR(.link = IR_PAIR_DEF_OF_SRC1, .op = TCCIR_OP_XOR);
-  PBIND(src1);
-  PBIND(src2);
-  GUARD(
-    when(q->op == TCCIR_OP_OR || q->op == TCCIR_OP_AND);
-    and(src2.tag == IROP_TAG_VREG && !src2.is_lval && irop_get_vreg(src2) >= 0);
-    and(pvi->def_count == 1);
-    and_not(tcc_ir_barrel_shift_at(ir, q));
-    and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
-    and(ctx->cfg && ctx->cfg->instr_to_block[pidx] == ctx->cfg->instr_to_block[i]);
-    and(fold_bitcomp_inner_matches(psrc1, psrc2, src2)));
-  opt_dsl_drop_use(ctx, &src2, i);
-  opt_dsl_drop_use(ctx, &src1, i);
-  int32_t v = (q->op == TCCIR_OP_OR) ? -1 : 0;
-  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(v, dest.btype));
+  return fold_bitcomp_arm(ctx, i, IR_PAIR_DEF_OF_SRC2, src2, src1) ||
+         fold_bitcomp_arm(ctx, i, IR_PAIR_DEF_OF_SRC1, src1, src2);
 }
 
 /* Non-lval single-def TEMP vreg — value-stable at any dominated use site.
@@ -640,105 +633,91 @@ static int fold_same_value(IRSSAOptCtx *ctx, IROperand a, IROperand b)
   return 0;
 }
 
-/* (x ^ y) ^ y -> x, either arm order (swap/checksum cancellation; y = -1
- * covers double complement).  The kept operand must be value-stable at this
- * site (imm or TEMP) and widths must match end-to-end. */
-OPT_GEN_SSA(fold_xor_cancel_src1, TCCIR_OP_XOR) {
-  MATCH();
-  BIND(dest);
-  BIND(src2);
-  PAIR(.link = IR_PAIR_DEF_OF_SRC1, .op = TCCIR_OP_XOR);
-  PBIND(dest);
-  PBIND(src1);
-  PBIND(src2);
-  GUARD(
-    when(q->op == TCCIR_OP_XOR);
-    and(pvi->def_count == 1);
-    and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
-    and(irop_get_btype(pdest) == irop_get_btype(dest)));
+static int fold_xor_cancel_arm(IRSSAOptCtx *ctx, int i, uint8_t link,
+                               IROperand dest, IROperand other_src)
+{
+  TCCIRState *ir = ctx->ir;
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  IRSSAVregInfo *pvi = opt_dsl_pair_find(ctx, i, (IROptPairSpec){ .link = link, .op = TCCIR_OP_XOR });
+  if (!pvi || pvi->def_count != 1)
+    return 0;
+  int pidx = pvi->def_instr;
+  IRQuadCompact *pq = &ir->compact_instructions[pidx];
+  if (tcc_ir_barrel_shift_at(ir, pq))
+    return 0;
+  IROperand pdest = tcc_ir_op_get_dest(ir, pq);
+  if (irop_get_btype(pdest) != irop_get_btype(dest))
+    return 0;
+  IROperand psrc1 = tcc_ir_op_get_src1(ir, pq);
+  IROperand psrc2 = tcc_ir_op_get_src2(ir, pq);
   IROperand kept;
-  if (fold_same_value(ctx, psrc1, src2))
+  if (fold_same_value(ctx, psrc1, other_src))
     kept = psrc2;
-  else if (fold_same_value(ctx, psrc2, src2))
+  else if (fold_same_value(ctx, psrc2, other_src))
     kept = psrc1;
   else
     return 0;
-  GUARD(
-    when(is_imm32(kept) || fold_single_def_temp(ctx, kept));
-    and(irop_get_btype(dest) == irop_get_btype(kept)));
-  opt_dsl_drop_use(ctx, &src2, i);
+  if (!(is_imm32(kept) || fold_single_def_temp(ctx, kept)))
+    return 0;
+  if (irop_get_btype(dest) != irop_get_btype(kept))
+    return 0;
+  opt_dsl_drop_use(ctx, &other_src, i);
   RETIRE_PAIR(kept, 0);
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(kept));
 }
 
-OPT_GEN_SSA(fold_xor_cancel_src2, TCCIR_OP_XOR) {
+/* (x ^ y) ^ y -> x, either arm order (swap/checksum cancellation; y = -1
+ * covers double complement).  The kept operand must be value-stable at this
+ * site (imm or TEMP) and widths must match end-to-end. */
+OPT_GEN_SSA(fold_xor_cancel, TCCIR_OP_XOR) {
   MATCH();
+  if (q->op != TCCIR_OP_XOR)
+    return 0;
   BIND(dest);
   BIND(src1);
-  PAIR(.link = IR_PAIR_DEF_OF_SRC2, .op = TCCIR_OP_XOR);
-  PBIND(dest);
-  PBIND(src1);
-  PBIND(src2);
-  GUARD(
-    when(q->op == TCCIR_OP_XOR);
-    and(pvi->def_count == 1);
-    and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
-    and(irop_get_btype(pdest) == irop_get_btype(dest)));
-  IROperand kept;
-  if (fold_same_value(ctx, psrc1, src1))
-    kept = psrc2;
-  else if (fold_same_value(ctx, psrc2, src1))
-    kept = psrc1;
-  else
+  BIND(src2);
+  return fold_xor_cancel_arm(ctx, i, IR_PAIR_DEF_OF_SRC1, dest, src2) ||
+         fold_xor_cancel_arm(ctx, i, IR_PAIR_DEF_OF_SRC2, dest, src1);
+}
+
+static int fold_absorb_arm(IRSSAOptCtx *ctx, int i, uint8_t link,
+                           IROperand dest, IROperand pair_src, IROperand keep_src)
+{
+  TCCIRState *ir = ctx->ir;
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  IRSSAVregInfo *pvi = opt_dsl_pair_find(ctx, i, (IROptPairSpec){ .link = link, .op = -1 });
+  if (!pvi || pvi->def_count != 1)
     return 0;
-  GUARD(
-    when(is_imm32(kept) || fold_single_def_temp(ctx, kept));
-    and(irop_get_btype(dest) == irop_get_btype(kept)));
-  opt_dsl_drop_use(ctx, &src1, i);
-  RETIRE_PAIR(kept, 0);
-  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(kept));
+  int pidx = pvi->def_instr;
+  IRQuadCompact *pq = &ir->compact_instructions[pidx];
+  int pop = pq->op;
+  if (!((q->op == TCCIR_OP_AND && pop == TCCIR_OP_OR) ||
+        (q->op == TCCIR_OP_OR && pop == TCCIR_OP_AND)))
+    return 0;
+  if (tcc_ir_barrel_shift_at(ir, pq))
+    return 0;
+  IROperand pdest = tcc_ir_op_get_dest(ir, pq);
+  if (irop_get_btype(pdest) != irop_get_btype(dest))
+    return 0;
+  IROperand psrc1 = tcc_ir_op_get_src1(ir, pq);
+  IROperand psrc2 = tcc_ir_op_get_src2(ir, pq);
+  if (!fold_same_value(ctx, psrc1, keep_src) && !fold_same_value(ctx, psrc2, keep_src))
+    return 0;
+  opt_dsl_drop_use(ctx, &pair_src, i);
+  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(keep_src));
 }
 
 /* Absorption: x & (x | y) -> x;  x | (x & y) -> x (either arm order).
  * The shared x must be value-stable across both sites (fold_same_value). */
-OPT_GEN_SSA(fold_absorb_src2, -1) {
+OPT_GEN_SSA(fold_absorb, -1) {
   MATCH();
+  if (q->op != TCCIR_OP_AND && q->op != TCCIR_OP_OR)
+    return 0;
   BIND(dest);
   BIND(src1);
   BIND(src2);
-  PAIR(.link = IR_PAIR_DEF_OF_SRC2, .op = -1);
-  PBIND(dest);
-  PBIND(src1);
-  PBIND(src2);
-  GUARD(
-    when((q->op == TCCIR_OP_AND && pop == TCCIR_OP_OR) ||
-         (q->op == TCCIR_OP_OR && pop == TCCIR_OP_AND));
-    and(pvi->def_count == 1);
-    and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
-    and(irop_get_btype(pdest) == irop_get_btype(dest));
-    and(fold_same_value(ctx, psrc1, src1) || fold_same_value(ctx, psrc2, src1)));
-  opt_dsl_drop_use(ctx, &src2, i);
-  REWRITE(set_op(TCCIR_OP_ASSIGN));
-}
-
-OPT_GEN_SSA(fold_absorb_src1, -1) {
-  MATCH();
-  BIND(dest);
-  BIND(src1);
-  BIND(src2);
-  PAIR(.link = IR_PAIR_DEF_OF_SRC1, .op = -1);
-  PBIND(dest);
-  PBIND(src1);
-  PBIND(src2);
-  GUARD(
-    when((q->op == TCCIR_OP_AND && pop == TCCIR_OP_OR) ||
-         (q->op == TCCIR_OP_OR && pop == TCCIR_OP_AND));
-    and(pvi->def_count == 1);
-    and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
-    and(irop_get_btype(pdest) == irop_get_btype(dest));
-    and(fold_same_value(ctx, psrc1, src2) || fold_same_value(ctx, psrc2, src2)));
-  opt_dsl_drop_use(ctx, &src1, i);
-  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(src2));
+  return fold_absorb_arm(ctx, i, IR_PAIR_DEF_OF_SRC2, dest, src2, src1) ||
+         fold_absorb_arm(ctx, i, IR_PAIR_DEF_OF_SRC1, dest, src1, src2);
 }
 
 /* Same-direction shift chains: (x shl a) shl b -> x shl (a+b) or 0 when
@@ -816,52 +795,69 @@ OPT_GEN_SSA(fold_shl_shr_mask64, -1) {
   REWRITE(set_op(TCCIR_OP_AND), set_src1_ref(psrc1), set_src2_ref(m));
 }
 
-/* x+0, x-0, x|0, x^0, x<<0, x>>0, x*1, x&~0, x/1 -> x;
- * x*0, x&0, x%1, x%-1 -> 0;  x|-1 -> -1;  x/-1 -> 0-x (32-bit).
- * Both-imm belongs to fold_const_eval exclusively — its bail (e.g. mixed
- * 64-bit width) must not fall into the identity folds. */
-OPT_GEN_SSA(fold_identity_src2, -1) {
-  int32_t v1 = 0, v2 = 0;
+/* Identity & absorbing constant rules (either operand position):
+ *   x+0, x-0, x|0, x^0, x<<0, x>>0, x sar 0, x ror 0, x*1, x&~0, x/1 -> x;
+ *   0+x, 0|x, 0^x, 1*x, ~0&x -> x;
+ *   x*0, x&0, x%1, x%-1, 0*x, 0&x, 0<<x, 0>>x, 0 sar x, 0 ror x -> 0;
+ *   x|-1, -1|x -> -1;  x/-1 -> 0-x (32-bit).
+ * Both-imm belongs to fold_const_eval exclusively. */
+OPT_GEN_SSA(fold_identity, -1) {
+  int32_t imm = 0, dummy = 0;
   MATCH();
   BIND(dest);
   BIND(src1);
   BIND(src2);
-  GUARD(
-    when(fold_read_imm32(ir, src2, &v2));
-    and(!src1.is_lval);
-    and_not(fold_read_imm32(ir, src1, &v1)));
+  int imm_in_src2 = fold_read_imm32(ir, src2, &imm);
+  IROperand kept;
+  if (imm_in_src2)
+  {
+    if (src1.is_lval || fold_read_imm32(ir, src1, &dummy))
+      return 0;
+    kept = src1;
+  }
+  else
+  {
+    if (!fold_read_imm32(ir, src1, &imm) || src2.is_lval || src2.tag != IROP_TAG_VREG)
+      return 0;
+    kept = src2;
+  }
   int is_identity = 0;
   int is_absorb = 0;
   int32_t absorb_val = 0;
   switch (q->op) {
   case TCCIR_OP_ADD:
-  case TCCIR_OP_SUB:
-  case TCCIR_OP_XOR:
-  case TCCIR_OP_SHL:
-  case TCCIR_OP_SHR:
-  case TCCIR_OP_SAR:
-  case TCCIR_OP_ROR: is_identity = (v2 == 0); break;
-  case TCCIR_OP_OR:  is_identity = (v2 == 0); is_absorb = (v2 == -1); absorb_val = -1; break;
-  case TCCIR_OP_MUL: is_identity = (v2 == 1); is_absorb = (v2 == 0); break;
+  case TCCIR_OP_XOR: is_identity = (imm == 0); break;
+  case TCCIR_OP_OR:  is_identity = (imm == 0); is_absorb = (imm == -1); absorb_val = -1; break;
+  case TCCIR_OP_MUL: is_identity = (imm == 1); is_absorb = (imm == 0); break;
   /* A widening multiply by 0 is a 64-bit 0 (a u64 widened to u128 has a
    * constant-zero high half, so zig.h's cross terms are these). */
   case TCCIR_OP_UMULL:
-  case TCCIR_OP_SMULL: is_absorb = (v2 == 0); break;
-  case TCCIR_OP_AND: is_identity = (v2 == -1); is_absorb = (v2 == 0); break;
+  case TCCIR_OP_SMULL: is_absorb = (imm == 0); break;
+  case TCCIR_OP_AND: is_identity = (imm == -1); is_absorb = (imm == 0); break;
+  case TCCIR_OP_SUB: is_identity = (imm_in_src2 && imm == 0); break;
+  case TCCIR_OP_SHL:
+  case TCCIR_OP_SHR:
+  case TCCIR_OP_SAR:
+  case TCCIR_OP_ROR:
+    if (imm_in_src2)
+      is_identity = (imm == 0);
+    else
+      is_absorb = (imm == 0);
+    break;
   case TCCIR_OP_DIV:
-  case TCCIR_OP_UDIV: is_identity = (v2 == 1); break;
-  case TCCIR_OP_IMOD: is_absorb = (v2 == 1 || v2 == -1); break;
-  case TCCIR_OP_UMOD: is_absorb = (v2 == 1); break;
+  case TCCIR_OP_UDIV: is_identity = (imm_in_src2 && imm == 1); break;
+  case TCCIR_OP_IMOD: is_absorb = (imm_in_src2 && (imm == 1 || imm == -1)); break;
+  case TCCIR_OP_UMOD: is_absorb = (imm_in_src2 && imm == 1); break;
   default: break;
   }
   if (is_identity)
-    REWRITE(set_op(TCCIR_OP_ASSIGN));
+    REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(kept));
   if (is_absorb) {
-    opt_dsl_drop_use(ctx, &src1, i);
+    opt_dsl_drop_use(ctx, &kept, i);
     REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(absorb_val, dest.btype));
   }
   /* x/-1: RSB #0 beats MVN+SDIV; on ARM both wrap INT_MIN/-1 to INT_MIN. */
-  if (q->op == TCCIR_OP_DIV && v2 == -1 &&
+  if (imm_in_src2 && q->op == TCCIR_OP_DIV && imm == -1 &&
       !irop_is_64bit(dest) && !irop_is_64bit(src1))
     REWRITE(set_op(TCCIR_OP_SUB), set_src1_imm(0, irop_get_btype(src1)), set_src2_ref(src1));
   return 0;
@@ -895,43 +891,6 @@ OPT_GEN_SSA(fold_double_neg, TCCIR_OP_SUB) {
   new_src.is_lval = 0;
   RETIRE_PAIR(new_src, 0);
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(new_src));
-}
-
-/* 0+x, 0|x, 0^x, 1*x, ~0&x -> x;  0*x, 0&x, 0<<x, 0>>x, 0 ror x -> 0;
- * -1|x -> -1 */
-OPT_GEN_SSA(fold_identity_src1, -1) {
-  int32_t v1 = 0;
-  MATCH();
-  BIND(dest);
-  BIND(src1);
-  BIND(src2);
-  GUARD(
-    when(fold_read_imm32(ir, src1, &v1));
-    and(!src2.is_lval && src2.tag == IROP_TAG_VREG));
-  int is_identity = 0;
-  int is_absorb = 0;
-  int32_t absorb_val = 0;
-  switch (q->op) {
-  case TCCIR_OP_ADD:
-  case TCCIR_OP_XOR: is_identity = (v1 == 0); break;
-  case TCCIR_OP_OR:  is_identity = (v1 == 0); is_absorb = (v1 == -1); absorb_val = -1; break;
-  case TCCIR_OP_MUL: is_identity = (v1 == 1); is_absorb = (v1 == 0); break;
-  case TCCIR_OP_UMULL:
-  case TCCIR_OP_SMULL: is_absorb = (v1 == 0); break;
-  case TCCIR_OP_AND: is_identity = (v1 == -1); is_absorb = (v1 == 0); break;
-  case TCCIR_OP_SHL:
-  case TCCIR_OP_SHR:
-  case TCCIR_OP_SAR:
-  case TCCIR_OP_ROR: is_absorb = (v1 == 0); break;
-  default: break;
-  }
-  if (is_identity)
-    REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(src2));
-  if (is_absorb) {
-    opt_dsl_drop_use(ctx, &src2, i);
-    REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(absorb_val, dest.btype));
-  }
-  return 0;
 }
 
 /* Known-zero folds for `d = s AND #M`: s provably clear of M -> #0; drop an OR
@@ -1124,7 +1083,6 @@ static int fbt_def_dominates(IRSSAOptCtx *ctx, int def, int at)
  * address is never taken. */
 static int fbt_value_available(IRSSAOptCtx *ctx, IROperand x, int at)
 {
-  TCCIRState *ir = ctx->ir;
   if (x.is_lval || irop_is_local(x) || irop_is_llocal(x) || irop_is_sym(x) || x.tag != IROP_TAG_VREG)
     return 0;
   int32_t vr = irop_get_vreg(x);
@@ -1135,18 +1093,7 @@ static int fbt_value_available(IRSSAOptCtx *ctx, IROperand x, int at)
     IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
     return vi && vi->def_count == 1 && vi->def_phi_block < 0 && fbt_def_dominates(ctx, vi->def_instr, at);
   }
-  if (ty != TCCIR_VREG_TYPE_PARAM)
-    return 0;
-  int n = ir->next_instruction_index;
-  for (int k = 0; k < n; k++) {
-    const IRQuadCompact *q = &ir->compact_instructions[k];
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
-      continue;
-    IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_get_vreg(d) == vr && irop_dest_defines_vreg(d))
-      return 0;
-  }
-  return !ir_opt_vreg_address_taken_between(ir, vr, -1, n);
+  return ty == TCCIR_VREG_TYPE_PARAM && ssa_opt_vreg_is_stable(ctx, vr);
 }
 
 /* X is a word read through an address at `use` (`AND m, *p`): the read can
@@ -1438,20 +1385,9 @@ static int fold_def_index(IRSSAOptCtx *ctx, IRQuadCompact *dq)
 static int fold_param_unwritten(IRSSAOptCtx *ctx, IROperand w)
 {
   int32_t vr = irop_get_vreg(w);
-  if (w.tag != IROP_TAG_VREG || vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM)
-    return 0;
-  TCCIRState *ir = ctx->ir;
-  const int n = ir->next_instruction_index;
-  for (int i = 0; i < n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
-      continue;
-    IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_get_vreg(d) == vr && irop_dest_defines_vreg(d))
-      return 0;
-  }
-  return !ir_opt_vreg_address_taken_between(ir, vr, -1, n);
+  return w.tag == IROP_TAG_VREG && vr >= 0 &&
+         TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM &&
+         ssa_opt_vreg_is_stable(ctx, vr);
 }
 
 /* A word operand that means the same thing wherever the PACK64 it came from
@@ -1732,27 +1668,70 @@ static int fold_known_bits64(IRSSAOptCtx *ctx, int i)
   return 1;
 }
 
-/* Rule order matches the original monolith. */
-static const OptDslSSARule fold_binary_rules[] = {
-  opt_dsl_dispatch_fold_symref_addend,
-  opt_dsl_dispatch_fold_div_zero_trap,
-  opt_dsl_dispatch_fold_const_eval,
-  opt_dsl_dispatch_fold_x_op_x,
-  opt_dsl_dispatch_fold_divmod_self_symref,
-  opt_dsl_dispatch_fold_bitcomp_src2,
-  opt_dsl_dispatch_fold_bitcomp_src1,
-  opt_dsl_dispatch_fold_xor_cancel_src1,
-  opt_dsl_dispatch_fold_xor_cancel_src2,
-  opt_dsl_dispatch_fold_absorb_src2,
-  opt_dsl_dispatch_fold_absorb_src1,
-  opt_dsl_dispatch_fold_shift_chain,
-  opt_dsl_dispatch_fold_shl_shr_mask64,
-  opt_dsl_dispatch_fold_identity_src2,
-  opt_dsl_dispatch_fold_double_neg,
-  opt_dsl_dispatch_fold_identity_src1,
-  fold_shr_pack64,
-  fold_known_bits64,
-};
+/* Direct switch dispatch over binary fold rules — preserves fold_binary_rules
+ * precedence while skipping rules whose opcode cannot match `q->op` and
+ * avoiding indirect function calls. */
+static int fold_binary_by_op(IRSSAOptCtx *ctx, const IRQuadCompact *q, int i)
+{
+  switch (q->op)
+  {
+  case TCCIR_OP_ADD:
+    return opt_dsl_dispatch_fold_symref_addend(ctx, i) ||
+           opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i);
+  case TCCIR_OP_SUB:
+    return opt_dsl_dispatch_fold_symref_addend(ctx, i) ||
+           opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_x_op_x(ctx, i) ||
+           opt_dsl_dispatch_fold_double_neg(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i);
+  case TCCIR_OP_DIV:
+  case TCCIR_OP_UDIV:
+  case TCCIR_OP_IMOD:
+  case TCCIR_OP_UMOD:
+    return opt_dsl_dispatch_fold_div_zero_trap(ctx, i) ||
+           opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_x_op_x(ctx, i) ||
+           opt_dsl_dispatch_fold_divmod_self_symref(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i);
+  case TCCIR_OP_AND:
+    return opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_x_op_x(ctx, i) ||
+           opt_dsl_dispatch_fold_bitcomp(ctx, i) ||
+           opt_dsl_dispatch_fold_absorb(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i) ||
+           fold_known_bits64(ctx, i);
+  case TCCIR_OP_OR:
+    return opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_x_op_x(ctx, i) ||
+           opt_dsl_dispatch_fold_bitcomp(ctx, i) ||
+           opt_dsl_dispatch_fold_absorb(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i) ||
+           fold_known_bits64(ctx, i);
+  case TCCIR_OP_XOR:
+    return opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_x_op_x(ctx, i) ||
+           opt_dsl_dispatch_fold_xor_cancel(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i) ||
+           fold_known_bits64(ctx, i);
+  case TCCIR_OP_SHL:
+  case TCCIR_OP_SAR:
+    return opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_shift_chain(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i) ||
+           fold_known_bits64(ctx, i);
+  case TCCIR_OP_SHR:
+    return opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_shift_chain(ctx, i) ||
+           opt_dsl_dispatch_fold_shl_shr_mask64(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i) ||
+           fold_shr_pack64(ctx, i) ||
+           fold_known_bits64(ctx, i);
+  default:
+    return opt_dsl_dispatch_fold_const_eval(ctx, i) ||
+           opt_dsl_dispatch_fold_identity(ctx, i);
+  }
+}
 
 /* A barrel-annotated op folds only all-constant (or nothing at all). */
 static int fold_binary(IRSSAOptCtx *ctx, int i)
@@ -1767,66 +1746,49 @@ static int fold_binary(IRSSAOptCtx *ctx, int i)
     int c = opt_dsl_dispatch_fold_barrel(ctx, i);
     if (!c || tcc_ir_barrel_shift_at(ir, q) || q->op == TCCIR_OP_ASSIGN)
       return c;
-    return c + opt_dsl_chain(ctx, i, fold_binary_rules, OPT_DSL_TABLE_COUNT(fold_binary_rules));
+    return c + fold_binary_by_op(ctx, q, i);
   }
   fold_materialize_consts(ctx, i);
-  return opt_dsl_chain(ctx, i, fold_binary_rules,
-                       OPT_DSL_TABLE_COUNT(fold_binary_rules));
+  return fold_binary_by_op(ctx, q, i);
 }
-
-static int fold_and_entry(IRSSAOptCtx *ctx, int idx)
-{
-  int c = fold_binary(ctx, idx);
-  if (!c)
-    c = opt_dsl_dispatch_fold_and_masked(ctx, idx);
-  return c ? c : fold_single_bit_test(ctx, idx);
-}
-
-static int fold_or_entry(IRSSAOptCtx *ctx, int idx)
-{
-  int c = fold_binary(ctx, idx);
-  return c ? c : opt_dsl_dispatch_fold_or_zero_arm(ctx, idx);
-}
-
-/* One dispatcher per op: ssa_opt_run_gens stops at the first table entry
- * matching the opcode, so the two SELECT rules have to be chained by hand. */
-static int fold_select_entry(IRSSAOptCtx *ctx, int idx)
-{
-  int c = opt_dsl_dispatch_fold_select_equal(ctx, idx);
-  return c ? c : opt_dsl_dispatch_fold_select_equal_vreg(ctx, idx);
-}
-
-static const IRSSAOptGen fold_gens[] = {
-  OPT_GEN_ENTRY(fold_bfi,  TCCIR_OP_BFI),
-  OPT_GEN_ENTRY(fold_ubfx, TCCIR_OP_UBFX),
-  OPT_GEN_ENTRY(fold_sbfx, TCCIR_OP_SBFX),
-  { TCCIR_OP_SELECT, fold_select_entry, "fold_select" },
-  { TCCIR_OP_ASSIGN, fold_assign_lo_word, "fold_assign_lo_word" },
-  { TCCIR_OP_PACK64, fold_pack64_of_halves, "fold_pack64_halves" },
-  { TCCIR_OP_ADD,  fold_binary,    "fold_add" },
-  { TCCIR_OP_SUB,  fold_binary,    "fold_sub" },
-  { TCCIR_OP_MUL,  fold_binary,    "fold_mul" },
-  { TCCIR_OP_UMULL, fold_binary,   "fold_umull" },
-  { TCCIR_OP_SMULL, fold_binary,   "fold_smull" },
-  { TCCIR_OP_DIV,  fold_binary,    "fold_div" },
-  { TCCIR_OP_UDIV, fold_binary,    "fold_udiv" },
-  { TCCIR_OP_IMOD, fold_binary,    "fold_mod" },
-  { TCCIR_OP_UMOD, fold_binary,    "fold_umod" },
-  { TCCIR_OP_AND,  fold_and_entry, "fold_and" },
-  { TCCIR_OP_OR,   fold_or_entry,  "fold_or" },
-  { TCCIR_OP_XOR,  fold_binary,    "fold_xor" },
-  { TCCIR_OP_SHL,  fold_binary,    "fold_shl" },
-  { TCCIR_OP_SHR,  fold_binary,    "fold_shr" },
-  { TCCIR_OP_SAR,  fold_binary,    "fold_sar" },
-  { TCCIR_OP_ROR,  fold_binary,    "fold_ror" },
-  OPT_GEN_ENTRY(fold_bitop1, TCCIR_OP_CLZ),
-  { TCCIR_OP_RBIT,  opt_dsl_dispatch_fold_bitop1, "fold_rbit" },
-  { TCCIR_OP_REV,   opt_dsl_dispatch_fold_bitop1, "fold_rev" },
-  { TCCIR_OP_REV16, opt_dsl_dispatch_fold_bitop1, "fold_rev16" },
-  OPT_GEN_ENTRY(fold_rev64, TCCIR_OP_REV64),
-};
 
 int ssa_opt_fold(IRSSAOptCtx *ctx)
 {
-  return ssa_opt_run_gens(ctx, fold_gens, OPT_DSL_TABLE_COUNT(fold_gens));
+  OPT_SSA_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_BFI:    _comb_changes += opt_dsl_dispatch_fold_bfi(ctx, i); break;
+    case TCCIR_OP_UBFX:   _comb_changes += opt_dsl_dispatch_fold_ubfx(ctx, i); break;
+    case TCCIR_OP_SBFX:   _comb_changes += opt_dsl_dispatch_fold_sbfx(ctx, i); break;
+    case TCCIR_OP_SELECT: {
+      int c = opt_dsl_dispatch_fold_select_equal(ctx, i);
+      _comb_changes += c ? c : opt_dsl_dispatch_fold_select_equal_vreg(ctx, i);
+      break;
+    }
+    case TCCIR_OP_ASSIGN: _comb_changes += fold_assign_lo_word(ctx, i); break;
+    case TCCIR_OP_PACK64: _comb_changes += fold_pack64_of_halves(ctx, i); break;
+    case TCCIR_OP_AND: {
+      int c = fold_binary(ctx, i);
+      if (!c)
+        c = opt_dsl_dispatch_fold_and_masked(ctx, i);
+      _comb_changes += c ? c : fold_single_bit_test(ctx, i);
+      break;
+    }
+    case TCCIR_OP_OR: {
+      int c = fold_binary(ctx, i);
+      _comb_changes += c ? c : opt_dsl_dispatch_fold_or_zero_arm(ctx, i);
+      break;
+    }
+    case TCCIR_OP_ADD: case TCCIR_OP_SUB:
+    case TCCIR_OP_MUL: case TCCIR_OP_UMULL: case TCCIR_OP_SMULL:
+    case TCCIR_OP_DIV: case TCCIR_OP_UDIV: case TCCIR_OP_IMOD: case TCCIR_OP_UMOD:
+    case TCCIR_OP_XOR:
+    case TCCIR_OP_SHL: case TCCIR_OP_SHR: case TCCIR_OP_SAR: case TCCIR_OP_ROR:
+      _comb_changes += fold_binary(ctx, i);
+      break;
+    case TCCIR_OP_CLZ: case TCCIR_OP_RBIT: case TCCIR_OP_REV: case TCCIR_OP_REV16:
+      _comb_changes += opt_dsl_dispatch_fold_bitop1(ctx, i);
+      break;
+    case TCCIR_OP_REV64:
+      _comb_changes += opt_dsl_dispatch_fold_rev64(ctx, i);
+      break;
+  );
 }

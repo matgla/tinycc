@@ -63,60 +63,18 @@ static int co_resolve_base(IRSSAOptCtx *ctx, int32_t vr, int32_t *base_vr, int64
   return 1;
 }
 
-/* Whether any instruction directly writes vr (as a non-lval dest). */
-static int co_vreg_ever_written(TCCIRState *ir, int32_t vr)
-{
-  int n = ir->next_instruction_index;
-  for (int i = 0; i < n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
-      continue;
-    /* A PARAM written as itself is a STACKOFF lvalue: a write all the same. */
-    IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_get_vreg(d) == vr && irop_dest_defines_vreg(d))
-      return 1;
-  }
-  return 0;
-}
-
-/* A base that holds ONE value at every use, so `A-B = K1-K2` is exact: a
- * single-def TEMP (SSA value, stable by dominance), or a PARAM that is never
- * written and whose address is never taken (a constant function input — the
- * flat pass's extra reach, admitted here soundly without a reaching-def scan).
- * A VAR is memory and rejected. */
-static int co_stable(IRSSAOptCtx *ctx, int32_t vr)
-{
-  int ty = TCCIR_DECODE_VREG_TYPE(vr);
-  if (ty == TCCIR_VREG_TYPE_TEMP)
-  {
-    /* Single SSA def (stable by dominance) or zero defs (never written =
-     * constant); only a multi-def (reused, e.g. regalloc-fallback) TEMP varies. */
-    IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
-    return vi && vi->def_count <= 1;
-  }
-  if (ty == TCCIR_VREG_TYPE_PARAM)
-  {
-    TCCIRState *ir = ctx->ir;
-    int n = ir->next_instruction_index;
-    return !co_vreg_ever_written(ir, vr) &&
-           !ir_opt_vreg_address_taken_between(ir, vr, -1, n);
-  }
-  return 0;
-}
-
 /* delta = value(vr1) - value(vr2) as a known int32 constant, or return 0. */
 static int co_find_delta(IRSSAOptCtx *ctx, int32_t vr1, int32_t vr2, int64_t *delta)
 {
   int32_t base;
   int64_t k;
   /* Direct: vr1 = vr2 + K  (vr2 is the base, and must be single-valued). */
-  if (co_resolve_base(ctx, vr1, &base, &k) && base == vr2 && k != 0 && co_stable(ctx, vr2))
+  if (co_resolve_base(ctx, vr1, &base, &k) && base == vr2 && k != 0 && ssa_opt_vreg_is_stable(ctx, vr2))
   {
     *delta = k;
     return 1;
   }
-  if (co_resolve_base(ctx, vr2, &base, &k) && base == vr1 && k != 0 && co_stable(ctx, vr1))
+  if (co_resolve_base(ctx, vr2, &base, &k) && base == vr1 && k != 0 && ssa_opt_vreg_is_stable(ctx, vr1))
   {
     *delta = -k;
     return 1;
@@ -125,7 +83,7 @@ static int co_find_delta(IRSSAOptCtx *ctx, int32_t vr1, int32_t vr2, int64_t *de
   int32_t b1, b2;
   int64_t k1, k2;
   if (co_resolve_base(ctx, vr1, &b1, &k1) && co_resolve_base(ctx, vr2, &b2, &k2) &&
-      b1 == b2 && co_stable(ctx, b1))
+      b1 == b2 && ssa_opt_vreg_is_stable(ctx, b1))
   {
     int64_t d = k1 - k2;
     if (d != 0 && d >= (int64_t)INT32_MIN && d <= (int64_t)INT32_MAX)

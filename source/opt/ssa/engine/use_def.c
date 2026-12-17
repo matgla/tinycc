@@ -11,6 +11,7 @@
 #define USING_GLOBALS
 #include "ir.h"
 #include "ssa_opt.h"
+#include "opt_utils.h"
 
 IRSSAVregInfo *ssa_opt_vinfo(IRSSAOptCtx *ctx, int32_t vreg)
 {
@@ -219,5 +220,37 @@ void tcc_ir_ssa_opt_free(IRSSAOptCtx *ctx)
     tcc_free(ctx->vinfo[i].uses);
   tcc_free(ctx->vinfo);
   ctx->vinfo = NULL;
+}
+
+static int ssa_vreg_ever_written(TCCIRState *ir, int32_t vr)
+{
+  const int n = ir->next_instruction_index;
+  for (int i = 0; i < n; i++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    if (irop_get_vreg(d) == vr && irop_dest_defines_vreg(d))
+      return 1;
+  }
+  return 0;
+}
+
+int ssa_opt_vreg_is_stable(IRSSAOptCtx *ctx, int32_t vr)
+{
+  int ty = TCCIR_DECODE_VREG_TYPE(vr);
+  if (ty == TCCIR_VREG_TYPE_TEMP)
+  {
+    IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
+    return vi && vi->def_count <= 1;
+  }
+  if (ty == TCCIR_VREG_TYPE_PARAM)
+  {
+    TCCIRState *ir = ctx->ir;
+    return !ssa_vreg_ever_written(ir, vr) &&
+           !ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index);
+  }
+  return 0;
 }
 

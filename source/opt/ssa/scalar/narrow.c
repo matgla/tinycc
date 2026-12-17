@@ -18,6 +18,7 @@
 #include "opt_utils.h"
 #include "opt_xform.h"
 #include "opt_loop_utils.h"
+#include "opt_inst_combine.h"
 #include <string.h>
 
 static IROperand narrow_copy_src(IROperand dest, int32_t vr)
@@ -319,13 +320,16 @@ OPT_GEN_SSA(narrow_mull_lo, TCCIR_OP_ASSIGN) {
   REWRITE(set_op(TCCIR_OP_MUL), set_src1_ref(psrc1), set_src2_ref(psrc2));
 }
 
-static const IRSSAOptGen narrow_gens[] = {
-  OPT_GEN_ENTRY(narrow_mull_lo, TCCIR_OP_ASSIGN),
-  OPT_GEN_ENTRY(narrow_shr,  TCCIR_OP_SHR),
-  OPT_GEN_ENTRY(narrow_and,  TCCIR_OP_AND),
-  OPT_GEN_ENTRY(narrow_ubfx, TCCIR_OP_UBFX),
-  OPT_GEN_ENTRY(narrow_sbfx, TCCIR_OP_SBFX),
-};
+static int narrow_walk(IRSSAOptCtx *ctx)
+{
+  OPT_SSA_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_ASSIGN: _comb_changes += opt_dsl_dispatch_narrow_mull_lo(ctx, i); break;
+    case TCCIR_OP_SHR:    _comb_changes += opt_dsl_dispatch_narrow_shr(ctx, i); break;
+    case TCCIR_OP_AND:    _comb_changes += opt_dsl_dispatch_narrow_and(ctx, i); break;
+    case TCCIR_OP_UBFX:   _comb_changes += opt_dsl_dispatch_narrow_ubfx(ctx, i); break;
+    case TCCIR_OP_SBFX:   _comb_changes += opt_dsl_dispatch_narrow_sbfx(ctx, i); break;
+  );
+}
 
 /* ========================================================================
  * Soft-FP double->float demotion fold (SSA analog of the retired flat
@@ -689,7 +693,7 @@ static int narrow_float_demote(IRSSAOptCtx *ctx)
 
 int ssa_opt_narrow(IRSSAOptCtx *ctx)
 {
-  int changes = ssa_opt_run_gens(ctx, narrow_gens, OPT_DSL_TABLE_COUNT(narrow_gens));
+  int changes = narrow_walk(ctx);
   int demote = narrow_float_demote(ctx);
   if (demote)
     tcc_ir_ssa_opt_rebuild(ctx);
