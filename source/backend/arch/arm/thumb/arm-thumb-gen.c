@@ -923,18 +923,17 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op)
       tcc_machine_load_constant(dest_reg, PREG_REG_NONE, op->u.sym.addend, 0, sym);
       return;
     }
-    /* Symbol deref: load address into dest_reg as scratch, then dereference.
-     * Use get_scratch_reg_for_sym_addr for the base so it won't clobber
-     * dest_reg (and reuses a register already holding the address). */
-    {
-      uint32_t excl = (1u << (uint32_t)dest_reg);
-      ScratchRegAlloc base_alloc = get_scratch_reg_for_sym_addr(sym, 0, excl);
-      tcc_machine_load_constant(base_alloc.reg, PREG_REG_NONE, 0, 0, sym);
-      const int32_t addend = op->u.sym.addend;
-      load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned,
-                     addend < 0 ? (int)(-addend) : (int)addend, addend < 0 ? 1 : 0, (uint32_t)base_alloc.reg);
-      restore_scratch_reg(&base_alloc);
-    }
+    /* Symbol deref: load the address into dest_reg itself, then read through
+     * it.  dest_reg is dead until that load, so the address needs no scratch
+     * register — and a scratch here could hold another inline-asm input that
+     * asm_gen_code's loads[] loop already loaded or is still waiting to read
+     * (IR liveness does not track those).  An addend that does not fit the
+     * ldr immediate is handled by load_from_base's own offset-to-register
+     * fallback, whose scratch honours the caller's exclusions. */
+    tcc_machine_load_constant(dest_reg, PREG_REG_NONE, 0, 0, sym);
+    const int32_t addend = op->u.sym.addend;
+    load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned,
+                   addend < 0 ? (int)(-addend) : (int)addend, addend < 0 ? 1 : 0, (uint32_t)dest_reg);
     return;
   }
 
@@ -950,16 +949,26 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op)
 
   case MACH_OP_CHAIN_REL:
   {
-    ScratchRegAlloc chain_scratch = {0};
-    int chain_used = 0;
-    uint32_t excl = (1u << (uint32_t)dest_reg);
-    int base = resolve_chain_base(tcc_state->ir, op->u.chain.chain_index, excl, &chain_scratch, &chain_used);
+    int depth = tcc_state->ir->captures[op->u.chain.chain_index].chain_depth;
     int32_t off = op->u.chain.offset;
     int sign = (off < 0);
     int abs_off = sign ? (int)(-off) : (int)off;
-    load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned, abs_off, sign, (uint32_t)base);
-    if (chain_used)
-      restore_scratch_reg(&chain_scratch);
+    if (depth <= 1)
+    {
+      load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned, abs_off, sign,
+                     (uint32_t)architecture_config.static_chain_reg);
+      return;
+    }
+    /* Multi-hop: chase the static chain through dest_reg itself.
+     * resolve_chain_base would take a separate scratch register, which could
+     * hold another inline-asm input that asm_gen_code's loads[] loop already
+     * loaded or is still waiting to read. */
+    ot_check_mov_reg((uint32_t)dest_reg, (uint32_t)architecture_config.static_chain_reg, flags_safe(),
+                     THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+    for (int hop = 1; hop < depth; hop++)
+      load_from_base(dest_reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4 /* abs */, 1 /* sign: negative */,
+                     (uint32_t)dest_reg);
+    load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned, abs_off, sign, (uint32_t)dest_reg);
     return;
   }
 

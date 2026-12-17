@@ -69,6 +69,8 @@ int param_frame_offset(int param_off);
 extern int asm_save_sp_bias;
 
 /* Forward declarations for MOP-based load/store from arm-thumb-gen.c */
+extern uint32_t scratch_global_exclude; /* arm-thumb-gen.h; the operand-load
+                                         * sequence excludes its registers */
 void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op);
 void tcc_gen_mach_store_from_reg(int src_reg, const MachineOperand *op);
 MachineOperand mach_make_lo_half(const MachineOperand *op);
@@ -568,6 +570,27 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       nb_loads++;
     }
 
+    /* The operand registers are physical registers the constraint solver
+     * handed out; IR liveness does not know about them, so the scratch
+     * allocator would otherwise hand one out while materializing an address,
+     * a chain base or a large stack offset for a later operand — clobbering
+     * an input the asm body still reads, or one an earlier load already
+     * wrote.  Exclude every loaded destination (and pair high) and every
+     * pending source register for the whole load sequence. */
+    uint32_t load_regs = 0;
+    for (int m = 0; m < nb_loads; m++)
+    {
+      if (loads[m].dest >= 0)
+        load_regs |= 1u << (uint32_t)loads[m].dest;
+      if (loads[m].dest_hi >= 0)
+        load_regs |= 1u << (uint32_t)loads[m].dest_hi;
+      if (loads[m].src >= 0)
+        load_regs |= 1u << (uint32_t)loads[m].src;
+      if (loads[m].src2 >= 0)
+        load_regs |= 1u << (uint32_t)loads[m].src2;
+    }
+    scratch_global_exclude |= load_regs;
+
     int remaining = nb_loads;
     while (remaining > 0)
     {
@@ -724,6 +747,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       if (!broke)
         tcc_ice("cannot sequence inline asm operand loads");
     }
+    scratch_global_exclude &= ~load_regs;
   }
   else
   { // epilog
