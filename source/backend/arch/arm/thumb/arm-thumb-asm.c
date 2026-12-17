@@ -522,11 +522,13 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       {
         /* memory reference case (for both input and
            output cases) */
-        /* Convert LLOCAL stack slot to a pointer in a LOCAL stack slot.
-          This matches the old SValue rewrite to VT_LOCAL|VT_LVAL with VT_PTR type. */
-        src = asm_operand_irop(op->vt);
-        src.is_lval = 1;
-        src.btype = IROP_BTYPE_INT32; /* pointers are 32-bit on ARMv8-M */
+        /* The pointer lives in the operand's spill slot and c.i is final:
+         * load that slot's word -- the pointer itself -- into op->reg and the
+         * template's [rN] dereferences it.  svalue_to_iroperand rejects
+         * VT_LLOCAL (the frontend lowers those before the IR), so the slot is
+         * named directly, as x86_64's asm_llocal_slot does
+         * (docs/bugs/asm-input-memory-source-rejects-spilled-pointer.md). */
+        src = irop_make_stackoff(-1, (int32_t)op->vt->c.i, /*is_lval*/ 1, /*is_param*/ 0, IROP_BTYPE_INT32);
       }
       else if (op->is_memory)
       {

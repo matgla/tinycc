@@ -1238,8 +1238,10 @@ void tcc_ir_codegen_drop_return(TCCIRState *ir)
  * it rewrote the address onto another vreg); and the value a pass materialised
  * out of the object (`T5 <-- StackLoc[-8]` then `ASM_INPUT T5`) -- there the
  * object is what that load reads, so follow that one definition.  A spilled
- * address is not one either: the operand would have to load the pointer and then
- * deref it, which an "m" operand cannot express. */
+ * address vreg is one too: tcc_ir_fill_registers encodes its deref as
+ * VT_LLOCAL (load the pointer from the spill slot, then deref) and the arm asm
+ * backend prints an "m" operand that way (arm-thumb-asm.c, the is_memory
+ * VT_LLOCAL cases). */
 static int asm_input_memory_source(TCCIRState *ir, IROperand cur, int marker_idx, IROperand *out)
 {
   if (irop_get_tag(cur) == IROP_TAG_STACKOFF && !irop_is_llocal(cur))
@@ -1254,7 +1256,12 @@ static int asm_input_memory_source(TCCIRState *ir, IROperand cur, int marker_idx
   if (cur.is_lval)
   {
     const IRLiveInterval *interval = tcc_ir_vreg_live_interval(ir, irop_get_vreg(cur));
-    if (!interval || interval->allocation.r0 == PREG_NONE || (interval->allocation.r0 & PREG_SPILLED))
+    /* A spilled vreg is usable: fill_registers turns `T***DEREF***` into
+     * VT_LLOCAL (load the pointer from the spill slot, then deref) and the asm
+     * backend reads the object that way.  Only a vreg with neither a register
+     * nor a spill slot names no storage at all (docs/bugs/
+     * asm-input-memory-source-rejects-spilled-pointer.md). */
+    if (!interval || (interval->allocation.r0 == PREG_NONE && interval->allocation.offset == 0))
       return 0;
     *out = cur;
     return 1;
