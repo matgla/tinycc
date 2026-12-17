@@ -1126,6 +1126,23 @@ static float asm_float_value(TCCState *s1)
       return sign == '-' ? -f : f;
     }
   }
+  if (tok >= TOK_IDENT)
+  {
+    /* GAS accepts the special values inf, infinity and nan (any case) as
+     * .float/.single operands; they lex as identifiers, so they would
+     * otherwise fall into the symbol path below and be rejected with
+     * "constant expected".  strtof parses exactly those spellings (any
+     * case), so an identifier it consumes whole is one of them; any other
+     * identifier stops strtof early and stays on the symbol path. */
+    const char *name = get_tok_str(tok, NULL);
+    char *end;
+    float f = strtof(name, &end);
+    if (*end == '\0' && end != name)
+    {
+      next();
+      return sign == '-' ? -f : f;
+    }
+  }
   {
     ExprValue e;
     float f;
