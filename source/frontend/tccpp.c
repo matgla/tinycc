@@ -6498,6 +6498,7 @@ static void parse_number(const char *p)
     }                                                                                                                  \
     break;
 
+#if defined(TCC_TARGET_ARM)
 /* GAS's macro bodies write the invocation counter as \@: the '\' escapes the
  * '@', so that '@' is not the ARM line comment.  An odd run of backslashes
  * right before the '@' escapes it (as in C); an even run is escaped
@@ -6513,6 +6514,7 @@ static int lex_at_escaped(uint8_t *p)
   }
   return n & 1;
 }
+#endif
 
 /* where the token next_nomacro_raw read last starts (yasc_glue) */
 static uint8_t *lex_tok_start;
