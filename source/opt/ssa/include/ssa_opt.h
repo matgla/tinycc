@@ -236,7 +236,9 @@ int ssa_opt_addr_reassoc(IRSSAOptCtx *ctx);
  * loops; reuses the engine dtz_try_region (ir/opt_loop_utils.c).  Flat IR,
  * right after ssa_opt_loop_unroll.  Gated -O1+ (matches ssa:loop_rotate, the
  * shape provider).  See docs/plan_legacy_loop_decrement_to_zero_ssa.md. */
+/* Decrement-to-zero (ssa:decrement_to_zero). */
 int ssa_opt_decrement_to_zero(struct TCCIRState *ir);
+int ssa_opt_decrement_to_zero_ssa(IRSSAOptCtx *ctx);
 
 /* Decrement-to-carry (ssa:decrement_to_carry).  The `for (; n >= K; n -= K)`
  * family decrement_to_zero cannot take (its countdown bound is the step, not
