@@ -10,13 +10,17 @@
 
 #pragma once
 
+struct IRBasicBlock;
+struct IRCFG;
 struct IRSSAOptCtx;
 struct TCCIRState;
 
-/* Before CFG/SSA construction: expose repeated word reads hidden in CMP operands. */
+/* Expose repeated word reads hidden in CMP/ALU operands (works pre- or post-SSA). */
 int ssa_opt_expose_cmp_loads(struct TCCIRState *ir);
+int ssa_opt_expose_cmp_loads_cfg(struct TCCIRState *ir, struct IRCFG *cfg);
 /* Same, for repeated global scalar reads folded into CMP/ALU/indexed-load operands. */
 int ssa_opt_expose_sym_loads(struct TCCIRState *ir);
+int ssa_opt_expose_sym_loads_cfg(struct TCCIRState *ir, struct IRCFG *cfg);
 
 /* Global-load CSE + stack store-load forwarding on SSA-form IR: canonicalizes
  * addresses (LEA/stack-slot resolution) and folds redundant loads / forwards

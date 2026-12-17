@@ -58,6 +58,8 @@ void tcc_ir_cfg_free(IRCFG *cfg);
  * instruction pos - 1: shift the later blocks' ranges and instr_to_block so
  * the CFG -- and the phis keyed by its blocks -- still describe the IR. */
 void tcc_ir_cfg_note_insert(IRCFG *cfg, int pos);
+/* Insert inside known block `blk` at `pos` (including `pos == blocks[blk].start_idx`). */
+void tcc_ir_cfg_note_insert_in_block(IRCFG *cfg, int pos, int blk);
 /* Does the natural loop of back edge latch_b -> header_b hold a block a
  * computed goto may enter?  It cannot be copied (unrolled, rotated) then. */
 int tcc_ir_cfg_loop_has_label_block(const IRCFG *cfg, int header_b, int latch_b);

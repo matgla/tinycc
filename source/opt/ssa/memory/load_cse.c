@@ -71,7 +71,27 @@ static int lcse_rmw(TCCIRState *ir, int i, IROperand src)
   return 0;
 }
 
-int ssa_opt_expose_cmp_loads(TCCIRState *ir)
+static int lcse_emit_exposed_load(TCCIRState *ir, IRCFG *cfg, int pos, int blk,
+                                  int side, IROperand src, int inserted, int line)
+{
+  IROperand value = irop_make_vreg(tcc_ir_vreg_alloc_temp(ir), IROP_BTYPE_INT32);
+  value.is_unsigned = src.is_unsigned;
+  if (insert_instr_at(ir, pos, TCCIR_OP_LOAD, value, src, irop_make_none()) < 0)
+    return 0;
+  /* Edges entering the consumer must execute its new load, including switch and loop edges. */
+  tcc_ir_keep_label_ahead(ir, pos);
+  if (cfg)
+    tcc_ir_cfg_note_insert_in_block(cfg, pos, blk);
+  ir->compact_instructions[pos].line_num = line;
+  IRQuadCompact *q = &ir->compact_instructions[pos + inserted + 1];
+  if (side)
+    tcc_ir_op_set_src2(ir, q, value);
+  else
+    tcc_ir_op_set_src1(ir, q, value);
+  return 1;
+}
+
+int ssa_opt_expose_cmp_loads_cfg(TCCIRState *ir, IRCFG *cfg)
 {
   int n = ir->next_instruction_index, candidate = 0;
   for (int i = 0; i < n && !candidate; i++) {
@@ -107,6 +127,7 @@ int ssa_opt_expose_cmp_loads(TCCIRState *ir)
   for (int i = n - 1; i >= 0; i--) {
     if (!lcse_exposable_op(ir->compact_instructions[i].op))
       continue;
+    int blk = cfg ? cfg->instr_to_block[i] : -1;
     int inserted = 0;
     for (int side = 1; side >= 0; side--) {
       IRQuadCompact *q = &ir->compact_instructions[i + inserted];
@@ -114,25 +135,19 @@ int ssa_opt_expose_cmp_loads(TCCIRState *ir)
       int key = lcse_cmp_read_root(ir, &du, src, i);
       if (key < 0 || reads[key] < 2 || lcse_rmw(ir, i + inserted, src))
         continue;
-      int line = q->line_num;
-      IROperand value = irop_make_vreg(tcc_ir_vreg_alloc_temp(ir), IROP_BTYPE_INT32);
-      value.is_unsigned = src.is_unsigned;
-      if (insert_instr_at(ir, i, TCCIR_OP_LOAD, value, src, irop_make_none()) < 0)
-        continue;
-      /* Edges entering the CMP must execute its new load, including switch and loop edges. */
-      tcc_ir_keep_label_ahead(ir, i);
-      ir->compact_instructions[i].line_num = line;
-      inserted++;
-      q = &ir->compact_instructions[i + inserted];
-      if (side)
-        tcc_ir_op_set_src2(ir, q, value);
-      else
-        tcc_ir_op_set_src1(ir, q, value);
-      changes++;
+      if (lcse_emit_exposed_load(ir, cfg, i, blk, side, src, inserted, q->line_num)) {
+        inserted++;
+        changes++;
+      }
     }
   }
   tcc_free(du.def);
   return changes;
+}
+
+int ssa_opt_expose_cmp_loads(TCCIRState *ir)
+{
+  return ssa_opt_expose_cmp_loads_cfg(ir, NULL);
 }
 
 
@@ -182,7 +197,7 @@ static int lcse_sym_expose_sides(const IRQuadCompact *q)
 
 typedef struct { Sym *sym; int32_t addend; int n; } LcseSymCount;
 
-int ssa_opt_expose_sym_loads(TCCIRState *ir)
+int ssa_opt_expose_sym_loads_cfg(TCCIRState *ir, IRCFG *cfg)
 {
   int n = ir->next_instruction_index;
   LcseSymCount cnt[32];
@@ -220,6 +235,7 @@ int ssa_opt_expose_sym_loads(TCCIRState *ir)
   for (int i = n - 1; i >= 0; i--) {
     if (!lcse_sym_expose_sides(&ir->compact_instructions[i]))
       continue;
+    int blk = cfg ? cfg->instr_to_block[i] : -1;
     int inserted = 0;
     for (int side = 1; side >= 0; side--) {
       IRQuadCompact *q = &ir->compact_instructions[i + inserted];
@@ -254,23 +270,18 @@ int ssa_opt_expose_sym_loads(TCCIRState *ir)
         if (rmw)
           continue;
       }
-      int line = q->line_num;
-      IROperand value = irop_make_vreg(tcc_ir_vreg_alloc_temp(ir), IROP_BTYPE_INT32);
-      value.is_unsigned = src.is_unsigned;
-      if (insert_instr_at(ir, i, TCCIR_OP_LOAD, value, src, irop_make_none()) < 0)
-        continue;
-      tcc_ir_keep_label_ahead(ir, i);
-      ir->compact_instructions[i].line_num = line;
-      inserted++;
-      q = &ir->compact_instructions[i + inserted];
-      if (side)
-        tcc_ir_op_set_src2(ir, q, value);
-      else
-        tcc_ir_op_set_src1(ir, q, value);
-      changes++;
+      if (lcse_emit_exposed_load(ir, cfg, i, blk, side, src, inserted, q->line_num)) {
+        inserted++;
+        changes++;
+      }
     }
   }
   return changes;
+}
+
+int ssa_opt_expose_sym_loads(TCCIRState *ir)
+{
+  return ssa_opt_expose_sym_loads_cfg(ir, NULL);
 }
 
 
