@@ -75,37 +75,22 @@ typedef struct ObjsizeVregFact
   unsigned char strlen_valid;
 } ObjsizeVregFact;
 
-static TCCIRState *objsize_fact_ir;
-static ObjsizeVregFact *objsize_vreg_facts;
-static int objsize_vreg_fact_count;
-static int objsize_vreg_fact_capacity;
-
-static void objsize_vreg_facts_switch_ir(TCCIRState *ir)
-{
-  if (objsize_fact_ir == ir)
-    return;
-
-  objsize_fact_ir = ir;
-  objsize_vreg_fact_count = 0;
-}
-
 static ObjsizeVregFact *objsize_vreg_fact_find(TCCIRState *ir, int vreg)
 {
-  objsize_vreg_facts_switch_ir(ir);
-
-  for (int i = 0; i < objsize_vreg_fact_count; i++)
+  ObjsizeVregFact *facts = (ObjsizeVregFact *)ir->objsize_vreg_facts;
+  for (int i = 0; i < ir->objsize_vreg_fact_count; i++)
   {
-    if (objsize_vreg_facts[i].vreg == vreg)
-      return &objsize_vreg_facts[i];
+    if (facts[i].vreg == vreg)
+      return &facts[i];
   }
-
   return NULL;
 }
 
 void objsize_vreg_fact_record(TCCIRState *ir, int vreg, int max_valid, unsigned long long max_value,
-                                     int strlen_valid, unsigned long long strlen_value)
+                              int strlen_valid, unsigned long long strlen_value)
 {
   ObjsizeVregFact *fact;
+  ObjsizeVregFact *facts;
 
   if (!ir || vreg < 0)
     return;
@@ -113,12 +98,15 @@ void objsize_vreg_fact_record(TCCIRState *ir, int vreg, int max_valid, unsigned 
   fact = objsize_vreg_fact_find(ir, vreg);
   if (!fact)
   {
-    if (objsize_vreg_fact_count >= objsize_vreg_fact_capacity)
+    if (ir->objsize_vreg_fact_count >= ir->objsize_vreg_fact_capacity)
     {
-      objsize_vreg_fact_capacity = objsize_vreg_fact_capacity ? objsize_vreg_fact_capacity * 2 : 32;
-      objsize_vreg_facts = tcc_realloc(objsize_vreg_facts, objsize_vreg_fact_capacity * sizeof(*objsize_vreg_facts));
+      int cap = ir->objsize_vreg_fact_capacity ? ir->objsize_vreg_fact_capacity * 2 : 32;
+      facts = tcc_realloc(ir->objsize_vreg_facts, cap * sizeof(*facts));
+      ir->objsize_vreg_facts = facts;
+      ir->objsize_vreg_fact_capacity = cap;
     }
-    fact = &objsize_vreg_facts[objsize_vreg_fact_count++];
+    facts = (ObjsizeVregFact *)ir->objsize_vreg_facts;
+    fact = &facts[ir->objsize_vreg_fact_count++];
     fact->vreg = vreg;
   }
 

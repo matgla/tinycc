@@ -1677,6 +1677,12 @@ static int handle_eob(void)
     }
     total_bytes += len;
     bf->buf_ptr = bf->buffer;
+    if (bf->fd >= 0 && !bf->bom_checked)
+    {
+      bf->bom_checked = 1;
+      if (len >= 3 && bf->buffer[0] == 0xEF && bf->buffer[1] == 0xBB && bf->buffer[2] == 0xBF)
+        bf->buf_ptr = bf->buffer + 3;
+    }
     bf->buf_end = bf->buffer + len;
     *bf->buf_end = CH_EOB;
     if (ft_pending)
@@ -2181,8 +2187,6 @@ redo_start:
       break;
     /* skip comments */
     case '/':
-      if (in_warn_or_error)
-        goto _default;
       ++p;
       c = handle_bs(&p);
       if (c == '*')
@@ -2201,7 +2205,7 @@ redo_start:
         file->buf_ptr = p;
         next_nomacro();
         p = file->buf_ptr;
-        if (a == 0 && (tok == TOK_ELSE || tok == TOK_ELIF || tok == TOK_ENDIF))
+        if (a == 0 && (tok == TOK_ELSE || tok == TOK_ELIF || tok == TOK_ELIFDEF || tok == TOK_ELIFNDEF || tok == TOK_ENDIF))
           goto the_end;
         if (tok == TOK_IF || tok == TOK_IFDEF || tok == TOK_IFNDEF)
           a++;
@@ -4109,33 +4113,8 @@ static int has_embed(TCCState *s1)
   return n > 0 ? 1 : 2;
 }
 
-static int pp_assertion_macro_defined(const char *name)
-{
-  int tok;
-  char buf[256];
-  int len;
-
-  len = strlen(name);
-  tok = tok_alloc(name, len)->tok;
-  if (define_find(tok))
-    return 1;
-
-  if (len + 4 >= sizeof(buf))
-    return 0;
-
-  buf[0] = '_';
-  buf[1] = '_';
-  memcpy(buf + 2, name, len);
-  memcpy(buf + 2 + len, "__", 3);
-  tok = tok_alloc(buf, len + 4)->tok;
-  if (define_find(tok))
-    return 1;
-
-  buf[2 + len] = '\0';
-  tok = tok_alloc(buf, len + 2)->tok;
-  return define_find(tok) != NULL;
-}
-
+/* Evaluate built-in GCC preprocessor assertions (#cpu, #machine, #system)
+ * against fixed target tables so user macros cannot spoof or break them. */
 static int pp_assertion_value(int kind_tok, int value_tok)
 {
   const char *kind;
@@ -4147,31 +4126,59 @@ static int pp_assertion_value(int kind_tok, int value_tok)
   kind = tok_name(table_ident[kind_tok - TOK_IDENT]);
   value = tok_name(table_ident[value_tok - TOK_IDENT]);
 
-  if (!strcmp(kind, "cpu") || !strcmp(kind, "machine") || !strcmp(kind, "system"))
-    return pp_assertion_macro_defined(value);
+  if (!strcmp(kind, "cpu") || !strcmp(kind, "machine"))
+  {
+#if defined TCC_TARGET_ARM
+    return !strcmp(value, "arm");
+#elif defined TCC_TARGET_X86_64
+    return !strcmp(value, "x86_64");
+#elif defined TCC_TARGET_I386
+    return !strcmp(value, "i386");
+#elif defined TCC_TARGET_ARM64
+    return !strcmp(value, "aarch64");
+#elif defined TCC_TARGET_RISCV64
+    return !strcmp(value, "riscv");
+#else
+    return 0;
+#endif
+  }
+  if (!strcmp(kind, "system"))
+  {
+#ifdef TCC_TARGET_PE
+    return !strcmp(value, "winnt") || !strcmp(value, "windows");
+#elif defined TCC_TARGET_MACHO
+    return !strcmp(value, "darwin") || !strcmp(value, "bsd") || !strcmp(value, "unix") || !strcmp(value, "posix");
+#elif TARGETOS_FreeBSD || TARGETOS_NetBSD || TARGETOS_OpenBSD
+    return !strcmp(value, "bsd") || !strcmp(value, "unix") || !strcmp(value, "posix");
+#else
+    return !strcmp(value, "linux") || !strcmp(value, "unix") || !strcmp(value, "posix");
+#endif
+  }
 
   return 0;
 }
+
+static void pp_next_nosubst(void);
 
 static void pp_parse_assertion(void)
 {
   int kind_tok, value_tok;
 
-  next();
+  pp_next_nosubst();
   kind_tok = tok;
   if (kind_tok < TOK_IDENT)
     expect("identifier after '#'");
 
-  next();
+  pp_next_nosubst();
   if (tok != '(')
     expect("'(' after preprocessor assertion");
 
-  next();
+  pp_next_nosubst();
   value_tok = tok;
   if (value_tok < TOK_IDENT)
     expect("identifier in preprocessor assertion");
 
-  next();
+  pp_next_nosubst();
   if (tok != ')')
     expect("')'");
 
@@ -5043,7 +5050,32 @@ static int pragma_parse(TCCState *s1)
     {
       if (t == TOK_option)
       {
+        int prev_uns = s1->char_is_unsigned;
         tcc_set_options(s1, p);
+        if (s1->char_is_unsigned != prev_uns)
+        {
+          int tok_cu = tok_alloc("__CHAR_UNSIGNED__", 17)->tok;
+          Sym *ms = define_find(tok_cu);
+          if (s1->char_is_unsigned)
+          {
+            if (!ms)
+            {
+              TokenString str;
+              CValue cv;
+              tok_str_new(&str);
+              cv.str.size = 2;
+              cv.str.data = "1";
+              tok_str_add2(&str, TOK_PPNUM, &cv);
+              tok_str_add(&str, 0);
+              tok_str_fit(&str);
+              define_push(tok_cu, MACRO_OBJ, tok_str_ensure_heap(&str), NULL);
+            }
+          }
+          else if (ms)
+          {
+            define_undef(ms);
+          }
+        }
       }
       tcc_free(p);
     }
@@ -5388,6 +5420,35 @@ redo:
       c = expr_preprocess(s1, 0);
       s1->ifdef_stack_ptr[-1] = c;
     }
+    goto test_else;
+  case TOK_ELIFDEF:
+  case TOK_ELIFNDEF:
+  {
+    int neg = (tok == TOK_ELIFNDEF);
+    if (s1->ifdef_stack_ptr == s1->ifdef_stack)
+      tcc_error("#elif%sdef without matching #if", neg ? "n" : "");
+    c = s1->ifdef_stack_ptr[-1];
+    if (c > 1)
+      tcc_error("#elif%sdef after #else", neg ? "n" : "");
+    if (c == 1)
+    {
+      skip_to_eol(0);
+      c = 0;
+    }
+    else
+    {
+      next_nomacro();
+      if (tok < TOK_IDENT)
+        tcc_error("invalid argument for '#elif%sdef'", neg ? "n" : "");
+      c = (define_find(tok) || tok == TOK___HAS_INCLUDE || tok == TOK___HAS_INCLUDE_NEXT || tok == TOK___HAS_EMBED ||
+           tok == TOK___HAS_ATTRIBUTE)
+              ? 1
+              : 0;
+      c ^= neg;
+      next_nomacro();
+      s1->ifdef_stack_ptr[-1] = c;
+    }
+  }
   test_else:
     if (s1->ifdef_stack_ptr == file->ifdef_stack_ptr + 1)
       file->ifndef_macro = 0;
@@ -5444,13 +5505,15 @@ redo:
     if (tok == TOK_PPSTR && tokc.str.data[0] == '"')
     {
       tokc.str.data[tokc.str.size - 2] = 0;
-      tccpp_putfile(tokc.str.data + 1);
+      tccpp_setfile(tokc.str.data + 1);
       if (linemarker)
         pp_line_marker(s1, n);
+      /* Pop exhausted macros before skip_to_eol advances past '\n', so
+       * end_macro() cannot later restore an older save_line_num. */
+      while (macro_ptr && *macro_ptr == 0)
+        end_macro();
       if (tok != TOK_LINEFEED)
         n--; /* the line feed ending the directive is still to come */
-      if (macro_ptr && *macro_ptr == 0)
-        macro_stack->save_line_num = n;
     }
     else if (tok != TOK_LINEFEED)
       goto _line_err;
@@ -5877,6 +5940,24 @@ static void hexfloat_digit(unsigned int *bn, int shift, int t, int is_frac, int 
     }                                                                                                                  \
   } while (0)
 
+/* Skip a C23 digit separator '\'' when preceded by a digit and followed by a
+ * valid digit for `base`, returning the next character or '\'' if invalid. */
+static inline int pp_skip_digit_sep(const char **pp, int ch, int has_digit, int base)
+{
+  int nc;
+  if (ch != '\'' || !has_digit || !TCC_C23(tcc_state))
+    return ch;
+  nc = **pp;
+  if (base == 2 ? (nc == '0' || nc == '1')
+      : base == 10 ? (nc >= '0' && nc <= '9')
+      : ((nc >= '0' && nc <= '9') || (nc >= 'a' && nc <= 'f') || (nc >= 'A' && nc <= 'F')))
+  {
+    (*pp)++;
+    return nc;
+  }
+  return ch;
+}
+
 static void parse_number(const char *p)
 {
   int b, t, shift, frac_bits, s, exp_val, ch;
@@ -5914,6 +5995,7 @@ static void parse_number(const char *p)
      because of floating point constants */
   while (1)
   {
+    ch = pp_skip_digit_sep(&p, ch, q > token_buf, b);
     if (ch >= 'a' && ch <= 'f')
       t = ch - 'a' + 10;
     else if (ch >= 'A' && ch <= 'F')
@@ -5973,9 +6055,11 @@ static void parse_number(const char *p)
       }
       if (ch == '.')
       {
+        int has_frac = 0;
         ch = *p++;
         while (1)
         {
+          ch = pp_skip_digit_sep(&p, ch, has_frac, b);
           t = ch;
           if (t >= 'a' && t <= 'f')
           {
@@ -5996,6 +6080,7 @@ static void parse_number(const char *p)
           if (t >= b)
             NUM_ERROR("invalid digit");
           hexfloat_digit(bn, shift, t, 1, &frac_bits, &exp_extra, &sticky);
+          has_frac = 1;
           ch = *p++;
         }
       }
@@ -6013,10 +6098,14 @@ static void parse_number(const char *p)
         s = -1;
         ch = *p++;
       }
+      ch = pp_skip_digit_sep(&p, ch, 0, 10);
       if (ch < '0' || ch > '9')
         NUM_ERROR("%s expected", "exponent digits");
-      while (ch >= '0' && ch <= '9')
+      while (1)
       {
+        ch = pp_skip_digit_sep(&p, ch, 1, 10);
+        if (ch < '0' || ch > '9')
+          break;
         exp_val = exp_val * 10 + ch - '0';
         ch = *p++;
       }
@@ -6144,13 +6233,20 @@ static void parse_number(const char *p)
         *q++ = ch;
         ch = *p++;
       float_frac_parse:
-        while (ch >= '0' && ch <= '9')
+      {
+        int has_frac = (q > token_buf && q[-1] != '.');
+        while (1)
         {
+          ch = pp_skip_digit_sep(&p, ch, has_frac, 10);
+          if (ch < '0' || ch > '9')
+            break;
           if (q >= token_buf + STRING_MAX_SIZE)
             goto num_too_long;
           *q++ = ch;
+          has_frac = 1;
           ch = *p++;
         }
+      }
       }
       if (ch == 'e' || ch == 'E')
       {
@@ -6167,12 +6263,19 @@ static void parse_number(const char *p)
         }
         if (ch < '0' || ch > '9')
           NUM_ERROR("%s expected", "exponent digits");
-        while (ch >= '0' && ch <= '9')
         {
-          if (q >= token_buf + STRING_MAX_SIZE)
-            goto num_too_long;
-          *q++ = ch;
-          ch = *p++;
+          int has_exp = 0;
+          while (1)
+          {
+            ch = pp_skip_digit_sep(&p, ch, has_exp, 10);
+            if (ch < '0' || ch > '9')
+              break;
+            if (q >= token_buf + STRING_MAX_SIZE)
+              goto num_too_long;
+            *q++ = ch;
+            has_exp = 1;
+            ch = *p++;
+          }
         }
       }
       *q = '\0';
@@ -6447,7 +6550,7 @@ static void parse_number(const char *p)
          semantics, not the target's narrower int/long widths.  Keep
          only signedness from the suffix and evaluate everything as
          64-bit signed/unsigned integers. */
-      tok = ucount ? TOK_CULLONG : TOK_CLLONG;
+      tok = (wb_uns || n >= 0x8000000000000000ULL) ? TOK_CULLONG : TOK_CLLONG;
     }
     else if (bcount)
     {
@@ -6538,7 +6641,9 @@ redo_no_start:
   {
   case ' ':
   case '\t':
-    tok = c;
+  case '\f':
+  case '\v':
+    tok = ' ';
     p++;
   maybe_space:
     if (parse_flags & PARSE_FLAG_SPACES)
@@ -6546,10 +6651,13 @@ redo_no_start:
     while (isidnum_table[*p - CH_EOF] & IS_SPC)
       ++p;
     goto redo_no_start;
-  case '\f':
-  case '\v':
   case '\r':
     p++;
+    if (*p == '\n')
+    {
+      tok = ' ';
+      goto maybe_space;
+    }
     goto redo_no_start;
   case '\\':
     /* first look if it is in fact an end of buffer */
@@ -6827,6 +6935,20 @@ redo_no_start:
     for (;;)
     {
       cstr_ccat(&tokcstr, t);
+      if (c == '\'' && !(parse_flags & PARSE_FLAG_ASM_FILE) && TCC_C23(tcc_state))
+      {
+        int nc;
+        PEEKC(nc, p);
+        if (isidnum_table[nc - CH_EOF] & (IS_ID | IS_NUM))
+        {
+          cstr_ccat(&tokcstr, '\'');
+          t = nc;
+          PEEKC(c, p);
+          continue;
+        }
+        *--p = '\'';
+        break;
+      }
       if (!((isidnum_table[c - CH_EOF] & (IS_ID | IS_NUM)) || c == '.' ||
             ((c == '+' || c == '-') && (((t == 'e' || t == 'E') && !(parse_flags & PARSE_FLAG_ASM_FILE
                                                                      /* 0xe+1 is 3 tokens in asm */
@@ -7051,7 +7173,7 @@ redo_no_start:
     /* comments or operator */
   case '/':
     PEEKC(c, p);
-    if (c == '*')
+    if (c == '*' && !(parse_flags & PARSE_FLAG_NO_COMMENTS))
     {
       uint8_t *start = p + 1;
       unsigned int read_before = total_bytes, refills = ft_refills;
@@ -7067,7 +7189,7 @@ redo_no_start:
       tok = ' ';
       goto maybe_space;
     }
-    else if (c == '/')
+    else if (c == '/' && !(parse_flags & PARSE_FLAG_NO_COMMENTS))
     {
       uint8_t *start = p + 1;
       unsigned int read_before = total_bytes, refills = ft_refills;
@@ -7644,13 +7766,18 @@ static inline int *macro_twosharps(const int *ptr0, const PPSys *in, PPSys **out
     }
     if (tokcstr.size)
     {
+      int saved_pf = parse_flags;
       cstr_ccat(&tokcstr, 0);
       tcc_open_bf(tcc_state, ":paste:", tokcstr.size);
       memcpy(file->buffer, tokcstr.data, tokcstr.size);
+      parse_flags |= PARSE_FLAG_NO_COMMENTS;
       tok_flags = 0; /* don't interpret '#' */
       for (n = 0;; n = l)
       {
+        uint8_t *prev_ptr = file->buf_ptr;
         next_nomacro();
+        if (tok == TOK_EOF || file->buf_ptr == prev_ptr)
+          break;
         if (sys || macro_str1.xs)
           xs_mark(&macro_str1, sys);
         tok_str_add2(&macro_str1, tok, &tokc);
@@ -7662,6 +7789,7 @@ static inline int *macro_twosharps(const int *ptr0, const PPSys *in, PPSys **out
                     " preprocessing token",
                     l - n, file->buffer + n, file->buf_ptr);
       }
+      parse_flags = saved_pf;
       tcc_close();
       cstr_reset(&tokcstr);
     }

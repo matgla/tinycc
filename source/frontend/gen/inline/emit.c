@@ -461,7 +461,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
       fn = s->inline_fns[i];
       sym = fn->sym;
       if (sym && (sym->type.t & VT_INLINE) && sym->type.ref && sym->type.ref->f.func_alwinl && !sym->a.addrtaken &&
-          !sym->type.ref->f.func_outofline_needed)
+          !sym->type.ref->f.func_outofline_needed && !sym->type.ref->f.func_ctor && !sym->type.ref->f.func_dtor)
         continue;
       if (sym && sym->type.ref && (sym->type.ref->f.func_auto_inline || sym->type.ref->f.func_eval_only_inline) &&
           !sym->type.ref->f.func_deferred_inline)
@@ -496,7 +496,8 @@ static void emit_inline_functions(TCCState *s, int owed_only)
       if (owed_only && (!sym || !(sym->type.t & VT_INLINE) || !sym->c || !elfsym(sym) ||
                         elfsym(sym)->st_shndx != SHN_UNDEF))
         continue;
-      if (sym && (sym->c || !(sym->type.t & VT_INLINE)))
+      if (sym && (sym->c || !(sym->type.t & VT_INLINE) ||
+                  (sym->type.ref && (sym->type.ref->f.func_ctor || sym->type.ref->f.func_dtor))))
       {
         /* Skip original va_arg_pack functions - only their clones get compiled */
         if (sym->type.ref && sym->type.ref->f.func_va_arg_pack)
@@ -994,7 +995,8 @@ void prune_unused_statics(TCCState *s)
     node_toks[n] = fn->func_str;
     /* Already compiled (a body kept for re-optimization): what it refers
      * to stays referred to. */
-    root[n] = !(sym->type.t & VT_STATIC) || sym->a.used || (esym && esym->st_shndx != SHN_UNDEF);
+    root[n] = !(sym->type.t & VT_STATIC) || sym->a.used || (esym && esym->st_shndx != SHN_UNDEF) ||
+              (sym->type.ref && (sym->type.ref->f.func_ctor || sym->type.ref->f.func_dtor));
     n++;
   }
   const int tent_base = n;

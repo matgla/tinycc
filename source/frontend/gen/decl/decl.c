@@ -1134,7 +1134,7 @@ static void define_global_function(Sym *sym, Section *ad_section)
   /* static inline functions are just recorded as a kind
      of macro. Their code will be emitted at the end of
      the compilation unit only if they are used */
-  if (sym->type.t & VT_INLINE)
+  if ((sym->type.t & VT_INLINE) && !(sym->type.ref && (sym->type.ref->f.func_ctor || sym->type.ref->f.func_dtor)))
   {
     struct InlineFunc *fn;
     fn = tcc_mallocz(sizeof *fn);
@@ -1279,7 +1279,7 @@ static void define_global_function(Sym *sym, Section *ad_section)
     }
   }
   else if (sym->type.ref && sym->type.ref->f.func_type != FUNC_ELLIPSIS && !sym->type.ref->f.func_alwinl &&
-           !sym->type.ref->f.func_noinline &&
+           !sym->type.ref->f.func_noinline && !sym->type.ref->f.func_ctor && !sym->type.ref->f.func_dtor &&
            /* Only auto-inline functions whose signature is safe: scalar/pointer
             * params that fit in 32-bit registers, and scalar or struct return
             * types.  64-bit types and struct *parameters* are not handled.

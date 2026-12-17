@@ -2009,7 +2009,7 @@ static void unary_funcall_body(void)
         /* IR expects 0-based parameter indices.
          * Keep FUNCPARAMVAL numbering consistent across all call sites. */
         if (ck && (ck->fc->state | ck->fc->fa_idx))
-          attr_format_before(ck->fc, nb_args);
+          attr_format_before(ck->fc, nb_args - nb_implicit_args);
         if (oc)
           objsize_call_arg_before(oc, nb_args);
         if (fc)
@@ -2035,7 +2035,7 @@ static void unary_funcall_body(void)
         if (oc)
           objsize_call_arg(oc, nb_args);
         if (ck && (ck->fc->state | ck->fc->fa_idx))
-          attr_format_arg(ck->fc, nb_args);
+          attr_format_arg(ck->fc, nb_args - nb_implicit_args);
         /* Materialize comparisons before applying the parameter conversion. */
         if (!NOEVAL_WANTED)
           tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
@@ -2177,7 +2177,7 @@ static void unary_funcall_body(void)
   if (sa && s->f.func_type != FUNC_OLD)
     tcc_error("too few arguments to function");
   if (ck)
-    call_arg_checks_end(ck, nb_args);
+    call_arg_checks_end(ck, nb_args - nb_implicit_args);
   if (oc && fc && fortify_call_warned(fc))
     objsize_call_overflow_said(oc); /* one warning, the one that says it traps */
   if (oc)
@@ -2342,8 +2342,8 @@ static void unary_funcall_body(void)
    * These can be lowered to a helper that copies the final string and
    * returns the number of bytes written (excluding the trailing '\0'). */
   int sprintf_family_optimized = 0;
-  if (!folded && !inlined && !inline_evaled && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED &&
-      strcmp(func_name, "sprintf") == 0 && nb_real_args >= 2)
+  if (!folded && !inlined && !inline_evaled && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args &&
+      !NOEVAL_WANTED && strcmp(func_name, "sprintf") == 0 && nb_real_args >= 2)
   {
     int fmt_len = 0;
     const char *fmt = try_get_constant_string(&saved_args[1], &fmt_len);
@@ -2404,8 +2404,8 @@ static void unary_funcall_body(void)
    * Also handles __printf_chk/__fprintf_chk (extra flag argument).
    * Only optimize when the call is a whole expression statement. */
   int printf_family_optimized = 0;
-  if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && pf && saved_arg_count == nb_real_args &&
-      nb_args >= pf->min_args && !nocode_wanted && call_result_discarded())
+  if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && libcall_by_name_ok && pf &&
+      saved_arg_count == nb_real_args && nb_args >= pf->min_args && !nocode_wanted && call_result_discarded())
     printf_family_optimized =
         funcall_printf_family(pf, saved_args, nb_args, call_id, ir_idx_before_first_param, ir_idx_before_args);
 
@@ -2415,9 +2415,9 @@ static void unary_funcall_body(void)
    * GCC torture tests.  Constant strings could be reduced further to NOP
    * or fputc, but the generic lowering is sufficient and correct here. */
   int fputs_family_optimized = 0;
-  if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && !printf_family_optimized && func_name &&
-      saved_arg_count == nb_real_args && nb_args >= 2 && !nocode_wanted && call_result_discarded() &&
-      can_optimize_fputs_family)
+  if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && !printf_family_optimized &&
+      libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && nb_args >= 2 && !nocode_wanted &&
+      call_result_discarded() && can_optimize_fputs_family)
   {
     if (ir_idx_before_first_param >= 0)
     {

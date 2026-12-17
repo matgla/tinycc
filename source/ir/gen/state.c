@@ -397,6 +397,11 @@ void tcc_ir_free(TCCIRState *ir)
     ir->switch_value_tables_capacity = 0;
   }
 
+  tcc_free(ir->objsize_vreg_facts);
+  ir->objsize_vreg_facts = NULL;
+  ir->objsize_vreg_fact_count = 0;
+  ir->objsize_vreg_fact_capacity = 0;
+
   tcc_free(ir);
 }
 

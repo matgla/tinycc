@@ -1253,6 +1253,12 @@ again:
     vpushv(&sw->sv);
     // gv(RC_INT);
     c = tcc_state->ir->next_instruction_index; /* save start of case comparisons */
+    /* Emit the switch dispatch under `line0` so diagnostics (such as
+     * -Wuninitialized) and debug lines point at `switch (...)`, not after `}`. */
+    int switch_table_id = -1;
+    {
+      int saved_switch_line = file->line_num;
+      file->line_num = line0;
     /* The switch value is copied into a temporary vreg used by the case
       comparison chain.  When it already IS a plain temp or register-parameter
       vreg the copy is pure overhead — it is never coalesced away, so it costs
@@ -1290,7 +1296,6 @@ again:
       gv(RC_INT);
     /* Build case jump chain; start with empty default chain (-1).
      * Use jump table for dense switches, otherwise fall back to binary search. */
-    int switch_table_id = -1;
     if (use_jump_table)
     {
       switch_table_id = tcc_state->ir->num_switch_tables; /* ID of the table about to be created */
@@ -1299,6 +1304,8 @@ again:
     else
     {
       d = gcase(sw->p, sw->n, -1);
+    }
+    file->line_num = saved_switch_line;
     }
     vpop();
 
@@ -1365,7 +1372,7 @@ again:
     stmt_ft = FT_LABEL;
     cr = tcc_malloc(sizeof(struct case_t));
     dynarray_add(&cur_switch->p, &cur_switch->n, cr);
-    t = cur_switch->sv.type.t;
+    t = switch_promoted_type(cur_switch->sv.type.t);
     cr->v1 = cr->v2 = value64(expr_const64(), t);
     if (tok == TOK_DOTS && gnu_ext)
     {
