@@ -2704,6 +2704,8 @@ TEST_FILES = [
     ("1017_asm_plus_branch_drops_pcrel.c", 0),
     ("1016_asm_ubfx_uxtab_mnemonics.c", 0),
     ("1038_asm_symbolic_immediate.c", 0),
+    ("1040_assign_value_local_after_call.c", 0),
+    ("1041_assign_value_bitfield_struct_complex.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3285,6 +3287,8 @@ HARD_FLOAT_TEST_FILES = [
     ("1016_asm_vcvt_half_fixed.c", 0),
     ("1016_asm_vldr_vstr_vabs_vsqrt.c", 0),
     ("1039_asm_vfp_t_w_constraints.c", 0),
+    ("1040_assign_value_local_after_call.c", 0),
+    ("1041_assign_value_bitfield_struct_complex.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

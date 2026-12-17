@@ -260,6 +260,7 @@ static void recover_restore(TCCRecover *r)
   fe_compound_pending = 0;
   funcall_self_pending = 0;
   expr_eq_assigned = 0;
+  fe_expr_assign_depth = 0;
   yasc_sbind_pending = 0;
   yasc_plain_reset();
   yasc_pp_recover(r->body);

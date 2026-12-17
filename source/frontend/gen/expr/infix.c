@@ -710,10 +710,12 @@ static __attribute__((noinline)) void expr_eq_assign(int t)
       fe_compound_rhs = *vtop, fe_compound_pending = aop == TOK_SHL || aop == TOK_SAR ? 2 : 1;
     gen_op_checked(aop);
   }
+  fe_expr_assign_depth++;
   if (t < 0)
     expr_eq_assign_store(-t);
   else
     vstore();
+  fe_expr_assign_depth--;
   fe_compound_pending = 0;
   unused_assigned_to(lhs);
 }

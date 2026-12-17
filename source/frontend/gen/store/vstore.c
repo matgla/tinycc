@@ -38,6 +38,8 @@
  * back to are bigger than the call they replaced. */
 TCC_DBG_ENV_INT(small_aggregate_copy_max_chunks, "TCC_SMALL_COPY_CHUNKS", 4)
 
+int fe_expr_assign_depth;
+
 /* Whether copying an object of type `t` reads or writes volatile memory: the
  * type itself, or a member or element of it, is volatile-qualified. */
 static int type_has_volatile(CType *t, int depth)
@@ -63,7 +65,190 @@ static int type_has_volatile(CType *t, int depth)
   return 0;
 }
 
+static int vstore_dst_may_alias(const SValue *dst)
+{
+  if ((dst->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_LOCAL | VT_LVAL))
+    return 1;
+  if (dst->vr < 0)
+    return 1;
+  if (dst->volatile_access || (dst->type.t & VT_VOLATILE) || type_has_volatile((CType *)&dst->type, 0))
+    return 1;
+  if (dst->sym && dst->sym->a.addrtaken)
+    return 1;
+  if (tcc_state->ir && tcc_ir_vreg_flag_addrtaken_get(tcc_state->ir, dst->vr))
+    return 1;
+  return 0;
+}
+
+static void vstore_emit_memmove_copy(SValue *dst_lval, SValue *src_lval, int size, int align, int underaligned)
+{
+  vpushv(dst_lval);
+  vtop->type.t = VT_PTR;
+  gaddrof();
+  vpushv(src_lval);
+  vtop->type.t = VT_PTR;
+  gaddrof();
+  vpushi(size);
+#ifdef TCC_ARM_EABI
+  if (!(align & 7) && !underaligned)
+    vpush_helper_func(TOK_memmove8);
+  else if (!(align & 3) && !underaligned)
+    vpush_helper_func(TOK_memmove4);
+  else
+#endif
+    vpush_helper_func(TOK_memmove);
+  {
+    SValue param_num;
+    const int call_id = tcc_state->ir ? tcc_state->ir->next_call_id++ : 0;
+    svalue_init(&param_num);
+    param_num.vr = -1;
+    param_num.r = VT_CONST;
+    param_num.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-3], &param_num, NULL);
+    param_num.c.i = TCCIR_ENCODE_PARAM(call_id, 1);
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-2], &param_num, NULL);
+    param_num.c.i = TCCIR_ENCODE_PARAM(call_id, 2);
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-1], &param_num, NULL);
+    SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 3);
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[0], &call_id_sv, NULL);
+    vtop -= 4;
+  }
+}
+
+/* Copy aggregate lvalue *src_slot into a fresh private temporary local and
+ * replace *src_slot with that temporary so later calls or aliasing writes
+ * through the original lvalue cannot mutate an assignment expression's result. */
+static void vstore_snapshot_aggregate(SValue *src_slot, const CType *type)
+{
+  int align = 1;
+  int size = type_size((CType *)type, &align);
+  if (size <= 0 || !tcc_state->ir || nocode_wanted || NOEVAL_WANTED)
+    return;
+
+  SValue src = *src_slot;
+  int tmp_align = align < 4 ? 4 : align;
+  int tmp_vr;
+  int tmp_loc = get_temp_local_var(size, tmp_align, &tmp_vr);
+
+  SValue tmp_dst;
+  svalue_init(&tmp_dst);
+  tmp_dst.type = *type;
+  tmp_dst.type.t &= ~(VT_VOLATILE | VT_CONSTANT);
+  tmp_dst.r = VT_LOCAL | VT_LVAL;
+  tmp_dst.vr = tmp_vr;
+  tmp_dst.c.i = tmp_loc;
+
+  const int src_kind = src.r & VT_VALMASK;
+  const int src_slot_lval = (src.r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) ||
+                            (src.r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_LVAL | VT_SYM);
+  const int src_reg_deref = (src.r & VT_LVAL) && src_kind < VT_CONST && src.vr >= 0;
+
+  if (!NOEVAL_WANTED && size > 0 && size <= SMALL_AGGREGATE_COPY_MAX && (src_slot_lval || src_reg_deref))
+  {
+    unsigned char covered[SMALL_AGGREGATE_COPY_MAX];
+    int w = 0;
+    int chunks = small_aggregate_copy_plan(type, size, align, src_slot_lval ? (int)src.c.i : -1, tmp_loc, &w, covered);
+    if (chunks > 0 && chunks <= (w == 1 ? 8 : small_aggregate_copy_max_chunks()))
+    {
+      ir_emit_small_aggregate_copy(&src, src_reg_deref, &tmp_dst, 0, size, w, covered);
+      *src_slot = tmp_dst;
+      return;
+    }
+    if (!src.volatile_access && !type_has_volatile((CType *)type, 0))
+    {
+      chunks = small_unaligned_copy_plan(type, size, align, &w, covered);
+      if (chunks > 0 && chunks <= small_aggregate_copy_max_chunks())
+      {
+        ir_emit_small_unaligned_copy(&src, src_reg_deref, &tmp_dst, 0, size, covered);
+        *src_slot = tmp_dst;
+        return;
+      }
+    }
+  }
+
+  if (size <= 32 && !(size & 3) && !(align & 3) && !src.underaligned && (src_slot_lval || src_reg_deref))
+  {
+    CType word_type = {.t = VT_INT, .ref = NULL};
+    SValue src_base;
+    svalue_init(&src_base);
+    src_base.type.t = VT_PTR;
+    src_base.vr = src.vr;
+    src_base.r = 0;
+
+    for (int off = 0; off < size; off += 4)
+    {
+      SValue s, tmp, d;
+      svalue_init(&s);
+      s.type = word_type;
+      s.volatile_access = src.volatile_access;
+      if (src_reg_deref && off != 0)
+      {
+        SValue off_imm, src_ptr;
+        svalue_init(&off_imm);
+        off_imm.type.t = VT_INT;
+        off_imm.r = VT_CONST;
+        off_imm.vr = -1;
+        off_imm.c.i = off;
+        svalue_init(&src_ptr);
+        src_ptr.type.t = VT_PTR;
+        src_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+        src_ptr.r = 0;
+        tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &src_base, &off_imm, &src_ptr);
+        s.r = VT_LVAL;
+        s.vr = src_ptr.vr;
+      }
+      else
+      {
+        s.r = src.r;
+        s.vr = src.vr;
+        s.sym = src.sym;
+        s.c.i = src.c.i + off;
+      }
+      svalue_init(&tmp);
+      tmp.type = word_type;
+      tmp.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, &s, NULL, &tmp);
+
+      svalue_init(&d);
+      d.type = word_type;
+      d.r = VT_LOCAL | VT_LVAL;
+      d.vr = tmp_vr;
+      d.c.i = tmp_loc + off;
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp, NULL, &d);
+    }
+  }
+  else
+  {
+    vstore_emit_memmove_copy(&tmp_dst, &src, size, align, src.underaligned);
+  }
+
+  *src_slot = tmp_dst;
+}
+
 static void vstore_value(void);
+
+/* Emit a scalar/complex assignment or store from *src into *dst.
+ * When keep_rvalue is set (assignment expression into a possibly aliased local),
+ * prevent coalescing a TEMP rvalue into dst's variable vreg so later side effects
+ * (e.g. a call through &dst) cannot mutate what the assignment evaluates to. */
+static void vstore_put_assign_or_store(int op, SValue *src, SValue *dst, int keep_rvalue)
+{
+  int saved_prevent = 0;
+  keep_rvalue = keep_rvalue && op == TCCIR_OP_ASSIGN;
+  if (keep_rvalue && tcc_state->ir)
+  {
+    saved_prevent = tcc_state->ir->prevent_coalescing;
+    tcc_state->ir->prevent_coalescing = 1;
+  }
+  tcc_ir_put(tcc_state->ir, op, src, NULL, dst);
+  if (keep_rvalue && tcc_state->ir)
+    tcc_state->ir->prevent_coalescing = saved_prevent;
+  if (op == TCCIR_OP_ASSIGN && !keep_rvalue)
+  {
+    src->vr = dst->vr;
+    src->r = 0;
+  }
+}
 
 /* store vtop in lvalue pushed on stack */
 /* the register type's w1c fields (each word of it), or a w1c field itself,
@@ -339,6 +524,10 @@ static __attribute__((noinline)) void vstore_value_1(void)
     int src_bt = vtop->type.t & VT_BTYPE;
     int dst_bt = ft & VT_BTYPE;
     int src_is_const = (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
+    int dst_aliased = fe_expr_assign_depth > 0 && vstore_dst_may_alias(&orig_dst);
+    int dst_volatile = orig_dst.volatile_access || (orig_dst.type.t & VT_VOLATILE);
+    SValue pre_temp;
+    svalue_init(&pre_temp);
 
     /* Constant complex float/double: materialize to a temp local first,
      * then let the memcpy path below copy it to the destination.
@@ -369,7 +558,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
       else
         cplx_const_get(&vtop->c, src_bt, &src_real, &src_imag);
 
-      if (src_bt == dst_bt && tcc_state->ir && !NOEVAL_WANTED &&
+      if (src_bt == dst_bt && tcc_state->ir && !NOEVAL_WANTED && !dst_aliased &&
           (vtop[-1].r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL))
       {
         /* Direct materialization into dst — emit two scalar stores and skip
@@ -482,6 +671,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
         src_sv.r = VT_LOCAL | VT_LVAL;
         src_sv.vr = tmp_vr;
         src_sv.c.i = tmp_loc;
+        pre_temp = src_sv;
         vpushv(&src_sv);
       }
       /* Fall through to the memcpy path below with the temp as source */
@@ -559,6 +749,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
         src_sv.r = VT_LOCAL | VT_LVAL;
         src_sv.vr = tmp_vr;
         src_sv.c.i = tmp_loc;
+        pre_temp = src_sv;
         vpushv(&src_sv);
       }
       /* Fall through to the memcpy path below with the temp as source */
@@ -577,13 +768,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
       /* Ensure destination type matches for a complex pair store. */
       vtop[-1].type.t = (vtop[-1].type.t & ~VT_BTYPE) | src_bt;
 
-      tcc_ir_put(tcc_state->ir, op, vtop, NULL, &vtop[-1]);
-
-      if (op == TCCIR_OP_ASSIGN)
-      {
-        vtop->vr = vtop[-1].vr;
-        vtop->r = 0;
-      }
+      vstore_put_assign_or_store(op, vtop, &vtop[-1], dst_aliased);
       vswap();
       vtop--; /* remove destination, keep assignment result */
       return;
@@ -660,6 +845,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
       conv_src.r = VT_LOCAL | VT_LVAL;
       conv_src.vr = res_vr;
       conv_src.c.i = res_loc;
+      pre_temp = conv_src;
       vpushv(&conv_src);
       /* Fall through: now src and dst have the same base type,
        * use the struct-copy path below. */
@@ -671,6 +857,13 @@ static __attribute__((noinline)) void vstore_value_1(void)
     {
       int complex_size, complex_align;
       complex_size = type_size(&vtop->type, &complex_align);
+      if (dst_aliased && dst_volatile && pre_temp.r == 0)
+      {
+        CType ctype = vtop[-1].type;
+        ctype.t = (ctype.t & ~VT_VOLATILE) | VT_COMPLEX;
+        vstore_snapshot_aggregate(vtop, &ctype);
+        pre_temp = *vtop;
+      }
       /* As for structs below: the word copies are typed VT_INT, so a volatile
        * side reaches them only through the sticky bit. */
       if (type_has_volatile(&vtop[0].type, 0))
@@ -743,6 +936,13 @@ static __attribute__((noinline)) void vstore_value_1(void)
         }
 
         vtop->type = saved_complex_type;
+        if (dst_aliased)
+        {
+          if (pre_temp.r != 0)
+            *vtop = pre_temp;
+          else
+            vstore_snapshot_aggregate(vtop, &saved_complex_type);
+        }
         return;
       }
 
@@ -781,6 +981,17 @@ static __attribute__((noinline)) void vstore_value_1(void)
         vtop -= 4;
       }
     }
+    if (dst_aliased)
+    {
+      if (pre_temp.r != 0)
+        *vtop = pre_temp;
+      else
+      {
+        CType ctype = vtop->type;
+        ctype.t = (ctype.t & ~VT_BTYPE & ~VT_VOLATILE) | dst_bt | VT_COMPLEX;
+        vstore_snapshot_aggregate(vtop, &ctype);
+      }
+    }
     return;
   }
 
@@ -790,6 +1001,16 @@ static __attribute__((noinline)) void vstore_value_1(void)
     /* structure assignment : generate memcpy */
     int has_vla = struct_has_vla_member(&vtop->type);
     CType saved_struct_type = vtop->type; /* save before gaddrof destroys it */
+    int struct_dst_aliased = fe_expr_assign_depth > 0 && !has_vla && vstore_dst_may_alias(&orig_dst);
+    int struct_dst_volatile = (orig_dst.type.t & VT_VOLATILE) || orig_dst.volatile_access ||
+                              type_has_volatile(&vtop[-1].type, 0);
+    SValue struct_pre_temp;
+    svalue_init(&struct_pre_temp);
+    if (struct_dst_aliased && struct_dst_volatile)
+    {
+      vstore_snapshot_aggregate(vtop, &saved_struct_type);
+      struct_pre_temp = *vtop;
+    }
     size = type_size(&vtop->type, &align);
     /* The inline copies below lower the struct to word LOADs/STOREs typed by
      * the WORD, which says nothing about volatility; a volatile side (the
@@ -1451,6 +1672,13 @@ static __attribute__((noinline)) void vstore_value_1(void)
       }
     }
   vstore_done:
+    if (struct_dst_aliased)
+    {
+      if (struct_pre_temp.r != 0)
+        *vtop = struct_pre_temp;
+      else
+        vstore_snapshot_aggregate(vtop, &saved_struct_type);
+    }
     /* A copy may sit under control flow (or in dead code), so it only
      * invalidates the destination's const_init_data (the overlap loop above).
      * The exception is a local's own initializer (`v4 t = a;`), which runs
@@ -1485,9 +1713,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
      * `REG->f = 3;` is one read-modify-write, and the statement-level discard
      * (gv_discarded_volatile) would otherwise load the lvalue left here.  Keep
      * the source instead, evaluated once, and narrow it to the field below. */
-    const int bf_value_from_src =
-        !nocode_wanted && ((ft & VT_VOLATILE) || orig_dst.volatile_access ||
-                           (orig_dst.sym && (orig_dst.sym->type.t & VT_VOLATILE)));
+    const int bf_value_from_src = !nocode_wanted && !NOEVAL_WANTED;
     /* yasc: that read-modify-write is the bug of register code -- a W1C
        flag read as 1 is written back and cleared, a write-only register is
        read, an interrupt between the two is lost.  Said once it is written
@@ -1717,24 +1943,8 @@ static __attribute__((noinline)) void vstore_value_1(void)
         }
 
         tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-        tcc_ir_put(tcc_state->ir, op, vtop, NULL, &vtop[-1]);
-
-        if (op == TCCIR_OP_ASSIGN)
-        {
-          /* Assignment expression evaluates to the assigned value. For VT_LOCAL
-           * destinations with vregs, return the destination vreg (now updated)
-           * so later uses see the correct value.
-           *
-           * Preserve VT_LOCAL | VT_LVAL for stack-resident destinations so that
-           * subsequent dereferences (e.g. *++ptr) properly load the pointer
-           * value from the stack slot before dereferencing it.  Without this,
-           * r=0 makes the result look like a register rvalue and indir() skips
-           * the necessary LOAD, generating e.g. ldrb [stack_addr] instead of
-           * ldr tmp,[stack_addr]; ldrb result,[tmp].
-           */
-          vtop->vr = vtop[-1].vr;
-          vtop->r = 0;
-        }
+        vstore_put_assign_or_store(op, vtop, &vtop[-1],
+                                   fe_expr_assign_depth > 0 && vstore_dst_may_alias(&orig_dst));
         /* The single-word path's bookkeeping, for integers: a size_t is a
          * long long here on LP64, and the _chk folds need its bound
          * (builtins/memmove-chk: `l` at most 4 after the loop). */
@@ -1813,13 +2023,8 @@ static __attribute__((noinline)) void vstore_value_1(void)
        * so check both bits. */
       if (op == TCCIR_OP_ASSIGN && (vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1))))
         force_charshort_cast();
-      tcc_ir_put(tcc_state->ir, op, vtop, NULL, &vtop[-1]);
-      if (op == TCCIR_OP_ASSIGN)
-      {
-        /* See comment above in the two-word case. */
-        vtop->vr = vtop[-1].vr;
-        vtop->r = 0;
-      }
+      vstore_put_assign_or_store(op, vtop, &vtop[-1],
+                                 fe_expr_assign_depth > 0 && vstore_dst_may_alias(&orig_dst));
 
       update_local_scalar_max_bound(&orig_dst, &orig_src);
       objsize_store(&orig_dst, &orig_src); /* the allocation tracker */

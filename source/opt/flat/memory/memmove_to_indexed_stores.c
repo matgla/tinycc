@@ -262,6 +262,12 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
     if (!ir_opt_get_call_param_operand(ir, i, 2, &p_size))
       continue;
 
+    /* Preserve volatility: vstore leaves IROP_AUX_NONVOLATILE clear when a side
+     * is volatile, so never rewrite such a copy into non-volatile stores. */
+    if (ir->func_has_volatile_access &&
+        (!(p_dst.aux & IROP_AUX_NONVOLATILE) || !(p_src.aux & IROP_AUX_NONVOLATILE)))
+      continue;
+
     /* Size must be a small positive constant. */
     if (irop_get_tag(p_size) != IROP_TAG_IMM32)
       continue;

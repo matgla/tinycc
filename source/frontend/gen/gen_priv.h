@@ -1084,6 +1084,7 @@ enum
 extern int stmt_ft, stmt_ft_line;
 extern int attr_fallthrough_seen;
 extern int expr_eq_assigned;
+extern int fe_expr_assign_depth;
 int fe_check_on(unsigned char opt);
 int fe_checks_wanted(void);
 void gen_return_emit(int b, int error_exit);
