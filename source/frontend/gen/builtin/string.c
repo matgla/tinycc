@@ -234,6 +234,13 @@ int get_builtin_abs_param_type(int builtin_tok, CType *type)
   }
 }
 
+static int type_is_plain_int_match(const CType *t, int expected)
+{
+  if ((t->t & (VT_COMPLEX | VT_VECTOR | VT_ARRAY | VT_VLA)) || IS_BITINT(t->t) || IS_ENUM(t->t))
+    return 0;
+  return (t->t & (VT_BTYPE | VT_LONG | VT_UNSIGNED)) == expected;
+}
+
 int builtin_abs_decl_matches(Sym *func_sym, const char *func_name)
 {
   int expected_ret_t;
@@ -246,6 +253,8 @@ int builtin_abs_decl_matches(Sym *func_sym, const char *func_name)
     return 1;
   /* A static abs of this unit (legal without <stdlib.h>) is its own body. */
   if (func_sym->type.t & (VT_STATIC | VT_INLINE))
+    return 0;
+  if (func_sym->asm_label && strcmp(get_tok_str(func_sym->asm_label, NULL), func_name) != 0)
     return 0;
 
   if (strcmp(func_name, "abs") == 0)
@@ -293,7 +302,7 @@ int builtin_abs_decl_matches(Sym *func_sym, const char *func_name)
 
   func_ref = func_sym->type.ref;
   ret_type = func_ref->type;
-  if ((ret_type.t & (VT_BTYPE | VT_LONG | VT_UNSIGNED)) != expected_ret_t)
+  if (!type_is_plain_int_match(&ret_type, expected_ret_t))
     return 0;
 
   if (func_ref->f.func_type == FUNC_OLD)
@@ -303,7 +312,7 @@ int builtin_abs_decl_matches(Sym *func_sym, const char *func_name)
   if (!param || param->next)
     return 0;
 
-  return (param->type.t & (VT_BTYPE | VT_LONG | VT_UNSIGNED)) == expected_param_t;
+  return type_is_plain_int_match(&param->type, expected_param_t);
 }
 
 /* Try to inline a builtin integer absolute value function.

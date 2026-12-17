@@ -1683,11 +1683,12 @@ void gen_deferred_function_bodies(TCCState *s)
      * it a few-callers inline (each site expands it; the copy goes with the
      * last reference). */
     if ((sym->type.t & VT_STATIC) && calls[j] >= 2 && !mentions[j] && !self_calls[j] && !sym->c &&
-        !sym->a.addrtaken && d->body && !is_pending_alias_target(sym) && called_once_body_ok(sym, d->body))
+        !sym->a.addrtaken && !sym->a.used && d->body && !is_pending_alias_target(sym) &&
+        called_once_body_ok(sym, d->body))
       d->call_sites = calls[j];
     int once_ok = TCC_OPT(s, opt_inline_called_once) && (sym->type.t & VT_STATIC) && calls[j] == 1 && !mentions[j] &&
-                  caller[j] != j && !sym->c && !sym->a.addrtaken && d->body && !is_pending_alias_target(sym) &&
-                  called_once_body_ok(sym, d->body);
+                  caller[j] != j && !sym->c && !sym->a.addrtaken && !sym->a.used && d->body &&
+                  !is_pending_alias_target(sym) && called_once_body_ok(sym, d->body);
     /* called_once_body_ok read the parameter list back: give it up before
      * the next one, or this scan holds every deferred function's at once (a
      * high-water mark the Sym pools keep for the rest of the TU). */
@@ -1705,6 +1706,7 @@ void gen_deferred_function_bodies(TCCState *s)
                 : caller[j] == j           ? "self"
                 : sym->c                   ? "emitted"
                 : sym->a.addrtaken         ? "addrtaken"
+                : sym->a.used              ? "used"
                 : is_pending_alias_target(sym) ? "alias-target"
                 : !d->body                 ? "no-body"
                                            : "body-rules",

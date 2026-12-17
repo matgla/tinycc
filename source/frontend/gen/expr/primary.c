@@ -46,6 +46,118 @@ static void complex_rvalue_imag(int elem_size, int result_type)
   vpushv(&t);
 }
 
+/* Extract the real or imaginary scalar component from a VT_COMPLEX vtop. */
+static void vtop_complex_extract_part(int is_real)
+{
+  int base_type = vtop->type.t & VT_BTYPE;
+  int is_int_complex = !is_float(base_type);
+  int elem_size, result_type;
+
+  if (is_int_complex)
+  {
+    result_type = base_type;
+    elem_size = btype_size(base_type);
+  }
+  else if (base_type == VT_DOUBLE || base_type == VT_LDOUBLE)
+  {
+    result_type = base_type;
+    elem_size = CPLX_FP_ELEM_SIZE(base_type);
+  }
+  else
+  {
+    result_type = VT_FLOAT;
+    elem_size = 4;
+  }
+
+  /* Handle constant complex integers: extract component from packed value */
+  if (is_int_complex && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+  {
+    int shift = elem_size * 8;
+    uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
+    if (is_real)
+      vtop->c.i = vtop->c.i & mask;
+    else
+      vtop->c.i = (shift >= 64) ? 0 : ((vtop->c.i >> shift) & mask);
+    vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
+  }
+  /* A constant complex float/double/long double: the part, folded */
+  else if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+  {
+    long double re, im, part;
+    CValue cv;
+    CType rt;
+    cplx_const_get(&vtop->c, base_type, &re, &im);
+    part = is_real ? re : im;
+    memset(&cv, 0, sizeof(cv));
+    if (result_type == VT_FLOAT)
+      cv.f = (float)part;
+    else if (TYPE_IS_X87_LDOUBLE(result_type))
+      cv.ld = part;
+    else
+      cv.d = (double)part;
+    rt.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
+    rt.ref = NULL;
+    vpop();
+    vsetc(&rt, VT_CONST, &cv);
+  }
+  else if ((vtop->r & VT_VALMASK) == VT_LOCAL)
+  {
+    if (!is_real)
+      vtop->c.i += elem_size;
+    vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
+  }
+  else if (vtop->r & VT_LVAL)
+  {
+    /* Indirect register/vreg lvalues ignore c.i, so advance their address. */
+    if (!is_real && (vtop->r & VT_VALMASK) != VT_CONST)
+    {
+      int keep = vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX;
+      gaddrof();
+      vtop->type = char_pointer_type;
+      vpushi(elem_size);
+      gen_op('+');
+      vtop->type.t = keep | result_type;
+      vtop->type.ref = NULL;
+      vtop->r |= VT_LVAL;
+    }
+    else
+    {
+      if (!is_real)
+        vtop->c.i += elem_size;
+      vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
+    }
+  }
+  else if (is_int_complex && elem_size * 2 <= 4)
+  {
+    /* Packed in one 32-bit register: shift and cast to sign/zero-extend. */
+    CType int_t, el_t;
+    int_t.t = VT_INT;
+    int_t.ref = NULL;
+    el_t.t = (vtop->type.t & VT_UNSIGNED) | result_type;
+    el_t.ref = NULL;
+    vtop->type = int_t;
+    if (!is_real)
+    {
+      vpushi(elem_size * 8);
+      gen_op(TOK_SAR);
+    }
+    gen_cast(&el_t);
+  }
+  else if (is_real)
+  {
+    vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
+  }
+  else if (elem_size * 2 > 8)
+    complex_rvalue_imag(elem_size, result_type);
+  else
+  {
+    vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | VT_INT;
+    vpushi(elem_size * 8);
+    gen_op(TOK_SHR);
+    vtop->type.t = (vtop->type.t & ~VT_BTYPE) | result_type;
+  }
+}
+
 __attribute__((noinline)) int unary_primary(void)
 {
   int n, t, align, r;
@@ -369,142 +481,7 @@ tok_next:
     }
     else
     {
-      /* Extract real or imaginary part from complex value.
-       * Complex types are stored as { real, imag } — two consecutive
-       * elements of the base type in memory. */
-      int is_real = (t == TOK_REAL || t == TOK_REAL_GCC);
-      int base_type = vtop->type.t & VT_BTYPE;
-      int result_type;
-      int elem_size;
-      int is_int_complex = !is_float(base_type);
-
-      /* Determine the result type (scalar component type) */
-      if (is_int_complex)
-      {
-        /* Integer complex: _Complex char → char, _Complex int → int, etc. */
-        result_type = base_type;
-        elem_size = btype_size(base_type);
-      }
-      else if (base_type == VT_DOUBLE || base_type == VT_LDOUBLE)
-      {
-        result_type = base_type;
-        elem_size = CPLX_FP_ELEM_SIZE(base_type);
-      }
-      else
-      {
-        result_type = VT_FLOAT;
-        elem_size = 4;
-      }
-
-      /* Handle constant complex integers: extract component from packed value */
-      if (is_int_complex && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
-      {
-        int shift = elem_size * 8;
-        uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
-        if (is_real)
-          vtop->c.i = vtop->c.i & mask;
-        else
-          vtop->c.i = (shift >= 64) ? 0 : ((vtop->c.i >> shift) & mask);
-        vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-      }
-      /* A constant complex float/double/long double: the part, folded */
-      else if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
-      {
-        long double re, im, part;
-        CValue cv;
-        CType rt;
-        cplx_const_get(&vtop->c, base_type, &re, &im);
-        part = is_real ? re : im;
-        memset(&cv, 0, sizeof(cv));
-        if (result_type == VT_FLOAT)
-          cv.f = (float)part;
-        else if (TYPE_IS_X87_LDOUBLE(result_type))
-          cv.ld = part;
-        else
-          cv.d = (double)part;
-        rt.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-        rt.ref = NULL;
-        vpop();
-        vsetc(&rt, VT_CONST, &cv);
-      }
-      /* The complex value is on the stack, we need to access its components */
-      else if ((vtop->r & VT_VALMASK) == VT_LOCAL)
-      {
-        /* Stack variable: adjust offset to access real or imag part */
-        if (!is_real)
-          vtop->c.i += elem_size;
-        /* Change type to the base scalar type */
-        vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-      }
-      else if (vtop->r & VT_LVAL)
-      {
-        /* L-value (global or indirect): adjust offset to access real or imag part.
-         * Complex types are { real, imag } in memory. For imag, add elem_size
-         * to the address offset directly (not via gen_op which would do float math).
-         * That offset only exists for a constant/symbol base: an indirect
-         * lvalue (address in a register/vreg, `__imag__ *p`) ignores c.i, so
-         * there step the address as a char pointer and dereference again. */
-        if (!is_real && (vtop->r & VT_VALMASK) != VT_CONST)
-        {
-          int keep = vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX;
-          gaddrof();
-          vtop->type = char_pointer_type;
-          vpushi(elem_size);
-          gen_op('+');
-          vtop->type.t = keep | result_type;
-          vtop->type.ref = NULL;
-          vtop->r |= VT_LVAL;
-        }
-        else
-        {
-          if (!is_real)
-            vtop->c.i += elem_size;
-
-          /* Change type to the base scalar type */
-          vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-        }
-      }
-      else
-      {
-        /* Register value: the complex value is packed in a single register
-         * (for small types like _Complex char or _Complex short that fit
-         * in 4 bytes) or in a register pair.  On ARM32 with gfunc_sret()
-         * returning ret_nregs=1 for sizes <= 4, the value is packed:
-         *   real part in the low bits, imag part in the upper bits.
-         * Extract __imag__ by shifting right by elem_size*8. */
-        if (is_int_complex && elem_size * 2 <= 4)
-        {
-          /* Packed in one 32-bit register: real in the low bits, imag above.
-           * Bits above the packed size are not defined, so extract by an
-           * arithmetic shift and then *cast* to the component type, which
-           * truncates and sign/zero-extends correctly. */
-          CType int_t, el_t;
-          int_t.t = VT_INT;
-          int_t.ref = NULL;
-          el_t.t = (vtop->type.t & VT_UNSIGNED) | result_type;
-          el_t.ref = NULL;
-          vtop->type = int_t;
-          if (!is_real)
-          {
-            vpushi(elem_size * 8);
-            gen_op(TOK_SAR);
-          }
-          gen_cast(&el_t);
-        }
-        else if (is_real)
-        {
-          vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-        }
-        else if (elem_size * 2 > 8)
-          complex_rvalue_imag(elem_size, result_type);
-        else
-        {
-          vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | VT_INT;
-          vpushi(elem_size * 8);
-          gen_op(TOK_SHR);
-          vtop->type.t = (vtop->type.t & ~VT_BTYPE) | result_type;
-        }
-      }
+      vtop_complex_extract_part(t == TOK_REAL || t == TOK_REAL_GCC);
     }
     break;
   case TOK_SIZEOF:
@@ -583,10 +560,19 @@ tok_next:
     unary_at_builtin();
     break;
   case TOK_builtin_expect:
-    /* __builtin_expect is a no-op for now */
+  {
+    CType expect_type;
+    expect_type.t = (LONG_SIZE == 8 ? VT_LLONG : VT_INT) | VT_LONG;
+    expect_type.ref = NULL;
     parse_builtin_params(0, "ee");
+    gen_assign_cast(&expect_type);
     vpop();
+    gen_assign_cast(&expect_type);
+    /* Result of __builtin_expect has type long and is not an lvalue. */
+    if (vtop->r & VT_LVAL)
+      gv(RC_INT);
     break;
+  }
   case TOK_builtin_abs:
   {
     /* __builtin_abs(int x) - compute absolute value using branchless formula:
@@ -1135,111 +1121,7 @@ tok_next:
     }
     else
     {
-      /* Reuse the __real__ / __imag__ logic via the unary operator handler.
-       * We push a synthetic TOK_REAL or TOK_IMAG operation on the vtop value. */
-      int base_type = vtop->type.t & VT_BTYPE;
-      int is_int_complex = !is_float(base_type);
-      int elem_size, result_type;
-
-      if (is_int_complex)
-      {
-        result_type = base_type;
-        elem_size = btype_size(base_type);
-      }
-      else if (base_type == VT_DOUBLE || base_type == VT_LDOUBLE)
-      {
-        result_type = base_type;
-        elem_size = CPLX_FP_ELEM_SIZE(base_type);
-      }
-      else
-      {
-        result_type = VT_FLOAT;
-        elem_size = 4;
-      }
-
-      /* Handle constant complex integers */
-      if (is_int_complex && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
-      {
-        int shift = elem_size * 8;
-        uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
-        if (is_real)
-          vtop->c.i = vtop->c.i & mask;
-        else
-          vtop->c.i = (shift >= 64) ? 0 : ((vtop->c.i >> shift) & mask);
-        vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-      }
-      else if ((vtop->r & VT_VALMASK) == VT_LOCAL)
-      {
-        if (!is_real)
-          vtop->c.i += elem_size;
-        vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-      }
-      else if (vtop->r & VT_LVAL)
-      {
-        if (!is_real)
-          vtop->c.i += elem_size;
-        vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-      }
-      else
-      {
-        /* Handle constant complex floats */
-        int is_const = (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
-        if (is_const && is_float(base_type))
-        {
-          CValue cv;
-          memset(&cv, 0, sizeof(cv));
-          if (base_type == VT_FLOAT)
-          {
-            union
-            {
-              float f;
-              uint32_t u;
-            } r, im;
-            r.u = (uint32_t)(vtop->c.i & 0xFFFFFFFF);
-            im.u = (uint32_t)(vtop->c.i >> 32);
-            if (is_real)
-              cv.f = r.f;
-            else
-              cv.f = im.f;
-            vpop();
-            CType ft;
-            ft.t = VT_FLOAT;
-            ft.ref = NULL;
-            vsetc(&ft, VT_CONST, &cv);
-          }
-          else
-          {
-            long double src_real, src_imag;
-            cplx_const_get(&vtop->c, base_type, &src_real, &src_imag);
-            if (TYPE_IS_X87_LDOUBLE(base_type))
-              cv.ld = is_real ? src_real : src_imag;
-            else
-              cv.d = (double)(is_real ? src_real : src_imag);
-            vpop();
-            CType dt;
-            dt.t = base_type;
-            dt.ref = NULL;
-            vsetc(&dt, VT_CONST, &cv);
-          }
-        }
-        else
-        {
-          /* Register value: small integer complex packed in register */
-          if (is_real)
-          {
-            vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
-          }
-          else if (elem_size * 2 > 8)
-            complex_rvalue_imag(elem_size, result_type);
-          else
-          {
-            vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | VT_INT;
-            vpushi(elem_size * 8);
-            gen_op(TOK_SHR);
-            vtop->type.t = (vtop->type.t & ~VT_BTYPE) | result_type;
-          }
-        }
-      }
+      vtop_complex_extract_part(is_real);
     }
     break;
   }

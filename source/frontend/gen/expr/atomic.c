@@ -502,7 +502,7 @@ void parse_atomic(int atok)
       size = type_size(atom, &align);
       if (size > 8 || (size & (size - 1)) ||
           (atok >= TOK___atomic_fetch_add && atok <= TOK___atomic_nand_fetch &&
-           0 == btype_size(atom->t & VT_BTYPE)))
+           !(is_integer_btype(atom->t & VT_BTYPE) || (atom->t & VT_BTYPE) == VT_PTR)))
         expect("integral or integer-sized pointer target type");
       if ((atom->t & VT_BTYPE) == VT_PTR &&
           atok >= TOK___atomic_fetch_add && atok <= TOK___atomic_nand_fetch)

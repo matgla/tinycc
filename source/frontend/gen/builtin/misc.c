@@ -83,6 +83,9 @@ int gcc_classify_type(CType *type)
 void gen_bitop1(TccIrOp op)
 {
   SValue dest;
+  /* Materialize any pending VT_CMP / VT_JMP value into a register before
+   * emitting the unary bit op (covers REV / CLZ / RBIT / REV16). */
+  gv(RC_INT);
   svalue_init(&dest);
   dest.type.t = VT_INT | VT_UNSIGNED;
   dest.type.ref = NULL;

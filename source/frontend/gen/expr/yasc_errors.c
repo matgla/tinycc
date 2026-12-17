@@ -26,6 +26,8 @@
 
 #include "gen_priv.h"
 
+int fe_saw_code_off;
+
 /* Interned error-union nodes and the set of `error` alone.  They are Syms
  * from the pools tccgen_finish frees: yasc_errors_reset drops the pointers. */
 static Sym *eu_nodes;
@@ -662,9 +664,12 @@ void yasc_catch(void)
   }
   else
   {
+    int saved_saw_code_off = fe_saw_code_off;
+    fe_saw_code_off = 0;
     expr_cond();
-    if ((vtop->type.t & VT_BTYPE) == VT_VOID && !(saved_nocode_wanted & CODE_OFF_BIT) &&
-        (nocode_wanted & CODE_OFF_BIT))
+    int arm_diverged = fe_saw_code_off;
+    fe_saw_code_off = saved_saw_code_off | arm_diverged;
+    if ((vtop->type.t & VT_BTYPE) == VT_VOID && arm_diverged)
     {
       /* `catch unreachable`, `catch abort()`: the arm does not complete, so
        * it owes the expression no value */

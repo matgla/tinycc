@@ -666,7 +666,7 @@ void __attribute__((noinline)) unary_builtin_fp(void)
     break;
   }
 
-  /* __builtin_nan / __builtin_nanf / __builtin_nanl — takes a string arg, return NaN */
+  /* __builtin_nan / __builtin_nanf / __builtin_nanl — takes a const char * arg, return NaN */
   case TOK_builtin_nan:
   case TOK_builtin_nanf:
   case TOK_builtin_nanl:
@@ -674,23 +674,61 @@ void __attribute__((noinline)) unary_builtin_fp(void)
     int tok1 = tok;
     next();
     skip('(');
-    /* Parse the string argument — payload is typically "" or "0x..." */
     uint64_t payload = 0;
     if (tok == TOK_STR)
     {
-      const char *str = (const char *)tokc.str.data;
-      if (str[0] != '\0')
+      CString cstr;
+      cstr_new(&cstr);
+      while (tok == TOK_STR)
       {
-        char *endptr;
-        payload = strtoull(str, &endptr, 0);
+        cstr_cat(&cstr, (const char *)tokc.str.data, tokc.str.size - 1);
+        next();
       }
-      next();
+      cstr_ccat(&cstr, '\0');
+      if (tok == ')')
+      {
+        const char *str = cstr.data;
+        if (str && str[0] != '\0')
+        {
+          char *endptr;
+          payload = strtoull(str, &endptr, 0);
+        }
+        cstr_free(&cstr);
+        skip(')');
+      }
+      else
+      {
+        cstr_free(&cstr);
+        expect("')'");
+      }
     }
     else
     {
-      expect("string constant");
+      CType ptr_type;
+      ptr_type.t = VT_BYTE | VT_CONSTANT;
+      ptr_type.ref = NULL;
+      mk_pointer(&ptr_type);
+      expr_eq();
+      gen_assign_cast(&ptr_type);
+      skip(')');
+      if (nocode_wanted || !tcc_state->ir)
+      {
+        vpop();
+        CType rt = {.t = tok1 == TOK_builtin_nanf ? VT_FLOAT : tok1 == TOK_builtin_nanl ? VT_LDOUBLE_T : VT_DOUBLE,
+                    .ref = NULL};
+        vpush(&rt);
+        vtop->r = VT_CONST;
+        break;
+      }
+      const char *fname = (tok1 == TOK_builtin_nanf)   ? "nanf"
+                          : (tok1 == TOK_builtin_nanl) ? "nanl"
+                                                       : "nan";
+      int ret_t = (tok1 == TOK_builtin_nanf)   ? VT_FLOAT
+                  : (tok1 == TOK_builtin_nanl) ? VT_LDOUBLE_T
+                                               : VT_DOUBLE;
+      gen_builtin_libcall(tok_alloc_const(fname), 1, ret_t);
+      break;
     }
-    skip(')');
 
     if (tok1 == TOK_builtin_nanf)
     {

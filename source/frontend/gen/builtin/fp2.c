@@ -221,15 +221,22 @@ void gen_bswap(int size)
       uint32_type.ref = NULL;
       if (size == 2 && tcc_machine_has_bit_ops())
       {
-        /* bswap16: REV then >> 16.  The two low bytes come back swapped and
-           whatever sat above them is shifted out, so the operand needs no
-           zero-extension first (a 64-bit one only gives up its low word) and
-           the result is a zero-extended halfword by construction -- no uxth
-           on either side. */
-        if ((vtop->type.t & VT_BTYPE) == VT_LLONG)
+        /* bswap16: REV then >> 16.  Only plain 32-bit/pointer/short operands
+           already hold valid low 16 bits in a register; 64-bit, float, bool,
+           char (whose upper byte may be unextended after ++/--/=), _BitInt, and
+           _Complex operands must be converted first. */
+        int vbt = vtop->type.t & VT_BTYPE;
+        if (vbt == VT_LLONG)
           gen_cast(&uint32_type);
+        else if ((vbt == VT_INT || vbt == VT_SHORT || vbt == VT_PTR) &&
+                 !(vtop->type.t & (VT_COMPLEX | VT_VECTOR)) && !IS_BITINT(vtop->type.t))
+        {
+          gv(RC_INT);
+          vtop->type = uint32_type;
+        }
         else
         {
+          gen_cast(&result_type);
           gv(RC_INT);
           vtop->type = uint32_type;
         }

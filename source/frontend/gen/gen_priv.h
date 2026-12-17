@@ -89,9 +89,12 @@ int gjmp_addr_acs(int a);
 
 /* no code output after unconditional jumps such as with if (tcc_state->optimize > 0) ... */
 #define CODE_OFF_BIT 0x20000000
+extern int fe_saw_code_off;
 #define CODE_OFF()                                                                                                   \
   do                                                                                                                 \
   {                                                                                                                  \
+    if (!(nocode_wanted & NOEVAL_MASK))                                                                              \
+      fe_saw_code_off = 1;                                                                                           \
     if (!nocode_wanted)                                                                                             \
     {                                                                                                                \
       nocode_wanted |= CODE_OFF_BIT;                                                                                 \
