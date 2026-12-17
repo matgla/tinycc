@@ -153,6 +153,11 @@ typedef struct Operand
     uint32_t regset;
     ExprValue e;
   };
+  /* OP_IM32SYM only: the half the `:lower16:` / `:upper16:` modifier named
+   * (0 = low, 1 = high).  The encoder picks the relocation from it
+   * (R_ARM_THM_MOVW_ABS_NC / R_ARM_THM_MOVT_ABS), so movw with :upper16:
+   * and movt with :lower16: carry the half they name (LLVM's behaviour). */
+  uint8_t sym_half;
 } Operand;
 
 ST_FUNC void g(int c)
@@ -1841,6 +1846,7 @@ static bool parse_operand(TCCState *s1, Operand *op)
   int reg_start = -1;
 
   op->type = 0;
+  op->sym_half = 0;
 
   if (tok == TOK_ASM_rrx || tok == TOK_ASM_asl || tok == TOK_ASM_lsl || tok == TOK_ASM_asr || tok == TOK_ASM_lsr ||
       tok == TOK_ASM_ror)
@@ -1986,10 +1992,12 @@ static bool parse_operand(TCCState *s1, Operand *op)
    * folded to the half it asks for here, so any instruction taking an immediate
    * can use it.  The half of a symbol is only known at link time: the operand is
    * returned as OP_IM32SYM for the MOVW / MOVT encoding that carries it as a REL
-   * addend (thumb_generate_opcode_for_data_processing, thumb_movt_opcode), and
-   * what this instruction contributes to that is the constant part of the
-   * expression -- the offset from the symbol, which the linker adds to the symbol
-   * before taking the half (arm-link.c, R_ARM_THM_MOVW_ABS_NC / _MOVT_ABS). */
+   * addend (thumb_generate_opcode_for_data_processing, thumb_movt_opcode), the
+   * half it asked for kept in sym_half so those encoders pick the matching
+   * relocation, and what this instruction contributes to that is the constant
+   * part of the expression -- the offset from the symbol, which the linker adds
+   * to the symbol before taking the half (arm-link.c, R_ARM_THM_MOVW_ABS_NC /
+   * _MOVT_ABS). */
   int half = -1; /* 0 = :lower16:, 1 = :upper16:, -1 = none */
   if (tok == ':')
   {
@@ -2015,6 +2023,7 @@ static bool parse_operand(TCCState *s1, Operand *op)
       tcc_error("the offset of a symbol in a ':lower16:' or ':upper16:' operand must fit in 16 bits");
     op->type = OP_IM32SYM;
     op->e = e;
+    op->sym_half = (uint8_t)half;
     return true;
   }
   if (half >= 0)
@@ -2985,15 +2994,18 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
     }
     if (token == TOK_ASM_cpy && shift.type != THUMB_SHIFT_NONE)
       expect("cpy operands must be registers");
-    /* `movw rD, #:lower16:sym(+off)`: the symbol is reached by the relocation,
-     * this instruction's immediate fields hold the offset it adds (the REL
-     * addend arm-link.c decodes).  Those fields only exist in the MOVW T4
-     * encoding, so this goes through th_movw() and not th_mov_imm(), which
-     * would answer a value that also fits a modified immediate with a MOV.W T3
-     * the relocation could not rewrite. */
+    /* `movw rD, #:lower16:sym(+off)` (and, as LLVM assembles it,
+     * `movw rD, #:upper16:sym(+off)`): the symbol is reached by the
+     * relocation, this instruction's immediate fields hold the offset it adds
+     * (the REL addend arm-link.c decodes).  Those fields only exist in the
+     * MOVW T4 encoding, so this goes through th_movw() and not th_mov_imm(),
+     * which would answer a value that also fits a modified immediate with a
+     * MOV.W T3 the relocation could not rewrite.  The modifier's half picks
+     * the relocation: :upper16: takes the high half (R_ARM_THM_MOVT_ABS). */
     if (ops[2].type == OP_IM32SYM)
     {
-      greloca(cur_text_section, ops[2].e.sym, ind, R_ARM_THM_MOVW_ABS_NC, 0);
+      uint32_t reloc = ops[2].sym_half ? R_ARM_THM_MOVT_ABS : R_ARM_THM_MOVW_ABS_NC;
+      greloca(cur_text_section, ops[2].e.sym, ind, reloc, 0);
       return th_movw(ops[1].reg, (uint32_t)ops[2].e.v & 0xffffu);
     }
     /* `mov pc, Rm` is a branch, and only the 16-bit high-register form may
@@ -4512,11 +4524,15 @@ static thumb_opcode thumb_movt_opcode(TCCState *s1, int token)
     return (thumb_opcode){0, 0};
   }
 
-  /* `movt rD, #:upper16:sym(+off)`: as in the MOVW case, the immediate fields
-   * carry the offset the linker adds to the symbol before taking its high half. */
+  /* `movt rD, #:upper16:sym(+off)` (and, as LLVM assembles it,
+   * `movt rD, #:lower16:sym(+off)`): as in the MOVW case, the immediate
+   * fields carry the offset the linker adds to the symbol before taking the
+   * half the modifier named: :lower16: takes the low half
+   * (R_ARM_THM_MOVW_ABS_NC). */
   if (ops[1].type == OP_IM32SYM)
   {
-    greloca(cur_text_section, ops[1].e.sym, ind, R_ARM_THM_MOVT_ABS, 0);
+    uint32_t reloc = ops[1].sym_half ? R_ARM_THM_MOVT_ABS : R_ARM_THM_MOVW_ABS_NC;
+    greloca(cur_text_section, ops[1].e.sym, ind, reloc, 0);
     return th_movt(ops[0].reg, (uint32_t)ops[1].e.v & 0xffffu);
   }
 

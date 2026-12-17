@@ -643,7 +643,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Writing one inline-asm output to a global overwrites the register that still holds a later output](asm-output-store-scratch-clobbers-pending-output.md) (every level)
 - [Inline asm: a VFP clobber is recorded as a core register; s16-s31 are not saved and s0-s15 starve the operands](asm-vfp-clobber-recorded-as-core-register.md) (every level)
 - [Inline asm gives an "r" operand r7 while r7 is the frame pointer (wild store of the output)](asm-r-operand-allocated-to-frame-pointer-r7.md) (every level)
-- [Inline asm ignores :upper16:/:lower16: of a symbol: movw loads the low half, movt the high half](asm-movw-movt-symbol-half-modifier-ignored.md) (every level)
+
 - [A constant _Complex float division by zero or infinity folds to NaN](complex-const-div-by-zero-or-inf-folds-to-nan.md) (every level)
 - [A constant _Complex double product is rounded twice (long double, then double)](complex-const-mul-folds-with-double-rounding.md) (every level (x86-hosted cross))
 - [Comparing a volatile float with NaN or beyond infinity drops the volatile read](nan-inf-compare-fold-drops-volatile-read.md) (every level)

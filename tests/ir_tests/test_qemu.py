@@ -2729,6 +2729,7 @@ TEST_FILES = [
     ("991_asm_spilled_mem_addr.c", 0),
     ("1000_asm_macro_quoted_arg.c", 0),
     ("1055_asm_memory_operand_global_via_pointer.c", 0),
+    ("1055_asm_movw_movt_symbol_half_modifier.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
