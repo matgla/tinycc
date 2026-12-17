@@ -264,6 +264,17 @@ TH_TABLE(TH_VNEG_F_DP, "vneg.f64", {THOP_SHAPE_VFP_DP, 0xeeb10b40, THOP_CUSTOM_v
 TH_TABLE(TH_VCMP_F_SP, "vcmp.f32", {THOP_SHAPE_VFP_SP, 0xeeb40a40, THOP_CUSTOM_vfp_arith2_emit});
 TH_TABLE(TH_VCMP_F_DP, "vcmp.f64", {THOP_SHAPE_VFP_DP, 0xeeb40b40, THOP_CUSTOM_vfp_arith2_emit});
 
+/* VCMPE.F32 / VCMPE.F64: the signalling compare, VCMP with the E bit (bit 7
+ * of the low halfword) set: a quiet NaN operand raises Invalid Operation. */
+TH_TABLE(TH_VCMPE_F_SP, "vcmpe.f32", {THOP_SHAPE_VFP_SP, 0xeeb40ac0, THOP_CUSTOM_vfp_arith2_emit});
+TH_TABLE(TH_VCMPE_F_DP, "vcmpe.f64", {THOP_SHAPE_VFP_DP, 0xeeb40bc0, THOP_CUSTOM_vfp_arith2_emit});
+
+/* VCMP.F32 / VCMP.F64 with immediate zero ("vcmp.f32 s0, #0.0" / "#0"):
+ * the same instruction with opcode2 = 0101 instead of 0100 (GNU as assembles
+ * both spellings to eeb5 0a40). */
+TH_TABLE(TH_VCMP_ZERO_F_SP, "vcmp.f32.#0", {THOP_SHAPE_VFP_SP, 0xeeb50a40, THOP_CUSTOM_vfp_arith2_emit});
+TH_TABLE(TH_VCMP_ZERO_F_DP, "vcmp.f64.#0", {THOP_SHAPE_VFP_DP, 0xeeb50b40, THOP_CUSTOM_vfp_arith2_emit});
+
 /* VPUSH SP / DP */
 TH_TABLE(TH_VPUSH_SP, "vpush.f32", {THOP_SHAPE_VFP_SP, 0xed2d0a00, THOP_CUSTOM_vfp_pushpop_emit});
 TH_TABLE(TH_VPUSH_DP, "vpush.f64", {THOP_SHAPE_VFP_SP, 0xed2d0b00, THOP_CUSTOM_vfp_pushpop_emit});
@@ -357,11 +368,21 @@ thumb_opcode th_vneg_f(uint32_t vd, uint32_t vm, uint32_t sz)
   return thop_emit_table(&TH_VNEG_F_DP, (thop_args){.rd = vd, .rm = vm});
 }
 
-thumb_opcode th_vcmp_f(uint32_t vd, uint32_t vm, uint32_t sz)
+thumb_opcode th_vcmp_f(uint32_t vd, uint32_t vm, uint32_t sz, int is_signalling)
+{
+  const thop_table *t;
+  if (sz == 0)
+    t = is_signalling ? &TH_VCMPE_F_SP : &TH_VCMP_F_SP;
+  else
+    t = is_signalling ? &TH_VCMPE_F_DP : &TH_VCMP_F_DP;
+  return thop_emit_table(t, (thop_args){.rd = vd, .rm = vm});
+}
+
+thumb_opcode th_vcmp_zero_f(uint32_t vd, uint32_t sz)
 {
   if (sz == 0)
-    return thop_emit_table(&TH_VCMP_F_SP, (thop_args){.rd = vd, .rm = vm});
-  return thop_emit_table(&TH_VCMP_F_DP, (thop_args){.rd = vd, .rm = vm});
+    return thop_emit_table(&TH_VCMP_ZERO_F_SP, (thop_args){.rd = vd});
+  return thop_emit_table(&TH_VCMP_ZERO_F_DP, (thop_args){.rd = vd});
 }
 
 thumb_opcode th_vpush(uint32_t regs, uint32_t is_doubleword)

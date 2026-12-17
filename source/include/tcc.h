@@ -1263,6 +1263,7 @@ typedef struct SymLocalFacts
     unsigned char decl;           /* (also) a declared object's address: lo/hi its bytes from there */
   } os_heap;
   unsigned char flags; /* SYMF_*: 1-bit facts SymAttr has no room for (sym_flag_set) */
+  unsigned char bitint_bf_width; /* declared _BitInt(N) width when SYMF_BITINT_BF is set */
   /* yasc c_api(T) (decl/c_api.c), on a function type Sym: in a yasc
      declaration the function type C callers see; in regular C, from
      yasc_c_api(n, T) attributes, the type the yasc declaration says */
@@ -1277,7 +1278,13 @@ typedef struct ObjHeap ObjHeap;
 #define SYMF_BC_ADDR 8u   /* -b: ... and `&x` was seen: registered there */
 #define SYMF_PARAM_MIN 16u /* an array parameter's element Sym, `[static N]`: at least N, no end (op/ubsan.c) */
 #define SYMF_IR_BODY 32u /* __attribute__((tcc_ir)): the body is textual IR (ir/tir.c) */
-#define SYMF_BITINT_BF 64u /* a bit-field whose declared type was _BitInt(N) (decl/struct.c) */
+#define SYMF_BITINT_BF 64u /* a bit-field declared with a bit-precise type
+                              (unsigned _BitInt(40) f : 36): its type cannot
+                              carry the VT_BITINT marker (the marker shares the
+                              position field; struct.c clears it when it makes
+                              a bit-field), so the fact lives here.  Read by
+                              gen_op_impl (op/op.c) to keep the declared
+                              type's width in arithmetic. */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */
@@ -3513,7 +3520,9 @@ static inline int bitfield_bitint_type(const CType *ty)
 {
   if ((ty->t & VT_BITFIELD) && ty->ref && sym_flag(ty->ref, SYMF_BITINT_BF))
   {
-    int w = BIT_SIZE(ty->t);
+    int w = sym_facts_get(ty->ref)->bitint_bf_width;
+    if (w < 1)
+      w = BIT_SIZE(ty->t);
     if (w >= 1 && w <= TCC_BITINT_MAXWIDTH)
       return bitint_type(w, ty->t & VT_UNSIGNED);
   }

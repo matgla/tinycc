@@ -62,6 +62,12 @@ typedef struct AsmMacro
 
 static AsmMacro *asm_macros = NULL;
 
+/* GAS's macro invocation counter, the number \@ expands to: the number of
+ * macro expansions executed so far in this assembler state (the first one
+ * expands as 0).  It lives with the macro list: both last until
+ * tcc_asm_cleanup. */
+static unsigned asm_macro_count;
+
 /* An assignment whose expression names a symbol that is not defined yet
    (`.set a, b` or `a = b` with `b` defined later).  It cannot be evaluated
    where it is written: GAS resolves it once the assembly is complete, so `a`
@@ -220,6 +226,7 @@ static void asm_macros_free(void)
     tcc_free(m);
   }
   asm_macros = NULL;
+  asm_macro_count = 0;
 }
 
 ST_FUNC void tcc_asm_cleanup(void)
@@ -693,6 +700,14 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
       pe->v += e2.v;
       if (pe->sym == NULL && e2.sym != NULL)
         pe->sym = e2.sym;
+      /* The flag survives `+` whichever operand the sum takes its symbol
+         from: `ro + (0 - .)` carries pcrel on a symbol-less right operand
+         (taking it only together with e2.sym dropped it, and the word went
+         out as R_ARM_ABS32), and `(0 - .) + ro` carries it on the left,
+         where assigning e2.pcrel overwrote it with e2's 0.  OR it in --
+         the PC-relative side is not always the one donating the symbol. */
+      if (e2.pcrel)
+        pe->pcrel = 1;
     }
     else
     {
@@ -782,9 +797,45 @@ static inline void asm_expr_cmp(TCCState *s1, ExprValue *pe)
   }
 }
 
+/* GAS logical operators: lowest precedence, operands evaluated to absolute
+   values, result 1/0 (the compare level yields -1/0, so !! normalizes). */
+static void asm_expr_land(TCCState *s1, ExprValue *pe)
+{
+  ExprValue e2;
+
+  asm_expr_cmp(s1, pe);
+  for (;;)
+  {
+    if (tok != TOK_LAND)
+      break;
+    next();
+    asm_expr_cmp(s1, &e2);
+    if (pe->sym || e2.sym)
+      tcc_error("invalid operation with label");
+    pe->v = pe->v && e2.v;
+  }
+}
+
+static void asm_expr_lor(TCCState *s1, ExprValue *pe)
+{
+  ExprValue e2;
+
+  asm_expr_land(s1, pe);
+  for (;;)
+  {
+    if (tok != TOK_LOR)
+      break;
+    next();
+    asm_expr_land(s1, &e2);
+    if (pe->sym || e2.sym)
+      tcc_error("invalid operation with label");
+    pe->v = pe->v || e2.v;
+  }
+}
+
 ST_FUNC void asm_expr(TCCState *s1, ExprValue *pe)
 {
-  asm_expr_cmp(s1, pe);
+  asm_expr_lor(s1, pe);
 }
 
 ST_FUNC int asm_int_expr(TCCState *s1)
@@ -811,7 +862,13 @@ static Sym *asm_new_label1(TCCState *s1, int label, int is_local, int sh_num, in
     if (esym && esym->st_shndx != SHN_UNDEF)
     {
       /* the label is already defined */
-      if (IS_ASM_SYM(sym) && (is_local == 1 || (sym->type.t & VT_EXTERN)))
+      /* A re-assignment of a `.set` symbol (is_local == 2) must patch the ELF
+         entry in place: the references written before the assignment already
+         have relocations pointing at that entry, so pushing a second symbol
+         for the name would leave them at the old value (GAS keeps one symbol
+         and its new value).  See
+         docs/bugs/asm-set-reassign-keeps-earlier-references-at-old-value.md. */
+      if (IS_ASM_SYM(sym) && is_local != 2 && (is_local == 1 || (sym->type.t & VT_EXTERN)))
         goto new_label;
       if (!(sym->type.t & VT_EXTERN))
         tcc_error("assembler label '%s' already defined", get_tok_str(label, NULL));
@@ -1105,10 +1162,10 @@ static void asm_parse_directive(TCCState *s1, int global)
 #endif
     if (tok == TOK_LINEFEED || tok == ';' || tok == CH_EOF)
     {
-      /* GAS accepts .balign/.p2align/.skip/.space with the operand omitted
-         and treats each as a no-op: .balign/.p2align align 1 (no padding),
-         .skip/.space skip 0 bytes.  Any other directive in this group
-         (.zero, and .align off ARM) keeps the operand-required parse. */
+      /* GAS accepts .balign/.p2align/.skip/.space/.zero with the operand
+         omitted and treats each as a no-op: .balign/.p2align align 1 (no
+         padding), .skip/.space/.zero emit/skip 0 bytes.  Any other directive
+         in this group (.align off ARM) keeps the operand-required parse. */
       switch (tok1)
       {
       case TOK_ASMDIR_balign:
@@ -1117,6 +1174,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       case TOK_ASMDIR_p2align:
       case TOK_ASMDIR_skip:
       case TOK_ASMDIR_space:
+      case TOK_ASMDIR_zero:
         n = 0;
         break;
       default:
@@ -1936,14 +1994,9 @@ static void asm_parse_directive(TCCState *s1, int global)
   break;
   case TOK_ASMDIR_size:
   {
-    Sym *sym;
-
     next();
-    sym = asm_label_find(tok);
-    if (!sym)
-    {
-      tcc_error("label not found: %s", get_tok_str(tok, NULL));
-    }
+    /* A symbol not defined yet is valid (GAS creates it); the size is
+       ignored either way, so no label lookup is needed here. */
     /* XXX .size name,label2-label1 */
     tcc_warning_c(warn_unsupported)("ignoring .size %s,*", get_tok_str(tok, NULL));
     next();
@@ -1970,7 +2023,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     }
     else
     {
-      if (tok == '@' || tok == '%')
+      if (tok == '@' || tok == '%' || tok == '#')
         next();
       newtype = get_tok_str(tok, NULL);
     }
@@ -2045,7 +2098,14 @@ static void asm_parse_directive(TCCState *s1, int global)
         next();
         if (tok == '@' || tok == '%')
           next();
-        next();
+        /* On ARM GAS reads '@' as a line comment, so in
+           `.section name,"aS",@progbits` the type never arrives as a token:
+           the token after the ',' can already be the line terminator.  Only
+           consume a type token when one is actually there, or the unconditional
+           next() would swallow the first token of the next directive and the
+           end-of-line check would fail. */
+        if (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
+          next();
         /* The type may be followed by further arguments: an entsize, a COMDAT
            group name and linkage (GCC emits `.section name,"aMS",%progbits,1`
            for mergeable strings and `.section name,"axG",%progbits,grp,comdat`
@@ -2414,6 +2474,10 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
           int arg_count = 0;
           int i, t;
           CValue cv;
+          /* the value \@ of this expansion takes: the count of expansions so
+           * far, and this expansion is the next one (GAS counts every macro
+           * execution, nested ones included) */
+          unsigned invocation = asm_macro_count++;
 
           /* initialize arg_strs */
           for (i = 0; i < ASM_MACRO_MAX_ARGS; i++)
@@ -2482,6 +2546,36 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
               {
                 tok_str_add2(expanded, '\\', &cv);
                 break;
+              }
+              if (bt == '@')
+              {
+                /* GAS's \@: the macro invocation counter.  Emit it as the
+                 * number token the expression parser reads (TOK_PPNUM, its
+                 * text NUL-terminated and the size counting it, as the
+                 * tokenizer carries it). */
+                char num[16];
+                CValue ncv;
+                int n = snprintf(num, sizeof num, "%u", invocation);
+                ncv.str.data = num;
+                ncv.str.size = n + 1;
+                tok_str_add2(expanded, TOK_PPNUM, &ncv);
+                continue;
+              }
+              /* GAS's empty separator \(): expands to nothing. */
+              if (bt == '(')
+              {
+                int ct;
+                CValue ccv;
+                tok_get(&ct, &body_ptr, &ccv);
+                if (ct == ')')
+                  continue;
+                /* not the empty separator: copy '\' and the tokens read */
+                tok_str_add2(expanded, '\\', &cv);
+                tok_str_add2(expanded, bt, &bcv);
+                if (ct == TOK_EOF)
+                  break;
+                tok_str_add2(expanded, ct, &ccv);
+                continue;
               }
               for (i = 0; i < m->nb_args; i++)
               {
@@ -2948,7 +3042,12 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr, int i
   int nb_operands;
   char *astr;
 
-  if (tok != ':')
+  /* An empty list is legal and may be closed at once: the output list can be
+   * empty before ')' (asm("nop" : )) or before a second ':' (asm("nop" : :)),
+   * and the input list can be empty before ')' (asm("" : "=r"(y) : )).  Only
+   * ':' means "empty list"; with ')' the list stays empty and the caller goes
+   * on. */
+  if (tok != ':' && tok != ')')
   {
     nb_operands = *nb_operands_ptr;
     for (;;)
@@ -2976,9 +3075,19 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr, int i
        * operand must stay an lvalue (test_lvalue() below), and the operand's
        * current value is what the asm must see -- the call.c side already drops
        * the map entry when the body writes the parameter, so a surviving entry
-       * means the value still equals the argument. */
+       * means the value still equals the argument.
+       * A memory constraint ("m" and kin, see asm_instr's marker loop) hands
+       * the asm the OBJECT: it must stay an lvalue with an address, never the
+       * constant -- the template would print an immediate where an address
+       * belongs ("bad expression syntax"). */
       if (!is_output)
-        maybe_substitute_inline_const_arg(vtop);
+      {
+        const char *c = op->constraint;
+        while (*c == '=' || *c == '&' || *c == '+' || *c == '%')
+          ++c;
+        if (!strpbrk(c, "mQoV"))
+          maybe_substitute_inline_const_arg(vtop);
+      }
 #ifdef CONFIG_TCC_BCHECK
       /* -b: checked now, before the asm's operands are set up (a call in
          the middle of them breaks the operand registers) */

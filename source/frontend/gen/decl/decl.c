@@ -2124,7 +2124,7 @@ static void decl_auto_infer(CType *type, CType *btype, AttributeDef *ad, int v, 
   const char *kw = get_tok_str(ad->auto_tok, NULL);
   TokenString *init, *view;
   CType it;
-  Sym *src;
+  Sym *src, *saved_labels;
   int q, lval, *buf;
 
   if (type->t & VT_TYPEDEF)
@@ -2146,6 +2146,7 @@ static void decl_auto_infer(CType *type, CType *btype, AttributeDef *ad, int v, 
   next();
   nocode_wanted++;
   unevaluated_operand++;
+  saved_labels = global_label_stack;
   expr_eq();
   if (tok != TOK_EOF)
     expect("',' or ';'");
@@ -2155,6 +2156,30 @@ static void decl_auto_infer(CType *type, CType *btype, AttributeDef *ad, int v, 
   vpop();
   unevaluated_operand--;
   nocode_wanted--;
+  /* The type-only parse must leave no label behind: one defined in a
+     statement expression of the initializer sits on global_label_stack as
+     LABEL_DEFINED, and the replay below would meet it again and reject it
+     as a duplicate.  Undo the definitions this parse made -- a symbol it
+     pushed is dropped from the -Wunused-label record (the replay's own
+     definition is tracked then), unlinked from the label table and freed,
+     so the replay pushes it again.  A forward reference the parse leaves
+     behind (a goto to a label after the declaration) stays: the replay's
+     label_find meets it, as it does today. */
+  for (Sym **pl = &global_label_stack; *pl != saved_labels;)
+  {
+    Sym *s = *pl;
+    if (s->r == LABEL_DEFINED)
+    {
+      Sym *prev = s->prev;
+      s->ymod |= SYM_UNUSED_REF;
+      unused_label_popped(s);
+      sym_set_label_head(s->v, s->prev_tok);
+      sym_free(s);
+      *pl = prev;
+    }
+    else
+      pl = &s->prev;
+  }
   end_macro_to(view);
 
   if (it.t & VT_ARRAY)

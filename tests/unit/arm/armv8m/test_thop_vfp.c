@@ -158,7 +158,7 @@ UT_TEST(test_th_vneg_f_dp)
 UT_TEST(test_th_vcmp_f_sp)
 {
   setup_armv8m_vfp();
-  thumb_opcode op = th_vcmp_f(0, 1, 0); /* S0, S1 */
+  thumb_opcode op = th_vcmp_f(0, 1, 0, 0); /* S0, S1, quiet */
   UT_ASSERT_EQ(op.size, 4);
   UT_ASSERT_EQ(op.opcode, 0xEEB40A60);
   return 0;
@@ -167,7 +167,7 @@ UT_TEST(test_th_vcmp_f_sp)
 UT_TEST(test_th_vcmp_f_dp)
 {
   setup_armv8m_vfp();
-  thumb_opcode op = th_vcmp_f(0, 1, 1); /* D0, D1 */
+  thumb_opcode op = th_vcmp_f(0, 1, 1, 0); /* D0, D1, quiet */
   UT_ASSERT_EQ(op.size, 4);
   UT_ASSERT_EQ(op.opcode, 0xEEB40B41);
   return 0;

@@ -1093,7 +1093,7 @@ static void struct_member(void *arg)
       }
       else
       {
-        is_bitint_bf = IS_BITINT(type1.t);
+        is_bitint_bf = IS_BITINT(type1.t) ? BITINT_WIDTH(type1.t) : 0;
         type1.t = (type1.t & ~VT_STRUCT_MASK) | VT_BITFIELD | ((unsigned)bit_size << (VT_STRUCT_SHIFT + 6));
       }
     }
@@ -1114,7 +1114,10 @@ static void struct_member(void *arg)
       ss = sym_push(v | SYM_FIELD, &type1, 0, 0);
       ss->a = ad1->a;
       if (is_bitint_bf)
+      {
         sym_flag_set(ss, SYMF_BITINT_BF);
+        sym_facts(ss)->bitint_bf_width = (unsigned char)is_bitint_bf;
+      }
       decl_dump_note(v, file ? file->line_num : 0, 'm'); /* -fdump-decls: the member's name is in the type_decl's place */
       if (ad1->attr_deprecated) /* -Wdeprecated-declarations at each use */
         attr_apply_decl_facts(ss, ad1);

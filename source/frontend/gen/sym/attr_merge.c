@@ -377,7 +377,12 @@ static void patch_type(Sym *sym, CType *type)
   if ((type->t & VT_BTYPE) == VT_FUNC && type->ref)
     new_rewritten_extern_inline = type->ref->f.func_rewritten_extern_inline;
 
-  if (!(type->t & VT_EXTERN) || IS_ENUM_VAL(sym->type.t))
+  /* IS_ENUM_VAL also matches VT_ASM_FUNC: an asm symbol typed `.type f,
+     %function` carries the enum constant's bits.  Such a symbol is not a
+     defined enum constant -- the label has cleared its VT_EXTERN -- and a
+     C declaration of it must merge, not be refused as a redefinition
+     (docs/bugs/asm-type-function-then-c-declaration-redefinition.md). */
+  if (!(type->t & VT_EXTERN) || (IS_ENUM_VAL(sym->type.t) && !IS_ASM_SYM(sym)))
   {
     if (!(sym->type.t & VT_EXTERN))
     {

@@ -6498,6 +6498,22 @@ static void parse_number(const char *p)
     }                                                                                                                  \
     break;
 
+/* GAS's macro bodies write the invocation counter as \@: the '\' escapes the
+ * '@', so that '@' is not the ARM line comment.  An odd run of backslashes
+ * right before the '@' escapes it (as in C); an even run is escaped
+ * backslashes and leaves a plain '@'.  file->buffer is the buffer's first
+ * byte: an '@' there follows no backslash of this buffer. */
+static int lex_at_escaped(uint8_t *p)
+{
+  uint8_t *q = p;
+  int n = 0;
+  while (q > file->buffer && q[-1] == '\\') {
+    q--;
+    n++;
+  }
+  return n & 1;
+}
+
 /* where the token next_nomacro_raw read last starts (yasc_glue) */
 static uint8_t *lex_tok_start;
 /* where it would start if nothing stood before it: the buffer's start when a
@@ -7093,8 +7109,9 @@ redo_no_start:
   case '@': /* only used in assembler */
 #if defined(TCC_TARGET_ARM)
     /* GAS for ARM reads '@' as a line comment ('#' is the immediate prefix
-       there, and types are spelled %function). */
-    if (parse_flags & PARSE_FLAG_ASM_FILE)
+       there, and types are spelled %function).  '\@' is the macro
+       invocation counter, not a comment: the backslash escapes it. */
+    if ((parse_flags & PARSE_FLAG_ASM_FILE) && !lex_at_escaped(p))
     {
       p = parse_line_comment(p);
       goto redo_no_start;

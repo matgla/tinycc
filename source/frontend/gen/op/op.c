@@ -958,6 +958,20 @@ static void pointer_arith_check(int op, CType *ptr)
     tcc_warning_once(warn_pointer_arith, "pointer to a function used in %s", op == '-' ? "subtraction" : "arithmetic");
 }
 
+/* A bit-field declared with a bit-precise type (unsigned _BitInt(40) f : 36)
+   computes with its declared type's width, not the field width: a bit-precise
+   bit-field is not promoted to a field-width type (C23 6.7.2.1).  A bit-field
+   type cannot carry the VT_BITINT marker itself -- the marker shares the
+   position field, and struct.c clears it when it makes a bit-field -- so
+   struct.c records the fact on the field Sym (SYMF_BITINT_BF), and a
+   bit-field lvalue's type.ref points at its field Sym (struct.c sets
+   f->type.ref = f). */
+static int bitfield_is_bitint(const SValue *sv, int t)
+{
+  return (t & VT_BITFIELD) != 0 && sv->type.ref != NULL &&
+         sym_flag(sv->type.ref, SYMF_BITINT_BF);
+}
+
 static HOT void gen_op_impl(int op)
 {
   int t1, t2, bt1, bt2, t;
@@ -1188,16 +1202,18 @@ redo:
     if (!wide64)
     {
       if ((t1 & VT_BITFIELD) && (t1 & VT_UNSIGNED) && bt1 == VT_LLONG &&
-          !(vtop[-1].type.ref && sym_flag(vtop[-1].type.ref, SYMF_BITINT_BF)))
+          !bitfield_is_bitint(&vtop[-1], t1))
       {
         int bs = BIT_SIZE(t1);
         if (bs > 32 && bs < 64)
           bf_trunc_size = bs;
       }
       /* A shift's right operand is only a shift count: it never governs the
-         result type, so it is not considered here. */
+         result type, so it is not considered here.  A bit-precise (_BitInt)
+         bit-field keeps its declared type's width (C23 6.7.2.1: it is not
+         promoted to a field-width type), so it never truncates either. */
       if (op_class != SHIFT_OP && (t2 & VT_BITFIELD) && (t2 & VT_UNSIGNED) &&
-          bt2 == VT_LLONG && !(vtop->type.ref && sym_flag(vtop->type.ref, SYMF_BITINT_BF)))
+          bt2 == VT_LLONG && !bitfield_is_bitint(vtop, t2))
       {
         int bs = BIT_SIZE(t2);
         if (bs > 32 && bs < 64 && bs > bf_trunc_size)
@@ -1344,8 +1360,9 @@ redo:
     /* Truncate result for wide unsigned bit-field arithmetic (C11 6.7.2.1p10).
        Bit-fields wider than int but narrower than their base type have their
        own effective integer type; arithmetic must wrap at the bit-field width,
-       not the full long long width. */
-    if (bf_trunc_size > 0 && op_class != CMP_OP)
+       not the full long long width.  Only when the result is an integer: a
+       float result (bit-field + double) is never masked. */
+    if (bf_trunc_size > 0 && op_class != CMP_OP && !is_float(t))
     {
       vpush64(VT_LLONG | VT_UNSIGNED, (1ULL << bf_trunc_size) - 1);
       gen_opic('&');

@@ -990,6 +990,13 @@ static void var_collect_facts(TCCIRState *ir, VarFacts *f)
       /* &V (address-of): is_local && !is_lval. */
       if (irop_is_local(s) && !s.is_lval)
         VARF_SET(f->addrtaken, pos);
+      /* A use that IS a volatile access -- an inline asm "m" marker reads its
+       * operand's object (tccasm.c marks it volatile_access) -- must not be
+       * answered from a tracked store: forwarding the stored value would
+       * replace the object with an immediate and leave the asm reading a slot
+       * nobody wrote. */
+      else if (tcc_ir_access_is_volatile(ir, s))
+        VARF_SET(f->bad_use, pos);
       /* Only a VREG/is_lval/!is_local deref use is unsafe to forward (would
        * duplicate the deref); slot-reads and value reads are fine. */
       else if (s.is_lval && s.tag == IROP_TAG_VREG && !irop_is_local(s))

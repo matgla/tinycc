@@ -599,11 +599,19 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
    * with the fold and drops 1982 -> 1599 cycles.  A compare is where a deref
    * survives as an operand most often (a LOAD gets its own fusion), so the
    * exclusion was costing `lsl`+`add` on every compared array element. */
+  /* An inline-asm ASM_INPUT/ASM_OUTPUT marker consumes the OBJECT, not a value:
+   * the fold would rewrite its lvalue operand to the load's RESULT -- the
+   * object's value -- and sl_forward/sra then forward that value, so no address
+   * is left to rebuild the "m" operand from (an "m" operand's address is built
+   * with an arithmetic step: a member of a nested local struct, a member read
+   * through a pointer to a local struct; the marker then names a plain value
+   * vreg and codegen lowers the saved SValue, reading through a register nobody
+   * set: docs/bugs/asm-memory-operand-read-forwarded-to-a-value.md). */
   if (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_LOAD_INDEXED ||
       q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_LOAD_POSTINC || q->op == TCCIR_OP_STORE_POSTINC ||
       q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF ||
       q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_RETURNVALUE ||
-      q->op == TCCIR_OP_RETURNVOID)
+      q->op == TCCIR_OP_RETURNVOID || q->op == TCCIR_OP_ASM_INPUT || q->op == TCCIR_OP_ASM_OUTPUT)
     return 0;
 
   int operand_positions[2] = {0, 0};

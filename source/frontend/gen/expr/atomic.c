@@ -196,7 +196,9 @@ static int atomic_ptr_arg_inline(char spec, int atok, int size, CType *atom)
   return 0;
 }
 
-static int inline_atomic_rmw(int atok, int size, CType *atom, CType *ct)
+/* OPTYPE: the type the operand is operated as when it is a pointer object
+ * (unsigned int, so add/sub fetch stay unscaled), NULL otherwise. */
+static int inline_atomic_rmw(int atok, int size, CType *atom, CType *ct, CType *optype)
 {
 #if defined TCC_TARGET_ARM
   static const char *const ops[] = {"xchg", "cas", "add", "sub", "or", "xor", "and", "nand",
@@ -265,13 +267,15 @@ static int inline_atomic_rmw(int atok, int size, CType *atom, CType *ct)
   vpushv(&ptr);
   vpushv(&value);
   snprintf(name, sizeof(name), "__tcc_ax_%s%d_%d", ops[atok - TOK___atomic_exchange], size, flags);
-  gen_internal_call(name, 2, atom);
+  gen_internal_call(name, 2, optype ? optype : atom);
   if (op_fetch)
   {
-    /* The new value, from the old one. */
+    /* The new value, from the old one. The old value is cast to OPTYPE:
+     * a pointer object is added/subtracted as an unsigned int, unscaled
+     * (parse_atomic's 'a' case), so the op never scales by the pointee. */
     static const int arith[] = {'+', '-', '|', '^', '&', '&'};
     const int k = atok - TOK___atomic_add_fetch;
-    gen_cast(ct);
+    gen_cast(optype ? optype : ct);
     vpushv(&value);
     gen_op(arith[k]);
     if (atok == TOK___atomic_nand_fetch)
@@ -286,6 +290,7 @@ static int inline_atomic_rmw(int atok, int size, CType *atom, CType *ct)
   (void)size;
   (void)atom;
   (void)ct;
+  (void)optype;
   return 0;
 #endif
 }
@@ -352,10 +357,47 @@ ST_FUNC void gen_internal_call(const char *name, int call_argc, CType *ct)
   }
 }
 
+/* The unsigned integer type of an atomic object of `size` bytes: the
+ * __atomic_*_N helpers take uintN_t, so a struct, _Complex or float value
+ * operand is passed as its bits, not by its C type (an 8-byte struct of
+ * alignment-4 members would otherwise go in r1:r2 instead of r2:r3, and a
+ * _Complex short as its real half only). */
+static CType atomic_uint_type(int size)
+{
+  CType t;
+  t.t = (size == 1 ? VT_BYTE : size == 2 ? VT_SHORT : size == 4 ? VT_INT : VT_LLONG) | VT_UNSIGNED;
+  t.ref = NULL;
+  return t;
+}
+
+/* True when the atomic object is not an integer or a pointer, so its value
+ * operands of a sized helper must be passed as that integer type.  A
+ * _Complex keeps its element's btype with the VT_COMPLEX flag. */
+static int atomic_needs_uint_type(CType *atom)
+{
+  if (atom->t & VT_COMPLEX)
+    return 1;
+  switch (atom->t & VT_BTYPE)
+  {
+  case VT_BYTE:
+  case VT_SHORT:
+  case VT_INT:
+  case VT_LLONG:
+  case VT_BOOL:
+  case VT_PTR:
+    return 0;
+  default:
+    return 1;
+  }
+}
+
 void parse_atomic(int atok)
 {
   int size, align, arg, save = 0;
   CType *atom, *atom_ptr, ct = {0};
+  /* The type the operand is operated as when it is a pointer object: an
+   * unsigned int, so add/sub fetch stay unscaled (parse_atomic's 'a' case). */
+  CType ptr_op = {0};
   SValue store;
   char buf[40];
   static const char *const templates[] = {/*
@@ -460,8 +502,22 @@ void parse_atomic(int atok)
       size = type_size(atom, &align);
       if (size > 8 || (size & (size - 1)) ||
           (atok >= TOK___atomic_fetch_add && atok <= TOK___atomic_nand_fetch &&
-           (0 == btype_size(atom->t & VT_BTYPE) || (atom->t & VT_BTYPE) == VT_PTR)))
+           0 == btype_size(atom->t & VT_BTYPE)))
         expect("integral or integer-sized pointer target type");
+      if ((atom->t & VT_BTYPE) == VT_PTR &&
+          atok >= TOK___atomic_fetch_add && atok <= TOK___atomic_nand_fetch)
+      {
+        /* gcc and clang accept a pointer object for the add/sub fetch forms,
+         * performing them "as if the operands were of the uintptr_t type":
+         * the object is a pointer-sized unsigned integer, added/subtracted
+         * unscaled, the result cast back to the pointer type. or/xor/and/nand
+         * on a pointer stay an error (clang rejects them). */
+        if (!(atok == TOK___atomic_fetch_add || atok == TOK___atomic_fetch_sub ||
+              atok == TOK___atomic_add_fetch || atok == TOK___atomic_sub_fetch))
+          expect("integral or integer-sized pointer target type");
+        /* A pointer object is 4 bytes (size > 8 was rejected above). */
+        ptr_op.t = VT_INT | VT_UNSIGNED;
+      }
       /* GCC does not care either: */
       /* if (!(atom->t & VT_ATOMIC))
           tcc_warning("pointer target declaration is missing '_Atomic'"); */
@@ -473,11 +529,18 @@ void parse_atomic(int atok)
       gen_assign_cast(atom_ptr);
       break;
     case 'v':
-      gen_assign_cast(atom);
+      /* A pointer object's fetch operand: the value is the unsigned int
+       * the object is operated as, not a pointer (parse_atomic's 'a'). */
+      gen_assign_cast(ptr_op.t ? &ptr_op : atom);
+      if (atomic_needs_uint_type(atom))
+        vtop->type = atomic_uint_type(size);
       break;
     case 'l':
       indir();
-      gen_assign_cast(atom);
+      if (atomic_needs_uint_type(atom))
+        vtop->type = atomic_uint_type(size);
+      else
+        gen_assign_cast(atom);
       break;
     case 's':
       save = 1;
@@ -529,7 +592,7 @@ void parse_atomic(int atok)
     }
     goto result;
   }
-  if (inline_atomic_rmw(atok, size, atom, &ct))
+  if (inline_atomic_rmw(atok, size, atom, &ct, ptr_op.t ? &ptr_op : NULL))
     goto result;
 
   /* __atomic_load_n is __atomic_load returning the value: same helper. */

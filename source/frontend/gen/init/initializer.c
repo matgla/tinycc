@@ -929,8 +929,11 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
 
   /* Using designators the same element can be initialized more
      than once.  In that case we need to delete possibly already
-     existing relocations. */
-  if (!(flags & DIF_SIZE_ONLY) && c - corig < al)
+     existing relocations.  A bit-field holds no relocation of its own, and
+     in a packed struct the type_size bytes of its type can reach into the
+     next member, whose relocation must survive: skip the deletion for
+     bit-fields (docs/bugs/bitfield-override-deletes-packed-neighbour-reloc.md). */
+  if (!(flags & DIF_SIZE_ONLY) && c - corig < al && !(type->t & VT_BITFIELD))
   {
     decl_design_delrels(p->sec, c, elem_size * nb_elems);
     flags &= ~DIF_CLEAR; /* mark stack dirty too */

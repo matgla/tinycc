@@ -15,6 +15,7 @@
 #include "tccir_operand.h"
 #include "ir.h"
 #include "opt.h"
+#include "opt_range.h"
 #include "opt_utils.h"
 #include "opt_engine.h"
 #include "log.h"
@@ -152,6 +153,12 @@ static int bf_real_def(TCCIRState *ir, int32_t vr, int before_idx)
   for (int guard = 0; guard < 64; guard++)
   {
     if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+      return -1;
+    /* A temp defined twice (both arms of a ?: write it, plus the join copy) has two
+     * values reaching the use; the nearest def is one arm's only, so following it
+     * past the join drops the other arm's definition. Refuse multi-def temps, as
+     * bf_possible_bits does. */
+    if (!tcc_ir_vreg_has_single_def(ir, vr))
       return -1;
     int d = tcc_ir_find_defining_instruction(ir, vr, before_idx);
     if (d < 0)
@@ -405,6 +412,12 @@ int tcc_ir_opt_bitfield_insert_to_bfi(TCCIRState *ir)
       if (word_op.is_lval || !irop_has_vreg(word_op))
         continue;
       int32_t word_vr = irop_get_vreg(word_op);
+      /* A word whose address is taken can also be written through an alias of
+       * it: a call, a store, inline asm, a block copy or a non-local transfer.
+       * None of those names the word as their destination, so the dest-only
+       * scan below cannot see them; the BFI would then read the word after the
+       * write (docs/bugs/bfi-insert-reads-param-after-store-through-its-address). */
+      int word_addrtaken = tcc_ir_vreg_flag_addrtaken_get(ir, word_vr);
 
       /* Non-increasing gate: skip only when the word is provably field-clear (clear is a DCE'd no-op → BFI regresses). */
       {
@@ -472,6 +485,16 @@ int tcc_ir_opt_bitfield_insert_to_bfi(TCCIRState *ir)
           continue;
         if (jq->op == TCCIR_OP_JUMP || jq->op == TCCIR_OP_JUMPIF || jq->op == TCCIR_OP_IJUMP ||
             jq->op == TCCIR_OP_SWITCH_TABLE || jq->is_jump_target)
+        {
+          safe = 0;
+          break;
+        }
+        /* An address-taken word is also written by anything that can reach it
+         * through an alias: calls, stores, asm, block copies, non-local
+         * transfers, and stores through an lval/stackoff destination. */
+        if (word_addrtaken &&
+            ir_q_hazards(ir, jq, IR_HZ_CALL | IR_HZ_CALL_SEQ | IR_HZ_MEM_WRITE | IR_HZ_ASM |
+                                 IR_HZ_NONLOCAL | IR_HZ_DEST_LVAL | IR_HZ_DEST_STACKOFF))
         {
           safe = 0;
           break;

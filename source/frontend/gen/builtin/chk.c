@@ -662,6 +662,13 @@ void __attribute__((noinline)) unary_builtin_chk(void)
       arg_type.ref = NULL;
       arg_type.t = (wide ? VT_LLONG : VT_INT) | (is_ffs ? 0 : VT_UNSIGNED);
       gen_cast(&arg_type);
+      /* A comparison or logical expression argument is still a pending
+       * VT_CMP / VT_JMP; casting an int to (unsigned) int is a no-op and
+       * does not materialise it, so the helper would receive whatever
+       * register the compare left (the compared operand).  Turn the
+       * argument into its 0/1 value before it becomes a FUNCPARAMVAL. */
+      if (!NOEVAL_WANTED)
+        tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
       gen_builtin_libcall(func_tok, 1, VT_INT);
       break;
     }

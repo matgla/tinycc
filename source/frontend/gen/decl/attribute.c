@@ -646,6 +646,14 @@ redo:
   skip('(');
   while (tok != ')')
   {
+    /* An empty comma-separated entry (gcc and clang allow
+     * __attribute__((,unused)) and __attribute__((unused,,noinline))):
+     * skip it, like parse_c23_attribute() does. */
+    if (tok == ',')
+    {
+      next();
+      continue;
+    }
     if (tok < TOK_IDENT)
       expect("attribute name");
     t = tok;

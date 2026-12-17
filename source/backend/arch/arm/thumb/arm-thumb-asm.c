@@ -199,7 +199,20 @@ ST_FUNC void gen_le32(int i)
 
 ST_FUNC void gen_expr32(ExprValue *pe)
 {
-  if (pe->sym)
+  if (pe->sym && pe->pcrel)
+  {
+    /* `sym - <label in the current section>` (asm_expr_sum): the word must
+       end up as sym - ., not sym.  As for R_ARM_ABS32 below, ARM's ELF is
+       REL: the addend lives in the section word itself and the relocation
+       entry must carry 0.  The linker's R_ARM_REL32 adds (S - P) to the word
+       already there, so the constant part of the expression relative to this
+       word (pe->v + ind) goes into the word: the result is sym + pe->v - .,
+       which is what the expression computed.  This is what the x86_64
+       gen_expr32 does with gen_addrpc32. */
+    greloca(cur_text_section, pe->sym, ind, R_ARM_REL32, 0);
+    gen_le32(pe->v + ind);
+  }
+  else if (pe->sym)
   {
     /* ARM's ELF is REL: the addend lives in the section word itself and the
        relocation entry must carry 0 (put_elf_reloca refuses a non-zero addend
@@ -217,10 +230,11 @@ ST_FUNC void gen_expr32(ExprValue *pe)
   }
 }
 
-/* ELF32 has no 64-bit relocation: a symbol cannot be emitted here. */
+/* ELF32 has no 64-bit relocation: a symbol cannot be emitted here, and neither
+   can a PC-relative expression (sym - .): refuse both. */
 ST_FUNC void gen_expr64(ExprValue *pe)
 {
-  if (pe->sym)
+  if (pe->sym || pe->pcrel)
     expect("constant");
   gen_le32((int) pe->v);
   gen_le32((int) (pe->v >> 32));
@@ -1984,6 +1998,35 @@ ST_FUNC int thumb_parse_token_suffix(int token, int *base_token)
     return COND_AL;
   }
 
+  /* A width-qualified token whose base name is itself a predefined thumb
+     mnemonic ("umlal.w", "smlal.w", "lsls.w", "adcs.w") keeps its trailing
+     letters: they belong to the mnemonic, not to a condition code.  Without
+     this, get_base_instruction_name() splits "umlal" as "uml" + AL (any
+     3+ character candidate counts as a valid base), and the asm is rejected
+     with "known instruction expected" because "uml" is no instruction.
+     Conditional forms ("addne.w") are never predefined, so their real
+     condition suffixes still reach the stripping logic below. */
+  {
+    const char *dot = strchr(token_str, '.');
+    if (dot && dot != token_str && dot - token_str < (ptrdiff_t)sizeof(base_buf))
+    {
+      int prefix_len = dot - token_str;
+      memcpy(base_buf, token_str, prefix_len);
+      base_buf[prefix_len] = '\0';
+      int prefix_token = tok_alloc_const(base_buf);
+      if (thumb_token_is_known_mnemonic(prefix_token))
+      {
+        *base_token = prefix_token;
+        /* Parse the width qualifier after the dot; no condition code. */
+        if (dot[1] == 'w' || dot[1] == 'W')
+          current_asm_suffix.width = WIDTH_WIDE;
+        else if (dot[1] == 'n' || dot[1] == 'N')
+          current_asm_suffix.width = WIDTH_NARROW;
+        return COND_AL;
+      }
+    }
+  }
+
   /* Extract base instruction name */
   base_len = get_base_instruction_name(token_str, base_buf, sizeof(base_buf));
 
@@ -2745,6 +2788,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   case TOK_ASM_sxth:
     return th_sxth(ops[1].reg, ops[2].reg, shift, encoding);
   case TOK_ASM_teq:
+    if (thumb_operand_is_register(ops[2].type))
+      return th_teq_reg(ops[1].reg, ops[2].reg, FLAGS_BEHAVIOUR_SET, shift, encoding);
     return th_teq_imm(ops[1].reg, ops[2].e.v, FLAGS_BEHAVIOUR_SET, encoding);
   case TOK_ASM_tst:
     if (thumb_operand_is_register(ops[2].type))
@@ -3503,6 +3548,14 @@ static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token)
 
 static thumb_opcode thumb_vcmp_opcode(TCCState *s1, int token, const char *orig_token_str)
 {
+  /* vcmpe is the signalling form of vcmp (E bit in the encoding).  Test the
+     mnemonic with the condition code removed, the way thumb_parse_token_suffix
+     splits it: vcmpeq is vcmp + eq, vcmpeeq is vcmpe + eq. */
+  char base_buf[32];
+  const int is_signalling = orig_token_str &&
+      get_base_instruction_name(orig_token_str, base_buf, sizeof(base_buf)) == 5 &&
+      strncmp(base_buf, "vcmpe", 5) == 0;
+
   // Skip suffix tokens if present (e.g., "vcmp.f32" splits into "vcmp", ".", "f32")
   if (tok == '.')
   {
@@ -3511,10 +3564,32 @@ static thumb_opcode thumb_vcmp_opcode(TCCState *s1, int token, const char *orig_
   }
 
   Operand ops[2] = {};
-  const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
   const uint32_t sz = thumb_vfp_size_from_token_str(orig_token_str);
 
-  if (nb_ops != 2)
+  if (!parse_operand(s1, &ops[0]) || tok != ',')
+  {
+    expect("two operands");
+  }
+  next(); // skip ','
+
+  /* Compare-with-zero form: "vcmp{.f32|.f64} Sd, #0" / "#0.0" selects the
+   * opcode2 = 0101 encoding (GNU as assembles both to eeb5 0a40).  The float
+   * literal "#0.0" must be recognised before asm_expr, which rejects it as
+   * "invalid number syntax", and "#0" before the VFP register check below,
+   * which would reject any immediate. */
+  if (tok == '#')
+  {
+    next(); // skip '#'
+    if (tok != TOK_PPNUM || (strcmp(tokc.str.data, "0") != 0 && strcmp(tokc.str.data, "0.0") != 0))
+    {
+      tcc_error("vcmp: immediate operand must be #0 or #0.0");
+    }
+    next();
+    thumb_vfp_expect_operand(&ops[0], sz, "destination");
+    return th_vcmp_zero_f(ops[0].reg, sz);
+  }
+
+  if (!parse_operand(s1, &ops[1]))
   {
     expect("two operands");
   }
@@ -3522,7 +3597,7 @@ static thumb_opcode thumb_vcmp_opcode(TCCState *s1, int token, const char *orig_
   thumb_vfp_expect_operand(&ops[0], sz, "destination");
   thumb_vfp_expect_operand(&ops[1], sz, "source");
 
-  return th_vcmp_f(ops[0].reg, ops[1].reg, sz);
+  return th_vcmp_f(ops[0].reg, ops[1].reg, sz, is_signalling);
 }
 
 static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)

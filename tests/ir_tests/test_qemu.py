@@ -2700,6 +2700,8 @@ TEST_FILES = [
     ("1035_asm_constraint_star_hash.c", 0),
     ("1036_apply_args_hard_float.c", 0),
     ("1037_abi_arg_align256.c", 0),
+    ("1016_asm_sym_minus_dot_pcrel.c", 0),
+    ("1017_asm_plus_branch_drops_pcrel.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3250,6 +3252,31 @@ HARD_FLOAT_TEST_FILES = [
     ("bug_hardfloat_call_arg_float_staged.c", 0),
     ("1036_apply_args_hard_float.c", 0),
     ("1037_abi_arg_align256.c", 0),
+    ("1000_atomic_aggregate_store_operand.c", 0),
+    ("1000_attribute_empty_list_entry.c", 0),
+    ("1000_bf_extract_join_temp.c", 0),
+    ("1015_asm_empty_output_list_before_close_paren.c", 0),
+    ("1015_asm_if_logical_and_or.c", 0),
+    ("1016_alwinl_const_param_m_input.c", 0),
+    ("1016_asm_macro_at_invocation_counter.c", 0),
+    ("1016_asm_macro_empty_separator.c", 0),
+    ("1016_asm_memory_operand_nested_and_ptr_member.c", 0),
+    ("1016_asm_section_at_type_after_comment.c", 0),
+    ("1016_asm_set_reassign.c", 0),
+    ("1016_asm_size_before_label.c", 0),
+    ("1016_asm_teq_register_form.c", 0),
+    ("1016_asm_type_function_then_c_decl.c", 0),
+    ("1016_asm_type_hash_function.c", 0),
+    ("1016_asm_vcmp_zero_form.c", 0),
+    ("1016_asm_width_suffix_on_al_mnemonic.c", 0),
+    ("1016_asm_zero_no_operand.c", 0),
+    ("1016_auto_init_stmt_expr_label.c", 0),
+    ("1016_bfi_addrtaken_param.c", 0),
+    ("1016_bit_builtin_cmp_arg_pending.c", 0),
+    ("1016_bitfield_override_packed_neighbour.c", 0),
+    ("1016_bitfield_trunc_mask_on_float_result.c", 0),
+    ("1018_vcmpe_signalling.c", 0),
+    ("1019_atomic_fetch_ptr.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 
