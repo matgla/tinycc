@@ -2707,6 +2707,14 @@ TEST_FILES = [
     ("1040_assign_value_local_after_call.c", 0),
     ("1041_assign_value_bitfield_struct_complex.c", 0),
     ("1042_auto_vla_array_ptr.c", 0),
+    ("1043_builtins_bswap_expect_cimag_nan.c", 0),
+    ("1044_builtin_abs_decl_matching.c", 0),
+    ("1045_opt_bounds_iv_branch_byte_store.c", 0),
+    ("1046_opt_call_chain_and_may_write.c", 0),
+    ("1047_opt_cmp_eq_and_field_fuse.c", 0),
+    ("1048_called_once_used_static.c", 0),
+    ("1049_yasc_catch_dead_and_bswap.c", 0),
+    ("1050_opt_user_memset_may_write.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -2927,6 +2935,9 @@ TAGGED_TEST_FILES = [
     # undefined symbolic immediate, movt without :upper16:, and symbolic shift amount
     # (asm-symbolic-immediate-dropped-operand.md)
     "bug_asm_symbolic_immediate_errors.c",
+    # _Float16/__bf16 atomic fetch-op rejection and __builtin_expect lvalue rejection
+    # (atomic-fetch-op-accepts-half-target.md, builtin-expect-arguments-not-converted-to-long.md)
+    "bug_atomic_half_and_expect_lvalue_errors.c",
 ]
 
 
@@ -3291,6 +3302,13 @@ HARD_FLOAT_TEST_FILES = [
     ("1040_assign_value_local_after_call.c", 0),
     ("1041_assign_value_bitfield_struct_complex.c", 0),
     ("1042_auto_vla_array_ptr.c", 0),
+    ("1043_builtins_bswap_expect_cimag_nan.c", 0),
+    ("1045_opt_bounds_iv_branch_byte_store.c", 0),
+    ("1046_opt_call_chain_and_may_write.c", 0),
+    ("1047_opt_cmp_eq_and_field_fuse.c", 0),
+    ("1048_called_once_used_static.c", 0),
+    ("1049_yasc_catch_dead_and_bswap.c", 0),
+    ("1050_opt_user_memset_may_write.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

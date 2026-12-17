@@ -1,0 +1,11 @@
+[HALF_FETCH_ADD]
+bug_atomic_half_and_expect_lvalue_errors.c:4: error: integral or integer-sized pointer target type expected
+
+[BF16_FETCH_ADD]
+bug_atomic_half_and_expect_lvalue_errors.c:9: error: integral or integer-sized pointer target type expected
+
+[HALF_AND_FETCH]
+bug_atomic_half_and_expect_lvalue_errors.c:14: error: integral or integer-sized pointer target type expected
+
+[EXPECT_LVALUE]
+bug_atomic_half_and_expect_lvalue_errors.c:19: error: lvalue expected
