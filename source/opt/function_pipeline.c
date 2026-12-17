@@ -569,9 +569,6 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
   OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_header_dup", TCC_OPT(tcc_state, optimize) >= 1,
                 ssa_opt_loop_header_dup(ir));
 
-  OPT_FLAT_PASS(ir, ra_ch, "ssa:decrement_to_carry", TCC_OPT(tcc_state, optimize) >= 1,
-                ssa_opt_decrement_to_carry(ir));
-
   tcc_ir_opt_compact_nops(ir);
 
   if (tcc_state && TCC_OPT(tcc_state, optimize) > 0)

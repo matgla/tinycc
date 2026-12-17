@@ -53,5 +53,8 @@ int lcs_cand_span(struct TCCIRState *ir, struct IRCFG *cfg, int header_b,
 int lcs_run_outermost(struct TCCIRState *ir, int max_passes, int stop_first,
                       LcsCandFn fn);
 
+int lcs_run_outermost_cfg(struct TCCIRState *ir, struct IRCFG *cfg,
+                          int max_passes, int stop_first, LcsCandFn fn);
+
 int lcs_run_leaf(struct TCCIRState *ir, int max_passes, int stop_first,
                  LcsCandFn fn);

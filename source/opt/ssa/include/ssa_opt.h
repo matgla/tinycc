@@ -252,6 +252,7 @@ int ssa_opt_decrement_to_zero_ssa(IRSSAOptCtx *ctx);
  * Flat IR, right after ssa_opt_decrement_to_zero.  Gated -O1+; knob
  * TCC_DISABLE_PASS=ssa:decrement_to_carry. */
 int ssa_opt_decrement_to_carry(struct TCCIRState *ir);
+int ssa_opt_decrement_to_carry_cfg(struct TCCIRState *ir, struct IRCFG *cfg);
 
 /* Bottom-testing for the `while`-shaped loops rotation cannot match
  * (ssa:loop_bottom_test).  ssa:loop_rotate hard-requires the frontend header

@@ -156,6 +156,9 @@ int dtz_try_region(struct TCCIRState *ir, int start, int end, int header_idx,
  * single-entry check and the loop membership map. */
 int dtc_try_region(struct TCCIRState *ir, struct IRCFG *cfg, const uint8_t *member,
                    int start, int end, int header_idx);
+int dtc_try_region_cfg(struct TCCIRState *ir, struct IRCFG *cfg,
+                       const uint8_t *member, int start, int end, int header_idx,
+                       int update_cfg);
 
 /* Misc helpers */
 int signed_to_unsigned_cond(int cond_token);
