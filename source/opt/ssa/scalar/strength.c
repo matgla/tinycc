@@ -14,6 +14,7 @@
 #include "opt_dsl.h"
 #include "opt/ssa/strength.h"
 #include "opt/ssa/ssa_opt_helpers.h"
+#include "opt_inst_combine.h"
 
 /* Single-instruction strength reductions, expressed via source/opt/framework:
  *   MUL  x, 2^n  -> SHL x, n
@@ -74,14 +75,11 @@ OPT_GEN_SSA(sr_umod, TCCIR_OP_UMOD) {
   REWRITE(set_op(TCCIR_OP_AND), set_src2_imm((uint32_t)src2.u.imm32 - 1u, IROP_BTYPE_INT32));
 }
 
-static const IRSSAOptGen strength_gens[] = {
-  OPT_GEN_ENTRY(sr_mul,  TCCIR_OP_MUL),
-  OPT_GEN_ENTRY(sr_udiv, TCCIR_OP_UDIV),
-  OPT_GEN_ENTRY(sr_umod, TCCIR_OP_UMOD),
-};
-
 int ssa_opt_strength(IRSSAOptCtx *ctx)
 {
-  return ssa_opt_run_gens(ctx, strength_gens,
-                          OPT_DSL_TABLE_COUNT(strength_gens));
+  OPT_SSA_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_MUL:  _comb_changes += opt_dsl_dispatch_sr_mul(ctx, i); break;
+    case TCCIR_OP_UDIV: _comb_changes += opt_dsl_dispatch_sr_udiv(ctx, i); break;
+    case TCCIR_OP_UMOD: _comb_changes += opt_dsl_dispatch_sr_umod(ctx, i); break;
+  );
 }

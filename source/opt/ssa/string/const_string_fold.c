@@ -96,9 +96,10 @@ static int const_string_fold_core(TCCIRState *ir, IRSSAOptCtx *ctx)
     c.builtin_id = id;
     c.is_valued = (q->op == TCCIR_OP_FUNCCALLVAL);
 
-    if (h->can_fold(&c))
+    int folded = h->fold(&c);
+    if (folded)
     {
-      changes += h->fold(&c);
+      changes += folded;
       tcc_ir_vreg_index_dirty(ir);
     }
   }

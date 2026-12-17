@@ -135,10 +135,16 @@ static int ssa_gate_open(int gate)
 
 typedef struct SsaPass
 {
-  uint8_t slot, gate;
+  uint8_t slot, gate, modes;
   const char *name;
   int (*fn)(IRSSAOptCtx *ctx);
 } SsaPass;
+
+enum {
+  SM_MAIN = 1u << 0,
+  SM_FB   = 1u << 1,
+  SM_BOTH = SM_MAIN | SM_FB
+};
 
 /* The rerun tracker: a pass that changed nothing cannot change anything until
  * some other pass has touched the IR -- run clean at generation G, it skips
@@ -169,11 +175,12 @@ static int ssa_run_one(IRSSAOptCtx *ctx, SsaRun *r, const SsaPass *p)
   return c;
 }
 
-static int ssa_run_list(IRSSAOptCtx *ctx, SsaRun *r, const SsaPass *list, int n)
+static int ssa_run_list(IRSSAOptCtx *ctx, SsaRun *r, const SsaPass *list, int n, uint8_t mode)
 {
   int changes = 0;
   for (int i = 0; i < n; i++)
-    changes += ssa_run_one(ctx, r, &list[i]);
+    if (list[i].modes & mode)
+      changes += ssa_run_one(ctx, r, &list[i]);
   return changes;
 }
 
@@ -187,99 +194,92 @@ static int ssa_run_target_gens(IRSSAOptCtx *ctx)
   return ssa_opt_run_gens(ctx, target_gens, target_gen_count);
 }
 
-#define P(slot, gate, nm, f) { SSA_SLOT_##slot, gate, nm, f }
+#define P(slot, gate, modes, nm, f) { SSA_SLOT_##slot, gate, modes, nm, f }
 
-/* The schedule for a body with promoted variables (phis present). */
-static const SsaPass ssa_main_passes[] = {
-  P(sccp, SG_ALWAYS, "ssa:sccp", ssa_opt_sccp),
-  P(cprop, SG_ALWAYS, "ssa:cprop", ssa_opt_cprop),
-  P(var_to_param_forward, SG_ALWAYS, "ssa:var_to_param_forward", ssa_opt_var_to_param_forward),
-  P(tmp_block_const, SG_CONST_PROP, "ssa:tmp_block_const", ssa_opt_tmp_block_const),
-  P(fold, SG_ALWAYS, "ssa:fold", ssa_opt_fold),
-  P(cprop, SG_ALWAYS, "ssa:cprop", ssa_opt_cprop),
-  P(const_prop_tmp, SG_ALWAYS, "ssa:const_prop_tmp", ssa_opt_const_prop_tmp),
-  P(load_cse, SG_ALWAYS, "ssa:load_cse", ssa_opt_load_cse),
-  P(diamond_store_fwd, SG_ALWAYS, "ssa:diamond_store_fwd", ssa_opt_diamond_store_fwd),
-  P(const_string_fold, SG_ALWAYS, "ssa:const_string_fold", tcc_ir_ssa_opt_const_string_fold),
-  P(bitop_const_fold, SG_ALWAYS, "ssa:bitop_const_fold", tcc_ir_ssa_opt_bitop_const_fold),
-  P(ptr_store_dse, SG_ALWAYS, "ssa:ptr_store_dse", tcc_ir_ssa_opt_ptr_store_dse),
-  P(ptr_silent_store, SG_ALWAYS, "ssa:ptr_silent_store", tcc_ir_ssa_opt_ptr_silent_store),
-  P(branch, SG_ALWAYS, "ssa:branch", ssa_opt_branch),
-  P(switch_fold, SG_ALWAYS, "ssa:switch_fold", ssa_opt_switch_fold),
-  P(cmp_eq_prop, SG_ALWAYS, "ssa:cmp_eq_prop", ssa_opt_cmp_eq_prop),
-  P(vrp, SG_VRP, "ssa:vrp", ssa_opt_vrp),
-  P(setif_mask_fold, SG_CONST_PROP, "ssa:setif_mask_fold", ssa_opt_setif_mask_fold),
-  P(cmp_offset_fold, SG_CONST_PROP, "ssa:cmp_offset_fold", ssa_opt_cmp_offset_fold),
-  P(reassoc, SG_ALWAYS, "ssa:reassoc", ssa_opt_reassoc),
-  P(strength, SG_ALWAYS, "ssa:strength", ssa_opt_strength),
-  P(narrow, SG_ALWAYS, "ssa:narrow", ssa_opt_narrow),
-  P(gvn, SG_ALWAYS, "ssa:gvn", ssa_opt_gvn),
-  P(dup_diamond, SG_ALWAYS, "ssa:dup_diamond", ssa_opt_dup_diamond),
-  P(pure_call_cse, SG_ALWAYS, "ssa:pure_call_cse", ssa_opt_pure_call_cse),
-  P(phi_simplify, SG_ALWAYS, "ssa:phi_simplify", ssa_opt_phi_simplify),
+/* Unified SSA optimization schedule: SM_MAIN runs on bodies with promoted
+ * variables (phis present); SM_FB runs when nothing was promotable (all
+ * variables address-taken), substituting ssa:var_forward and omitting
+ * phi/loop-only passes. */
+static const SsaPass ssa_passes[] = {
+  P(var_forward, SG_ALWAYS, SM_FB, "ssa:var_forward", ssa_opt_var_forward),
+  P(sccp, SG_ALWAYS, SM_BOTH, "ssa:sccp", ssa_opt_sccp),
+  P(cprop, SG_ALWAYS, SM_MAIN, "ssa:cprop", ssa_opt_cprop),
+  P(var_to_param_forward, SG_ALWAYS, SM_MAIN, "ssa:var_to_param_forward", ssa_opt_var_to_param_forward),
+  P(tmp_block_const, SG_CONST_PROP, SM_MAIN, "ssa:tmp_block_const", ssa_opt_tmp_block_const),
+  P(fold, SG_ALWAYS, SM_MAIN, "ssa:fold", ssa_opt_fold),
+  P(cprop, SG_ALWAYS, SM_MAIN, "ssa:cprop", ssa_opt_cprop),
+  P(const_prop_tmp, SG_ALWAYS, SM_MAIN, "ssa:const_prop_tmp", ssa_opt_const_prop_tmp),
+  P(load_cse, SG_ALWAYS, SM_BOTH, "ssa:load_cse", ssa_opt_load_cse),
+  P(diamond_store_fwd, SG_ALWAYS, SM_BOTH, "ssa:diamond_store_fwd", ssa_opt_diamond_store_fwd),
+  P(const_string_fold, SG_ALWAYS, SM_BOTH, "ssa:const_string_fold", tcc_ir_ssa_opt_const_string_fold),
+  P(bitop_const_fold, SG_ALWAYS, SM_BOTH, "ssa:bitop_const_fold", tcc_ir_ssa_opt_bitop_const_fold),
+  P(ptr_store_dse, SG_ALWAYS, SM_BOTH, "ssa:ptr_store_dse", tcc_ir_ssa_opt_ptr_store_dse),
+  P(ptr_silent_store, SG_ALWAYS, SM_BOTH, "ssa:ptr_silent_store", tcc_ir_ssa_opt_ptr_silent_store),
+  P(cprop, SG_ALWAYS, SM_FB, "ssa:cprop", ssa_opt_cprop),
+  P(fold, SG_ALWAYS, SM_FB, "ssa:fold", ssa_opt_fold),
+  P(const_prop_tmp, SG_ALWAYS, SM_FB, "ssa:const_prop_tmp", ssa_opt_const_prop_tmp),
+  P(branch, SG_ALWAYS, SM_BOTH, "ssa:branch", ssa_opt_branch),
+  P(switch_fold, SG_ALWAYS, SM_MAIN, "ssa:switch_fold", ssa_opt_switch_fold),
+  P(cmp_eq_prop, SG_ALWAYS, SM_MAIN, "ssa:cmp_eq_prop", ssa_opt_cmp_eq_prop),
+  P(vrp, SG_VRP, SM_BOTH, "ssa:vrp", ssa_opt_vrp),
+  P(setif_mask_fold, SG_CONST_PROP, SM_BOTH, "ssa:setif_mask_fold", ssa_opt_setif_mask_fold),
+  P(cmp_offset_fold, SG_CONST_PROP, SM_BOTH, "ssa:cmp_offset_fold", ssa_opt_cmp_offset_fold),
+  P(reassoc, SG_ALWAYS, SM_BOTH, "ssa:reassoc", ssa_opt_reassoc),
+  P(strength, SG_ALWAYS, SM_BOTH, "ssa:strength", ssa_opt_strength),
+  P(narrow, SG_ALWAYS, SM_BOTH, "ssa:narrow", ssa_opt_narrow),
+  P(gvn, SG_ALWAYS, SM_BOTH, "ssa:gvn", ssa_opt_gvn),
+  P(dup_diamond, SG_ALWAYS, SM_BOTH, "ssa:dup_diamond", ssa_opt_dup_diamond),
+  P(pure_call_cse, SG_ALWAYS, SM_MAIN, "ssa:pure_call_cse", ssa_opt_pure_call_cse),
+  P(phi_simplify, SG_ALWAYS, SM_BOTH, "ssa:phi_simplify", ssa_opt_phi_simplify),
   /* -O2, not -O1: gcc deletes a pure counting loop only at -O2 -- its -O1
    * folds the body to a constant but still runs the trip count.  Gating this
    * at -O1 made our -O1 strictly stronger than its gcc peer, to the point
    * that bench_conditionals compiled byte-identically at -O1 and -O2 here
    * while gcc -O1 spent 4034 cycles on an empty loop.  Deleting the loop
    * belongs to the heavy tier alongside unrolling/LICM/IV-strength-red. */
-  P(dead_loop, SG_O2, "ssa:dead_loop", ssa_opt_dead_loop),
-  P(stack_deref_fold, SG_O1, "ssa:stack_deref_fold", ssa_opt_stack_deref_fold),
+  P(dead_loop, SG_O2, SM_MAIN, "ssa:dead_loop", ssa_opt_dead_loop),
+  P(stack_deref_fold, SG_O1, SM_MAIN, "ssa:stack_deref_fold", ssa_opt_stack_deref_fold),
   /* After stack_deref_fold: a field read through `t1 = &t0` is a StackLoc only now. */
-  P(copy_fwd, SG_O1_SLFWD, "ssa:copy_fwd", ssa_opt_copy_fwd),
-  P(load_combine, SG_O2, "ssa:load_combine", ssa_opt_load_combine),
-  P(deref_indexed, SG_O1, "ssa:deref_indexed", ssa_opt_deref_indexed),
-  P(orphan_cmp, SG_ALWAYS, "ssa:orphan_cmp", ssa_run_orphan_cmp),
-  P(dce, SG_ALWAYS, "ssa:dce", ssa_opt_dce),
+  P(copy_fwd, SG_O1_SLFWD, SM_BOTH, "ssa:copy_fwd", ssa_opt_copy_fwd),
+  P(load_combine, SG_O2, SM_BOTH, "ssa:load_combine", ssa_opt_load_combine),
+  P(deref_indexed, SG_O1, SM_BOTH, "ssa:deref_indexed", ssa_opt_deref_indexed),
+  P(orphan_cmp, SG_ALWAYS, SM_MAIN, "ssa:orphan_cmp", ssa_run_orphan_cmp),
+  P(dce, SG_ALWAYS, SM_BOTH, "ssa:dce", ssa_opt_dce),
 };
-static const SsaPass ssa_target_pass = P(target_gens, SG_ALWAYS, "ssa:target_gens", ssa_run_target_gens);
-static const SsaPass ssa_addr_reassoc_pass = P(addr_reassoc, SG_O1, "ssa:addr_reassoc", ssa_opt_addr_reassoc);
+static const SsaPass ssa_target_pass = P(target_gens, SG_ALWAYS, SM_MAIN, "ssa:target_gens", ssa_run_target_gens);
+static const SsaPass ssa_addr_reassoc_pass = P(addr_reassoc, SG_O1, SM_BOTH, "ssa:addr_reassoc", ssa_opt_addr_reassoc);
 
 /* The convergence tail: branch folds late in the main loop expose
  * reaching-constant chains the capped loop never revisits; this cheap
  * quintet finishes them off (304_fuzz whole-program fold). */
 static const SsaPass ssa_tail_passes[] = {
-  P(tmp_block_const, SG_CONST_PROP, "ssa:tmp_block_const", ssa_opt_tmp_block_const),
-  P(fold, SG_ALWAYS, "ssa:fold", ssa_opt_fold),
-  P(cprop, SG_ALWAYS, "ssa:cprop", ssa_opt_cprop),
-  P(branch, SG_ALWAYS, "ssa:branch", ssa_opt_branch),
-  P(dce, SG_ALWAYS, "ssa:dce", ssa_opt_dce),
+  P(tmp_block_const, SG_CONST_PROP, SM_MAIN, "ssa:tmp_block_const", ssa_opt_tmp_block_const),
+  P(fold, SG_ALWAYS, SM_MAIN, "ssa:fold", ssa_opt_fold),
+  P(cprop, SG_ALWAYS, SM_MAIN, "ssa:cprop", ssa_opt_cprop),
+  P(branch, SG_ALWAYS, SM_MAIN, "ssa:branch", ssa_opt_branch),
+  P(dce, SG_ALWAYS, SM_MAIN, "ssa:dce", ssa_opt_dce),
 };
-
-/* The schedule when nothing was promotable (every variable address-taken):
- * the passes that operate on TEMP vregs without phi nodes, with the narrow
- * ssa:var_forward in place of ssa:var_to_param_forward and no loop passes. */
-static const SsaPass ssa_fallback_passes[] = {
-  P(var_forward, SG_ALWAYS, "ssa:var_forward", ssa_opt_var_forward),
-  P(sccp, SG_ALWAYS, "ssa:sccp", ssa_opt_sccp),
-  P(load_cse, SG_ALWAYS, "ssa:load_cse", ssa_opt_load_cse),
-  P(diamond_store_fwd, SG_ALWAYS, "ssa:diamond_store_fwd", ssa_opt_diamond_store_fwd),
-  P(const_string_fold, SG_ALWAYS, "ssa:const_string_fold", tcc_ir_ssa_opt_const_string_fold),
-  P(bitop_const_fold, SG_ALWAYS, "ssa:bitop_const_fold", tcc_ir_ssa_opt_bitop_const_fold),
-  P(ptr_store_dse, SG_ALWAYS, "ssa:ptr_store_dse", tcc_ir_ssa_opt_ptr_store_dse),
-  P(ptr_silent_store, SG_ALWAYS, "ssa:ptr_silent_store", tcc_ir_ssa_opt_ptr_silent_store),
-  P(cprop, SG_ALWAYS, "ssa:cprop", ssa_opt_cprop),
-  P(fold, SG_ALWAYS, "ssa:fold", ssa_opt_fold),
-  P(const_prop_tmp, SG_ALWAYS, "ssa:const_prop_tmp", ssa_opt_const_prop_tmp),
-  P(branch, SG_ALWAYS, "ssa:branch", ssa_opt_branch),
-  P(vrp, SG_VRP, "ssa:vrp", ssa_opt_vrp),
-  P(setif_mask_fold, SG_CONST_PROP, "ssa:setif_mask_fold", ssa_opt_setif_mask_fold),
-  P(cmp_offset_fold, SG_CONST_PROP, "ssa:cmp_offset_fold", ssa_opt_cmp_offset_fold),
-  P(reassoc, SG_ALWAYS, "ssa:reassoc", ssa_opt_reassoc),
-  P(strength, SG_ALWAYS, "ssa:strength", ssa_opt_strength),
-  P(narrow, SG_ALWAYS, "ssa:narrow", ssa_opt_narrow),
-  P(gvn, SG_ALWAYS, "ssa:gvn", ssa_opt_gvn),
-  P(dup_diamond, SG_ALWAYS, "ssa:dup_diamond", ssa_opt_dup_diamond),
-  P(phi_simplify, SG_ALWAYS, "ssa:phi_simplify", ssa_opt_phi_simplify),
-  P(copy_fwd, SG_O1_SLFWD, "ssa:copy_fwd", ssa_opt_copy_fwd),
-  P(load_combine, SG_O2, "ssa:load_combine", ssa_opt_load_combine),
-  P(deref_indexed, SG_O1, "ssa:deref_indexed", ssa_opt_deref_indexed),
-  P(dce, SG_ALWAYS, "ssa:dce", ssa_opt_dce),
-};
-static const SsaPass ssa_bool_norm_pass = P(bool_norm, SG_ALWAYS, "ssa:bool_norm", ssa_opt_bool_norm);
+static const SsaPass ssa_bool_norm_pass = P(bool_norm, SG_ALWAYS, SM_BOTH, "ssa:bool_norm", ssa_opt_bool_norm);
 #undef P
 
 #define SSA_COUNTOF(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+static int ssa_run_post_pass_dce(IRSSAOptCtx *ctx, SsaRun *r, const SsaPass *p, int add_self)
+{
+  int c = ssa_run_one(ctx, r, p);
+  if (c <= 0)
+    return 0;
+  return (add_self ? 1 : c) + ssa_opt_dce(ctx);
+}
+
+static int ssa_run_bool_norm(IRSSAOptCtx *ctx, SsaRun *r, int dce_after)
+{
+  if (!(tcc_state && TCC_OPT(tcc_state, opt_const_prop)))
+    return 0;
+  if (dce_after)
+    return ssa_run_post_pass_dce(ctx, r, &ssa_bool_norm_pass, 0);
+  return ssa_run_one(ctx, r, &ssa_bool_norm_pass);
+}
 
 int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
 {
@@ -291,7 +291,7 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
 
   do {
     iteration++;
-    changes = ssa_run_list(ctx, &r, ssa_main_passes, SSA_COUNTOF(ssa_main_passes));
+    changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_MAIN);
     if (target_gens && target_gen_count > 0)
       changes += ssa_run_one(ctx, &r, &ssa_target_pass);
     total += changes;
@@ -300,14 +300,12 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
   /* After the target generators, which form many of the indexed accesses it
    * groups (ARM's shl+add+load -> LOAD_INDEXED); once, so that one base
    * serves every member of a group. */
-  if (ssa_run_one(ctx, &r, &ssa_addr_reassoc_pass) > 0)
-    total += 1 + ssa_opt_dce(ctx);
+  total += ssa_run_post_pass_dce(ctx, &r, &ssa_addr_reassoc_pass, 1);
 
   /* AFTER the main loop, never inside it: bool_norm deletes the `CMP b,#0`
    * that setif_mask_fold matches on, so running the two together lets whichever
    * fires first in an iteration rob the other of its shape. */
-  if (tcc_state && TCC_OPT(tcc_state, opt_const_prop))
-    total += ssa_run_one(ctx, &r, &ssa_bool_norm_pass);
+  total += ssa_run_bool_norm(ctx, &r, 0);
 
   /* The convergence tail must run BEFORE guard_collapse, the pipeline terminator. */
   for (int tail = 0; tail < 8 && !tcc_ir_opt_pass_disabled("ssa:late_tail"); tail++) {
@@ -339,7 +337,7 @@ int tcc_ir_ssa_opt_run_fallback(IRSSAOptCtx *ctx)
   SsaRun r = {1, {0}};
   ctx->no_stack_fwd = 0;
   for (int iter = 0; iter < 5; iter++) {
-    int changes = ssa_run_list(ctx, &r, ssa_fallback_passes, SSA_COUNTOF(ssa_fallback_passes));
+    int changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_FB);
     /* guard_collapse reports its folds but not every cleanup it may do, so
      * nothing is skipped across its rounds. */
     changes += tcc_ir_ssa_opt_guard_collapse(ctx);
@@ -350,18 +348,12 @@ int tcc_ir_ssa_opt_run_fallback(IRSSAOptCtx *ctx)
   }
   /* After the loop, never inside it: bool_norm deletes the `CMP b,#0` that
    * setif_mask_fold matches on. */
-  if (tcc_state && TCC_OPT(tcc_state, opt_const_prop)) {
-    int c = ssa_run_one(ctx, &r, &ssa_bool_norm_pass);
-    total += c;
-    if (c)
-      total += ssa_opt_dce(ctx);
-  }
+  total += ssa_run_bool_norm(ctx, &r, 1);
   /* Target-specific fusions (MLA, LOAD/STORE_INDEXED on ARM): they
    * pattern-match on existing TEMP vregs, no phis needed. */
   total += tcc_ir_ssa_opt_run_target(ctx);
   /* As in the main schedule: after the target generators, once. */
-  if (ssa_run_one(ctx, &r, &ssa_addr_reassoc_pass) > 0)
-    total += 1 + ssa_opt_dce(ctx);
+  total += ssa_run_post_pass_dce(ctx, &r, &ssa_addr_reassoc_pass, 1);
   return total;
 }
 
