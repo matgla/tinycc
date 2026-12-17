@@ -399,6 +399,14 @@ __attribute__((noinline)) void unary_generic(void)
   skip('(');
   expr_type(&controlling_type, expr_eq);
   convert_parameter_type(&controlling_type);
+  {
+    int bi = bitfield_bitint_type(&controlling_type);
+    if (bi)
+    {
+      controlling_type.t = bi;
+      controlling_type.ref = NULL;
+    }
+  }
 
   nocode_wanted = saved_nocode_wanted;
 
@@ -1407,7 +1415,7 @@ ST_FUNC HOT void unary(void)
     {
       fe_check_neg();
       fe_narrow_pend_begin(NULL); /* -Wconversion: `uc = -uc` is quiet, as gcc */
-      vpushi_of(vtop->type.t, 0); /* of the operand's type: see vstack.c */
+      vpushi_of_type(&vtop->type, 0); /* of the operand's type: see vstack.c */
       vswap();
       if (!(tcc_state->sanitize && ubsan_gen_neg()))
         gen_op('-');
@@ -1426,7 +1434,7 @@ ST_FUNC HOT void unary(void)
     {
       /* ~ of the promoted operand: a bit-precise one is not promoted, so the
          -1 it is xor-ed with stands in that type (see vstack.c) */
-      vpushi_of(vtop->type.t, -1);
+      vpushi_of_type(&vtop->type, -1);
       gen_op('^');
     }
     uv_last = UV_VALUE;
@@ -1438,7 +1446,7 @@ ST_FUNC HOT void unary(void)
       tcc_error("pointer not accepted for unary plus");
     if (!is_float(vtop->type.t))
     {
-      vpushi_of(vtop->type.t, 0);
+      vpushi_of_type(&vtop->type, 0);
       gen_op('+');
     }
     uv_last = UV_VALUE;

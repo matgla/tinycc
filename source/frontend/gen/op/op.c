@@ -1187,7 +1187,8 @@ redo:
 
     if (!wide64)
     {
-      if ((t1 & VT_BITFIELD) && (t1 & VT_UNSIGNED) && bt1 == VT_LLONG)
+      if ((t1 & VT_BITFIELD) && (t1 & VT_UNSIGNED) && bt1 == VT_LLONG &&
+          !(vtop[-1].type.ref && sym_flag(vtop[-1].type.ref, SYMF_BITINT_BF)))
       {
         int bs = BIT_SIZE(t1);
         if (bs > 32 && bs < 64)
@@ -1196,7 +1197,7 @@ redo:
       /* A shift's right operand is only a shift count: it never governs the
          result type, so it is not considered here. */
       if (op_class != SHIFT_OP && (t2 & VT_BITFIELD) && (t2 & VT_UNSIGNED) &&
-          bt2 == VT_LLONG)
+          bt2 == VT_LLONG && !(vtop->type.ref && sym_flag(vtop->type.ref, SYMF_BITINT_BF)))
       {
         int bs = BIT_SIZE(t2);
         if (bs > 32 && bs < 64 && bs > bf_trunc_size)

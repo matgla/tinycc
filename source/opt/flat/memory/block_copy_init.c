@@ -159,7 +159,7 @@ int tcc_ir_opt_block_copy_init(TCCIRState *ir)
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op != TCCIR_OP_FUNCCALLVOID)
+    if (q->op != TCCIR_OP_FUNCCALLVOID || q->is_jump_target)
       continue;
 
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
@@ -213,6 +213,9 @@ int tcc_ir_opt_block_copy_init(TCCIRState *ir)
     for (int j = i + 1; j < n; j++)
     {
       IRQuadCompact *sq = &ir->compact_instructions[j];
+      /* A jump target may enter without running the memset/earlier stores. */
+      if (sq->is_jump_target)
+        break;
       if (sq->op == TCCIR_OP_NOP)
         continue;
       if (sq->op != TCCIR_OP_STORE)

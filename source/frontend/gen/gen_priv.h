@@ -1296,6 +1296,7 @@ void vdup(void);
 void vpush(CType *type);
 void vpush64(int ty, unsigned long long v);
 void vpushi_of(int t, int64_t v);
+void vpushi_of_type(const CType *ty, int64_t v);
 void vpush_ref(CType *type, Section *sec, unsigned long offset, unsigned long size);
 void vpushll(long long v);
 void vpushs(addr_t v);

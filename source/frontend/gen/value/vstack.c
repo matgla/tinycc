@@ -195,6 +195,12 @@ ST_FUNC void vpushi_of(int t, int64_t v)
     vpushi((int)v);
 }
 
+ST_FUNC void vpushi_of_type(const CType *ty, int64_t v)
+{
+  int bi = bitfield_bitint_type(ty);
+  vpushi_of(bi ? bi : ty->t, v);
+}
+
 /* push a pointer sized constant */
 void vpushs(addr_t v)
 {

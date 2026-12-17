@@ -36,7 +36,7 @@ ST_FUNC void inc(int post, int c)
   }
   /* add constant: of the operand's own type, so that ++ of a bit-precise
      integer keeps its type rather than becoming int (see vstack.c) */
-  vpushi_of(vtop->type.t, c - TOK_MID);
+  vpushi_of_type(&vtop->type, c - TOK_MID);
   if (!(tcc_state->sanitize && ubsan_gen_op('+')))
   {
     if (post && objsize_ab_watch)

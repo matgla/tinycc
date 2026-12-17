@@ -322,7 +322,7 @@ tok_next:
     }
     else
     {
-      vpushi(-1);
+      vpushi_of_type(&vtop->type, -1);
       gen_op('^');
     }
     break;
@@ -336,7 +336,7 @@ tok_next:
        into +0.0).  */
     if (!is_float(vtop->type.t))
     {
-      vpushi(0);
+      vpushi_of_type(&vtop->type, 0);
       gen_op('+');
     }
     break;

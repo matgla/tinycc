@@ -1277,6 +1277,7 @@ typedef struct ObjHeap ObjHeap;
 #define SYMF_BC_ADDR 8u   /* -b: ... and `&x` was seen: registered there */
 #define SYMF_PARAM_MIN 16u /* an array parameter's element Sym, `[static N]`: at least N, no end (op/ubsan.c) */
 #define SYMF_IR_BODY 32u /* __attribute__((tcc_ir)): the body is textual IR (ir/tir.c) */
+#define SYMF_BITINT_BF 64u /* a bit-field whose declared type was _BitInt(N) (decl/struct.c) */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */
@@ -3505,6 +3506,18 @@ static inline int bitint_type(int n, int uns)
   int bt = n <= 8 ? VT_BYTE : n <= 16 ? VT_SHORT : n <= 32 ? VT_INT : VT_LLONG;
   return bt | VT_DEFSIGN | (uns ? VT_UNSIGNED : 0) | VT_BITINT |
          ((unsigned)(n - 1) << (VT_STRUCT_SHIFT + 6));
+}
+
+/* Effective bit-precise integer type of a _BitInt bit-field, or 0. */
+static inline int bitfield_bitint_type(const CType *ty)
+{
+  if ((ty->t & VT_BITFIELD) && ty->ref && sym_flag(ty->ref, SYMF_BITINT_BF))
+  {
+    int w = BIT_SIZE(ty->t);
+    if (w >= 1 && w <= TCC_BITINT_MAXWIDTH)
+      return bitint_type(w, ty->t & VT_UNSIGNED);
+  }
+  return 0;
 }
 
 /* the value of a bit-precise integer: an unsigned one wraps at N bits, a signed

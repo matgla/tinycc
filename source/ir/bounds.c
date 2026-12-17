@@ -311,6 +311,7 @@ typedef struct AbCtx
   uint8_t *inl; /* per instruction: in an inlined body */
   int *inner;   /* per block: the innermost loop, -1 none */
   int *head_loop;
+  int *pdom_tin, *pdom_tout; /* post-dominator DFS stamps (0..nb-1) */
   AbLoop *loops;
   int nloops;
   uint32_t *bits; /* nloops x bwords: the loops' blocks */
@@ -881,6 +882,8 @@ static AbIv ab_eval(AbCtx *c, IRQuadCompact *q, IROperand d)
   {
     int w = 32;
     a = ab_val(c, c->cur, s1);
+    if (a.obj)
+      return AB_TOP;
     for (int i = 0; i < 2; i++)
     {
       int bt = irop_get_btype(i ? d : s1);
@@ -932,7 +935,11 @@ static AbIv ab_eval(AbCtx *c, IRQuadCompact *q, IROperand d)
       return AB_TOP; /* p - q */
   }
   else
+  {
     a = ab_val(c, c->cur, s1), b = ab_val(c, c->cur, s2);
+    if (a.obj || b.obj)
+      return AB_TOP;
+  }
   switch (q->op)
   {
   case TCCIR_OP_ADD:
@@ -1224,16 +1231,167 @@ static void ab_hull(AbIv *d, const AbIv *v)
   d->freed &= v->freed;
 }
 
-static void ab_join(AbIv *dst, uint8_t *reached, const AbIv *src, int nt)
+static int ab_pdom_intersect(int b1, int b2, const int *rev_rpo, const int *ipdom)
+{
+  while (b1 != b2)
+  {
+    while (rev_rpo[b1] > rev_rpo[b2])
+      b1 = ipdom[b1];
+    while (rev_rpo[b2] > rev_rpo[b1])
+      b2 = ipdom[b2];
+  }
+  return b1;
+}
+
+static int ab_pdom(const AbCtx *c, int a, int b)
+{
+  if (a < 0 || a >= c->nb || b < 0 || b >= c->nb || !c->pdom_tin)
+    return 0;
+  return c->pdom_tin[a] >= 0 && c->pdom_tin[b] >= c->pdom_tin[a] && c->pdom_tout[b] <= c->pdom_tout[a];
+}
+
+/* Post-dominator DFS intervals on blocks reaching an exit (virtual exit = nb). */
+static void ab_compute_pdom(AbCtx *c)
+{
+  IRCFG *cfg = c->cfg;
+  const int nb = c->nb, N = nb + 1, exit_n = nb;
+  int *rev_rpo = tcc_malloc(N * sizeof(int));
+  int *rev_order = tcc_malloc(N * sizeof(int));
+  int *post = tcc_malloc(N * sizeof(int));
+  int *ipdom = tcc_malloc(N * sizeof(int));
+  int *stk_n = tcc_malloc(N * sizeof(int));
+  int *stk_i = tcc_malloc(N * sizeof(int));
+  uint8_t *vis = tcc_mallocz(N);
+  int sp = 0, np = 0;
+
+  for (int i = 0; i < N; i++)
+    rev_rpo[i] = ipdom[i] = -1;
+
+  vis[exit_n] = 1;
+  stk_n[0] = exit_n;
+  stk_i[0] = 0;
+  sp = 1;
+  while (sp > 0)
+  {
+    int u = stk_n[sp - 1], idx = stk_i[sp - 1];
+    int lim = u == exit_n ? nb : cfg->blocks[u].num_preds;
+    if (idx < lim)
+    {
+      stk_i[sp - 1] = idx + 1;
+      int w = u == exit_n ? idx : cfg->blocks[u].preds[idx];
+      if (u == exit_n && (cfg->blocks[w].num_succs != 0 || cfg->blocks[w].rpo_number < 0))
+        continue;
+      if (cfg->blocks[w].rpo_number < 0 || vis[w])
+        continue;
+      vis[w] = 1;
+      stk_n[sp] = w;
+      stk_i[sp] = 0;
+      sp++;
+    }
+    else
+    {
+      post[np++] = u;
+      sp--;
+    }
+  }
+  for (int k = 0; k < np; k++)
+  {
+    int u = post[np - 1 - k];
+    rev_order[k] = u;
+    rev_rpo[u] = k;
+  }
+
+  ipdom[exit_n] = exit_n;
+  int changed = 1;
+  while (changed)
+  {
+    changed = 0;
+    for (int k = 1; k < np; k++)
+    {
+      int u = rev_order[k], new_ipdom = -1;
+      IRBasicBlock *ub = &cfg->blocks[u];
+      if (ub->num_succs == 0)
+        new_ipdom = exit_n;
+      else
+      {
+        for (int j = 0; j < ub->num_succs; j++)
+        {
+          int v = ub->succs[j];
+          if (rev_rpo[v] >= 0 && ipdom[v] >= 0)
+            new_ipdom = new_ipdom < 0 ? v : ab_pdom_intersect(v, new_ipdom, rev_rpo, ipdom);
+        }
+      }
+      if (new_ipdom >= 0 && ipdom[u] != new_ipdom)
+      {
+        ipdom[u] = new_ipdom;
+        changed = 1;
+      }
+    }
+  }
+
+  int *first_c = tcc_malloc(N * sizeof(int));
+  int *next_s = tcc_malloc(N * sizeof(int));
+  for (int i = 0; i < N; i++)
+    first_c[i] = next_s[i] = -1;
+  for (int i = 0; i < nb; i++)
+    if (ipdom[i] >= 0)
+    {
+      next_s[i] = first_c[ipdom[i]];
+      first_c[ipdom[i]] = i;
+    }
+
+  c->pdom_tin = tcc_malloc(N * sizeof(int));
+  c->pdom_tout = tcc_malloc(N * sizeof(int));
+  for (int i = 0; i < N; i++)
+    c->pdom_tin[i] = c->pdom_tout[i] = -1;
+
+  int dfs_t = 0;
+  stk_n[0] = exit_n;
+  stk_i[0] = first_c[exit_n];
+  c->pdom_tin[exit_n] = dfs_t++;
+  sp = 1;
+  while (sp > 0)
+  {
+    int u = stk_n[sp - 1], ch = stk_i[sp - 1];
+    if (ch >= 0)
+    {
+      stk_i[sp - 1] = next_s[ch];
+      c->pdom_tin[ch] = dfs_t++;
+      stk_n[sp] = ch;
+      stk_i[sp] = first_c[ch];
+      sp++;
+    }
+    else
+    {
+      c->pdom_tout[u] = dfs_t - 1;
+      sp--;
+    }
+  }
+
+  tcc_free(first_c);
+  tcc_free(next_s);
+  tcc_free(rev_rpo);
+  tcc_free(rev_order);
+  tcc_free(post);
+  tcc_free(ipdom);
+  tcc_free(stk_n);
+  tcc_free(stk_i);
+  tcc_free(vis);
+}
+
+static void ab_join(AbIv *dst, uint8_t *reached, const AbIv *src, int nt, int32_t nt_lo)
 {
   if (!*reached)
   {
     memcpy(dst, src, nt * sizeof(AbIv));
+    dst[nt - 1].lo = nt_lo;
     *reached = 1;
     return;
   }
-  for (int s = 0; s < nt; s++)
+  for (int s = 0; s < nt - 1; s++)
     ab_hull(&dst[s], &src[s]);
+  if (nt_lo < dst[nt - 1].lo)
+    dst[nt - 1].lo = nt_lo;
 }
 
 /* the widening of one bound after two plain joins: to 0 / -1 when the sign
@@ -1252,13 +1410,17 @@ static int32_t ab_widen_hi(int32_t h, int32_t n, int k)
 static void ab_edge(AbCtx *c, int to, const AbIv *st)
 {
   int drop = 0;
+  int32_t nt_lo = st[c->nt].lo;
+  /* Rejoining at a strict post-dominator closes the open wide branch. */
+  if (to >= 0 && nt_lo > 0 && nt_lo - 1 != to && ab_pdom(c, to, nt_lo - 1))
+    nt_lo = 0;
   for (int k = c->nact - 1; k >= 0; k--)
   {
     AbLoop *l = &c->loops[c->act[k]];
     if (to >= 0 && to == l->head)
     {
       if (!drop)
-        ab_join(l->back, &l->back_reach, st, c->ns);
+        ab_join(l->back, &l->back_reach, st, c->ns, nt_lo);
       return;
     }
     if (to >= 0 && ab_in_loop(c, c->act[k], to))
@@ -1268,7 +1430,7 @@ static void ab_edge(AbCtx *c, int to, const AbIv *st)
       drop = 1;
   }
   if (!drop && to >= 0)
-    ab_join(&c->in[(size_t)to * c->ns], &c->reach[to], st, c->ns);
+    ab_join(&c->in[(size_t)to * c->ns], &c->reach[to], st, c->ns, nt_lo);
 }
 
 /* subscript s, in the current state */
@@ -1437,10 +1599,10 @@ static void ab_block(AbCtx *c, int b)
     if (ok1 && ok2 && ab_cond_wide(c, bb->start_idx, ci))
     {
       int l = c->inner[b];
-      if (l < 0 || (tb >= 0 && ab_in_loop(c, l, tb)))
-        c->tmp[c->nt].lo = 1;
-      if (l < 0 || (next >= 0 && ab_in_loop(c, l, next)))
-        c->tmp2[c->nt].lo = 1;
+      if ((l < 0 || (tb >= 0 && ab_in_loop(c, l, tb))) && !c->tmp[c->nt].lo)
+        c->tmp[c->nt].lo = b + 1;
+      if ((l < 0 || (next >= 0 && ab_in_loop(c, l, next))) && !c->tmp2[c->nt].lo)
+        c->tmp2[c->nt].lo = b + 1;
     }
     if (ok1)
       ab_edge(c, tb, c->tmp);
@@ -1545,6 +1707,12 @@ static void ab_loop(AbCtx *c, int li)
         break;
       for (int s = 0; s < nt; s++)
       {
+        if (s == c->nt)
+        {
+          if (nh[s].lo < h[s].lo)
+            h[s].lo = nh[s].lo;
+          continue;
+        }
         if (nh[s].lo < h[s].lo)
           h[s].lo = ab_widen_lo(h[s].lo, nh[s].lo, k);
         if (nh[s].hi > h[s].hi)
@@ -1565,7 +1733,7 @@ static void ab_loop(AbCtx *c, int li)
       if (l->back_reach)
         for (int s = 0; s < nt; s++)
           ab_hull(&nh[s], &l->back[s]);
-      for (int s = 0; s < nt; s++)
+      for (int s = 0; s < c->nt; s++)
       {
         if (nh[s].lo > h[s].lo)
           h[s].lo = nh[s].lo;
@@ -2028,6 +2196,7 @@ void tcc_ir_ab_check(TCCIRState *ir)
   tcc_ir_cfg_compute_dominators(c.cfg);
   if (ab_find_loops(&c) < 0)
     goto out;
+  ab_compute_pdom(&c);
 
   c.mapn[TCCIR_VREG_TYPE_VAR] = ir->next_local_variable;
   c.mapn[TCCIR_VREG_TYPE_TEMP] = ir->next_temporary_variable;
@@ -2106,6 +2275,8 @@ out:
   tcc_free(c.loops);
   tcc_free(c.bits);
   tcc_free(c.head_loop);
+  tcc_free(c.pdom_tin);
+  tcc_free(c.pdom_tout);
   tcc_free(c.inner);
   tcc_free(c.top);
   tcc_free(c.in);

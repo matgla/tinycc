@@ -184,3 +184,98 @@ def test_objects_unchanged(tmp_path):
             assert proc.returncode == 0, proc.stderr
             objs.append(out.read_bytes())
         assert objs[0] == objs[1], opt
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2", "-Os"])
+def test_wide_branch_join_does_not_silence_rest(tmp_path, opt):
+    body = """\
+int f_wide_join(int n)
+{
+  int arr[4] = {0, 1, 2, 3};
+  int k = 0;
+  for (int i = 0; i < n; i++)
+  {
+    if (k < 4)
+      arr[k] = 1;
+    k++;
+  }
+  int x = 0;
+  if (k < 10)
+    x = 1;
+  else
+    x = 2;
+  int idx = 10;
+  return arr[idx] + x;
+}
+int f_wide_return(int n)
+{
+  int arr[4] = {0, 1, 2, 3};
+  int k = 0;
+  for (int i = 0; i < n; i++)
+  {
+    if (k < 4)
+      arr[k] = 1;
+    k++;
+  }
+  if (k < 10)
+    return 0;
+  int idx = 10;
+  return arr[idx];
+}
+int f_wide_nested(int n)
+{
+  int arr[4] = {0, 1, 2, 3};
+  int k = 0;
+  for (int i = 0; i < n; i++)
+  {
+    if (k < 4)
+      arr[k] = 1;
+    k++;
+  }
+  int x = 0;
+  if (k < 10)
+  {
+    if (k < 5)
+      x = 1;
+    else
+      x = 2;
+    int inner_idx = 10;
+    x += arr[inner_idx];
+  }
+  int idx = 10;
+  return arr[idx] + x;
+}
+"""
+    proc = _run(tmp_path, body, "-Warray-bounds=2", opt)
+    assert _diags(proc) == [
+        (17, "array subscript 10 is above array bounds of 'int[4]'"),
+        (55, "array subscript 10 is above array bounds of 'int[4]'"),
+    ], proc.stderr
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2", "-Os"])
+def test_ptr_bitwise_uses_no_offset(tmp_path, opt):
+    body = """\
+typedef unsigned int uintptr_t;
+int f_ptr_shr(void)
+{
+  int arr[4] = {1, 2, 3, 4};
+  int *p = arr + 1;
+  uintptr_t b = (uintptr_t)p >> 2;
+  if (b < 4)
+  {
+    int idx = (int)b + 3;
+    return arr[idx];
+  }
+  return arr[0];
+}
+int f_ptr_zext(void)
+{
+  int arr[4] = {1, 2, 3, 4};
+  int *p = arr + 1;
+  unsigned char low = (unsigned char)(uintptr_t)p;
+  return arr[low];
+}
+"""
+    proc = _run(tmp_path, body, "-Wall", "-Warray-bounds=2", opt)
+    assert "array subscript" not in proc.stderr, proc.stderr

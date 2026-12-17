@@ -171,7 +171,7 @@ static __attribute__((noinline)) int btype_yasc_errunion(AttributeDef *ad, CType
  */
 static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
 {
-  int t, u, bt, st, type_found, typespec_found, g, n;
+  int t, u, bt, st, type_found, typespec_found, signed_written, g, n;
   Sym *s;
   CType type1;
 
@@ -182,6 +182,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
   yasc_capi_attr_forget(ad);
   type_found = 0;
   typespec_found = 0;
+  signed_written = 0;
   t = VT_INT;
   bt = st = -1;
   type->ref = NULL;
@@ -454,8 +455,9 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
     case TOK_SIGNED1:
     case TOK_SIGNED2:
     case TOK_SIGNED3:
-      if ((t & (VT_DEFSIGN | VT_UNSIGNED)) == (VT_DEFSIGN | VT_UNSIGNED))
+      if (t & VT_UNSIGNED)
         tcc_error("signed and unsigned modifier");
+      signed_written = 1;
       t |= VT_DEFSIGN;
       next();
       typespec_found = 1;
@@ -482,7 +484,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       next();
       break;
     case TOK_UNSIGNED:
-      if ((t & (VT_DEFSIGN | VT_UNSIGNED)) == VT_DEFSIGN)
+      if (signed_written)
         tcc_error("signed and unsigned modifier");
       t |= VT_DEFSIGN | VT_UNSIGNED;
       next();

@@ -147,21 +147,30 @@ static void biv_scan_temps(TCCIRState *ir)
 }
 
 /* VR through copies `T <- V` (ASSIGN or LOAD of a plain read), each T's
-   only definition, made in [from, to): the first register that is not such
-   a copy */
+   only definition, made in [from, to) with its source unchanged through TO:
+   the first register that is not such a copy */
 static int32_t biv_through_copy(TCCIRState *ir, int32_t vr, int from, int to)
 {
+  const int orig_to = to;
   for (int hop = 0; hop < 4; hop++)
   {
     int pos = TCCIR_DECODE_VREG_POSITION(vr);
     if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || pos >= biv_ntemps || biv_tdefs[pos] != 1 ||
         biv_tlast[pos] < from || biv_tlast[pos] >= to)
       return vr;
-    IRQuadCompact *q = &ir->compact_instructions[biv_tlast[pos]];
+    int copy = biv_tlast[pos];
+    IRQuadCompact *q = &ir->compact_instructions[copy];
     IROperand s = tcc_ir_op_get_src1(ir, q);
     if ((q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_LOAD) || !biv_plain_vreg(s))
       return vr;
-    vr = irop_get_vreg(s);
+    int32_t next_vr = irop_get_vreg(s);
+    if (biv_count_defs(ir, next_vr, copy + 1, orig_to - 1, NULL) != 0)
+      return vr;
+    for (int j = copy + 1; j <= orig_to; j++)
+      if (ir->compact_instructions[j].is_jump_target && j != from)
+        return vr;
+    vr = next_vr;
+    to = copy;
   }
   return vr;
 }

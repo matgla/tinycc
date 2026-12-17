@@ -628,9 +628,10 @@ static int get_int_type_bits(void)
   return type_size(&it, &align) * 8;
 }
 
-static int promote_bitfield_expr_type(int t)
+static int promote_bitfield_expr_type(const CType *ty)
 {
   /* Apply integer promotions for bit-field expressions.
+     - For bit-fields of a bit-precise type (_BitInt): keep bit-precise type.
      - For bit-fields based on long long/unsigned long long: keep that type.
      - For bit-fields based on <= int rank: promote to int, except an
        unsigned bit-field of full int width promotes to unsigned int.
@@ -638,6 +639,10 @@ static int promote_bitfield_expr_type(int t)
      This matters because combine_types() runs before gv() has extracted the
      bit-field and removed VT_BITFIELD, so we must reason about promotions
      using BIT_SIZE(). */
+  int bi = bitfield_bitint_type(ty);
+  if (bi)
+    return bi;
+  int t = ty->t;
   int bt = t & VT_BTYPE;
   int is_unsigned = t & VT_UNSIGNED;
   int bf_size = BIT_SIZE(t);
@@ -670,12 +675,6 @@ static int std_int_rank_bits(int t)
   if (bt == (VT_INT | VT_LONG) && LONG_SIZE == 8)
     return 64;
   return 32;
-}
-
-/* a bit-precise type as the standard integer its container is */
-static int bitint_container(int t)
-{
-  return t & ~(VT_BITINT | 0x3f << (VT_STRUCT_SHIFT + 6));
 }
 
 /* the usual arithmetic conversions of two standard integer types (C23 6.3.1.8):
@@ -726,9 +725,9 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
   t1 = type1->t, t2 = type2->t;
 
   if (t1 & VT_BITFIELD)
-    t1 = promote_bitfield_expr_type(t1);
+    t1 = promote_bitfield_expr_type(type1);
   if (t2 & VT_BITFIELD)
-    t2 = promote_bitfield_expr_type(t2);
+    t2 = promote_bitfield_expr_type(type2);
 
   bt1 = t1 & VT_BTYPE, bt2 = t2 & VT_BTYPE;
 
@@ -866,8 +865,19 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
     else if (bp2 && w2 > w1)
       type.t = t2;
     else
-      type.t = combine_std_integer_type(bp1 ? bitint_container(t1) : t1,
-                                        bp2 ? bitint_container(t2) : t2);
+    {
+      /* C23 6.3.1.1.2p2 / 6.3.1.8p7: standard type has higher rank when its
+         width >= _BitInt width; an unsigned _BitInt of equal width forces the
+         unsigned standard type when the promoted standard type is signed. */
+      int tb = bp1 ? t1 : t2;
+      int ts = bp1 ? t2 : t1;
+      int wb = bp1 ? w1 : w2;
+      int ws = bp1 ? w2 : w1;
+      int ps = combine_std_integer_type(ts, VT_INT);
+      if (wb == ws && (tb & VT_UNSIGNED))
+        ps |= VT_UNSIGNED;
+      type.t = ps;
+    }
   }
   else
   {

@@ -2682,6 +2682,14 @@ TEST_FILES = [
     ("1014_aligned_tentative_redecl_placement.c", 0),
     ("1014_alignof_aligned_array_member.c", 0),
     ("1014_apply_args_prologue_offset_over_4095.c", 0),
+    ("1020_bitfield_unit_narrow_store_indexed_base.c", 0),
+    ("1021_bitfield_unit_narrow_deref_word.c", 0),
+    ("1022_bitint_bitfield_promotion.c", 0),
+    ("1023_bitint_reduce_keeps_type.c", 0),
+    ("1024_bitint_rank_conversion.c", 0),
+    ("1025_bitint_width_then_unsigned.c", 0),
+    ("1026_block_copy_init_jump_target.c", 0),
+    ("1027_bounds_iv_entry_copy_redef.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

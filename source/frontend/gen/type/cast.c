@@ -75,7 +75,8 @@ static void gen_cvt_itof1(int t)
  * docs/bugs/bitint-up-to-64.md. */
 void gen_bitint_reduce(void)
 {
-  int t = vtop->type.t;
+  CType orig_type = vtop->type;
+  int t = orig_type.t;
   uint64_t mask, sign;
   if (!IS_BITINT(t) || (vtop->r & VT_LVAL))
     return;
@@ -90,12 +91,16 @@ void gen_bitint_reduce(void)
   vpush64(BITINT_CONTAINER(t), mask);
   gen_opic('&');
   if (t & VT_UNSIGNED)
+  {
+    vtop->type = orig_type;
     return;
+  }
   sign = (uint64_t)1 << (BITINT_WIDTH(t) - 1);
   vpush64(BITINT_CONTAINER(t), sign);
   gen_opic('^');
   vpush64(BITINT_CONTAINER(t), sign);
   gen_opic('-');
+  vtop->type = orig_type;
 }
 
 /* Is a value of type 'src' already a value of the bit-precise type 'dst', so
