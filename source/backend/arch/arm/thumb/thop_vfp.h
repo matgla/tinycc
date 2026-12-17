@@ -27,4 +27,7 @@ thumb_opcode th_vmsr(uint16_t rt);
 thumb_opcode th_vcvt_float_to_double(uint32_t vd, uint32_t vm);
 thumb_opcode th_vcvt_double_to_float(uint32_t vd, uint32_t vm);
 thumb_opcode th_vcvt_fp_int(uint32_t vd, uint32_t vm, uint32_t opc, uint32_t is_double, uint32_t op);
+thumb_opcode th_vcvt_half_to_single(uint32_t vd, uint32_t vm, uint32_t top);
+thumb_opcode th_vcvt_single_to_half(uint32_t vd, uint32_t vm, uint32_t top);
+thumb_opcode th_vcvt_fixed(uint32_t rd, uint32_t opc, uint32_t shift);
 thumb_opcode th_vcvt_convert(uint32_t vd, uint32_t vm, const char *dest_type, const char *src_type);

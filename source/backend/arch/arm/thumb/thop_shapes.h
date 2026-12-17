@@ -137,6 +137,8 @@ enum thop_shape_id
   THOP_SHAPE_VCVT_DF,
   THOP_SHAPE_VCVT_FP_INT_SP,
   THOP_SHAPE_VCVT_FP_INT_DP,
+  THOP_SHAPE_VCVT_HALF_SP,
+  THOP_SHAPE_VCVT_FIXED_SP,
   THOP_SHAPE_COUNT
 };
 
@@ -176,6 +178,8 @@ enum thop_custom_id
   THOP_CUSTOM_vcvt_fd_emit,
   THOP_CUSTOM_vcvt_df_emit,
   THOP_CUSTOM_vcvt_fp_int_emit,
+  THOP_CUSTOM_vcvt_half_emit,
+  THOP_CUSTOM_vcvt_fixed_emit,
   THOP_CUSTOM_COUNT
 };
 

@@ -220,6 +220,32 @@ thumb_opcode vcvt_fp_int_emit(uint32_t base, const thop_args *a)
   return (thumb_opcode){.size = 4, .opcode = op};
 }
 
+/* VCVT half-precision <-> single (VCVTB/VCVTT): a binary16 value lives in the
+ * low (puw=0) or top (puw=1, bit 7 = T) half of an S register. */
+thumb_opcode vcvt_half_emit(uint32_t base, const thop_args *a)
+{
+  uint32_t D, Vd, M, Vm;
+  vfp_pack_sp(a->rd, &D, &Vd);
+  vfp_pack_sp(a->rm, &M, &Vm);
+  uint32_t op = base | (D << 22) | (Vd << 12) | (a->puw ? (1u << 7) : 0u) | (M << 5) | Vm;
+  return (thumb_opcode){.size = 4, .opcode = op};
+}
+
+/* VCVT fixed-point (F32 <-> S32/U32 with a binary-point shift): the encoding
+ * has no room for a second register -- the one S register is both the source
+ * and the destination -- and the 5-bit binary point is the split field
+ * imm4:M (imm4 in bits 3-0, M in bit 5) with shift = 32 - UInt(imm4:M).
+ * a->imm is the direction opcode (1010 f32.s32, 1011 f32.u32, 1110 s32.f32,
+ * 1111 u32.f32), a->imm2 the shift, 1..32. */
+thumb_opcode vcvt_fixed_emit(uint32_t base, const thop_args *a)
+{
+  uint32_t D, Vd;
+  vfp_pack_sp(a->rd, &D, &Vd);
+  uint32_t field = 32 - a->imm2;
+  uint32_t op = base | (a->imm << 16) | (D << 22) | (Vd << 12) | ((field >> 1) & 0xf) | ((field & 1) << 5);
+  return (thumb_opcode){.size = 4, .opcode = op};
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  *  Shared shapes
  * ═══════════════════════════════════════════════════════════════════ */
@@ -316,6 +342,16 @@ TH_TABLE(TH_VCVT_DF, "vcvt.f32.f64", {THOP_SHAPE_VCVT_DF, 0xeeb70bc0, THOP_CUSTO
 /* VCVT fp/int SP / DP */
 TH_TABLE(TH_VCVT_FP_INT_SP, "vcvt.fp_int.f32", {THOP_SHAPE_VCVT_FP_INT_SP, 0xeeb80a40, THOP_CUSTOM_vcvt_fp_int_emit});
 TH_TABLE(TH_VCVT_FP_INT_DP, "vcvt.fp_int.f64", {THOP_SHAPE_VCVT_FP_INT_DP, 0xeeb80b40, THOP_CUSTOM_vcvt_fp_int_emit});
+
+/* VCVT half-precision <-> single (FPv5-SP).  VCVTB rounds to nearest using the
+ * FPSCR mode, VCVTT truncates; both are one 32-bit encoding differing only in
+ * the direction opcode. */
+TH_TABLE(TH_VCVT_H_S_SP, "vcvtb.f32.f16", {THOP_SHAPE_VCVT_HALF_SP, 0xeeb20a40, THOP_CUSTOM_vcvt_half_emit});
+TH_TABLE(TH_VCVT_S_H_SP, "vcvtb.f16.f32", {THOP_SHAPE_VCVT_HALF_SP, 0xeeb30a40, THOP_CUSTOM_vcvt_half_emit});
+
+/* VCVT fixed-point F32 <-> S32/U32: one table, the direction opcode is passed
+ * as .imm (the shape range-checks it) and placed by vcvt_fixed_emit. */
+TH_TABLE(TH_VCVT_FIXED_SP, "vcvt.fixed.f32", {THOP_SHAPE_VCVT_FIXED_SP, 0xeeb00ac0, THOP_CUSTOM_vcvt_fixed_emit});
 
 /* ═══════════════════════════════════════════════════════════════════
  *  Public wrappers
@@ -471,6 +507,27 @@ thumb_opcode th_vcvt_fp_int(uint32_t vd, uint32_t vm, uint32_t opc, uint32_t is_
   if (is_double == 0)
     return thop_emit_table(&TH_VCVT_FP_INT_SP, (thop_args){.rd = vd, .rm = vm, .imm = opc, .imm2 = op, .puw = 0});
   return thop_emit_table(&TH_VCVT_FP_INT_DP, (thop_args){.rd = vd, .rm = vm, .imm = opc, .imm2 = op, .puw = 1});
+}
+
+/* VCVTB/VCVTT.F32.F16: binary16 value in bottom (top=0) or top (top=1) half of Sm -> Sd */
+thumb_opcode th_vcvt_half_to_single(uint32_t vd, uint32_t vm, uint32_t top)
+{
+  return thop_emit_table(&TH_VCVT_H_S_SP, (thop_args){.rd = vd, .rm = vm, .puw = top});
+}
+
+/* VCVTB/VCVTT.F16.F32: single precision value in Sm -> bottom (top=0) or top (top=1) half of Sd */
+thumb_opcode th_vcvt_single_to_half(uint32_t vd, uint32_t vm, uint32_t top)
+{
+  return thop_emit_table(&TH_VCVT_S_H_SP, (thop_args){.rd = vd, .rm = vm, .puw = top});
+}
+
+/* VCVT fixed-point F32 <-> S32/U32: rd is both the source and the destination
+ * (the encoding carries one register).  opc selects the direction the way the
+ * encoding's own opcode field does -- 0xa f32.s32, 0xb f32.u32, 0xe s32.f32,
+ * 0xf u32.f32 -- and shift is the binary point, 1..32. */
+thumb_opcode th_vcvt_fixed(uint32_t rd, uint32_t opc, uint32_t shift)
+{
+  return thop_emit_table(&TH_VCVT_FIXED_SP, (thop_args){.rd = rd, .imm = opc, .imm2 = shift});
 }
 
 thumb_opcode th_vcvt_convert(uint32_t vd, uint32_t vm, const char *dest_type, const char *src_type)

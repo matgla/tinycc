@@ -96,7 +96,7 @@ enum arm_fp_lib
 
 /* Assembly interface */
 #define CONFIG_TCC_ASM
-#define NB_ASM_REGS 16
+#define NB_ASM_REGS 48 /* 0..15 GPR r0..r15, 16..47 VFP s0..s31 */
 
 /* Code generator interface */
 #ifdef TCC_ARM_VFP

@@ -35,6 +35,8 @@ thumb_opcode vmov_2gp_dp_emit(uint32_t base, const thop_args *a);
 thumb_opcode vcvt_fd_emit(uint32_t base, const thop_args *a);
 thumb_opcode vcvt_df_emit(uint32_t base, const thop_args *a);
 thumb_opcode vcvt_fp_int_emit(uint32_t base, const thop_args *a);
+thumb_opcode vcvt_half_emit(uint32_t base, const thop_args *a);
+thumb_opcode vcvt_fixed_emit(uint32_t base, const thop_args *a);
 
 static thumb_opcode thop_call_custom(int id, uint32_t base, const thop_args *a)
 {
@@ -106,6 +108,10 @@ static thumb_opcode thop_call_custom(int id, uint32_t base, const thop_args *a)
     return vcvt_df_emit(base, a);
   case THOP_CUSTOM_vcvt_fp_int_emit:
     return vcvt_fp_int_emit(base, a);
+  case THOP_CUSTOM_vcvt_half_emit:
+    return vcvt_half_emit(base, a);
+  case THOP_CUSTOM_vcvt_fixed_emit:
+    return vcvt_fixed_emit(base, a);
   default:
     return (thumb_opcode){.size = 0, .opcode = 0};
   }

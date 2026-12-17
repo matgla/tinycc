@@ -1414,15 +1414,32 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
         int phys_reg = r0 & PREG_REG_NONE;
         if (phys_reg == PREG_REG_NONE)
           continue;
+#ifdef TCC_TARGET_ARM_THUMB
+        if (phys_reg < 16)
+          reserved_regs[phys_reg] = 1;
+        else if (LS_IS_VFP_REG(phys_reg) && (16 + LS_VFP_REG_NUM(phys_reg)) < NB_ASM_REGS)
+          reserved_regs[16 + LS_VFP_REG_NUM(phys_reg)] = 1;
+#else
         if (phys_reg < NB_ASM_REGS)
           reserved_regs[phys_reg] = 1;
+#endif
 
         int r1 = interval->allocation.r1;
         if (!(r1 & PREG_SPILLED))
         {
           int phys_reg1 = r1 & PREG_REG_NONE;
-          if (phys_reg1 != PREG_REG_NONE && phys_reg1 < NB_ASM_REGS)
-            reserved_regs[phys_reg1] = 1;
+          if (phys_reg1 != PREG_REG_NONE)
+          {
+#ifdef TCC_TARGET_ARM_THUMB
+            if (phys_reg1 < 16)
+              reserved_regs[phys_reg1] = 1;
+            else if (LS_IS_VFP_REG(phys_reg1) && (16 + LS_VFP_REG_NUM(phys_reg1)) < NB_ASM_REGS)
+              reserved_regs[16 + LS_VFP_REG_NUM(phys_reg1)] = 1;
+#else
+            if (phys_reg1 < NB_ASM_REGS)
+              reserved_regs[phys_reg1] = 1;
+#endif
+          }
         }
       }
     }
@@ -1440,10 +1457,30 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
       /* A register variable's operand is a local's value, not an address. */
       if ((vals[i].r & VT_LVAL) && !ops[i].regvar)
         continue;
-      if (!vals[i].pr0_spilled && vals[i].pr0_reg != PREG_REG_NONE && vals[i].pr0_reg < NB_ASM_REGS)
-        reserved_regs[vals[i].pr0_reg] = 0;
-      if (!vals[i].pr1_spilled && vals[i].pr1_reg != PREG_REG_NONE && vals[i].pr1_reg < NB_ASM_REGS)
-        reserved_regs[vals[i].pr1_reg] = 0;
+      if (!vals[i].pr0_spilled && vals[i].pr0_reg != PREG_REG_NONE)
+      {
+#ifdef TCC_TARGET_ARM_THUMB
+        if (vals[i].pr0_reg < 16)
+          reserved_regs[vals[i].pr0_reg] = 0;
+        else if (LS_IS_VFP_REG(vals[i].pr0_reg) && (16 + LS_VFP_REG_NUM(vals[i].pr0_reg)) < NB_ASM_REGS)
+          reserved_regs[16 + LS_VFP_REG_NUM(vals[i].pr0_reg)] = 0;
+#else
+        if (vals[i].pr0_reg < NB_ASM_REGS)
+          reserved_regs[vals[i].pr0_reg] = 0;
+#endif
+      }
+      if (!vals[i].pr1_spilled && vals[i].pr1_reg != PREG_REG_NONE)
+      {
+#ifdef TCC_TARGET_ARM_THUMB
+        if (vals[i].pr1_reg < 16)
+          reserved_regs[vals[i].pr1_reg] = 0;
+        else if (LS_IS_VFP_REG(vals[i].pr1_reg) && (16 + LS_VFP_REG_NUM(vals[i].pr1_reg)) < NB_ASM_REGS)
+          reserved_regs[16 + LS_VFP_REG_NUM(vals[i].pr1_reg)] = 0;
+#else
+        if (vals[i].pr1_reg < NB_ASM_REGS)
+          reserved_regs[vals[i].pr1_reg] = 0;
+#endif
+      }
     }
   }
 

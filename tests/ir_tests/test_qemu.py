@@ -3277,6 +3277,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1016_bitfield_trunc_mask_on_float_result.c", 0),
     ("1018_vcmpe_signalling.c", 0),
     ("1019_atomic_fetch_ptr.c", 0),
+    ("1016_asm_vcvt_half_fixed.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

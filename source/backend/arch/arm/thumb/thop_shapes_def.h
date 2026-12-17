@@ -1214,4 +1214,20 @@ const thop_variant_shape thop_shapes[THOP_SHAPE_COUNT] = {
         .puw_bits = {8, 1},
         .feat = {.t32 = 1, .vfp_dp = 1},
     },
+    /* VCVT half-precision <-> single.  Both operands are S registers (a
+     * binary16 value is the low half of one); vcvt_half_emit packs them.
+     * Gated on fp_armv8, not fp16: GNU as accepts the two conversions for
+     * every FPv5 profile, and fp16 is this compiler's gate for the _Float16
+     * *type*, which ARMv8-M Mainline does not have. */
+    [THOP_SHAPE_VCVT_HALF_SP] = {
+        .size = THOP_VARIANT_T32,
+        .feat = {.t32 = 1, .vfp_sp = 1, .fp_armv8 = 1},
+    },
+    /* VCVT fixed-point (F32 <-> S32/U32).  .imm is the 4-bit direction
+     * opcode; the register and the 5-bit shift are placed by vcvt_fixed_emit. */
+    [THOP_SHAPE_VCVT_FIXED_SP] = {
+        .size = THOP_VARIANT_T32,
+        .imm = {.kind = IMM_RAW, .width = 4},
+        .feat = {.t32 = 1, .vfp_sp = 1, .fp_armv8 = 1},
+    },
 };

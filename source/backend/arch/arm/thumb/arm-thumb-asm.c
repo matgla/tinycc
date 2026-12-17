@@ -1450,8 +1450,22 @@ ST_FUNC void asm_clobber(uint8_t *clobber_regs, const char *str)
   if (!strcmp(str, "memory") || !strcmp(str, "cc") || !strcmp(str, "flags"))
     return;
   ts = tok_alloc(str, strlen(str));
+  /* Track VFP registers in slots 16..47 (s0..s31) so they never alias GPRs
+   * 0..15 or overflow the 16-entry GPR prefix of clobber_regs. */
+  if (ts->tok >= TOK_ASM_s0 && ts->tok <= TOK_ASM_s31)
+  {
+    clobber_regs[16 + (ts->tok - TOK_ASM_s0)] = 1;
+    return;
+  }
+  if (ts->tok >= TOK_ASM_d0 && ts->tok <= TOK_ASM_d15)
+  {
+    int d = ts->tok - TOK_ASM_d0;
+    clobber_regs[16 + 2 * d] = 1;
+    clobber_regs[16 + 2 * d + 1] = 1;
+    return;
+  }
   reg = asm_parse_regvar(ts->tok);
-  if (reg == -1)
+  if (reg < 0 || reg >= 16)
   {
     tcc_error("invalid clobber register '%s'", str);
   }
@@ -3746,116 +3760,183 @@ static thumb_opcode thumb_coproc_opcode(TCCState *s1, int token)
   return th_mrc(coproc, opc1, rd, crn, crm, opc2, two);
 }
 
+/* The parts of a vcvt mnemonic: "vcvt", an optional mode letter, an optional
+ * condition code, then the two conversion types -- "vcvt.f32.s32",
+ * "vcvtb.f32.f16", "vcvtreq.s32.f32".  The mode letter is an ARMv8
+ * directed-rounding letter (r,a,n,p,m) or the half-precision direction letter
+ * (b,t).  A condition code is not part of the encoding: a T32 VFP instruction
+ * carries no condition field -- inside an IT block it executes per the IT
+ * condition (docs/bugs/asm-conditional-vcvt-rejected.md). */
+typedef struct
+{
+  char mode; /* 0 = none, else one of "ranpm" or "bt" */
+  char dest_type[16];
+  char src_type[16];
+} vcvt_form;
+
+static void thumb_parse_vcvt_mnemonic(const char *token_str, vcvt_form *form)
+{
+  const char *dot1 = strchr(token_str, '.');
+  const char *dot2 = dot1 ? strchr(dot1 + 1, '.') : NULL;
+  if (!dot2 || (dot1 - token_str) < 4)
+    tcc_error("unsupported VFP instruction '%s'", token_str);
+
+  /* "vcvt" + cond, or "vcvt" + mode + cond: the condition code is the last two
+   * letters before the '.'.  Only the FPSCR rounding mode 'r' and the
+   * half-precision directions 'b'/'t' may carry a condition; the ARMv8
+   * directed-rounding modes may not. */
+  size_t len = (size_t)((dot1 - token_str) - 4);
+  if (len == 2 || len == 3)
+  {
+    for (const cond_name_entry_t *e = cond_names; e->name; e++)
+    {
+      if (strncmp(token_str + 4 + len - 2, e->name, 2) == 0)
+      {
+        if (len == 3 && !strchr("rbt", token_str[4]))
+          tcc_error("unsupported VFP instruction '%s'", token_str);
+        len -= 2;
+        break;
+      }
+    }
+  }
+  if (len == 1)
+    form->mode = token_str[4];
+  else if (len != 0)
+    tcc_error("unsupported VFP instruction '%s'", token_str);
+
+  const int dlen = (int)(dot2 - dot1 - 1);
+  if (dlen <= 0 || dlen >= (int)sizeof(form->dest_type))
+    tcc_error("unsupported VFP instruction '%s'", token_str);
+  memcpy(form->dest_type, dot1 + 1, (size_t)dlen);
+  form->dest_type[dlen] = '\0';
+
+  strncpy(form->src_type, dot2 + 1, sizeof(form->src_type) - 1);
+  form->src_type[sizeof(form->src_type) - 1] = '\0';
+}
+
+/* The fixed-point vcvt forms, and the direction opcode each one's encoding
+ * carries in bits 19-16. */
+static const struct
+{
+  const char *dest_type;
+  const char *src_type;
+  uint32_t opc;
+} vcvt_fixed_forms[] = {
+    {"f32", "s32", 0xa},
+    {"f32", "u32", 0xb},
+    {"s32", "f32", 0xe},
+    {"u32", "f32", 0xf},
+};
+
 static thumb_opcode thumb_vcvt_opcode(TCCState *s1, int token, const char *orig_token_str)
 {
   // VCVT instruction for floating-point conversions
   // Syntax: vcvt.<dest_type>.<src_type> dest, src
-  // Examples: vcvt.s32.f32 (float to signed int), vcvt.f32.s32 (signed int to float)
+  //         vcvt{b,t}.<dest_type>.<src_type> Sd, Sm        (half precision)
+  //         vcvt.<dest_type>.<src_type> Sd, Sd, #imm       (fixed point)
+  // Examples: vcvt.s32.f32 (float to signed int), vcvt.f32.s32 (signed int to
+  // float), vcvtb.f32.f16 (binary16 to float), vcvt.f32.s32 s0, s0, #2 (fixed
+  // point: 10 becomes 10 * 2^-2).
 
-  char dest_type[16] = {0};
-  char src_type[16] = {0};
-
-  // Parse the conversion types from the original token string (e.g., "vcvt.s32.f32")
-  // The suffix parsing has already stripped the suffix from 'token', so we use orig_token_str
+  vcvt_form form = {0};
   if (orig_token_str)
-  {
-    const char *dot1 = strchr(orig_token_str, '.');
-    if (dot1)
-    {
-      dot1++; // skip the first dot
-      const char *dot2 = strchr(dot1, '.');
-      if (dot2)
-      {
-        // Extract dest_type (between first and second dot)
-        int len = dot2 - dot1;
-        if (len > 0 && len < (int)sizeof(dest_type))
-        {
-          strncpy(dest_type, dot1, len);
-          dest_type[len] = '\0';
-        }
-        dot2++; // skip the second dot
-        // Extract src_type (after second dot)
-        strncpy(src_type, dot2, sizeof(src_type) - 1);
-        src_type[sizeof(src_type) - 1] = '\0';
-      }
-    }
-  }
+    thumb_parse_vcvt_mnemonic(orig_token_str, &form);
 
-  Operand ops[2] = {};
+  Operand ops[3] = {};
   const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
 
-  if (nb_ops != 2)
+  if (nb_ops < 2 || nb_ops > 3)
   {
-    expect("two operands");
+    expect("two or three operands");
   }
 
   // Extract source and destination register numbers
   const uint32_t vd = ops[0].reg; // destination
   const uint32_t vm = ops[1].reg; // source
 
+  /* Half precision (FPv5-SP): a binary16 value lives in either the low ('b')
+   * or high ('t') 16 bits of an S register, so both operands are S registers
+   * and both directions support both 'b' and 't'. */
+  if (strcmp(form.src_type, "f16") == 0 || strcmp(form.dest_type, "f16") == 0)
+  {
+    const bool to_half = strcmp(form.dest_type, "f16") == 0;
+    if (nb_ops != 2 || (form.mode != 'b' && form.mode != 't') ||
+        strcmp(to_half ? form.src_type : form.dest_type, "f32") != 0)
+    {
+      tcc_error("unsupported VFP instruction '%s'", orig_token_str);
+    }
+    thumb_vfp_expect_operand(&ops[0], 0, "destination");
+    thumb_vfp_expect_operand(&ops[1], 0, "source");
+    const uint32_t top = (form.mode == 't') ? 1u : 0u;
+    return to_half ? th_vcvt_single_to_half(vd, vm, top) : th_vcvt_half_to_single(vd, vm, top);
+  }
+
+  /* Fixed point: the encoding has no room for a second register -- the one S
+   * register is both the source and the destination -- and no rounding-mode
+   * variant, so the plain mnemonic is the only one that takes the immediate. */
+  if (nb_ops == 3)
+  {
+    uint32_t opc = 0;
+    bool fixed = false;
+    for (size_t i = 0; i < sizeof(vcvt_fixed_forms) / sizeof(vcvt_fixed_forms[0]); i++)
+    {
+      if (strcmp(form.dest_type, vcvt_fixed_forms[i].dest_type) == 0 &&
+          strcmp(form.src_type, vcvt_fixed_forms[i].src_type) == 0)
+      {
+        opc = vcvt_fixed_forms[i].opc;
+        fixed = true;
+        break;
+      }
+    }
+    if (!fixed || form.mode)
+    {
+      tcc_error("unsupported VFP instruction '%s'", orig_token_str);
+    }
+    thumb_vfp_expect_operand(&ops[0], 0, "destination");
+    thumb_vfp_expect_operand(&ops[1], 0, "source");
+    if (vd != vm)
+    {
+      tcc_error("vcvt: the fixed-point form uses one register as both source and destination");
+    }
+    if (!thumb_operand_is_immediate(ops[2].type) || ops[2].e.sym)
+    {
+      tcc_error("vcvt: the binary point must be an immediate");
+    }
+    if (ops[2].e.v < 1 || ops[2].e.v > 32)
+    {
+      tcc_error("vcvt: the binary point must be in range 1..32");
+    }
+    return th_vcvt_fixed(vd, opc, (uint32_t)ops[2].e.v);
+  }
+
   // Use the centralized helper function for vcvt conversions
-  thumb_opcode result = th_vcvt_convert(vd, vm, dest_type, src_type);
+  thumb_opcode result = th_vcvt_convert(vd, vm, form.dest_type, form.src_type);
 
   if (result.size == 0)
   {
-    tcc_error("vcvt: unsupported conversion from %s to %s", src_type, dest_type);
+    tcc_error("vcvt: unsupported conversion from %s to %s", form.src_type, form.dest_type);
   }
 
-  /* Rounding-mode variants: vcvt{r,a,n,p,m}{cond}.{s32,u32}.{f32,f64} and
-   * vcvt{cond}.{...}.  The rounding-mode letter sits between "vcvt" and the
-   * first '.'; a trailing condition code (cond_names) is stripped from the
-   * part before the first '.' before that letter is read: a T32 VFP
-   * instruction carries no condition field -- inside an IT block it executes
-   * per the IT condition -- so "vcvtne.s32.f32" is the same instruction as
-   * "vcvt.s32.f32" (docs/bugs/asm-conditional-vcvt-rejected.md). */
-  if (orig_token_str)
+  /* Rounding-mode variants: vcvt{r,a,n,p,m}{cond}.{s32,u32}.{f32,f64}. */
+  if (form.mode)
   {
-    const char *dot = strchr(orig_token_str, '.');
-    size_t mlen = dot ? (size_t)(dot - orig_token_str) : strlen(orig_token_str);
-    if (mlen == 6 || mlen == 7)
+    const int to_int = (strcmp(form.dest_type, "s32") == 0 || strcmp(form.dest_type, "u32") == 0);
+    const int is_signed = (strcmp(form.dest_type, "s32") == 0);
+    if (!to_int || !strchr("ranpm", form.mode))
     {
-      /* "vcvt" + cond, or "vcvt" + mode + cond: the last two letters before
-       * the '.' are the condition code.  Only the FPSCR rounding mode 'r' may
-       * carry a condition; the ARMv8 directed-rounding modes may not. */
-      int is_cond = 0;
-      for (const cond_name_entry_t *e = cond_names; e->name; e++)
-      {
-        if (strncmp(orig_token_str + mlen - 2, e->name, 2) == 0)
-        {
-          is_cond = 1;
-          break;
-        }
-      }
-      if (is_cond)
-      {
-        if (mlen == 7 && orig_token_str[4] != 'r')
-        {
-          tcc_error("unsupported VFP instruction '%s'", orig_token_str);
-        }
-        mlen -= 2;
-      }
+      tcc_error("unsupported VFP instruction '%s'", orig_token_str);
     }
-    if (mlen != 4)
+    if (form.mode == 'r')
     {
-      const char mode = (mlen == 5) ? orig_token_str[4] : 0;
-      const int to_int = (strcmp(dest_type, "s32") == 0 || strcmp(dest_type, "u32") == 0);
-      const int is_signed = (strcmp(dest_type, "s32") == 0);
-      if (!to_int || !strchr("ranpm", mode ? mode : 'x'))
-      {
-        tcc_error("unsupported VFP instruction '%s'", orig_token_str);
-      }
-      if (mode == 'r')
-      {
-        /* use FPSCR rounding mode: op bit (7) cleared */
-        result.opcode &= ~(1u << 7);
-      }
-      else
-      {
-        /* ARMv8 directed rounding: 1111 1110 1111 1 D 11 RM Vd 101 sz op 1 M 0 Vm; op = signed */
-        const uint32_t rm = (mode == 'a') ? 0 : (mode == 'n') ? 1 : (mode == 'p') ? 2 : 3;
-        result.opcode = (result.opcode & ~0xffff0000u & ~(1u << 7)) | 0xfebc0000u | (rm << 16) |
-                        (is_signed ? (1u << 7) : 0u);
-      }
+      /* use FPSCR rounding mode: op bit (7) cleared */
+      result.opcode &= ~(1u << 7);
+    }
+    else
+    {
+      /* ARMv8 directed rounding: 1111 1110 1111 1 D 11 RM Vd 101 sz op 1 M 0 Vm; op = signed */
+      const uint32_t rm = (form.mode == 'a') ? 0 : (form.mode == 'n') ? 1 : (form.mode == 'p') ? 2 : 3;
+      result.opcode = (result.opcode & ~0xffff0000u & ~(1u << 7)) | 0xfebc0000u | (rm << 16) |
+                      (is_signed ? (1u << 7) : 0u);
     }
   }
 
