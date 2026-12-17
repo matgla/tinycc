@@ -184,30 +184,6 @@
 
 **Open.**  known_clean relies on passes reporting changes; the tail loop does not set a flag when the 8-round cap hits with ch>0.
 
-## `tcc_ir_ssa_opt_run_fallback`
-
-- hash: 3ceec2049c
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Runs the fallback schedule (up to 5 rounds with guard_collapse), bool_norm, target generators, and addr_reassoc; returns total changes.
-
-**Needs.**
-1. every change is followed by another round or by the later passes
-2. guard_collapse runs with no skipping (known_clean 0); generation bumped each round (line 346)
-3. run_target's changes (not counted via a run_one) do not leave addr_reassoc/clean_at stale: addr_reassoc first runs after it
-
-**Checked by.**
-1. lines 341-350 loop until no change (cap 5)
-2. lines 345-346
-3. line 363: addr_reassoc's slot unset before this point in r
-
-**Tried.**  out/a.c with address-taken locals exercised this path (lines 357, 364 not reached).
-
-**Open.**  The cap of 5 rounds leaves possibly unconverged but still correct code.
-
 ## `tcc_ir_ssa_opt_run_target`
 
 - hash: b8aa7a9440

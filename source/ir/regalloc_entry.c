@@ -2322,7 +2322,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   IRCFG *cfg = NULL;
   IRSSAState *ssa = NULL;
   if (!ir || !target) return;
-  if (!tcc_ir_ssa_prepare(ir, &cfg, &ssa, NULL))
+  if (!tcc_ir_ssa_prepare(ir, &cfg, &ssa))
     return;
   tcc_ir_ssa_regalloc_ssa(ir, cfg, ssa, target, spill_base);
 }

@@ -22,11 +22,15 @@
 
 #include "source/ir/core.h"
 
+struct IRCFG;
+struct IRSSAState;
+
 /* Analyze whether the function is a leaf / tail-call-only, setting
  * ir->leaffunc and ir->tail_call_only.  Backend property consumed by
  * prologue/epilogue generation. */
 void tcc_ir_backend_analyze_leaf_and_tail_calls(TCCIRState *ir, int func_var);
 void tcc_ir_backend_fold_pure_forward(TCCIRState *ir, Sym *sym);
+void tcc_ir_backend_prepare_ssa(TCCIRState *ir);
 
 /* Run the full register-allocation + codegen-prep tail: RA setup, SSA
  * regalloc, post-RA micro-opts, jump threading, register coalescing, final
@@ -35,6 +39,7 @@ void tcc_ir_backend_fold_pure_forward(TCCIRState *ir, Sym *sym);
  * Updates *phase_start (bench "func-alloc" checkpoint) and mutates the global
  * `loc` (final stack frame size). */
 void tcc_ir_backend_regalloc_pipeline(TCCIRState *ir, Sym *sym, int func_var,
+                                      struct IRCFG *cfg, struct IRSSAState *ssa,
                                       unsigned *phase_start, const char *funcname,
                                       Sym *global_label_stack_start);
 

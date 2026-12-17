@@ -143,8 +143,3 @@ int tcc_ir_ssa_opt_const_string_fold(IRSSAOptCtx *ctx)
 
   return changes;
 }
-
-int tcc_ir_ssa_opt_const_string_fold_flat(TCCIRState *ir)
-{
-  return const_string_fold_core(ir, NULL);
-}

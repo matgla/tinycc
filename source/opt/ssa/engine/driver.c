@@ -45,7 +45,7 @@ void tcc_ir_ssa_opt_register_target(const IRSSAOptGen *gens, int count)
   target_gen_count = count;
 }
 
-void tcc_ir_opt_run_ssa_pipeline(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa, int had_promotable)
+void tcc_ir_opt_run_ssa_pipeline(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
 {
   TCCPassTimer ra2_pt;
   tcc_pass_timing_begin(&ra2_pt, "ra2:ssaopt");
@@ -75,11 +75,7 @@ void tcc_ir_opt_run_ssa_pipeline(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa, in
     IRSSAOptCtx ssa_opt_ctx;
     tcc_ir_ssa_opt_init(&ssa_opt_ctx, ir, ssa, cfg);
     if (TCC_OPT(tcc_state, optimize) >= 1) {
-      if (had_promotable) {
-        tcc_ir_ssa_opt_run(&ssa_opt_ctx);
-      } else {
-        tcc_ir_ssa_opt_run_fallback(&ssa_opt_ctx);
-      }
+      tcc_ir_ssa_opt_run(&ssa_opt_ctx);
     } else {
       ssa_opt_dce(&ssa_opt_ctx);
     }
@@ -369,8 +365,24 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
   int total = 0;
   int iteration = 0;
   const int max_iterations = 5;
+  const int has_promotable = (ctx->ssa && ctx->ssa->is_promotable != NULL);
   int changes;
   SsaRun r = {1, {0}};
+
+  if (!has_promotable) {
+    for (int iter = 0; iter < max_iterations; iter++) {
+      changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_FB);
+      changes += tcc_ir_ssa_opt_guard_collapse(ctx);
+      r.generation++;
+      total += changes;
+      if (!changes)
+        break;
+    }
+    total += ssa_run_bool_norm(ctx, &r, 1);
+    total += tcc_ir_ssa_opt_run_target(ctx);
+    total += ssa_run_post_pass_dce(ctx, &r, &ssa_addr_reassoc_pass, 1);
+    return total;
+  }
 
   do {
     iteration++;
@@ -411,32 +423,6 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
     total += _c;
   }
 
-  return total;
-}
-
-int tcc_ir_ssa_opt_run_fallback(IRSSAOptCtx *ctx)
-{
-  int total = 0;
-  SsaRun r = {1, {0}};
-  ctx->no_stack_fwd = 0;
-  for (int iter = 0; iter < 5; iter++) {
-    int changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_FB);
-    /* guard_collapse reports its folds but not every cleanup it may do, so
-     * nothing is skipped across its rounds. */
-    changes += tcc_ir_ssa_opt_guard_collapse(ctx);
-    r.generation++;
-    total += changes;
-    if (!changes)
-      break;
-  }
-  /* After the loop, never inside it: bool_norm deletes the `CMP b,#0` that
-   * setif_mask_fold matches on. */
-  total += ssa_run_bool_norm(ctx, &r, 1);
-  /* Target-specific fusions (MLA, LOAD/STORE_INDEXED on ARM): they
-   * pattern-match on existing TEMP vregs, no phis needed. */
-  total += tcc_ir_ssa_opt_run_target(ctx);
-  /* As in the main schedule: after the target generators, once. */
-  total += ssa_run_post_pass_dce(ctx, &r, &ssa_addr_reassoc_pass, 1);
   return total;
 }
 

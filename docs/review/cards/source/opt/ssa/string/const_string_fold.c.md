@@ -61,21 +61,3 @@
 **Tried.**  Nothing beyond p1.c; the rebuild line not reached (no fold happened).
 
 **Open.**  nothing
-
-## `tcc_ir_ssa_opt_const_string_fold_flat`
-
-- hash: 3bd338fa9c
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  Runs the core without SSA state. Trivial.
-
-**Needs.**  none beyond the types (handlers accept ctx NULL).
-
-**Checked by.**  line 122
-
-**Tried.**  Nothing; ran in p1.c.
-
-**Open.**  nothing

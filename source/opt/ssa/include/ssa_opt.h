@@ -101,8 +101,6 @@ void tcc_ir_ssa_opt_init(IRSSAOptCtx *ctx, struct TCCIRState *ir,
 void tcc_ir_ssa_opt_rebuild(IRSSAOptCtx *ctx);
 void tcc_ir_ssa_opt_free(IRSSAOptCtx *ctx);
 int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx);
-/* The schedule for a body with nothing promotable (all variables address-taken). */
-int tcc_ir_ssa_opt_run_fallback(IRSSAOptCtx *ctx);
 /* Fixpoint over {load_cse, cprop, fold, branch, light dce} peeling
  * sequential constant-guard chains one folded branch per round. */
 int tcc_ir_ssa_opt_guard_collapse(IRSSAOptCtx *ctx);
@@ -367,5 +365,5 @@ void tcc_ir_ssa_opt_register_target(const IRSSAOptGen *gens, int count);
 
 /* Run MemorySSA (if enabled) + SSA optimization engine + post-SSA cleanups. */
 void tcc_ir_opt_run_ssa_pipeline(struct TCCIRState *ir, struct IRCFG *cfg,
-                                 struct IRSSAState *ssa, int had_promotable);
+                                 struct IRSSAState *ssa);
 
