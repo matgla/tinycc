@@ -2978,6 +2978,18 @@ static void asm_branch_to(int name)
 static void asm_out_edge_stubs(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
                                uint8_t *clobber_regs, int out_reg, int out_join)
 {
+#if defined(TCC_TARGET_ARM_THUMB)
+  /* The prolog's STMDB left saved_regset below SP, and every output-store
+   * block -- each stub below and the caller's fall-through asm_gen_code --
+   * computes its SP-relative homes against that SP.  Each block's epilogue
+   * (asm_gen_code) clears asm_save_sp_bias after its own LDMIA, which is
+   * right for the code after the statement, but would leave the next block
+   * of another edge computing its offsets 4 * popcount(saved_regset) too
+   * low (docs/bugs/asm-goto-stubs-zero-sp-bias.md).  So re-arm the bias
+   * before every block, the last one for the caller's fall-through. */
+  extern int asm_save_sp_bias;
+  const int saved_sp_bias = asm_save_sp_bias;
+#endif
   asm_branch_to(out_join);
   for (int k = 0; k < nb_labels; k++)
   {
@@ -2990,9 +3002,15 @@ static void asm_out_edge_stubs(ASMOperand *operands, int nb_operands, int nb_out
      * dropped, and the label's path would store nothing. */
     tcc_gen_machine_mov_equiv_reset();
     tcc_gen_machine_strldr_cache_reset();
+#if defined(TCC_TARGET_ARM_THUMB)
+    asm_save_sp_bias = saved_sp_bias;
+#endif
     asm_gen_code(operands, nb_operands, nb_outputs, 1, clobber_regs, out_reg);
     asm_branch_to(op->label_goto);
   }
+#if defined(TCC_TARGET_ARM_THUMB)
+  asm_save_sp_bias = saved_sp_bias; /* the caller's fall-through stores */
+#endif
   asm_def_label_here(out_join);
   tcc_gen_machine_mov_equiv_reset();
   tcc_gen_machine_strldr_cache_reset();
