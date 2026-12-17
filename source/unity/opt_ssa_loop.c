@@ -5,7 +5,6 @@
 #include "../opt/ssa/loop/decrement_carry.c"
 #undef SSA_DTC_MAX_PASSES
 #include "../opt/ssa/loop/decrement_to_zero.c"
-#undef SSA_DTZ_MAX_PASSES
 #include "../opt/ssa/loop/first_iter_exit.c"
 #undef FIE_EXIT_TEST_LOOKAHEAD
 #undef LD_MAX_TMPS

@@ -30,3 +30,19 @@ int sl_store_byte_width(int btype);
 
 /* Non-zero if ir contains nested-function static chain setup instructions. */
 int dce_has_chain_op(const struct TCCIRState *ir);
+
+/* Collect up to 3 read-side source operands (src1, src2, and MAC accum) into
+ * ops[3]; returns the count (0..3). Requires ir.h to be included first. */
+static inline int dce_collect_src_ops(const struct TCCIRState *ir,
+                                      const struct IRQuadCompact *q,
+                                      IROperand ops[3])
+{
+  int n = 0;
+  if (irop_config[q->op].has_src1)
+    ops[n++] = tcc_ir_op_get_src1(ir, q);
+  if (irop_config[q->op].has_src2)
+    ops[n++] = tcc_ir_op_get_src2(ir, q);
+  if (tcc_ir_op_is_mac(q->op))
+    ops[n++] = tcc_ir_op_get_accum(ir, q);
+  return n;
+}

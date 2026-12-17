@@ -146,10 +146,6 @@ int tcc_ir_opt_bounds_iv(struct TCCIRState *ir);
 int tcc_ir_loop_seq_entry_const(struct TCCIRState *ir, int at_idx, int32_t vreg,
                                 int64_t *out_val);
 
-/* Rewrites a count-up pure-counter loop in [start,end] to count-down-to-zero; 1 if rewritten. */
-int dtz_try_region(struct TCCIRState *ir, int start, int end, int header_idx,
-                   int preheader_idx);
-
 /* Rewrites a guard-protected `for (; n >= K; n -= K)` loop in [start,end] to
  * the guard-predecremented form whose latch CMP reads the body's counter value
  * (dtc = decrement-to-carry); 1 if rewritten.  Needs the CFG for the

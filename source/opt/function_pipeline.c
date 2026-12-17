@@ -292,12 +292,7 @@ static void run_post_pipeline_passes(TCCIRState *ir)
 
   DUMP_IR_AFTER_PASS(ir, "ZZ2_shl32");
 
-  /* After the const folders, so a constant dividend still collapses to one
-   * immediate instead of a three-op shift chain. */
-  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("sdiv_pow2"))
-    tcc_ir_opt_sdiv_pow2(ir);
-
-  DUMP_IR_AFTER_PASS(ir, "ZZ2_sdivp2");
+  /* Signed power-of-two division strength reduction is handled by ssa:strength. */
 
   if (TCC_OPT(tcc_state, opt_stack_addr_cse))
     tcc_ir_opt_stack_addr_cse(ir);

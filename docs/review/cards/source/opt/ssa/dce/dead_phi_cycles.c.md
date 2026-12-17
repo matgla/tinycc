@@ -2,7 +2,7 @@
 
 ## `dce_dead_phi_cycles`
 
-- hash: 1d26749fbf
+- hash: 0ffd01f39d
 - status: draft
 - report: none
 - by: claude-sonnet-5-5 and claude-opus-5-5 (second reading), 2026-12-03
@@ -65,7 +65,7 @@
 
 ## `ssa_dce_vreg_unread`
 
-- hash: 55c4f48174
+- hash: d079c6d018
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15

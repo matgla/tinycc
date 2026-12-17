@@ -2,7 +2,7 @@
 
 ## `dce_dead_global_stores`
 
-- hash: 3fca39d968
+- hash: dce9cac7e5
 - status: draft
 - report: none
 - by: Claude Sonnet 5.5 (high), 2026-12-04
@@ -159,7 +159,7 @@
 
 ## `gs_classify_read_op`
 
-- hash: 84437bc696
+- hash: 0262bbb960
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
@@ -207,7 +207,7 @@
 
 ## `gs_classify_store`
 
-- hash: 3f60165087
+- hash: 6b2d0ee4b5
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09

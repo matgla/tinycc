@@ -40,13 +40,7 @@ SSA_OPT_SRC = \
 	source/opt/ssa/cfg/cmp_eq.c \
 	source/opt/ssa/cfg/dup_diamond.c \
 	source/opt/ssa/cfg/vrp.c \
-	source/opt/ssa/dce/temp_worklist.c \
-	source/opt/ssa/dce/unreachable.c \
-	source/opt/ssa/dce/dead_var_stores.c \
 	source/opt/ssa/dce/stackloc_stores.c \
-	source/opt/ssa/dce/dce_common.c \
-	source/opt/ssa/dce/orphan_params.c \
-	source/opt/ssa/dce/ret_path_frame_store.c \
 	source/opt/ssa/dce/dead_phi_cycles.c \
 	source/opt/ssa/dce/dead_overwrite_stores.c \
 	source/opt/ssa/dce/dead_global_stores.c \

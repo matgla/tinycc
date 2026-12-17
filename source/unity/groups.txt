@@ -51,7 +51,7 @@ opt_flat_scalar_known: opt/flat/scalar/known_bits.c opt/flat/scalar/value_tracki
 
 # source/opt/flat/loop: induction variables and invariant code motion.
 opt_flat_loop_iv: opt/flat/loop/iv_*.c opt/flat/loop/licm.c
-    opt/flat/loop/decrement_to_zero.c opt/flat/loop/backedge_phi_hoist.c
+    opt/flat/loop/backedge_phi_hoist.c
     opt/flat/loop/stack_param_promote.c
 
 # source/opt/ssa/cfg: its file-local branch_gens is a name the other members'

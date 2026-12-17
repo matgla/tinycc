@@ -313,7 +313,6 @@ UNITY_MEMBERS_opt_flat_loop = \
 	source/opt/flat/loop/vectorize.c
 UNITY_MEMBERS_opt_flat_loop_iv = \
 	source/opt/flat/loop/backedge_phi_hoist.c \
-	source/opt/flat/loop/decrement_to_zero.c \
 	source/opt/flat/loop/iv_analysis.c \
 	source/opt/flat/loop/iv_strength_reduction.c \
 	source/opt/flat/loop/licm.c \
@@ -408,16 +407,10 @@ UNITY_MEMBERS_opt_ssa_cfg = \
 	source/opt/ssa/cfg/vrp.c
 UNITY_MEMBERS_opt_ssa_dce = \
 	source/opt/ssa/dce/dce.c \
-	source/opt/ssa/dce/dce_common.c \
 	source/opt/ssa/dce/dead_global_stores.c \
 	source/opt/ssa/dce/dead_overwrite_stores.c \
 	source/opt/ssa/dce/dead_phi_cycles.c \
-	source/opt/ssa/dce/dead_var_stores.c \
-	source/opt/ssa/dce/orphan_params.c \
-	source/opt/ssa/dce/ret_path_frame_store.c \
 	source/opt/ssa/dce/stackloc_stores.c \
-	source/opt/ssa/dce/temp_worklist.c \
-	source/opt/ssa/dce/unreachable.c \
 	source/opt/ssa/dce/var_liveness.c
 UNITY_MEMBERS_opt_ssa_engine = \
 	source/opt/ssa/engine/driver.c \

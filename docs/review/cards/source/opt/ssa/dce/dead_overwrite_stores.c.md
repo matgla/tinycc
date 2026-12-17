@@ -2,7 +2,7 @@
 
 ## `dce_dead_overwrite_stores`
 
-- hash: b5939730de
+- hash: 5a3bbac4cc
 - status: draft
 - report: none
 - by: GLM-5.4 (low), 2026-12-04
@@ -51,7 +51,7 @@
 
 ## `sl_resolve_load_offset`
 
-- hash: 7e6a19b67e
+- hash: e8652bff69
 - status: draft
 - report: dce-overwrite-stores-misses-read-of-addrtaken-param.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
