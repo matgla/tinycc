@@ -484,3 +484,12 @@ void tcc_pass_timing_end(TCCPassTimer *t, int changes);
     (res) = (call);                                                            \
     tcc_pass_timing_end(&_tcc_pt, (int)(res));                                 \
   } while (0)
+
+/* Gate, time, and dump one flat-IR optimization pass. */
+#define OPT_FLAT_PASS(ir_, changed, name, cond, call)                                                                  \
+  do {                                                                                                                 \
+    (changed) = 0;                                                                                                     \
+    if (tcc_state && (cond) && !tcc_ir_opt_pass_disabled(name))                                                        \
+      TCC_PASS_TIMED(changed, name, (call));                                                                           \
+    tcc_ir_dump_after_pass((ir_), (name));                                                                             \
+  } while (0)

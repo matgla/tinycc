@@ -2,7 +2,6 @@
 #include "../ir/regalloc_entry.c"
 #undef RA_LIVE_THROUGH_MAX_RELOADS
 #undef RA_REP_SLOT
-#undef REMAP
 #undef SPLIT_CAND
 #undef SPLIT_DEF_BETWEEN
 #undef SPLIT_IDX

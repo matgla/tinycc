@@ -365,3 +365,7 @@ int ssa_opt_indirect_stack_offset_ex(IRSSAOptCtx *ctx, const IRQuadCompact *q, i
 
 void tcc_ir_ssa_opt_register_target(const IRSSAOptGen *gens, int count);
 
+/* Run MemorySSA (if enabled) + SSA optimization engine + post-SSA cleanups. */
+void tcc_ir_opt_run_ssa_pipeline(struct TCCIRState *ir, struct IRCFG *cfg,
+                                 struct IRSSAState *ssa, int had_promotable);
+

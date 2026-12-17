@@ -10,6 +10,7 @@
 
 #define USING_GLOBALS
 #include "ir.h"
+#include "opt.h"
 #include "ssa.h"
 #include "memory/dynamic_bitset.h"
 #include "memory/vector.h"
@@ -1437,4 +1438,209 @@ void tcc_ir_ssa_free(IRSSAState *ssa)
   tcc_free(ssa->is_promotable);
   tcc_free(ssa->var_store_def_ok);
   tcc_free(ssa);
+}
+
+/* Def-side operand filter for multi-block TEMP promotion: returns the TEMP
+ * index this instruction defines, or -1 when it defines no plain TEMP. */
+static int ssa_def_temp_of(TCCIRState *ir, IRQuadCompact *q, int ntmp)
+{
+  if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+    return -1;
+  if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
+      q->op == TCCIR_OP_STORE_POSTINC || q->op == TCCIR_OP_FUNCPARAMVAL ||
+      q->op == TCCIR_OP_FUNCPARAMVOID)
+    return -1;
+  int32_t vr = tcc_ir_op_dest_vreg(ir, q);
+  if (vr < 0 || tcc_ir_op_dest_is_lval(ir, q) || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+    return -1;
+  int t = TCCIR_DECODE_VREG_POSITION(vr);
+  return (t >= 0 && t < ntmp) ? t : -1;
+}
+
+static inline uint64_t ssa_blockset_mix(uint64_t k)
+{
+  k *= 0x9E3779B97F4A7C15ull;
+  return k ^ (k >> 29);
+}
+
+static void ssa_blockset_add(uint64_t *set, int cap, uint64_t key)
+{
+  const uint64_t k = key + 1;
+  int i = (int)(ssa_blockset_mix(k) & (uint64_t)(cap - 1));
+  while (set[i] && set[i] != k)
+    i = (i + 1) & (cap - 1);
+  set[i] = k;
+}
+
+static int ssa_blockset_has(const uint64_t *set, int cap, uint64_t key)
+{
+  const uint64_t k = key + 1;
+  int i = (int)(ssa_blockset_mix(k) & (uint64_t)(cap - 1));
+  while (set[i]) {
+    if (set[i] == k)
+      return 1;
+    i = (i + 1) & (cap - 1);
+  }
+  return 0;
+}
+
+/* Promote multiply-block-defined TEMPs that flow across a merge to fresh VARs
+ * so SSA construction inserts phis for them. */
+static void ssa_promote_multidef_temps_to_vars(TCCIRState *ir, IRCFG *cfg)
+{
+  int n = ir->next_instruction_index;
+  int ntmp = ir->next_temporary_variable;
+  if (n <= 0 || ntmp <= 0 || !cfg || cfg->num_blocks <= 1)
+    return;
+
+  if (ir->func_has_label_addr)
+    return;
+
+  for (int i = 0; i < n; i++) {
+    TccIrOp op = ir->compact_instructions[i].op;
+    if (op == TCCIR_OP_IJUMP || op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP)
+      return;
+  }
+
+  int *def_block = tcc_malloc(sizeof(int) * ntmp);
+  for (int t = 0; t < ntmp; t++) def_block[t] = -1;
+
+  for (int i = 0; i < n; i++) {
+    int t = ssa_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
+    if (t < 0) continue;
+    int blk = cfg->instr_to_block[i];
+    if (def_block[t] == -1) def_block[t] = blk;
+    else if (def_block[t] != blk) def_block[t] = -2;
+  }
+
+  int32_t *temp_to_var = tcc_malloc(sizeof(int32_t) * ntmp);
+  for (int t = 0; t < ntmp; t++) temp_to_var[t] = -1;
+  uint8_t *needs_phi = tcc_mallocz(ntmp);
+  {
+    const uint64_t nblk = (uint64_t)cfg->num_blocks;
+    int any_multi = 0;
+    for (int t = 0; t < ntmp && !any_multi; t++)
+      any_multi = (def_block[t] == -2);
+    if (!any_multi)
+      goto promote_decided;
+
+    int ndefs = 0;
+    for (int i = 0; i < n; i++) {
+      int t = ssa_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
+      if (t >= 0 && def_block[t] == -2) ndefs++;
+    }
+    if (!ndefs)
+      goto promote_decided;
+
+    int dcap = 16;
+    while (dcap < ndefs * 2) dcap <<= 1;
+    uint64_t *defset = tcc_mallocz(sizeof(uint64_t) * dcap);
+
+    for (int i = 0; i < n; i++) {
+      int t = ssa_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
+      if (t < 0 || def_block[t] != -2) continue;
+      ssa_blockset_add(defset, dcap, (uint64_t)t * nblk + (uint64_t)cfg->instr_to_block[i]);
+    }
+
+    for (int i = 0; i < n; i++) {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP) continue;
+      int32_t uses[5]; int nu = 0;
+      if (irop_config[q->op].has_src1) uses[nu++] = tcc_ir_op_src1_vreg(ir, q);
+      if (irop_config[q->op].has_src2) uses[nu++] = tcc_ir_op_src2_vreg(ir, q);
+      if (tcc_ir_op_is_mac(q->op)) uses[nu++] = tcc_ir_op_accum_vreg(ir, q);
+      if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
+        uses[nu++] = tcc_ir_op_dest_vreg(ir, q);
+      if (!nu) continue;
+      const uint64_t blk = (uint64_t)cfg->instr_to_block[i];
+      for (int u = 0; u < nu; u++) {
+        if (uses[u] < 0 || TCCIR_DECODE_VREG_TYPE(uses[u]) != TCCIR_VREG_TYPE_TEMP) continue;
+        int t = TCCIR_DECODE_VREG_POSITION(uses[u]);
+        if (t < 0 || t >= ntmp || def_block[t] != -2 || needs_phi[t]) continue;
+        if (!ssa_blockset_has(defset, dcap, (uint64_t)t * nblk + blk))
+          needs_phi[t] = 1;
+      }
+    }
+    tcc_free(defset);
+  promote_decided:;
+  }
+  int any = 0;
+  for (int t = 0; t < ntmp; t++) {
+    if (needs_phi[t]) { temp_to_var[t] = tcc_ir_vreg_alloc_var(ir); any = 1; }
+  }
+  tcc_free(needs_phi);
+  if (!any) { tcc_free(def_block); tcc_free(temp_to_var); return; }
+
+  #define REMAP(getter, setter)                                                                                         \
+    do {                                                                                                                \
+      IROperand o = getter(ir, q);                                                                                      \
+      int32_t ovr = irop_get_vreg(o);                                                                                   \
+      if (ovr >= 0 && TCCIR_DECODE_VREG_TYPE(ovr) == TCCIR_VREG_TYPE_TEMP) {                                            \
+        int op_t = TCCIR_DECODE_VREG_POSITION(ovr);                                                                     \
+        if (op_t >= 0 && op_t < ntmp && temp_to_var[op_t] >= 0) {                                                       \
+          irop_set_vreg(&o, temp_to_var[op_t]);                                                                         \
+          setter(ir, q, o);                                                                                             \
+        }                                                                                                               \
+      }                                                                                                                 \
+    } while (0)
+
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP) continue;
+    if (irop_config[q->op].has_dest) REMAP(tcc_ir_op_get_dest, tcc_ir_op_set_dest);
+    if (irop_config[q->op].has_src1) REMAP(tcc_ir_op_get_src1, tcc_ir_op_set_src1);
+    if (irop_config[q->op].has_src2) REMAP(tcc_ir_op_get_src2, tcc_ir_op_set_src2);
+    if (tcc_ir_op_is_mac(q->op)) REMAP(tcc_ir_op_get_accum, tcc_ir_op_set_accum);
+  }
+  #undef REMAP
+
+  tcc_free(def_block);
+  tcc_free(temp_to_var);
+}
+
+/* Build CFG + dominators + pruned SSA form (or an empty IRSSAState at -O0).
+ * Returns 1 when a non-empty CFG was built (populating out_cfg/out_ssa),
+ * or 0 on a trivial function with no blocks. */
+int tcc_ir_ssa_prepare(TCCIRState *ir, IRCFG **out_cfg, IRSSAState **out_ssa,
+                       int *out_had_promotable)
+{
+  TCCPassTimer ra2_pt;
+  tcc_pass_timing_begin(&ra2_pt, "ra2:cfg_ssa");
+  IRCFG *cfg = tcc_ir_cfg_build(ir);
+  if (!cfg) {
+    tcc_pass_timing_end(&ra2_pt, -1);
+    if (out_cfg) *out_cfg = NULL;
+    if (out_ssa) *out_ssa = NULL;
+    if (out_had_promotable) *out_had_promotable = 0;
+    return 0;
+  }
+  const int o0_direct = TCC_OPT(tcc_state, optimize) == 0 && !ir->inline_asm_count;
+  if (!o0_direct) {
+    tcc_ir_cfg_compute_dominators(cfg);
+    tcc_ir_cfg_compute_dom_frontiers(cfg);
+    ssa_promote_multidef_temps_to_vars(ir, cfg);
+  }
+  tcc_ir_dump_after_pass(ir, "ssa_promote");
+
+  IRSSAState *ssa = o0_direct ? NULL : tcc_ir_ssa_construct(ir, cfg);
+  int had_promotable = (ssa != NULL);
+  if (!ssa) {
+    ssa = tcc_mallocz(sizeof(IRSSAState));
+    ssa->cfg = cfg;
+    ssa->block_phis = tcc_mallocz(cfg->num_blocks * sizeof(IRPhiNode *));
+    ssa->num_vars = ir->next_local_variable;
+  } else {
+    tcc_ir_ssa_rename(ir, ssa);
+  }
+  tcc_ir_check_ssa(ssa);
+  tcc_ir_dump_after_pass(ir, "ssa_rename");
+  tcc_ir_dump_ssa_after_pass(ir, ssa, "ssa_phi");
+  dbg_scan_imm_dest(ir, "ssa_rename");
+  dbg_scan_overlap(ir, "ssa_rename");
+  tcc_pass_timing_end(&ra2_pt, -1);
+
+  if (out_cfg) *out_cfg = cfg;
+  if (out_ssa) *out_ssa = ssa;
+  if (out_had_promotable) *out_had_promotable = had_promotable;
+  return 1;
 }

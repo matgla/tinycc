@@ -35,27 +35,8 @@
 #include "regalloc.h"
 #include "cfg.h"
 #include "ssa.h"
-#include "mem_ssa.h"
 #include "ssa_opt.h"
-#include "opt/ssa/branch.h"
-#include "const_string_fold.h"
-#include "bitop_const_fold.h"
-#include "opt/ssa/branch.h"
-#include "opt/ssa/fold.h"
-#include "opt/ssa/cprop.h"
 #include "global_addr_hoist.h"
-#include "load_cse.h"
-#include "diamond_store_fwd.h"
-
-#include "opt/ssa/strength.h"
-#include "opt/ssa/reassoc.h"
-#include "opt/ssa/gvn.h"
-#include "opt/ssa/dup_diamond.h"
-#include "opt/ssa/vrp.h"
-#include "opt/ssa/setif_or_taut.h"
-#include "opt/ssa/bool_norm.h"
-#include "opt/ssa/cmp_offset_fold.h"
-#include "opt_pipeline.h"
 #include "opt.h"
 #include "licm.h"
 #include "opt_loop_utils.h"
@@ -309,23 +290,8 @@ typedef struct RAPhiPredIndex
   IRPhiNode **phi; /* off[nb] entries */
   int *opidx;
 } RAPhiPredIndex;
-/* Memory-SSA is opt-in; see the comment at its use site in tcc_ir_ssa_regalloc. */
-TCC_DBG_ENV_FLAG(ra_mem_ssa_fwd, "TCC_MEM_SSA_FWD")
-TCC_DBG_ENV_FLAG(ra_mem_ssa_dump, "TCC_MEM_SSA_DUMP")
-TCC_DBG_ENV_FLAG(ra_mem_ssa_verify_on, "TCC_MEM_SSA")
 
-/* Gate + time + dump one flat-region pass, the shape every entry in the
- * pre-CFG cluster below shares.  `changed` receives the pass's return value so
- * the timing dump can report productivity (Phase 0.4 of
- * docs/plans/opt_pass_dedup_and_perf.md). */
-#define RA_FLAT_PASS(changed, name, cond, call)                                                                        \
-  do                                                                                                                   \
-  {                                                                                                                    \
-    (changed) = 0;                                                                                                     \
-    if (tcc_state && (cond) && !tcc_ir_opt_pass_disabled(name))                                                        \
-      TCC_PASS_TIMED(changed, name, (call));                                                                           \
-    tcc_ir_dump_after_pass(ir, name);                                                                                  \
-  } while (0)
+#define RA_FLAT_PASS(changed, name, cond, call) OPT_FLAT_PASS(ir, changed, name, cond, call)
 
 /* ============================================================================
  * Spill-driven live-range splitting

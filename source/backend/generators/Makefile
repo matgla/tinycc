@@ -32,6 +32,7 @@ $(X)source/backend/generators/function.o: \
 $(X)source/backend/generators/regalloc.o: \
 	source/backend/generators/regalloc.c \
 	source/backend/generators/regalloc.h \
+	source/opt/function_pipeline.h source/opt/ssa/include/ssa_opt.h \
 	source/include/tcc.h source/ir/tccir.h source/opt/include/opt.h source/opt/include/opt_utils.h source/opt/include/opt_engine.h \
 	source/opt/include/opt_pipeline.h source/ir/regalloc.h source/ir/ssa.h \
 	source/ir/cfg.h source/ir/codegen.h source/ir/core.h source/opt/include/licm.h \

@@ -21,6 +21,8 @@
 #pragma once
 
 struct TCCIRState;
+struct IRCFG;
+struct IRSSAState;
 
 typedef struct RegAllocClass {
   int num_regs;
@@ -70,6 +72,8 @@ static inline int ra_int_reg_callee_saved(int r)
 }
 
 void tcc_ir_ssa_regalloc(struct TCCIRState *ir, const RegAllocTarget *target, int spill_base);
+void tcc_ir_ssa_regalloc_ssa(struct TCCIRState *ir, struct IRCFG *cfg, struct IRSSAState *ssa,
+                             const RegAllocTarget *target, int spill_base);
 int tcc_ir_callee_saved_capacity(const struct TCCIRState *ir, const RegAllocTarget *target);
 int tcc_ir_move_coalescing(struct TCCIRState *ir);
 
