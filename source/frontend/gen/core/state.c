@@ -130,7 +130,7 @@ ST_DATA int func_align_pad;
 ST_DATA int func_has_label_addr;
 ST_DATA const char *funcname;
 ST_DATA CType int_type, func_old_type, func_old_void_type, func_old_char_pointer_type, func_old_void_pointer_type,
-    func_old_size_t_type, char_type, char_pointer_type;
+    func_old_size_t_type, char_type, char_pointer_type, void_pointer_type;
 
 CString initstr;
 
@@ -147,7 +147,7 @@ struct scope *cur_scope, *loop_scope, *root_scope;
 /* initialize vstack and types.  This must be done also for tcc -E */
 ST_FUNC void tccgen_init(TCCState *s1)
 {
-  CType size_t_type, void_type, void_pointer_type;
+  CType size_t_type, void_type;
 
   vtop = vstack - 1;
   memset(vtop, 0, sizeof *vtop);

@@ -828,8 +828,25 @@ static __attribute__((noinline)) void vstore_value_1(void)
 
       /* Convert imag part */
       vpushv(&orig_src);
-      vtop->type = src_elem_type;
-      vtop->c.i += src_elem_size;
+      {
+        const int valmask = vtop->r & VT_VALMASK;
+        if (valmask != VT_LOCAL && valmask != VT_CONST)
+        {
+          /* Register-held address or VT_LLOCAL: advance pointer to imag element */
+          gaddrof();
+          vtop->type = char_pointer_type;
+          vpushi(src_elem_size);
+          gen_op('+');
+          vtop->type = src_elem_type;
+          mk_pointer(&vtop->type);
+          indir();
+        }
+        else
+        {
+          vtop->type = src_elem_type;
+          vtop->c.i += src_elem_size;
+        }
+      }
       gen_cast(&dst_elem_type);
       {
         SValue tmp_dst;

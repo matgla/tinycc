@@ -4670,6 +4670,20 @@ int ssa_opt_vrp(IRSSAOptCtx *ctx)
     int *vwr = s.var_cap > 0 ? tcc_malloc((size_t)s.var_cap * SV_VAR_WRITES * sizeof(int)) : NULL;
     for (int k = 0; vwr && k < s.var_cap * SV_VAR_WRITES; k++)
       vwr[k] = -1;
+    for (int ap = 0; pt && ap < s.param_cap; ap++)
+    {
+      int32_t avr = TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_PARAM, ap);
+      IRLiveInterval *vli = tcc_ir_try_get_live_interval(ir, avr);
+      if (tcc_ir_vreg_flag_addrtaken_get(ir, avr) || (vli && (vli->addrtaken || vli->is_volatile)))
+        pt[ap] = 1;
+    }
+    for (int ap = 0; vt && ap < s.var_cap; ap++)
+    {
+      int32_t avr = TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_VAR, ap);
+      IRLiveInterval *vli = tcc_ir_try_get_live_interval(ir, avr);
+      if (tcc_ir_vreg_flag_addrtaken_get(ir, avr) || (vli && (vli->addrtaken || vli->is_volatile)))
+        vt[ap] = 1;
+    }
     for (int i = 0; i < n; i++)
     {
       IRQuadCompact *q = &ir->compact_instructions[i];

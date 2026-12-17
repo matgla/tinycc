@@ -38,7 +38,7 @@ static const char *chk_base_name(const char *n)
  * n_prefix:  number of leading args kept in both base and chk calls
  * n_drop:    number of args after prefix to drop for base call (kept for chk)
  * has_varargs: 1 if format string + varargs follow the dropped args
- * returns_ptr: 1 if function returns a pointer (void*), 0 for int */
+ * returns_ptr: 0 for int, 1 for char *, 2 for void * */
 struct chk_desc
 {
   int tok;
@@ -50,10 +50,10 @@ struct chk_desc
   int returns_ptr;
 };
 static const struct chk_desc chk_table[] = {
-    {TOK_builtin___memcpy_chk, "memcpy", "__memcpy_chk", 3, 1, 0, 1},
-    {TOK_builtin___memmove_chk, "memmove", "__memmove_chk", 3, 1, 0, 1},
-    {TOK_builtin___memset_chk, "memset", "__memset_chk", 3, 1, 0, 1},
-    {TOK_builtin___mempcpy_chk, "mempcpy", "__mempcpy_chk", 3, 1, 0, 1},
+    {TOK_builtin___memcpy_chk, "memcpy", "__memcpy_chk", 3, 1, 0, 2},
+    {TOK_builtin___memmove_chk, "memmove", "__memmove_chk", 3, 1, 0, 2},
+    {TOK_builtin___memset_chk, "memset", "__memset_chk", 3, 1, 0, 2},
+    {TOK_builtin___mempcpy_chk, "mempcpy", "__mempcpy_chk", 3, 1, 0, 2},
     {TOK_builtin___strcpy_chk, "__tcc_strcpy", "__tcc_strcpy_chk", 2, 1, 0, 1},
     {TOK_builtin___stpcpy_chk, "__tcc_stpcpy", "__tcc_stpcpy_chk", 2, 1, 0, 1},
     {TOK_builtin___strcat_chk, "__tcc_strcat", "__tcc_strcat_chk", 2, 1, 0, 1},
@@ -65,6 +65,15 @@ static const struct chk_desc chk_table[] = {
     {TOK_builtin___vsprintf_chk, "vsprintf", "__vsprintf_chk", 1, 2, 1, 0},
     {TOK_builtin___vsnprintf_chk, "vsnprintf", "__vsnprintf_chk", 2, 2, 1, 0},
 };
+
+static CType chk_result_type(const struct chk_desc *desc)
+{
+  if (desc->returns_ptr == 2)
+    return void_pointer_type;
+  if (desc->returns_ptr)
+    return char_pointer_type;
+  return int_type;
+}
 
 static const struct chk_desc *chk_desc_of(int t)
 {
@@ -82,11 +91,13 @@ static const struct chk_desc *chk_desc_of(int t)
 /* vtop: the argument for parameter *SA of the function type FTYPE (an
    implicit call: as the plain call converts it, -Wnonnull and all), or of a
    builtin (NULL: its own type) */
-static void chk_arg_conv(Sym *ftype, Sym **sa)
+static void chk_arg_conv(Sym *ftype, Sym **sa, int is_vararg)
 {
   if (!ftype)
   {
     convert_parameter_type(&vtop->type);
+    if (is_vararg)
+      gfunc_param_typed(func_old_type.ref, NULL, NULL);
     return;
   }
   gfunc_param_typed(ftype, *sa, NULL);
@@ -94,8 +105,28 @@ static void chk_arg_conv(Sym *ftype, Sym **sa)
     *sa = (*sa)->next;
 }
 
+/* Materialize pointer-dereferenced scalars before later arguments overwrite
+ * their temporary local slot, then save and pin the argument. */
+static void chk_save_call_arg(SValue **all_args, int *all_args_cap, int *total_args)
+{
+  if (!NOEVAL_WANTED && (vtop->r & VT_LVAL) && !(vtop->type.t & (VT_COMPLEX | VT_ARRAY)) &&
+      (vtop->type.t & VT_BTYPE) != VT_STRUCT && (vtop->r & VT_VALMASK) != VT_LOCAL &&
+      (vtop->r & VT_VALMASK) != VT_CONST)
+    gv(RC_TYPE(vtop->type.t));
+  if (*total_args >= *all_args_cap)
+  {
+    *all_args_cap *= 2;
+    *all_args = tcc_realloc(*all_args, *all_args_cap * sizeof(SValue));
+  }
+  (*all_args)[*total_args] = *vtop;
+  pin_call_arg_temp_slot(vtop);
+  (*total_args)++;
+  vpop();
+}
+
 static void chk_call(const struct chk_desc *desc, Sym *implicit)
 {
+  unsigned saved_pending = pending_call_temp_slots;
   Sym *ftype = implicit ? implicit->type.ref : NULL;
   Sym *sa = ftype ? sym_first(ftype) : NULL;
   ObjRec dsaved;
@@ -142,17 +173,10 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
       objsize_call_arg(oc, i);
     if (!NOEVAL_WANTED)
       tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-    chk_arg_conv(ftype, &sa);
+    chk_arg_conv(ftype, &sa, 0);
     if (!NOEVAL_WANTED)
       tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-    if (total_args >= all_args_cap)
-    {
-      all_args_cap *= 2;
-      all_args = tcc_realloc(all_args, all_args_cap * sizeof(SValue));
-    }
-    all_args[total_args] = *vtop;
-    total_args++;
-    vpop();
+    chk_save_call_arg(&all_args, &all_args_cap, &total_args);
   }
 
   /* Parse dropped args (flag and/or objsize) */
@@ -166,6 +190,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
     else if (sz != (unsigned long long)(addr_t)-1 || NOEVAL_WANTED || !objsize_push_dynamic(&dinfo, 1))
       vpushs((addr_t)sz);
     dropped_args[i] = *vtop;
+    pin_call_arg_temp_slot(vtop);
     vpop();
   }
   for (int i = 0; !implicit && i < desc->n_drop; i++)
@@ -176,6 +201,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
     if (!NOEVAL_WANTED)
       tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
     dropped_args[i] = *vtop;
+    pin_call_arg_temp_slot(vtop);
     vpop();
   }
 
@@ -196,17 +222,10 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
         objsize_call_arg(oc, total_args);
       if (!NOEVAL_WANTED)
         tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-      chk_arg_conv(ftype, &sa);
+      chk_arg_conv(ftype, &sa, 1);
       if (!NOEVAL_WANTED)
         tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-      if (total_args >= all_args_cap)
-      {
-        all_args_cap *= 2;
-        all_args = tcc_realloc(all_args, all_args_cap * sizeof(SValue));
-      }
-      all_args[total_args] = *vtop;
-      total_args++;
-      vpop();
+      chk_save_call_arg(&all_args, &all_args_cap, &total_args);
     }
   }
 
@@ -218,15 +237,9 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
   {
     /* In sizeof/typeof/nocode context, just push a dummy result */
     tcc_free(all_args);
-    if (desc->returns_ptr)
-    {
-      vpushi(0);
-      vtop->type = char_pointer_type;
-    }
-    else
-    {
-      vpushi(0);
-    }
+    vpushi(0);
+    vtop->type = chk_result_type(desc);
+    pending_call_temp_slots = saved_pending;
     if (oc)
       objsize_call_end(oc, 0);
     return;
@@ -448,35 +461,20 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
   }
 
   SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, out_param_idx);
-  if (desc->returns_ptr)
-  {
-    SValue dest;
-    svalue_init(&dest);
-    dest.type.t = VT_PTR;
-    dest.r = 0;
-    dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &vtop[0], &call_id_sv, &dest);
-    --vtop; /* pop function symbol */
-    vpushi(0);
-    vtop->type = char_pointer_type;
-    vtop->vr = dest.vr;
-    vtop->r = REG_IRET;
-  }
-  else
-  {
-    SValue dest;
-    svalue_init(&dest);
-    dest.type.t = VT_INT;
-    dest.r = 0;
-    dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &vtop[0], &call_id_sv, &dest);
-    --vtop; /* pop function symbol */
-    vpushi(0);
-    vtop->type.t = VT_INT;
-    vtop->vr = dest.vr;
-    vtop->r = REG_IRET;
-  }
+  CType ret_type = chk_result_type(desc);
+  SValue dest;
+  svalue_init(&dest);
+  dest.type.t = desc->returns_ptr ? VT_PTR : VT_INT;
+  dest.r = 0;
+  dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &vtop[0], &call_id_sv, &dest);
+  --vtop; /* pop function symbol */
+  vpushi(0);
+  vtop->type = ret_type;
+  vtop->vr = dest.vr;
+  vtop->r = REG_IRET;
   tcc_free(all_args);
+  pending_call_temp_slots = saved_pending;
   if (oc) /* the result is the statement's, dropped at the ';' */
     objsize_call_end(oc, tok == ';' && discarded_call_vtop != NULL && vtop - 1 == discarded_call_vtop);
 }

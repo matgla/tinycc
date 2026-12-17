@@ -38,6 +38,8 @@
  */
 void gen_complex_int_cmp(int op)
 {
+  int l_cplx = (vtop[-1].type.t & VT_COMPLEX) != 0;
+  int r_cplx = (vtop[0].type.t & VT_COMPLEX) != 0;
   int lbt = vtop[-1].type.t & VT_BTYPE;
   int rbt = vtop[0].type.t & VT_BTYPE;
   int l_elem = btype_size(lbt);
@@ -57,14 +59,14 @@ void gen_complex_int_cmp(int op)
     int shift = r_elem * 8;
     uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
     r_real_c = vtop[0].c.i & mask;
-    r_imag_c = (shift >= 64) ? 0 : ((vtop[0].c.i >> shift) & mask);
+    r_imag_c = (!r_cplx || shift >= 64) ? 0 : ((vtop[0].c.i >> shift) & mask);
   }
   if (l_const)
   {
     int shift = l_elem * 8;
     uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
     l_real_c = vtop[-1].c.i & mask;
-    l_imag_c = (shift >= 64) ? 0 : ((vtop[-1].c.i >> shift) & mask);
+    l_imag_c = (!l_cplx || shift >= 64) ? 0 : ((vtop[-1].c.i >> shift) & mask);
   }
 
   /* Save SValues so we can push them again after popping.
@@ -84,7 +86,8 @@ void gen_complex_int_cmp(int op)
   }
   else
   {
-    vdup(); /* [... lhs lhs_copy] */
+    if (l_cplx)
+      vdup(); /* [... lhs lhs_copy] */
     /* Change copy to base scalar type (strips VT_COMPLEX, keeps lvalue) */
     vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | lbt;
   }
@@ -103,10 +106,10 @@ void gen_complex_int_cmp(int op)
   /* Compare real parts (normal integer promotion handles char→int etc.) */
   gen_op(op);
 
-  /* Stack: [... lhs result_real]  (if lhs non-const)
-   *    or: [... result_real]      (if lhs const) */
+  /* Stack: [... lhs result_real]  (if l_cplx && !l_const)
+   *    or: [... result_real]      (otherwise) */
 
-  if (!l_const)
+  if (!l_const && l_cplx)
     vswap(); /* [... result_real lhs] */
 
   /* --- Compare imaginary parts --- */
@@ -114,6 +117,10 @@ void gen_complex_int_cmp(int op)
   if (l_const)
   {
     vpush64(VT_INT, l_imag_c);
+  }
+  else if (!l_cplx)
+  {
+    vpushi(0);
   }
   else
   {
@@ -131,6 +138,10 @@ void gen_complex_int_cmp(int op)
   if (r_const)
   {
     vpush64(VT_INT, r_imag_c);
+  }
+  else if (!r_cplx)
+  {
+    vpushi(0);
   }
   else
   {
@@ -162,6 +173,8 @@ void gen_complex_int_cmp(int op)
  */
 void gen_complex_float_cmp(int op)
 {
+  int l_cplx = (vtop[-1].type.t & VT_COMPLEX) != 0;
+  int r_cplx = (vtop[0].type.t & VT_COMPLEX) != 0;
   int l_bt = vtop[-1].type.t & VT_BTYPE;
   int r_bt = vtop[0].type.t & VT_BTYPE;
   /* An integer complex operand (compared with a floating one) has its own
@@ -187,7 +200,21 @@ void gen_complex_float_cmp(int op)
     {
       /* Integer promoted to complex: real = cast to float/double, imag = 0. */
       r_push_bt = VT_DOUBLE;
-      r_real_cv.d = (double)vtop[0].c.i;
+      r_real_cv.d = (vtop[0].type.t & VT_UNSIGNED)
+                        ? (double)(r_elem_size < 8 ? ((uint64_t)vtop[0].c.i & ((1ULL << (r_elem_size * 8)) - 1))
+                                                   : (uint64_t)vtop[0].c.i)
+                        : (double)(int64_t)vtop[0].c.i;
+    }
+    else if (!r_cplx)
+    {
+      if (r_bt == VT_FLOAT)
+        r_real_cv.f = vtop[0].c.f;
+#if LDOUBLE_SIZE == 16
+      else if (TYPE_IS_X87_LDOUBLE(r_bt))
+        r_real_cv.ld = vtop[0].c.ld;
+#endif
+      else
+        r_real_cv.d = vtop[0].c.d;
     }
     else if (r_bt == VT_FLOAT)
     {
@@ -219,7 +246,21 @@ void gen_complex_float_cmp(int op)
     if (!is_float(l_bt))
     {
       l_push_bt = VT_DOUBLE;
-      l_real_cv.d = (double)vtop[-1].c.i;
+      l_real_cv.d = (vtop[-1].type.t & VT_UNSIGNED)
+                        ? (double)(l_elem_size < 8 ? ((uint64_t)vtop[-1].c.i & ((1ULL << (l_elem_size * 8)) - 1))
+                                                   : (uint64_t)vtop[-1].c.i)
+                        : (double)(int64_t)vtop[-1].c.i;
+    }
+    else if (!l_cplx)
+    {
+      if (l_bt == VT_FLOAT)
+        l_real_cv.f = vtop[-1].c.f;
+#if LDOUBLE_SIZE == 16
+      else if (TYPE_IS_X87_LDOUBLE(l_bt))
+        l_real_cv.ld = vtop[-1].c.ld;
+#endif
+      else
+        l_real_cv.d = vtop[-1].c.d;
     }
     else if (l_bt == VT_FLOAT)
     {
@@ -263,7 +304,8 @@ void gen_complex_float_cmp(int op)
   }
   else
   {
-    vdup(); /* [... lhs lhs_copy] */
+    if (l_cplx)
+      vdup(); /* [... lhs lhs_copy] */
     vtop->type.t &= ~VT_COMPLEX;
   }
 
@@ -282,7 +324,7 @@ void gen_complex_float_cmp(int op)
   /* Compare real parts (scalar comparison — gen_op handles type promotion) */
   gen_op(op);
 
-  if (!l_const)
+  if (!l_const && l_cplx)
     vswap();
 
   /* --- Compare imaginary parts --- */
@@ -291,6 +333,10 @@ void gen_complex_float_cmp(int op)
     CType ctype = {0};
     ctype.t = l_push_bt;
     vsetc(&ctype, VT_CONST, &l_imag_cv);
+  }
+  else if (!l_cplx)
+  {
+    vpushi(0);
   }
   else
   {
@@ -303,6 +349,10 @@ void gen_complex_float_cmp(int op)
     CType ctype = {0};
     ctype.t = r_push_bt;
     vsetc(&ctype, VT_CONST, &r_imag_cv);
+  }
+  else if (!r_cplx)
+  {
+    vpushi(0);
   }
   else
   {

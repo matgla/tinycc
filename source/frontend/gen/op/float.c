@@ -100,22 +100,79 @@ void gen_opif(int op)
     switch (op)
     {
     case '+':
-      rr = r1 + r2;
-      ri = i1 + i2;
+      if (bt == VT_DOUBLE)      { rr = (double)r1 + (double)r2; ri = (double)i1 + (double)i2; }
+      else if (bt == VT_FLOAT)  { rr = (float)r1 + (float)r2;   ri = (float)i1 + (float)i2; }
+      else                      { rr = r1 + r2; ri = i1 + i2; }
       break;
     case '-':
-      rr = r1 - r2;
-      ri = i1 - i2;
+      if (bt == VT_DOUBLE)      { rr = (double)r1 - (double)r2; ri = (double)i1 - (double)i2; }
+      else if (bt == VT_FLOAT)  { rr = (float)r1 - (float)r2;   ri = (float)i1 - (float)i2; }
+      else                      { rr = r1 - r2; ri = i1 - i2; }
       break;
     case '*':
-      rr = r1 * r2 - i1 * i2;
-      ri = r1 * i2 + i1 * r2;
+      if (bt == VT_DOUBLE)
+      {
+        double dr1 = (double)r1, di1 = (double)i1, dr2 = (double)r2, di2 = (double)i2;
+        rr = (double)(dr1 * dr2) - (double)(di1 * di2);
+        ri = (double)(dr1 * di2) + (double)(di1 * dr2);
+      }
+      else if (bt == VT_FLOAT)
+      {
+        float fr1 = (float)r1, fi1 = (float)i1, fr2 = (float)r2, fi2 = (float)i2;
+        rr = (float)(fr1 * fr2) - (float)(fi1 * fi2);
+        ri = (float)(fr1 * fi2) + (float)(fi1 * fr2);
+      }
+      else
+      {
+        rr = r1 * r2 - i1 * i2;
+        ri = r1 * i2 + i1 * r2;
+      }
       break;
     case '/':
     {
-      long double denom = r2 * r2 + i2 * i2;
-      rr = (r1 * r2 + i1 * i2) / denom;
-      ri = (i1 * r2 - r1 * i2) / denom;
+      long double denom;
+      if (bt == VT_DOUBLE)
+      {
+        double dr1 = (double)r1, di1 = (double)i1, dr2 = (double)r2, di2 = (double)i2;
+        double ddenom = dr2 * dr2 + di2 * di2;
+        rr = (double)(dr1 * dr2 + di1 * di2) / ddenom;
+        ri = (double)(di1 * dr2 - dr1 * di2) / ddenom;
+        denom = ddenom;
+      }
+      else if (bt == VT_FLOAT)
+      {
+        float fr1 = (float)r1, fi1 = (float)i1, fr2 = (float)r2, fi2 = (float)i2;
+        float fdenom = fr2 * fr2 + fi2 * fi2;
+        rr = (float)(fr1 * fr2 + fi1 * fi2) / fdenom;
+        ri = (float)(fi1 * fr2 - fr1 * fi2) / fdenom;
+        denom = fdenom;
+      }
+      else
+      {
+        denom = r2 * r2 + i2 * i2;
+        rr = (r1 * r2 + i1 * i2) / denom;
+        ri = (i1 * r2 - r1 * i2) / denom;
+      }
+      if (denom == 0.0L || !ieee_finite(denom) || !ieee_finite(r1) || !ieee_finite(i1) ||
+          !ieee_finite(r2) || !ieee_finite(i2) || !ieee_finite(rr) || !ieee_finite(ri))
+      {
+        if (!CONST_WANTED)
+          goto general_case;
+        /* Static initializer Annex G recovery: 0 divisor -> scaled inf, finite / inf -> signed 0 */
+        if (r2 == 0.0L && i2 == 0.0L && r1 == r1 && i1 == i1 && (r1 != 0.0L || i1 != 0.0L))
+        {
+          long double inf = 1.0L / r2;
+          rr = inf * r1;
+          ri = inf * i1;
+        }
+        else if (ieee_finite(r1) && ieee_finite(i1) && (!ieee_finite(r2) || !ieee_finite(i2)))
+        {
+          long double x2 = !ieee_finite(r2) ? (r2 > 0.0L ? 1.0L : -1.0L) : 0.0L;
+          long double y2 = !ieee_finite(i2) ? (i2 > 0.0L ? 1.0L : -1.0L) : 0.0L;
+          rr = 0.0L * (r1 * x2 + i1 * y2);
+          ri = 0.0L * (i1 * x2 - r1 * y2);
+        }
+      }
       break;
     }
     case TOK_EQ:

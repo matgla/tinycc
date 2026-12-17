@@ -365,6 +365,7 @@ extern SValue _vstack[1 + VSTACK_SIZE];
 extern CType char_type;
 extern CType func_old_void_type;
 extern CType func_old_char_pointer_type;
+extern CType void_pointer_type;
 extern CType func_old_void_pointer_type;
 extern CType func_old_size_t_type;
 
