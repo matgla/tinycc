@@ -1538,14 +1538,6 @@ UT11_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/scalar/strength.c \
 	$(TOP)/source/opt/ssa/loop/dead_loop.c \
 	$(TOP)/source/opt/ssa/string/const_string_fold.c \
-	$(TOP)/source/opt/ssa/string/str_strlen.c \
-	$(TOP)/source/opt/ssa/string/str_fortify.c \
-	$(TOP)/source/opt/ssa/string/str_strcmp.c \
-	$(TOP)/source/opt/ssa/string/str_strcpy.c \
-	$(TOP)/source/opt/ssa/string/str_strspn.c \
-	$(TOP)/source/opt/ssa/string/str_strchr.c \
-	$(TOP)/source/opt/ssa/string/str_strstr.c \
-	$(TOP)/source/opt/ssa/string/str_memchr.c \
 	$(TOP)/source/opt/ssa/scalar/bitop_const_fold.c
 	# gvn.c already in UT_MODULE_SRCS (source/opt/ssa/scalar/gvn.c)
 

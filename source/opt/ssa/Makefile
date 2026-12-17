@@ -16,14 +16,6 @@ SSA_OPT_INC = -I$(TOP)/source/opt/ssa -I$(TOP)/source/opt/ssa/include \
 # Compilation units — appended to IR_FILES in the top-level Makefile.
 SSA_OPT_SRC = \
 	source/opt/ssa/string/const_string_fold.c \
-	source/opt/ssa/string/str_strlen.c \
-	source/opt/ssa/string/str_fortify.c \
-	source/opt/ssa/string/str_strcmp.c \
-	source/opt/ssa/string/str_strcpy.c \
-	source/opt/ssa/string/str_strspn.c \
-	source/opt/ssa/string/str_strchr.c \
-	source/opt/ssa/string/str_strstr.c \
-	source/opt/ssa/string/str_memchr.c \
 	source/opt/ssa/memory/global_addr_hoist.c \
 	source/opt/ssa/memory/load_combine.c \
 	source/opt/ssa/memory/deref_indexed.c \

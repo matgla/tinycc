@@ -188,7 +188,7 @@
 
 ## `ssa_opt_build_chains`
 
-- hash: 6c4b10484b
+- hash: a5a0c4a78b
 - status: draft
 - report: none
 - by: Kimi K3.1 Pro, 2026-12-05
@@ -202,13 +202,35 @@
 4. Every live TEMP position is below `vinfo_cap`, and CFG block numbers match `ssa->block_phis`.
 5. Phi operands are appended only after all instruction uses, with stable block/slot coordinates.
 
-**Checked by.** 1. `use_def.c:126-131`; retained buffers obey `ssa_opt_use_room`'s capacity invariant.
-2. `use_def.c:133-150`; `ssa_opt.h: ssa_opt_def_total` adds the instruction count and one phi. SSA creates one phi per promoted variable at a join, and `irverify.c: vf_single` checks duplicate phi destinations.
-3. `use_def.c:141-145`.
-4. Capacity is established at `use_def.c:175-178,187-199,209`; `ssa.c:1412-1415` compacts/remaps every holder and sets `next_temporary_variable`. The sole init caller passes the matching `ir, ssa, cfg` (`regalloc_entry.c:2996-3004`).
-5. `use_def.c:154,157-163`.
+**Checked by.** 1. `use_def.c`: clears definition fields then calls `ssa_opt_rebuild_uses(ctx)`.
+2. `ssa_opt.h: ssa_opt_def_total` adds the instruction count and one phi. SSA creates one phi per promoted variable at a join, and `irverify.c: vf_single` checks duplicate phi destinations.
+3. Skipped during `ssa_opt_rebuild_uses` and def scan.
+4. Capacity is established at `tcc_ir_ssa_opt_init` / `ssa_opt_vinfo_grow`; `ssa.c` compacts/remaps every holder and sets `next_temporary_variable`.
+5. `ssa_opt_rebuild_uses`: scans instruction uses first, then phi uses.
 
 **Tried.** All six probes judged `same`; `p2_phi_growth.c` exercised phi definitions and uses, and `p3_stores_rebuild.c` exercised rebuilding after rewrites.
+
+**Open.** Nothing.
+
+## `ssa_opt_rebuild_uses`
+
+- hash: 95dd43c0e3
+- status: draft
+- report: none
+- by: Antigravity (extracted from ssa_opt_build_chains / dce.c / driver.c), 2026-12-17
+- kind: fact
+
+**Says.** Clears per-TEMP `use_count` across `vinfo_cap` and repopulates instruction and phi use lists without disturbing definition locations.
+
+**Needs.** 1. `vinfo_cap` covers all live TEMPs and `ssa->block_phis` matches `cfg->num_blocks`.
+2. NOP instructions contribute no uses.
+3. Existing `uses` buffers stay intact with zeroed counts so `ssa_opt_use_room` can reuse capacities.
+
+**Checked by.** 1. Shared invariant across callers (`ssa_opt_build_chains`, `ssa_opt_dce`, `memmove_global_fwd`).
+2. `if (q->op == TCCIR_OP_NOP) continue;`.
+3. Loop zeroes `use_count = 0` before calling `ssa_opt_scan_instr_uses` and `ssa_opt_add_use_phi`.
+
+**Tried.** `run-ssaopt` (580 tests), `test_qemu.py` (6829 passed), `diff_olevels.py` 0-2000 (0 divergences).
 
 **Open.** Nothing.
 

@@ -62,3 +62,13 @@ int lcs_run_outermost_cfg(struct TCCIRState *ir, struct IRCFG *cfg,
 
 int lcs_run_leaf(struct TCCIRState *ir, int max_passes, int stop_first,
                  LcsCandFn fn);
+
+int lcs_run_innermost_first(struct TCCIRState *ir, int max_passes,
+                            int stop_first, LcsCandFn fn);
+
+typedef int (*FieCandFn)(struct TCCIRState *ir, struct IRCFG *cfg,
+                         const FieCand *cand, uint8_t *member,
+                         int *out_stop_pass, int *out_repeat);
+
+int fie_run_cands(struct TCCIRState *ir, int max_passes, FieCandFn fn,
+                  void (*post_pass)(struct TCCIRState *ir));

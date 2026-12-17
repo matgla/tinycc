@@ -468,14 +468,6 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/ssa/scalar/tmp_block_const.c",
     # source/opt/ssa/string/
     "source/opt/ssa/string/const_string_fold.c",
-    "source/opt/ssa/string/str_fortify.c",
-    "source/opt/ssa/string/str_memchr.c",
-    "source/opt/ssa/string/str_strchr.c",
-    "source/opt/ssa/string/str_strcmp.c",
-    "source/opt/ssa/string/str_strcpy.c",
-    "source/opt/ssa/string/str_strlen.c",
-    "source/opt/ssa/string/str_strspn.c",
-    "source/opt/ssa/string/str_strstr.c",
     # source/opt/util/
     "source/opt/util/block_scan.c",
     "source/opt/util/call_params.c",

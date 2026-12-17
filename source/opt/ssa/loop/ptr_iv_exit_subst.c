@@ -538,47 +538,25 @@ static int piv_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
                                 out_cfg_changes);
 }
 
+static int piv_cand_step(TCCIRState *ir, IRCFG *cfg, const FieCand *cand,
+                         uint8_t *member, int *out_stop_pass, int *out_repeat)
+{
+  int cfg_changes = 0;
+  int subs = piv_try_candidate(ir, cfg, cand->header_b, cand->latch_b, member,
+                               &cfg_changes);
+  if (subs > 0 || cfg_changes > 0)
+    LOG_LOOP_OPT("ssa:ptr_iv_exit_subst: header_b=%d latch_b=%d "
+                 "subs=%d cfg_changes=%d",
+                 cand->header_b, cand->latch_b, subs, cfg_changes);
+  if (cfg_changes > 0) {
+    *out_stop_pass = 1;
+    *out_repeat = 1;
+  }
+  return subs + cfg_changes;
+}
+
 int ssa_opt_ptr_iv_exit_subst(TCCIRState *ir)
 {
-  if (!ir || ir->next_instruction_index == 0)
-    return 0;
-  if (!tcc_ir_cfg_flat_has_backedge(ir))
-    return 0;
-
-  int total = 0;
-  for (int pass = 0; pass < SSA_PTR_IV_EXIT_SUBST_MAX_PASSES; pass++) {
-    IRCFG *cfg = tcc_ir_cfg_build(ir);
-    if (!cfg || cfg->num_blocks <= 1) {
-      tcc_ir_cfg_free(cfg);
-      break;
-    }
-    tcc_ir_cfg_compute_dominators(cfg);
-
-    int nc;
-    FieCand *cands = fie_collect_cands(cfg, &nc);
-
-    int cfg_changed = 0;
-    if (nc > 0) {
-      uint8_t *member = tcc_malloc((size_t)cfg->num_blocks);
-      for (int i = 0; i < nc && !cfg_changed; i++) {
-        int cfg_changes = 0;
-        int subs = piv_try_candidate(ir, cfg, cands[i].header_b,
-                                     cands[i].latch_b, member, &cfg_changes);
-        if (subs > 0 || cfg_changes > 0)
-          LOG_LOOP_OPT("ssa:ptr_iv_exit_subst: header_b=%d latch_b=%d "
-                       "subs=%d cfg_changes=%d",
-                       cands[i].header_b, cands[i].latch_b, subs, cfg_changes);
-        total += subs + cfg_changes;
-        if (cfg_changes > 0)
-          cfg_changed = 1;
-      }
-      tcc_free(member);
-    }
-    tcc_free(cands);
-    tcc_ir_cfg_free(cfg);
-
-    if (!cfg_changed)
-      break;
-  }
-  return total;
+  return fie_run_cands(ir, SSA_PTR_IV_EXIT_SUBST_MAX_PASSES, piv_cand_step,
+                       NULL);
 }

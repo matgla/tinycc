@@ -251,7 +251,7 @@ CMPs that become constant.
 
 ## `ssa_opt_ptr_iv_exit_subst`
 
-- hash: 031f71cf94
+- hash: d48ec9309b
 - status: draft
 - report: ptr-iv-exit-subst-deletes-user-guard-on-counter.md, ptr-iv-find-init-scans-past-jump-target-preheader.md, ptr-iv-exit-subst-step-in-inner-loop.md
 - by: GLM-5.4 (low), 2026-12-05

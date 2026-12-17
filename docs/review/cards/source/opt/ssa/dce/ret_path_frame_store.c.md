@@ -2,7 +2,7 @@
 
 ## `dce_ret_path_frame_store`
 
-- hash: 50d3fa1178
+- hash: b80ec41eac
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
