@@ -271,7 +271,7 @@ unattacked. `ld_step` was not reviewed beyond what the programs above touch.
 
 ## `ssa_opt_first_iter_exit`
 
-- hash: cb7d2bd6b0
+- hash: 9b2de2eedc
 - status: draft
 - report: fie-setjmp-reentry-loses-loop.md, fie-call-ignores-static-chain-write.md, fie-exit-test-not-the-one-the-branch-reads.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09

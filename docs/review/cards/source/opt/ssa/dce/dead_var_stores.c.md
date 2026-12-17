@@ -2,7 +2,7 @@
 
 ## `dce_dead_var_stores`
 
-- hash: c00539e160
+- hash: 7e85981c6c
 - status: draft
 - report: none
 - by: GLM-5.4 (low), 2026-12-03

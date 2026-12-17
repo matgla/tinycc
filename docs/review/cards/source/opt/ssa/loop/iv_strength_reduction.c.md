@@ -2,7 +2,7 @@
 
 ## `ssa_opt_iv_strength_reduction`
 
-- hash: d06f2a19de
+- hash: 5f8e9fa2c7
 - status: draft
 - report: ivsr-register-limit-early-exit.md, ivsr-param-limit-addrtaken-skipped.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11

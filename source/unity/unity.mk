@@ -224,7 +224,7 @@ UNITY_MEMBERS_obj_s1 = \
 	source/obj/tccld.c \
 	source/obj/tccyaff.c
 
-UNITY_GROUPS_opt = opt_analysis opt_engine opt_flat_cfg opt_flat_dce opt_flat_fusion opt_flat_ipa opt_flat_loop opt_flat_loop_iv opt_flat_memory opt_flat_memory_cse opt_flat_memory_dse opt_flat_memory_fwd opt_flat_scalar opt_flat_scalar_const opt_flat_scalar_known opt_ra opt_ssa_cfg opt_ssa_dce opt_ssa_engine opt_ssa_loop opt_ssa_memory opt_ssa_scalar opt_ssa_scalar_prop opt_ssa_string opt_util
+UNITY_GROUPS_opt = opt_analysis opt_engine opt_flat_cfg opt_flat_dce opt_flat_fusion opt_flat_ipa opt_flat_loop opt_flat_loop_iv opt_flat_memory opt_flat_memory_cse opt_flat_memory_dse opt_flat_memory_fwd opt_flat_scalar opt_flat_scalar_const opt_flat_scalar_known opt_ra opt_ssa_cfg opt_ssa_dce opt_ssa_engine opt_ssa_loop opt_ssa_memory opt_ssa_scalar opt_ssa_scalar_prop opt_util
 UNITY_MEMBERS_opt_analysis = \
 	source/opt/analysis/alias.c \
 	source/opt/analysis/du_chains.c \
@@ -461,16 +461,6 @@ UNITY_MEMBERS_opt_ssa_scalar = \
 UNITY_MEMBERS_opt_ssa_scalar_prop = \
 	source/opt/ssa/scalar/cprop.c \
 	source/opt/ssa/scalar/sccp.c
-UNITY_MEMBERS_opt_ssa_string = \
-	source/opt/ssa/string/const_string_fold.c \
-	source/opt/ssa/string/str_fortify.c \
-	source/opt/ssa/string/str_memchr.c \
-	source/opt/ssa/string/str_strchr.c \
-	source/opt/ssa/string/str_strcmp.c \
-	source/opt/ssa/string/str_strcpy.c \
-	source/opt/ssa/string/str_strlen.c \
-	source/opt/ssa/string/str_strspn.c \
-	source/opt/ssa/string/str_strstr.c
 UNITY_MEMBERS_opt_util = \
 	source/opt/util/block_scan.c \
 	source/opt/util/call_params.c \

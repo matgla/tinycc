@@ -2,7 +2,7 @@
 
 ## `dce_dead_stackloc_stores`
 
-- hash: 122ce68c35
+- hash: 0658fb4121
 - status: draft
 - report: none
 - by: claude-sonnet-5-5 and claude-opus-5-5 (second reading), 2026-12-03
@@ -67,7 +67,7 @@
 
 ## `sl_access_width`
 
-- hash: 766623d548
+- hash: 52d95d88bd
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09

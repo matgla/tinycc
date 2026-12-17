@@ -449,42 +449,19 @@ static int fie_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   return 1;
 }
 
+static int fie_cand_step(TCCIRState *ir, IRCFG *cfg, const FieCand *cand,
+                         uint8_t *member, int *out_stop_pass, int *out_repeat)
+{
+  if (!fie_try_candidate(ir, cfg, cand->header_b, cand->latch_b, member))
+    return 0;
+  /* Stop at the first elimination: the rewrite invalidates this CFG. */
+  *out_stop_pass = 1;
+  *out_repeat = 1;
+  return 1;
+}
+
 int ssa_opt_first_iter_exit(TCCIRState *ir)
 {
-  if (!ir || ir->next_instruction_index == 0)
-    return 0;
-  if (!tcc_ir_cfg_flat_has_backedge(ir))
-    return 0;
-
-  int total = 0;
-  for (int pass = 0; pass < SSA_FIRST_ITER_EXIT_MAX_PASSES; pass++) {
-    IRCFG *cfg = tcc_ir_cfg_build(ir);
-    if (!cfg || cfg->num_blocks <= 1) {
-      tcc_ir_cfg_free(cfg);
-      break;
-    }
-    tcc_ir_cfg_compute_dominators(cfg);
-
-    /* Dominance-verified back-edges latch->header, tried smallest-first. */
-    int nc;
-    FieCand *cands = fie_collect_cands(cfg, &nc);
-
-    /* Stop at the first elimination: the rewrite invalidates this CFG. */
-    int fired = 0;
-    if (nc > 0) {
-      uint8_t *member = tcc_malloc((size_t)cfg->num_blocks);
-      for (int i = 0; i < nc && !fired; i++)
-        fired = fie_try_candidate(ir, cfg, cands[i].header_b,
-                                  cands[i].latch_b, member);
-      tcc_free(member);
-    }
-    tcc_free(cands);
-    tcc_ir_cfg_free(cfg);
-
-    if (!fired)
-      break;
-    total++;
-    ld_nop_fallthrough_jumps(ir);
-  }
-  return total;
+  return fie_run_cands(ir, SSA_FIRST_ITER_EXIT_MAX_PASSES, fie_cand_step,
+                       ld_nop_fallthrough_jumps);
 }
