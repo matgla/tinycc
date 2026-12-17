@@ -14,6 +14,8 @@
 #include "ssa_opt.h"
 #include "opt_utils.h"
 #include "opt/ssa/cmp_offset_fold.h"
+#include "opt/ssa/fold.h"
+#include "opt_range.h"
 #include <limits.h>
 
 /* Resolve a single-def TEMP to `base ± K` with a single-def TEMP base and int32 K. */
@@ -95,6 +97,221 @@ static int co_find_delta(IRSSAOptCtx *ctx, int32_t vr1, int32_t vr2, int64_t *de
   return 0;
 }
 
+/* Two distinct single-def TEMPs loaded identically in the same basic block
+ * with no intervening write/branch/volatile (when gvn/load_cse stops short). */
+static int co_same_load(IRSSAOptCtx *ctx, int32_t va, int32_t vb)
+{
+  TCCIRState *ir = ctx->ir;
+  IRCFG *cfg = ctx->cfg;
+  IRSSAVregInfo *via = ssa_opt_vinfo(ctx, va);
+  IRSSAVregInfo *vib = ssa_opt_vinfo(ctx, vb);
+  int ia, ib, lo, hi;
+  IRQuadCompact *qa, *qb;
+  IROperand da, db, sa1, sb1;
+
+  if (!via || !vib || via->def_count != 1 || vib->def_count != 1 ||
+      via->def_phi_block >= 0 || vib->def_phi_block >= 0 ||
+      via->def_instr < 0 || vib->def_instr < 0)
+    return 0;
+  ia = via->def_instr;
+  ib = vib->def_instr;
+  if (ia == ib)
+    return 1;
+  if (cfg && (cfg->instr_to_block[ia] < 0 || cfg->instr_to_block[ia] != cfg->instr_to_block[ib]))
+    return 0;
+  qa = &ir->compact_instructions[ia];
+  qb = &ir->compact_instructions[ib];
+  if (qa->op != qb->op || (qa->op != TCCIR_OP_LOAD && qa->op != TCCIR_OP_LOAD_INDEXED))
+    return 0;
+  if (tcc_ir_instr_access_is_volatile(ir, qa) || tcc_ir_instr_access_is_volatile(ir, qb) ||
+      tcc_ir_barrel_shift_at(ir, qa) || tcc_ir_barrel_shift_at(ir, qb))
+    return 0;
+
+  da = tcc_ir_op_get_dest(ir, qa);
+  db = tcc_ir_op_get_dest(ir, qb);
+  if (irop_get_btype(da) != irop_get_btype(db) || da.is_unsigned != db.is_unsigned)
+    return 0;
+  sa1 = tcc_ir_op_get_src1(ir, qa);
+  sb1 = tcc_ir_op_get_src1(ir, qb);
+  if (irop_get_btype(sa1) != irop_get_btype(sb1) || sa1.is_unsigned != sb1.is_unsigned)
+    return 0;
+
+  if (qa->op == TCCIR_OP_LOAD)
+  {
+    int32_t pa, pb;
+    if (!sa1.is_lval || !sb1.is_lval || sa1.tag != IROP_TAG_VREG || sb1.tag != IROP_TAG_VREG ||
+        irop_is_local(sa1) || irop_is_local(sb1) || irop_is_sym(sa1) || irop_is_sym(sb1))
+      return 0;
+    pa = irop_get_vreg(sa1);
+    pb = irop_get_vreg(sb1);
+    if (pa < 0 || pa != pb || !ssa_opt_vreg_is_stable(ctx, pa))
+      return 0;
+  }
+  else
+  {
+    int32_t ba, bb;
+    IROperand sa2, sb2;
+    if (sa1.is_lval || sb1.is_lval)
+      return 0;
+    ba = irop_get_vreg(sa1);
+    bb = irop_get_vreg(sb1);
+    if (ba < 0 || ba != bb || !ssa_opt_vreg_is_stable(ctx, ba))
+      return 0;
+    sa2 = tcc_ir_op_get_src2(ir, qa);
+    sb2 = tcc_ir_op_get_src2(ir, qb);
+    if (!irop_is_immediate(sa2) || !irop_is_immediate(sb2) ||
+        irop_get_imm64_ex(ir, sa2) != irop_get_imm64_ex(ir, sb2))
+      return 0;
+  }
+
+  lo = ia < ib ? ia : ib;
+  hi = ia < ib ? ib : ia;
+  return ir_range_safe(ir, lo, hi, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL));
+}
+
+/* Two non-lval 32-bit operands guaranteed to evaluate to the same value. */
+static int co_operands_match(IRSSAOptCtx *ctx, IROperand a, IROperand b)
+{
+  int32_t va, vb;
+  if (a.is_lval || b.is_lval || irop_is_64bit(a) || irop_is_64bit(b))
+    return 0;
+  if (irop_get_btype(a) != IROP_BTYPE_INT32 || irop_get_btype(b) != IROP_BTYPE_INT32)
+    return 0;
+  if (irop_is_sym(a) || irop_is_sym(b))
+    return 0;
+  if (irop_is_immediate(a) && irop_is_immediate(b))
+    return irop_get_imm64_ex(ctx->ir, a) == irop_get_imm64_ex(ctx->ir, b);
+  va = irop_get_vreg(a);
+  vb = irop_get_vreg(b);
+  if (va < 0 || vb < 0)
+    return 0;
+  if (va == vb && ssa_opt_vreg_is_stable(ctx, va))
+    return 1;
+  if (TCCIR_DECODE_VREG_TYPE(va) == TCCIR_VREG_TYPE_TEMP &&
+      TCCIR_DECODE_VREG_TYPE(vb) == TCCIR_VREG_TYPE_TEMP)
+    return co_same_load(ctx, va, vb);
+  return 0;
+}
+
+/* Re-reading lval `keep` at `use_idx` instead of `def_idx` preserves semantics
+ * when both sit in the same block, `keep` is a non-volatile deref of a stable
+ * pointer, and nothing in (def_idx, use_idx) can write memory or branch. */
+static int co_lval_movable_down(IRSSAOptCtx *ctx, IROperand keep, int def_idx, int use_idx)
+{
+  TCCIRState *ir = ctx->ir;
+  IRCFG *cfg = ctx->cfg;
+  IROperand addr;
+  int32_t vr;
+  if (def_idx >= use_idx)
+    return 0;
+  if (cfg && (cfg->instr_to_block[def_idx] < 0 ||
+              cfg->instr_to_block[def_idx] != cfg->instr_to_block[use_idx]))
+    return 0;
+  if (keep.tag != IROP_TAG_VREG || irop_is_local(keep) || irop_is_llocal(keep) || irop_is_sym(keep))
+    return 0;
+  if (tcc_ir_instr_access_is_volatile(ir, &ir->compact_instructions[def_idx]))
+    return 0;
+  addr = keep;
+  addr.is_lval = 0;
+  vr = irop_get_vreg(addr);
+  if (vr < 0 || !ssa_opt_vreg_is_stable(ctx, vr))
+    return 0;
+  return ir_range_safe(ir, def_idx, use_idx, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL));
+}
+
+/* Rewrite `CMP (x ^ y), y` / `CMP y, (x ^ y)` to `CMP x, #0` when every flag
+ * reader after `i` tests equality only (Z flag is preserved; C/N/V differ). */
+static int co_try_xor_cancel(IRSSAOptCtx *ctx, int i)
+{
+  TCCIRState *ir = ctx->ir;
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  IROperand cmp_s1 = tcc_ir_op_get_src1(ir, q);
+  IROperand cmp_s2 = tcc_ir_op_get_src2(ir, q);
+  int32_t old_vr1, old_vr2, keep_vr;
+  int cand;
+
+  if (!ssa_opt_flags_test_zero_only(ir, i, 0))
+    return 0;
+
+  for (cand = 0; cand < 2; cand++)
+  {
+    IROperand xor_op = (cand == 0) ? cmp_s1 : cmp_s2;
+    IROperand other_op = (cand == 0) ? cmp_s2 : cmp_s1;
+    int32_t xor_vr;
+    IRSSAVregInfo *vi;
+    int def_idx;
+    IRQuadCompact *xq;
+    IROperand xdest, xs[2];
+    int k;
+
+    if (xor_op.is_lval || irop_is_64bit(xor_op) || irop_get_btype(xor_op) != IROP_BTYPE_INT32)
+      continue;
+    xor_vr = irop_get_vreg(xor_op);
+    if (xor_vr < 0 || TCCIR_DECODE_VREG_TYPE(xor_vr) != TCCIR_VREG_TYPE_TEMP)
+      continue;
+    vi = ssa_opt_vinfo(ctx, xor_vr);
+    if (!vi || vi->def_count != 1 || vi->def_phi_block >= 0 || vi->def_instr < 0)
+      continue;
+    def_idx = vi->def_instr;
+    xq = &ir->compact_instructions[def_idx];
+    if (xq->op != TCCIR_OP_XOR || tcc_ir_barrel_shift_at(ir, xq) ||
+        tcc_ir_shift64_dead_half_at(ir, xq) || tcc_ir_zero_half64_at(ir, xq))
+      continue;
+    xdest = tcc_ir_op_get_dest(ir, xq);
+    if (xdest.is_lval || irop_is_64bit(xdest) || irop_get_btype(xdest) != IROP_BTYPE_INT32)
+      continue;
+
+    xs[0] = tcc_ir_op_get_src1(ir, xq);
+    xs[1] = tcc_ir_op_get_src2(ir, xq);
+    for (k = 0; k < 2; k++)
+    {
+      IROperand keep = xs[1 - k];
+      if (!co_operands_match(ctx, xs[k], other_op))
+        continue;
+      if (irop_is_64bit(keep) || irop_get_btype(keep) != IROP_BTYPE_INT32 ||
+          irop_is_immediate(keep) || irop_is_sym(keep))
+        continue;
+      if (keep.is_lval)
+      {
+        if (!co_lval_movable_down(ctx, keep, def_idx, i))
+          continue;
+      }
+      else
+      {
+        int32_t kvr = irop_get_vreg(keep);
+        if (kvr < 0 || !ssa_opt_vreg_is_stable(ctx, kvr))
+          continue;
+      }
+
+      old_vr1 = irop_get_vreg(cmp_s1);
+      old_vr2 = irop_get_vreg(cmp_s2);
+      if (old_vr1 >= 0)
+      {
+        IRSSAVregInfo *ovi = ssa_opt_vinfo(ctx, old_vr1);
+        if (ovi)
+          ssa_opt_remove_use_instr(ovi, i);
+      }
+      if (old_vr2 >= 0)
+      {
+        IRSSAVregInfo *ovi = ssa_opt_vinfo(ctx, old_vr2);
+        if (ovi)
+          ssa_opt_remove_use_instr(ovi, i);
+      }
+      tcc_ir_set_src1(ir, i, keep);
+      tcc_ir_set_src2_imm32(ir, i, 0, IROP_BTYPE_INT32);
+      keep_vr = irop_get_vreg(keep);
+      if (keep_vr >= 0)
+      {
+        IRSSAVregInfo *kvi = ssa_opt_vinfo(ctx, keep_vr);
+        if (kvi)
+          ssa_opt_add_use_instr(kvi, i);
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int ssa_opt_cmp_offset_fold(IRSSAOptCtx *ctx)
 {
   TCCIRState *ir = ctx->ir;
@@ -107,6 +324,13 @@ int ssa_opt_cmp_offset_fold(IRSSAOptCtx *ctx)
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op != TCCIR_OP_CMP)
       continue;
+    if (tcc_ir_barrel_shift_at(ir, q) || tcc_ir_shift64_dead_half_at(ir, q) || tcc_ir_zero_half64_at(ir, q))
+      continue;
+    if (co_try_xor_cancel(ctx, i))
+    {
+      changes++;
+      continue;
+    }
     IRQuadCompact *next = &ir->compact_instructions[i + 1];
     int is_jumpif = (next->op == TCCIR_OP_JUMPIF);
     int is_select = (next->op == TCCIR_OP_SELECT);
