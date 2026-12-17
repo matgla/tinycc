@@ -18,6 +18,8 @@ $(OPT_PIPELINE_OBJ): \
 	source/opt/include/opt_pipeline.h source/opt/include/opt_gens_fusion.h source/opt/flat/include/opt/flat/bool.h \
 	source/opt/flat/include/opt/flat/call_result.h \
 	source/opt/flat/include/opt/flat/symaddr_cse.h source/ir/core.h \
+	source/opt/include/licm.h source/opt/include/opt_loop_utils.h \
+	source/opt/ssa/include/ssa_opt.h source/opt/ssa/memory/load_cse.h \
 	$(TCC_CORE_DEPS)
 	@mkdir -p $(dir $@)
 	$(OPT_PIPELINE_CC) -c $< -o $@

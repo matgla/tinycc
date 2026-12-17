@@ -29,6 +29,10 @@
 #include "opt/flat/var_tmp_fwd.h"
 #include "opt/flat/symaddr_cse.h"
 #include "tccir.h"
+#include "source/opt/include/licm.h"
+#include "source/opt/include/opt_loop_utils.h"
+#include "source/opt/ssa/include/ssa_opt.h"
+#include "source/opt/ssa/memory/load_cse.h"
 
 #include "function_pipeline.h"
 
@@ -413,6 +417,198 @@ static void analyze_function_properties(TCCIRState *ir, Sym *sym, int func_var,
 /*  gen_function (source/backend/generators/), which calls the backend */
 /*  RA pipeline after this returns.                                    */
 /* ================================================================== */
+static int opt_pre_ssa_cfg_cleanup(TCCIRState *ir)
+{
+  int total = 0;
+  const IRPassGroup *cleanup_group = &ra_late_cleanup_group;
+  for (int outer = 0; outer < 3; outer++) {
+    int ch = 0;
+    for (int i = 0; i < 8; i++) {
+      int c = tcc_ir_opt_jump_threading(ir);
+      c += tcc_ir_opt_bool_diamond_branch(ir);
+      c += tcc_ir_opt_eliminate_fallthrough(ir);
+      c += tcc_ir_opt_jumpif_invert(ir, 0);
+      if (c)
+        tcc_ir_opt_compact_nops(ir);
+      if (TCC_OPT(tcc_state, opt_dce)) {
+        c += tcc_ir_opt_orphan_cmp_elim(ir);
+        c += tcc_ir_opt_dce(ir);
+      }
+      ch += c;
+      if (!c)
+        break;
+    }
+    if (outer == 0 && !ch)
+      break;
+    IROptCtx cl_ctx;
+    tcc_ir_opt_ctx_init(&cl_ctx, ir);
+    if (TCC_OPT(tcc_state, opt_dead_store))
+      ch += tcc_ir_opt_gens_call_result_ex(&cl_ctx);
+    ch += tcc_ir_opt_run_group(&cl_ctx, cleanup_group);
+    tcc_ir_opt_ctx_free(&cl_ctx);
+    total += ch;
+    if (!ch)
+      break;
+  }
+  return total;
+}
+
+void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
+{
+  int ra_ch;
+  dbg_scan_overlap(ir, "ssa_regalloc_entry");
+
+  OPT_FLAT_PASS(ir, ra_ch, "sret_nrvo", TCC_OPT(tcc_state, optimize) > 0, tcc_ir_opt_sret_nrvo(ir));
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:mem_init", 1, ssa_opt_mem_init(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:cfg_cleanup",
+                TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_jump_threading),
+                opt_pre_ssa_cfg_cleanup(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:struct_copy_roundtrip", TCC_OPT(tcc_state, opt_redundant_store),
+                tcc_ir_opt_struct_copy_roundtrip_elim(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:or_bool_diamond", TCC_OPT(tcc_state, opt_const_prop),
+                ssa_opt_or_bool_diamond(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:stack_addr_simplify", TCC_OPT(tcc_state, opt_const_prop),
+                tcc_ir_opt_stack_addr_simplify(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:reroll", TCC_OPT(tcc_state, opt_reroll),
+                ssa_opt_reroll(ir) ? (tcc_ir_opt_compact_nops(ir), 1) : 0);
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:licm", TCC_OPT(tcc_state, opt_licm), ssa_opt_licm(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_rotate", TCC_OPT(tcc_state, optimize) >= 1,
+                ssa_opt_loop_rotate(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:licm_global_load", TCC_OPT(tcc_state, opt_licm),
+                ssa_opt_licm_global_load(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:licm_field_ptr", TCC_OPT(tcc_state, opt_licm),
+                ssa_opt_licm_field_ptr_load(ir));
+
+#ifdef TCC_TARGET_X86_64
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:sum_idiom",
+                TCC_OPT(tcc_state, optimize) >= 2 && !TCC_OPT(tcc_state, optimize_size),
+                tcc_ir_opt_x86_sum_idiom(ir));
+#endif
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_guard_elim", TCC_OPT(tcc_state, optimize) >= 1,
+                tcc_ir_opt_loop_guard_elim(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:bounds_iv", TCC_OPT(tcc_state, optimize) >= 1,
+                tcc_ir_opt_bounds_iv(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:first_iter_exit",
+                TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_const_prop),
+                ssa_opt_first_iter_exit(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:ptr_iv_exit_subst",
+                TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_const_prop),
+                ssa_opt_ptr_iv_exit_subst(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_const_sim", TCC_OPT(tcc_state, opt_loop_unroll),
+                ssa_opt_loop_const_sim(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_unroll", TCC_OPT(tcc_state, opt_loop_unroll),
+                ssa_opt_loop_unroll(ir));
+  {
+    int unrolled = ra_ch;
+    OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_unroll_midexit", TCC_OPT(tcc_state, opt_loop_unroll),
+                  ssa_opt_loop_unroll_midexit(ir));
+    ra_ch |= unrolled;
+  }
+  if (ra_ch && ir->unrolled_table_loads && !tcc_ir_opt_pass_disabled("ssa:unroll_cascade")) {
+    {
+      IROptCtx uc_ctx;
+      tcc_ir_opt_ctx_init(&uc_ctx, ir);
+      tcc_ir_opt_run_group(&uc_ctx, &propagation_group);
+      tcc_ir_opt_ctx_free(&uc_ctx);
+    }
+    ir->unrolled_table_loads = 0;
+    tcc_ir_dump_after_pass(ir, "ssa:unroll_cascade");
+  }
+
+  if (ra_ch && TCC_OPT(tcc_state, opt_store_load_fwd) &&
+      !tcc_ir_opt_pass_disabled("ssa:slfwd_post_unroll")) {
+    if (tcc_ir_opt_sl_forward(ir)) {
+      if (TCC_OPT(tcc_state, opt_dead_store)) {
+        tcc_ir_opt_dse(ir);
+        tcc_ir_opt_dead_local_slot_elim(ir);
+        tcc_ir_opt_dead_addrvar_elim(ir);
+        tcc_ir_opt_dead_lea_store_elim(ir);
+      }
+      tcc_ir_opt_compact_nops(ir);
+      tcc_ir_dump_after_pass(ir, "ssa:slfwd_post_unroll");
+    }
+  }
+
+  {
+    int vz_ch = 0;
+    OPT_FLAT_PASS(ir, vz_ch, "ssa:vectorize",
+                  TCC_OPT(tcc_state, optimize) >= 2 && !TCC_OPT(tcc_state, optimize_size),
+                  tcc_ir_opt_x86_vectorize(ir));
+    (void)vz_ch;
+  }
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:iv_strength_reduction", TCC_OPT(tcc_state, opt_iv_strength_red),
+                ssa_opt_iv_strength_reduction(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_unroll_partial",
+                TCC_OPT(tcc_state, opt_loop_unroll) && TCC_OPT(tcc_state, opt_unroll_loops) &&
+                    TCC_OPT(tcc_state, optimize) >= 2 && !TCC_OPT(tcc_state, optimize_size),
+                ssa_opt_loop_unroll_partial(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_bottom_test", TCC_OPT(tcc_state, optimize) >= 1,
+                ssa_opt_loop_bottom_test(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_header_dup", TCC_OPT(tcc_state, optimize) >= 1,
+                ssa_opt_loop_header_dup(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:decrement_to_zero", TCC_OPT(tcc_state, optimize) >= 1,
+                ssa_opt_decrement_to_zero(ir));
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:decrement_to_carry", TCC_OPT(tcc_state, optimize) >= 1,
+                ssa_opt_decrement_to_carry(ir));
+
+  if (tcc_state && TCC_OPT(tcc_state, opt_ipc)) {
+    int ipc_ch = 0;
+    if (!tcc_ir_opt_pass_disabled("ssa:switch_call_replace"))
+      ipc_ch += tcc_ir_opt_switch_call_replace(ir);
+    if (ipc_ch && TCC_OPT(tcc_state, optimize) >= 1) {
+      IROptCtx ipc_ctx;
+      tcc_ir_opt_ctx_init(&ipc_ctx, ir);
+      tcc_ir_opt_run_group(&ipc_ctx, &propagation_group);
+      tcc_ir_opt_ctx_free(&ipc_ctx);
+    }
+    tcc_ir_dump_after_pass(ir, "ssa:switch_call_replace");
+  }
+
+  tcc_ir_opt_compact_nops(ir);
+
+  if (tcc_state && TCC_OPT(tcc_state, optimize) > 0)
+    tcc_ir_compact_temps(ir);
+
+  ir->sra_var_lo = ir->sra_var_hi = -1;
+  ir_opt_frame_ptr_free(ir);
+  if (tcc_state && TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("sra")) {
+    tcc_ir_opt_sra(ir);
+    tcc_ir_dump_after_pass(ir, "sra");
+  }
+  if (tcc_state && TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("param_home_fwd")) {
+    tcc_ir_opt_param_home_fwd(ir);
+    tcc_ir_dump_after_pass(ir, "param_home_fwd");
+  }
+
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:cmp_loads",
+                TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_store_load_fwd),
+                ssa_opt_expose_cmp_loads(ir));
+  OPT_FLAT_PASS(ir, ra_ch, "ssa:sym_loads",
+                TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_store_load_fwd),
+                ssa_opt_expose_sym_loads(ir));
+}
+
 void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
                                       int *nonstatic_global_copier_out)
 {

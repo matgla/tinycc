@@ -11,6 +11,7 @@
 #define USING_GLOBALS
 #include "ir.h"
 #include "opt.h"
+#include "mem_ssa.h"
 #include "ssa_opt.h"
 #include "opt/ssa/branch.h"
 #include "const_string_fold.h"
@@ -34,10 +35,92 @@
 static const IRSSAOptGen *target_gens;
 static int target_gen_count;
 
+TCC_DBG_ENV_FLAG(ssa_opt_mem_ssa_fwd, "TCC_MEM_SSA_FWD")
+TCC_DBG_ENV_FLAG(ssa_opt_mem_ssa_dump, "TCC_MEM_SSA_DUMP")
+TCC_DBG_ENV_FLAG(ssa_opt_mem_ssa_verify_on, "TCC_MEM_SSA")
+
 void tcc_ir_ssa_opt_register_target(const IRSSAOptGen *gens, int count)
 {
   target_gens = gens;
   target_gen_count = count;
+}
+
+void tcc_ir_opt_run_ssa_pipeline(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa, int had_promotable)
+{
+  TCCPassTimer ra2_pt;
+  tcc_pass_timing_begin(&ra2_pt, "ra2:ssaopt");
+
+  /* Memory-SSA (opt-in via TCC_MEM_SSA_FWD / TCC_MEM_SSA_DUMP / TCC_MEM_SSA). */
+  {
+    const int do_fwd = ssa_opt_mem_ssa_fwd();
+    const int do_dump = ssa_opt_mem_ssa_dump();
+    const int do_validate = ssa_opt_mem_ssa_verify_on() || do_dump;
+    if (do_fwd || do_validate) {
+      MemSSAState *msa = tcc_ir_mem_ssa_build(ir, cfg);
+      if (msa) {
+        if (do_validate && !tcc_ir_mem_ssa_verify(ir, msa))
+          fprintf(stderr, "[mem-ssa] INVARIANT VIOLATION (%d instrs)\n",
+                  ir->next_instruction_index);
+        if (do_dump)
+          tcc_ir_mem_ssa_dump(ir, msa);
+        if (do_fwd)
+          tcc_ir_mem_ssa_load_fwd(ir, msa);
+        tcc_ir_mem_ssa_free(msa);
+      }
+    }
+  }
+
+  /* SSA optimization passes. */
+  {
+    IRSSAOptCtx ssa_opt_ctx;
+    tcc_ir_ssa_opt_init(&ssa_opt_ctx, ir, ssa, cfg);
+    if (TCC_OPT(tcc_state, optimize) >= 1) {
+      if (had_promotable) {
+        tcc_ir_ssa_opt_run(&ssa_opt_ctx);
+      } else {
+        tcc_ir_ssa_opt_run_fallback(&ssa_opt_ctx);
+      }
+    } else {
+      ssa_opt_dce(&ssa_opt_ctx);
+    }
+    if (tcc_state && TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_redundant_store) &&
+        !tcc_ir_opt_pass_disabled("ssa:rmw_byte_clear")) {
+      int c = tcc_ir_opt_rmw_byte_clear(ir);
+      if (c && TCC_OPT(tcc_state, opt_dce))
+        ssa_opt_dce(&ssa_opt_ctx);
+    }
+    tcc_ir_dump_after_pass(ir, "ssa:rmw_byte_clear");
+    if (tcc_state && TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_redundant_store) &&
+        !tcc_ir_opt_pass_disabled("ssa:memmove_global_fwd")) {
+      if (tcc_ir_opt_memmove_global_load_fwd(ir) > 0 && TCC_OPT(tcc_state, opt_dce)) {
+        for (int p = 0; p < ssa_opt_ctx.vinfo_cap; p++)
+          ssa_opt_ctx.vinfo[p].use_count = 0;
+        for (int i = 0; i < ir->next_instruction_index; i++) {
+          IRQuadCompact *q = &ir->compact_instructions[i];
+          if (q->op != TCCIR_OP_NOP)
+            ssa_opt_scan_instr_uses(&ssa_opt_ctx, i, q);
+        }
+        if (ssa->block_phis) {
+          for (int b = 0; b < cfg->num_blocks; b++) {
+            for (IRPhiNode *phi = ssa->block_phis[b]; phi; phi = phi->next) {
+              for (int pi = 0; pi < phi->num_operands; pi++) {
+                IRSSAVregInfo *pvi = ssa_opt_vinfo(&ssa_opt_ctx, phi->operands[pi].vreg);
+                if (pvi)
+                  ssa_opt_add_use_phi(pvi, b, pi);
+              }
+            }
+          }
+        }
+        ssa_opt_dce(&ssa_opt_ctx);
+      }
+    }
+    tcc_ir_dump_after_pass(ir, "ssa:memmove_global_fwd");
+    tcc_ir_ssa_opt_free(&ssa_opt_ctx);
+  }
+  tcc_ir_dump_ssa_after_pass(ir, ssa, "ssa_phi_opt");
+  dbg_scan_imm_dest(ir, "ssa_opt_block");
+  dbg_scan_overlap(ir, "ssa_opt_block");
+  tcc_pass_timing_end(&ra2_pt, -1);
 }
 
 int ssa_opt_run_gens(IRSSAOptCtx *ctx, const IRSSAOptGen *gens, int count)

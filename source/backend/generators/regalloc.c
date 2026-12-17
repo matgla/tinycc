@@ -31,6 +31,8 @@ TCC_SMALL_SEQUENCE_DEFINE(RaLiveVregBitset, uint8_t, 64)
 #include "source/ir/ssa.h"
 #include "tccir.h"
 #include "source/ir/regalloc.h"
+#include "source/opt/function_pipeline.h"
+#include "source/opt/ssa/include/ssa_opt.h"
 
 #include "regalloc.h"
 
@@ -589,7 +591,16 @@ static void run_ssa_and_post_ra_passes(TCCIRState *ir)
       tcc_ir_promote_loop_stack_params(ir);
     dbg_scan_imm_dest(ir, "before-ssa-regalloc");
     dbg_scan_overlap(ir, "before-ssa-regalloc");
-    tcc_ir_ssa_regalloc(ir, ra_target, loc);
+    tcc_ir_opt_run_pre_ssa_passes(ir);
+    {
+      IRCFG *cfg = NULL;
+      IRSSAState *ssa = NULL;
+      int had_promotable = 0;
+      if (tcc_ir_ssa_prepare(ir, &cfg, &ssa, &had_promotable)) {
+        tcc_ir_opt_run_ssa_pipeline(ir, cfg, ssa, had_promotable);
+        tcc_ir_ssa_regalloc_ssa(ir, cfg, ssa, ra_target, loc);
+      }
+    }
     dbg_scan_imm_dest(ir, "after-ssa-regalloc");
   }
 
