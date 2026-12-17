@@ -2182,8 +2182,10 @@ static void decl_auto_infer(CType *type, CType *btype, AttributeDef *ad, int v, 
   }
   end_macro_to(view);
 
-  if (it.t & VT_ARRAY)
+  if (it.t & (VT_ARRAY | VT_VLA))
   {
+    /* VLAs decay to an element pointer just like fixed arrays; keeping VT_VLA
+       would make decl reject the initializer as a VLA declaration. */
     it = it.ref->type;
     mk_pointer(&it);
   }
