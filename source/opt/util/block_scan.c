@@ -137,6 +137,49 @@ uint8_t *ir_opt_build_merge_bitmap(TCCIRState *ir, int n)
   return is_merge;
 }
 
+uint8_t *ir_opt_build_entry_map(TCCIRState *ir, int *out_indirect, uint8_t **out_multi)
+{
+  int n = ir->next_instruction_index;
+  size_t bytes = (size_t)(n + 7) / 8;
+  uint8_t *entry = tcc_mallocz(out_multi ? bytes * 2 : bytes);
+  uint8_t *multi = out_multi ? entry + bytes : NULL;
+  int indirect = 0;
+
+  for (int j = 0; j < n; j++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[j];
+    if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
+    {
+      indirect = 1;
+      continue;
+    }
+    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    if (irop_is_none(d))
+      continue;
+    int t = (int)d.u.imm32;
+    if (t >= 0 && t < n)
+    {
+      uint8_t bit = (uint8_t)(1 << (t % 8));
+      if (multi && (entry[t / 8] & bit))
+        multi[t / 8] |= bit;
+      entry[t / 8] |= bit;
+    }
+  }
+
+  if (indirect)
+    for (int j = 0; j < n; j++)
+      if (ir->compact_instructions[j].is_jump_target)
+        entry[j / 8] |= (uint8_t)(1 << (j % 8));
+
+  if (out_indirect)
+    *out_indirect = indirect;
+  if (out_multi)
+    *out_multi = multi;
+  return entry;
+}
+
 void ir_opt_mark_block_starts(TCCIRState *ir, int *block_start_seen, int gen, int n)
 {
   block_start_seen[0] = gen;

@@ -129,30 +129,6 @@
 
 **Open.** Non-local goto from a nested function was not run (the judge's clang rejects nested functions); the gate on NL_SETJMP was only read. e.c ran all lines, but whether its setjmp function itself reached the sweep was not checked (the gate should stop it). Not checked that every table walker was inspected for 6.
 
-## `bt_eval`
-
-- hash: 677cea7787
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Evaluates comparison token tok (0x94 EQ .. 0x97 UGT) on two 64-bit values; -1 for an unknown token.
-
-**Needs.**
-1. token codes match the front end's comparison tokens
-2. signed tokens compare signed, unsigned tokens compare as uint64
-3. caller passes values already truncated to the compared width
-
-**Checked by.**
-1. lines 88-97 match TOK_EQ/NE/LT/GE/LE/GT/ULT/UGE/ULE/UGT; default -1 (line 98)
-2. lines 88-97
-3. branch_thread.c: bt_decide:775 casts both to int32_t and only when w->bits==32 (sign-extension keeps unsigned order)
-
-**Tried.**  p2.c (g1-g3: signed/unsigned constant folds incl. 0x80000000 boundary) agreed at all levels; not all lines ran (7 of 13).
-
-**Open.**  Callers passing -1 result as a fact (default case) not traced beyond bt_decide.
-
 ## `bt_is_uncond`
 
 - hash: a81204234c

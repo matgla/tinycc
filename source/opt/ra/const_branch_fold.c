@@ -21,26 +21,10 @@
 #define USING_GLOBALS
 #include "ir.h"
 #include "regalloc.h"
+#include "opt_utils.h"
 
 /* Only possible after phi resolution: SSA hides the loop-rotation guard's constant behind a phi dest, and phi resolution re-materializes it in the cmp's own block; no pass runs later. */
 /* Killing a dead guard also drops the fall-through block of phi copies, shrinking every carrier's live range between chained loops (SHA-style code). */
-
-static int ra_eval_cmp_cond(int64_t v1, int64_t v2, int tok)
-{
-  switch (tok) {
-  case 0x94: return v1 == v2;
-  case 0x95: return v1 != v2;
-  case 0x9c: return v1 < v2;
-  case 0x9d: return v1 >= v2;
-  case 0x9e: return v1 <= v2;
-  case 0x9f: return v1 > v2;
-  case 0x92: return (uint64_t)v1 < (uint64_t)v2;
-  case 0x93: return (uint64_t)v1 >= (uint64_t)v2;
-  case 0x96: return (uint64_t)v1 <= (uint64_t)v2;
-  case 0x97: return (uint64_t)v1 > (uint64_t)v2;
-  default: return -1;
-  }
-}
 
 /* Soundness: the walk must fail if anything in (def, cmp_idx] is a jump target, since multiple predecessors mean the def does not dominate cmp_idx. */
 static int ra_try_resolve_const_local(TCCIRState *ir, const uint8_t *is_target,
@@ -191,7 +175,7 @@ int ra_fold_const_branches(TCCIRState *ir)
     }
 
     int tok = (int)tcc_ir_op_src1_imm(ir, q);
-    int result = ra_eval_cmp_cond(v1, v2, tok);
+    int result = evaluate_compare_condition(v1, v2, tok);
     if (result < 0) continue;
 
     if (result) {

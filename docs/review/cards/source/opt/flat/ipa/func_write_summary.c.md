@@ -142,20 +142,3 @@
 
 **Open.**  Offset+size overflow impossible with int range checks as callers pass small values.
 
-## `fws_btype_bytes`
-
-- hash: 1fabef0d16
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  Byte size of an int/float btype (1, 2, 4, 8), 0 for anything else.
-
-**Needs.**  The answer for a store must not be larger than the bytes really written; 0 must be treated as unknown by callers.
-
-**Checked by.**  Table lines 86-97. Store scan (line 311) skips size 0; the read scan substitutes 4 (line 291) which is narrower than a struct/8-byte-unknown read, so a read of unknown btype could undercount bytes (read_first), but that is a caller question; dead_init_via_call uses 8 for unknown.
-
-**Tried.**  Run in a.c/b.c only for the INT32 case; no program for the read-size-4 default (struct-typed lval read has btype STRUCT, but a struct copy is not a LOAD of lval with that btype in the cases I know).
-
-**Open.**  Read-first size 4 for non-scalar btypes (struct, INT64 handled) is not pinned by a test.

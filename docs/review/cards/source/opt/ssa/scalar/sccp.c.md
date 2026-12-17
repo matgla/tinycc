@@ -168,32 +168,6 @@
 
 **Open.** Nothing.
 
-## `sccp_eval_cond`
-
-- hash: 0104734451
-- status: draft
-- report: none
-- by: MiniMax-M4 (high), 2026-12-04
-- kind: fact
-
-**Says.** Given two values already at the comparison's width and tcc's comparison token, it returns 1 or 0, and -1 for a token that is not one of the ten integer comparisons.
-
-**Needs.**
-1. v1 and v2 are at the width the comparison is made at.
-2. A 32-bit value arrives sign-extended; the unsigned cases compare as `(uint64_t)`, which is right only because sign-extension keeps the unsigned order of 32-bit values (every value >= 0x80000000 lands above every value below it, and keeps its order among itself).
-3. A token that is not an integer comparison (a float compare, an unknown token) must answer -1.
-4. A barrel shift fused into the CMP is applied before the comparison.
-
-**Checked by.**
-1. The caller: `sccp.c: sccp_visit_instr` lines 1611-1614 truncate both operands to 32 bits when the first operand's btype is not INT64.
-2. The same lines, plus the invariant that the lattice holds 32-bit values sign-extended (sccp.c:1040).
-3. Line 1319.
-4. The caller, lines 1617-1639.
-
-**Tried.** `out/p08.c` (11 of 13 lines): all six signed tokens and four unsigned ones at 32 and 64 bits, unsigned operands at 0x80000000 and 0xFFFFFFFF, signed operands at INT_MIN, narrow signed and unsigned char and short operands, and a 32-bit operand against a 64-bit one in both orders — "same". `out/p09.c`: unsigned `>` at 32 and 64 bits (tcc emits the inverted token 0x96) and a global in the compare. `out/p10.c` and `out/q14.c` for the rest.
-
-**Open.** Line 1318 (`case 0x97`, unsigned >) never ran: for `u > v` tcc emits the inverted token 0x96 with the arms swapped. It is the mirror of the covered 0x96 and 0x92, and nothing else in the table is asymmetric.
-
 ## `sccp_visit_phi`
 
 - hash: 80b66475b8

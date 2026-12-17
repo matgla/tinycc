@@ -11,6 +11,7 @@
 
 #define USING_GLOBALS
 #include "ir.h"
+#include "opt_utils.h"
 #include "regalloc.h"
 
 /* A 16x16 -> 32 signed multiply, `(int32_t)(int16_t)a * (int16_t)b`, reaches
@@ -30,67 +31,6 @@
  * products of a complex q15 multiply share two) goes once none is left
  * reading it.  Last IR rewrite before the register allocator, like
  * ra:umaal: no earlier pass knows the SMUL ops. */
-
-typedef struct SmulCtx
-{
-  TCCIRState *ir;
-  int n;
-  int ntemp;
-  int *mentions;  /* per TEMP position: operand slots naming it (defs and uses) */
-  int *def_idx;   /* per TEMP position: the (last) instruction defining it */
-  uint8_t *ndefs; /* per TEMP position: definitions, saturating at 2 */
-} SmulCtx;
-
-static int smul_nops(const IRQuadCompact *q)
-{
-  int n = irop_config[q->op].has_dest + irop_config[q->op].has_src1 + irop_config[q->op].has_src2;
-  if (tcc_ir_op_is_mac(q->op) || q->op == TCCIR_OP_LOAD_INDEXED || q->op == TCCIR_OP_STORE_INDEXED ||
-      q->op == TCCIR_OP_SELECT)
-    n++;
-  return n;
-}
-
-static int smul_temp_pos(IROperand op)
-{
-  if (op.is_lval || !irop_has_vreg(op))
-    return -1;
-  int32_t vr = irop_get_vreg(op);
-  if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
-    return -1;
-  return TCCIR_DECODE_VREG_POSITION(vr);
-}
-
-static void smul_census(SmulCtx *c)
-{
-  TCCIRState *ir = c->ir;
-  memset(c->mentions, 0, sizeof(int) * (size_t)c->ntemp);
-  memset(c->ndefs, 0, (size_t)c->ntemp);
-  for (int p = 0; p < c->ntemp; p++)
-    c->def_idx[p] = -1;
-  for (int i = 0; i < c->n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP)
-      continue;
-    int nops = smul_nops(q);
-    for (int k = 0; k < nops; k++)
-    {
-      int32_t vr = irop_get_vreg(ir->iroperand_pool[q->operand_base + k]);
-      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP && TCCIR_DECODE_VREG_POSITION(vr) < c->ntemp)
-        c->mentions[TCCIR_DECODE_VREG_POSITION(vr)]++;
-    }
-    if (irop_config[q->op].has_dest)
-    {
-      int p = smul_temp_pos(tcc_ir_op_get_dest(ir, q));
-      if (p >= 0 && p < c->ntemp)
-      {
-        c->def_idx[p] = i;
-        if (c->ndefs[p] < 2)
-          c->ndefs[p]++;
-      }
-    }
-  }
-}
 
 /* A 32-bit register value: a vreg read, not memory, not a constant. */
 static int smul_word_value(IROperand v)
@@ -119,13 +59,13 @@ static int smul_value_stable(TCCIRState *ir, IROperand v, int from, int to)
 /* Operand `op` of the multiply at `use` as a halfword of a register: *src the
  * register, return 0 for its bottom half, 1 for its top half, -1 if neither.
  * *ext is the extension the multiply stops reading, or -1. */
-static int smul_half(SmulCtx *c, IROperand op, int use, IROperand *src, int *kill)
+static int smul_half(RaFusionCtx *c, IROperand op, int use, IROperand *src, int *kill)
 {
   TCCIRState *ir = c->ir;
   *kill = -1;
   if (op.is_lval || op.is_complex || !irop_is_vreg_value(op))
     return -1;
-  int p = smul_temp_pos(op);
+  int p = ra_fusion_temp_pos(op);
   if (p >= 0 && p < c->ntemp && c->mentions[p] >= 2 && c->ndefs[p] == 1)
   {
     int d = c->def_idx[p];
@@ -170,7 +110,7 @@ static void smul_set_ops(TCCIRState *ir, IRQuadCompact *q, const IROperand *ops,
   q->operand_base = base;
 }
 
-static int smul_try(SmulCtx *c, int i)
+static int smul_try(RaFusionCtx *c, int i)
 {
   TCCIRState *ir = c->ir;
   IRQuadCompact *q = &ir->compact_instructions[i];
@@ -198,7 +138,7 @@ static int smul_try(SmulCtx *c, int i)
     if (kills[k] < 0)
       continue;
     IRQuadCompact *dq = &ir->compact_instructions[kills[k]];
-    int p = smul_temp_pos(tcc_ir_op_get_dest(ir, dq));
+    int p = ra_fusion_temp_pos(tcc_ir_op_get_dest(ir, dq));
     if (p >= 0 && p < c->ntemp && --c->mentions[p] == 1)
       dq->op = TCCIR_OP_NOP;
   }
@@ -209,27 +149,22 @@ int ra_fuse_smulxy(TCCIRState *ir)
 {
   if (!tcc_machine_has_smulxy() || ir->next_instruction_index < 2)
     return 0;
-  SmulCtx c = {.ir = ir, .n = ir->next_instruction_index};
-  c.ntemp = ir->next_temporary_variable > 0 ? ir->next_temporary_variable : 1;
+  int n = ir->next_instruction_index;
 
   /* Cheap prefilter: a MUL or MLA at all. */
   int any = 0;
-  for (int i = 0; i < c.n && !any; i++)
+  for (int i = 0; i < n && !any; i++)
     any = ir->compact_instructions[i].op == TCCIR_OP_MUL || ir->compact_instructions[i].op == TCCIR_OP_MLA;
   if (!any)
     return 0;
 
-  c.mentions = tcc_mallocz(sizeof(int) * (size_t)c.ntemp);
-  c.def_idx = tcc_malloc(sizeof(int) * (size_t)c.ntemp);
-  c.ndefs = tcc_mallocz((size_t)c.ntemp);
-  smul_census(&c);
+  RaFusionCtx c;
+  ra_fusion_ctx_init(&c, ir);
 
   int changes = 0;
   for (int i = 0; i < c.n; i++)
     changes += smul_try(&c, i);
 
-  tcc_free(c.mentions);
-  tcc_free(c.def_idx);
-  tcc_free(c.ndefs);
+  ra_fusion_ctx_free(&c);
   return changes;
 }

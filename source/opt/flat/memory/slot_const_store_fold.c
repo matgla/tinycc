@@ -13,6 +13,7 @@
 #include "ir.h"
 #include "opt.h"
 #include "opt_engine.h"
+#include "opt_alias.h"
 
 /* A compound literal or initializer zero-fills its local, then stores each
  * field:
@@ -38,21 +39,8 @@ typedef struct ScsfWord
 
 static int scsf_width(int btype)
 {
-  switch (btype)
-  {
-  case IROP_BTYPE_INT8:
-    return 1;
-  case IROP_BTYPE_INT16:
-    return 2;
-  case IROP_BTYPE_INT32:
-  case IROP_BTYPE_FLOAT32:
-    return 4;
-  case IROP_BTYPE_INT64:
-  case IROP_BTYPE_FLOAT64:
-    return 8;
-  default:
-    return -1; /* struct and the like: unknown extent */
-  }
+  int w = ir_opt_store_btype_size_bytes(btype);
+  return w ? w : -1; /* struct and the like: unknown extent */
 }
 
 /* A concrete slot of this function's own frame. */

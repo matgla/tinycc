@@ -64,32 +64,12 @@ static int search_eval(const StrFoldCtx *c, int last, IROperand *out_sym, int *o
 
 static int search_fold(StrFoldCtx *c, int last)
 {
-  IRQuadCompact *q = &c->ir->compact_instructions[c->call_idx];
-  IROperand sym, res;
+  IROperand sym;
   int off;
 
   if (!search_eval(c, last, &sym, &off))
     return 0;
-
-  if (off < 0)
-  {
-    res = irop_make_imm32(-1, 0, IROP_BTYPE_INT32);
-  }
-  else
-  {
-    IRPoolSymref *sr = irop_get_symref_ex(c->ir, sym);
-    uint32_t pidx;
-    if (!sr)
-      return 0;
-    pidx = tcc_ir_pool_add_symref(c->ir, sr->sym, sr->addend + off, sr->flags);
-    res = irop_make_symref(irop_get_vreg(sym), pidx, sym.is_lval, irop_get_btype(sym));
-  }
-
-  ir_opt_nop_call_params(c->ir, c->call_idx);
-  q->op = TCCIR_OP_ASSIGN;
-  tcc_ir_set_src1(c->ir, c->call_idx, res);
-  tcc_ir_set_src2(c->ir, c->call_idx, IROP_NONE);
-  return 1;
+  return strfold_finish_sym_or_null(c, sym, off);
 }
 
 static int strchr_can_fold(const StrFoldCtx *c)

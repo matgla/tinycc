@@ -42,46 +42,6 @@
  * that here would ask the backend for codes it does not have.  cmp_narrow_64
  * already performs this swap for the 64-bit compares it can narrow to 32.  */
 
-/* Indices control can enter from somewhere other than the preceding
- * instruction.  The IRQuadCompact `is_jump_target` bit is not usable on its
- * own: it survives the removal of the branch that set it, and an eliminated
- * loop leaves its former header marked with no predecessor left -- which is
- * exactly the compare this pass exists to fix.  Recomputing the set from the
- * branches actually present is precise.  A computed jump has no enumerable
- * target list, so a function holding one falls back to the stale-but-safe bit,
- * which is a superset of where such a jump could land. */
-static uint8_t *cis_build_entry_map(TCCIRState *ir)
-{
-  int n = ir->next_instruction_index;
-  uint8_t *entry = tcc_mallocz((n + 7) / 8);
-  int indirect = 0;
-
-  for (int j = 0; j < n; j++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[j];
-    if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
-    {
-      indirect = 1;
-      continue;
-    }
-    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
-      continue;
-    IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_is_none(d))
-      continue;
-    int t = (int)d.u.imm32;
-    if (t >= 0 && t < n)
-      entry[t / 8] |= (uint8_t)(1 << (t % 8));
-  }
-
-  if (indirect)
-    for (int j = 0; j < n; j++)
-      if (ir->compact_instructions[j].is_jump_target)
-        entry[j / 8] |= (uint8_t)(1 << (j % 8));
-
-  return entry;
-}
-
 /* Readers of one CMP's flags, or -1 if the set cannot be determined exactly.
  * Walks forward from the compare with a strict rule: only NOP and ASSIGN may
  * be passed through (ASSIGN lowers to `mov`, which preserves the flags -- the
@@ -175,7 +135,7 @@ int tcc_ir_opt_cmp_imm_swap(TCCIRState *ir)
   if (n == 0)
     return 0;
 
-  uint8_t *entry = cis_build_entry_map(ir);
+  uint8_t *entry = ir_opt_build_entry_map(ir, NULL, NULL);
 
   for (int i = 0; i < n; i++)
   {
@@ -323,7 +283,7 @@ int tcc_ir_opt_cmp_imm_adjust(TCCIRState *ir)
       continue;
 
     if (!entry)
-      entry = cis_build_entry_map(ir);
+      entry = ir_opt_build_entry_map(ir, NULL, NULL);
     enum { CIA_MAX_READERS = 8 };
     int readers[CIA_MAX_READERS];
     int nreaders = cis_collect_readers(ir, i, entry, readers, CIA_MAX_READERS);

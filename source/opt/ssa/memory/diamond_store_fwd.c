@@ -12,6 +12,7 @@
 #include "ir.h"
 #include "opt.h"
 #include "opt_utils.h"
+#include "opt_alias.h"
 #include "ssa_opt.h"
 #include "diamond_store_fwd.h"
 
@@ -130,24 +131,6 @@ static int dsf_expr_equal(TCCIRState *ir, IROperand a, int a_use,
   return commutative &&
          dsf_expr_equal(ir, a1, a_def, b2, b_def, depth + 1) &&
          dsf_expr_equal(ir, a2, a_def, b1, b_def, depth + 1);
-}
-
-static int dsf_btype_size(int btype)
-{
-  switch (btype) {
-  case IROP_BTYPE_INT8:
-    return 1;
-  case IROP_BTYPE_INT16:
-    return 2;
-  case IROP_BTYPE_INT32:
-  case IROP_BTYPE_FLOAT32:
-    return 4;
-  case IROP_BTYPE_INT64:
-  case IROP_BTYPE_FLOAT64:
-    return 8;
-  default:
-    return 0;
-  }
 }
 
 static int dsf_match_scaled_index(TCCIRState *ir, IROperand side, int addr_def,
@@ -306,9 +289,9 @@ static int dsf_load_matches_addr(TCCIRState *ir, IRQuadCompact *q, int use_idx,
   if (!irop_is_immediate(scale) ||
       (int)irop_get_imm64_ex(ir, scale) != addr->shift)
     return 0;
-  int store_size = dsf_btype_size(addr->btype);
+  int store_size = ir_opt_store_btype_size_bytes(addr->btype);
   if (store_size == 0 ||
-      store_size != dsf_btype_size(tcc_ir_op_dest_btype(ir, q)))
+      store_size != ir_opt_store_btype_size_bytes(tcc_ir_op_dest_btype(ir, q)))
     return 0;
   IROperand load_base = tcc_ir_op_get_src1(ir, q);
   if (load_base.is_lval)

@@ -222,26 +222,6 @@
 
 **Open.** The barrel-shift guard (line 634) was never exercised. The JUMPIF-not-found path (line 640) was never exercised. The function does not check whether the JUMPIF or intervening instructions are jump targets (hidden entries), which is a known gap.
 
-## `sr_swap_cond`
-
-- hash: f065643797
-- status: draft
-- report: ivsr-param-limit-addrtaken-skipped.md
-- by: qwen3.8-flash-next + qwen4-35b-a3b (local next35), verified by qwen3.8-flash-next, 2026-12-09
-- kind: fact
-
-**Says.** Returns the condition token for the same comparison with operands swapped (e.g., LT→GT, ULT→UGT), or -1 if the token is not a plain relational.
-
-**Needs.**
-1. `tok` is a valid ARM condition token from the known relational pairs (the switch table covers them; anything else returns -1).
-
-**Checked by.**
-1. NOTHING (pure lookup table; no external condition is needed beyond receiving a token value).
-
-**Tried.** r1_4 and r2_6 ran 3 of 13 lines (only the function entry and the default return at line 661). The actual swap cases (lines 651–661) were never exercised. No program triggered a condition swap.
-
-**Open.** The swap table was never exercised. The signedness concern (unsigned tokens preserved when a signed zero-trip guard is needed) was not tested by any program.
-
 ## `ivsr_apply_shift`
 
 - hash: a125333c11

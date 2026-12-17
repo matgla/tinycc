@@ -29,6 +29,7 @@ int tcc_ir_opt_symref_const_prop(TCCIRState *ir)
   int changes = 0;
 
   int max_tmp_pos = 0;
+  int has_assign_symref = 0;
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -42,8 +43,14 @@ int tcc_ir_opt_symref_const_prop(TCCIRState *ir)
     const int pos = TCCIR_DECODE_VREG_POSITION(dvr);
     if (pos > max_tmp_pos)
       max_tmp_pos = pos;
+    if (q->op == TCCIR_OP_ASSIGN && !has_assign_symref)
+    {
+      IROperand src1 = tcc_ir_op_get_src1(ir, q);
+      if (irop_is_sym(src1) && !src1.is_lval)
+        has_assign_symref = 1;
+    }
   }
-  if (max_tmp_pos == 0)
+  if (max_tmp_pos == 0 || !has_assign_symref)
     return 0;
 
   /* Per-tmp tracked symref. gen 0 means invalid; bumps on block boundaries. */

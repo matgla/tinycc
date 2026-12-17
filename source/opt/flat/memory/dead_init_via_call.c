@@ -13,6 +13,7 @@
 #include "ir.h"
 #include "opt.h"
 #include "opt_utils.h"
+#include "opt_alias.h"
 #include "func_write_summary.h"
 
 
@@ -72,7 +73,7 @@ int tcc_ir_opt_dead_init_via_call(TCCIRState *ir)
         if (!irop_is_local(sdst) || irop_get_tag(sdst) != IROP_TAG_STACKOFF)
           continue;
         int32_t s_off = (int32_t)irop_get_stack_offset(sdst);
-        int s_size = fws_btype_bytes(sdst.btype);
+        int s_size = ir_opt_store_btype_size_bytes(sdst.btype);
         if (s_size <= 0)
           continue;
 
@@ -99,7 +100,7 @@ int tcc_ir_opt_dead_init_via_call(TCCIRState *ir)
             if (!op.is_lval)
               continue;
             int32_t op_off = (int32_t)irop_get_stack_offset(op);
-            int op_sz = fws_btype_bytes(op.btype);
+            int op_sz = ir_opt_store_btype_size_bytes(op.btype);
             if (op_sz <= 0)
               op_sz = 8; /* unknown size — assume worst case for overlap */
             if (op_off + op_sz > s_off && op_off < s_off + s_size)

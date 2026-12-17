@@ -12,6 +12,7 @@
 #define USING_GLOBALS
 #include "ir.h"
 #include "opt_xform.h"
+#include "opt_utils.h"
 #include "regalloc.h"
 
 /* A float product whose only use is an add or subtract becomes one fused
@@ -35,17 +36,7 @@
  * these ops; the allocator and codegen read the accumulator through
  * tcc_ir_op_is_mac like MLA's. */
 
-typedef struct FmaCtx
-{
-  TCCIRState *ir;
-  int n;
-  int ntemp;
-  int *mentions;  /* per TEMP position: operand slots naming it (defs and uses) */
-  int *def_idx;   /* per TEMP position: the (last) instruction defining it */
-  uint8_t *ndefs; /* per TEMP position: definitions, saturating at 2 */
-} FmaCtx;
-
-static int fma_nops(const IRQuadCompact *q)
+int ra_fusion_nops(const IRQuadCompact *q)
 {
   int n = irop_config[q->op].has_dest + irop_config[q->op].has_src1 + irop_config[q->op].has_src2;
   if (tcc_ir_op_is_mac(q->op) || q->op == TCCIR_OP_LOAD_INDEXED || q->op == TCCIR_OP_STORE_INDEXED ||
@@ -54,7 +45,7 @@ static int fma_nops(const IRQuadCompact *q)
   return n;
 }
 
-static int fma_temp_pos(IROperand op)
+int ra_fusion_temp_pos(IROperand op)
 {
   if (op.is_lval || !irop_has_vreg(op))
     return -1;
@@ -64,7 +55,7 @@ static int fma_temp_pos(IROperand op)
   return TCCIR_DECODE_VREG_POSITION(vr);
 }
 
-static void fma_census(FmaCtx *c)
+void ra_fusion_census(RaFusionCtx *c)
 {
   TCCIRState *ir = c->ir;
   memset(c->mentions, 0, sizeof(int) * (size_t)c->ntemp);
@@ -76,7 +67,7 @@ static void fma_census(FmaCtx *c)
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    int nops = fma_nops(q);
+    int nops = ra_fusion_nops(q);
     for (int k = 0; k < nops; k++)
     {
       int32_t vr = irop_get_vreg(ir->iroperand_pool[q->operand_base + k]);
@@ -85,7 +76,7 @@ static void fma_census(FmaCtx *c)
     }
     if (irop_config[q->op].has_dest)
     {
-      int p = fma_temp_pos(tcc_ir_op_get_dest(ir, q));
+      int p = ra_fusion_temp_pos(tcc_ir_op_get_dest(ir, q));
       if (p >= 0 && p < c->ntemp)
       {
         c->def_idx[p] = i;
@@ -96,6 +87,24 @@ static void fma_census(FmaCtx *c)
   }
 }
 
+void ra_fusion_ctx_init(RaFusionCtx *c, TCCIRState *ir)
+{
+  c->ir = ir;
+  c->n = ir->next_instruction_index;
+  c->ntemp = ir->next_temporary_variable > 0 ? ir->next_temporary_variable : 1;
+  c->mentions = tcc_malloc(sizeof(int) * (size_t)c->ntemp);
+  c->def_idx = tcc_malloc(sizeof(int) * (size_t)c->ntemp);
+  c->ndefs = tcc_malloc((size_t)c->ntemp);
+  ra_fusion_census(c);
+}
+
+void ra_fusion_ctx_free(RaFusionCtx *c)
+{
+  tcc_free(c->mentions);
+  tcc_free(c->def_idx);
+  tcc_free(c->ndefs);
+}
+
 /* A plain single-precision value: no complex pair, no double. */
 static int fma_is_f32(IROperand op)
 {
@@ -104,11 +113,11 @@ static int fma_is_f32(IROperand op)
 
 /* The FMUL defining `op` when `op` is a TEMP with exactly one def and this one
  * use, the def before `use`; else -1. */
-static int fma_product_def(FmaCtx *c, IROperand op, int use)
+static int fma_product_def(RaFusionCtx *c, IROperand op, int use)
 {
   if (!fma_is_f32(op))
     return -1;
-  int p = fma_temp_pos(op);
+  int p = ra_fusion_temp_pos(op);
   if (p < 0 || p >= c->ntemp || c->mentions[p] != 2 || c->ndefs[p] != 1)
     return -1;
   int d = c->def_idx[p];
@@ -155,7 +164,7 @@ static int fma_operands_stable(TCCIRState *ir, int def, int use)
   return 1;
 }
 
-static int fma_try(FmaCtx *c, int i, int fast)
+static int fma_try(RaFusionCtx *c, int i, int fast)
 {
   TCCIRState *ir = c->ir;
   IRQuadCompact *q = &ir->compact_instructions[i];
@@ -216,12 +225,8 @@ int ra_fuse_fma(TCCIRState *ir)
   if (!any_add || !any_mul)
     return 0;
 
-  FmaCtx c = {.ir = ir, .n = ir->next_instruction_index};
-  c.ntemp = ir->next_temporary_variable > 0 ? ir->next_temporary_variable : 1;
-  c.mentions = tcc_malloc(sizeof(int) * (size_t)c.ntemp);
-  c.def_idx = tcc_malloc(sizeof(int) * (size_t)c.ntemp);
-  c.ndefs = tcc_malloc((size_t)c.ntemp);
-  fma_census(&c);
+  RaFusionCtx c;
+  ra_fusion_ctx_init(&c, ir);
 
   /* A fusion reads the product's operands later and deletes the product's
    * temp: neither changes another candidate's census, since each product has
@@ -230,8 +235,6 @@ int ra_fuse_fma(TCCIRState *ir)
   for (int i = 0; i < c.n; i++)
     changes += fma_try(&c, i, fast);
 
-  tcc_free(c.mentions);
-  tcc_free(c.def_idx);
-  tcc_free(c.ndefs);
+  ra_fusion_ctx_free(&c);
   return changes;
 }

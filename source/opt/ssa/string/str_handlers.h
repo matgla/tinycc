@@ -52,3 +52,6 @@ extern const StrFoldHandler tcc_strfold_strstr;
 extern const StrFoldHandler tcc_strfold_strpbrk;
 extern const StrFoldHandler tcc_strfold_fortify_str;
 
+/* Rewrite c->call_idx to ASSIGN sym+off (or -1 / NULL when off < 0) and NOP its params. */
+int strfold_finish_sym_or_null(StrFoldCtx *c, IROperand sym, int off);
+

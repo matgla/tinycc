@@ -148,85 +148,38 @@ int fcmp_cmp_implies(int known_true, int check)
  * are their own mirror, and the strictness of an ordered test does not flip. */
 int swap_cond_token(int tok)
 {
-  switch (tok)
-  {
-  case 0x94: /* EQ */
-  case 0x95: /* NE */
-    return tok;
-  case 0x9c:
-    return 0x9f; /* LT -> GT */
-  case 0x9f:
-    return 0x9c; /* GT -> LT */
-  case 0x9e:
-    return 0x9d; /* LE -> GE */
-  case 0x9d:
-    return 0x9e; /* GE -> LE */
-  case 0x92:
-    return 0x97; /* ULT -> UGT */
-  case 0x97:
-    return 0x92; /* UGT -> ULT */
-  case 0x96:
-    return 0x93; /* ULE -> UGE */
-  case 0x93:
-    return 0x96; /* UGE -> ULE */
-  default:
-    return -1;
-  }
+  return vrp_swap_cmp_tok(tok);
 }
 
 int invert_cond_token(int tok)
 {
-  switch (tok)
-  {
-  case 0x94:
-    return 0x95; /* EQ -> NE */
-  case 0x95:
-    return 0x94; /* NE -> EQ */
-  case 0x9c:
-    return 0x9d; /* LT -> GE */
-  case 0x9d:
-    return 0x9c; /* GE -> LT */
-  case 0x9e:
-    return 0x9f; /* LE -> GT */
-  case 0x9f:
-    return 0x9e; /* GT -> LE */
-  case 0x92:
-    return 0x93; /* ULT -> UGE */
-  case 0x93:
-    return 0x92; /* UGE -> ULT */
-  case 0x96:
-    return 0x97; /* ULE -> UGT */
-  case 0x97:
-    return 0x96; /* UGT -> ULE */
-  default:
-    return -1;
-  }
+  return vrp_negate_cmp_tok(tok);
 }
 
 int invert_condition(int cond)
 {
-  switch (cond)
+  return vrp_negate_cmp_tok(cond);
+}
+
+int signed_to_unsigned_cond(int cond_token)
+{
+  switch (cond_token)
   {
-  case TOK_GE:
-    return TOK_LT;
-  case TOK_GT:
-    return TOK_LE;
   case TOK_LT:
-    return TOK_GE;
-  case TOK_LE:
-    return TOK_GT;
-  case TOK_EQ:
-    return TOK_NE;
-  case TOK_NE:
-    return TOK_EQ;
-  case TOK_UGE:
     return TOK_ULT;
-  case TOK_UGT:
-    return TOK_ULE;
-  case TOK_ULT:
+  case TOK_GE:
     return TOK_UGE;
-  case TOK_ULE:
+  case TOK_LE:
+    return TOK_ULE;
+  case TOK_GT:
     return TOK_UGT;
+  case TOK_EQ:
+  case TOK_NE:
+  case TOK_ULT:
+  case TOK_UGE:
+  case TOK_ULE:
+  case TOK_UGT:
+    return cond_token;
   default:
     return -1;
   }
@@ -278,22 +231,12 @@ static int cmp_operands_unsigned_width(IROperand src1, IROperand src2)
 
 static int unsigned_cond_for_cmp_operands(int cond, IROperand src1, IROperand src2)
 {
+  int ucond;
   if (!cmp_operand_is_unsigned_int(src1) && !cmp_operand_is_unsigned_int(src2))
     return cond;
 
-  switch (cond)
-  {
-  case TOK_LT:
-    return TOK_ULT;
-  case TOK_GE:
-    return TOK_UGE;
-  case TOK_LE:
-    return TOK_ULE;
-  case TOK_GT:
-    return TOK_UGT;
-  default:
-    return cond;
-  }
+  ucond = signed_to_unsigned_cond(cond);
+  return ucond >= 0 ? ucond : cond;
 }
 
 /* Like evaluate_compare_condition_cmp_operands, but honours a barrel-shift

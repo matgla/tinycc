@@ -400,24 +400,6 @@ Widths. Judged `out/g1.c`- `out/g4.c` (signed short -300, unsigned short 65535, 
 
 **Open.**  nothing.
 
-## `dl_invert_cond_token`
-
-- hash: 00264f3de4
-- status: draft
-- report: none
-- by: GLM-5.4 (low), 2026-12-05
-- kind: fact
-
-**Says.**  The comparison token with the opposite truth value (EQ/NE, LT/GE, LE/GT, ULT/UGE, ULE/UGT; anything else `tok ^ 1`).
-
-**Needs.**  The token is one of the ten comparison tokens.
-
-**Checked by.**  254-263 against `tcc.h:3442-3453` (0x92 ULT, 0x93 UGE, 0x94 EQ, 0x95 NE, 0x96 ULE, 0x97 UGT, 0x9c LT, 0x9d GE, 0x9e LE, 0x9f GT): all ten pairs match. The default (`tok ^ 1`) is only reached for another token: NOTHING.
-
-**Tried.**  p13.c: same, 3 of 13 lines (only `>=S` -> `LT` ran).
-
-**Open.**  The default branch is untested; a non-comparison token in a JUMPIF would give a nonsense token rather than a refusal.
-
 ## `dl_uses_confined`
 
 - hash: cfdffab1aa
