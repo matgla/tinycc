@@ -600,13 +600,6 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
     tcc_ir_opt_param_home_fwd(ir);
     tcc_ir_dump_after_pass(ir, "param_home_fwd");
   }
-
-  OPT_FLAT_PASS(ir, ra_ch, "ssa:cmp_loads",
-                TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_store_load_fwd),
-                ssa_opt_expose_cmp_loads(ir));
-  OPT_FLAT_PASS(ir, ra_ch, "ssa:sym_loads",
-                TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_store_load_fwd),
-                ssa_opt_expose_sym_loads(ir));
 }
 
 int tcc_ir_opt_run_ssa_stage(TCCIRState *ir, struct IRCFG **out_cfg,

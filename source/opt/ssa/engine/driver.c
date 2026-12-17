@@ -50,6 +50,15 @@ void tcc_ir_opt_run_ssa_pipeline(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
   TCCPassTimer ra2_pt;
   tcc_pass_timing_begin(&ra2_pt, "ra2:ssaopt");
 
+  if (TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_store_load_fwd)) {
+    if (!tcc_ir_opt_pass_disabled("ssa:cmp_loads") &&
+        ssa_opt_expose_cmp_loads_cfg(ir, cfg) > 0)
+      tcc_ir_dump_after_pass(ir, "ssa:cmp_loads");
+    if (!tcc_ir_opt_pass_disabled("ssa:sym_loads") &&
+        ssa_opt_expose_sym_loads_cfg(ir, cfg) > 0)
+      tcc_ir_dump_after_pass(ir, "ssa:sym_loads");
+  }
+
   /* Memory-SSA (opt-in via TCC_MEM_SSA_FWD / TCC_MEM_SSA_DUMP / TCC_MEM_SSA). */
   {
     const int do_fwd = ssa_opt_mem_ssa_fwd();
