@@ -270,7 +270,7 @@ int ssa_opt_addr_reassoc(IRSSAOptCtx *ctx)
   for (int b = 0; b < cfg->num_blocks; b++) {
     int lo = cfg->blocks[b].start_idx, hi = cfg->blocks[b].end_idx;
     int first_group = ngroups;
-    for (int k = lo; k <= hi && k < n; k++) {
+    for (int k = lo; k < hi && k < n; k++) {
       ArMember mb;
       if (!ar_member(ctx, k, &mb))
         continue;

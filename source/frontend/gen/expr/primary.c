@@ -564,8 +564,8 @@ tok_next:
                             object: derived expressions (&g, g.m0, ga + 0)
                             keep VT_SYM and the sym backpointer, but their
                             type is the expression's, not the object's. */
-      else if ((vtop[1].r & VT_VALMASK) == VT_LOCAL && vtop[1].sym &&
-               vtop[1].type.t == vtop[1].sym->type.t && vtop[1].type.ref == vtop[1].sym->type.ref)
+      else if (((vtop[1].r & VT_VALMASK) == VT_LOCAL || (vtop[1].r & (VT_VALMASK | VT_PARAM)) == VT_PARAM) &&
+               vtop[1].sym && vtop[1].type.t == vtop[1].sym->type.t && vtop[1].type.ref == vtop[1].sym->type.ref)
         s = vtop[1].sym; /* the local object itself: its _Alignas / aligned attribute counts
                             too, with or without VT_LVAL -- a local array's value is VT_LOCAL
                             without VT_LVAL (the array-to-pointer decay only runs for an lvalue

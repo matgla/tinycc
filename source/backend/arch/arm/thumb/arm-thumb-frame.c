@@ -601,6 +601,27 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
     tcc_gen_machine_store_to_stack_ex(R1, adj + 8, prologue_incoming_mask);
     tcc_gen_machine_store_to_stack_ex(R2, adj + 12, prologue_incoming_mask);
     tcc_gen_machine_store_to_stack_ex(R3, adj + 16, prologue_incoming_mask);
+
+    if (tcc_state->float_abi == ARM_HARD_FLOAT)
+    {
+      const int fp_or_sp = tcc_state->need_frame_pointer ? R_FP : R_SP;
+      const int vfp_off = adj + 20;
+      const int sign = vfp_off < 0;
+      const int mag = sign ? -vfp_off : vfp_off;
+      if (mag <= 4095)
+      {
+        ot_check(sign ? th_sub_imm(R_IP, fp_or_sp, mag, flags_safe(), ENFORCE_ENCODING_NONE)
+                      : th_add_imm(R_IP, fp_or_sp, mag, flags_safe(), ENFORCE_ENCODING_NONE));
+      }
+      else
+      {
+        if (!ot(th_generic_mov_imm(R_IP, mag)))
+          load_full_const(R_IP, PREG_NONE, LFC_SPLIT(mag));
+        ot_check(sign ? th_sub_reg(R_IP, fp_or_sp, R_IP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE)
+                      : th_add_reg(R_IP, fp_or_sp, R_IP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+      }
+      ot_check(th_vldmstm(0 /* store */, 0 /* IA */, R_IP, 0, 0xFFFFu, 0));
+    }
   }
 
   /* Move parameters from incoming registers to their allocated locations.

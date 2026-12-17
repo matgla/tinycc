@@ -861,6 +861,16 @@ static inline int constraint_priority(const char *str)
     {
     case ',':
       continue;
+    case '*':
+      /* GCC register-preference hint: ignore the next letter for costing. */
+      if (*str)
+        str++;
+      continue;
+    case '#':
+      /* GCC reload-preference hint: ignore the rest of this alternative. */
+      while (*str && *str != ',')
+        str++;
+      continue;
     case 'l': // in ARM mode, that's  an alias for 'r' [ARM].
     case 'r': // register [general]
     case 'p': // valid memory address for load,store [general]
@@ -1109,6 +1119,12 @@ instruction
     switch (c)
     {
     case ',':
+      goto try_next;
+    case '*':
+      goto try_next;
+    case '#':
+      while (*str && *str != ',')
+        str++;
       goto try_next;
     case '=': // Operand is written-to
       goto try_next;

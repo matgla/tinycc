@@ -286,6 +286,8 @@ static int arm_instr_defines_vreg(TCCIRState *ir, int idx, int32_t vr)
  * a scan of the function, made only when the range check below failed. */
 static int arm_param_never_written(TCCIRState *ir, IROperand op)
 {
+  if (op.is_lval)
+    return 0;
   int32_t vr = irop_get_vreg(op);
   if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM || arm_operand_addrtaken(ir, op))
     return 0;
@@ -744,7 +746,7 @@ static int arm_extract_add_imm_base(TCCIRState *ir, IRSSAOptCtx *ctx,
 
   IRQuadCompact *dq = &ir->compact_instructions[vi->def_instr];
   int is_sub = dq->op == TCCIR_OP_SUB;
-  if (dq->op != TCCIR_OP_ADD && !is_sub)
+  if ((dq->op != TCCIR_OP_ADD && !is_sub) || tcc_ir_barrel_shift_at(ir, dq))
     return 0;
 
   IROperand a = tcc_ir_op_get_src1(ir, dq);
@@ -761,7 +763,7 @@ static int arm_extract_add_imm_base(TCCIRState *ir, IRSSAOptCtx *ctx,
   }
   /* `b - #k` is `[b, #-k]`: one instruction only down to -255. */
   if (is_sub) {
-    if (tcc_ir_barrel_shift_at(ir, dq) || imm_op.u.imm32 < 0 || imm_op.u.imm32 > 255)
+    if (imm_op.u.imm32 < 0 || imm_op.u.imm32 > 255)
       return 0;
     imm_op.u.imm32 = -imm_op.u.imm32;
   }

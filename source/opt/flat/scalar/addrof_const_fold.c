@@ -50,7 +50,8 @@ static int acf_look_through(TCCIRState *ir, int i, int max_var, const uint8_t *v
       if (def_count == 1)
       {
         IRQuadCompact *def_q = &ir->compact_instructions[def_idx];
-        if (def_q->op == TCCIR_OP_ASSIGN || def_q->op == TCCIR_OP_LOAD)
+        if ((def_q->op == TCCIR_OP_ASSIGN || def_q->op == TCCIR_OP_LOAD) &&
+            !tcc_ir_instr_access_is_volatile(ir, def_q))
         {
           IROperand def_src = tcc_ir_op_get_src1(ir, def_q);
           int def_tag = irop_get_tag(def_src);
@@ -61,14 +62,22 @@ static int acf_look_through(TCCIRState *ir, int i, int max_var, const uint8_t *v
             effective_val.btype = src1.btype;
             sv_tag = def_tag;
           }
-          /* Second hop: TEMP loaded from a single-def VAR holding an IMM/SYMREF. */
-          else
+          /* Second hop: TEMP loaded from a single-def, non-addrtaken, non-volatile VAR. */
+          else if (irop_get_btype(def_src) == irop_get_btype(src1))
           {
             int32_t def_svr = irop_get_vreg(def_src);
             if (def_svr >= 0 && TCCIR_DECODE_VREG_TYPE(def_svr) == TCCIR_VREG_TYPE_VAR)
             {
               int v1 = TCCIR_DECODE_VREG_POSITION(def_svr);
-              if (v1 <= max_var && var_def_count[v1] == 1)
+              IRLiveInterval *li = tcc_ir_try_get_live_interval(ir, def_svr);
+              int has_lea = 0, n = ir->next_instruction_index;
+              for (int j = 0; j < n && !has_lea; j++)
+              {
+                IRQuadCompact *lq = &ir->compact_instructions[j];
+                if (lq->op == TCCIR_OP_LEA && irop_get_vreg(tcc_ir_op_get_src1(ir, lq)) == def_svr)
+                  has_lea = 1;
+              }
+              if (v1 <= max_var && var_def_count[v1] == 1 && li && !li->addrtaken && !has_lea)
               {
                 for (int j = 0; j < def_idx; j++)
                 {
@@ -79,6 +88,9 @@ static int acf_look_through(TCCIRState *ir, int i, int max_var, const uint8_t *v
                   if (rdvr < 0 || TCCIR_DECODE_VREG_TYPE(rdvr) != TCCIR_VREG_TYPE_VAR ||
                       TCCIR_DECODE_VREG_POSITION(rdvr) != v1)
                     continue;
+                  if (tcc_ir_instr_access_is_volatile(ir, r) ||
+                      irop_get_btype(tcc_ir_op_get_dest(ir, r)) != irop_get_btype(def_src))
+                    break;
                   IROperand rsrc = tcc_ir_op_get_src1(ir, r);
                   int rtag = irop_get_tag(rsrc);
                   if ((rtag == IROP_TAG_IMM32 || rtag == IROP_TAG_SYMREF) &&

@@ -4029,7 +4029,7 @@ static TCCAbiArgDesc arg_desc(IROperand a)
     CType *ct = tcc_ir_pool_get_ctype_ptr(tcc_state->ir, a.u.s.ctype_idx);
     d.kind = TCC_ABI_ARG_STRUCT_BYVAL;
     d.size = (uint32_t)irop_type_size_align(a, &align);
-    d.alignment = (uint8_t)(align < 1 ? 1 : align);
+    d.alignment = (uint32_t)(align < 1 ? 1 : align);
     if (ct)
     {
       int sse_mask;
@@ -4050,7 +4050,7 @@ static TCCAbiArgDesc arg_desc(IROperand a)
     const int fp = a.btype == IROP_BTYPE_FLOAT32 || a.btype == IROP_BTYPE_FLOAT64;
     d.kind = TCC_ABI_ARG_STRUCT_BYVAL;
     d.size = (uint32_t)(2 * elem);
-    d.alignment = (uint8_t)elem;
+    d.alignment = (uint32_t)elem;
     /* eightbytes, SSE for a floating complex, as params.c says */
     d.hfa_count = (uint8_t)((2 * elem + 7) / 8);
     d.hfa_base = (uint8_t)(fp ? 3 : 0);
@@ -4060,7 +4060,7 @@ static TCCAbiArgDesc arg_desc(IROperand a)
     const int wide = irop_needs_pair(a);
     d.kind = wide ? TCC_ABI_ARG_SCALAR64 : TCC_ABI_ARG_SCALAR32;
     d.size = wide ? 8 : 4;
-    d.alignment = (uint8_t)d.size;
+    d.alignment = d.size;
     d.is_float = a.btype == IROP_BTYPE_FLOAT32 || a.btype == IROP_BTYPE_FLOAT64;
   }
   return d;
@@ -5020,18 +5020,22 @@ ST_FUNC void tcc_gen_machine_func_call_mop(MachineOperand func_mop, IROperand ca
    * area is realigned at run time.  The pushed values are copied above it,
    * at a fixed distance from the new rsp, so they are addressed as before,
    * and the old rsp is kept after them for the return. */
-  int over_align = 0;
+  uint32_t over_align = 0;
   for (int a = 0; a < argc; a++)
-    if (locs[a].kind == TCC_ABI_LOC_STACK && arg_desc(args[a]).alignment > 16)
-      over_align = 1;
+    if (locs[a].kind == TCC_ABI_LOC_STACK)
+    {
+      const uint32_t align = arg_desc(args[a]).alignment;
+      if (align > 16 && align > over_align)
+        over_align = align;
+    }
   int below, tmp_base;
   if (over_align)
   {
     below = area;
     tmp_base = below + 8 * npushed + 8;
     emit_mov_rr(SCR0, TREG_RSP, 1);
-    emit_rsp_adjust(-(tmp_base + 8 * ntmp + 31));
-    emit_alu_imm(4, TREG_RSP, -32, 1); /* and rsp, -32 */
+    emit_rsp_adjust(-(tmp_base + 8 * ntmp + (int)(over_align - 1)));
+    emit_alu_imm(4, TREG_RSP, -(int32_t)over_align, 1); /* and rsp, -over_align */
     for (int k = 0; k < npushed; k++)
     {
       emit_load_mem(SCR1, SCR0, 8 * k, 8, 0, 1);

@@ -2690,6 +2690,16 @@ TEST_FILES = [
     ("1025_bitint_width_then_unsigned.c", 0),
     ("1026_block_copy_init_jump_target.c", 0),
     ("1027_bounds_iv_entry_copy_redef.c", 0),
+    ("1028_acf_addrtaken_var.c", 0),
+    ("1029_addr_reassoc_block_end.c", 0),
+    ("1030_arm_add_imm_barrel_shift.c", 0),
+    ("1031_arm_param_lval_shl.c", 0),
+    ("1032_args_parser_group_c.c", 0),
+    ("1033_aligned_param_alignof.c", 0),
+    ("1034_asm_clobber_concat.c", 0),
+    ("1035_asm_constraint_star_hash.c", 0),
+    ("1036_apply_args_hard_float.c", 0),
+    ("1037_abi_arg_align256.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -2700,6 +2710,7 @@ TEST_FILE_DEFINES = {
 
 # Per-test extra compiler flags (the dialect a test is written in), added to the -O level
 TEST_FILE_CFLAGS = {
+    "1032_args_parser_group_c.c": "-Wl,--start-group,--end-group",
     "bug_c23_va_start_one_arg.c": "-std=c23",
 }
 
@@ -3237,6 +3248,8 @@ HARD_FLOAT_TEST_FILES = [
     ("fp_hard_complex_exec.c", 1),
     ("fp_hard_vfp_no_backfill_exec.c", 1),
     ("bug_hardfloat_call_arg_float_staged.c", 0),
+    ("1036_apply_args_hard_float.c", 0),
+    ("1037_abi_arg_align256.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

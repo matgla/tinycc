@@ -538,7 +538,12 @@ redo:
       goto cleanup_early;
     }
 
-    if (s->nb_files == 0)
+    int real_files = 0;
+    for (int i = 0; i < s->nb_files; ++i)
+      if (!(s->files[i]->type & (AFF_GROUP_START | AFF_GROUP_END)))
+        ++real_files;
+
+    if (real_files == 0)
     {
       tcc_error_noabort("no input files");
     }
@@ -555,7 +560,7 @@ redo:
     {
       if (s->nb_libraries)
         tcc_error_noabort("cannot specify libraries with -c");
-      else if (s->nb_files > 1 && s->outfile)
+      else if (real_files > 1 && s->outfile)
         tcc_error_noabort("cannot specify output file with -c many files");
     }
     if (s->nb_errors)
@@ -593,6 +598,12 @@ redo:
   do
   {
     struct filespec *f = s->files[n];
+
+    if (f->type & (AFF_GROUP_START | AFF_GROUP_END))
+    {
+      if (s->output_type == TCC_OUTPUT_OBJ && !s->option_r)
+        continue;
+    }
 
     if (f->type & AFF_GROUP_START)
     {
@@ -695,7 +706,7 @@ redo:
         first_file = f->name;
       ret = tcc_add_file(s, f->name);
     }
-  } while (++n < s->nb_files && 0 == ret && (s->output_type != TCC_OUTPUT_OBJ || s->option_r));
+  } while (++n < s->nb_files && 0 == ret && (s->output_type != TCC_OUTPUT_OBJ || s->option_r || !first_file));
 
   if (s->do_bench)
     end_time = tcc_getclock_ms();

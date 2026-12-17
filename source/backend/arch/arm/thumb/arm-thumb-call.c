@@ -5700,8 +5700,14 @@ ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand
     ot_check_mov_reg(R_IP, fn_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
   }
 
-  /* Step 3: Restore r0-r3 from the args block.
-   * Layout: [+0]=stack_args_ptr, [+4]=r0, [+8]=r1, [+12]=r2, [+16]=r3. */
+  /* Step 3: Under hard-float, restore s0-s15 from [+20..+83] using R0 as
+   * temporary base before overwriting r0-r3 with the saved core args.
+   * Layout: [+0]=stack_args_ptr, [+4]=r0..[+16]=r3, [+20..+83]=s0-s15. */
+  if (tcc_state->float_abi == ARM_HARD_FLOAT)
+  {
+    ot_check(th_add_imm(R0, args_reg, 20, flags_safe(), ENFORCE_ENCODING_NONE));
+    ot_check(th_vldmstm(1 /* load */, 0 /* IA */, R0, 0, 0xFFFFu, 0));
+  }
   ot_check_ldr_imm(R0, args_reg, 4, 6, ENFORCE_ENCODING_NONE);
   ot_check_ldr_imm(R1, args_reg, 8, 6, ENFORCE_ENCODING_NONE);
   ot_check_ldr_imm(R2, args_reg, 12, 6, ENFORCE_ENCODING_NONE);

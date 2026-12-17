@@ -128,12 +128,13 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       tcc_state->func_save_apply_args = 1;
       tcc_state->force_frame_pointer = 1;
 
-      /* ARM: 20 bytes [stack_args_ptr, r0, r1, r2, r3]; x86_64: 120 bytes
-       * [stack_args_ptr, rdi rsi rdx rcx r8 r9, xmm0-7 low halves] */
+      /* ARM: 20 bytes [stack_args_ptr, r0, r1, r2, r3], plus 64 bytes for
+       * s0-s15 under hard-float; x86_64: 120 bytes [stack_args_ptr,
+       * rdi rsi rdx rcx r8 r9, xmm0-7 low halves] */
 #ifdef TCC_TARGET_X86_64
       loc = (loc - 120) & ~7;
 #else
-      loc = (loc - 20) & ~3;
+      loc = tcc_state->float_abi == ARM_HARD_FLOAT ? (loc - 84) & ~7 : (loc - 20) & ~3;
 #endif
       tcc_state->apply_args_offset = loc;
 

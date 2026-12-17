@@ -3085,10 +3085,7 @@ ST_FUNC void asm_instr(void)
               break;
             if (tok == ')')
               break;
-            if (tok != TOK_STR)
-              expect("string constant");
-            asm_clobber(clobber_regs, tokc.str.data);
-            next();
+            asm_clobber(clobber_regs, parse_mult_str("string constant")->data);
             if (tok == ',')
             {
               next();

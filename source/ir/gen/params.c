@@ -200,9 +200,9 @@ void tcc_ir_param_abi_desc(CType *type, TCCAbiArgDesc *desc)
     /* Use AAPCS natural alignment (based on member types) for register
      * double-word alignment rule (even-register requirement). */
 #ifdef TCC_TARGET_X86_64
-    /* SysV: the declared alignment (an aligned(32) struct's stack slot is
-     * 32-aligned), as the caller's x86_64-gen.c arg_desc has it */
-    desc->alignment = (uint8_t)align;
+    /* SysV: the declared alignment (an aligned(256) struct's stack slot is
+     * 256-aligned), as the caller's x86_64-gen.c arg_desc has it */
+    desc->alignment = (uint32_t)align;
 #else
     int aapcs_align = ctype_aapcs_alignment(type);
     int arg_align = aapcs_align < align ? aapcs_align : align;
@@ -228,19 +228,19 @@ void tcc_ir_param_abi_desc(CType *type, TCCAbiArgDesc *desc)
      * arrays of two elements): complex float = 8 bytes, complex double = 16 bytes. */
     desc->kind = TCC_ABI_ARG_STRUCT_BYVAL;
     desc->size = (uint32_t)size;
-    desc->alignment = (uint8_t)align;
+    desc->alignment = (uint32_t)align;
   }
   else if (tcc_ir_type_is_64bit(type->t))
   {
     desc->kind = TCC_ABI_ARG_SCALAR64;
     desc->size = 8;
-    desc->alignment = (uint8_t)align;
+    desc->alignment = (uint32_t)align;
   }
   else
   {
     desc->kind = TCC_ABI_ARG_SCALAR32;
     desc->size = 4;
-    desc->alignment = (uint8_t)align;
+    desc->alignment = (uint32_t)align;
   }
 
   /* Scalar float/double only: complex is passed as a composite (see above), so
@@ -469,7 +469,8 @@ void tcc_ir_params_process_struct(TCCIRState *ir, Sym *sym, CType *type, int siz
     int v = sym->v & ~SYM_FIELD;
     if (!v)
       v = anon_sym++;
-    sym_push(v, type, VT_LVAL | VT_LOCAL, struct_slot);
+    Sym *ps = sym_push(v, type, VT_LVAL | VT_LOCAL, struct_slot);
+    ps->a.aligned = sym->a.aligned;
     return;
   }
 #endif
@@ -514,7 +515,8 @@ void tcc_ir_params_process_struct(TCCIRState *ir, Sym *sym, CType *type, int siz
       int v = sym->v & ~SYM_FIELD;
       if (!v)
         v = anon_sym++;
-      sym_push(v, type, flags, addr);
+      Sym *ps = sym_push(v, type, flags, addr);
+      ps->a.aligned = sym->a.aligned;
     }
     if (pf_cur)
       *pf_cur = (IRParamForm){.kind = IR_PF_HOME, .reg_base = (int8_t)loc_info->reg_base, .off = struct_slot,
@@ -557,7 +559,8 @@ void tcc_ir_params_process_struct(TCCIRState *ir, Sym *sym, CType *type, int siz
     int v = sym->v & ~SYM_FIELD;
     if (!v)
       v = anon_sym++;
-    sym_push(v, type, VT_LVAL | VT_LOCAL, struct_slot);
+    Sym *ps = sym_push(v, type, VT_LVAL | VT_LOCAL, struct_slot);
+    ps->a.aligned = sym->a.aligned;
     return;
   }
 
@@ -577,6 +580,7 @@ void tcc_ir_params_process_struct(TCCIRState *ir, Sym *sym, CType *type, int siz
     if (!v)
       v = anon_sym++;
     Sym *ps = sym_push(v, type, VT_PARAM | VT_LVAL | VT_LOCAL, loc_info->reg_base * 4);
+    ps->a.aligned = sym->a.aligned;
     params_mark_stack(ir, ps);
     if (pf_cur && ps->vreg >= 0)
       *pf_cur = (IRParamForm){.kind = IR_PF_MEM, .vreg = ps->vreg, .off = loc_info->reg_base * 4};
@@ -660,7 +664,8 @@ void tcc_ir_params_process_struct(TCCIRState *ir, Sym *sym, CType *type, int siz
       int v = sym->v & ~SYM_FIELD;
       if (!v)
         v = anon_sym++;
-      sym_push(v, type, flags, addr);
+      Sym *ps = sym_push(v, type, flags, addr);
+      ps->a.aligned = sym->a.aligned;
     }
     if (pf_cur)
       *pf_cur = (IRParamForm){.kind = IR_PF_HOME,
@@ -680,6 +685,7 @@ void tcc_ir_params_process_struct(TCCIRState *ir, Sym *sym, CType *type, int siz
     if (!v)
       v = anon_sym++;
     Sym *ps = sym_push(v, type, flags, addr);
+    ps->a.aligned = sym->a.aligned;
     params_mark_stack(ir, ps);
     /* A hard-float HFA here went to the stack because the VFP bank was full,
      * which leaves the core registers alone (see params_mark_stack). */
@@ -733,6 +739,7 @@ void tcc_ir_params_process_scalar(TCCIRState *ir, Sym *sym, CType *type, TCCAbiA
     v = anon_sym++;
   Sym *ps = sym_push(v, &pushed_type, flags, addr);
   ps->a.param_array = sym->a.param_array; /* -Wsizeof-array-argument */
+  ps->a.aligned = sym->a.aligned;
   if (loc_info->kind == TCC_ABI_LOC_STACK)
     params_mark_stack(ir, ps);
   if (pf_cur && ps->vreg >= 0 && !variadic)
