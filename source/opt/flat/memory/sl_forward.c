@@ -3944,7 +3944,8 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
       int addr_var_overwritten =
           (dest_vr >= 0 &&
            (TCCIR_DECODE_VREG_TYPE(dest_vr) == TCCIR_VREG_TYPE_VAR ||
-            TCCIR_DECODE_VREG_TYPE(dest_vr) == TCCIR_VREG_TYPE_PARAM));
+            TCCIR_DECODE_VREG_TYPE(dest_vr) == TCCIR_VREG_TYPE_PARAM)) ||
+          VR_IS_TEMP_LOCAL(dest_vr);
 
       for (j = 0; j < entry_count; j++)
       {

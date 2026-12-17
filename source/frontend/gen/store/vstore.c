@@ -69,11 +69,17 @@ static int vstore_dst_may_alias(const SValue *dst)
 {
   if ((dst->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_LOCAL | VT_LVAL))
     return 1;
-  if (dst->vr < 0)
-    return 1;
   if (dst->volatile_access || (dst->type.t & VT_VOLATILE) || type_has_volatile((CType *)&dst->type, 0))
     return 1;
-  if (dst->sym && dst->sym->a.addrtaken)
+  if (dst->sym)
+  {
+    if (dst->sym->a.addrtaken)
+      return 1;
+    if (dst->vr >= 0 && tcc_state->ir && tcc_ir_vreg_flag_addrtaken_get(tcc_state->ir, dst->vr))
+      return 1;
+    return 0;
+  }
+  if (dst->vr < 0)
     return 1;
   if (tcc_state->ir && tcc_ir_vreg_flag_addrtaken_get(tcc_state->ir, dst->vr))
     return 1;

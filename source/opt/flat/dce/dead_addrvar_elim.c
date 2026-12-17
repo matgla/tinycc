@@ -95,8 +95,8 @@ int tcc_ir_opt_dead_addrvar_elim(TCCIRState *ir)
      * whose LEA was just deleted -- through whatever register the allocator
      * gave it (Zig's meta.eql zeroed a u64 local with a memset lowered to two
      * STORE_INDEXEDs, and wrote the zeros through its caller's r4 and r5). */
-    if ((q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED) && dvr >= 0 &&
-        TCCIR_DECODE_VREG_TYPE(dvr) == TCCIR_VREG_TYPE_TEMP && !irop_dest_defines_vreg(d) &&
+    if (((q->op == TCCIR_OP_STORE && !irop_dest_defines_vreg(d)) || q->op == TCCIR_OP_STORE_INDEXED) &&
+        dvr >= 0 && TCCIR_DECODE_VREG_TYPE(dvr) == TCCIR_VREG_TYPE_TEMP &&
         dav_node_dead(fp, ir_opt_frame_ptr_node(fp, dvr)))
     {
       q->op = TCCIR_OP_NOP;
