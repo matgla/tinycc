@@ -2,7 +2,7 @@
 
 ## `dce_dead_stackloc_stores`
 
-- hash: 0658fb4121
+- hash: ee3aed3a23
 - status: draft
 - report: none
 - by: claude-sonnet-5-5 and claude-opus-5-5 (second reading), 2026-12-03

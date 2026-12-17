@@ -138,17 +138,14 @@ static int gs_resolve_global_base(IRSSAOptCtx *ctx, int32_t vr,
 }
 
 
-/* 2 = exact ref, 1 = whole global (sym only), 0 = not a global, -1 = may alias any global. */
-static int gs_classify_read_op(IRSSAOptCtx *ctx, IROperand s, GsRef *r)
+static int gs_classify_direct_op(IRSSAOptCtx *ctx, IROperand op, GsRef *r)
 {
-  if (!s.is_lval)
-    return 0;
   TCCIRState *ir = ctx->ir;
-  if (irop_is_sym(s)) {
-    IRPoolSymref *sr = irop_get_symref_ex(ir, s);
+  if (irop_is_sym(op)) {
+    IRPoolSymref *sr = irop_get_symref_ex(ir, op);
     if (!sr || !sr->sym)
       return -1;
-    int w = sl_store_byte_width(irop_get_btype(s));
+    int w = sl_store_byte_width(irop_get_btype(op));
     if (w == 0)
       return -1;
     r->sym = sr->sym;
@@ -157,17 +154,17 @@ static int gs_classify_read_op(IRSSAOptCtx *ctx, IROperand s, GsRef *r)
     gs_ref_locate(r);
     return 2;
   }
-  if (irop_get_tag(s) == IROP_TAG_STACKOFF)
+  if (irop_get_tag(op) == IROP_TAG_STACKOFF)
     return 0;
-  if (irop_get_tag(s) == IROP_TAG_VREG) {
-    int32_t sv = irop_get_vreg(s);
-    if (sv >= 0 && TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP) {
-      if (ssa_opt_resolve_lea_stackloc(ctx, sv) != INT_MIN)
+  if (irop_get_tag(op) == IROP_TAG_VREG) {
+    int32_t vr = irop_get_vreg(op);
+    if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP) {
+      if (ssa_opt_resolve_lea_stackloc(ctx, vr) != INT_MIN)
         return 0;
       const Sym *gs;
       int64_t go;
-      if (gs_resolve_global_base(ctx, sv, &gs, &go)) {
-        int w = sl_store_byte_width(irop_get_btype(s));
+      if (gs_resolve_global_base(ctx, vr, &gs, &go)) {
+        int w = sl_store_byte_width(irop_get_btype(op));
         if (w == 0)
           return -1;
         r->sym = gs;
@@ -180,6 +177,14 @@ static int gs_classify_read_op(IRSSAOptCtx *ctx, IROperand s, GsRef *r)
     return -1;
   }
   return -1;
+}
+
+/* 2 = exact ref, 1 = whole global (sym only), 0 = not a global, -1 = may alias any global. */
+static int gs_classify_read_op(IRSSAOptCtx *ctx, IROperand s, GsRef *r)
+{
+  if (!s.is_lval)
+    return 0;
+  return gs_classify_direct_op(ctx, s, r);
 }
 
 static int gs_classify_indexed(IRSSAOptCtx *ctx, const IRQuadCompact *q,
@@ -236,42 +241,31 @@ static int gs_classify_store(IRSSAOptCtx *ctx, const IRQuadCompact *q, GsRef *r)
     return 0;
   if (tcc_ir_access_is_volatile(ir, dest))
     return -1;
-  if (irop_is_sym(dest)) {
-    IRPoolSymref *sr = irop_get_symref_ex(ir, dest);
-    if (!sr || !sr->sym)
-      return -1;
-    int w = sl_store_byte_width(irop_get_btype(dest));
-    if (w == 0)
-      return -1;
-    r->sym = sr->sym;
-    r->off = sr->addend;
-    r->width = w;
-    gs_ref_locate(r);
-    return 2;
+  return gs_classify_direct_op(ctx, dest, r);
+}
+
+#define GS_PEND_MAX 32
+typedef struct { int idx; GsRef ref; } GsPending;
+
+static int gs_evict_for_read(GsPending *pending, int *npending,
+                             int k, const GsRef *r)
+{
+  if (k == -1)
+    return 1;
+  if (k == 1) {
+    for (int p = 0; p < *npending;)
+      if (gs_may_be_same_object(&pending[p].ref, r))
+        pending[p] = pending[--(*npending)];
+      else
+        p++;
+  } else if (k == 2) {
+    for (int p = 0; p < *npending;)
+      if (gs_overlaps(&pending[p].ref, r))
+        pending[p] = pending[--(*npending)];
+      else
+        p++;
   }
-  if (irop_get_tag(dest) == IROP_TAG_STACKOFF)
-    return 0;
-  if (irop_get_tag(dest) == IROP_TAG_VREG) {
-    int32_t dv = irop_get_vreg(dest);
-    if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP) {
-      if (ssa_opt_resolve_lea_stackloc(ctx, dv) != INT_MIN)
-        return 0;
-      const Sym *gs;
-      int64_t go;
-      if (gs_resolve_global_base(ctx, dv, &gs, &go)) {
-        int w = sl_store_byte_width(irop_get_btype(dest));
-        if (w == 0)
-          return -1;
-        r->sym = gs;
-        r->off = go;
-        r->width = w;
-        gs_ref_locate(r);
-        return 2;
-      }
-    }
-    return -1;
-  }
-  return -1;
+  return 0;
 }
 
 int dce_dead_global_stores(IRSSAOptCtx *ctx)
@@ -282,9 +276,6 @@ int dce_dead_global_stores(IRSSAOptCtx *ctx)
 
   if (!cfg || cfg->num_blocks == 0)
     return 0;
-
-#define GS_PEND_MAX 32
-  typedef struct { int idx; GsRef ref; } GsPending;
 
   for (int b = 0; b < cfg->num_blocks; b++) {
     IRBasicBlock *bb = &cfg->blocks[b];
@@ -301,54 +292,19 @@ int dce_dead_global_stores(IRSSAOptCtx *ctx)
 
       /* STOREs are scanned too: the stored value may itself be a global deref. */
       if (!ssa_opt_has_side_effects(q->op) || is_store) {
-        for (int side = 0; side < 3 && !flush; side++) {
-          IROperand s;
-          if (side == 0 && irop_config[q->op].has_src1)
-            s = tcc_ir_op_get_src1(ir, q);
-          else if (side == 1 && irop_config[q->op].has_src2)
-            s = tcc_ir_op_get_src2(ir, q);
-          else if (side == 2 && q->op == TCCIR_OP_MLA)
-            s = tcc_ir_op_get_accum(ir, q);
-          else
-            continue;
+        IROperand src_ops[3];
+        int nops = dce_collect_src_ops(ir, q, src_ops);
+        for (int oi = 0; oi < nops && !flush; oi++) {
           GsRef r;
-          int k = gs_classify_read_op(ctx, s, &r);
-          if (k == -1)
-            flush = 1;
-          else if (k == 1) {
-            for (int p = 0; p < npending;)
-              if (gs_may_be_same_object(&pending[p].ref, &r))
-                pending[p] = pending[--npending];
-              else
-                p++;
-          } else if (k == 2) {
-            for (int p = 0; p < npending;)
-              if (gs_overlaps(&pending[p].ref, &r))
-                pending[p] = pending[--npending];
-              else
-                p++;
-          }
+          int k = gs_classify_read_op(ctx, src_ops[oi], &r);
+          flush = gs_evict_for_read(pending, &npending, k, &r);
         }
         if (!flush &&
             (q->op == TCCIR_OP_LOAD_INDEXED || q->op == TCCIR_OP_LOAD_POSTINC)) {
           int w = sl_store_byte_width(tcc_ir_op_dest_btype(ir, q));
           GsRef r;
           int k = gs_classify_indexed(ctx, q, SSA_OPT_INDIRECT_SRC1, w, &r);
-          if (k == -1)
-            flush = 1;
-          else if (k == 1) {
-            for (int p = 0; p < npending;)
-              if (gs_may_be_same_object(&pending[p].ref, &r))
-                pending[p] = pending[--npending];
-              else
-                p++;
-          } else if (k == 2) {
-            for (int p = 0; p < npending;)
-              if (gs_overlaps(&pending[p].ref, &r))
-                pending[p] = pending[--npending];
-              else
-                p++;
-          }
+          flush = gs_evict_for_read(pending, &npending, k, &r);
         }
       }
 

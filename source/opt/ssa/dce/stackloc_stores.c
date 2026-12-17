@@ -138,28 +138,22 @@ int dce_dead_stackloc_stores(IRSSAOptCtx *ctx)
         continue;
     }
 
-    if (irop_config[q->op].has_src1) {
-      IROperand s = tcc_ir_op_get_src1(ir, q);
-      if (sl_is_anon_stackloc(s) && !s.is_lval) {
+    IROperand src_ops[3];
+    int nops = dce_collect_src_ops(ir, q, src_ops);
+    for (int oi = 0; oi < nops; oi++) {
+      IROperand s = src_ops[oi];
+      if (oi == 0 && irop_config[q->op].has_src1 &&
+          sl_is_anon_stackloc(s) && !s.is_lval) {
         /* Addr[StackLoc] into a dead TEMP never escapes, so it marks nothing. */
         if (irop_config[q->op].has_dest) {
           int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
           if (dvr >= 0 &&
               TCCIR_DECODE_VREG_TYPE(dvr) == TCCIR_VREG_TYPE_TEMP &&
               !sl_temp_has_live_uses(ctx, dvr))
-            goto skip_src1;
+            continue;
         }
       }
       sl_mark_op(ir, sl_read, s, min_off, max_off);
-    skip_src1:;
-    }
-    if (irop_config[q->op].has_src2) {
-      IROperand s = tcc_ir_op_get_src2(ir, q);
-      sl_mark_op(ir, sl_read, s, min_off, max_off);
-    }
-    if (q->op == TCCIR_OP_MLA) {
-      IROperand a = tcc_ir_op_get_accum(ir, q);
-      sl_mark_op(ir, sl_read, a, min_off, max_off);
     }
   }
 

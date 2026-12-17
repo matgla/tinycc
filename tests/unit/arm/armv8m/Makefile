@@ -221,7 +221,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/loop/loop_relayout.c \
 	$(TOP)/source/opt/flat/loop/seq_guard_elim.c \
 	$(TOP)/source/opt/flat/loop/bounds_iv.c \
-	$(TOP)/source/opt/flat/loop/decrement_to_zero.c \
 	$(TOP)/source/opt/flat/loop/decrement_carry.c \
 	$(TOP)/source/opt/flat/loop/vectorize.c \
 	$(TOP)/source/opt/flat/loop/reroll.c \
@@ -377,13 +376,7 @@ UT_COVERAGE_ONLY_SRCS := \
 	$(TOP)/source/opt/ssa/scalar/cmp_offset_fold.c \
 	$(TOP)/source/opt/ssa/scalar/tmp_block_const.c \
 	$(TOP)/source/opt/ssa/scalar/cprop.c \
-	$(TOP)/source/opt/ssa/dce/temp_worklist.c \
-	$(TOP)/source/opt/ssa/dce/unreachable.c \
-	$(TOP)/source/opt/ssa/dce/dead_var_stores.c \
 	$(TOP)/source/opt/ssa/dce/stackloc_stores.c \
-	$(TOP)/source/opt/ssa/dce/dce_common.c \
-	$(TOP)/source/opt/ssa/dce/orphan_params.c \
-	$(TOP)/source/opt/ssa/dce/ret_path_frame_store.c \
 	$(TOP)/source/opt/ssa/dce/dead_phi_cycles.c \
 	$(TOP)/source/opt/ssa/dce/dead_overwrite_stores.c \
 	$(TOP)/source/opt/ssa/dce/dead_global_stores.c \
@@ -1504,13 +1497,7 @@ UT11_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/engine/stack_resolve.c \
 	$(TOP)/source/opt/ssa/engine/driver.c \
 	$(TOP)/source/opt/ssa/scalar/cprop.c \
-	$(TOP)/source/opt/ssa/dce/temp_worklist.c \
-	$(TOP)/source/opt/ssa/dce/unreachable.c \
-	$(TOP)/source/opt/ssa/dce/dead_var_stores.c \
 	$(TOP)/source/opt/ssa/dce/stackloc_stores.c \
-	$(TOP)/source/opt/ssa/dce/dce_common.c \
-	$(TOP)/source/opt/ssa/dce/orphan_params.c \
-	$(TOP)/source/opt/ssa/dce/ret_path_frame_store.c \
 	$(TOP)/source/opt/ssa/dce/dead_phi_cycles.c \
 	$(TOP)/source/opt/ssa/dce/dead_overwrite_stores.c \
 	$(TOP)/source/opt/ssa/dce/dead_global_stores.c \

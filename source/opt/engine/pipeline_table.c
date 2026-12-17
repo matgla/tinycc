@@ -13,7 +13,6 @@
 #include "ir.h"
 #include "opt_pipeline.h"
 #include "opt/flat/self_arith.h"
-#include "opt/flat/self_copy.h"
 #include "opt/flat/var_tmp_fwd.h"
 #include "opt_xform.h"
 #include "const_string_fold.h"
@@ -134,7 +133,6 @@ static const IROptPass propagation_passes[] = {
    * threshold) and before sl_forward/fusion so they see the expanded
    * loads/stores.  Inserts instructions -> ALL. */
   PASS("mem_inline", tcc_ir_opt_mem_inline),
-  PASS_GATED_CTX("self_copy_elim", tcc_ir_opt_self_copy_elim_ex, FLAG(opt_const_prop)),
   PASS_GATED("value_tracking", tcc_ir_opt_value_tracking, FLAG(opt_const_prop)),
   PASS_GATED("cmp_expr_fold", tcc_ir_opt_cmp_expr_fold, FLAG(opt_const_prop)),
   PASS_GATED("switch_collapse", tcc_ir_opt_switch_collapse, FLAG(opt_const_prop)),

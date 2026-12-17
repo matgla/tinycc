@@ -238,7 +238,6 @@ int ssa_opt_addr_reassoc(IRSSAOptCtx *ctx);
  * right after ssa_opt_loop_unroll.  Gated -O1+ (matches ssa:loop_rotate, the
  * shape provider).  See docs/plan_legacy_loop_decrement_to_zero_ssa.md. */
 /* Decrement-to-zero (ssa:decrement_to_zero). */
-int ssa_opt_decrement_to_zero(struct TCCIRState *ir);
 int ssa_opt_decrement_to_zero_ssa(IRSSAOptCtx *ctx);
 
 /* Decrement-to-carry (ssa:decrement_to_carry).  The `for (; n >= K; n -= K)`
@@ -249,10 +248,9 @@ int ssa_opt_decrement_to_zero_ssa(IRSSAOptCtx *ctx);
  * the codegen CMP skip then elides (`subs; bcs` latch, `subs; bcc` guard, one
  * instruction per latch less than `subs; cmp; bcs`).  The counter must be
  * read nowhere else and dead at every exit (the body sees it one K lower).
- * Dominance-verified outermost natural loops via the engine dtc_try_region.
- * Flat IR, right after ssa_opt_decrement_to_zero.  Gated -O1+; knob
+ * Dominance-verified outermost natural loops via dtc_try_region_cfg.
+ * Runs right after SSA construction, gated -O1+; knob
  * TCC_DISABLE_PASS=ssa:decrement_to_carry. */
-int ssa_opt_decrement_to_carry(struct TCCIRState *ir);
 int ssa_opt_decrement_to_carry_cfg(struct TCCIRState *ir, struct IRCFG *cfg);
 
 /* Bottom-testing for the `while`-shaped loops rotation cannot match
