@@ -94,14 +94,13 @@ OPT_GEN_FLAT(indexed_chain, TCCIR_OP_LOAD_INDEXED)
   return 1;
 }
 
-const IROptGen fusion_chain_gens[] = {
-    {TCCIR_OP_LOAD_INDEXED, opt_dsl_dispatch_indexed_chain_flat, "indexed_chain_load", 1},
-    {TCCIR_OP_STORE_INDEXED, opt_dsl_dispatch_indexed_chain_flat, "indexed_chain_store", 1},
-};
-
-const int fusion_chain_gens_count = sizeof(fusion_chain_gens) / sizeof(fusion_chain_gens[0]);
-
 int tcc_ir_opt_gens_chain_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, fusion_chain_gens, fusion_chain_gens_count);
+  tcc_ir_opt_ctx_require_du(ctx);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_LOAD_INDEXED:
+    case TCCIR_OP_STORE_INDEXED:
+      _comb_changes += opt_dsl_dispatch_indexed_chain_flat(ctx, i);
+      break;
+  );
 }

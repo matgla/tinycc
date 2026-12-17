@@ -180,15 +180,14 @@ OPT_GEN_FLAT(disp, TCCIR_OP_LOAD)
   return 1;
 }
 
-const IROptGen fusion_disp_gens[] = {
-    {TCCIR_OP_LOAD, opt_dsl_dispatch_disp_flat, "disp_load_fusion", 1},
-    {TCCIR_OP_STORE, opt_dsl_dispatch_disp_flat, "disp_store_fusion", 1},
-    {TCCIR_OP_ASSIGN, opt_dsl_dispatch_disp_flat, "disp_assign_fusion", 1},
-};
-
-const int fusion_disp_gens_count = sizeof(fusion_disp_gens) / sizeof(fusion_disp_gens[0]);
-
 int tcc_ir_opt_gens_disp_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, fusion_disp_gens, fusion_disp_gens_count);
+  tcc_ir_opt_ctx_require_du(ctx);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_LOAD:
+    case TCCIR_OP_STORE:
+    case TCCIR_OP_ASSIGN:
+      _comb_changes += opt_dsl_dispatch_disp_flat(ctx, i);
+      break;
+  );
 }

@@ -12,6 +12,5 @@
 
 #include "opt_engine.h"
 
-extern const IROptGen call_result_gens[];
-extern const int call_result_gens_count;
+int tcc_ir_opt_call_result_ex(struct IROptCtx *ctx);
 

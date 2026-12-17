@@ -58,12 +58,9 @@ int tcc_ir_opt_noreturn_call_epilogue_suppress(TCCIRState *ir)
 
   /* Last live op must be a noreturn FUNCCALL (trailing CALLSEQ_END ignored). */
   int last_idx = -1;
-  for (int i = n - 1; i >= 0; i--)
+  IR_FOR_EACH_INSTR_RANGE_REV(ir, i, n - 1, 0)
   {
-    int op = ir->compact_instructions[i].op;
-    if (op == TCCIR_OP_NOP)
-      continue;
-    if (op == TCCIR_OP_CALLSEQ_END)
+    if (ir->compact_instructions[i].op == TCCIR_OP_CALLSEQ_END)
       continue; /* trailing frame cleanup */
     last_idx = i;
     break;

@@ -12,8 +12,5 @@
 
 #include "opt_engine.h"
 
-extern const IROptGen fusion_chain_gens[];
-extern const int fusion_chain_gens_count;
-
 int tcc_ir_opt_gens_chain_ex(struct IROptCtx *ctx);
 

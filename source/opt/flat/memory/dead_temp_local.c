@@ -40,10 +40,8 @@ int tcc_ir_opt_dead_temp_local_elim(TCCIRState *ir)
     return 0;
   int changes = 0;
   /* Reverse order: NOP'ing the last write clears the forward window for earlier writes. */
-  for (int i = n - 1; i >= 0; i--) {
+  IR_FOR_EACH_INSTR_RANGE_REV(ir, i, n - 1, 0) {
     IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP)
-      continue;
     /* Calls (and their PARAMs) are eliminated by a separate pass; skip here. */
     if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID)
       continue;

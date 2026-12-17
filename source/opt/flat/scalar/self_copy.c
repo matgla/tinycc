@@ -66,12 +66,15 @@ OPT_GEN_FLAT(self_copy_elim, TCCIR_OP_FUNCCALLVAL)
   return 1;
 }
 
-const IROptGen self_copy_gens[] = {
-    OPT_GEN_ENTRY_FLAT(self_copy_elim, TCCIR_OP_FUNCCALLVAL),
-    OPT_GEN_ENTRY_FLAT(self_copy_elim, TCCIR_OP_FUNCCALLVOID),
-};
-
-const int self_copy_gens_count = sizeof(self_copy_gens) / sizeof(self_copy_gens[0]);
+static int self_copy_walk(IROptCtx *ctx)
+{
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_FUNCCALLVAL:
+    case TCCIR_OP_FUNCCALLVOID:
+      _comb_changes += opt_dsl_dispatch_self_copy_elim_flat(ctx, i);
+      break;
+  );
+}
 
 /* Every memcpy/memmove call compares its two pointers as expressions, and
  * each comparison asks for single defs and reaching defs: counts built once
@@ -79,7 +82,7 @@ const int self_copy_gens_count = sizeof(self_copy_gens) / sizeof(self_copy_gens[
 int tcc_ir_opt_self_copy_elim_ex(IROptCtx *ctx)
 {
   int vidx = tcc_ir_vreg_index_open(ctx->ir);
-  int changes = tcc_ir_opt_run_gens(ctx, self_copy_gens, self_copy_gens_count);
+  int changes = self_copy_walk(ctx);
   tcc_ir_vreg_index_close(ctx->ir, vidx);
   return changes;
 }

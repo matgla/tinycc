@@ -12,6 +12,5 @@
 
 #include "opt_engine.h"
 
-extern const IROptGen bool_gens[];
-extern const int bool_gens_count;
+int tcc_ir_opt_bool_fold_ex(struct IROptCtx *ctx);
 

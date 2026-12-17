@@ -12,8 +12,5 @@
 
 #include "opt_engine.h"
 
-extern const IROptGen narrow_store_gens[];
-extern const int narrow_store_gens_count;
-
 int tcc_ir_opt_narrow_store_value_btype(struct TCCIRState *ir);
 

@@ -16,6 +16,7 @@
 
 #include <stdint.h>
 #include "opt_du.h"
+#include "opt_walk.h"
 
 struct TCCIRState;
 struct IRLoops;
