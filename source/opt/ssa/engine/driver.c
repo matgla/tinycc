@@ -59,6 +59,12 @@ void tcc_ir_opt_run_ssa_pipeline(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
       tcc_ir_dump_after_pass(ir, "ssa:sym_loads");
   }
 
+  if (TCC_OPT(tcc_state, optimize) >= 1 &&
+      !tcc_ir_opt_pass_disabled("ssa:decrement_to_carry")) {
+    if (ssa_opt_decrement_to_carry_cfg(ir, cfg) > 0)
+      tcc_ir_dump_after_pass(ir, "ssa:decrement_to_carry");
+  }
+
   /* Memory-SSA (opt-in via TCC_MEM_SSA_FWD / TCC_MEM_SSA_DUMP / TCC_MEM_SSA). */
   {
     const int do_fwd = ssa_opt_mem_ssa_fwd();

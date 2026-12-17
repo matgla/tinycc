@@ -304,8 +304,8 @@ static DtcAudit dtc_audit_counter(TCCIRState *ir, IRCFG *cfg, const uint8_t *mem
  * `V <-- V ADD #K` at a block every way out passes through can undo the shift
  * (dtc_audit_counter, dtc_try_region's counter audit).
  * Returns 1 if rewritten. */
-int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
-                   int start, int end, int header_idx)
+int dtc_try_region_cfg(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
+                       int start, int end, int header_idx, int update_cfg)
 {
   int n = ir->next_instruction_index;
 
@@ -459,14 +459,25 @@ int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
   IROperand sub_dest = tcc_ir_op_get_dest(ir, latch_sub);
   IROperand sub_src1 = tcc_ir_op_get_src1(ir, latch_sub);
   IROperand sub_src2 = tcc_ir_op_get_src2(ir, latch_sub);
+  int c_blk = (update_cfg && cfg) ? cfg->instr_to_block[c] : -1;
+  int g_blk = (update_cfg && cfg) ? cfg->instr_to_block[guard_jmpif] : -1;
   ir->compact_instructions[s].op = TCCIR_OP_NOP;
   tcc_ir_pool_ensure(ir, exit_idx >= 0 ? 9 : 6);
   /* Latch SUB moves after the latch CMP. */
   if (insert_instr_at(ir, c + 1, TCCIR_OP_SUB, sub_dest, sub_src1, sub_src2) < 0)
     return 0;
+  if (c_blk >= 0)
+    tcc_ir_cfg_note_insert_in_block(cfg, c + 1, c_blk);
   /* Guard gains the same pre-decrement between its CMP and JUMPIF. */
   if (insert_instr_at(ir, guard_jmpif, TCCIR_OP_SUB, sub_dest, sub_src1, sub_src2) < 0)
     return 0;
+  if (g_blk >= 0)
+  {
+    if (guard_jmpif == cfg->blocks[g_blk].start_idx)
+      tcc_ir_cfg_note_insert(cfg, guard_jmpif);
+    else
+      tcc_ir_cfg_note_insert_in_block(cfg, guard_jmpif, g_blk);
+  }
   /* Counter read after the loop: restore the source exit value (+K) at the
    * common exit, before the first reader.  The guard JUMPIF sits one below its
    * SUB insert; its target was kept current by the inserts above, so the fixup
@@ -479,8 +490,16 @@ int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
     if (gq->op != TCCIR_OP_JUMPIF)
       return 0;
     int fixup_pos = (int)tcc_ir_op_dest_imm(ir, gq);
+    int eb = (update_cfg && cfg && fixup_pos >= 0 && fixup_pos < cfg->num_instrs)
+                 ? cfg->instr_to_block[fixup_pos]
+                 : -1;
     if (insert_instr_at(ir, fixup_pos, TCCIR_OP_ADD, sub_dest, sub_src1, sub_src2) < 0)
       return 0;
+    if (eb >= 0)
+    {
+      tcc_ir_cfg_note_insert_in_block(cfg, fixup_pos, eb);
+      ir->compact_instructions[fixup_pos + 1].is_jump_target = 0;
+    }
     gq = &ir->compact_instructions[guard_jmpif + 1]; /* the insert may realloc */
     ir->compact_instructions[fixup_pos].is_jump_target = 1;
     IROperand tgt;
@@ -490,4 +509,10 @@ int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
     tcc_ir_op_set_dest(ir, gq, tgt);
   }
   return 1;
+}
+
+int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
+                   int start, int end, int header_idx)
+{
+  return dtc_try_region_cfg(ir, cfg, member, start, end, header_idx, 0);
 }
