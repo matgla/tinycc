@@ -522,6 +522,7 @@ static void asm_expr_unary(TCCState *s1, ExprValue *pe)
     break;
   case '-':
   case '~':
+  case '!':
     op = tok;
     next();
     asm_expr_unary(s1, pe);
@@ -529,8 +530,10 @@ static void asm_expr_unary(TCCState *s1, ExprValue *pe)
       tcc_error("invalid operation with label");
     if (op == '-')
       pe->v = -pe->v;
-    else
+    else if (op == '~')
       pe->v = ~pe->v;
+    else
+      pe->v = !pe->v; /* GAS logical NOT: !0 == 1, !5 == 0 */
     break;
   case TOK_CCHAR:
   case TOK_LCHAR:

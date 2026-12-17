@@ -2725,6 +2725,7 @@ TEST_FILES = [
     ("1052_asm_float_inf_nan.c", 0),
     ("1053_asm_goto_stub_sp_bias.c", 0),
     ("1054_asm_input_load_scratch_clobbers.c", 0),
+    ("1051_asm_expr_unary_logical_not.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
