@@ -4,44 +4,31 @@
 
 - hash: 11e61a06bf
 - status: draft
-- report: cmp-offset-fold-ignores-barrel-shift.md, cmp-offset-fold-keeps-unreachable-phi-operands.md, reassoc-wraps-signed-add-constant.md, add-overflow-builtin-emits-nonwrapping-signed-add.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: cmp-offset-fold-ignores-barrel-shift.md, cmp-offset-fold-keeps-unreachable-phi-operands.md, cmp-offset-fold-param-written-by-nested-function.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Folds a CMP of two values differing by a known constant, together with the JUMPIF/SELECT/SETIF right after it.
+**Says.**  Folds `CMP vr1, vr2` followed by `JUMPIF`/`SELECT`/`SETIF` to an unconditional branch/NOP/constant/copy when `vr1 - vr2 == delta` is a known non-zero constant from single-def signed `ADD`/`SUB` offset chains.
 
 **Needs.**
-1. The CMP compares the two vregs' values unshifted.
-2. Offsets behind a signed order do not wrap.
-3. The base holds one value at both defs and at the CMP.
-4. The CMP width equals the width at which the offsets were added.
-5. The next instruction is the only reader of the flags.
-6. The reader is reached only through this CMP (no other entry to i+1).
-7. Phi operands match the CFG after the fold.
-8. A not-taken fold drops no edge that fall-through still uses (target == next block).
-9. The SELECT condition operand uses the same token encoding as JUMPIF/SETIF.
+1. `q` (`CMP`) has no barrel-shift annotation on `src2`, and `dq` (`ADD`/`SUB` in `co_resolve_base`) has none either.
+2. `next` (`i + 1`) is `JUMPIF`/`SELECT`/`SETIF` in the same basic block as `q` (not a jump/label target) and no instruction after `i + 1` reads the flags written by `q`.
+3. `src1` and `src2` of `q` (and `dq`'s base operand) are non-lval, non-local value reads of distinct vregs (`vr1 != vr2`).
+4. Both offset `ADD`/`SUB` ops do not wrap (`!dest.is_unsigned`, `!opt_wrapv` for order comparisons, `k` and `delta = k1 - k2` fit in `int32_t`, `delta != 0`).
+5. The common base `X` (or `vr1`/`vr2`) holds the same single value at `dq1`, `dq2`, and `q` (not a multi-def TEMP, not a written/address-taken/nested-captured/volatile `PARAM`, not a `VAR`, and `dq` dominates `q`). Uses `ssa_opt_vreg_is_stable` in `use_def.c`.
+6. When `JUMPIF` folds to `JUMP`/`NOP`, phi operands are dropped for every block/edge made unreachable (not only the immediate folded edge).
 
 **Checked by.**
-1. NOTHING (broken: report).
-2. 36, 180 only for unsigned-marked dest and -fwrapv; NOTHING for compiler-made or builtin ADDs (broken: two reports).
-3. 114/119/128 (co_stable); a PARAM written by asm output: NOTHING.
-4. NOTHING.
-5. NOTHING.
-6. NOTHING.
-7. 205-206, 216-217 for the direct edge only; no prune (broken: report).
-8. 205 for the taken case; NOTHING for not-taken (216).
-9. NOTHING in this function.
+1. `dq`: `cmp_offset_fold.c:31` (`co_resolve_base` checks `tcc_ir_barrel_shift_at(ir, dq)`). `q`: NOTHING (open bug `cmp-offset-fold-ignores-barrel-shift.md`).
+2. `next->op` checked at `cmp_offset_fold.c:153-157`. Same block / `!is_jump_target` / no later flag reader: NOTHING.
+3. `is_lval` checked at `cmp_offset_fold.c:160` and `42, 47`; `vr1 != vr2` at `164`; `!is_local`/`!is_llocal`: NOTHING.
+4. `!dest.is_unsigned` at `36`; `k` range at `58`; `delta` range and `!= 0` at `114, 119, 131`; `opt_wrapv` for `is_signed_cmp` at `180`; signed/eq tokens at `174-177`.
+5. `TEMP` single-def at `25, 96`; `PARAM` direct writes and `LEA` at `102-103` (`co_vreg_ever_written`, `ir_opt_vreg_address_taken_between`); `VAR` rejected at `105`. Nested-function capture (`tcc_ir_vreg_flag_addrtaken_get`), `is_local` address-taking without `LEA`, `volatile` `PARAM`, and `dq` dominance over `q`: NOTHING (new bug `cmp-offset-fold-param-written-by-nested-function.md`).
+6. Immediate edge only at `194-218`: NOTHING for downstream unreachable blocks (open bug `cmp-offset-fold-keeps-unreachable-phi-operands.md`).
 
-**Tried.**
-- 3: no asm-written parameter program (hosts cannot run ARM asm).
-- 4: `(int)(a64+5) > (int)a64` and `(unsigned char)(a+256) == (unsigned char)a`: same.
-- 5: three compares of one pair in a row (chain.c): each had its own CMP; no shared-flags program was built.
-- 6: not attacked.
-- 8: empty `if` bodies (phi.c, empty.c): missed, the pass saw no CMP.
-- 9: signed SELECT (chain.c) folded; its failure there is condition 7, the SELECT value itself was right in the dump.
+**Tried.**  `out/t01_co_nested_param.c` and `out/t31_co_nested_novrp.c` (`hit` at `-O1`, `-O2`, `-Os` with and without `-fno-vrp`, filed as `cmp-offset-fold-param-written-by-nested-function.md`); `out/t16_co_jumpif_cov.c` (`-fno-vrp`, `hit` reproducing open `cmp-offset-fold-keeps-unreachable-phi-operands.md`); `out/t11_co_coverage.c`, `out/t30_co_wrapv_clean.c`, `out/t33_co_limits.c` (`same` on `SELECT`/`SETIF`, `-fwrapv`, `INT_MIN` limits, `volatile int` param, `int64_t` offset, two separate compares; 45/78 lines in `t30` plus `JUMPIF` lines in `t16`).
 
-**Open.**  With vrp on, most programs are folded before this pass, so the JUMPIF/SELECT paths ran mainly under
--fno-vrp. Conditions 5, 6 and 8 are weakly tested.
+**Open.**  Whether any pass before `ssa:cmp_offset_fold` can leave two flag consumers reading one `CMP` or place a jump target on `i + 1`, and whether `irop_is_local` can appear on a `VREG` in `CMP`/`ADD`.
 
 ## `co_resolve_base`
 
@@ -60,7 +47,7 @@
 4. The add cannot wrap in the way the caller's `A-B = K` substitution assumes (unsigned wraps by definition), and the add is full width: a value truncated to a narrow type or to the low half of a 64-bit value must not be treated as `base+K`.
 5. The base operand is a plain non-lvalue vreg, and the other operand is a true integer constant, not a symbol address or a float.
 6. K, after negating for SUB, is exact: it fits int32 and the negation does not overflow.
-7. The base keeps one value from the ADD to the CMP. This is not tested here (caller `co_stable`, called at cmp_offset_fold.c:114, 119, 128).
+7. The base keeps one value from the ADD to the CMP. This is not tested here (caller checks `ssa_opt_vreg_is_stable`, called at `cmp_offset_fold.c`).
 
 **Checked by.**
 1. 22, 25 (`def_count != 1`, `def_instr < 0`).
@@ -85,52 +72,6 @@
 - A symbol-address constant on src2 (line 42), and narrow-typed ADD dests created by later passes, were not built into a program. Condition 5 (symbol, float) and the width part of 4 have no line.
 - The wrap guard for ordered compares in a function with unsigned operands is not tested here, and I did not test it by itself.
 - Coverage is weak. Lines 26, 30-32, 37, 50-51 and 59 mostly did not run, and few programs reached 56-63.
-
-## `co_vreg_ever_written`
-
-- hash: 781aff05a8
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Returns 1 if any non-NOP instruction defines `vr` as its destination.
-
-**Needs.**
-1. Every writing instruction is seen: all indices below next_instruction_index, with has_dest.
-2. A PARAM dest written as itself counts as a write.
-
-**Checked by.**
-1. 69-73.
-2. 77 (`irop_dest_defines_vreg`, which per the comment on line 75 covers that case).
-
-**Tried.**  A PARAM modified in a loop (p2.c g, p1.c g): the compare was not folded and output matched.
-
-**Open.**  Writes that are not a dest operand (calls through a pointer to the parameter, inline asm outputs) are left to the address-taken check in co_stable.
-
-## `co_stable`
-
-- hash: 2f0a6c331b
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Returns 1 if the base vreg holds one value at every use: a TEMP with at most one def, or a PARAM that is never written and has no LEA of it.
-
-**Needs.**
-1. A TEMP with one def holds the same value at every use (dominance).
-2. A PARAM never changes: no direct write and no write through its address.
-3. VARs and other kinds are rejected.
-
-**Checked by.**
-1. 95-96 (def_count <= 1).
-2. 102-103: co_vreg_ever_written plus a scan for LEA with that src1. A write behind an address that did not come from a LEA (for example a copy of an earlier LEA) is not seen; the existing LEA test would still catch any `&x` since that LEA is the only source of the address.
-3. 105.
-
-**Tried.**  `bump(&x)`, a conditional `&x` store, and a loop with `x += 10` (p1.c f, g, h): all matched the hosts, no fold applied or it was correct.
-
-**Open.**  Whether a LEA of a PARAM can be removed by an earlier pass while the pointer remains in use.
 
 ## `co_find_delta`
 

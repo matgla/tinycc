@@ -1719,12 +1719,15 @@ static __attribute__((noinline)) void vstore_value_1(void)
      * `REG->f = 3;` is one read-modify-write, and the statement-level discard
      * (gv_discarded_volatile) would otherwise load the lvalue left here.  Keep
      * the source instead, evaluated once, and narrow it to the field below. */
+    const int bf_is_volatile =
+        (ft & VT_VOLATILE) || orig_dst.volatile_access ||
+        (orig_dst.sym && (orig_dst.sym->type.t & VT_VOLATILE));
     const int bf_value_from_src = !nocode_wanted && !NOEVAL_WANTED;
     /* yasc: that read-modify-write is the bug of register code -- a W1C
        flag read as 1 is written back and cleared, a write-only register is
        read, an interrupt between the two is lost.  Said once it is written
        out: read the unit into a local, change it there, store it back. */
-    if (bf_value_from_src && tcc_state->yasc && tcc_warn_wanted(warn_volatile_bitfield))
+    if (bf_is_volatile && !nocode_wanted && tcc_state->yasc && tcc_warn_wanted(warn_volatile_bitfield))
       tcc_warning_once(warn_volatile_bitfield,
                        "a bit-field store to volatile memory reads and writes back the whole unit: copy it to a "
                        "local, change it there, store it back");

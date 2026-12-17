@@ -299,3 +299,321 @@
 **Tried.** All six judged programs completed normal context destruction with `same` verdicts and sanitizer checks.
 
 **Open.** Nothing.
+
+## `opt_dsl_run_phi_rules`
+
+- hash: 1cf07720f1
+- status: draft
+- report: phi-copies-param-written-by-nested-function.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- kind: rewrites
+
+**Says.**  Until nothing changes, for each phi that a rule matches: renames every use of its dest to the rule's replacement, removes the phi, and returns the number removed.
+
+**Needs.**
+1. The dest has one definition, the phi (no in-place STORE redefinition).
+2. The replacement holds the same value at every use of the dest (single def, or a PARAM never written).
+3. The replacement's definition dominates every use, including when an incoming path leaves the variable uninitialised.
+4. The replacement has the dest's width and signedness.
+5. A PARAM replacement never becomes a phi operand.
+6. The use list of the dest names every instruction and phi operand that reads it.
+7. Every recorded use is really rewritten.
+8. The phi is not removed while a use of the dest remains.
+9. The operands' use lists lose this phi's entries and stay consistent.
+10. The walk survives removal and the fixpoint terminates.
+
+**Checked by.**
+1. phi.c: phi_dest_is_sole_def (line 46), called by both rules.
+2. TEMP: phi.c: phi_replacement_value_stable (line 54). PARAM: phi.c: phi_param_is_stable, which is incomplete (see report).
+3. ir/ssa.c:1369: every promoted VAR starts with its own placeholder temp, so an uninitialised path is a distinct operand and the phi is not trivial. Matchers skip `vreg < 0` (opt_dsl_phi.h:122, phi.c: phi_copies); from reading ssa.c this arises only for predecessors the renamer never visits. No test in this function.
+4. phi_copies: copy chain (phi.c: phi_copy_root) and `btype != phi->btype`. phi_trivial: NOTHING (relies on SSA names of one variable).
+5. phi.c: phi_copies, the SSA_USE_PHI scan of the dest's uses.
+6. NOTHING here: relies on ssa_opt_scan_instr_uses and on earlier passes keeping the lists. Line 164 checks the operands' lists only, not the dest's.
+7. rewrite.c: ssa_opt_rewrite_operand covers the same operand slots (src1, src2, MLA accum, STORE dest) as use_def.c: ssa_opt_scan_instr_uses.
+8. Lines 170-174 (a barrel-shift refusal leaves use_count > 0). A NULL vinfo for the dest is excluded by condition 1.
+9. Lines 164, 176 (opt_dsl_phi_metadata_valid, opt_dsl_phi_remove). A self operand is first renamed to the replacement together with its use entry.
+10. Lines 147-182: `pp` advances on every skip and stays after a removal; progress counts only removals.
+
+**Tried.**
+- 3: previous-iteration value of an uninitialised local read before its redefinition (a.c, b.c, c.c): same; a.c and c.c rewrote nothing.
+- 4: signed/unsigned and narrow copies on two arms (d3.c, j.c): same; d3.c rewrote nothing.
+- 2, 5: copies of parameters, then pointer stores and address-taken parameter (i3.c): same, but rewrote nothing, so no evidence.
+- 2, 3: rotating loop values, nested loops, goto cycles, switch arms (e3.c, f.c, j.c): same.
+- 6: no program aimed at it.
+
+**Open.**
+- Lines 165-166 and 177-178 never ran. Lines 172-173 ran (j.c).
+- phi_param_is_stable looks for writes by dest and LEA only; LOAD_POSTINC advancing a PARAM base was not checked (I assume it is formed after this pass).
+- No program confirmed that the PARAM-root rewrite of phi_copies ran.
+- phi_scc_eliminate_once and phi_congruent_eliminate_once were not reviewed.
+- Seen at -O0, outside this function: open report select-equal-slot-arms-drops-second-it-load.md (d, d2, e, e2, g, i .c in out/); `if/else` with equal arms triggers it as well as `?:`.
+
+## `opt_dsl_phi_count`
+
+- hash: e27386bc27
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Counts all phi nodes across all blocks in `ctx` and, if `operand_count` is non-NULL, stores the total number of phi operands.
+
+**Needs.**
+1. `ctx`, `ctx->cfg`, `ctx->ssa`, and `ctx->ssa->block_phis` are initialized.
+2. `operand_count` is either NULL or a valid writable pointer.
+
+**Checked by.**
+1. Callers in `phi.c` (`phi_scc_eliminate_once`, `opt_dsl_run_phi_pass`) pass initialized `IRSSAOptCtx *`.
+2. L43–44 (`if (operand_count) *operand_count = operands;`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same across -O0/-O1/-O2/-Os; eval did not measure line counts for this file).
+
+**Open.**  nothing
+
+## `opt_dsl_phi_has_use`
+
+- hash: 4b638de7c1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if `vi` is NULL (non-TEMP / untracked) or records an `SSA_USE_PHI` entry matching `(block, slot)`, and 0 otherwise.
+
+**Needs.**
+1. When `vi` is non-NULL, `vi->uses[0..vi->use_count-1]` accurately lists its `SSA_USE_PHI` entries.
+2. Returning 1 for NULL `vi` is sound (used by `opt_dsl_phi_metadata_valid` because non-TEMP operands do not carry `IRSSAVregInfo` use entries).
+
+**Checked by.**
+1. L53–57 (`SSA_USE_PHI`, `use.idx == block`, `use.slot == slot`).
+2. L50–51 (`if (!vi) return 1;`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same across -O0/-O1/-O2/-Os; eval did not measure line counts for this file).
+
+**Open.**  nothing
+
+## `opt_dsl_phi_remove_use`
+
+- hash: 9cc39705dd
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Swap-removes the first `SSA_USE_PHI` entry matching `(block, slot)` from `vi->uses` if `vi` is non-NULL.
+
+**Needs.**
+1. `vi` is either NULL or has at most one `SSA_USE_PHI` entry for `(block, slot)`.
+2. Callers tolerate reordering of `vi->uses` (swap with last element).
+
+**Checked by.**
+1. L64–73 (`if (!vi) return;`, removes first match and returns).
+2. `use_def.c` / `phi.c` treat `vi->uses` as an unordered array.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same across -O0/-O1/-O2/-Os; eval did not measure line counts for this file).
+
+**Open.**  nothing
+
+## `opt_dsl_phi_metadata_valid`
+
+- hash: 0cbbbcf7fa
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Returns 1 if every operand of `phi` at `block` either has no `IRSSAVregInfo` or has a matching `SSA_USE_PHI` entry for `(block, i)`.
+
+**Needs.**
+1. `phi` and `ctx` are valid and `phi->num_operands` matches `phi->operands`.
+
+**Checked by.**
+1. L79–83 (loops `0..phi->num_operands - 1` checking `opt_dsl_phi_has_use`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same across -O0/-O1/-O2/-Os; eval did not measure line counts for this file).
+
+**Open.**  nothing
+
+## `opt_dsl_phi_remove`
+
+- hash: c1947da72f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Unlinks and frees `*link` after checking `opt_dsl_phi_metadata_valid`, removing each operand's phi-use entry and clearing `dvi->def_phi_block` if it equals `block`; returns 1 on success or 0 if null/invalid.
+
+**Needs.**
+1. `link` is either NULL or points to the list-pointer holding `phi`.
+2. Every operand's `SSA_USE_PHI` metadata is valid before mutation so partial unlinking does not occur.
+3. No caller dereferences `phi` after `opt_dsl_phi_remove` returns 1 (`phi` and `phi->operands` are freed).
+
+**Checked by.**
+1. L90–92 (`link ? *link : NULL`).
+2. L94–95 (`opt_dsl_phi_metadata_valid` gate before removal loop).
+3. L106–108 (`*link = phi->next; tcc_free(phi->operands); tcc_free(phi);`); callers (`phi.c`, `dup_diamond.c`) advance via `link` without reading `phi`.
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same across -O0/-O1/-O2/-Os; eval did not measure line counts for this file).
+
+**Open.**  nothing
+
+## `opt_dsl_phi_match`
+
+- hash: 0491841173
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-15
+- kind: fact
+
+**Says.**  Checks whether `phi` matches `IR_PHI_PATTERN_TRIVIAL` (all non-negative non-self operands are the same vreg `unique`) and writes `unique` to `*replacement`.
+
+**Needs.**
+1. `spec.kind == IR_PHI_PATTERN_TRIVIAL`.
+2. `phi` has at least one non-negative operand distinct from `phi->dest_vreg`, and all such operands equal `unique`.
+3. `replacement` is non-NULL when returning 1.
+
+**Checked by.**
+1. L117–118.
+2. L120–131.
+3. Callers pass `&replacement` (`phi.c`).
+
+**Tried.**  `probe.c` (`review_pipeline.py eval` same across -O0/-O1/-O2/-Os; eval did not measure line counts for this file).
+
+**Open.**  nothing
+
+## `opt_dsl_pair_find`
+
+- hash: 4862a4cee1
+- status: draft
+- report: narrow-and-pair-source-redefined.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Returns the vreg info of the single-def TEMP that is read (plain, not lval) as spec.link's operand of instruction i, optionally single-use and of a given op, else NULL.
+
+**Needs.**
+1. linked operand is a plain TEMP vreg value. 2. its producer is unique (def_count<=1, def_instr>=0). 3. single_use: the only use edge. 4. opcode matches. 5. (callers rely on:) the producer's own source operands still hold the same values at i.
+
+**Checked by.**
+1. lines 41-43. 2. line 46. 3. line 48 (phi uses are counted too, conservative). 4. line 50. 5. NOTHING here; only some callers check it (fold_shift_chain: fold_single_def_temp; fold_absorb: fold_same_value).
+
+**Tried.**  5: out/a2.c, out/a3.c (narrow_and): PARAM x reassigned between producer and consumer -> -O1/-O2/-Os wrong (see report). out/a1.c g (lval *p stored between) was right (path guarded elsewhere). out/a4.c: the same shapes with x not reassigned: same (16 of 19 lines).
+
+**Open.**  Other PAIR users (reassoc.c, fold.c rules without stability guards) not each probed.
+
+## `opt_dsl_pair_match`
+
+- hash: 7e912075ad
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: rewrites
+
+**Says.**  pair_find plus copy of the producer's index, op, vi and operands into *out.
+
+**Needs.**
+1. pair_find's conditions. 2. pool offsets valid.
+
+**Checked by.**
+1. opt_dsl_pair_find. 2. tcc_ir_op_get_* (bounds-checked, IROP_NONE).
+
+**Tried.**  No caller anywhere in source/ (grep; the macros use opt_dsl_pair_find via PAIR): dead code, no program can run it (a4.c, a5.c: did not run).
+
+**Open.**  nothing (unreachable).
+
+## `opt_dsl_pair_release`
+
+- hash: ab2a67a8f0
+- status: draft
+- report: narrow-and-pair-source-redefined.md
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: rewrites
+
+**Says.**  After i is rewritten to read new_linked instead of the producer: either NOPs the producer and zeroes its use count, or drops i's use edge; adds i's edge to new_linked's vreg.
+
+**Needs.**
+1. delete_second only when the producer's result has no other use (and is the sole use i). 2. new_linked value at i equals what the producer's operand had at the producer. 3. use edges of the NOPed producer's own sources need not be removed (stale edges only conservative).
+
+**Checked by.**
+1. callers via PAIR single_use or pvi->use_count==1 (narrow.c:109,140,243,316, fold.c:815, reassoc.c:193 - spot-checked narrow.c, fold.c). 2. NOTHING (caller duty; violated by narrow_and). 3. conservative.
+
+**Tried.**  2: out/a2.c, a3.c wrong code. 1: not broken in checked callers.
+
+**Open.**  reassoc.c:193 and narrow.c:316 single-use guarantee not read.
+
+## `opt_dsl_pair_retire`
+
+- hash: 9c4d9279ac
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Wrapper forwarding an OptDslPair to opt_dsl_pair_release.
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  n/a.
+
+**Tried.**  No caller anywhere in source/ (grep; RETIRE_PAIR calls opt_dsl_pair_release directly): dead code, no program can run it.
+
+**Open.**  nothing (unreachable).
+
+## `opt_dsl_drop_use`
+
+- hash: ebf39bfe94
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Removes one use edge of instruction i from *op's TEMP vreg (no-op for non-TEMP).
+
+**Needs.**
+1. i really has that edge (else harmless no-op). 2. call placed before the operand is overwritten.
+
+**Checked by.**
+1. ssa_opt_remove_use_instr scans, no-op if absent. 2. callers in fold.c (read at lines 101,105,267,990,1021).
+
+**Tried.**  out/a5.c (fold rules that move an operand: `(x|0x300)&0xFF`, `x*k` with a constant k, `(a+b)-b`) ran all 5 lines: same.
+
+**Open.**  A removed edge for a vreg still read via the other operand (same vreg in src1 and src2) would under-count; callers not all checked.
+
+## `opt_dsl_add_use`
+
+- hash: 7b464c1341
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Adds i's use edge to the TEMP vreg of a plain non-sym VREG-tagged operand.
+
+**Needs.**
+1. only call after i really reads *op. 2. lval vreg operands count as uses too.
+
+**Checked by.**
+1. callers fold.c:991,1022,1236. 2. line 106 only excludes non-VREG tags and sym; lval is still added (right: it is a use).
+
+**Tried.**  out/a5.c ran 5 of 6 lines (not 107): same.
+
+**Open.**  nothing.
+
+## `opt_dsl_chain`
+
+- hash: 6adb7904bd
+- status: draft
+- report: none
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- kind: fact
+
+**Says.**  Runs the rules in order on instruction i and returns the first nonzero result, else 0.
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  n/a.
+
+**Tried.**  out/a4.c, a5.c ran it (all 6 lines in a5.c): same.
+
+**Open.**  nothing.

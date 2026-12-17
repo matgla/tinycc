@@ -356,24 +356,6 @@ operation (arithmetic conversions, conditional composite, SIZE_T for pointer com
 
 **Open.**  nothing; the sole use is the bit-precise rank comparison.
 
-## `bitint_container`
-
-- hash: 58b6bfbe45
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  Strips VT_BITINT and the width bits so a bit-precise type becomes its container standard integer.
-
-**Needs.**  none beyond the types (trivial).
-
-**Checked by.**  none needed
-
-**Tried.**  _BitInt(33), unsigned _BitInt(32/64) mixed with int/long long/unsigned: same.
-
-**Open.**  nothing.
-
 ## `combine_std_integer_type`
 
 - hash: 27cee54627
@@ -388,8 +370,32 @@ operation (arithmetic conversions, conditional composite, SIZE_T for pointer com
 2. Narrower-than-int operands are already promoted to int by the caller, so bt in {INT, LLONG}.
 3. Unsigned long vs int (same-size long): result carries VT_LONG and unsigned.
 
-**Checked by.**  1. compare.c: combine_types dispatches floats and IS_BITINT earlier and passes bitint_container otherwise; 2. caller/front-end promotion (not rechecked); 3. line 703-707 (VT_LONG kept from either operand; unsigned set only when an operand is exactly unsigned int — an unsigned long operand has bt INT|UNSIGNED so also matches).
+**Checked by.**  1. compare.c: combine_types dispatches floats and IS_BITINT earlier and passes `bitint_container_bits` otherwise; 2. caller/front-end promotion (not rechecked); 3. line 703-707 (VT_LONG kept from either operand; unsigned set only when an operand is exactly unsigned int — an unsigned long operand has bt INT|UNSIGNED so also matches).
 
 **Tried.**  a.c, b.c: _BitInt(33/40/64) signed/unsigned against int, long long, unsigned long long, unsigned int; sizes and comparison results same on hosts and all levels. Line 711 (complex) not reached.
 
 **Open.**  integer-complex combinations and unsigned-char/short operands not run; open reports on _BitInt promotion exist (not retried).
+
+## `compare_types`
+
+- hash: 15cdbb8045
+- status: draft
+- report: vla-bound-param-vs-fixed-bound-incompatible.md, compare-types-enum-errunion-slice-ignores-qualifiers.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 iff `type1` and `type2` are compatible C/yasc types, ignoring top-level `const`/`volatile` when `unqualified` is non-zero.
+
+**Needs.**
+1. Top-level `const`/`volatile` qualifiers on yasc error unions (`!T`), yasc slices (`[]T`), and `enum` types must be compared when `unqualified == 0`, and preserved when decaying an `enum` to its underlying integer type.
+2. Array compatibility must accept a VLA bound compared against a fixed/unsized array (`VT_VLA` vs `VT_ARRAY`).
+3. Transparent union compatibility must be checked symmetrically, `VT_DEFSIGN` ignored except on `VT_BYTE`, and pointer/struct/vector/func types compared recursively (with qualifiers on pointees via `is_compatible_types`, and structural comparison for `VT_VECTOR` and `yasc_tags_one_type`).
+
+**Checked by.**
+1. NOTHING: `compare.c:547-557` returns `type1->ref == type2->ref` for error unions, slices, and pairs of enums without checking `VT_CONSTANT | VT_VOLATILE` when `!unqualified`, and lines 557/560 drop qualifiers when replacing an enum with `&type->ref->type` (`compare-types-enum-errunion-slice-ignores-qualifiers.md`).
+2. NOTHING: `compare.c:582` rejects `VT_VLA` vs `VT_ARRAY` (`vla-bound-param-vs-fixed-bound-incompatible.md`).
+3. `compare.c:559-615`.
+
+**Tried.**  `out/t_compare_generic.c` (`error`), `out/t_compare_enum_diag.c` (`o0`), `out/t_compare_yasc_generic.c` (`error`); `out/t_compare_types_all.c` and `out/t_yasc_cast_cov2.c` (`31 of 42` lines of `compare_types` ran).
+
+**Open.**  `yasc_tags_one_type` at line 600 has open bug `yasc-import-star-merges-struct-and-union-tags.md` (in `module.c`).

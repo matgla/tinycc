@@ -57,44 +57,6 @@ NOTHING.
 
 **Open.**  What was not looked at or is not clear; or nothing.
 
-## `so_vreg_ever_written`
-
-- hash: 2734d85fce
-- status: draft
-- report: none
-- by: GLM-5.4, 2026-12-06
-- kind: fact
-
-**Says.**  One sentence: what it returns or rewrites.
-
-**Needs.**  Every condition that must hold for the result to be right, one per line, numbered.
-
-**Checked by.**  For each number: the line that tests it, or the caller that guarantees it (`file.c: function`), or
-NOTHING.
-
-**Tried.**  For each NOTHING without a report: what was run and did not break it.
-
-**Open.**  What was not looked at or is not clear; or nothing.
-
-## `so_stable`
-
-- hash: 8914157103
-- status: draft
-- report: none
-- by: GLM-5.4, 2026-12-06
-- kind: fact
-
-**Says.**  One sentence: what it returns or rewrites.
-
-**Needs.**  Every condition that must hold for the result to be right, one per line, numbered.
-
-**Checked by.**  For each number: the line that tests it, or the caller that guarantees it (`file.c: function`), or
-NOTHING.
-
-**Tried.**  For each NOTHING without a report: what was run and did not break it.
-
-**Open.**  What was not looked at or is not clear; or nothing.
-
 ## `so_snapshot`
 
 - hash: f494b7a5a4

@@ -45,22 +45,29 @@
 
 - hash: 58364ab0b3
 - status: draft
-- report: addr-reassoc-address-taken-param.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Says whether `base` holds the same value at the outer op as at the producer: non-vreg yes; address-taken no; TEMP with at most one total definition; PARAM no instruction defines.
+**Says.**  Returns 1 when `base` is guaranteed to hold the same value at the outer operation as at the inner producer (`reassoc_bin`, `reassoc_add_cancel`), allowing the outer op to read `base` directly.
 
-**Needs.**  1. A TEMP with one definition is not redefined in a loop between producer and outer op.
-2. A PARAM is not written by any instruction, including asm outputs and calls.
-3. Address-taken variables are excluded.
-4. Every other vreg kind (VAR, etc.) is refused.
+**Needs.**
+1. Non-`VREG` bases (immediates, `SYMREF`) are constant.
+2. Any `VREG` with `addrtaken` set or marked `is_volatile` is rejected (cannot move read across writes/calls).
+3. A `TEMP` base has at most one total definition (`ssa_opt_def_total(vi) <= 1`).
+4. A `PARAM` base is never written by any instruction in the function (whether via non-lval `VREG` dest, `STACKOFF`/lval `STORE` dest, or `LOAD_POSTINC`/`ASM_OUTPUT`).
+5. `VAR` and any other vreg types are rejected.
 
-**Checked by.**  1. line 107 (ssa_opt_def_total counts phi defs). 2. lines 110-117 scan dests (non-lval) of every instruction. 3. line 102. 4. line 120 default.
+**Checked by.**
+1. `irop_get_tag(base) != IROP_TAG_VREG` at `reassoc.c:97-98`.
+2. `tcc_ir_vreg_flag_addrtaken_get(ir, vr)` at `102-103`. `is_volatile` (`tcc_ir_operand_names_volatile_var`): NOTHING.
+3. `ssa_opt_def_total(vi) <= 1` at `105-108`.
+4. `PARAM` scan at `109-118` checks `irop_get_tag(d) == IROP_TAG_VREG && !d.is_lval && irop_get_vreg(d) == vr`; `d.is_lval && irop_is_local(d)` (`STORE` to param slot), `IROP_TAG_STACKOFF`, and `LOAD_POSTINC` `src1`: NOTHING.
+5. `default: return 0` at `119-120`.
 
-**Tried.**  b1.c: `+r`(p) asm output on a param between producer and outer op: reached line 116 (returned 0), same. e1.c: redefinition by assignment, in loop, across branch, via phi: same.
+**Tried.**  `out/t07_reassoc_param_store.c`, `out/t15_reassoc_cov.c`, `out/t20_reassoc_clean.c`, `out/t24_fold_bits_cov2.c` (`same`, reaching 17/22 lines in `t24`: `TEMP`, `PARAM` rewritten/unwritten, `addrtaken` param, `volatile int` param, `int64_t` param, cancel `a+7` + `a-7`).
 
-**Open.**  A TEMP read before its single def in a loop (uninitialised first iteration) is UB in C so not tried. The known address-taken param report is closed by line 102.
+**Open.**  Lines `98, 103, 116, 119-120` (`reassoc_symref_def` handles `SYMREF` before `reassoc_bin`; `VAR` is usually promoted before `reassoc`); whether `STORE` to `PARAM` with `d.is_lval` or `STACKOFF` ever reaches `ssa:reassoc` for a non-addrtaken `PARAM`.
 
 ## `reassoc_add_cancel`
 
@@ -88,22 +95,29 @@
 
 - hash: cae174197a
 - status: draft
-- report: addr-reassoc-address-taken-param.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Says every use of vr besides `skip` is an address use in the same block after the def, collecting the last use index.
+**Says.**  Returns 1 when `vr` (defined by `T1 = x ± c1`) has at least two uses, all in `skip`'s basic block after `vi->def_instr`, and every use other than `skip` only uses `vr` as a memory-access address (and updates `*last_use` to the max use index).
 
-**Needs.**  1. Uses are in the producer's block, after the def.
-2. Each other use dereferences vr (lval, not local) or is a constant-offset indexed access with vr as base only.
-3. No MLA/MAC reads vr as value.
-4. use_count >= 2 (single-use handled by reassoc_bin).
+**Needs.**
+1. `vr` is a single-def `TEMP` (`vi != NULL`, `vi->def_instr >= 0`, `vi->def_phi_block < 0`), `vi->use_count >= 2`, and `ctx->cfg` is present.
+2. `vi->def_instr` and every use `k` of `vr` (which must all be `SSA_USE_INSTR`, no `SSA_USE_PHI`) lie in the same basic block `blk` as `skip`, with `k >= vi->def_instr` for `k != skip`.
+3. For `LOAD_INDEXED`/`STORE_INDEXED`, `vr` appears only as the non-lval base (`ops[store ? 0 : 1]`, not value/dest `ops[store ? 1 : 0]`) and the index `ops[2]` is a non-lval `IMM32`.
+4. For all other ops, every slot (`dest`/`src1`/`src2`) naming `vr` dereferences it (`is_lval && !is_local && !is_llocal`), and the op has no 4th operand (`MLA`/`is_mac`/`FMA`/`FMS`/`FNMS`) or implicit pointer update (`LOAD_POSTINC`/`STORE_POSTINC`) naming `vr`.
+5. `*last_use` is updated to the largest use index `k != skip` so `reassoc_addr_chain` bounds `x`'s extended live range against `x`'s phi operands.
 
-**Checked by.**  1. lines 261-263, 271-272. 2. lines 276-293. 3. line 294. 4. line 259.
+**Checked by.**
+1. `vi`, `use_count < 2`, `def_instr < 0`, `!ctx->cfg` at `reassoc.c:259` (`vi->def_phi_block < 0` is left to caller `PAIR(.link = IR_PAIR_DEF_OF_SRC1)`).
+2. `def_instr` block check at `262`; `SSA_USE_INSTR` at `265`; `k < vi->def_instr || instr_to_block[k] != blk` at `271`.
+3. `LOAD_INDEXED`/`STORE_INDEXED` check at `276-283` (`!ops[2].is_lval`: NOTHING, though `ops[2]` is index imm).
+4. Slot loop at `285-293` checks `o.is_lval && !is_local && !is_llocal`; `MLA`/`tcc_ir_op_is_mac` rejected at `294`. `FMA`/`FMS`/`FNMS` and `LOAD_POSTINC`/`STORE_POSTINC`: NOTHING.
+5. `*last_use` update at `273-274`.
 
-**Tried.**  d1.c: pointer-bumping loops (jpeg pattern, swapped pointers, two-level chains): 22 of 37 lines ran, same.
+**Tried.**  `out/t29_reassoc_preinc.c` and `out/t32_reassoc_addr_edge.c` (`same`, reaching 25/37 lines: loop and straight-line `*++p` chains with phi-defined `x` and multiple address uses).
 
-**Open.**  Lines 273-274, 277-282 (indexed forms) and 294-297 not reached; the phi-overlap logic in the caller (reassoc_addr_chain) was only exercised by d1.c, not found wrong.
+**Open.**  Lines `277-282, 295` (`LOAD_INDEXED`/`STORE_INDEXED` and `MLA` bailouts did not trigger because indexed fusion did not leave `T1 = x + c1` alongside `T2 = T1 + c2` during `reassoc`).
 
 ## `reassoc_addsub_dispatch`
 
@@ -123,33 +137,15 @@
 
 **Open.**  nothing
 
-## `reassoc_add_dispatch`
-
-- hash: 30cac83cdf
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Tries add_cancel first then the add/sub dispatch.
-
-**Needs.**  none beyond the types
-
-**Checked by.**  none: order does not affect correctness.
-
-**Tried.**  none
-
-**Open.**  nothing
-
 ## `ssa_opt_reassoc`
 
-- hash: f8221b3d56
+- hash: 14b1b05bbd
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
-**Says.**  Runs the reassoc generator table over all instructions.
+**Says.**  Runs the switch-dispatched reassoc rules over all instructions (`OPT_SSA_SWITCH_WALK`).
 
 **Needs.**  none beyond the types
 

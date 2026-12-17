@@ -239,52 +239,29 @@
 
 **Open.**  nothing.
 
-## `fold_xor_cancel_src1`
+## `fold_xor_cancel_arm`
 
-- hash: b858933794
+- hash: 268c5e2432
 - status: draft
 - report: none
 - by: GLM-5.4 (low), 2026-12-05
 - kind: fact
 
-/**Says.**  Rewrites `(p ^ q) ^ r` into `ASSIGN kept` when one arm `p`/`q` equals `r` (src2), keeping the other arm.
+/**Says.**  Symmetric helper for `fold_xor_cancel`: rewrites `(p ^ q) ^ r` into `ASSIGN kept` when one arm `p`/`q` equals `other_src` (`src2` or `src1`), keeping the other arm.
 
 **Needs.**
-1. The inner XOR is the single def of src1 — PAIR/`opt_dsl_pair_find`.
-2. Neither XOR carries a barrel shift — lines 657, 666 in src2; here line 657 for the pair (the outer `q` is checked by the shared dispatch, not in this body).
-3. The cancelling operands have the same value: same single-def TEMP or equal inline immediates — `fold_same_value`, lines 660-663.
-4. The kept operand is value-stable at `i`: imm or single-def TEMP — line 667.
-5. Widths equal end to end — lines 658, 668.
-6. The kept operand's def dominates `i` — follows from 1 and 4 (it defines the pair's operands, or is a constant).
+1. The inner XOR is the single def of the paired arm — `opt_dsl_pair_find` with `def_count == 1`.
+2. Neither XOR carries a barrel shift — outer `q` is checked by shared `fold_binary_by_op`/rule guard, inner `pq` by `tcc_ir_barrel_shift_at(ir, pq)`.
+3. The cancelling operands have the same value: same single-def TEMP or equal inline immediates (`fold_same_value`).
+4. The kept operand is value-stable at `i`: imm or single-def TEMP.
+5. Widths equal end to end.
+6. The kept operand's def dominates `i`.
 
-**Checked by.**  1: PAIR. 2: line 657 (pair); outer instruction: NOTHING in this body. 3: lines 660-663. 4: line 667. 5: lines 658, 668. 6: PAIR + line 667.
+**Checked by.**  1: `opt_dsl_pair_find` + `pvi->def_count != 1`. 2: `tcc_ir_barrel_shift_at(ir, pq)`. 3: `fold_same_value`. 4: `is_imm32(kept) || fold_single_def_temp(ctx, kept)`. 5: `irop_get_btype` checks on `pdest`, `dest`, `kept`. 6: follows from 1 and 4.
 
 **Tried.**  `xc.c` (all arm orders, `~z ^ -1`, narrow-typed and 64-bit cancelling values), `xc_var.c`, `bits.c`: no difference.
 
-**Open.**  The barrel annotation of the outer XOR is relied on from the generator chain; not read here.
-
-## `fold_xor_cancel_src2`
-
-- hash: c766d63dca
-- status: draft
-- report: none
-- by: GLM-5.4 (low), 2026-12-05
-- kind: fact
-
-/**Says.**  Rewrites `p ^ q` into `ASSIGN kept` when one arm of `p` (the def of src2) equals `q` (src1), keeping the other arm.
-
-**Needs.**
-1. The inner XOR is the single def of src2 — PAIR.
-2. Neither XOR carries a barrel shift — line 685 for the pair; outer: NOTHING in this body.
-3. Cancelling operands same value — lines 688-693.
-4. Kept operand imm or single-def TEMP — line 695.
-5. Widths equal end to end — lines 686, 696.
-
-**Checked by.**  1: PAIR. 2: line 685 (pair); outer: NOTHING. 3: lines 688-693. 4: line 695. 5: lines 686, 696.
-
-**Tried.**  `xc.c`, `xc_var.c`, `bits.c`: no difference.
-
-**Open.**  Same as `fold_xor_cancel_src1`.
+**Open.**  Barrel annotation on the outer XOR relies on caller context.
 
 ## `fold_gap_is_nops`
 
@@ -977,69 +954,15 @@
 
 **Open.**  Lines 1763, 1767-1770 (barrel path) never reached by my programs.
 
-## `fold_and_entry`
-
-- hash: 4fe3591325
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Chains fold_binary, and-masked and single-bit-test rules for AND.
-
-**Needs.**  none beyond the types
-
-**Checked by.**  dispatch only
-
-**Tried.**  -
-
-**Open.**  fold_single_bit_test is outside the group.
-
-## `fold_or_entry`
-
-- hash: 1c00ee77cf
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Chains fold_binary then or-zero-arm for OR.
-
-**Needs.**  none beyond the types
-
-**Checked by.**  dispatch only
-
-**Tried.**  -
-
-**Open.**  nothing
-
-## `fold_select_entry`
-
-- hash: ec02fcc840
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Tries the two SELECT rules in order.
-
-**Needs.**  none beyond the types
-
-**Checked by.**  dispatch only
-
-**Tried.**  out/s1.c (opus verification: `c ? a : b`, both arms the same vreg or the same immediate, if-converted diamonds): 3 of 3 lines ran, `same`.
-
-**Open.**  nothing
-
 ## `ssa_opt_fold`
 
-- hash: 7ecdc4c8d5
+- hash: 45f4e2c289
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
-**Says.**  Runs the fold generators over all instructions.
+**Says.**  Runs the switch-dispatched fold rules (`OPT_SSA_SWITCH_WALK`) over all instructions, including `SELECT`, `AND`, and `OR` chains directly inside the switch arms.
 
 **Needs.**  none beyond the types
 
@@ -1048,3 +971,31 @@
 **Tried.**  -
 
 **Open.**  nothing
+
+## `fold_maybe_set_bits`
+
+- hash: 5c5ba33280
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Computes a conservative 32-bit bitmask of bits that may be 1 in `op` at `at_idx` by walking single-dominating-def chains of bitwise/shift/copy/load/extract instructions within `depth` and `*budget`.
+
+**Needs.**
+1. Any unmodeled op, 64-bit operand/dest, lval dest, exhausted `depth`/`*budget`, or non-dominating/multi-def source returns `0xFFFFFFFFu`.
+2. `fold_single_dom_def` returns a `dq` only when `op` is a `TEMP` with `ssa_opt_def_total(vi) == 1` (`def_count == 1 && def_phi_block < 0`) and `dq` executes strictly before `at_idx` on all paths (`def_blk != use_blk` via idom, or `def_instr < use_idx` in the same block).
+3. Barrel shifts on `AND`/`OR`/`XOR` `src2` are applied accurately via `fold_apply_barrel`, and shifts with barrel annotations or invalid/non-const shift counts fall back to `0xFFFFFFFFu`.
+4. `ASSIGN` and `STORE` copies preserve all possibly-set bits without silent sign-extension (neither `dd` nor `s1` sign-extends a narrow value into 32 bits).
+5. `SETIF`, unsigned narrow `LOAD` (`INT8`/`INT16`), and non-high-half `UBFX` bound the result bits to `1u`, `0xFFu`/`0xFFFFu`, and `(1u << width) - 1u`.
+
+**Checked by.**
+1. `depth <= 0 || --*budget <= 0 || irop_is_64bit(op)` at `fold.c:133`, `irop_is_64bit(dd) || dd.is_lval` at `140`, `default:` at `200`.
+2. `fold_single_dom_def` (`fold.c:44-73`) checks `def_count == 1` and block dominance (`54, 61-71`). `vi->def_phi_block < 0` and same-block `vi->def_instr < use_idx`: NOTHING.
+3. `tcc_ir_barrel_shift_at` at `142` (`AND`/`OR`/`XOR` call `fold_apply_barrel`, shifts bail on `bs` at `156` and `sh < 0 || sh >= 32` at `159`; `barrel_shift.c:181` prevents `amount == 0` for LSR/ASR/ROR).
+4. `ASSIGN` checks `irop_get_btype(dd) == IROP_BTYPE_INT32 && !s1.is_lval` at `170`, `STORE` checks `TEMP && !is_local && !s1.is_lval && !irop_is_64bit(s1)` at `195-196`. Sign-extending `ASSIGN` (`dd.i32 <- s1.i8/i16`), `!irop_is_llocal(dd)`, and narrow `STORE` (`dd.i8/i16`) sign-extension: NOTHING.
+5. `SETIF` at `173-175`, unsigned narrow `LOAD` at `178-184`, `UBFX` at `185-191`.
+
+**Tried.**  `out/t03_fold_bits_phi.c`, `out/t12_fold_bits_cov.c`, `out/t24_fold_bits_cov2.c` (`same` across `AND`/`OR`/`XOR`/`SHL`/`SHR`/`SAR`, `SETIF`, `u8`/`u16` `LOAD`, `s8` cast, `UBFX`, deep budget exhaustion; 40/59 lines in `t12`).
+
+**Open.**  Lines `157, 171, 195-198` (`STORE` into `TEMP`, barrel-shifted `SHL`/`SHR`/`SAR`); whether any pass leaves `def_phi_block >= 0 && def_count == 1` with `use_idx < def_instr` in the same block or emits sign-extending `ASSIGN`/`STORE` without `SBFX`.
