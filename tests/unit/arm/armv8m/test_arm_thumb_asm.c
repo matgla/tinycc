@@ -2378,7 +2378,8 @@ UT_TEST(test_clobber_vfp_single_register)
   uint8_t regs[NB_ASM_REGS] = {0};
   utb_set_tok_str(TOK_ASM_s12, "s12");
   asm_clobber(regs, "s12");
-  UT_ASSERT_EQ(regs[12], 1);
+  UT_ASSERT_EQ(regs[12], 0);
+  UT_ASSERT_EQ(regs[16 + 12], 1);
   return 0;
 }
 
@@ -2387,7 +2388,9 @@ UT_TEST(test_clobber_vfp_double_register)
   uint8_t regs[NB_ASM_REGS] = {0};
   utb_set_tok_str(TOK_ASM_d7, "d7");
   asm_clobber(regs, "d7");
-  UT_ASSERT_EQ(regs[7], 1);
+  UT_ASSERT_EQ(regs[7], 0);
+  UT_ASSERT_EQ(regs[16 + 14], 1);
+  UT_ASSERT_EQ(regs[16 + 15], 1);
   return 0;
 }
 

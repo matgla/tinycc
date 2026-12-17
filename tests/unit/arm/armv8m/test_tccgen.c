@@ -598,6 +598,13 @@ void tcc_ir_lt_note_field_store(TCCIRState *ir, int from, int to, int entry)
   (void)entry;
 }
 
+int tcc_ir_vreg_flag_addrtaken_get(struct TCCIRState *ir, int vreg)
+{
+  (void)ir;
+  (void)vreg;
+  return 0;
+}
+
 int tcc_diag_first(TCCState *s1, int line, int key)
 {
   (void)s1;
@@ -2622,11 +2629,16 @@ UT_TEST(test_merge_symattr)
   UT_ASSERT_EQ(a.dllexport, 1);
   UT_ASSERT_EQ(a.transparent_union, 1);
 
-  /* an already-set alignment is not overwritten */
+  /* aligned keeps the larger of the two alignments (GCC redeclaration rule) */
   a.aligned = 2;
   b.aligned = 5;
   merge_symattr(&a, &b);
-  UT_ASSERT_EQ(a.aligned, 2);
+  UT_ASSERT_EQ(a.aligned, 5);
+
+  a.aligned = 6;
+  b.aligned = 3;
+  merge_symattr(&a, &b);
+  UT_ASSERT_EQ(a.aligned, 6);
   return 0;
 }
 
@@ -3895,8 +3907,8 @@ UT_TEST(test_struct_is_small_bitfield_word)
 
 UT_TEST(test_promote_bitfield_expr_type)
 {
-  /* build a bitfield btype: base | VT_BITFIELD | (size << (STRUCT_SHIFT+6)) */
-#define BF(base, size) ((base) | VT_BITFIELD | (int)((unsigned)(size) << (VT_STRUCT_SHIFT + 6)))
+  /* build a bitfield CType literal: base | VT_BITFIELD | (size << (STRUCT_SHIFT+6)) */
+#define BF(base, size) (&(CType){ .t = ((base) | VT_BITFIELD | (int)((unsigned)(size) << (VT_STRUCT_SHIFT + 6))) })
 
   /* signed int:5 -> int (bitfield bits stripped) */
   UT_ASSERT_EQ(promote_bitfield_expr_type(BF(VT_INT, 5)), VT_INT);
