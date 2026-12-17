@@ -365,7 +365,7 @@ MachineOperand machine_op_from_ir(TCCIRState *ir, const IROperand *op)
       m.kind = MACH_OP_VFP_REG;
       m.u.reg.r0 = (int)LS_VFP_REG_NUM(interval->allocation.r0);
       m.u.reg.r1 = -1;
-      m.needs_deref = false;
+      m.needs_deref = (bool)(op->is_lval && !irop_is_const(*op) && !irop_is_local(*op) && !irop_is_llocal(*op));
       return m;
     }
     m.kind = MACH_OP_REG;

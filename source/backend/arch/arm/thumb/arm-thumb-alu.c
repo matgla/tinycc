@@ -280,7 +280,7 @@ MachineOperand mach_make_lo_half(const MachineOperand *op)
 {
   MachineOperand lo = *op;
   lo.is_64bit = false;
-  if (lo.kind == MACH_OP_REG)
+  if (lo.kind == MACH_OP_REG || lo.kind == MACH_OP_VFP_REG)
     lo.u.reg.r1 = -1;
   /* SPILL: keep the same offset — low word is at the base offset.   */
   /* IMM:   u.imm.val bits [31:0] are the low word (callers truncate). */
@@ -303,6 +303,10 @@ MachineOperand mach_make_hi_half(const MachineOperand *op)
                 "register allocator must produce a valid pair",
                 op->u.reg.r1, op->u.reg.r0);
     hi.u.reg.r0 = op->u.reg.r1;
+    hi.u.reg.r1 = -1;
+    break;
+  case MACH_OP_VFP_REG:
+    hi.u.reg.r0 = (op->u.reg.r1 >= 0) ? op->u.reg.r1 : (op->u.reg.r0 + 1);
     hi.u.reg.r1 = -1;
     break;
   case MACH_OP_SPILL:

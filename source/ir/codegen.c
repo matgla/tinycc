@@ -137,8 +137,11 @@ void tcc_ir_fill_registers(TCCIRState *ir, SValue *sv)
     }
     else if (interval->allocation.r0 != PREG_NONE)
     {
-      /* In a register - set r to the register number, preserving VT_LVAL only for pointer derefs */
-      sv->r = interval->allocation.r0 | preserve_flags;
+      /* In a register - set r to the register number, preserving VT_LVAL only for pointer derefs.
+       * VFP registers carry LS_VFP_REG_BASE (0x40 == VT_LVAL), which would forge VT_LVAL or
+       * VT_LOCAL/VT_CONST if placed in sv->r; machine_op_from_ir reads the VFP register from
+       * interval->allocation.r0 directly. */
+      sv->r = LS_IS_VFP_REG(interval->allocation.r0) ? preserve_flags : (interval->allocation.r0 | preserve_flags);
     }
   }
   else if ((sv->vr == -1 || sv->vr == 0 || TCCIR_DECODE_VREG_TYPE(sv->vr) == 0) &&
@@ -1409,37 +1412,48 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
           continue;
 
         int r0 = interval->allocation.r0;
-        if (r0 & PREG_SPILLED)
-          continue;
-        int phys_reg = r0 & PREG_REG_NONE;
-        if (phys_reg == PREG_REG_NONE)
-          continue;
+        if (!(r0 & PREG_SPILLED))
+        {
 #ifdef TCC_TARGET_ARM_THUMB
-        if (phys_reg < 16)
-          reserved_regs[phys_reg] = 1;
-        else if (LS_IS_VFP_REG(phys_reg) && (16 + LS_VFP_REG_NUM(phys_reg)) < NB_ASM_REGS)
-          reserved_regs[16 + LS_VFP_REG_NUM(phys_reg)] = 1;
+          /* Check VFP before masking with PREG_REG_NONE (0x1F), which strips LS_VFP_REG_BASE (0x40). */
+          if (LS_IS_VFP_REG(r0))
+          {
+            if (16 + LS_VFP_REG_NUM(r0) < NB_ASM_REGS)
+              reserved_regs[16 + LS_VFP_REG_NUM(r0)] = 1;
+          }
+          else
+          {
+            int phys_reg = r0 & PREG_REG_NONE;
+            if (phys_reg != PREG_REG_NONE && phys_reg < 16)
+              reserved_regs[phys_reg] = 1;
+          }
 #else
-        if (phys_reg < NB_ASM_REGS)
-          reserved_regs[phys_reg] = 1;
+          int phys_reg = r0 & PREG_REG_NONE;
+          if (phys_reg != PREG_REG_NONE && phys_reg < NB_ASM_REGS)
+            reserved_regs[phys_reg] = 1;
 #endif
+        }
 
         int r1 = interval->allocation.r1;
         if (!(r1 & PREG_SPILLED))
         {
-          int phys_reg1 = r1 & PREG_REG_NONE;
-          if (phys_reg1 != PREG_REG_NONE)
-          {
 #ifdef TCC_TARGET_ARM_THUMB
-            if (phys_reg1 < 16)
-              reserved_regs[phys_reg1] = 1;
-            else if (LS_IS_VFP_REG(phys_reg1) && (16 + LS_VFP_REG_NUM(phys_reg1)) < NB_ASM_REGS)
-              reserved_regs[16 + LS_VFP_REG_NUM(phys_reg1)] = 1;
-#else
-            if (phys_reg1 < NB_ASM_REGS)
-              reserved_regs[phys_reg1] = 1;
-#endif
+          if (LS_IS_VFP_REG(r1))
+          {
+            if (16 + LS_VFP_REG_NUM(r1) < NB_ASM_REGS)
+              reserved_regs[16 + LS_VFP_REG_NUM(r1)] = 1;
           }
+          else
+          {
+            int phys_reg1 = r1 & PREG_REG_NONE;
+            if (phys_reg1 != PREG_REG_NONE && phys_reg1 < 16)
+              reserved_regs[phys_reg1] = 1;
+          }
+#else
+          int phys_reg1 = r1 & PREG_REG_NONE;
+          if (phys_reg1 != PREG_REG_NONE && phys_reg1 < NB_ASM_REGS)
+            reserved_regs[phys_reg1] = 1;
+#endif
         }
       }
     }
@@ -1450,6 +1464,19 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
      * registers. */
     for (int i = 0; i < nb_operands; ++i)
     {
+#ifdef TCC_TARGET_ARM_THUMB
+      /* Keep the operand's own VFP home reserved: its live interval ends at the
+       * ASM_INPUT marker before INLINE_ASM, while another operand's prolog copy
+       * would overwrite it if chosen as a 't'/'w' register. */
+      IRLiveInterval *own = tcc_ir_try_get_live_interval(ir, vals[i].vr);
+      if (own)
+      {
+        if (LS_IS_VFP_REG(own->allocation.r0) && (16 + LS_VFP_REG_NUM(own->allocation.r0)) < NB_ASM_REGS)
+          reserved_regs[16 + LS_VFP_REG_NUM(own->allocation.r0)] = 1;
+        if (LS_IS_VFP_REG(own->allocation.r1) && (16 + LS_VFP_REG_NUM(own->allocation.r1)) < NB_ASM_REGS)
+          reserved_regs[16 + LS_VFP_REG_NUM(own->allocation.r1)] = 1;
+      }
+#endif
       /* For lvalue operands like "+r"(*p), pr0_reg holds the ADDRESS (pointer),
        * not the value.  That pointer is read by both prolog load and epilog
        * store, so it must survive across the asm body.  Keep lvalue-operand
@@ -1457,6 +1484,10 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
       /* A register variable's operand is a local's value, not an address. */
       if ((vals[i].r & VT_LVAL) && !ops[i].regvar)
         continue;
+#ifdef TCC_TARGET_ARM_THUMB
+      if (own && (LS_IS_VFP_REG(own->allocation.r0) || LS_IS_VFP_REG(own->allocation.r1)))
+        continue;
+#endif
       if (!vals[i].pr0_spilled && vals[i].pr0_reg != PREG_REG_NONE)
       {
 #ifdef TCC_TARGET_ARM_THUMB

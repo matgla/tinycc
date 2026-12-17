@@ -571,6 +571,13 @@ ST_FUNC void tcc_gen_machine_store_mop(MachineOperand dest, MachineOperand src, 
     mach_release_all(&ctx);
     return;
   }
+  if (dest.kind == MACH_OP_VFP_REG && !dest.needs_deref)
+  {
+    const int src_reg = mach_ensure_in_reg(&ctx, &src, 0);
+    ot_check(th_vmov_gp_sp((uint16_t)src_reg, (uint16_t)dest.u.reg.r0, 0));
+    mach_release_all(&ctx);
+    return;
+  }
 
   /* Get source value register — may allocate a scratch if spilled/const.
    * When storing through a register-held pointer, protect the base register
@@ -742,6 +749,21 @@ ST_FUNC void tcc_gen_machine_store_mop(MachineOperand dest, MachineOperand src, 
                                (1u << (uint32_t)src_reg) | (1u << (uint32_t)base));
     if (chain_used)
       restore_scratch_reg(&chain_scratch);
+    break;
+  }
+
+  case MACH_OP_VFP_REG:
+  {
+    /* needs_deref: pointer is held in VFP register dest.u.reg.r0 */
+    int addr_r = mach_alloc_scratch(&ctx, (uint32_t)1u << (uint32_t)src_reg);
+    ot_check(th_vmov_gp_sp((uint16_t)addr_r, (uint16_t)dest.u.reg.r0, 1));
+    if (btype == IROP_BTYPE_INT8)
+      th_store8_imm_or_reg(src_reg, (uint32_t)addr_r, 0, 0);
+    else if (btype == IROP_BTYPE_INT16)
+      th_store16_imm_or_reg(src_reg, (uint32_t)addr_r, 0, 0);
+    else
+      th_store32_imm_or_reg_ex(src_reg, (uint32_t)addr_r, 0, 0,
+                               (uint32_t)1u << (uint32_t)src_reg | (1u << (uint32_t)addr_r));
     break;
   }
 

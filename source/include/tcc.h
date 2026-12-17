@@ -2021,6 +2021,8 @@ typedef struct ASMOperand
   int addr_read;    /* IR: a memory output addressed through a register; its
                        ASM_INPUT marker keeps that address live (tccasm.c) */
   int x87_slot;     /* x86_64: 1 = st(0) ("t"), 2 = st(1) ("u"); 0 none */
+  int vfp_reg;      /* ARM: VFP register ('t' s0..s31 or 'w' d0..d15), -1 if none */
+  uint8_t vfp_double; /* ARM: 1 for 'w' (dN), 0 for 't' (sN) */
 } ASMOperand;
 #endif
 

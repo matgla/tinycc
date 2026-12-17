@@ -298,11 +298,13 @@ int tcc_ir_put(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2, SValue *d
         dest->type = src1->type;
       }
 
-      /* For STORE ops the dest vreg holds a 32-bit address; dest->type
-       * describes the stored value, not the pointer.  Don't promote the
-       * address vreg to float/64-bit/complex. */
+      /* For STORE ops (and pointer-deref ASM_OUTPUT ops) the dest vreg holds a
+       * pointer address; dest->type describes the stored value, not the pointer.
+       * Don't promote the address vreg to float/64-bit/complex. */
       int dest_is_store = (op == TCCIR_OP_STORE || op == TCCIR_OP_STORE_INDEXED ||
-                           op == TCCIR_OP_STORE_POSTINC);
+                           op == TCCIR_OP_STORE_POSTINC ||
+                           (op == TCCIR_OP_ASM_OUTPUT && (dest->r & VT_LVAL) &&
+                            (dest->r & VT_VALMASK) != VT_LOCAL));
       if (!dest_is_store) {
         if (tcc_ir_type_is_float(dest->type.t))
         {

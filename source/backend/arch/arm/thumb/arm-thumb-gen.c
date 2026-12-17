@@ -965,6 +965,8 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op)
 
   case MACH_OP_VFP_REG:
     ot_check(th_vmov_gp_sp((uint16_t)dest_reg, (uint16_t)op->u.reg.r0, 1));
+    if (op->needs_deref)
+      load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned, 0, 0, (uint32_t)dest_reg);
     return;
 
   default:

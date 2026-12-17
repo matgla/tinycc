@@ -3280,6 +3280,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1019_atomic_fetch_ptr.c", 0),
     ("1016_asm_vcvt_half_fixed.c", 0),
     ("1016_asm_vldr_vstr_vabs_vsqrt.c", 0),
+    ("1039_asm_vfp_t_w_constraints.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 
