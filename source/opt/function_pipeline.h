@@ -31,7 +31,12 @@
  * optimization eliminates locals); reads tcc_state->optimize and the
  * tcc_state->opt_* feature flags.
  */
+struct IRCFG;
+struct IRSSAState;
+
 void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
                                       int *nonstatic_global_copier);
 void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir);
+int tcc_ir_opt_run_ssa_stage(TCCIRState *ir, struct IRCFG **out_cfg,
+                             struct IRSSAState **out_ssa);
 

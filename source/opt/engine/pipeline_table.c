@@ -130,7 +130,6 @@ static const IROptPass propagation_passes[] = {
   PASS_GATED("add_reassoc", tcc_ir_opt_add_reassoc, FLAG(opt_const_prop)),
   PASS_GATED("redundant_assign", tcc_ir_opt_redundant_var_assign, FLAG(opt_const_prop)),
   PASS_GATED("string_calls", tcc_ir_opt_const_string_calls, FLAG(opt_const_prop)),
-  PASS_GATED("ssa_string_fold", tcc_ir_ssa_opt_const_string_fold_flat, FLAG(opt_const_prop)),
   /* After the string folds (a folded call can shrink below the inline
    * threshold) and before sl_forward/fusion so they see the expanded
    * loads/stores.  Inserts instructions -> ALL. */

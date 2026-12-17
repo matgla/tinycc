@@ -78,12 +78,6 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
   return 0;
 }
 
-int tcc_ir_ssa_opt_run_fallback(IRSSAOptCtx *ctx)
-{
-  (void)ctx;
-  return 0;
-}
-
 int tcc_ir_ssa_opt_run_target(IRSSAOptCtx *ctx)
 {
   (void)ctx;
@@ -142,7 +136,6 @@ int ssa_opt_expose_cmp_loads(TCCIRState *ir) { (void)ir; return 0; }
 int ssa_opt_expose_sym_loads(TCCIRState *ir) { (void)ir; return 0; }
 int ssa_opt_load_combine(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int tcc_ir_ssa_opt_const_string_fold(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
-int tcc_ir_ssa_opt_const_string_fold_flat(TCCIRState *ir) { (void)ir; return 0; }
 int tcc_ir_ssa_opt_bitop_const_fold(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int tcc_ir_ssa_opt_global_addr_hoist(TCCIRState *ir) { (void)ir; return 0; }
 int tcc_ir_ssa_opt_local_addr_cse(TCCIRState *ir) { (void)ir; return 0; }

@@ -1349,20 +1349,27 @@ static void gen_function_body(Sym *sym)
   tcc_ir_opt_run_function_pipeline(ir, sym, func_var, &nonstatic_global_copier);
   tcc_ir_check_pass(ir, "function_pipeline");
 
-  tcc_ir_backend_fold_pure_forward(ir, sym);
-  tcc_ir_backend_analyze_leaf_and_tail_calls(ir, func_var);
-
-  if (tcc_state->do_bench)
   {
-    unsigned now = tcc_getclock_us();
-    tcc_bench_log_phase(tcc_state, "func-opt", funcname, &tcc_state->bench_function_opt_time,
-                        &tcc_state->bench_function_opt_count, now - phase_start);
-    phase_start = now;
-  }
+    IRCFG *ssa_cfg = NULL;
+    IRSSAState *ssa_state = NULL;
+    tcc_ir_backend_prepare_ssa(ir);
+    tcc_ir_opt_run_ssa_stage(ir, &ssa_cfg, &ssa_state);
 
-  tcc_ir_settle(ir);
-  tcc_ir_backend_regalloc_pipeline(ir, sym, func_var, &phase_start, funcname,
-                                   global_label_stack_start);
+    tcc_ir_backend_fold_pure_forward(ir, sym);
+    tcc_ir_backend_analyze_leaf_and_tail_calls(ir, func_var);
+
+    if (tcc_state->do_bench)
+    {
+      unsigned now = tcc_getclock_us();
+      tcc_bench_log_phase(tcc_state, "func-opt", funcname, &tcc_state->bench_function_opt_time,
+                          &tcc_state->bench_function_opt_count, now - phase_start);
+      phase_start = now;
+    }
+
+    tcc_ir_settle(ir);
+    tcc_ir_backend_regalloc_pipeline(ir, sym, func_var, ssa_cfg, ssa_state, &phase_start,
+                                     funcname, global_label_stack_start);
+  }
   tcc_ir_check_regs(ir, "regalloc");
   /* -Wnull-dereference: what the optimizer proved -- after it, unlike the
    * checks above, so it may find more at -O2 than at -O0 */

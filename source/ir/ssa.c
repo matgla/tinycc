@@ -1598,20 +1598,48 @@ static void ssa_promote_multidef_temps_to_vars(TCCIRState *ir, IRCFG *cfg)
   tcc_free(temp_to_var);
 }
 
+/* Functions calling setjmp/longjmp keep every local VAR in its stack slot
+ * so register values are preserved across non-local returns. */
+static void ssa_mark_setjmp_addrtaken(TCCIRState *ir)
+{
+  int has_setjmp = 0;
+  for (int i = 0; i < ir->next_instruction_index; i++) {
+    int op = ir->compact_instructions[i].op;
+    if (op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP) {
+      has_setjmp = 1;
+      break;
+    }
+  }
+  if (!has_setjmp)
+    return;
+  for (int i = 0; i < ir->next_instruction_index; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    for (int k = 0; k < 3; k++) {
+      IROperand op = (k == 0)   ? tcc_ir_op_get_dest(ir, q)
+                     : (k == 1) ? tcc_ir_op_get_src1(ir, q)
+                                : tcc_ir_op_get_src2(ir, q);
+      int32_t vr = irop_get_vreg(op);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
+        tcc_ir_set_addrtaken(ir, vr);
+    }
+  }
+}
+
 /* Build CFG + dominators + pruned SSA form (or an empty IRSSAState at -O0).
  * Returns 1 when a non-empty CFG was built (populating out_cfg/out_ssa),
  * or 0 on a trivial function with no blocks. */
-int tcc_ir_ssa_prepare(TCCIRState *ir, IRCFG **out_cfg, IRSSAState **out_ssa,
-                       int *out_had_promotable)
+int tcc_ir_ssa_prepare(TCCIRState *ir, IRCFG **out_cfg, IRSSAState **out_ssa)
 {
   TCCPassTimer ra2_pt;
+  ssa_mark_setjmp_addrtaken(ir);
   tcc_pass_timing_begin(&ra2_pt, "ra2:cfg_ssa");
   IRCFG *cfg = tcc_ir_cfg_build(ir);
   if (!cfg) {
     tcc_pass_timing_end(&ra2_pt, -1);
     if (out_cfg) *out_cfg = NULL;
     if (out_ssa) *out_ssa = NULL;
-    if (out_had_promotable) *out_had_promotable = 0;
     return 0;
   }
   const int o0_direct = TCC_OPT(tcc_state, optimize) == 0 && !ir->inline_asm_count;
@@ -1623,7 +1651,6 @@ int tcc_ir_ssa_prepare(TCCIRState *ir, IRCFG **out_cfg, IRSSAState **out_ssa,
   tcc_ir_dump_after_pass(ir, "ssa_promote");
 
   IRSSAState *ssa = o0_direct ? NULL : tcc_ir_ssa_construct(ir, cfg);
-  int had_promotable = (ssa != NULL);
   if (!ssa) {
     ssa = tcc_mallocz(sizeof(IRSSAState));
     ssa->cfg = cfg;
@@ -1641,6 +1668,5 @@ int tcc_ir_ssa_prepare(TCCIRState *ir, IRCFG **out_cfg, IRSSAState **out_ssa,
 
   if (out_cfg) *out_cfg = cfg;
   if (out_ssa) *out_ssa = ssa;
-  if (out_had_promotable) *out_had_promotable = had_promotable;
   return 1;
 }

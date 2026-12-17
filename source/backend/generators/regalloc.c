@@ -31,8 +31,6 @@ TCC_SMALL_SEQUENCE_DEFINE(RaLiveVregBitset, uint8_t, 64)
 #include "source/ir/ssa.h"
 #include "tccir.h"
 #include "source/ir/regalloc.h"
-#include "source/opt/function_pipeline.h"
-#include "source/opt/ssa/include/ssa_opt.h"
 
 #include "regalloc.h"
 
@@ -528,37 +526,6 @@ static void setup_register_allocation(TCCIRState *ir, int func_var)
   }
   if (TCC_OPT(tcc_state, optimize) < 1 && tcc_state->registers_for_allocator > 12)
     tcc_state->registers_for_allocator = 12;
-
-  {
-    int has_setjmp = 0;
-    for (int i = 0; i < ir->next_instruction_index; i++)
-    {
-      int op = ir->compact_instructions[i].op;
-      if (op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP)
-      {
-        has_setjmp = 1;
-        break;
-      }
-    }
-    if (has_setjmp)
-    {
-      for (int i = 0; i < ir->next_instruction_index; i++)
-      {
-        IRQuadCompact *q = &ir->compact_instructions[i];
-        if (q->op == TCCIR_OP_NOP)
-          continue;
-        for (int k = 0; k < 3; k++)
-        {
-          IROperand op = (k == 0)   ? tcc_ir_op_get_dest(ir, q)
-                         : (k == 1) ? tcc_ir_op_get_src1(ir, q)
-                                    : tcc_ir_op_get_src2(ir, q);
-          int32_t vr = irop_get_vreg(op);
-          if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
-            tcc_ir_set_addrtaken(ir, vr);
-        }
-      }
-    }
-  }
 }
 
 /* ================================================================== */
@@ -583,24 +550,24 @@ static void run_post_ra_optimizations(TCCIRState *ir)
 /*  SSA register allocation + post-RA passes (phi hoist, diamond fwd, */
 /*  abort tail merge)                                                 */
 /* ================================================================== */
-static void run_ssa_and_post_ra_passes(TCCIRState *ir)
+void tcc_ir_backend_prepare_ssa(TCCIRState *ir)
 {
+  TCCPassTimer ra_pt;
+  tcc_pass_timing_begin(&ra_pt, "ra:post_ra");
+  run_post_ra_optimizations(ir);
+  tcc_pass_timing_end(&ra_pt, -1);
+  if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:stack_param_promote"))
+    tcc_ir_promote_loop_stack_params(ir);
+}
+
+static void run_ssa_and_post_ra_passes(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
+{
+  if (cfg && ssa)
   {
     const RegAllocTarget *ra_target = tcc_gen_machine_regalloc_target();
-    if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:stack_param_promote"))
-      tcc_ir_promote_loop_stack_params(ir);
     dbg_scan_imm_dest(ir, "before-ssa-regalloc");
     dbg_scan_overlap(ir, "before-ssa-regalloc");
-    tcc_ir_opt_run_pre_ssa_passes(ir);
-    {
-      IRCFG *cfg = NULL;
-      IRSSAState *ssa = NULL;
-      int had_promotable = 0;
-      if (tcc_ir_ssa_prepare(ir, &cfg, &ssa, &had_promotable)) {
-        tcc_ir_opt_run_ssa_pipeline(ir, cfg, ssa, had_promotable);
-        tcc_ir_ssa_regalloc_ssa(ir, cfg, ssa, ra_target, loc);
-      }
-    }
+    tcc_ir_ssa_regalloc_ssa(ir, cfg, ssa, ra_target, loc);
     dbg_scan_imm_dest(ir, "after-ssa-regalloc");
   }
 
@@ -1412,6 +1379,7 @@ static void run_post_alloc_passes(TCCIRState *ir, Sym *sym,
 /*  Backend entry — register allocation + codegen prep                */
 /* ================================================================== */
 void tcc_ir_backend_regalloc_pipeline(TCCIRState *ir, Sym *sym, int func_var,
+                                      IRCFG *cfg, IRSSAState *ssa,
                                       unsigned *phase_start, const char *funcname,
                                       Sym *global_label_stack_start)
 {
@@ -1425,11 +1393,8 @@ void tcc_ir_backend_regalloc_pipeline(TCCIRState *ir, Sym *sym, int func_var,
   setup_register_allocation(ir, func_var);
   tcc_pass_timing_end(&ra_pt, -1);
 
-  tcc_pass_timing_begin(&ra_pt, "ra:post_ra");
-  run_post_ra_optimizations(ir);
-  tcc_pass_timing_end(&ra_pt, -1);
   tcc_pass_timing_begin(&ra_pt, "ra:ssa_post_ra");
-  run_ssa_and_post_ra_passes(ir);
+  run_ssa_and_post_ra_passes(ir, cfg, ssa);
   tcc_pass_timing_end(&ra_pt, -1);
   tcc_pass_timing_begin(&ra_pt, "ra:jump_thread");
   run_jump_threading_loop(ir);

@@ -609,6 +609,16 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
                 ssa_opt_expose_sym_loads(ir));
 }
 
+int tcc_ir_opt_run_ssa_stage(TCCIRState *ir, struct IRCFG **out_cfg,
+                             struct IRSSAState **out_ssa)
+{
+  tcc_ir_opt_run_pre_ssa_passes(ir);
+  if (!tcc_ir_ssa_prepare(ir, out_cfg, out_ssa))
+    return 0;
+  tcc_ir_opt_run_ssa_pipeline(ir, *out_cfg, *out_ssa);
+  return 1;
+}
+
 void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
                                       int *nonstatic_global_copier_out)
 {
