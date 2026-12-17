@@ -183,6 +183,7 @@ enum
   SSA_SLOT_pure_call_cse,
   SSA_SLOT_phi_simplify,
   SSA_SLOT_dead_loop,
+  SSA_SLOT_decrement_to_zero,
   SSA_SLOT_stack_deref_fold,
   SSA_SLOT_copy_fwd,
   SSA_SLOT_load_combine,
@@ -326,6 +327,7 @@ static const SsaPass ssa_passes[] = {
    * while gcc -O1 spent 4034 cycles on an empty loop.  Deleting the loop
    * belongs to the heavy tier alongside unrolling/LICM/IV-strength-red. */
   P(dead_loop, SG_O2, SM_MAIN, "ssa:dead_loop", ssa_opt_dead_loop),
+  P(decrement_to_zero, SG_O1, SM_MAIN, "ssa:decrement_to_zero", ssa_opt_decrement_to_zero_ssa),
   P(stack_deref_fold, SG_O1, SM_MAIN, "ssa:stack_deref_fold", ssa_opt_stack_deref_fold),
   /* After stack_deref_fold: a field read through `t1 = &t0` is a StackLoc only now. */
   P(copy_fwd, SG_O1_SLFWD, SM_BOTH, "ssa:copy_fwd", ssa_opt_copy_fwd),

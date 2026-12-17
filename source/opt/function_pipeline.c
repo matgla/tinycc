@@ -53,6 +53,9 @@ static void run_propagation_passes(TCCIRState *ir)
   {
     tcc_ir_opt_const_call_replace(ir);
     DUMP_IR_AFTER_PASS(ir, "const_call_replace");
+    if (!tcc_ir_opt_pass_disabled("ssa:switch_call_replace") &&
+        tcc_ir_opt_switch_call_replace(ir) > 0)
+      DUMP_IR_AFTER_PASS(ir, "ssa:switch_call_replace");
   }
 
   {
@@ -566,24 +569,8 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
   OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_header_dup", TCC_OPT(tcc_state, optimize) >= 1,
                 ssa_opt_loop_header_dup(ir));
 
-  OPT_FLAT_PASS(ir, ra_ch, "ssa:decrement_to_zero", TCC_OPT(tcc_state, optimize) >= 1,
-                ssa_opt_decrement_to_zero(ir));
-
   OPT_FLAT_PASS(ir, ra_ch, "ssa:decrement_to_carry", TCC_OPT(tcc_state, optimize) >= 1,
                 ssa_opt_decrement_to_carry(ir));
-
-  if (tcc_state && TCC_OPT(tcc_state, opt_ipc)) {
-    int ipc_ch = 0;
-    if (!tcc_ir_opt_pass_disabled("ssa:switch_call_replace"))
-      ipc_ch += tcc_ir_opt_switch_call_replace(ir);
-    if (ipc_ch && TCC_OPT(tcc_state, optimize) >= 1) {
-      IROptCtx ipc_ctx;
-      tcc_ir_opt_ctx_init(&ipc_ctx, ir);
-      tcc_ir_opt_run_group(&ipc_ctx, &propagation_group);
-      tcc_ir_opt_ctx_free(&ipc_ctx);
-    }
-    tcc_ir_dump_after_pass(ir, "ssa:switch_call_replace");
-  }
 
   tcc_ir_opt_compact_nops(ir);
 
@@ -648,9 +635,4 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
   run_post_pipeline_passes(ir);
 
   analyze_function_properties(ir, sym, func_var, nonstatic_global_copier_out);
-
-  if (TCC_OPT(tcc_state, optimize) > 0 && TCC_OPT(tcc_state, opt_redundant_store))
-  {
-    tcc_ir_opt_memmove_global_load_fwd(ir);
-  }
 }
