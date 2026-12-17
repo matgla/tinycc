@@ -198,7 +198,7 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
   int n = ir->next_instruction_index;
   int changes = 0;
 
-  if (n == 0)
+  if (n == 0 || !(ir_opt_fn_features(ir) & IR_FN_CALL))
     return 0;
 
   for (int i = 0; i < n; i++)

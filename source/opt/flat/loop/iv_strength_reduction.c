@@ -642,26 +642,6 @@ static int sr_iv_cmp_jumpif(TCCIRState *ir, IRLoop *loop, int i, int32_t iv_vr, 
   return 1;
 }
 
-/* The condition token for the same test with its operands swapped (a < b is
-   b > a); -1 for anything but a plain relational. */
-static int sr_swap_cond(int tok)
-{
-  switch (tok)
-  {
-  case 0x9c: return 0x9f; /* LT <-> GT */
-  case 0x9f: return 0x9c;
-  case 0x9d: return 0x9e; /* GE <-> LE */
-  case 0x9e: return 0x9d;
-  case 0x92: return 0x97; /* ULT <-> UGT */
-  case 0x97: return 0x92;
-  case 0x93: return 0x96; /* UGE <-> ULE */
-  case 0x96: return 0x93;
-  case 0x94: return 0x94;
-  case 0x95: return 0x95;
-  default: return -1;
-  }
-}
-
 /* Try to eliminate the original IV counter after strength reduction has created
  * a derived pointer.  If the IV's only remaining uses are its own increment
  * and the loop exit CMP, we can replace the CMP with a pointer comparison
@@ -820,7 +800,7 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
     int g_tok = (int)tcc_ir_op_src1_imm(ir, &ir->compact_instructions[jq_idx]);
     if ((int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[jq_idx]) <= adj_end + 1 || neg == 4)
       return 0;
-    if (g_reg ? sr_swap_cond(g_tok) < 0 : evaluate_compare_condition((int64_t)iv->init_val, (int64_t)limit_val, g_tok))
+    if (g_reg ? swap_cond_token(g_tok) < 0 : evaluate_compare_condition((int64_t)iv->init_val, (int64_t)limit_val, g_tok))
       return 0;
     /* the counter must still hold its initial value there */
     for (int k = iv->init_idx + 1; k < i; k++)
@@ -908,7 +888,7 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
     int esz = div->stride / iv->step;
     while (lim_shift < 4 && (1 << lim_shift) < esz)
       lim_shift++;
-    guard_cond = hdr_cmp_idx >= 0 ? sr_swap_cond(hdr_cond_token) : -1;
+    guard_cond = hdr_cmp_idx >= 0 ? swap_cond_token(hdr_cond_token) : -1;
     if (iv->step <= 0 || div->stride % iv->step != 0 || esz <= 0 || (1 << lim_shift) != esz || iv->init_val < 0 ||
         irop_is_none(div->base_op) || irop_is_immediate(div->base_op) || hdr_cmp_idx < 0 || guard_cond < 0 ||
         (be_cmp_idx < 0 && hdr_cmp_idx < adj_header) ||
@@ -1143,7 +1123,7 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
       int g_tok = (int)tcc_ir_op_src1_imm(ir, gj);
       tcc_ir_op_set_src1(ir, gq, limit_reg);
       tcc_ir_op_set_src2(ir, gq, irop_make_imm32(-1, iv->init_val, IROP_BTYPE_INT32));
-      tcc_ir_op_set_src1(ir, gj, irop_make_imm32(-1, sr_swap_cond(g_tok), IROP_BTYPE_INT32));
+      tcc_ir_op_set_src1(ir, gj, irop_make_imm32(-1, swap_cond_token(g_tok), IROP_BTYPE_INT32));
     }
     else
     {

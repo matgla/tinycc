@@ -85,6 +85,8 @@ int invert_cond_token(int tok);
 int swap_cond_token(int tok);
 int invert_condition(int cond);
 int ir_negate_condition(int cond);
+int signed_to_unsigned_cond(int cond_token);
+uint8_t *ir_opt_build_entry_map(struct TCCIRState *ir, int *out_indirect, uint8_t **out_multi);
 
 /* Which opcodes a function contains, for the bail prescans most flat passes
  * open with.  One walk; cached per engine generation (see TCCIRState
@@ -236,4 +238,21 @@ void ir_opt_reset_body_regs(struct TCCIRState *ir);
 
 /* 3-way compare (-1/0/+1) of soft-float bit patterns; *is_nan flags IEEE-unordered. */
 int ir_softfp_cmp3(int is_double, int64_t a0, int64_t a1, int *is_nan);
+
+/* Shared operand/def census for pre-RA fusion passes (fma, smulxy, umaal). */
+typedef struct RaFusionCtx
+{
+  struct TCCIRState *ir;
+  int n;
+  int ntemp;
+  int *mentions;  /* per TEMP position: operand slots naming it (defs and uses) */
+  int *def_idx;   /* per TEMP position: the (last) instruction defining it */
+  uint8_t *ndefs; /* per TEMP position: definitions, saturating at 2 */
+} RaFusionCtx;
+
+int ra_fusion_nops(const struct IRQuadCompact *q);
+int ra_fusion_temp_pos(IROperand op);
+void ra_fusion_census(RaFusionCtx *c);
+void ra_fusion_ctx_init(RaFusionCtx *c, struct TCCIRState *ir);
+void ra_fusion_ctx_free(RaFusionCtx *c);
 

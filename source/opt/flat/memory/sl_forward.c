@@ -4131,21 +4131,8 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
 /* Bytes a global access of this btype touches; unknown shapes count as large. */
 static int gsl_btype_bytes(int btype)
 {
-  switch (btype)
-  {
-  case IROP_BTYPE_INT8:
-    return 1;
-  case IROP_BTYPE_INT16:
-    return 2;
-  case IROP_BTYPE_INT32:
-  case IROP_BTYPE_FLOAT32:
-    return 4;
-  case IROP_BTYPE_INT64:
-  case IROP_BTYPE_FLOAT64:
-    return 8;
-  default:
-    return 16;
-  }
+  int w = ir_opt_store_btype_size_bytes(btype);
+  return w ? w : 16;
 }
 
 /* Global store-load forwarding: BB-local, forward a STORE to a GlobalSym into later deref uses of it. */

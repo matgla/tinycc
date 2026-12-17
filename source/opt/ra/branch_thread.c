@@ -81,24 +81,6 @@ typedef struct BTJoin
 /* What is known about the tested value on one edge. */
 enum { BT_UNKNOWN, BT_CONST, BT_EQ, BT_NE, BT_SETIF };
 
-static int bt_eval(int64_t v1, int64_t v2, int tok)
-{
-  switch (tok)
-  {
-  case 0x94: return v1 == v2;
-  case 0x95: return v1 != v2;
-  case 0x9c: return v1 < v2;
-  case 0x9d: return v1 >= v2;
-  case 0x9e: return v1 <= v2;
-  case 0x9f: return v1 > v2;
-  case 0x92: return (uint64_t)v1 < (uint64_t)v2;
-  case 0x93: return (uint64_t)v1 >= (uint64_t)v2;
-  case 0x96: return (uint64_t)v1 <= (uint64_t)v2;
-  case 0x97: return (uint64_t)v1 > (uint64_t)v2;
-  default: return -1;
-  }
-}
-
 static int bt_is_uncond(int op)
 {
   switch (op)
@@ -772,7 +754,7 @@ static int bt_decide(const BTJoin *j, const BTWidth *w, int fact, int64_t c, int
     {
       /* the register J tests holds exactly c */
       if (w->bits == 32)
-        return bt_eval((int32_t)c, (int32_t)imm, j->tok);
+        return evaluate_compare_condition((int32_t)c, (int32_t)imm, j->tok);
       if (!eqne)
         return -1;
     }

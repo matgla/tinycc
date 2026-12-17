@@ -28,6 +28,5 @@ typedef struct FuncWriteSummary
 
 FuncWriteSummary *fws_lookup(Sym *sym);
 int fws_range_fully_set(const FwsParamSummary *ps, int offset, int size);
-int fws_btype_bytes(int btype);
 
 #endif

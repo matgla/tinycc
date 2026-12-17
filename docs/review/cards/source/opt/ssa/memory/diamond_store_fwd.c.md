@@ -77,24 +77,6 @@
 
 **Open.**  Ops with a dest vreg that is also read (POSTINC pointer update) rely on tcc_ir_op_dest_vreg; not examined.
 
-## `dsf_btype_size`
-
-- hash: 4c5dd1669e
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Byte size of an int8/16/32/64 or float32/64 btype, 0 for anything else (a 0 is rejected by the caller).
-
-**Needs.**  none beyond the types
-
-**Checked by.**  NOTHING needed (trivial)
-
-**Tried.**  nothing: trivial
-
-**Open.**  nothing
-
 ## `dsf_match_scaled_index`
 
 - hash: ca22f29f7b

@@ -46,30 +46,6 @@ did. A scan of ir_tests and gcc torture dumps suggests folds come mostly from im
 passes (`CMP #8,#64`). Test 395 shows flags crossing a JUMP to a SETIF at a join, so conditions 2 and 3 are not
 only theoretical, but no JUMPIF case was built.
 
-## `ra_eval_cmp_cond`
-
-- hash: 06a4cbf1b1
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, card reworked 2026-12-10
-- kind: fact
-
-**Says.**  Evaluates a CMP condition token on two 64-bit values; -1 for an unknown token.
-
-**Needs.**
-1. Each token maps to the right relation (0x94 EQ, 0x95 NE, 0x9c LT, 0x9d GE, 0x9e LE, 0x9f GT, 0x92 ULT, 0x93 UGE, 0x96 ULE, 0x97 UGT).
-2. The values are already normalised to the compare width (caller).
-3. An unknown token returns -1, which the caller treats as "do not fold".
-
-**Checked by.**
-1. Lines 31-40: each case reads right against the usual tcc token numbering.
-2. const_branch_fold.c: ra_fold_const_branches lines 187-191 sign-extend 32-bit values from the low word. That keeps the unsigned order, because every negative value sorts above every non-negative one.
-3. Line 41 and caller line 195.
-
-**Tried.**  No NOTHING. a1-a4, b1, c1, c2, d1, e1, f1, r1, r2 did not run it (constant loop guards are folded by SSA, arrive as a copy chain rejected at line 95, or the CMP is a jump target, line 58; -O0 VAR operands are rejected at line 53). Rework 2026-12-10 (third pass): a `switch` on a constant at -O0 does it. The front end lowers the dispatch to `T <- #c [ASSIGN]` (a TEMP) followed by `CMP T,#case; JUMPIF`, and nothing folds it before the pass (-dump-ir-passes: `T2 <- #3; CMP T2,#1; JMP if "=="` after ra_resolve_phis). out/rw3a.c (==-dispatch of int, unsigned, negative, 64-bit and case-range switches on constants) and out/rw3b.c (unsigned and signed case ranges, binary-search `>`/`>=` compares, fall-through cases, a `(unsigned char)` wrapped constant): same, 4 and 7 of 13 lines ran (the judge's count; the dumps show the `==`, `>S` and `>=S` tokens folded), correct output at every level. Never-taken folds NOP the CMP and the JUMPIF, and a later CMP of the same TEMP then resolves through the NOPs.
-
-**Open.**  The `<`, `<=`, `!=` tokens are not produced by the switch dispatch, so lines 32-34/38 are checked by reading only. 8/16-bit compares: the front end converts the switch value and case labels to the promoted type before the dispatch, so the ASSIGN immediate is already normalised; no other source of an unnormalised immediate was found.
-
 ## `ra_try_resolve_const_local`
 
 - hash: 72c58bedde

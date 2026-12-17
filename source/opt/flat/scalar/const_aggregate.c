@@ -152,10 +152,14 @@ int tcc_ir_opt_const_aggregate_fold(TCCIRState *ir)
   if (!(ir_opt_fn_features(ir) & IR_FN_CALL))
     return 0;
 
+  int max_tmp = 0;
+  int has_dadd_dsub = 0;
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     int op = q->op;
+    if (op == TCCIR_OP_NOP)
+      continue;
     if (op == TCCIR_OP_IJUMP || op == TCCIR_OP_SETJMP || op == TCCIR_OP_LONGJMP ||
         op == TCCIR_OP_INLINE_ASM || op == TCCIR_OP_VLA_ALLOC ||
         op == TCCIR_OP_SET_CHAIN || op == TCCIR_OP_INIT_CHAIN_SLOT ||
@@ -167,23 +171,22 @@ int tcc_ir_opt_const_aggregate_fold(TCCIRState *ir)
       if (t < 0 || t >= n)
         return 0;
     }
+    else if (op == TCCIR_OP_FUNCCALLVAL && !has_dadd_dsub && caf_dop(ir, q) != 0)
+    {
+      has_dadd_dsub = 1;
+    }
+    if (irop_config[op].has_dest)
+    {
+      int32_t vr = tcc_ir_op_dest_vreg(ir, q);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+      {
+        int pos = TCCIR_DECODE_VREG_POSITION(vr);
+        if (pos > max_tmp)
+          max_tmp = pos;
+      }
+    }
   }
-
-  /* ---- Pass A: single-def TEMP -> (offset, root base) ------------------- */
-  int max_tmp = 0;
-  for (int i = 0; i < n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
-      continue;
-    int32_t vr = tcc_ir_op_dest_vreg(ir, q);
-    if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
-      continue;
-    int pos = TCCIR_DECODE_VREG_POSITION(vr);
-    if (pos > max_tmp)
-      max_tmp = pos;
-  }
-  if (max_tmp == 0)
+  if (!has_dadd_dsub || max_tmp == 0)
     return 0;
 
   small_sequence(CAggTmpArr) ta_owner = {0};

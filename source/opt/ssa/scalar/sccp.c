@@ -1303,23 +1303,6 @@ int ssa_opt_eval_binary(int op, int64_t v1, int64_t v2, int64_t *result, int is_
   return sccp_eval_binary(op, v1, v2, result, is_64);
 }
 
-static int sccp_eval_cond(int64_t v1, int64_t v2, int tok)
-{
-  switch (tok) {
-  case 0x94: return v1 == v2;
-  case 0x95: return v1 != v2;
-  case 0x9c: return v1 < v2;
-  case 0x9d: return v1 >= v2;
-  case 0x9e: return v1 <= v2;
-  case 0x9f: return v1 > v2;
-  case 0x92: return (uint64_t)v1 < (uint64_t)v2;
-  case 0x93: return (uint64_t)v1 >= (uint64_t)v2;
-  case 0x96: return (uint64_t)v1 <= (uint64_t)v2;
-  case 0x97: return (uint64_t)v1 > (uint64_t)v2;
-  default: return -1;
-  }
-}
-
 static void sccp_visit_phi(SCCPState *s, IRPhiNode *phi, int block)
 {
   SCCPCell *dest_cell = sccp_cell(s, phi->dest_vreg);
@@ -1638,7 +1621,7 @@ handle_control_flow:
             }
           }
           int tok = (int)tcc_ir_op_src1_imm(ir, q);
-          int result = bs_ok ? sccp_eval_cond(v1, v2, tok) : -1;
+          int result = bs_ok ? evaluate_compare_condition(v1, v2, tok) : -1;
           if (result >= 0) {
             if (result)
               sccp_add_cfg_edge(s, block, target_block);

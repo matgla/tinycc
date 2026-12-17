@@ -19,39 +19,6 @@
 #include "opt_loop_utils.h"
 
 
-/* Convert signed comparison condition to unsigned equivalent; -1 if not a simple relational. */
-
-int signed_to_unsigned_cond(int cond_token)
-{
-  switch (cond_token)
-  {
-  case 0x9c: /* TOK_LT  → TOK_ULT */
-    return 0x92;
-  case 0x9d: /* TOK_GE  → TOK_UGE */
-    return 0x93;
-  case 0x9e: /* TOK_LE  → TOK_ULE */
-    return 0x96;
-  case 0x9f: /* TOK_GT  → TOK_UGT */
-    return 0x97;
-  case 0x94: /* TOK_EQ  - same for signed/unsigned */
-    return 0x94;
-  case 0x95: /* TOK_NE  - same for signed/unsigned */
-    return 0x95;
-  /* Already unsigned conditions — pass through */
-  case 0x92: /* TOK_ULT */
-    return 0x92;
-  case 0x93: /* TOK_UGE */
-    return 0x93;
-  case 0x96: /* TOK_ULE */
-    return 0x96;
-  case 0x97: /* TOK_UGT */
-    return 0x97;
-  default:
-    return -1;
-  }
-}
-
-
 int find_loop_exit_condition(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *out_cmp_idx, int *out_jmpif_idx,
                                     int *out_limit, int *out_cond, int *out_exit_target)
 {

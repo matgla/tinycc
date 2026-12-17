@@ -236,6 +236,8 @@ static int tcc_ir_opt_redundant_var_assign__timed(TCCIRState *ir)
     return 0;
 
   int max_var = 0;
+  uint64_t seen_var_def = 0;
+  int has_dup_var_def = 0;
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -255,9 +257,27 @@ static int tcc_ir_opt_redundant_var_assign__timed(TCCIRState *ir)
           max_var = pos;
       }
     }
+    if (q->op != TCCIR_OP_STORE && q->op != TCCIR_OP_STORE_INDEXED && irop_config[q->op].has_dest)
+    {
+      int32_t vr = irop_get_vreg(ops[0]);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
+      {
+        int pos = TCCIR_DECODE_VREG_POSITION(vr);
+        if (pos < 64)
+        {
+          if (seen_var_def & (1ULL << pos))
+            has_dup_var_def = 1;
+          seen_var_def |= (1ULL << pos);
+        }
+        else
+        {
+          has_dup_var_def = 1;
+        }
+      }
+    }
   }
 
-  if (max_var == 0)
+  if (max_var == 0 || !has_dup_var_def)
     return 0;
 
   /* Mark jump targets as merge points — must flush pending at these */

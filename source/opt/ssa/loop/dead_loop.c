@@ -12,6 +12,7 @@
 #include "ir.h"
 #include "ssa_opt.h"
 #include "opt/ssa/ssa_opt_helpers.h"
+#include "opt_utils.h"
 #include "licm.h"
 #include "memory/dynamic_bitset.h"
 #include "memory/small_sequence.h"
@@ -248,23 +249,6 @@ static int loop_body_has_side_effects(IRSSAOptCtx *ctx, IRLoop *loop)
   return 0;
 }
 
-static int dl_invert_cond_token(int tok)
-{
-  switch (tok) {
-  case 0x94: return 0x95;
-  case 0x95: return 0x94;
-  case 0x9c: return 0x9d;
-  case 0x9d: return 0x9c;
-  case 0x9e: return 0x9f;
-  case 0x9f: return 0x9e;
-  case 0x92: return 0x93;
-  case 0x93: return 0x92;
-  case 0x96: return 0x97;
-  case 0x97: return 0x96;
-  default:   return tok ^ 1;
-  }
-}
-
 typedef struct LoopEntryInfo {
   int cmp_idx;
   int jpf_idx;
@@ -336,7 +320,10 @@ static int analyze_loop_entry(IRSSAOptCtx *ctx, IRLoop *loop, LoopEntryInfo *out
     return 0;
   out->jpf_idx = j;
   out->exit_tok = (int)tcc_ir_op_src1_imm(ir, jpf);
-  out->entry_tok = dl_invert_cond_token(out->exit_tok);
+  {
+    int inv = invert_cond_token(out->exit_tok);
+    out->entry_tok = inv >= 0 ? inv : (out->exit_tok ^ 1);
+  }
 
   out->header_block = ctx->cfg ? ctx->cfg->instr_to_block[loop->header_idx] : -1;
   if (out->header_block < 0)

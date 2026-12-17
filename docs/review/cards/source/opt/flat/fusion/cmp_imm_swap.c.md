@@ -94,30 +94,6 @@
 - Not run: lines 176, 217-218 (non-immediate condition), 223-224 (unmirrorable token). The 64-bit refusal (line 195) ran only in c.c.
 - codegen.c flag-reuse and cbz paths were not read.
 
-## `cis_build_entry_map`
-
-- hash: 858a271856
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Returns a bitmap of instruction indices that are targets of a JUMP/JUMPIF present now (or, if the function has an IJUMP/SWITCH_TABLE, also every stale is_jump_target bit).
-
-**Needs.**  
-1. Every index control can enter other than by fall-through is set.
-2. JUMP/JUMPIF dest imm32 is an instruction index.
-3. Bitmap holds n bits (n+7)/8 bytes, zeroed.
-
-**Checked by.**  
-1. Lines 67-74 for direct branches; 62-65 and 77-80 for computed jump / switch table via is_jump_target. asm-goto targets and setjmp re-entry: NOTHING in this function (no func_has_asm_goto / func_has_label_addr test).
-2. line 72-74 range check t in [0,n).
-3. line 56 (tcc_mallocz zeroes).
-
-**Tried.**  asm goto: an INLINE_ASM with goto targets is not a JUMP, so its labels are only in the map if some IJUMP also exists. A label between a CMP and its reader is not producible from ordinary C, and I did not build an ARM asm-goto program (no host for it). Verification: out/a1.c (cmp_imm_adjust, direct branches only: 17 of 22 lines) and out/a2.c (cmp_imm_swap of sccp's `0 < P0` loop guards, with a switch table in inv_sw: 21 of 22 lines, the is_jump_target fallback 77-80 ran): same at every -O.
-
-**Open.**  Whether asm goto targets can ever sit between a CMP and its reader after earlier passes; whether is_jump_target is set on asm-goto labels.
-
 ## `cis_reader_cond`
 
 - hash: 6b6a685fd6
