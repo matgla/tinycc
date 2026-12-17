@@ -2728,6 +2728,7 @@ TEST_FILES = [
     ("1051_asm_expr_unary_logical_not.c", 0),
     ("991_asm_spilled_mem_addr.c", 0),
     ("1000_asm_macro_quoted_arg.c", 0),
+    ("1055_asm_memory_operand_global_via_pointer.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

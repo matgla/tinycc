@@ -1232,12 +1232,20 @@ void tcc_ir_codegen_drop_return(TCCIRState *ir)
  * directly.  Returns 0 when the marker names none.
  *
  * An "m" operand is the OBJECT: the asm text needs its address, and a value in
- * a register cannot be printed as one.  Three forms of a marker do name it: a
+ * a register cannot be printed as one.  Four forms of a marker do name it: a
  * direct slot read (`StackLoc[-8]`, what lea_fold leaves); a read through a
  * register the address is live in (`T5***DEREF***`, what propagation leaves when
- * it rewrote the address onto another vreg); and the value a pass materialised
+ * it rewrote the address onto another vreg); the value a pass materialised
  * out of the object (`T5 <-- StackLoc[-8]` then `ASM_INPUT T5`) -- there the
- * object is what that load reads, so follow that one definition.  A spilled
+ * object is what that load reads, so follow that one definition; and a direct
+ * symbol object reference (`GlobalSym(g)***DEREF***` -- what a direct
+ * `"m"(g)` names; symref_prop used to leave this form for a folded `p = &g`
+ * until it stopped rewriting asm markers, docs/bugs/
+ * asm-input-memory-source-drops-symref.md -- the symbol names the object
+ * itself, and iroperand_to_svalue restores VT_SYM | VT_LVAL with the addend;
+ * note the backend prints a symbol memory operand as a pc-relative literal
+ * that does not reach an object past +/-4 KB, docs/bugs/
+ * asm-memory-operand-global-symbol-out-of-pc12-range.md).  A spilled
  * address vreg is one too: tcc_ir_fill_registers encodes its deref as
  * VT_LLOCAL (load the pointer from the spill slot, then deref) and the arm asm
  * backend prints an "m" operand that way (arm-thumb-asm.c, the is_memory
@@ -1245,6 +1253,12 @@ void tcc_ir_codegen_drop_return(TCCIRState *ir)
 static int asm_input_memory_source(TCCIRState *ir, IROperand cur, int marker_idx, IROperand *out)
 {
   if (irop_get_tag(cur) == IROP_TAG_STACKOFF && !irop_is_llocal(cur))
+  {
+    *out = cur;
+    return 1;
+  }
+
+  if (irop_get_tag(cur) == IROP_TAG_SYMREF && cur.is_lval && irop_is_sym(cur))
   {
     *out = cur;
     return 1;

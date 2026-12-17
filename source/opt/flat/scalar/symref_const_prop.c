@@ -91,8 +91,19 @@ int tcc_ir_opt_symref_const_prop(TCCIRState *ir)
       /* fall through to substitute call argument operands */
     }
 
+    /* An inline asm memory marker ("m") needs the object's ADDRESS as a value:
+     * folded to a symbol reference, the backend prints the marker as the symbol
+     * text and encodes a pc-relative literal load, which does not reach an
+     * object past +/-4 KB (docs/bugs/asm-memory-operand-global-symbol-out-of-
+     * pc12-range.md).  Kept as a vreg deref, the address is materialised in a
+     * register through the literal pool instead, at any distance -- so the
+     * marker is never rewritten, and its temp's definition stays live for DCE
+     * (docs/bugs/asm-input-memory-source-drops-symref.md).  The dest record
+     * below still runs: an asm write kills a tracked tmp like any other write. */
+    const int is_asm_marker = (q->op == TCCIR_OP_ASM_INPUT || q->op == TCCIR_OP_ASM_OUTPUT);
+
     /* Substitute symref into operand uses (src1, src2).  Skip the dest. */
-    for (int slot = 0; slot < 2; slot++)
+    for (int slot = 0; slot < 2 && !is_asm_marker; slot++)
     {
       int has = (slot == 0) ? irop_config[q->op].has_src1 : irop_config[q->op].has_src2;
       if (!has)
