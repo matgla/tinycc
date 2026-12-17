@@ -225,15 +225,26 @@ int ssa_opt_decrement_to_zero_ssa(IRSSAOptCtx *ctx)
 
   uint8_t *member = tcc_malloc((size_t)nb);
   uint8_t *scratch = tcc_malloc((size_t)nb);
+  uint8_t *inner = tcc_mallocz((size_t)nb);
   int changes = 0;
 
   for (int h = 0; h < nb; h++) {
-    if (is_header[h] != 1)
+    if (!is_header[h])
+      continue;
+    lcs_collect_header_members(cfg, h, member, scratch);
+    for (int b = 0; b < nb; b++)
+      if (b != h && is_header[b] && member[b])
+        inner[b] = 1;
+  }
+
+  for (int h = 0; h < nb; h++) {
+    if (is_header[h] != 1 || inner[h])
       continue;
     if (dtz_try_ssa_loop(ctx, cfg, h, member, scratch))
       changes++;
   }
 
+  tcc_free(inner);
   tcc_free(scratch);
   tcc_free(member);
   tcc_free(is_header);
