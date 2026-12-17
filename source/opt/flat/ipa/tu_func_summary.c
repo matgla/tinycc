@@ -427,8 +427,8 @@ int tcc_ir_call_may_write(TCCIRState *ir, int call_idx, MemLoc L)
    * being optimized, whose summary is never consulted.  Skipping it here said
    * `g = make()` (a memmove into g) does not write g, and copy-source forwarding
    * then answered a read of an earlier copy of g with g's new value. */
-  const char *cname = get_tok_str(callee->v, NULL);
-  if (tu_is_block_copy_helper(cname))
+  const char *cname = ir_opt_helper_table_name(callee);
+  if (cname && tu_is_block_copy_helper(cname))
   {
     IROperand dst, len;
     if (!ir_opt_get_call_param_operand(ir, call_idx, 0, &dst))

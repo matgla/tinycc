@@ -244,6 +244,12 @@ static int biv_jumped_to(TCCIRState *ir, int t, int skip)
       return 1;
     if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
       return 1;
+    if (ir->func_has_asm_goto && q->op == TCCIR_OP_INLINE_ASM)
+    {
+      for (int k = 0, tgt; (tgt = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+        if (tgt == t)
+          return 1;
+    }
   }
   return 0;
 }
@@ -265,6 +271,12 @@ static int biv_entered_from_outside(TCCIRState *ir, int start, int end)
     }
     else if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
       return 1;
+    else if (ir->func_has_asm_goto && q->op == TCCIR_OP_INLINE_ASM)
+    {
+      for (int k = 0, tgt; (tgt = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+        if (tgt >= start && tgt <= end)
+          return 1;
+    }
   }
   return 0;
 }

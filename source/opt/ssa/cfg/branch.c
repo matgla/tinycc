@@ -602,12 +602,25 @@ static int ssa_no_base_def_between(TCCIRState *ir, IRCFG *cfg, int p1, int p2,
   int b = ssa_block_for_instr(cfg, lo);
   if (b < 0 || b != ssa_block_for_instr(cfg, hi))
     return 0;
+  int vt = TCCIR_DECODE_VREG_TYPE(vr);
+  if (vt == TCCIR_VREG_TYPE_PARAM || vt == TCCIR_VREG_TYPE_VAR) {
+    const IRLiveInterval *vli = tcc_ir_vreg_live_interval(ir, vr);
+    if ((!vli || vli->addrtaken || vli->is_volatile ||
+         tcc_ir_vreg_flag_addrtaken_get(ir, vr)) &&
+        !ssa_no_write_between(ir, cfg, lo, hi))
+      return 0;
+  }
   for (int k = lo + 1; k < hi; k++) {
     IRQuadCompact *q = &ir->compact_instructions[k];
     if (q->op == TCCIR_OP_NOP)
       continue;
     if (ssa_defines_vreg(ir, q, vr))
       return 0;
+    if (q->op == TCCIR_OP_STORE) {
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (irop_is_local(d) && irop_get_vreg(d) == vr)
+        return 0;
+    }
   }
   return 1;
 }
@@ -1689,7 +1702,7 @@ static int ssa_match_zero_test(TCCIRState *ir, int idx, IROperand *expr)
     *expr = tcc_ir_op_get_src1(ir, q);
     return 1;
   }
-  if (q->op != TCCIR_OP_CMP)
+  if (q->op != TCCIR_OP_CMP || tcc_ir_barrel_shift_at(ir, q) != 0)
     return 0;
   IROperand s1 = tcc_ir_op_get_src1(ir, q);
   IROperand s2 = tcc_ir_op_get_src2(ir, q);

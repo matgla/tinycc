@@ -55,13 +55,15 @@ static int cmpf_same_base(TCCIRState *ir, IROperand a, IROperand b)
 }
 
 /* Trace a CMP operand back through one bitfield-extract chain to its base word,
- * accumulating the field mask: AND #m; (x SHL a) SHR b; x SHR s. Unrecognised ->
- * whole-word (base = operand, mask = 0xffffffff). Always returns 1; the caller
- * decides whether the bases line up. */
-static int cmpf_trace(TCCIRState *ir, IROperand op, int before_idx, IROperand *base, uint32_t *mask)
+ * accumulating the field mask and right-shift count: AND #m (shift 0);
+ * (x SHL a) SHR b (shift b-a); x SHR s (shift s).  Unrecognised -> whole-word
+ * (base = operand, mask = 0xffffffff, shift = 0). */
+static int cmpf_trace(TCCIRState *ir, IROperand op, int before_idx, IROperand *base,
+                      uint32_t *mask, int *shift)
 {
   *base = op;
   *mask = 0xffffffffu;
+  *shift = 0;
 
   if (op.is_lval)
     return 1; /* memory operand used directly: whole word */
@@ -80,6 +82,7 @@ static int cmpf_trace(TCCIRState *ir, IROperand op, int before_idx, IROperand *b
   {
     *base = s1;
     *mask = (uint32_t)tcc_ir_op_src2_imm(ir, dq);
+    *shift = 0;
     return 1;
   }
   if (dq->op == TCCIR_OP_SHR && tcc_ir_op_src2_is_imm(ir, dq) && !tcc_ir_op_src2_is_sym(ir, dq))
@@ -108,6 +111,7 @@ static int cmpf_trace(TCCIRState *ir, IROperand op, int before_idx, IROperand *b
               uint32_t m = (width >= 32) ? 0xffffffffu : ((1u << width) - 1u);
               *base = tcc_ir_op_get_src1(ir, dq2);
               *mask = m << (s - a);
+              *shift = s - a;
               return 1;
             }
           }
@@ -116,6 +120,7 @@ static int cmpf_trace(TCCIRState *ir, IROperand op, int before_idx, IROperand *b
     }
     *base = s1;
     *mask = 0xffffffffu << s;
+    *shift = s;
     return 1;
   }
   return 1; /* unrecognised: whole-word */
@@ -149,12 +154,11 @@ int tcc_ir_opt_cmp_field_fuse(TCCIRState *ir)
     /* Trace the first unit's two sides to their base words + field masks. */
     IROperand baseA, baseB;
     uint32_t mA, mB;
-    cmpf_trace(ir, tcc_ir_op_get_src1(ir, cq), i, &baseA, &mA);
-    cmpf_trace(ir, tcc_ir_op_get_src2(ir, cq), i, &baseB, &mB);
-    if (mA != mB)
+    int shA, shB;
+    cmpf_trace(ir, tcc_ir_op_get_src1(ir, cq), i, &baseA, &mA, &shA);
+    cmpf_trace(ir, tcc_ir_op_get_src2(ir, cq), i, &baseB, &mB, &shB);
+    if (mA != mB || shA != shB || mA == 0)
       continue; /* asymmetric extract — not a clean field compare */
-    if (mA == 0)
-      continue;
 
     /* Walk forward collecting further units with the same bases + target. */
     uint32_t union_mask = mA;
@@ -187,9 +191,10 @@ int tcc_ir_opt_cmp_field_fuse(TCCIRState *ir)
         break;
       IROperand bA, bB;
       uint32_t kmA, kmB;
-      cmpf_trace(ir, tcc_ir_op_get_src1(ir, ck), k, &bA, &kmA);
-      cmpf_trace(ir, tcc_ir_op_get_src2(ir, ck), k, &bB, &kmB);
-      if (kmA != kmB || kmA == 0)
+      int kshA, kshB;
+      cmpf_trace(ir, tcc_ir_op_get_src1(ir, ck), k, &bA, &kmA, &kshA);
+      cmpf_trace(ir, tcc_ir_op_get_src2(ir, ck), k, &bB, &kmB, &kshB);
+      if (kmA != kmB || kshA != kshB || kmA == 0)
         break;
       if (!cmpf_same_base(ir, bA, baseA) || !cmpf_same_base(ir, bB, baseB))
         break;
@@ -209,8 +214,33 @@ int tcc_ir_opt_cmp_field_fuse(TCCIRState *ir)
     if (xor_slot <= i) /* must stay within the fused span */
       continue;
 
+    /* JUMPIF/CMP own only 2 pool slots while XOR and AND need 3; allocate fresh
+     * pool slots up front so we never overwrite the adjacent instruction's ops. */
+    int slots_needed = need_and ? 6 : 3;
+    tcc_ir_pool_ensure(ir, slots_needed);
+    if (ir->iroperand_pool_count + slots_needed > ir->iroperand_pool_capacity)
+      continue;
+
     int32_t tx = tcc_ir_get_vreg_temp(ir);
     IROperand txv = irop_make_vreg(tx, IROP_BTYPE_INT32);
+
+    uint32_t xor_base = ir->iroperand_pool_count;
+    tcc_ir_pool_add(ir, txv);
+    tcc_ir_pool_add(ir, baseA);
+    tcc_ir_pool_add(ir, baseB);
+
+    uint32_t and_base = 0;
+    IROperand cmp_lhs = txv;
+    if (need_and)
+    {
+      int32_t tm = tcc_ir_get_vreg_temp(ir);
+      IROperand tmv = irop_make_vreg(tm, IROP_BTYPE_INT32);
+      and_base = ir->iroperand_pool_count;
+      tcc_ir_pool_add(ir, tmv);
+      tcc_ir_pool_add(ir, txv);
+      tcc_ir_pool_add(ir, irop_make_imm32(-1, (int32_t)union_mask, IROP_BTYPE_INT32));
+      cmp_lhs = tmv;
+    }
 
     /* NOP the whole span [i .. last_cmp-1]; we rebuild into the tail slots. */
     for (int z = i; z < last_cmp; z++)
@@ -218,20 +248,12 @@ int tcc_ir_opt_cmp_field_fuse(TCCIRState *ir)
 
     /* xor = baseA ^ baseB */
     ir->compact_instructions[xor_slot].op = TCCIR_OP_XOR;
-    tcc_ir_op_set_dest(ir, &ir->compact_instructions[xor_slot], txv);
-    tcc_ir_set_src1(ir, xor_slot, baseA);
-    tcc_ir_set_src2(ir, xor_slot, baseB);
+    ir->compact_instructions[xor_slot].operand_base = xor_base;
 
-    IROperand cmp_lhs = txv;
     if (need_and)
     {
-      int32_t tm = tcc_ir_get_vreg_temp(ir);
-      IROperand tmv = irop_make_vreg(tm, IROP_BTYPE_INT32);
       ir->compact_instructions[xor_slot + 1].op = TCCIR_OP_AND;
-      tcc_ir_op_set_dest(ir, &ir->compact_instructions[xor_slot + 1], tmv);
-      tcc_ir_set_src1(ir, xor_slot + 1, txv);
-      tcc_ir_set_src2_imm32(ir, xor_slot + 1, (int32_t)union_mask, IROP_BTYPE_INT32);
-      cmp_lhs = tmv;
+      ir->compact_instructions[xor_slot + 1].operand_base = and_base;
     }
 
     /* last CMP -> CMP cmp_lhs, #0 ; keep the last JUMPIF (!= -> target). */

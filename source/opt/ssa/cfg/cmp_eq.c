@@ -164,6 +164,10 @@ static int extract_eq_imm(IROperand op, int32_t *out)
  * on either side (32-bit only: an I64 constant names a register pair). */
 static int extract_eq_operands(TCCIRState *ir, IRQuadCompact *cq, CmpEqOperands *o)
 {
+  if (tcc_ir_barrel_shift_at(ir, cq) != 0 ||
+      tcc_ir_shift64_dead_half_at(ir, cq) != 0 ||
+      tcc_ir_zero_half64_at(ir, cq) != 0)
+    return 0;
   IROperand cs1 = tcc_ir_op_get_src1(ir, cq);
   IROperand cs2 = tcc_ir_op_get_src2(ir, cq);
   if (extract_eq_operand(cs1, &o->a_vr)) {

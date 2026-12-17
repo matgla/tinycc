@@ -331,7 +331,7 @@ int tcc_ir_opt_byte_store_merge(TCCIRState *ir)
   int n = ir->next_instruction_index;
   int changes = 0;
 
-  if (n == 0)
+  if (n == 0 || ir->func_has_label_addr)
     return 0;
 
   /* rse_resolve_store_addr resolves a TEMP base through this map; without it

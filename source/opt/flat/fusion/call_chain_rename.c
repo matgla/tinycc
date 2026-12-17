@@ -56,6 +56,13 @@ int tcc_ir_opt_call_chain_rename(TCCIRState *ir)
     int v_type = TCCIR_DECODE_VREG_TYPE(v_vr);
     if (v_type != TCCIR_VREG_TYPE_VAR && v_type != TCCIR_VREG_TYPE_TEMP)
       continue;
+    if (v_type == TCCIR_VREG_TYPE_VAR)
+    {
+      const IRLiveInterval *vli = tcc_ir_vreg_live_interval(ir, v_vr);
+      if (tcc_ir_vreg_flag_addrtaken_get(ir, v_vr) ||
+          (vli && (vli->addrtaken || vli->is_volatile)))
+        continue;
+    }
 
     /* Next non-NOP must be FUNCPARAMVAL with src = V, param index 0. */
     int j = i + 1;
@@ -89,8 +96,7 @@ int tcc_ir_opt_call_chain_rename(TCCIRState *ir)
         break;
       if (kq->op == TCCIR_OP_NOP)
         continue;
-      if (kq->op == TCCIR_OP_JUMP || kq->op == TCCIR_OP_JUMPIF || kq->op == TCCIR_OP_IJUMP ||
-          kq->op == TCCIR_OP_RETURNVOID || kq->op == TCCIR_OP_RETURNVALUE || kq->op == TCCIR_OP_SWITCH_TABLE)
+      if (ir_op_has(kq->op, IROP_ENDS_BLOCK))
         break;
 
       int reads_v = 0;

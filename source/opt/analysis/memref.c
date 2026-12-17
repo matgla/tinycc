@@ -28,6 +28,8 @@ static int memref_resolve_ptr(TCCIRState *ir, int32_t vr, int at_idx, struct Sym
   {
     if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
       return 0;
+    if (!tcc_ir_vreg_has_single_def(ir, vr))
+      return 0;
     int d = tcc_ir_find_defining_instruction(ir, vr, before);
     if (d < 0)
       return 0;
