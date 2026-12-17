@@ -29,12 +29,12 @@ int tcc_ir_opt_gens_deref_indexed_ex(IROptCtx *ctx)
 
 int tcc_ir_opt_gens_bool_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, bool_gens, bool_gens_count);
+  return tcc_ir_opt_bool_fold_ex(ctx);
 }
 
 int tcc_ir_opt_gens_call_result_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, call_result_gens, call_result_gens_count);
+  return tcc_ir_opt_call_result_ex(ctx);
 }
 
 int tcc_ir_opt_gens_branch_ex(IROptCtx *ctx)

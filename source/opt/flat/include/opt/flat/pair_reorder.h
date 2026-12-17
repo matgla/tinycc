@@ -12,8 +12,5 @@
 
 #include "opt_engine.h"
 
-extern const IROptGen fusion_pair_reorder_gens[];
-extern const int fusion_pair_reorder_gens_count;
-
 int tcc_ir_opt_gens_pair_reorder_ex(struct IROptCtx *ctx);
 

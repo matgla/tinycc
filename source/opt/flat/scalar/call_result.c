@@ -335,11 +335,21 @@ OPT_GEN_FLAT(fold_call_result_store, TCCIR_OP_FUNCCALLVAL)
   return 1;
 }
 
-const IROptGen call_result_gens[] = {
-    {TCCIR_OP_FUNCCALLVAL, opt_dsl_dispatch_dead_sret_call_flat, "dead_sret_callval", 1},
-    {TCCIR_OP_FUNCCALLVAL, opt_dsl_dispatch_dead_call_result_flat, "dead_call_result", 1},
-    {TCCIR_OP_FUNCCALLVAL, opt_dsl_dispatch_fold_call_result_store_flat, "fold_call_result_store", 0},
-    {TCCIR_OP_FUNCCALLVOID, opt_dsl_dispatch_dead_sret_call_flat, "dead_sret_callvoid", 1},
-};
-
-const int call_result_gens_count = sizeof(call_result_gens) / sizeof(call_result_gens[0]);
+int tcc_ir_opt_call_result_ex(IROptCtx *ctx)
+{
+  tcc_ir_opt_ctx_require_du(ctx);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_FUNCCALLVAL: {
+      int d = opt_dsl_dispatch_dead_sret_call_flat(ctx, i);
+      if (!d)
+        d = opt_dsl_dispatch_dead_call_result_flat(ctx, i);
+      if (!d)
+        d = opt_dsl_dispatch_fold_call_result_store_flat(ctx, i);
+      _comb_changes += d;
+      break;
+    }
+    case TCCIR_OP_FUNCCALLVOID:
+      _comb_changes += opt_dsl_dispatch_dead_sret_call_flat(ctx, i);
+      break;
+  );
+}

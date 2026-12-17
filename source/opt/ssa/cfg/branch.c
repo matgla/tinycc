@@ -11,6 +11,7 @@
 #define USING_GLOBALS
 #include "ir.h"
 #include "ssa_opt.h"
+#include "opt_walk.h"
 #include "opt_alias.h"
 #include "opt_utils.h"
 #include "opt/ssa/branch.h"
@@ -1049,7 +1050,7 @@ static void ssa_remove_cmp_uses(IRSSAOptCtx *ctx, int cmp_idx,
   if (vi) ssa_opt_remove_use_instr(vi, cmp_idx);
 }
 
-static int ssa_fold_cmp_jumpif(IRSSAOptCtx *ctx, int cmp_idx)
+static OPT_WALK_NOINLINE int ssa_fold_cmp_jumpif(IRSSAOptCtx *ctx, int cmp_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *cmp_q = &ir->compact_instructions[cmp_idx];
@@ -1158,7 +1159,7 @@ static int ssa_tz_const_src(IRSSAOptCtx *ctx, IROperand src1, int64_t *out)
   return 1;
 }
 
-static int ssa_fold_test_zero(IRSSAOptCtx *ctx, int tz_idx)
+static OPT_WALK_NOINLINE int ssa_fold_test_zero(IRSSAOptCtx *ctx, int tz_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *tz_q = &ir->compact_instructions[tz_idx];
@@ -1445,7 +1446,7 @@ static int ssa_nonneg_cmp_outcome(int nonneg_is_arg0, int tok, int may_be_nan, i
   return ordered;
 }
 
-static int ssa_fold_nonneg_cmp(IRSSAOptCtx *ctx, int call_idx)
+static OPT_WALK_NOINLINE int ssa_fold_nonneg_cmp(IRSSAOptCtx *ctx, int call_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *call_q = &ir->compact_instructions[call_idx];
@@ -1493,7 +1494,7 @@ static int ssa_fold_nonneg_cmp(IRSSAOptCtx *ctx, int call_idx)
  * config alone.  Insisting on it is not just documentation -- a single-precision
  * or non-DCP FCMP would carry tcc_ir_gen_f()'s *mirrored* soft-float tokens
  * instead, which ssa_nonneg_cmp_outcome() reads under the other convention. */
-static int ssa_fold_nonneg_fcmp(IRSSAOptCtx *ctx, int cmp_idx)
+static OPT_WALK_NOINLINE int ssa_fold_nonneg_fcmp(IRSSAOptCtx *ctx, int cmp_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *cmp_q = &ir->compact_instructions[cmp_idx];
@@ -1562,7 +1563,7 @@ static int ssa_fold_nonneg_fcmp(IRSSAOptCtx *ctx, int cmp_idx)
  * absorbed the constant-return diamonds it handles, so only the shapes
  * SELECT can't cover reach here (pr106433::bar, pr40570::baz, 920812-1::f).
  * -O2 only, mirroring the flat pass. */
-static int ssa_fold_return_const_reuse(IRSSAOptCtx *ctx, int ret_idx)
+static OPT_WALK_NOINLINE int ssa_fold_return_const_reuse(IRSSAOptCtx *ctx, int ret_idx)
 {
   TCCIRState *ir = ctx->ir;
   int n = ir->next_instruction_index;
@@ -1977,7 +1978,7 @@ static int32_t ssa_phi_operand_from(const IRPhiNode *phi, int pred)
  * This is what is left of a select once both arms fold to the same value
  * (zig.h's full-width signed truncate after vrp + phi_simplify); the compare
  * then becomes an orphan and its operand dead. */
-static int ssa_fold_converging_jumpif(IRSSAOptCtx *ctx, int j)
+static OPT_WALK_NOINLINE int ssa_fold_converging_jumpif(IRSSAOptCtx *ctx, int j)
 {
   TCCIRState *ir = ctx->ir;
   IRCFG *cfg = ctx->cfg;
@@ -2005,19 +2006,21 @@ static int ssa_fold_converging_jumpif(IRSSAOptCtx *ctx, int j)
 
 /* ---- pass driver ---- */
 
-static const IRSSAOptGen branch_gens[] = {
-  { TCCIR_OP_CMP,          ssa_fold_cmp_jumpif, "branch_cmp" },
-  { TCCIR_OP_TEST_ZERO,    ssa_fold_test_zero,  "branch_tz" },
-  { TCCIR_OP_FUNCCALLVOID, ssa_fold_nonneg_cmp, "branch_nonneg" },
-  { TCCIR_OP_FCMP,         ssa_fold_nonneg_fcmp, "branch_nonneg_fcmp" },
-  { TCCIR_OP_RETURNVALUE,  ssa_fold_return_const_reuse, "branch_retreuse" },
-  { TCCIR_OP_JUMPIF,       ssa_fold_converging_jumpif, "branch_converge" },
-};
+static int ssa_branch_walk(IRSSAOptCtx *ctx)
+{
+  OPT_IR_SWITCH_WALK(ctx->ir, i, op,
+    case TCCIR_OP_CMP:          _comb_changes += ssa_fold_cmp_jumpif(ctx, i); break;
+    case TCCIR_OP_TEST_ZERO:    _comb_changes += ssa_fold_test_zero(ctx, i); break;
+    case TCCIR_OP_FUNCCALLVOID: _comb_changes += ssa_fold_nonneg_cmp(ctx, i); break;
+    case TCCIR_OP_FCMP:         _comb_changes += ssa_fold_nonneg_fcmp(ctx, i); break;
+    case TCCIR_OP_RETURNVALUE:  _comb_changes += ssa_fold_return_const_reuse(ctx, i); break;
+    case TCCIR_OP_JUMPIF:       _comb_changes += ssa_fold_converging_jumpif(ctx, i); break;
+  );
+}
 
 int ssa_opt_branch(IRSSAOptCtx *ctx)
 {
-  int changes = ssa_opt_run_gens(ctx, branch_gens,
-                                 sizeof(branch_gens) / sizeof(branch_gens[0]));
+  int changes = ssa_branch_walk(ctx);
   changes += ssa_fold_redundant_flag_cmps(ctx);
   changes += ssa_fold_fp_cmp_chains(ctx);
   /* Only folding can strand blocks, so only prune when something folded. */

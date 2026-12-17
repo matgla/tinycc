@@ -62,27 +62,12 @@
 #define set_src1(v) tcc_ir_set_src1(ir, i, (v))
 #define set_src2(v) tcc_ir_set_src2(ir, i, (v))
 
-/* set_srcN_imm(v, bt) == set_srcN(mk_imm_bt(v, bt)), as one small call per site. */
-OPT_DSL_OUTLINE static inline void opt_dsl_set_src1_imm(TCCIRState *ir, int i, int32_t v, int bt)
-{
-  tcc_ir_set_src1(ir, i, irop_make_imm32(0, v, bt));
-}
-
-OPT_DSL_OUTLINE static inline void opt_dsl_set_src2_imm(TCCIRState *ir, int i, int32_t v, int bt)
-{
-  tcc_ir_set_src2(ir, i, irop_make_imm32(0, v, bt));
-}
-
-/* set_srcN_ref(x) == set_srcN(x) for an lvalue x, passed by address instead of as a 9-byte copy. */
-OPT_DSL_OUTLINE static inline void opt_dsl_set_src1_ref(TCCIRState *ir, int i, const IROperand *v)
-{
-  tcc_ir_set_src1(ir, i, *v);
-}
-
-OPT_DSL_OUTLINE static inline void opt_dsl_set_src2_ref(TCCIRState *ir, int i, const IROperand *v)
-{
-  tcc_ir_set_src2(ir, i, *v);
-}
+/* Out-of-line runtime setters (defined in source/opt/engine/run_gens.c) so
+ * every DSL rule TU does not duplicate static copies. */
+void opt_dsl_set_src1_imm(TCCIRState *ir, int i, int32_t v, int bt);
+void opt_dsl_set_src2_imm(TCCIRState *ir, int i, int32_t v, int bt);
+void opt_dsl_set_src1_ref(TCCIRState *ir, int i, const IROperand *v);
+void opt_dsl_set_src2_ref(TCCIRState *ir, int i, const IROperand *v);
 
 #define set_src1_imm(v, bt) opt_dsl_set_src1_imm(ir, i, (v), (bt))
 #define set_src2_imm(v, bt) opt_dsl_set_src2_imm(ir, i, (v), (bt))

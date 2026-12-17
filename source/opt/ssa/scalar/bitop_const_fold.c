@@ -12,6 +12,7 @@
 #include "ssa_opt.h"
 #include "opt_utils.h"
 #include "opt_dsl.h"
+#include "opt_walk.h"
 #include "bitop_const_fold.h"
 #include <string.h>
 
@@ -120,14 +121,16 @@ OPT_GEN_SSA(bitop_fold, TCCIR_OP_FUNCCALLVAL) {
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1(irop_make_imm32(-1, result, VT_INT)));
 }
 
-static const IRSSAOptGen bitop_gens[] = {
-  OPT_GEN_ENTRY(bitop_fold, TCCIR_OP_FUNCCALLVAL),
-};
+static int bitop_const_walk(IRSSAOptCtx *ctx)
+{
+  OPT_IR_SWITCH_WALK(ctx->ir, i, op,
+    case TCCIR_OP_FUNCCALLVAL: _comb_changes += opt_dsl_dispatch_bitop_fold(ctx, i); break;
+  );
+}
 
 int tcc_ir_ssa_opt_bitop_const_fold(IRSSAOptCtx *ctx)
 {
-  int changes = ssa_opt_run_gens(ctx, bitop_gens,
-                                 OPT_DSL_TABLE_COUNT(bitop_gens));
+  int changes = bitop_const_walk(ctx);
   if (changes)
     tcc_ir_ssa_opt_rebuild(ctx);
 

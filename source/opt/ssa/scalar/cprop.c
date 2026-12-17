@@ -11,6 +11,7 @@
 #define USING_GLOBALS
 #include "ir.h"
 #include "ssa_opt.h"
+#include "opt_walk.h"
 #include "opt_dsl.h"
 #include "opt_dsl_ssa.h"
 #include "opt/ssa/cprop.h"
@@ -719,7 +720,7 @@ static int ssa_gen_cprop_copy_var_stackoff(IRSSAOptCtx *ctx, int idx)
 
 /* Chain dispatcher: ssa_opt_run_gens breaks after the first table entry per op,
  * so one wrapper per op picks the right leaf by src tag. */
-static int ssa_gen_cprop_assign_any(IRSSAOptCtx *ctx, int idx)
+static OPT_WALK_NOINLINE int ssa_gen_cprop_assign_any(IRSSAOptCtx *ctx, int idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *q = &ir->compact_instructions[idx];
@@ -741,7 +742,7 @@ static int ssa_gen_cprop_assign_any(IRSSAOptCtx *ctx, int idx)
 }
 
 /* LOAD dispatcher: param-copy forwarding first, then BB-local redundant-load. */
-static int ssa_gen_cprop_load_any(IRSSAOptCtx *ctx, int idx)
+static OPT_WALK_NOINLINE int ssa_gen_cprop_load_any(IRSSAOptCtx *ctx, int idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *q = &ir->compact_instructions[idx];
@@ -766,7 +767,7 @@ static int ssa_gen_cprop_load_any(IRSSAOptCtx *ctx, int idx)
  * is how an inlined helper's result reaches its caller.  With one def of dest
  * it is a copy like the ASSIGN above; forward src into dest's uses, else the
  * copy reaches the allocator and becomes a register move. */
-static int ssa_gen_cprop_store_copy(IRSSAOptCtx *ctx, int idx)
+static OPT_WALK_NOINLINE int ssa_gen_cprop_store_copy(IRSSAOptCtx *ctx, int idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *q = &ir->compact_instructions[idx];
@@ -791,11 +792,14 @@ static int ssa_gen_cprop_store_copy(IRSSAOptCtx *ctx, int idx)
   return ssa_opt_replace_all_uses(ctx, dest_vr, src_vr) > 0 ? 1 : 0;
 }
 
-static const IRSSAOptGen cprop_gens[] = {
-  { TCCIR_OP_ASSIGN, ssa_gen_cprop_assign_any, "cprop_assign_any" },
-  { TCCIR_OP_STORE,  ssa_gen_cprop_store_copy, "cprop_store_copy" },
-  { TCCIR_OP_LOAD,   ssa_gen_cprop_load_any,   "cprop_load_any"   },
-};
+static int ssa_cprop_walk(IRSSAOptCtx *ctx)
+{
+  OPT_IR_SWITCH_WALK(ctx->ir, i, op,
+    case TCCIR_OP_ASSIGN: _comb_changes += ssa_gen_cprop_assign_any(ctx, i); break;
+    case TCCIR_OP_STORE:  _comb_changes += ssa_gen_cprop_store_copy(ctx, i); break;
+    case TCCIR_OP_LOAD:   _comb_changes += ssa_gen_cprop_load_any(ctx, i); break;
+  );
+}
 
 /* Symref deref-operand CSE: rewrite `*&sym` to `*Tn` when a prior same-block
  * ASSIGN `Tn = &sym` (no intervening write to Tn) already holds the address,
@@ -893,8 +897,7 @@ int ssa_opt_symref_operand_cse(IRSSAOptCtx *ctx)
 int ssa_opt_cprop(IRSSAOptCtx *ctx)
 {
   cprop_params_scan(ctx->ir);
-  int changes = ssa_opt_run_gens(ctx, cprop_gens,
-                                  sizeof(cprop_gens) / sizeof(cprop_gens[0]));
+  int changes = ssa_cprop_walk(ctx);
   tcc_free(cprop_param_written);
   cprop_param_written = NULL;
   changes += ssa_opt_symref_operand_cse(ctx);

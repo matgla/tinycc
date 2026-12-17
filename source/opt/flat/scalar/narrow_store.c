@@ -47,11 +47,12 @@ OPT_GEN_FLAT(narrow_store_value_btype, TCCIR_OP_STORE) {
   REWRITE(set_src1(src1));
 }
 
-const IROptGen narrow_store_gens[] = {
-    OPT_GEN_ENTRY_FLAT(narrow_store_value_btype, TCCIR_OP_STORE),
-};
-
-const int narrow_store_gens_count = sizeof(narrow_store_gens) / sizeof(narrow_store_gens[0]);
+static int narrow_store_walk(IROptCtx *ctx)
+{
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_STORE: _comb_changes += opt_dsl_dispatch_narrow_store_value_btype_flat(ctx, i); break;
+  );
+}
 
 int tcc_ir_opt_narrow_store_value_btype(TCCIRState *ir)
 {
@@ -59,7 +60,7 @@ int tcc_ir_opt_narrow_store_value_btype(TCCIRState *ir)
     return 0;
   IROptCtx ctx;
   tcc_ir_opt_ctx_init(&ctx, ir);
-  int changes = tcc_ir_opt_run_gens(&ctx, narrow_store_gens, narrow_store_gens_count);
+  int changes = narrow_store_walk(&ctx);
   tcc_ir_opt_ctx_free(&ctx);
   return changes;
 }

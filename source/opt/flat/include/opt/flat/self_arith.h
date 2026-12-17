@@ -12,9 +12,6 @@
 
 #include "opt_engine.h"
 
-extern const IROptGen self_arith_gens[];
-extern const int self_arith_gens_count;
-
 int tcc_ir_opt_self_arith_fold(struct TCCIRState *ir);
 int tcc_ir_opt_self_arith_fold_ex(struct IROptCtx *ctx);
 

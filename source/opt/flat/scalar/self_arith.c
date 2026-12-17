@@ -71,25 +71,21 @@ OPT_GEN_FLAT(self_arith_umod, TCCIR_OP_UMOD) {
   return self_arith(ctx, i, 0);
 }
 
-const IROptGen self_arith_gens[] = {
-    OPT_GEN_ENTRY_FLAT(self_arith_div, TCCIR_OP_DIV),
-    OPT_GEN_ENTRY_FLAT(self_arith_udiv, TCCIR_OP_UDIV),
-    OPT_GEN_ENTRY_FLAT(self_arith_imod, TCCIR_OP_IMOD),
-    OPT_GEN_ENTRY_FLAT(self_arith_umod, TCCIR_OP_UMOD),
-};
-
-const int self_arith_gens_count = sizeof(self_arith_gens) / sizeof(self_arith_gens[0]);
-
 int tcc_ir_opt_self_arith_fold_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, self_arith_gens, self_arith_gens_count);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_DIV:  _comb_changes += opt_dsl_dispatch_self_arith_div_flat(ctx, i); break;
+    case TCCIR_OP_UDIV: _comb_changes += opt_dsl_dispatch_self_arith_udiv_flat(ctx, i); break;
+    case TCCIR_OP_IMOD: _comb_changes += opt_dsl_dispatch_self_arith_imod_flat(ctx, i); break;
+    case TCCIR_OP_UMOD: _comb_changes += opt_dsl_dispatch_self_arith_umod_flat(ctx, i); break;
+  );
 }
 
 int tcc_ir_opt_self_arith_fold(TCCIRState *ir)
 {
   IROptCtx ctx;
   tcc_ir_opt_ctx_init(&ctx, ir);
-  int changes = tcc_ir_opt_run_gens(&ctx, self_arith_gens, self_arith_gens_count);
+  int changes = tcc_ir_opt_self_arith_fold_ex(&ctx);
   tcc_ir_opt_ctx_free(&ctx);
   return changes;
 }

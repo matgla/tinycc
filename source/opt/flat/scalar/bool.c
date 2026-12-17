@@ -48,9 +48,10 @@ OPT_GEN_FLAT(bool_idempotent_or, TCCIR_OP_BOOL_OR) {
   return bool_idempotent(ctx, i, 0);
 }
 
-const IROptGen bool_gens[] = {
-    OPT_GEN_ENTRY_FLAT(bool_idempotent_and, TCCIR_OP_BOOL_AND),
-    OPT_GEN_ENTRY_FLAT(bool_idempotent_or, TCCIR_OP_BOOL_OR),
-};
-
-const int bool_gens_count = sizeof(bool_gens) / sizeof(bool_gens[0]);
+int tcc_ir_opt_bool_fold_ex(IROptCtx *ctx)
+{
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_BOOL_AND: _comb_changes += opt_dsl_dispatch_bool_idempotent_and_flat(ctx, i); break;
+    case TCCIR_OP_BOOL_OR:  _comb_changes += opt_dsl_dispatch_bool_idempotent_or_flat(ctx, i); break;
+  );
+}

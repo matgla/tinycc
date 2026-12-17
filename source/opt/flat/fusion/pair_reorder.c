@@ -124,14 +124,12 @@ OPT_GEN_FLAT(pair_reorder, TCCIR_OP_LOAD_INDEXED)
   return (swap_pos < q3_idx) ? 1 : 0;
 }
 
-const IROptGen fusion_pair_reorder_gens[] = {
-    {TCCIR_OP_LOAD_INDEXED, opt_dsl_dispatch_pair_reorder_flat, "pair_reorder_load", 0},
-    {TCCIR_OP_STORE_INDEXED, opt_dsl_dispatch_pair_reorder_flat, "pair_reorder_store", 0},
-};
-
-const int fusion_pair_reorder_gens_count = sizeof(fusion_pair_reorder_gens) / sizeof(fusion_pair_reorder_gens[0]);
-
 int tcc_ir_opt_gens_pair_reorder_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, fusion_pair_reorder_gens, fusion_pair_reorder_gens_count);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_LOAD_INDEXED:
+    case TCCIR_OP_STORE_INDEXED:
+      _comb_changes += opt_dsl_dispatch_pair_reorder_flat(ctx, i);
+      break;
+  );
 }

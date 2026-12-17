@@ -137,13 +137,10 @@ int tcc_ir_opt_noreturn_collapse(TCCIRState *ir)
 
   /* Implicit return: if the last non-NOP op can fall through (not an unconditional JUMP), the function still returns. */
   int last_idx = -1;
-  for (int i = n - 1; i >= 0; i--)
+  IR_FOR_EACH_INSTR_RANGE_REV(ir, i, n - 1, 0)
   {
-    if (ir->compact_instructions[i].op != TCCIR_OP_NOP)
-    {
-      last_idx = i;
-      break;
-    }
+    last_idx = i;
+    break;
   }
   if (last_idx < 0)
     return 0;
