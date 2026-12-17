@@ -559,8 +559,13 @@ static void asm_expr_unary(TCCState *s1, ExprValue *pe)
       esym = elfsym(sym);
       if (esym && esym->st_shndx == SHN_ABS)
       {
-        /* if absolute symbol, no need to put a symbol value */
-        pe->v = esym->st_value;
+        /* if absolute symbol, no need to put a symbol value.  Sign-extend:
+           a negative `.set` constant is stored in the 32-bit st_value as
+           its two's complement (e.g. -1 -> 0xffffffff), and ExprValue.v
+           is 64-bit signed: zero-extending made `.if NEG < 0` false and
+           `.quad NEG` emit 4294967295.  See
+           docs/bugs/asm-expr-shn-abs-zero-extended.md. */
+        pe->v = (int64_t)(int32_t)esym->st_value;
         pe->sym = NULL;
         pe->pcrel = 0;
       }

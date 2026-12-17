@@ -2721,6 +2721,7 @@ TEST_FILES = [
     ("1054_pp_fixes.c", 0),
     ("1055_static_and_objsize_fixes.c", 0),
     ("1056_switch_and_asm_goto_fixes.c", 0),
+    ("1051_asm_expr_neg_set.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
