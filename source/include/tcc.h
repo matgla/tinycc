@@ -5041,6 +5041,9 @@ ST_FUNC int asm_machine_call_name(const char *str, ASMOperand *operands, int nb_
 /* `.fpu <name>` directive: enable FP-unit instruction encodings for the rest
    of the translation unit (GNU as compatible). Defined in arm-thumb-asm.c. */
 ST_FUNC void tcc_asm_set_fpu(const char *name);
+/* arm-thumb-asm.c: symbolic-immediate fixups resolved at end of asm unit. */
+ST_FUNC void tcc_asm_resolve_symbolic_immediates(void);
+ST_FUNC void tcc_asm_free_symbolic_immediates(void);
 #endif
 
 /* Emit a fully prepared GCC-style inline asm block.

@@ -1779,6 +1779,33 @@ ST_FUNC int asm_parse_regvar(int t)
  * instruction it is reading an operand for is one of them. */
 static int asm_instr_token;
 
+/* Symbolic immediate deferral state (docs/bugs/asm-symbolic-immediate-dropped-operand.md). */
+enum
+{
+  ASM_FIXUP_DATA,
+  ASM_FIXUP_MEM,
+  ASM_FIXUP_SVC,
+};
+
+typedef struct AsmImmFixup
+{
+  struct AsmImmFixup *next;
+  int sym_tok;
+  int64_t addend;
+  Section *sec;
+  int offset;
+  int kind;
+  int token;
+  thumb_shift shift;
+  Operand ops[3];
+  uint32_t rt, rt2, rn;
+  unsigned char op2_minus, closed_bracket, excalm;
+} AsmImmFixup;
+
+static AsmImmFixup *asm_imm_fixups;
+static int asm_sym_imm_ok;
+static thumb_enforce_encoding asm_imm_fixup_enc;
+
 /* Parse a text containing operand and store the result in OP */
 static bool parse_operand(TCCState *s1, Operand *op)
 {
@@ -1976,7 +2003,10 @@ static bool parse_operand(TCCState *s1, Operand *op)
       op->type = OP_IM8;
   }
   else
-    return false;
+  {
+    if (!asm_sym_imm_ok)
+      tcc_error("immediate operand must be a constant, not a symbol");
+  }
   return true;
 }
 
@@ -2375,6 +2405,8 @@ static thumb_shift asm_parse_optional_shift(TCCState *s1)
   parse_operand(s1, &op);
   if (thumb_operand_is_immediate(op.type))
   {
+    if (op.e.sym)
+      tcc_error("shift amount must be a constant, not a symbol");
     shift.mode = THUMB_SHIFT_IMMEDIATE;
     shift.value = op.e.v;
   }
@@ -2518,7 +2550,7 @@ static thumb_opcode th_subw_pair(uint32_t rd, uint32_t rn, uint32_t imm, thumb_f
 thumb_opcode thumb_process_generic_data_op(th_generic_op_data data, int token, thumb_shift shift, Operand *ops)
 {
   thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, data.flags_variant_token, true);
-  thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
+  thumb_enforce_encoding encoding = asm_imm_fixup_enc;
   if (thumb_operand_is_immediate(ops[2].type))
     return thumb_data_proc_imm(data.generate_imm_opcode, data.generate_imm_alias_opcode,
                                data.generate_imm_alias_complement, ops[0].reg, ops[1].reg, (uint32_t)ops[2].e.v, setflags,
@@ -3204,10 +3236,85 @@ static thumb_opcode thumb_cache_preload_opcode(TCCState *s1, int token)
   return (thumb_opcode){0, 0};
 }
 
+static bool thumb_single_memory_transfer_imm_supported(int token)
+{
+  switch (token)
+  {
+  case TOK_ASM_ldr:
+  case TOK_ASM_ldrb:
+  case TOK_ASM_ldrd:
+  case TOK_ASM_ldrex:
+  case TOK_ASM_ldrh:
+  case TOK_ASM_ldrsb:
+  case TOK_ASM_ldrsh:
+  case TOK_ASM_str:
+  case TOK_ASM_strb:
+  case TOK_ASM_strd:
+  case TOK_ASM_strex:
+  case TOK_ASM_strh:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static thumb_opcode thumb_single_memory_transfer_imm_opcode(int token, uint32_t rt, uint32_t rt2, uint32_t rn, int imm,
+                                                            bool op2_minus, bool closed_bracket, int excalm,
+                                                            thumb_enforce_encoding encoding)
+{
+  uint32_t puw = 0x6;
+  if (excalm)
+    puw = 0x7;
+  if (closed_bracket && imm != 0)
+    puw = 0x3;
+  if (op2_minus || imm < 0)
+  {
+    puw &= ~(0x2);
+    imm = -imm;
+  }
+
+  switch (token)
+  {
+  case TOK_ASM_ldr:
+    return th_ldr_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_ldrb:
+    return th_ldrb_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_ldrd:
+    return th_ldrd_imm(rt, rt2, rn, imm, puw);
+  case TOK_ASM_ldrex:
+    return th_ldrex(rt, rn, imm);
+  case TOK_ASM_ldrexb:
+    return th_ldrexb(rt, rn);
+  case TOK_ASM_ldrexh:
+    return th_ldrexh(rt, rn);
+  case TOK_ASM_ldrh:
+    return th_ldrh_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_ldrsb:
+    return th_ldrsb_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_ldrsh:
+    return th_ldrsh_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_str:
+    return th_str_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_strb:
+    return th_strb_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_strd:
+    return th_strd_imm(rt, rt2, rn, imm, puw);
+  case TOK_ASM_strex:
+    return th_strex(rt, rt2, rn, imm);
+  case TOK_ASM_strexb:
+    return th_strexb(rt, rt2, rn);
+  case TOK_ASM_strexh:
+    return th_strexh(rt, rt2, rn);
+  case TOK_ASM_strh:
+    return th_strh_imm(rt, rn, imm, puw, encoding);
+  }
+  return (thumb_opcode){0, 0};
+}
+
 static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
 {
   Operand ops[3];
-  Operand op2reg;
+  Operand op2reg = {0};
   bool closed_bracket = false;
   bool op2_minus = false;
   int excalm = 0;
@@ -3240,6 +3347,8 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
       token == TOK_ASM_strd || token == TOK_ASM_strex || token == TOK_ASM_strexb || token == TOK_ASM_strexh)
   {
     parse_operand(s1, &op2reg);
+    if (!thumb_operand_is_register(op2reg.type))
+      expect("second operand must be a register");
     next();
   }
   if (tok != '[')
@@ -3312,7 +3421,9 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
       op2_minus = true;
       next();
     }
+    asm_sym_imm_ok = 1;
     parse_operand(s1, &ops[2]);
+    asm_sym_imm_ok = 0;
     if (thumb_operand_is_register(ops[2].type))
     {
       if (ops[2].reg == R_PC)
@@ -3344,6 +3455,8 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
       next();
     }
   }
+  if (ops[2].e.sym && !thumb_single_memory_transfer_imm_supported(token))
+    tcc_error("immediate operand must be a constant, not a symbol");
   switch (token)
   {
   case TOK_ASM_lda:
@@ -3382,75 +3495,38 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
   case TOK_ASM_strh:
     if (thumb_operand_is_immediate(ops[2].type))
     {
-      uint32_t puw = 0x6;
-      int imm = ops[2].e.v;
-      if (excalm)
+      if (ops[2].e.sym)
       {
-        puw = 0x7;
+        if (!nocode_wanted)
+        {
+          AsmImmFixup *f = tcc_malloc(sizeof(AsmImmFixup));
+          memset(f, 0, sizeof(*f));
+          f->next = asm_imm_fixups;
+          asm_imm_fixups = f;
+          f->kind = ASM_FIXUP_MEM;
+          f->sym_tok = ops[2].e.sym->v;
+          f->addend = ops[2].e.v;
+          f->sec = cur_text_section;
+          f->offset = ind;
+          f->token = token;
+          f->rt = ops[0].reg;
+          f->rt2 = op2reg.reg;
+          f->rn = ops[1].reg;
+          f->op2_minus = op2_minus;
+          f->closed_bracket = closed_bracket;
+          f->excalm = excalm;
+        }
+        thumb_opcode op = thumb_single_memory_transfer_imm_opcode(token, ops[0].reg, op2reg.reg, ops[1].reg,
+                                                                  (int)ops[2].e.v, op2_minus, closed_bracket, excalm,
+                                                                  ENFORCE_ENCODING_32BIT);
+        if (!is_valid_opcode(op))
+          tcc_error("instruction cannot be encoded: immediate out of range or invalid operand combination");
+        thumb_emit_opcode(op);
+        return;
       }
-
-      if (closed_bracket && imm != 0)
-      {
-        puw = 0x3;
-      }
-
-      if (op2_minus || imm < 0)
-      {
-        puw &= ~(0x2);
-        imm = -imm;
-      }
-
-      switch (token)
-      {
-      case TOK_ASM_ldr:
-        thumb_emit_opcode(th_ldr_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_ldrb:
-        thumb_emit_opcode(th_ldrb_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_ldrd:
-        thumb_emit_opcode(th_ldrd_imm(ops[0].reg, op2reg.reg, ops[1].reg, imm, puw));
-        return;
-      case TOK_ASM_ldrex:
-        thumb_emit_opcode(th_ldrex(ops[0].reg, ops[1].reg, imm));
-        return;
-      case TOK_ASM_ldrexb:
-        thumb_emit_opcode(th_ldrexb(ops[0].reg, ops[1].reg));
-        return;
-      case TOK_ASM_ldrexh:
-        thumb_emit_opcode(th_ldrexh(ops[0].reg, ops[1].reg));
-        return;
-      case TOK_ASM_ldrh:
-        thumb_emit_opcode(th_ldrh_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_ldrsb:
-        thumb_emit_opcode(th_ldrsb_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_ldrsh:
-        thumb_emit_opcode(th_ldrsh_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_str:
-        thumb_emit_opcode(th_str_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_strb:
-        thumb_emit_opcode(th_strb_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_strd:
-        thumb_emit_opcode(th_strd_imm(ops[0].reg, op2reg.reg, ops[1].reg, imm, puw));
-        return;
-      case TOK_ASM_strex:
-        thumb_emit_opcode(th_strex(ops[0].reg, op2reg.reg, ops[1].reg, imm));
-        return;
-      case TOK_ASM_strexb:
-        thumb_emit_opcode(th_strexb(ops[0].reg, op2reg.reg, ops[1].reg));
-        return;
-      case TOK_ASM_strexh:
-        thumb_emit_opcode(th_strexh(ops[0].reg, op2reg.reg, ops[1].reg));
-        return;
-      case TOK_ASM_strh:
-        thumb_emit_opcode(th_strh_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      };
+      thumb_emit_opcode(thumb_single_memory_transfer_imm_opcode(token, ops[0].reg, op2reg.reg, ops[1].reg, ops[2].e.v,
+                                                                op2_minus, closed_bracket, excalm, encoding));
+      return;
     }
     else
     {
@@ -4605,6 +4681,66 @@ static thumb_opcode thumb_control_opcode(TCCState *s1, int token)
   return (thumb_opcode){0, 0};
 }
 
+static bool thumb_data_processing_imm_token(int token)
+{
+  switch (token)
+  {
+  case TOK_ASM_add:
+  case TOK_ASM_adds:
+  case TOK_ASM_addw:
+  case TOK_ASM_sub:
+  case TOK_ASM_subs:
+  case TOK_ASM_subw:
+  case TOK_ASM_adc:
+  case TOK_ASM_adcs:
+  case TOK_ASM_and:
+  case TOK_ASM_ands:
+  case TOK_ASM_bic:
+  case TOK_ASM_bics:
+  case TOK_ASM_eor:
+  case TOK_ASM_eors:
+  case TOK_ASM_mvn:
+  case TOK_ASM_mvns:
+  case TOK_ASM_mov:
+  case TOK_ASM_movs:
+  case TOK_ASM_movw:
+  case TOK_ASM_orn:
+  case TOK_ASM_orns:
+  case TOK_ASM_orr:
+  case TOK_ASM_orrs:
+  case TOK_ASM_rsb:
+  case TOK_ASM_rsbs:
+  case TOK_ASM_sbc:
+  case TOK_ASM_sbcs:
+  case TOK_ASM_cmp:
+  case TOK_ASM_cmn:
+  case TOK_ASM_tst:
+  case TOK_ASM_teq:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static thumb_opcode thumb_data_processing_encode(int token, thumb_shift shift, Operand *ops)
+{
+  // alias for adr: only the immediate form (add rd, pc, #imm) is ADR.
+  // add pc, rm (the 16-bit T2 register branch, used in jump tables) must fall
+  // through to th_add_reg, whose T2 variant (ADD <Rdn>, <Rm>) accepts Rd = PC;
+  // add r0, pc, rm (Rd != Rn with Rn = PC) matches no variant and stays an
+  // error.
+  if (token == TOK_ASM_add && ops[1].reg == R_PC && thumb_operand_is_immediate(ops[2].type))
+  {
+    thumb_enforce_encoding encoding = asm_imm_fixup_enc;
+    if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
+    {
+      encoding = ENFORCE_ENCODING_32BIT;
+    }
+    return th_adr_imm(ops[0].reg, (int)ops[2].e.v, encoding);
+  }
+  return thumb_generate_opcode_for_data_processing(token, shift, ops);
+}
+
 static void thumb_data_processing_opcode(TCCState *s1, int token)
 {
   Operand ops[3];
@@ -4612,7 +4748,9 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
   thumb_shift shift = {0, 0};
   thumb_opcode opcode;
 
+  asm_sym_imm_ok = 1;
   nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
+  asm_sym_imm_ok = 0;
   if (nb_ops < 2)
   {
     expect("at least two operands");
@@ -4641,23 +4779,46 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
   {
     expect("first operand must be a register");
   }
-
-  // alias for adr: only the immediate form (add rd, pc, #imm) is ADR.
-  // add pc, rm (the 16-bit T2 register branch, used in jump tables) must fall
-  // through to th_add_reg, whose T2 variant (ADD <Rdn>, <Rm>) accepts Rd = PC;
-  // add r0, pc, rm (Rd != Rn with Rn = PC) matches no variant and stays an
-  // error.
-  if (token == TOK_ASM_add && ops[1].reg == R_PC && thumb_operand_is_immediate(ops[2].type))
+  if ((thumb_operand_is_immediate(ops[1].type) || ops[1].type == OP_IM32SYM) && ops[1].e.sym)
   {
-    thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
-    if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
-    {
-      encoding = ENFORCE_ENCODING_32BIT;
-    }
-    return thumb_emit_opcode(th_adr_imm(ops[0].reg, ops[2].e.v, encoding));
-  };
+    tcc_error("immediate operand must be a constant, not a symbol");
+  }
 
-  opcode = thumb_generate_opcode_for_data_processing(token, shift, ops);
+  if (thumb_operand_is_immediate(ops[2].type) && ops[2].e.sym)
+  {
+    if (!thumb_data_processing_imm_token(token))
+      tcc_error("immediate operand must be a constant, not a symbol");
+    thumb_asm_suffix saved_suffix = current_asm_suffix;
+    thumb_enforce_encoding saved_enc = asm_imm_fixup_enc;
+    current_asm_suffix.width = WIDTH_WIDE;
+    asm_imm_fixup_enc = ENFORCE_ENCODING_32BIT;
+    opcode = thumb_data_processing_encode(token, shift, ops);
+    current_asm_suffix = saved_suffix;
+    asm_imm_fixup_enc = saved_enc;
+    if (!is_valid_opcode(opcode))
+      tcc_error("instruction cannot be encoded: immediate out of range or invalid operand combination");
+    if (!nocode_wanted)
+    {
+      AsmImmFixup *f = tcc_malloc(sizeof(AsmImmFixup));
+      memset(f, 0, sizeof(*f));
+      f->next = asm_imm_fixups;
+      asm_imm_fixups = f;
+      f->kind = ASM_FIXUP_DATA;
+      f->sym_tok = ops[2].e.sym->v;
+      f->addend = ops[2].e.v;
+      f->sec = cur_text_section;
+      f->offset = ind;
+      f->token = token;
+      f->shift = shift;
+      f->ops[0] = ops[0];
+      f->ops[1] = ops[1];
+      f->ops[2] = ops[2];
+    }
+    thumb_emit_opcode(opcode);
+    return;
+  }
+
+  opcode = thumb_data_processing_encode(token, shift, ops);
   thumb_emit_opcode(opcode);
 }
 
@@ -4788,7 +4949,9 @@ static void thumb_process_control(TCCState *s1, int token)
   Operand op;
   thumb_opcode opcode;
   thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
+  asm_sym_imm_ok = (token == TOK_ASM_svc);
   int nb_ops = process_operands(s1, 1, &op);
+  asm_sym_imm_ok = 0;
   if (nb_ops > 1 || nb_ops == 0)
   {
     expect("one operand");
@@ -4807,6 +4970,24 @@ static void thumb_process_control(TCCState *s1, int token)
   switch (token)
   {
   case TOK_ASM_svc:
+    if (op.e.sym)
+    {
+      if (!nocode_wanted)
+      {
+        AsmImmFixup *f = tcc_malloc(sizeof(AsmImmFixup));
+        memset(f, 0, sizeof(*f));
+        f->next = asm_imm_fixups;
+        asm_imm_fixups = f;
+        f->kind = ASM_FIXUP_SVC;
+        f->sym_tok = op.e.sym->v;
+        f->addend = op.e.v;
+        f->sec = cur_text_section;
+        f->offset = ind;
+        f->token = token;
+      }
+      thumb_emit_opcode(th_svc(0));
+      return;
+    }
     opcode = th_svc(op.e.v);
     break;
   case TOK_ASM_bkpt:
@@ -5075,6 +5256,7 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   }
 
   asm_instr_token = token; /* what parse_operand() is reading operands for */
+  asm_sym_imm_ok = 0;      /* only deferring handlers enable symbolic immediates */
 
   if (token >= TOK_ASM_it && token <= TOK_ASM_iteee)
   {
@@ -5339,6 +5521,102 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     printf("asm_opcode: unknown token %s\n", get_tok_str(token, NULL));
     expect("known instruction");
   }
+  }
+}
+
+/* Re-encode a deferred symbolic immediate once its symbol value is known. */
+static thumb_opcode asm_imm_fixup_reencode(AsmImmFixup *f, int64_t value)
+{
+  if (f->kind == ASM_FIXUP_DATA)
+  {
+    Operand ops[3];
+    ops[0] = f->ops[0];
+    ops[1] = f->ops[1];
+    ops[2] = f->ops[2];
+    ops[2].e.sym = NULL;
+    ops[2].e.v = value;
+    thumb_asm_suffix saved_suffix = current_asm_suffix;
+    thumb_enforce_encoding saved_enc = asm_imm_fixup_enc;
+    current_asm_suffix.width = WIDTH_WIDE;
+    asm_imm_fixup_enc = ENFORCE_ENCODING_32BIT;
+    thumb_opcode op = thumb_data_processing_encode(f->token, f->shift, ops);
+    current_asm_suffix = saved_suffix;
+    asm_imm_fixup_enc = saved_enc;
+    return op;
+  }
+  if (f->kind == ASM_FIXUP_SVC)
+  {
+    if (value < 0 || value > 255)
+      return (thumb_opcode){0, 0};
+    return th_svc((uint32_t)value);
+  }
+  return thumb_single_memory_transfer_imm_opcode(f->token, f->rt, f->rt2, f->rn, (int)value, f->op2_minus,
+                                                 f->closed_bracket, f->excalm, ENFORCE_ENCODING_32BIT);
+}
+
+static void asm_imm_fixup_patch(AsmImmFixup *f, thumb_opcode op)
+{
+  uint8_t *d = f->sec->data + f->offset;
+  if (op.size == 4)
+  {
+    d[0] = (op.opcode >> 16) & 0xff;
+    d[1] = (op.opcode >> 24) & 0xff;
+    d[2] = op.opcode & 0xff;
+    d[3] = (op.opcode >> 8) & 0xff;
+  }
+  else
+  {
+    d[0] = op.opcode & 0xff;
+    d[1] = (op.opcode >> 8) & 0xff;
+  }
+}
+
+static void asm_imm_fixups_discard(void)
+{
+  AsmImmFixup *f = asm_imm_fixups, *next;
+  for (; f; f = next)
+  {
+    next = f->next;
+    tcc_free(f);
+  }
+  asm_imm_fixups = NULL;
+}
+
+ST_FUNC void tcc_asm_free_symbolic_immediates(void)
+{
+  asm_imm_fixups_discard();
+}
+
+ST_FUNC void tcc_asm_resolve_symbolic_immediates(void)
+{
+  while (asm_imm_fixups)
+  {
+    AsmImmFixup *f = asm_imm_fixups;
+    Sym *sym;
+    ElfSym *esym;
+    thumb_opcode op;
+    int64_t value;
+    const char *name;
+    asm_imm_fixups = f->next;
+    name = get_tok_str(f->sym_tok, NULL);
+    sym = sym_find(f->sym_tok);
+    esym = sym ? elfsym(sym) : NULL;
+    if (!esym || esym->st_shndx == SHN_UNDEF)
+    {
+      tcc_free(f);
+      asm_imm_fixups_discard();
+      tcc_error("immediate operand symbol '%s' is not defined", name);
+    }
+    value = esym->st_value + f->addend;
+    op = asm_imm_fixup_reencode(f, value);
+    if (!is_valid_opcode(op))
+    {
+      tcc_free(f);
+      asm_imm_fixups_discard();
+      tcc_error("immediate operand '%s' cannot be encoded: value out of range or invalid operand combination", name);
+    }
+    asm_imm_fixup_patch(f, op);
+    tcc_free(f);
   }
 }
 

@@ -346,3 +346,9 @@ def test_dsp_qarith():
 
 def test_dsp_sat16_extend():
     utils.perform_test_for_file("test_dsp_sat16_extend.S")
+
+def test_ubfx_uxtab():
+    utils.perform_test_for_file("test_ubfx_uxtab.S")
+
+def test_symbolic_imm():
+    utils.perform_test_for_file("test_symbolic_imm.S")

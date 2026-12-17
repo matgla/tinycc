@@ -2703,6 +2703,7 @@ TEST_FILES = [
     ("1016_asm_sym_minus_dot_pcrel.c", 0),
     ("1017_asm_plus_branch_drops_pcrel.c", 0),
     ("1016_asm_ubfx_uxtab_mnemonics.c", 0),
+    ("1038_asm_symbolic_immediate.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -2920,6 +2921,9 @@ TAGGED_TEST_FILES = [
     # neg/negs/cpy with a third operand: an error, not a silently different
     # instruction (asm-neg-negs-cpy-mnemonics-unknown.md)
     "bug_asm_neg_negs_cpy_third_operand_errors.c",
+    # undefined symbolic immediate, movt without :upper16:, and symbolic shift amount
+    # (asm-symbolic-immediate-dropped-operand.md)
+    "bug_asm_symbolic_immediate_errors.c",
 ]
 
 

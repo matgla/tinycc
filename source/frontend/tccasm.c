@@ -233,6 +233,9 @@ ST_FUNC void tcc_asm_cleanup(void)
 {
   asm_macros_free();
   pending_sets_free();
+#ifdef TCC_TARGET_ARM
+  tcc_asm_free_symbolic_immediates();
+#endif
   /* an unbalanced .pushsection ends with the unit: its saved sections are
      Sections of this TCCState, which tcc_delete is about to free. */
   while (pushed_sections)
@@ -2661,6 +2664,9 @@ ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess)
   ret = tcc_assemble_internal(s1, do_preprocess, 1);
   cur_text_section->data_offset = ind;
   asm_resolve_pending_sets(0); /* the file may still define a target: tcc_asm_end_file finishes them */
+#ifdef TCC_TARGET_ARM
+  tcc_asm_resolve_symbolic_immediates();
+#endif
   tcc_debug_end(s1);
   return ret;
 }
@@ -2692,8 +2698,11 @@ static void tcc_assemble_inline(TCCState *s1, const char *str, int len, int glob
   macro_ptr = NULL;
   s1->asm_inline = 1; /* an error in the text: recover.c may go on */
   tcc_assemble_internal(s1, 0, global);
-  s1->asm_inline = 0;
   asm_resolve_pending_sets(0); /* the file may still define a target: tcc_asm_end_file finishes them */
+#ifdef TCC_TARGET_ARM
+  tcc_asm_resolve_symbolic_immediates();
+#endif
+  s1->asm_inline = 0;
   tcc_close();
 
 #ifndef TCC_TARGET_RISCV64
