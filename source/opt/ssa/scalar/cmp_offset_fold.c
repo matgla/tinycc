@@ -107,6 +107,8 @@ int ssa_opt_cmp_offset_fold(IRSSAOptCtx *ctx)
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op != TCCIR_OP_CMP)
       continue;
+    if (tcc_ir_barrel_shift_at(ir, q) || tcc_ir_shift64_dead_half_at(ir, q) || tcc_ir_zero_half64_at(ir, q))
+      continue;
     IRQuadCompact *next = &ir->compact_instructions[i + 1];
     int is_jumpif = (next->op == TCCIR_OP_JUMPIF);
     int is_select = (next->op == TCCIR_OP_SELECT);
@@ -200,6 +202,9 @@ int ssa_opt_cmp_offset_fold(IRSSAOptCtx *ctx)
       ssa_opt_remove_use_instr(v2, i);
     changes++;
   }
+
+  if (changes > 0)
+    changes += ssa_opt_prune_unreachable_phis(ctx);
 
   return changes;
 }

@@ -955,7 +955,7 @@ void parse_decl_attributes(AttributeDef *ad)
 /* A pointer node with these yasc qualifiers instead of "unchecked" */
 static void attr_requalify(CType *ptr, int add)
 {
-  ptr->ref = sym_pointer_node_q(&ptr->ref->type, (type_yasc(ptr) & ~YASC_UNCHECKED) | add);
+  ptr->ref = sym_pointer_node_b(&ptr->ref->type, (type_yasc(ptr) & ~YASC_UNCHECKED) | add, ptr->ref->vreg);
 }
 
 /* A struct member V of TYPE was declared with AD: yasc_view makes its pointer

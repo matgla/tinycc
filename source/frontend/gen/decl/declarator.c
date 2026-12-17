@@ -443,6 +443,8 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
     /* NOTE: const is ignored in returned type as it has a special
        meaning in gcc / C++ */
     type->t &= ~VT_CONSTANT;
+    while (tok == '[' && parse_c23_attribute(ad))
+      ;
     /* some ancient pre-K&R C allows a function to return an array
        and the array brackets to be put after the arguments, such
        that "int c()[]" means something like "int[] c()" */
@@ -637,6 +639,8 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
       }
     }
     skip(']');
+    while (tok == '[' && parse_c23_attribute(ad))
+      ;
     /* parse next post type */
     post_type(type, ad, storage, (td & ~(TYPE_DIRECT | TYPE_ABSTRACT)) | TYPE_NEST);
 

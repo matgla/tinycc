@@ -1066,73 +1066,64 @@ char *__tcc_stpncpy(char *dst, const char *src, unsigned long n)
 
 char *__tcc_strcpy_chk(char *d, const char *s, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (__tcc_strlen(s) >= size)
+  if (size != (unsigned long)-1 && __tcc_strlen(s) >= size)
     __tcc_chk_fail_or_abort();
   return __tcc_strcpy(d, s);
 }
 
 char *__tcc_stpcpy_chk(char *d, const char *s, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (__tcc_strlen(s) >= size)
+  if (size != (unsigned long)-1 && __tcc_strlen(s) >= size)
     __tcc_chk_fail_or_abort();
   return __tcc_stpcpy(d, s);
 }
 
 char *__tcc_stpncpy_chk(char *s1, const char *s2, unsigned long n, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (n > size)
+  if (size != (unsigned long)-1 && n > size)
     __tcc_chk_fail_or_abort();
   return __tcc_stpncpy(s1, s2, n);
 }
 
 char *__tcc_strncpy_chk(char *s1, const char *s2, unsigned long n, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (n > size)
+  if (size != (unsigned long)-1 && n > size)
     __tcc_chk_fail_or_abort();
   return __tcc_strncpy(s1, s2, n);
 }
 
 char *__tcc_strcat_chk(char *d, const char *s, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (__tcc_strlen(d) + __tcc_strlen(s) >= size)
+  if (size != (unsigned long)-1 && __tcc_strlen(d) + __tcc_strlen(s) >= size)
     __tcc_chk_fail_or_abort();
   return __tcc_strcat(d, s);
 }
 
 char *__tcc_strncat_chk(char *d, const char *s, unsigned long n, unsigned long size)
 {
-  unsigned long len = __tcc_strlen(d);
-  unsigned long n1 = n;
-  const char *s1 = s;
-
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  while (len < size && n1 > 0)
+  if (size != (unsigned long)-1)
   {
-    if (*s1++ == '\0')
-      break;
-    ++len;
-    --n1;
-  }
+    unsigned long len = __tcc_strlen(d);
+    unsigned long n1 = n;
+    const char *s1 = s;
 
-  if (len >= size)
-    __tcc_chk_fail_or_abort();
+    while (len < size && n1 > 0)
+    {
+      if (*s1++ == '\0')
+        break;
+      ++len;
+      --n1;
+    }
+
+    if (len >= size)
+      __tcc_chk_fail_or_abort();
+  }
   return __tcc_strncat(d, s, n);
 }
 

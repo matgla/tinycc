@@ -473,34 +473,38 @@ static int ab_related(AbCtx *c, uint8_t **rel, int32_t v)
   return t >= TCCIR_VREG_TYPE_VAR && t <= TCCIR_VREG_TYPE_PARAM && p < c->mapn[t] && rel[t][p];
 }
 
-/* The vregs worth following: the subscripts' indexes and what they are
-   computed from; and both sides of each comparison of them or of a value
-   computed from them (`i - 1 < 18`), with what those are computed from. */
-static void ab_slice(AbCtx *c)
+/* Propagate tracked dependencies backward through blocks/instructions until
+   fixpoint (or until AB_MAX_TRACK slots are full). */
+static void ab_slice_propagate(AbCtx *c, uint8_t **rel)
 {
   TCCIRState *ir = c->ir;
-  uint8_t *rel[4] = {0};
-  for (int t = TCCIR_VREG_TYPE_VAR; t <= TCCIR_VREG_TYPE_PARAM; t++)
-    rel[t] = tcc_mallocz(c->mapn[t] + 1);
-  /* what is released first: a deref of it is only checked once it is */
-  for (int s = 0; s < c->nfrees; s++)
-  {
-    ab_follow(c, c->frees[s].vreg);
-    ab_follow(c, c->frees[s].var);
-  }
-  for (int s = 0; s < c->nsites; s++)
-    ab_follow(c, c->sites[s].vreg);
-  /* -Wuse-after-free alone follows only what comes from a released
-     pointer, forwards (below) */
-  for (int s = 0; ir->ab_on && s < c->nderefs; s++)
-    ab_follow(c, c->derefs[s].vreg);
-  for (int pass = 0, changed = 1; changed && pass < 8; pass++)
+  int changed = 1;
+  while (changed)
   {
     changed = 0;
-    for (int b = 0; b < c->nb; b++)
+    for (int b = c->nb - 1; b >= 0; b--)
     {
       IRBasicBlock *bb = &c->cfg->blocks[b];
-      for (int i = bb->start_idx; i < bb->end_idx; i++)
+      int cond, ci = ab_cond(c, bb, &cond);
+      if (ci >= 0)
+      {
+        IRQuadCompact *tq = &ir->compact_instructions[ci];
+        int32_t x = ab_value_vreg(tcc_ir_op_get_src1(ir, tq));
+        int32_t y = tq->op == TCCIR_OP_CMP ? ab_value_vreg(tcc_ir_op_get_src2(ir, tq)) : -1;
+        int32_t xv = ab_copy_of(c, bb->start_idx, ci, x), yv = ab_copy_of(c, bb->start_idx, ci, y);
+        /* in a loop with a check in it, what decides its trips too: the
+           iterations are unrolled only while they are decided (`*p++` counted
+           by i) */
+        if ((c->inner[b] >= 0 && c->loops[c->inner[b]].has_site) || ab_related(c, rel, x) || ab_related(c, rel, xv) ||
+            ab_related(c, rel, y) || ab_related(c, rel, yv))
+        {
+          changed |= ab_follow(c, x);
+          changed |= ab_follow(c, xv);
+          changed |= ab_follow(c, y);
+          changed |= ab_follow(c, yv);
+        }
+      }
+      for (int i = bb->end_idx - 1; i >= bb->start_idx; i--)
       {
         IRQuadCompact *q = &ir->compact_instructions[i];
         if (!irop_config[q->op].has_dest || c->inl[i])
@@ -529,28 +533,80 @@ static void ab_slice(AbCtx *c)
                  (ab_related(c, rel, s1) || ab_related(c, rel, s2)))
           rel[TCCIR_DECODE_VREG_TYPE(dv)][TCCIR_DECODE_VREG_POSITION(dv)] = 1, changed = 1;
       }
+    }
+  }
+}
+
+/* The vregs worth following: the subscripts' indexes and what they are
+   computed from; and both sides of each comparison of them or of a value
+   computed from them (`i - 1 < 18`), with what those are computed from. */
+static void ab_slice(AbCtx *c)
+{
+  TCCIRState *ir = c->ir;
+  uint8_t *rel[4] = {0};
+  uint8_t *guard_hits[4] = {0};
+  for (int t = TCCIR_VREG_TYPE_VAR; t <= TCCIR_VREG_TYPE_PARAM; t++)
+  {
+    rel[t] = tcc_mallocz(c->mapn[t] + 1);
+    guard_hits[t] = tcc_mallocz(c->mapn[t] + 1);
+  }
+  /* what is released first: a deref of it is only checked once it is */
+  for (int s = 0; s < c->nfrees; s++)
+  {
+    ab_follow(c, c->frees[s].vreg);
+    ab_follow(c, c->frees[s].var);
+  }
+  for (int s = 0; s < c->nsites; s++)
+    ab_follow(c, c->sites[s].vreg);
+  /* -Wuse-after-free alone follows only what comes from a released
+     pointer, forwards (below) */
+  for (int s = 0; ir->ab_on && s < c->nderefs; s++)
+    ab_follow(c, c->derefs[s].vreg);
+  ab_slice_propagate(c, rel);
+
+  /* Contradictory-guard pruning: also follow vregs tested in multiple branch
+     conditions within the remaining AB_MAX_TRACK budget, even if unrelated
+     to any subscript. */
+  if (c->nt < AB_MAX_TRACK)
+  {
+    int guard_changed = 0;
+    for (int b = 0; b < c->nb && c->nt < AB_MAX_TRACK; b++)
+    {
+      IRBasicBlock *bb = &c->cfg->blocks[b];
       int cond, ci = ab_cond(c, bb, &cond);
       if (ci < 0)
         continue;
       IRQuadCompact *tq = &ir->compact_instructions[ci];
       int32_t x = ab_value_vreg(tcc_ir_op_get_src1(ir, tq));
       int32_t y = tq->op == TCCIR_OP_CMP ? ab_value_vreg(tcc_ir_op_get_src2(ir, tq)) : -1;
-      int32_t xv = ab_copy_of(c, bb->start_idx, ci, x), yv = ab_copy_of(c, bb->start_idx, ci, y);
-      /* in a loop with a check in it, what decides its trips too: the
-         iterations are unrolled only while they are decided (`*p++` counted
-         by i) */
-      if ((c->inner[b] >= 0 && c->loops[c->inner[b]].has_site) || ab_related(c, rel, x) || ab_related(c, rel, xv) ||
-          ab_related(c, rel, y) || ab_related(c, rel, yv))
+      int32_t cand[4] = {x, ab_copy_of(c, bb->start_idx, ci, x), y, ab_copy_of(c, bb->start_idx, ci, y)};
+      for (int k = 0; k < 4; k++)
       {
-        changed |= ab_follow(c, x);
-        changed |= ab_follow(c, xv);
-        changed |= ab_follow(c, y);
-        changed |= ab_follow(c, yv);
+        int32_t v = cand[k];
+        int dup = 0;
+        if (v < 0 || !ab_followable(c, v))
+          continue;
+        for (int j = 0; j < k; j++)
+          if (cand[j] == v)
+            dup = 1;
+        if (dup)
+          continue;
+        int vt = TCCIR_DECODE_VREG_TYPE(v), vp = TCCIR_DECODE_VREG_POSITION(v);
+        if (guard_hits[vt][vp] < 2)
+          guard_hits[vt][vp]++;
+        if (guard_hits[vt][vp] >= 2)
+          guard_changed |= ab_follow(c, v);
       }
     }
+    if (guard_changed)
+      ab_slice_propagate(c, rel);
   }
+
   for (int t = 0; t < 4; t++)
+  {
     tcc_free(rel[t]);
+    tcc_free(guard_hits[t]);
+  }
 }
 
 /* ---- intervals ---------------------------------------------------------- */

@@ -2715,6 +2715,9 @@ TEST_FILES = [
     ("1048_called_once_used_static.c", 0),
     ("1049_yasc_catch_dead_and_bswap.c", 0),
     ("1050_opt_user_memset_may_write.c", 0),
+    ("1051_c23_attrs_and_chk_builtins.c", 0),
+    ("1052_complex_types_folds_and_cmps.c", 0),
+    ("1053_codegen_label_addr_and_cmp_fold.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3309,6 +3312,9 @@ HARD_FLOAT_TEST_FILES = [
     ("1048_called_once_used_static.c", 0),
     ("1049_yasc_catch_dead_and_bswap.c", 0),
     ("1050_opt_user_memset_may_write.c", 0),
+    ("1051_c23_attrs_and_chk_builtins.c", 0),
+    ("1052_complex_types_folds_and_cmps.c", 0),
+    ("1053_codegen_label_addr_and_cmp_fold.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

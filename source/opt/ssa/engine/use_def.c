@@ -250,6 +250,11 @@ int ssa_opt_vreg_is_stable(IRSSAOptCtx *ctx, int32_t vr)
   if (ty == TCCIR_VREG_TYPE_PARAM)
   {
     TCCIRState *ir = ctx->ir;
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, vr))
+      return 0;
+    IRLiveInterval *vli = tcc_ir_try_get_live_interval(ir, vr);
+    if (vli && (vli->addrtaken || vli->is_volatile))
+      return 0;
     return !ssa_vreg_ever_written(ir, vr) &&
            !ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index);
   }

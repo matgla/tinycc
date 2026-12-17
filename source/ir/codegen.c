@@ -5211,7 +5211,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       /* At jump targets, flags from a prior CMP are not guaranteed live.
        * The STR→LDR peephole tracker is also invalidated, since a branch can
        * reach this IR op from a path where the prior STR did not execute. */
-      if (cq->is_jump_target)
+      if (cq->is_jump_target || (branch_target_reset && branch_target_reset[i]))
       {
         ir->codegen_flags_live = 0;
         ir->spill_cache.last_emit_kind = 0;

@@ -542,22 +542,41 @@ int compare_types_structural(CType *type1, CType *type2)
 int compare_types(CType *type1, CType *type2, int unqualified)
 {
   int bt1, t1, t2;
+  CType enum_t1, enum_t2;
 
   /* yasc error unions: the same payload (their nodes are interned) */
   if ((MAYBE_ERRUNION(type1) || MAYBE_ERRUNION(type2)) && (type_is_errunion(type1) || type_is_errunion(type2)))
+  {
+    if (!unqualified && ((type1->t ^ type2->t) & (VT_CONSTANT | VT_VOLATILE)))
+      return 0;
     return type1->ref == type2->ref;
+  }
   /* yasc slices: the same element type and sentinel (interned too) */
   if ((MAYBE_ERRUNION(type1) || MAYBE_ERRUNION(type2)) && (type_is_slice(type1) || type_is_slice(type2)))
+  {
+    if (!unqualified && ((type1->t ^ type2->t) & (VT_CONSTANT | VT_VOLATILE)))
+      return 0;
     return type1->ref == type2->ref;
+  }
 
   if (IS_ENUM(type1->t))
   {
     if (IS_ENUM(type2->t))
+    {
+      if (!unqualified && ((type1->t ^ type2->t) & (VT_CONSTANT | VT_VOLATILE)))
+        return 0;
       return type1->ref == type2->ref;
-    type1 = &type1->ref->type;
+    }
+    enum_t1 = type1->ref->type;
+    enum_t1.t |= type1->t & (VT_CONSTANT | VT_VOLATILE);
+    type1 = &enum_t1;
   }
   else if (IS_ENUM(type2->t))
-    type2 = &type2->ref->type;
+  {
+    enum_t2 = type2->ref->type;
+    enum_t2.t |= type2->t & (VT_CONSTANT | VT_VOLATILE);
+    type2 = &enum_t2;
+  }
 
   if (find_transparent_union_compatible_member(type1, type2, unqualified) ||
       find_transparent_union_compatible_member(type2, type1, unqualified))

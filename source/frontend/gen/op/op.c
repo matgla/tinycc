@@ -997,25 +997,7 @@ redo:
    * just the low byte, losing the packed imaginary part. */
   if ((op == TOK_EQ || op == TOK_NE) && ((t1 | t2) & VT_COMPLEX) && !is_float(bt1) && !is_float(bt2))
   {
-    /* Promote a non-complex operand to complex (imag = 0) so the
-     * decomposition helper always sees VT_COMPLEX on both sides. */
-    if (!(t1 & VT_COMPLEX))
-    {
-      /* lhs is real: rewrite as _Complex with base type = bt1 */
-      vtop[-1].type.t |= VT_COMPLEX;
-      /* For constants: mask to only the real part so the imaginary
-       * (high) bits are zero.  A sign-extended c.i (e.g. -1 stored
-       * as 0xFFFFFFFFFFFFFFFF) would otherwise look like imag = -1. */
-      if ((vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && btype_size(bt1) < 8)
-        vtop[-1].c.i &= (1ULL << (btype_size(bt1) * 8)) - 1;
-    }
-    if (!(t2 & VT_COMPLEX))
-    {
-      vtop[0].type.t |= VT_COMPLEX;
-      /* Same masking for rhs constants. */
-      if ((vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && btype_size(bt2) < 8)
-        vtop[0].c.i &= (1ULL << (btype_size(bt2) * 8)) - 1;
-    }
+    /* Leave non-complex operands unmarked so gen_complex_int_cmp uses 0 for their imag part. */
     gen_complex_int_cmp(op);
     return;
   }
@@ -1056,11 +1038,7 @@ redo:
    * comparison into two scalar float/double comparisons here. */
   if ((op == TOK_EQ || op == TOK_NE) && ((t1 | t2) & VT_COMPLEX) && (is_float(bt1) || is_float(bt2)))
   {
-    if (!(t1 & VT_COMPLEX))
-      vtop[-1].type.t |= VT_COMPLEX;
-    if (!(t2 & VT_COMPLEX))
-      vtop[0].type.t |= VT_COMPLEX;
-
+    /* Leave non-complex operands unmarked so gen_complex_float_cmp uses 0 for their imag part. */
     gen_complex_float_cmp(op);
     return;
   }

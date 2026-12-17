@@ -905,6 +905,12 @@ again:
           src_real = vtop->c.d;
         else if (src_bt == VT_LDOUBLE)
           src_real = TYPE_IS_X87_LDOUBLE(src_bt) ? vtop->c.ld : (long double)(double)vtop->c.ld;
+        else if (vtop->type.t & VT_UNSIGNED)
+        {
+          int sz = btype_size(src_bt);
+          uint64_t u = (sz < 8) ? ((uint64_t)vtop->c.i & ((1ULL << (sz * 8)) - 1)) : (uint64_t)vtop->c.i;
+          src_real = CPLX_CVT_I(u);
+        }
         else
           src_real = CPLX_CVT_I((int64_t)vtop->c.i); /* integer to real */
         src_imag = 0.0;

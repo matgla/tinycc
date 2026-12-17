@@ -942,6 +942,9 @@ again:
         yasc_unsafe_line_check(decl_line);
       yasc_stmt_bol = tok_prev_line < decl_line;
       decl(VT_LOCAL);
+      stmt_diverges = (nocode_wanted & CODE_OFF_BIT) != 0;
+      if (!(nocode_wanted & CODE_OFF_BIT) && stmt_ft == FT_DIVERGES)
+        stmt_ft = FT_FALLS, stmt_ft_line = decl_line;
       /* `[[fallthrough]];` and `__attribute__((fallthrough));` read as an
          empty declaration */
       if (attr_fallthrough_seen && stmt_ft != FT_DIVERGES)
@@ -1543,7 +1546,7 @@ again:
       tcc_ir_label_note(tcc_state->ir, s->jind);
       tcc_ir_asm_label_note(tcc_state->ir, s->c, s->jind);
       tcc_state->ir->basic_block_start = 1;
-      if (ASM_LABEL_ID_VALID(s->c))
+      if (ASM_LABEL_ID_VALID(s->c) || s->c == -3)
         tcc_state->ir->next_insn_is_jump_target = 1;
       const_init_forget_all();
       s->cleanupstate = cur_scope->cl.s;

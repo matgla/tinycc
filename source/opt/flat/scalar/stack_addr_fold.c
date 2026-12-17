@@ -62,6 +62,7 @@ static int ir_resolve_stack_addr_value(TCCIRState *ir, IROperand op, int at_idx,
  * sav_def_only records the index of that def while the count is exactly one,
  * and -2 once a second def appears. */
 static uint8_t *sav_def_present;
+static uint8_t *sav_addrtaken;
 static int *sav_def_only;
 static int sav_def_present_maxpos = -1;
 
@@ -75,11 +76,22 @@ static void sav_build_def_map(TCCIRState *ir)
 {
   int n = ir ? ir->next_instruction_index : 0;
   sav_def_present = NULL;
+  sav_addrtaken = NULL;
   sav_def_present_maxpos = -1;
   int maxpos = -1;
   for (int j = 0; j < n; j++)
   {
     IRQuadCompact *q = &ir->compact_instructions[j];
+    if (q->op == TCCIR_OP_LEA)
+    {
+      int32_t avr = tcc_ir_op_src1_vreg(ir, q);
+      if (avr >= 0)
+      {
+        int apos = TCCIR_DECODE_VREG_POSITION(avr);
+        if (apos > maxpos)
+          maxpos = apos;
+      }
+    }
     if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_is_def_op(q->op))
       continue;
     int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
@@ -92,6 +104,7 @@ static void sav_build_def_map(TCCIRState *ir)
   if (maxpos < 0)
     return;
   sav_def_present = (uint8_t *)tcc_mallocz((size_t)(maxpos + 1) * 3);
+  sav_addrtaken = (uint8_t *)tcc_mallocz((size_t)(maxpos + 1) * 3);
   sav_def_only = (int *)tcc_malloc((size_t)(maxpos + 1) * 3 * sizeof(int));
   for (int k = 0; k < (maxpos + 1) * 3; k++)
     sav_def_only[k] = -1;
@@ -99,6 +112,17 @@ static void sav_build_def_map(TCCIRState *ir)
   for (int j = 0; j < n; j++)
   {
     IRQuadCompact *q = &ir->compact_instructions[j];
+    if (q->op == TCCIR_OP_LEA)
+    {
+      int32_t avr = tcc_ir_op_src1_vreg(ir, q);
+      if (avr >= 0)
+      {
+        int at = TCCIR_DECODE_VREG_TYPE(avr);
+        int ap = TCCIR_DECODE_VREG_POSITION(avr);
+        if (at >= 1 && at <= 3 && ap <= maxpos)
+          sav_addrtaken[ap * 3 + (at - 1)] = 1;
+      }
+    }
     if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_is_def_op(q->op))
       continue;
     IROperand d = tcc_ir_op_get_dest(ir, q);
@@ -127,10 +151,28 @@ static void sav_build_def_map(TCCIRState *ir)
 static void sav_free_def_map(void)
 {
   tcc_free(sav_def_present);
+  tcc_free(sav_addrtaken);
   tcc_free(sav_def_only);
   sav_def_present = NULL;
+  sav_addrtaken = NULL;
   sav_def_only = NULL;
   sav_def_present_maxpos = -1;
+}
+
+static int sav_vreg_is_addrtaken(TCCIRState *ir, int32_t vr)
+{
+  int type = TCCIR_DECODE_VREG_TYPE(vr);
+  if (type != TCCIR_VREG_TYPE_VAR && type != TCCIR_VREG_TYPE_PARAM)
+    return 0;
+  if (tcc_ir_vreg_flag_addrtaken_get(ir, vr))
+    return 1;
+  IRLiveInterval *vli = tcc_ir_try_get_live_interval(ir, vr);
+  if (vli && (vli->addrtaken || vli->is_volatile))
+    return 1;
+  int pos = TCCIR_DECODE_VREG_POSITION(vr);
+  if (sav_addrtaken && pos <= sav_def_present_maxpos && sav_addrtaken[pos * 3 + (type - 1)])
+    return 1;
+  return 0;
 }
 
 /* Index of vr's single def in the function, or -1 when there is not exactly one. */
@@ -174,6 +216,10 @@ static int ir_resolve_stack_addr_value_ex(TCCIRState *ir, IROperand op, int at_i
 
   int32_t vr = irop_get_vreg(op);
   if (vr < 0)
+    return 0;
+
+  /* Address-taken or volatile variables may be modified indirectly across calls or stores. */
+  if (sav_vreg_is_addrtaken(ir, vr))
     return 0;
 
   /* Fast reject: a vreg with no def anywhere resolves to 0 — skip the scan. */

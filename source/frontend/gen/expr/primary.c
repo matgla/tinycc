@@ -1909,7 +1909,16 @@ tok_next:
       s->c = -3; /* LABEL_ADDR_TAKEN marker */
     func_has_label_addr = 1;
     if (tcc_state->ir)
+    {
       tcc_state->ir->func_has_label_addr = 1; /* mirror for the IR layer (regalloc) */
+      if (s->r == LABEL_DEFINED && s->jind >= 0)
+      {
+        if (s->jind < tcc_state->ir->next_instruction_index)
+          tcc_state->ir->compact_instructions[s->jind].is_jump_target = 1;
+        else if (s->jind == tcc_state->ir->next_instruction_index)
+          tcc_state->ir->next_insn_is_jump_target = 1;
+      }
+    }
     if ((s->type.t & VT_BTYPE) != VT_PTR)
     {
       s->type.t = VT_VOID;
