@@ -286,6 +286,16 @@ static void asm_macro_arg_text(TokenString *arg, CString *out)
     {
       cstr_cat(out, (const char *)cv.str.data, cv.str.size - 1);
     }
+    else if (t == TOK_STR)
+    {
+      /* A string argument reaches here as TOK_STR: the call site lexes with
+       * PARSE_FLAG_TOK_STR, so next() decoded it into its unquoted content
+       * (size counting the NUL).  Inside the body's string, GAS substitutes
+       * the argument's text without the surrounding quotes ("pre_\a" with
+       * a="hello" gives "pre_hello"), so append the decoded text as-is --
+       * not get_tok_str(), which re-quotes it. */
+      cstr_cat(out, (const char *)cv.str.data, cv.str.size - 1);
+    }
     else
     {
       const char *s = get_tok_str(t, &cv);
