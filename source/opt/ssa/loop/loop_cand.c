@@ -125,6 +125,23 @@ void lcs_mark_headers(IRCFG *cfg, uint8_t *is_header)
         is_header[h] = 0;
 }
 
+void lcs_mark_inner_headers(IRCFG *cfg, const uint8_t *is_header,
+                            uint8_t *member, uint8_t *scratch, uint8_t *inner)
+{
+  int nb = cfg->num_blocks;
+  int headers = 0;
+  for (int h = 0; h < nb; h++)
+    headers += is_header[h] != 0;
+  for (int h2 = 0; h2 < nb && headers > 1; h2++) {
+    if (!is_header[h2])
+      continue;
+    lcs_collect_header_members(cfg, h2, member, scratch);
+    for (int h = 0; h < nb; h++)
+      if (h != h2 && is_header[h] && member[h])
+        inner[h] = 1;
+  }
+}
+
 /* Contiguous single-entry span of the loop headed at header_b; max_span 0 = unbounded. */
 int lcs_cand_span(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member,
                   uint8_t *scratch, int max_span, LcsSpan *out)
@@ -189,17 +206,7 @@ static int lcs_outermost_pass(TCCIRState *ir, IRCFG *cfg, int stop_first,
   uint8_t *inner = tcc_mallocz((size_t)nb);
 
   /* Once per header, not once per pair: nothing below changes the CFG. */
-  int headers = 0;
-  for (int h = 0; h < nb; h++)
-    headers += is_header[h];
-  for (int h2 = 0; h2 < nb && headers > 1; h2++) {
-    if (!is_header[h2])
-      continue;
-    lcs_collect_header_members(cfg, h2, member, scratch);
-    for (int h = 0; h < nb; h++)
-      if (h != h2 && is_header[h] && member[h])
-        inner[h] = 1;
-  }
+  lcs_mark_inner_headers(cfg, is_header, member, scratch, inner);
 
   int fired = 0;
   for (int h = 0; h < nb && !(stop_first && fired); h++) {

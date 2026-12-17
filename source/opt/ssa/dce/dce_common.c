@@ -53,3 +53,14 @@ int sl_store_byte_width(int btype)
   default: return 0;
   }
 }
+
+int dce_has_chain_op(const TCCIRState *ir)
+{
+  int n = ir->next_instruction_index;
+  for (int i = 0; i < n; i++) {
+    int op = ir->compact_instructions[i].op;
+    if (op == TCCIR_OP_SET_CHAIN || op == TCCIR_OP_INIT_CHAIN_SLOT)
+      return 1;
+  }
+  return 0;
+}

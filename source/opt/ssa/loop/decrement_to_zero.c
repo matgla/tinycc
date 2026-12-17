@@ -228,14 +228,7 @@ int ssa_opt_decrement_to_zero_ssa(IRSSAOptCtx *ctx)
   uint8_t *inner = tcc_mallocz((size_t)nb);
   int changes = 0;
 
-  for (int h = 0; h < nb; h++) {
-    if (!is_header[h])
-      continue;
-    lcs_collect_header_members(cfg, h, member, scratch);
-    for (int b = 0; b < nb; b++)
-      if (b != h && is_header[b] && member[b])
-        inner[b] = 1;
-  }
+  lcs_mark_inner_headers(cfg, is_header, member, scratch, inner);
 
   for (int h = 0; h < nb; h++) {
     if (is_header[h] != 1 || inner[h])

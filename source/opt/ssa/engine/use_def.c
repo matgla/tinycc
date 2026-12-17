@@ -120,6 +120,35 @@ static int ssa_opt_quad_defines_value(const TCCIRState *ir, const IRQuadCompact 
   return 1;
 }
 
+/* Reset and repopulate vinfo use lists from current IR instructions and phis. */
+void ssa_opt_rebuild_uses(IRSSAOptCtx *ctx)
+{
+  TCCIRState *ir = ctx->ir;
+  IRCFG *cfg = ctx->cfg;
+  IRSSAState *ssa = ctx->ssa;
+
+  for (int i = 0; i < ctx->vinfo_cap; i++)
+    ctx->vinfo[i].use_count = 0;
+
+  for (int i = 0; i < ir->next_instruction_index; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op != TCCIR_OP_NOP)
+      ssa_opt_scan_instr_uses(ctx, i, q);
+  }
+
+  if (ssa && ssa->block_phis) {
+    for (int b = 0; b < cfg->num_blocks; b++) {
+      for (IRPhiNode *phi = ssa->block_phis[b]; phi; phi = phi->next) {
+        for (int pi = 0; pi < phi->num_operands; pi++) {
+          IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, phi->operands[pi].vreg);
+          if (vi)
+            ssa_opt_add_use_phi(vi, b, pi);
+        }
+      }
+    }
+  }
+}
+
 static void ssa_opt_build_chains(IRSSAOptCtx *ctx)
 {
   TCCIRState *ir = ctx->ir;
@@ -130,7 +159,6 @@ static void ssa_opt_build_chains(IRSSAOptCtx *ctx)
     ctx->vinfo[i].def_instr = -1;
     ctx->vinfo[i].def_phi_block = -1;
     ctx->vinfo[i].def_count = 0;
-    ctx->vinfo[i].use_count = 0;
   }
 
   for (int b = 0; b < cfg->num_blocks; b++) {
@@ -153,19 +181,9 @@ static void ssa_opt_build_chains(IRSSAOptCtx *ctx)
         vi->def_count++;
       }
     }
-
-    ssa_opt_scan_instr_uses(ctx, i, q);
   }
 
-  for (int b = 0; b < cfg->num_blocks; b++) {
-    for (IRPhiNode *phi = ssa->block_phis[b]; phi; phi = phi->next) {
-      for (int pi = 0; pi < phi->num_operands; pi++) {
-        IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, phi->operands[pi].vreg);
-        if (vi)
-          ssa_opt_add_use_phi(vi, b, pi);
-      }
-    }
-  }
+  ssa_opt_rebuild_uses(ctx);
 }
 
 void tcc_ir_ssa_opt_init(IRSSAOptCtx *ctx, TCCIRState *ir,

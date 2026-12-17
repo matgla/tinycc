@@ -37,13 +37,8 @@ int dce_ret_path_frame_store(IRSSAOptCtx *ctx)
   int changes = 0;
 
   /* A nested function's frame store may resolve to the parent's live frame (pr22061-3). */
-  if (ir->has_static_chain)
+  if (ir->has_static_chain || dce_has_chain_op(ir))
     return 0;
-  for (int i = 0; i < n; i++) {
-    int op = ir->compact_instructions[i].op;
-    if (op == TCCIR_OP_SET_CHAIN || op == TCCIR_OP_INIT_CHAIN_SLOT)
-      return 0;
-  }
 
   for (int i = 0; i < n; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];

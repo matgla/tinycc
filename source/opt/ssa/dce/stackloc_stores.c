@@ -41,14 +41,8 @@ static void sl_get_offset(TCCIRState *ir, IROperand op,
 
 static int sl_access_width(IROperand op)
 {
-  switch (irop_get_btype(op)) {
-  case IROP_BTYPE_INT8: return 1;
-  case IROP_BTYPE_INT16: return 2;
-  case IROP_BTYPE_FLOAT32: return 4;
-  case IROP_BTYPE_INT64:
-  case IROP_BTYPE_FLOAT64: return 8;
-  default: return 4;
-  }
+  int w = sl_store_byte_width(irop_get_btype(op));
+  return w ? w : 4;
 }
 
 static void sl_mark_read(uint8_t *bm, const Sym *sym, int64_t off, int width)
@@ -104,13 +98,8 @@ int dce_dead_stackloc_stores(IRSSAOptCtx *ctx)
   int n = ir->next_instruction_index;
   int changes = 0;
 
-  if (ir->has_static_chain)
+  if (ir->has_static_chain || dce_has_chain_op(ir))
     return 0;
-  for (int i = 0; i < n; i++) {
-    int op = ir->compact_instructions[i].op;
-    if (op == TCCIR_OP_SET_CHAIN || op == TCCIR_OP_INIT_CHAIN_SLOT)
-      return 0;
-  }
 
   int64_t min_off = 0, max_off = 0;
   int have_off = 0;

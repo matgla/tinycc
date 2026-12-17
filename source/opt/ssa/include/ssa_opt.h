@@ -98,6 +98,7 @@ typedef struct IRSSAOptPass {
 
 void tcc_ir_ssa_opt_init(IRSSAOptCtx *ctx, struct TCCIRState *ir,
                          IRSSAState *ssa, IRCFG *cfg);
+void ssa_opt_rebuild_uses(IRSSAOptCtx *ctx);
 void tcc_ir_ssa_opt_rebuild(IRSSAOptCtx *ctx);
 void tcc_ir_ssa_opt_free(IRSSAOptCtx *ctx);
 int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx);
