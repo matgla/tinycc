@@ -47,6 +47,10 @@ typedef int (*LcsCandFn)(struct TCCIRState *ir, struct IRCFG *cfg, int header_b,
 
 void lcs_mark_headers(struct IRCFG *cfg, uint8_t *is_header);
 
+/* Mark loop headers nested inside another header (excluding themselves) in inner[]. */
+void lcs_mark_inner_headers(struct IRCFG *cfg, const uint8_t *is_header,
+                            uint8_t *member, uint8_t *scratch, uint8_t *inner);
+
 int lcs_cand_span(struct TCCIRState *ir, struct IRCFG *cfg, int header_b,
                   uint8_t *member, uint8_t *scratch, int max_span, LcsSpan *out);
 

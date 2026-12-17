@@ -50,24 +50,7 @@ int ssa_opt_dce(IRSSAOptCtx *ctx)
         changes += vl + dce_temp_worklist(ctx);
     }
     if (changes) {
-      /* Rebuild FULL use lists: resetting only use_count desyncs it from uses[]. */
-      for (int p = 0; p < ctx->vinfo_cap; p++)
-        ctx->vinfo[p].use_count = 0;
-      for (int i = 0; i < ctx->ir->next_instruction_index; i++) {
-        IRQuadCompact *q = &ctx->ir->compact_instructions[i];
-        if (q->op == TCCIR_OP_NOP)
-          continue;
-        ssa_opt_scan_instr_uses(ctx, i, q);
-      }
-      for (int b = 0; b < ctx->cfg->num_blocks; b++) {
-        for (IRPhiNode *phi = ctx->ssa->block_phis[b]; phi; phi = phi->next) {
-          for (int pi = 0; pi < phi->num_operands; pi++) {
-            IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, phi->operands[pi].vreg);
-            if (vi)
-              ssa_opt_add_use_phi(vi, b, pi);
-          }
-        }
-      }
+      ssa_opt_rebuild_uses(ctx);
       changes += dce_temp_worklist(ctx);
     }
     if (!tcc_ir_opt_pass_disabled("ssa:dce:phi_cycles"))

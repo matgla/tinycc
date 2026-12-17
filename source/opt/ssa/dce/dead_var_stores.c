@@ -48,11 +48,8 @@ int dce_dead_var_stores(IRSSAOptCtx *ctx)
     return 0;
 
   /* Nested functions read parent VARs via the frame pointer, invisibly to this scan. */
-  for (int i = 0; i < n; i++) {
-    int op = ir->compact_instructions[i].op;
-    if (op == TCCIR_OP_SET_CHAIN || op == TCCIR_OP_INIT_CHAIN_SLOT)
-      return 0;
-  }
+  if (dce_has_chain_op(ir))
+    return 0;
 
   uint8_t *var_used = tcc_mallocz((num_vars + 7) / 8);
   uint8_t *var_addrtaken = tcc_mallocz((num_vars + 7) / 8);

@@ -104,24 +104,7 @@ void tcc_ir_opt_run_ssa_pipeline(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
     if (tcc_state && TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_redundant_store) &&
         !tcc_ir_opt_pass_disabled("ssa:memmove_global_fwd")) {
       if (tcc_ir_opt_memmove_global_load_fwd(ir) > 0 && TCC_OPT(tcc_state, opt_dce)) {
-        for (int p = 0; p < ssa_opt_ctx.vinfo_cap; p++)
-          ssa_opt_ctx.vinfo[p].use_count = 0;
-        for (int i = 0; i < ir->next_instruction_index; i++) {
-          IRQuadCompact *q = &ir->compact_instructions[i];
-          if (q->op != TCCIR_OP_NOP)
-            ssa_opt_scan_instr_uses(&ssa_opt_ctx, i, q);
-        }
-        if (ssa->block_phis) {
-          for (int b = 0; b < cfg->num_blocks; b++) {
-            for (IRPhiNode *phi = ssa->block_phis[b]; phi; phi = phi->next) {
-              for (int pi = 0; pi < phi->num_operands; pi++) {
-                IRSSAVregInfo *pvi = ssa_opt_vinfo(&ssa_opt_ctx, phi->operands[pi].vreg);
-                if (pvi)
-                  ssa_opt_add_use_phi(pvi, b, pi);
-              }
-            }
-          }
-        }
+        ssa_opt_rebuild_uses(&ssa_opt_ctx);
         ssa_opt_dce(&ssa_opt_ctx);
       }
     }
