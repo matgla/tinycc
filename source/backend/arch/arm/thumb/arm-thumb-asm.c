@@ -4388,9 +4388,13 @@ static thumb_opcode thumb_vcvt_opcode(TCCState *s1, int token, const char *orig_
     }
     else
     {
-      /* ARMv8 directed rounding: 1111 1110 1111 1 D 11 RM Vd 101 sz op 1 M 0 Vm; op = signed */
+      /* ARMv8 directed rounding: 1111 1110 1111 1 D 11 RM Vd 101 sz op 1 M 0 Vm; op = signed.
+       * The rewrite replaces the fixed upper bits and the RM field but must keep the D bit
+       * (bit 22, the LSB of the destination S register) that th_vcvt_convert already encoded:
+       * clearing it would send every odd destination to the preceding even register
+       * (docs/bugs/asm-vcvt-directed-rounding-drops-d-bit.md). */
       const uint32_t rm = (form.mode == 'a') ? 0 : (form.mode == 'n') ? 1 : (form.mode == 'p') ? 2 : 3;
-      result.opcode = (result.opcode & ~0xffff0000u & ~(1u << 7)) | 0xfebc0000u | (rm << 16) |
+      result.opcode = (result.opcode & 0x0040ff7fu) | 0xfebc0000u | (rm << 16) |
                       (is_signed ? (1u << 7) : 0u);
     }
   }
