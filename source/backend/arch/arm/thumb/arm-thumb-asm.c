@@ -938,6 +938,27 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     }
     scratch_global_exclude |= store_regs;
 
+    /* An asm body that declares "r7" in a frame-pointer function may write the
+     * frame pointer itself, and the output stores below address frame slots
+     * through [r7, #off] (ST_HOME, and the ST_LLOCAL pointer load): emitted
+     * before the epilogue's LDMIA restores r7 they would store through the
+     * clobbered value -- a wild store (docs/bugs/
+     * asm-r7-clobber-output-store-before-restore.md).  So restore r7 early,
+     * from its save slot, before the stores.  The LDR does not write back sp,
+     * so the save area stays intact for the ST_SLOT stores and the LDMIA
+     * below, and asm_save_sp_bias for SP-relative accesses stays valid.  The
+     * stores still run before that LDMIA, so an output the solver left in a
+     * saved callee-saved register (r4-r8) is still read before its restore;
+     * the LDMIA then reloads r7 with the same value.  A body that does not
+     * really write r7 gets the same value back -- harmless.  Plain ot_check,
+     * not ot_check_ldr_imm: the reload must always be emitted, never dropped
+     * as a redundant one. */
+    if (tcc_state->need_frame_pointer && (saved_regset & (1u << R_FP)))
+    {
+      const int fp_slot = 4 * __builtin_popcount(saved_regset & ((1u << R_FP) - 1));
+      ot_check(th_ldr_imm(R_FP, R_SP, fp_slot, 6, ENFORCE_ENCODING_NONE));
+    }
+
     int remaining = nb_stores;
     while (remaining > 0)
     {
