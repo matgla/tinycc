@@ -338,4 +338,46 @@ UT_TEST(test_ssa_cmp_offset_xor_cancel_lval_param_with_later_store_indexed)
   return 0;
 }
 
+/* Flag-lifetime check reaches end of IR (no trailing RETURNVOID) -> still safe. */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_eof_no_returnvoid)
+{
+  ssa_ctx c = ssa_ctx_new(2, 5);
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(2, I32), utb_temp(1, I32));
+  ssa_add_instr(&c, TCCIR_OP_SETIF, utb_temp(3, I32), utb_cond(TOK_EQ));
+  for (int i = 0; i < 40; i++)
+    ssa_add_instr3(&c, TCCIR_OP_STORE_INDEXED, utb_param(0, I32), utb_temp(3, I32), utb_imm(i * 4, I32));
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 1);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 0);
+  UT_ASSERT(irop_is_immediate(utb_src2(c.ir, icmp)));
+  UT_ASSERT_EQ((int)irop_get_imm64_ex(c.ir, utb_src2(c.ir, icmp)), 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+/* Flag-lifetime check stops safely at FUNCCALL after PARAM + SELECT (clobbers flags). */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_followed_by_call)
+{
+  Sym callee = {0};
+  ssa_ctx c = ssa_ctx_new(2, 5);
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(2, I32), utb_temp(1, I32));
+  ssa_add_instr(&c, TCCIR_OP_SETIF, utb_temp(3, I32), utb_cond(TOK_EQ));
+  ssa_add_instr(&c, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_temp(3, I32));
+  ssa_add_instr(&c, TCCIR_OP_FUNCCALLVOID, UTB_NONE, utb_symref(c.ir, &callee, 0, 0, 0, I32));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE);
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 1);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 0);
+  UT_ASSERT(irop_is_immediate(utb_src2(c.ir, icmp)));
+  UT_ASSERT_EQ((int)irop_get_imm64_ex(c.ir, utb_src2(c.ir, icmp)), 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
 UT_COVERS("ssa:cmp_offset_fold");

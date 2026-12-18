@@ -374,7 +374,7 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
   if (!has_promotable) {
     for (int iter = 0; iter < max_iterations; iter++) {
       changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_FB, 0);
-      changes += tcc_ir_ssa_opt_guard_collapse(ctx);
+      changes += tcc_ir_ssa_opt_guard_collapse_ex(ctx, 1, 0);
       r.generation++;
       total += changes;
       if (!changes)

@@ -1109,7 +1109,8 @@ int ssa_opt_flags_test_zero_only(TCCIRState *ir, int c, int unsigned_ok)
 {
   int n = ir->next_instruction_index;
   int seen = 0;
-  for (int k = c + 1; k < n && k < c + 64; k++) {
+  int k;
+  for (k = c + 1; k < n && k < c + 64; k++) {
     const IRQuadCompact *q = &ir->compact_instructions[k];
     if (q->op == TCCIR_OP_NOP)
       continue;
@@ -1122,14 +1123,15 @@ int ssa_opt_flags_test_zero_only(TCCIRState *ir, int c, int unsigned_ok)
       seen = 1;
       continue;
     }
-    if (ir_op_has(q->op, IR_HZ_FLAGS_SET) || q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
+    if (ir_op_has(q->op, IR_HZ_FLAGS_SET | IR_HZ_CALL) ||
+        q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
       return seen;
     if (q->op == TCCIR_OP_JUMP)
       return seen && fbt_target_flag_free(ir, q);
-    if (ir_op_has(q->op, IROP_ENDS_BLOCK) || ir_op_has(q->op, IR_HZ_CALL | IR_HZ_ASM))
+    if (ir_op_has(q->op, IROP_ENDS_BLOCK) || ir_op_has(q->op, IR_HZ_ASM))
       return 0;
   }
-  return 0;
+  return (k == n) ? seen : 0;
 }
 
 void ssa_opt_flags_invert_zero_test(TCCIRState *ir, int c)
@@ -1147,7 +1149,8 @@ void ssa_opt_flags_invert_zero_test(TCCIRState *ir, int c)
         tcc_ir_set_src1(ir, k, inv);
       continue;
     }
-    if (ir_op_has(q->op, IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ) || ir_op_has(q->op, IROP_ENDS_BLOCK) ||
+    if (ir_op_has(q->op, IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ | IR_HZ_CALL) ||
+        ir_op_has(q->op, IROP_ENDS_BLOCK) ||
         q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
       return;
   }

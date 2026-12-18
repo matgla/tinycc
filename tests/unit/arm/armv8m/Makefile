@@ -225,7 +225,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/loop/vectorize.c \
 	$(TOP)/source/opt/flat/loop/reroll.c \
 	$(TOP)/source/opt/flat/scalar/bitfield.c \
-	$(TOP)/source/opt/flat/scalar/cmp_expr_fold.c \
 	$(TOP)/source/opt/flat/scalar/const_aggregate.c \
 	$(TOP)/source/opt/flat/ipa/pure_via_sret.c \
 	$(TOP)/source/opt/flat/ipa/func_write_summary.c \

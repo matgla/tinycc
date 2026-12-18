@@ -372,7 +372,6 @@ UNITY_MEMBERS_opt_flat_scalar = \
 	source/opt/flat/scalar/var_to_tmp.c
 UNITY_MEMBERS_opt_flat_scalar_const = \
 	source/opt/flat/scalar/addrof_const_fold.c \
-	source/opt/flat/scalar/cmp_expr_fold.c \
 	source/opt/flat/scalar/const_aggregate.c \
 	source/opt/flat/scalar/const_call_fold.c \
 	source/opt/flat/scalar/const_prop_tmp.c \

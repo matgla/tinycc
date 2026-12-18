@@ -22,7 +22,6 @@
 #ifdef CONFIG_TCC_O0_ONLY
 /* Only gated table entries call these, and those carry no function in an
  * O0-only compiler (PASS_GATED below). */
-static int tcc_ir_opt_known_bits_cascade_ex(IROptCtx *ctx) __attribute__((unused));
 static int tcc_ir_opt_memory_trigger_ex(IROptCtx *ctx) __attribute__((unused));
 static int tcc_ir_opt_entry_store_cleanup_ex(IROptCtx *ctx) __attribute__((unused));
 #endif
@@ -42,35 +41,6 @@ static int tcc_ir_opt_entry_store_cleanup_ex(IROptCtx *ctx) __attribute__((unuse
       tcc_ir_opt_ctx_invalidate(ctx);                                          \
     return (total);                                                            \
   } while (0)
-
-/* Cascade must converge locally: the outer memory-group trigger may drive only one iteration. */
-static int tcc_ir_opt_known_bits_cascade_ex(IROptCtx *ctx)
-{
-  TCCIRState *ir = ctx->ir;
-  int total = 0, silent = 0;
-  for (int i = 0; i < 8; i++) {
-    int ch = 0;
-    ch += tcc_ir_opt_known_bits(ir);
-    ch += tcc_ir_opt_const_prop_tmp(ir);
-    /* ssa:branch runs after this whole flat phase — too late to unblock the cascade's DCE/forwarding behind a proven-dead guard */
-    {
-      IROptCtx bctx;
-      tcc_ir_opt_ctx_init(&bctx, ir);
-      ch += tcc_ir_opt_gens_branch_ex(&bctx);
-      tcc_ir_opt_ctx_free(&bctx);
-    }
-    silent += tcc_ir_opt_dce(ir);
-    ch += tcc_ir_opt_eliminate_fallthrough(ir);
-    silent += tcc_ir_opt_compact_nops(ir);
-    ch += tcc_ir_opt_sl_forward(ir);
-    /* Re-run here: collapsing a guard grows the straight-line region, else forwarding stalls at the first BB boundary. */
-    ch += tcc_ir_opt_global_sl_fwd(ir);
-    if (!ch)
-      break;
-    total += ch;
-  }
-  CASCADE_END(ctx, total, silent);
-}
 
 /* PASS/PASS_GATED take a TCCIRState* pass, the _CTX forms an IROptCtx* one. */
 #define PASS(nm, f) { .name = nm, .fn.run_ir = f, .takes_ir = 1 }
@@ -116,7 +86,6 @@ static const IROptPass propagation_passes[] = {
    * loads/stores.  Inserts instructions -> ALL. */
   PASS("mem_inline", tcc_ir_opt_mem_inline),
   PASS_GATED("value_tracking", tcc_ir_opt_value_tracking, FLAG(opt_const_prop)),
-  PASS_GATED("cmp_expr_fold", tcc_ir_opt_cmp_expr_fold, FLAG(opt_const_prop)),
   PASS_GATED("switch_collapse", tcc_ir_opt_switch_collapse, FLAG(opt_const_prop)),
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
   PASS_GATED("stack_bool", tcc_ir_opt_stack_bool_diamond, FLAG(opt_const_prop)),
@@ -144,7 +113,6 @@ static const IROptPass memory_passes[] = {
   PASS_GATED("stack_bool", tcc_ir_opt_stack_bool_diamond, FLAG(opt_const_prop)),
   /* Internal fixpoint: the outer memory loop's sl_forward trigger can stall mid-cascade and skip later iterations. */
   PASS_GATED("dce", tcc_ir_opt_dce, FLAG(opt_dce)),
-  PASS_GATED_CTX("kb_cascade", tcc_ir_opt_known_bits_cascade_ex, FLAG(opt_const_prop)),
 };
 
 static const IROptPass late_cleanup_passes[] = {

@@ -34,7 +34,6 @@ FLAT_OPT_SRC = \
 	source/opt/flat/scalar/switch_collapse.c \
 	source/opt/flat/scalar/add_reassoc.c \
 	source/opt/flat/scalar/cmp_field_fuse.c \
-	source/opt/flat/scalar/cmp_expr_fold.c \
 	source/opt/flat/scalar/bitfield.c \
 	source/opt/flat/memory/symaddr_cse.c \
 	source/opt/flat/memory/dse.c \
