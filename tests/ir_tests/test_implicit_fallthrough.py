@@ -151,6 +151,25 @@ def test_what_may_fall_through(tmp_path):
 def test_fallthrough_comment(tmp_path, comment):
     body = "int f(int x)\n{\n  int r = 0;\n  switch (x)\n  {\n  case 1:\n    r = 1;\n    %s\n  case 2:\n    r++;\n  }\n  return r;\n}\n" % comment
     assert diags(run(tmp_path, body, "-Wimplicit-fallthrough"), TEXT) == []
+    hit_body = """#pragma yasc
+!int g(int x) { if (x < 0) return error.Bad; return x; }
+int f(int x)
+{
+  int r = 0;
+  switch (x)
+  {
+  case 0:
+    int w = g(1) catch { return -1; };
+    (void)w;
+    int z = g(1) catch { return -1; };
+  case 1:
+    r = 1;
+    break;
+  }
+  return r;
+}
+"""
+    assert [l for l, _ in diags(run(tmp_path, hit_body, "-Wimplicit-fallthrough"), TEXT)] == [11]
     # on the case's line too
     body = "int f(int x)\n{\n  int r = 0;\n  switch (x)\n  {\n  case 1:\n    r = 1; %s case 2:\n    r++;\n  }\n  return r;\n}\n" % comment
     assert diags(run(tmp_path, body, "-Wimplicit-fallthrough"), TEXT) == []
@@ -275,3 +294,33 @@ def test_attribute_not_before_a_label(tmp_path):
         assert proc.returncode == 0, proc.stderr
         assert [l for l, _ in diags(proc, PLACE)] == [11, 26], proc.stderr
     assert diags(run(tmp_path, body, "-std=c23", "-w"), PLACE) == []
+
+
+def test_decl_after_break_and_catch_decl_fallthrough(tmp_path):
+    """break followed by a label or unreachable decl must not warn, while a
+    reachable decl whose initializer holds a diverging catch still warns."""
+    body = """#pragma yasc
+!int g(int x) { if (x < 0) return error.Bad; return x; }
+int f(int x)
+{
+  int r = 0;
+  switch (x)
+  {
+  case 0:
+    r = 1;
+    break;
+    int dead_after_break = 2;
+    (void)dead_after_break;
+  case 1:
+    r = g(x) catch { int w = g(1) catch { return -1; }; (void)w; };
+    break;
+  case 2:
+    r += 2;
+    break;
+  default:
+    r = 0;
+  }
+  return r;
+}
+"""
+    assert diags(run(tmp_path, body, "-Wimplicit-fallthrough"), TEXT) == []

@@ -941,9 +941,13 @@ again:
       if (yasc_unsafe_expr_line)
         yasc_unsafe_line_check(decl_line);
       yasc_stmt_bol = tok_prev_line < decl_line;
+      /* Keep a preceding statement's FT_DIVERGES across non-declarations
+         (e.g. case/default labels) and unreachable declarations, while still
+         resetting stmt_ft if an initializer's nested catch block diverged. */
+      const int ft_before = stmt_ft;
       decl(VT_LOCAL);
       stmt_diverges = (nocode_wanted & CODE_OFF_BIT) != 0;
-      if (!(nocode_wanted & CODE_OFF_BIT) && stmt_ft == FT_DIVERGES)
+      if (ft_before != FT_DIVERGES && !(nocode_wanted & CODE_OFF_BIT) && stmt_ft == FT_DIVERGES)
         stmt_ft = FT_FALLS, stmt_ft_line = decl_line;
       /* `[[fallthrough]];` and `__attribute__((fallthrough));` read as an
          empty declaration */
