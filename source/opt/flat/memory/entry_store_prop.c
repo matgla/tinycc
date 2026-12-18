@@ -878,6 +878,8 @@ int tcc_ir_opt_entry_store_prop(TCCIRState *ir)
   } while (0)
 
 
+  /* Sources go through esp_value_vreg: `T2 <-- T1***DEREF*** ADD #8` adds to
+     the pointer loaded through T1, not to T1's own address. */
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -918,7 +920,7 @@ int tcc_ir_opt_entry_store_prop(TCCIRState *ir)
     if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_ASSIGN)
     {
       int32_t d_vr = tcc_ir_op_dest_vreg(ir, q);
-      int32_t s1_vr = tcc_ir_op_src1_vreg(ir, q);
+      int32_t s1_vr = esp_value_vreg(tcc_ir_op_get_src1(ir, q));
       if (d_vr >= 0 && TCCIR_DECODE_VREG_TYPE(d_vr) == TCCIR_VREG_TYPE_VAR && s1_vr >= 0 &&
           TCCIR_DECODE_VREG_TYPE(s1_vr) == TCCIR_VREG_TYPE_TEMP)
       {
@@ -942,7 +944,7 @@ int tcc_ir_opt_entry_store_prop(TCCIRState *ir)
     {
       IROperand s1 = tcc_ir_op_get_src1(ir, q);
       int32_t d_vr = tcc_ir_op_dest_vreg(ir, q);
-      int32_t s1_vr = irop_get_vreg(s1);
+      int32_t s1_vr = esp_value_vreg(s1);
       if (d_vr >= 0 && TCCIR_DECODE_VREG_TYPE(d_vr) == TCCIR_VREG_TYPE_TEMP && s1_vr >= 0 &&
           TCCIR_DECODE_VREG_TYPE(s1_vr) == TCCIR_VREG_TYPE_VAR)
       {
@@ -988,7 +990,7 @@ int tcc_ir_opt_entry_store_prop(TCCIRState *ir)
         if (dp <= max_tmp)
         {
           IROperand s1 = tcc_ir_op_get_src1(ir, q);
-          int32_t s1_vr = irop_get_vreg(s1);
+          int32_t s1_vr = esp_value_vreg(s1);
           if (s1_vr >= 0 && TCCIR_DECODE_VREG_TYPE(s1_vr) == TCCIR_VREG_TYPE_TEMP && tcc_ir_op_src2_is_imm(ir, q) &&
               !tcc_ir_op_src2_is_sym(ir, q))
           {
@@ -1057,7 +1059,7 @@ int tcc_ir_opt_entry_store_prop(TCCIRState *ir)
         if (dp <= max_var)
         {
           IROperand s1 = tcc_ir_op_get_src1(ir, q);
-          int32_t s1_vr = irop_get_vreg(s1);
+          int32_t s1_vr = esp_value_vreg(s1);
           if (s1_vr >= 0 && TCCIR_DECODE_VREG_TYPE(s1_vr) == TCCIR_VREG_TYPE_TEMP &&
               tcc_ir_op_src2_is_imm(ir, q) && !tcc_ir_op_src2_is_sym(ir, q))
           {
@@ -1403,10 +1405,19 @@ int tcc_ir_opt_entry_store_prop(TCCIRState *ir)
 
       int64_t resolved_offset = lea_map[p].offset;
 
+      /* One stored value is not an aggregate, nor both halves of a _Complex:
+         `take(sp->s1)` got the struct's first word for the struct. */
+      int read_btype = irop_get_btype(src);
+      if (read_btype == IROP_BTYPE_STRUCT || read_btype == IROP_BTYPE_FUNC || src.is_complex)
+        continue;
+
       /* Look up in entry-BB store table */
       for (int k = 0; k < estore_count; k++)
       {
         if (estores[k].offset != resolved_offset)
+          continue;
+        /* A read of another width sees other bytes than the ones stored. */
+        if (ir_opt_store_btype_size_bytes(estores[k].btype) != ir_opt_store_btype_size_bytes(read_btype))
           continue;
         /* The collected store must precede the load it feeds. */
         if (i <= estores[k].idx)
@@ -1770,8 +1781,12 @@ int tcc_ir_opt_param_home_fwd(TCCIRState *ir)
       const int o = irop_get_stack_offset(op);
       if (!op.is_lval)
       {
-        /* its address: anything could be done through it */
-        if (o >= lo && o < hi)
+        /* Its address: anything in its object could be reached through it.  The
+           object may start below the homes (`s.w[2] = a; return s.w[i];`). */
+        int olo, ohi;
+        if (!tcc_ir_frame_object_at(ir, o, &olo, &ohi))
+          olo = o, ohi = hi;
+        if (olo < hi && ohi > lo)
           return 0;
         continue;
       }

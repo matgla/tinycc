@@ -341,6 +341,7 @@ TEST_FILES = [
     ("bug_union_cast_member_type.c", 0),
     # param_copy_alias onto a union cast's temporary keeps the temporary's vreg
     ("bug_pca_temp_local_source_identity.c", 0),
+    ("bug_param_home_fwd_object_base.c", 0),
     # a union initializer must not resize a struct member's flexible array type
     ("bug_union_fam_init_shared_struct_type.c", 0),
 

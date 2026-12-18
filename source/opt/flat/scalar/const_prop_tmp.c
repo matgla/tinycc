@@ -519,6 +519,13 @@ static void cpt_track_tmp_def(CPTCtx *c, int i)
   if (pos > c->max_tmp_pos)
     return;
   IROperand cur_src1 = tcc_ir_op_get_src1(ir, q);
+  /* An x87 long double has no immediate form: `(long double)1.5f` is not 1.5's
+   * double bits. */
+  if (irop_is_ldouble(dest))
+  {
+    c->tmp_info[pos].gen = 0;
+    return;
+  }
   if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_CVT_FTOF ||
        (q->op == TCCIR_OP_STORE && !dest.is_lval)) &&
       irop_is_immediate(cur_src1) &&

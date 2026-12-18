@@ -269,6 +269,9 @@ static void vl_mark_uses(TCCIRState *ir, IRQuadCompact *q, int num_vars, const i
 
 static int vl_removable(TCCIRState *ir, IRQuadCompact *q)
 {
+  /* `x = *r` with a volatile *r: the write to x is dead, the read is not. */
+  if (dce_instr_reads_volatile(ir, q))
+    return 0;
   IROperand src_ops[3];
   int nops = dce_collect_src_ops(ir, q, src_ops);
   for (int oi = 0; oi < nops; oi++) {

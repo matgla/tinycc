@@ -1832,15 +1832,19 @@ static int tcc_ir_opt_sl_forward__timed(TCCIRState *ir)
       }
     }
     /* An op computing straight into a stack slot (`?slot <-- a FDIV b`, a
-     * complex result in memory) is a store there: what was stored to those
-     * bytes before is stale -- a temp slot reused under a new complex value
-     * kept forwarding the stores of its previous one.  (Calls returning into a
+     * complex result in memory, `?slot <-- #k` of a folded helper call) is a
+     * store there: what was stored to those bytes before is stale -- a temp
+     * slot reused under a new value kept forwarding the stores of its previous
+     * one.  (Calls returning into a
      * slot are handled with the calls; STOREs are the tracker itself.) */
     if (irop_config[q->op].has_dest && q->op != TCCIR_OP_STORE && q->op != TCCIR_OP_STORE_INDEXED &&
         q->op != TCCIR_OP_FUNCCALLVAL && q->op != TCCIR_OP_FUNCCALLVOID)
     {
       IROperand sd = tcc_ir_op_get_dest(ir, q);
-      if (sd.is_lval && sd.is_complex && irop_get_tag(sd) == IROP_TAG_STACKOFF && !irop_is_llocal(sd))
+      const int32_t sd_vr = irop_get_vreg(sd);
+      /* A VAR's home reports offset 0 (below: its entries die by vreg). */
+      if (sd.is_lval && (sd.is_complex || sd_vr < 0 || VR_IS_TEMP_LOCAL(sd_vr)) &&
+          irop_get_tag(sd) == IROP_TAG_STACKOFF && !irop_is_llocal(sd))
       {
         int dw = ir_opt_store_btype_size_bytes(irop_get_btype(sd));
         if (dw <= 0)

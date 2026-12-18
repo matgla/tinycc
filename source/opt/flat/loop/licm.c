@@ -110,6 +110,20 @@ static int vreg_addr_taken_anywhere(TCCIRState *ir, int32_t vreg)
   return 0;
 }
 
+/* Does q define a variable whose address is taken?  That writes the variable's
+ * home, which a pointer may read, and the instruction-level checks do not see
+ * it: such a def is a VAR dest, not an lvalue store. */
+static int licm_q_defines_addressed_var(TCCIRState *ir, const IRQuadCompact *q)
+{
+  if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+    return 0;
+  IROperand d = tcc_ir_op_get_dest(ir, q);
+  if (!irop_dest_defines_vreg(d))
+    return 0;
+  int32_t vr = irop_get_vreg(d);
+  return vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR && vreg_addr_taken_anywhere(ir, vr);
+}
+
 /* Does the loop body contain anything that could modify memory a PURE function
  * might read?  PR20100: a PURE function (as opposed to CONST) reads global/heap
  * memory, so its result is only loop-invariant if that memory is unchanged
@@ -1501,6 +1515,12 @@ static void fph_note_write(TCCIRState *ir, IRLoop *loop, int qidx, FPHLoc *locs,
       kill_all = 1;
       why = "memory hazard";
     }
+  }
+  else if (licm_q_defines_addressed_var(ir, q))
+  {
+    /* `p = &a; while (..) { s += *p; a++; }`: *p is a's home */
+    kill_all = 1;
+    why = "address-taken variable";
   }
   else
   {
