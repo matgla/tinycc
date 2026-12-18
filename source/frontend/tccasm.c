@@ -3192,9 +3192,15 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr, int i
            constraint is used. Note that it may come from
            register storage, so we need to convert (reg)
            case */
-        if ((vtop->r & VT_LVAL) && ((vtop->r & VT_VALMASK) == VT_LLOCAL || (vtop->r & VT_VALMASK) < VT_CONST) &&
-            !strchr(op->constraint, 'm'))
+        if (!strchr(op->constraint, 'm') &&
+            (((vtop->r & VT_LVAL) && ((vtop->r & VT_VALMASK) == VT_LLOCAL || (vtop->r & VT_VALMASK) < VT_CONST)) ||
+             (vtop->type.t & VT_BITFIELD)))
         {
+          /* A bit-field must be extracted here too, not only when it lives in
+           * a register: a global's bit-field is a VT_CONST lvalue, so the
+           * condition above leaves it as the raw word that holds it and the
+           * asm operand sees the whole storage unit instead of the field.
+           * gv(RC_INT) does the shift/mask (or the packed load). */
           gv(RC_INT);
         }
         /* A comparison or &&/|| result lives in the flags or a jump chain, not

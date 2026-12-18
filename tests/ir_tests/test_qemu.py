@@ -2742,6 +2742,7 @@ TEST_FILES = [
     ("1000_cleanup_initialiser_jump_out.c", 0),
     ("1000_cleanup_struct_return.c", 0),
     ("1063_asm_goto_label_addr_taken.c", 0),
+    ("1064_asm_bitfield_r_input.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
