@@ -640,7 +640,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Universal character names in identifiers are rejected (`stray \`)](pp-ucn-in-identifier-rejected.md) (every level)
 - [A UTF-8 BOM at the start of a source or header file is rejected](pp-utf8-bom-rejected.md) (every level)
 - [C23 digit separators (1'000'000) are rejected](pp-digit-separator-rejected.md) (every level)
-- [Writing one inline-asm output to a global overwrites the register that still holds a later output](asm-output-store-scratch-clobbers-pending-output.md) (every level)
 - [Inline asm: a VFP clobber is recorded as a core register; s16-s31 are not saved and s0-s15 starve the operands](asm-vfp-clobber-recorded-as-core-register.md) (every level)
 - [Inline asm gives an "r" operand r7 while r7 is the frame pointer (wild store of the output)](asm-r-operand-allocated-to-frame-pointer-r7.md) (every level)
 

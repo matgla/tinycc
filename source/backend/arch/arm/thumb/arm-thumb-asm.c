@@ -919,6 +919,25 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       }
     }
 
+    /* The asm output registers are physical registers the constraint solver
+     * handed out; IR liveness does not know about them, so a scratch register
+     * taken while emitting a store below -- an address, a far stack offset --
+     * would otherwise land on one a pending store still reads: the store to a
+     * global clobbered the register holding a later output's value.  Exclude
+     * every source register (and pair high) of every store for the whole
+     * write-back sequence, the same reservation the operand loads above make.
+     * A parked store reads no register, and over-excluding one that is already
+     * done only costs scratch availability, so the full set is safe. */
+    uint32_t store_regs = 0;
+    for (int m = 0; m < nb_stores; m++)
+    {
+      if (stores[m].src >= 0)
+        store_regs |= 1u << (uint32_t)stores[m].src;
+      if (stores[m].src_hi >= 0)
+        store_regs |= 1u << (uint32_t)stores[m].src_hi;
+    }
+    scratch_global_exclude |= store_regs;
+
     int remaining = nb_stores;
     while (remaining > 0)
     {
@@ -1038,6 +1057,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       if (!broke)
         tcc_ice("cannot sequence inline asm output stores");
     }
+    scratch_global_exclude &= ~store_regs;
 
     /* generate reg restore code */
     if (saved_regset)
