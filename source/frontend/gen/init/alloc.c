@@ -650,6 +650,11 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
   Sym *flexible_array;
   Sym *union_flex = NULL;
   Sym *sym = NULL;
+  /* A __attribute__((cleanup)) entry held back until the initializer has been
+     parsed (registered at the no_alloc label below). */
+  Sym *deferred_cleanup = NULL;
+  Sym *deferred_cleanup_sym = NULL;
+  struct scope *deferred_cleanup_scope = NULL;
   int saved_nocode_wanted = nocode_wanted;
 #ifdef CONFIG_TCC_BCHECK
   int bcheck = tcc_state->do_bounds_check && !NODATA_WANTED;
@@ -911,11 +916,32 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
 #endif
       if (ad->cleanup_func)
       {
-        Sym *cls = sym_push2(&all_cleanups, SYM_FIELD | ++cur_scope->cl.n, 0, 0);
-        cls->prev_tok = sym;
-        cls->cleanup_func = ad->cleanup_func;
-        cls->next = cur_scope->cl.s;
-        cur_scope->cl.s = cls;
+        if (has_init)
+        {
+          /* Hold the cleanup entry back until the initializer has been parsed
+             (it is linked into cur_scope->cl.s at the no_alloc label below).
+             The object only comes into scope once its initializer completes,
+             but registering it here would let a jump out of the initializer --
+             a return / continue / break / goto inside a statement expression --
+             walk cur_scope->cl.s and run the cleanup on an object whose
+             initialization never finished.  GCC and clang run it only once the
+             declaration is complete.
+             See docs/bugs/cleanup-runs-on-variable-whose-initializer-jumped-out.md */
+          deferred_cleanup = ad->cleanup_func;
+          deferred_cleanup_sym = sym;
+          deferred_cleanup_scope = cur_scope;
+        }
+        else
+        {
+          /* No initializer: the object is in scope as of this declaration, so
+             there is no initializer that could jump out and run the cleanup
+             early.  Register it now, as before. */
+          Sym *cls = sym_push2(&all_cleanups, SYM_FIELD | ++cur_scope->cl.n, 0, 0);
+          cls->prev_tok = sym;
+          cls->cleanup_func = ad->cleanup_func;
+          cls->next = cur_scope->cl.s;
+          cur_scope->cl.s = cls;
+        }
       }
 
       sym->a = ad->a;
@@ -1360,6 +1386,20 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
   }
 
 no_alloc:
+  /* The initializer (if any) has been parsed by the time control reaches here
+     (the two 'goto no_alloc' above are a re-declared global and a VLA under
+     NODATA_WANTED, neither of which parses an initializer), so a cleanup held
+     back at the declaration is now safe to register: the declaration is
+     complete, and a jump out of the initializer will not have seen it. */
+  if (deferred_cleanup)
+  {
+    struct scope *sc = deferred_cleanup_scope;
+    Sym *cls = sym_push2(&all_cleanups, SYM_FIELD | ++sc->cl.n, 0, 0);
+    cls->prev_tok = deferred_cleanup_sym;
+    cls->cleanup_func = deferred_cleanup;
+    cls->next = sc->cl.s;
+    sc->cl.s = cls;
+  }
   if (union_flex)
     union_flex->c = -1;
   /* restore parse state if needed */

@@ -36,7 +36,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [dead_vla_struct deletes a store through a temp that only one arm of a `?:` points into the dead VLA](dead-vla-struct-conditional-store-temp.md) (-O1 up)
 - [A constant-argument call to a body that takes `&&label` fails to compile at -O1+](const-eval-inline-body-addr-of-label-fails.md) (-O1 up)
 - [A local array's const_init buffer stays valid after the array decays to a pointer and is written through it](const-init-buffer-survives-array-decay-escape.md) (every level)
-- [A cleanup variable's cleanup runs when its initializer leaves the scope by return or continue](cleanup-runs-on-variable-whose-initializer-jumped-out.md) (every level)
 - [__attribute__((packed)) on a variable lowers its alignment to 1; an aligned 64-bit access then faults](packed-attribute-lowers-variable-alignment.md) (every level)
 - [A typedef'd flexible array member's dry-run size leaks into a compound literal of that typedef inside the initializer](typedef-flex-array-size-leaks-into-compound-literal.md) (every level)
 - [__attribute__((__naked__)) is ignored; only the `naked` spelling is known](naked-attribute-underscore-spelling-ignored.md) (-O0 (the attribute is lost at every level; -O1 up happen to print right))
