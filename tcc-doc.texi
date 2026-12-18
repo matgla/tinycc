@@ -332,7 +332,7 @@ a macro expansion or a replayed body. Parameters are not listed. An editor asks
 this of the compiler: its own plain-C parser drops yasc declarations, so it
 answers "where is this defined" for syntax it cannot read. The lines go to stdout
 beside whatever else the run writes; @option{-fno-dump-decls} turns them off
-(docs/yasc_editor.md).
+(docs/yasc/editor.md).
 
 @item -fmodule-header-private=@var{dir}
 Where a @code{module private @var{name};} unit's C header goes instead of
@@ -865,7 +865,7 @@ lines for a build to order its compiles; @option{-MD} lists every interface a
 compile read. @option{-fmodule-header=} writes a C header for C callers.
 @end itemize
 
-See @file{docs/yasc_modules.md} and @file{examples/yasc_modules} in the
+See @file{docs/yasc/modules.md} and @file{examples/yasc_modules} in the
 tinycc tree, and @code{man yasc-modules} on YasOS.
 
 @node asm
