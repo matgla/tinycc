@@ -1648,6 +1648,67 @@ static IROperand lcs_residual_src(TCCIRState *ir, int btype, int64_t val)
   return irop_make_i64(-1, tcc_ir_pool_add_i64(ir, val), btype);
 }
 
+static int lcs_temp_defined_in_loop_used_outside(TCCIRState *ir, int eff_start, int eff_end, int max_tmp)
+{
+  if (max_tmp < 0)
+    return 0;
+  int n = ir->next_instruction_index;
+  int bytes = max_tmp / 8 + 1;
+  uint8_t *def_in_loop = tcc_mallocz((size_t)bytes);
+  for (int i = eff_start; i <= eff_end; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    if (!irop_dest_defines_vreg(d))
+      continue;
+    int32_t vr = irop_get_vreg(d);
+    if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(vr);
+      if (pos >= 0 && pos <= max_tmp)
+        def_in_loop[pos / 8] |= (uint8_t)(1u << (pos % 8));
+    }
+  }
+
+  int used_out = 0;
+  for (int i = 0; i < n && !used_out; i++)
+  {
+    if (i >= eff_start && i <= eff_end)
+      continue;
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    IROperand ops[4];
+    int nops = 0;
+    if (irop_config[q->op].has_src1) ops[nops++] = tcc_ir_op_get_src1(ir, q);
+    if (irop_config[q->op].has_src2) ops[nops++] = tcc_ir_op_get_src2(ir, q);
+    if (tcc_ir_op_is_mac(q->op)) ops[nops++] = tcc_ir_op_get_accum(ir, q);
+    if (irop_config[q->op].has_dest)
+    {
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (!irop_dest_defines_vreg(d))
+        ops[nops++] = d;
+    }
+    for (int k = 0; k < nops; k++)
+    {
+      int32_t vr = irop_get_vreg(ops[k]);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+      {
+        int pos = TCCIR_DECODE_VREG_POSITION(vr);
+        if (pos >= 0 && pos <= max_tmp && (def_in_loop[pos / 8] & (1u << (pos % 8))))
+        {
+          used_out = 1;
+          break;
+        }
+      }
+    }
+  }
+  tcc_free(def_in_loop);
+  return used_out;
+}
+
 int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
                     int header_idx, int preheader_idx, int allow_extension)
 {
@@ -1755,7 +1816,8 @@ int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
   uint8_t *written_bitmap = tcc_mallocz((size_t)written_bitmap_bytes);
   if (!lcs_scan_body(ir, eff_start, eff_end, &max_var, &max_tmp,
                      written_bitmap, written_bitmap_bytes) ||
-      max_tmp >= LCS_MAX_TMP_POS)
+      max_tmp >= LCS_MAX_TMP_POS ||
+      lcs_temp_defined_in_loop_used_outside(ir, eff_start, eff_end, max_tmp))
   {
     tcc_free(written_bitmap);
     return 0;

@@ -25,7 +25,6 @@ FLAT_OPT_SRC = \
 	source/opt/flat/scalar/narrow_store.c \
 	source/opt/flat/scalar/self_copy.c \
 	source/opt/flat/scalar/var_tmp_fwd.c \
-	source/opt/flat/scalar/inline_param_copy.c \
 	source/opt/flat/scalar/known_bits.c \
 	source/opt/flat/scalar/const_prop_tmp.c \
 	source/opt/flat/scalar/value_tracking.c \

@@ -79,16 +79,17 @@ static int k01_var(IRSSAOptCtx *ctx, int32_t vr, int read_bytes, int vars_left)
     IROperand d = tcc_ir_op_get_dest(ir, q);
     if (irop_get_vreg(d) != vr)
       continue;
-    /* Any writer other than a plain whole-value assignment (a BLOCK_COPY, a
-     * call's sret slot, a partial store) could leave a non-boolean behind. */
-    if (q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_STORE)
+    /* Any writer other than a plain whole-value assignment or SETIF (a
+     * BLOCK_COPY, a call's sret slot, a partial store) could leave a
+     * non-boolean behind. */
+    if (q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_STORE && q->op != TCCIR_OP_SETIF)
       return 0;
     if (bn_annotated(ir, q))
       return 0;
     int wb = ir_opt_store_btype_size_bytes(irop_get_btype(d));
     if (wb <= 0 || wb > 4 || wb < read_bytes)
       return 0;
-    if (!k01_operand(ctx, tcc_ir_op_get_src1(ir, q), 0, vars_left))
+    if (q->op != TCCIR_OP_SETIF && !k01_operand(ctx, tcc_ir_op_get_src1(ir, q), 0, vars_left))
       return 0;
     defs++;
   }

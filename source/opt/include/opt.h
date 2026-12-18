@@ -99,9 +99,6 @@ int tcc_ir_opt_stack_bool_diamond(struct TCCIRState *ir);
 /* Single-BB VAR -> TMP promotion for a non-address-taken VAR with one def and in-BB lval-ASSIGN reads only. */
 int tcc_ir_opt_var_to_tmp(struct TCCIRState *ir);
 
-/* Drops the redundant per-parameter local an inline expansion creates (Vpar = Vsrc copy). */
-int tcc_ir_opt_inline_param_copy_elim(struct TCCIRState *ir);
-
 int tcc_ir_opt_add_reassoc(struct TCCIRState *ir);
 
 /* Folds `CMP V, Addr[StackLoc[Y]]` (and its JUMPIF/SELECT) when V is provably Addr[StackLoc[X]] + N, X+N == Y. */

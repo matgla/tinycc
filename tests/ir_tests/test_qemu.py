@@ -2707,6 +2707,7 @@ TEST_FILES = [
     ("1040_assign_value_local_after_call.c", 0),
     ("1041_assign_value_bitfield_struct_complex.c", 0),
     ("1042_auto_vla_array_ptr.c", 0),
+    ("1043_licm_field_ptr_scaled_load.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3291,6 +3292,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1040_assign_value_local_after_call.c", 0),
     ("1041_assign_value_bitfield_struct_complex.c", 0),
     ("1042_auto_vla_array_ptr.c", 0),
+    ("1043_licm_field_ptr_scaled_load.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

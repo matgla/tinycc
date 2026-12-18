@@ -46,6 +46,71 @@
 #define DUMP_IR_AFTER_PASS(ir, name) ((void)0)
 #endif
 
+/* Restore canonical `JUMPIF cond -> exit; JUMP -> body` on loop headers whose
+ * exit critical edge was inverted during SSA deconstruction and then coalesced. */
+static void canon_loop_header_branches(TCCIRState *ir)
+{
+  const int n = ir->next_instruction_index;
+  if (ir->func_has_asm_goto)
+    return;
+  for (int i = 1; i + 2 < n; i++) {
+    IRQuadCompact *jq = &ir->compact_instructions[i];
+    IRQuadCompact *uq = &ir->compact_instructions[i + 1];
+    if (jq->op != TCCIR_OP_JUMPIF || uq->op != TCCIR_OP_JUMP)
+      continue;
+    int b = (int)tcc_ir_op_dest_imm(ir, jq);
+    int e = (int)tcc_ir_op_dest_imm(ir, uq);
+    if (b <= i + 1 || b >= n || e == b)
+      continue;
+    int cond = (int)tcc_ir_op_src1_imm(ir, jq);
+    int inv = invert_condition(cond);
+    if (inv < 0)
+      continue;
+    /* Require a back-edge JUMP from the latch below uq back to the header
+     * block (contiguous non-JUMP chain containing i) and verify nothing jumps to uq. */
+    int has_backedge = 0;
+    int targeted = uq->is_jump_target ? 1 : 0;
+    for (int j = 0; j < n && !targeted; j++) {
+      IRQuadCompact *q = &ir->compact_instructions[j];
+      if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+        continue;
+      int t = (int)tcc_ir_op_dest_imm(ir, q);
+      if (t == i + 1)
+        targeted = 1;
+      if (j > i + 1 && q->op == TCCIR_OP_JUMP && t >= 0 && t < i && t < b && j < b &&
+          (e <= t || e > b)) {
+        int straight = 1;
+        for (int k = t; k < i; k++) {
+          int kop = ir->compact_instructions[k].op;
+          if (kop == TCCIR_OP_JUMP || kop == TCCIR_OP_IJUMP ||
+              kop == TCCIR_OP_RETURNVOID || kop == TCCIR_OP_RETURNVALUE ||
+              kop == TCCIR_OP_SWITCH_TABLE) {
+            straight = 0;
+            break;
+          }
+        }
+        if (straight)
+          has_backedge = 1;
+      }
+    }
+    if (targeted || !has_backedge)
+      continue;
+    for (int s = 0; s < ir->num_switch_tables && !targeted; s++) {
+      TCCIRSwitchTable *tbl = &ir->switch_tables[s];
+      if (tbl->default_target == i + 1)
+        targeted = 1;
+      for (int k = 0; k < tbl->num_entries && !targeted; k++)
+        if (tbl->targets[k] == i + 1)
+          targeted = 1;
+    }
+    if (targeted)
+      continue;
+    tcc_ir_op_set_dest(ir, jq, irop_make_imm32(-1, e, IROP_BTYPE_INT32));
+    tcc_ir_op_set_src1(ir, jq, irop_make_imm32(-1, inv, VT_INT));
+    tcc_ir_op_set_dest(ir, uq, irop_make_imm32(-1, b, IROP_BTYPE_INT32));
+  }
+}
+
 /* Early target-independent SSA stage: simplify scalars, branches, loads and
  * value-numbered expressions before flat/loop cascades run. */
 static void run_early_ssa_stage(TCCIRState *ir)
@@ -54,14 +119,27 @@ static void run_early_ssa_stage(TCCIRState *ir)
   IRSSAState *ssa = NULL;
   if (!ir || !tcc_state || TCC_OPT(tcc_state, optimize) < 1 || tcc_ir_opt_pass_disabled("ssa:early"))
     return;
-  if (tcc_ir_cfg_has_cycle(ir))
-    return;
   if (!tcc_ir_ssa_prepare(ir, &cfg, &ssa))
     return;
   tcc_ir_opt_run_ssa_early(ir, cfg, ssa);
   tcc_ir_ssa_deconstruct(ir, cfg, ssa);
   tcc_ir_ssa_free(ssa);
   tcc_ir_cfg_free(cfg);
+  if (TCC_OPT(tcc_state, opt_jump_threading)) {
+    for (int i = 0; i < 4; i++) {
+      int c = tcc_ir_opt_jump_threading(ir);
+      c += tcc_ir_opt_eliminate_fallthrough(ir);
+      c += tcc_ir_opt_jumpif_invert(ir, 0);
+      if (TCC_OPT(tcc_state, opt_dce)) {
+        c += tcc_ir_opt_orphan_cmp_elim(ir);
+        c += tcc_ir_opt_dce(ir);
+      }
+      if (!c)
+        break;
+      tcc_ir_opt_compact_nops(ir);
+    }
+    canon_loop_header_branches(ir);
+  }
   DUMP_IR_AFTER_PASS(ir, "ssa:early");
 }
 
@@ -492,8 +570,6 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
   OPT_FLAT_PASS(ir, ra_ch, "ssa:stack_addr_simplify", TCC_OPT(tcc_state, opt_const_prop),
                 tcc_ir_opt_stack_addr_simplify(ir));
 
-  run_early_ssa_stage(ir);
-
   OPT_FLAT_PASS(ir, ra_ch, "ssa:reroll", TCC_OPT(tcc_state, opt_reroll),
                 ssa_opt_reroll(ir) ? (tcc_ir_opt_compact_nops(ir), 1) : 0);
 
@@ -638,6 +714,7 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
   run_store_load_fwd_passes(ir);
   run_dead_store_and_cleanup(ir);
   run_post_pipeline_passes(ir);
+  run_early_ssa_stage(ir);
 
   analyze_function_properties(ir, sym, func_var, nonstatic_global_copier_out);
 }

@@ -277,7 +277,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/scalar/narrow_store.c \
 	$(TOP)/source/opt/flat/scalar/self_copy.c \
 	$(TOP)/source/opt/flat/scalar/var_tmp_fwd.c \
-	$(TOP)/source/opt/flat/scalar/inline_param_copy.c \
 	$(TOP)/source/opt/flat/scalar/switch_collapse.c \
 	$(TOP)/source/opt/flat/scalar/add_reassoc.c \
 	$(TOP)/source/opt/flat/fusion/indexed_chain.c \

@@ -89,7 +89,6 @@ static const IROptPass propagation_passes[] = {
   PASS_GATED("switch_collapse", tcc_ir_opt_switch_collapse, FLAG(opt_const_prop)),
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
   PASS_GATED("stack_bool", tcc_ir_opt_stack_bool_diamond, FLAG(opt_const_prop)),
-  PASS_GATED("inline_param_copy", tcc_ir_opt_inline_param_copy_elim, FLAG(opt_copy_prop)),
 };
 
 /* elim_fallthrough first: propagation leaves fall-through jumps whose stale block boundaries stall sl_forward. */

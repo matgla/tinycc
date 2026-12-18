@@ -1885,11 +1885,14 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
 
       if (q->op == TCCIR_OP_LOAD_INDEXED)
       {
-        /* Form A: standalone `T <- B [LOAD_INDEXED #imm]`. */
+        /* Form A: standalone `T <- B [LOAD_INDEXED #imm, #scale]`. */
         IROperand base = tcc_ir_op_get_src1(ir, q);
         IROperand s2 = tcc_ir_op_get_src2(ir, q);
+        IROperand sc = tcc_ir_op_get_scale(ir, q);
         IROperand dest = tcc_ir_op_get_dest(ir, q);
         if (irop_get_tag(s2) != IROP_TAG_IMM32 || irop_is_sym(s2) || s2.is_lval)
+          continue;
+        if (!irop_is_none(sc) && (irop_get_tag(sc) != IROP_TAG_IMM32 || irop_is_sym(sc) || sc.is_lval))
           continue;
         if (irop_get_tag(base) != IROP_TAG_VREG || base.is_lval || irop_get_vreg(base) < 0)
           continue;
@@ -1901,19 +1904,25 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
         int64_t off;
         if (!fph_strip_ex(ir, loop, irop_get_vreg(base), 4, 0, &root, &off))
           continue;
+        int shift = irop_is_none(sc) ? 2 : (int)irop_get_imm32(sc);
+        if (shift < 0 || shift > 31)
+          shift = 2;
+        int64_t byte_off = off + (int64_t)(int32_t)((uint32_t)tcc_ir_op_src2_imm32(ir, q) << shift);
+        if (byte_off < INT32_MIN || byte_off > INT32_MAX)
+          continue;
         /* Moving the def requires it to be the vreg's only one. */
         if (glh_single_def_of(ir, irop_get_vreg(dest)) != idx)
           continue;
         int found = -1;
         for (int c = 0; c < nlocs; c++)
-          if (locs[c].root == root && locs[c].off == off + tcc_ir_op_src2_imm(ir, q))
+          if (locs[c].root == root && locs[c].off == byte_off)
             found = c;
         if (found < 0 && nlocs < FPH_MAX_PER_LOOP)
         {
           found = nlocs++;
           memset(&locs[found], 0, sizeof(locs[found]));
           locs[found].root = root;
-          locs[found].off = off + tcc_ir_op_src2_imm(ir, q);
+          locs[found].off = byte_off;
           locs[found].width = ir_opt_store_btype_size_bytes(irop_get_btype(dest));
           locs[found].alive = 1;
           locs[found].marked = 1;

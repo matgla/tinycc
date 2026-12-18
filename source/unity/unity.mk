@@ -362,7 +362,6 @@ UNITY_MEMBERS_opt_flat_scalar = \
 	source/opt/flat/scalar/bool.c \
 	source/opt/flat/scalar/call_result.c \
 	source/opt/flat/scalar/cmp_field_fuse.c \
-	source/opt/flat/scalar/inline_param_copy.c \
 	source/opt/flat/scalar/narrow_store.c \
 	source/opt/flat/scalar/sdiv_pow2.c \
 	source/opt/flat/scalar/self_arith.c \

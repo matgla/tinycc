@@ -187,14 +187,17 @@ static int seq_vreg_escapes(TCCIRState *ir, int32_t iv)
   return 0;
 }
 
-/* Sole step def of `iv` inside [rs,re]: `iv <- iv +/- #imm`, optionally through
- * the post-increment copy `T <- iv; iv <- T +/- #imm` that TCC emits.  Any
- * other def of the IV in the region invalidates the closed form.  0 on
- * failure. */
-static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_step)
+/* Sole step def of `iv` inside [rs,re]: `iv <- iv +/- #imm` (optionally through
+ * the post-increment copy `T <- iv; iv <- T +/- #imm`), or a constant `iv <- #c`
+ * when constant folding collapsed a 1-trip step.  Any other def of the IV in
+ * the region invalidates the closed form.  0 on failure. */
+static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_step,
+                           int *out_is_const, int64_t *out_const_val)
 {
   int step_idx = -1;
   int64_t step = 0;
+  int is_const = 0;
+  int64_t const_val = 0;
   for (int i = rs; i <= re; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -208,6 +211,14 @@ static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_
       return 0; /* written through a pointer alias */
     if (step_idx >= 0)
       return 0; /* more than one def */
+    if (op == TCCIR_OP_ASSIGN && !irop_is_64bit(d) && !tcc_ir_barrel_shift_at(ir, q) &&
+        tcc_ir_op_src1_is_imm(ir, q))
+    {
+      is_const = 1;
+      const_val = tcc_ir_op_src1_imm(ir, q);
+      step_idx = i;
+      continue;
+    }
     if (op != TCCIR_OP_ADD && op != TCCIR_OP_SUB)
       return 0;
     if (tcc_ir_barrel_shift_at(ir, q))
@@ -270,6 +281,8 @@ static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_
       return 0; /* an inner cycle around the step */
   }
   *out_step = (int)step;
+  *out_is_const = is_const;
+  *out_const_val = const_val;
   return 1;
 }
 
@@ -431,10 +444,11 @@ static int seq_match_loop(TCCIRState *ir, int ci, int ji, SeqLoop *out)
 static int seq_loop_exit_value(TCCIRState *ir, const SeqLoop *lp, int64_t entry,
                                int64_t *out_exit)
 {
-  int step;
+  int step, is_const = 0;
+  int64_t const_val = 0;
   if (entry < 0 || entry > 0x7fffffff || lp->limit < 0)
     return 0; /* signed/unsigned equivalence below needs non-negative values */
-  if (!seq_region_step(ir, lp->region_lo, lp->region_hi, lp->iv, &step))
+  if (!seq_region_step(ir, lp->region_lo, lp->region_hi, lp->iv, &step, &is_const, &const_val))
     return 0;
 
   if (lp->kind == SEQ_ROTATED)
@@ -456,18 +470,35 @@ static int seq_loop_exit_value(TCCIRState *ir, const SeqLoop *lp, int64_t entry,
   IRQuadCompact *tq = &ir->compact_instructions[cmp_idx];
   IROperand t1 = tcc_ir_op_get_src1(ir, tq);
   IROperand t2 = tcc_ir_op_get_src2(ir, tq);
-  if (evaluate_compare_condition_cmp_annotated(ir, tq, entry, lp->limit, lp->exit_cond, t1, t2) < 0)
+  int ev_entry = evaluate_compare_condition_cmp_annotated(ir, tq, entry, lp->limit, lp->exit_cond, t1, t2);
+  if (ev_entry < 0)
     return 0;
 
-  int trip = compute_trip_count((int)entry, lp->limit, step, lp->exit_cond);
-  if (trip < 0)
-    return 0;
-  if (lp->kind == SEQ_ROTATED && trip < 1)
-    return 0; /* contradicts the guard proof — never rewrite on a paradox */
+  int64_t exit_val;
+  if (is_const)
+  {
+    if (const_val < 0 || const_val > 0x7fffffff)
+      return 0;
+    if (lp->kind == SEQ_TOP_TESTED && ev_entry == 1)
+      exit_val = entry;
+    else if (ev_entry == 0 &&
+             evaluate_compare_condition_cmp_annotated(ir, tq, const_val, lp->limit, lp->exit_cond, t1, t2) == 1)
+      exit_val = const_val;
+    else
+      return 0;
+  }
+  else
+  {
+    int trip = compute_trip_count((int)entry, lp->limit, step, lp->exit_cond);
+    if (trip < 0)
+      return 0;
+    if (lp->kind == SEQ_ROTATED && trip < 1)
+      return 0; /* contradicts the guard proof — never rewrite on a paradox */
 
-  int64_t exit_val = entry + (int64_t)trip * step;
-  if (exit_val < 0 || exit_val > 0x7fffffff)
-    return 0;
+    exit_val = entry + (int64_t)trip * step;
+    if (exit_val < 0 || exit_val > 0x7fffffff)
+      return 0;
+  }
   *out_exit = exit_val;
   return 1;
 }

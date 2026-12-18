@@ -388,7 +388,6 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/scalar/symref_const_prop.c",
     "source/opt/flat/scalar/value_tracking.c",
     "source/opt/flat/scalar/var_tmp_fwd.c",
-    "source/opt/flat/scalar/inline_param_copy.c",
     "source/opt/flat/scalar/var_to_tmp.c",
     # source/opt/ra/
     "source/opt/ra/branch_thread.c",
