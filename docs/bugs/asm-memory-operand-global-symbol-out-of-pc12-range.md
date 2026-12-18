@@ -13,14 +13,26 @@ is the link that fails. A frame-slot operand of the same shape is fine (tests/ir
 ## Reproducer
 
 ```c
+#include <stdio.h>
 int gs = 7;
+struct { int a, b; } g_struct = { 1, 2 };
 __attribute__((noinline)) int g(void)
 {
   int r;
   __asm__("ldr %0, %1" : "=r"(r) : "m"(gs));
   return r;
 }
-int main(void) { return g(); }
+__attribute__((noinline)) int h(void)
+{
+  int r;
+  __asm__("ldr %0, %1" : "=r"(r) : "m"(g_struct.b));
+  return r;
+}
+int main(void)
+{
+  printf("%d %d\n", g(), h());   // expect: 7 2
+  return 0;
+}
 ```
 
 `cd tests/ir_tests && ../../.venv/bin/python run.py -c FILE.c --cflags=-O1` (any level, -O0 included):
@@ -30,7 +42,7 @@ tcc: error: literal relocation out of range: 10000160,54
 make: *** [Makefile:268: build/FILE.elf] Error 1
 ```
 
-The same for `struct { int a, b; } g_struct = { 1, 2 };` with `"m"(g_struct.b)`. The object file alone
+`h()` (`"m"(g_struct.b)`) fails the same way. Reference (arm-none-eabi-gcc -O2 on QEMU): `7 2`. The object file alone
 (`armv8m-tcc -O1 -c`) builds, and its whole access is one instruction:
 
 ```

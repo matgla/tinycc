@@ -17,11 +17,19 @@ base tree too (verified with the `bench/base_tree` copy).
 `out/s1.c`:
 
 ```c
-__asm__(".data\nx:\n.long 5\n");
+// tcc: no-ccompat
+#include <stdio.h>
+__asm__(".data\nx:\n.long 5\n.text\n");
 extern char x[];
-int main(void){ return x[0]; }
+int main(void)
+{
+  printf("%d\n", x[0]);   // expect: 5
+  return 0;
+}
 ```
 
+Reference (host gcc/clang -m32, arm-none-eabi-gcc): `5`. The `// tcc: no-ccompat` line makes the IR test harness
+(tests/ir_tests/qemu_run.py) build it without `-ccompat`, the mode the crash needs.
 `armv8m-tcc -c s1.c`: Segmentation fault (rc 139), also at -O2. With
 `extern char x[];` removed (or `.global x` added) it compiles rc 0; with
 `-ccompat -c` it compiles rc 0.

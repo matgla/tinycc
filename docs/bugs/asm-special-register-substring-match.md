@@ -23,6 +23,32 @@ __attribute__((noinline)) unsigned f(void)
 int main(void) { printf("%d\n", (int)(f() != 0)); return 0; }
 ```
 
+```c
+#include <stdio.h>
+__attribute__((noinline)) unsigned f(void)
+{
+  unsigned v;
+  __asm__ volatile("mrs %0, foo_control_bar" : "=r"(v)); // expect-error: special
+  return v;
+}
+int main(void) { printf("%d\n", (int)(f() != 0)); return 0; }
+```
+
+```c
+#include <stdio.h>
+__attribute__((noinline)) unsigned f(void)
+{
+  unsigned v;
+  __asm__ volatile("mrs %0, xpsr_junk" : "=r"(v)); // expect-error: special
+  return v;
+}
+int main(void) { printf("%d\n", (int)(f() != 0)); return 0; }
+```
+
+The bug-desk task built from these blocks checks the rejection (`[compile-error special]` in the hidden `.expect`,
+test_qemu.py): the fix must make each one fail to compile with "special" in the message, and valid names (`msp`,
+`msp_ns`, `basepri_max`, `apsr_nzcvq`, ... - the existing asm tests) must keep assembling.
+
 | build | result |
 |---|---|
 | expected (GNU as) | error |

@@ -1,6 +1,18 @@
 # `.set lbl, func + N` gives `lbl` one byte too far when `func` is a Thumb function
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-14 (sibling of `asm-org-thumb-function-symbol-off-by-one.md`, noticed while fixing it) · **Reported by:** Qwen4 35B-A3B UD-IQ4_XS (MTP) (program)
+**Status:** open · **Severity:** conformance (ELF symbol type differs from GAS; no runtime difference found) · **Found:** 2026-12-14 (sibling of `asm-org-thumb-function-symbol-off-by-one.md`, noticed while fixing it) · **Reported by:** Qwen4 35B-A3B UD-IQ4_XS (MTP) (program)
+
+## Re-check 2026-12-18 (bug desk)
+The premise below is wrong: GAS gives the same value. `arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -c` on the
+reproducer, `readelf -s`: `dist` = `0x00000011 FUNC LOCAL` (nm prints `00000010 t dist` because it masks the Thumb
+bit). GAS makes `dist` inherit `fun_c`'s type, so its value carries the interworking bit, exactly like tcc's.
+tcc: `dist` = `0x00000011 NOTYPE GLOBAL`. The run prints `2 17` with both compilers (arm-gcc + QEMU and tcc
+-O0/-O1), so the bug desk finds no failing block.
+What really differs is the **type**: tcc's `dist` is NOTYPE with bit 0 set, i.e. a data address of 17, where GAS
+has a FUNC symbol at 16 (Thumb). It matters only to a consumer that reads the symbol type (a linker veneer / BLX
+decision, a debugger). Fix, if wanted: `set_symbol` copies `STT_FUNC` from the base symbol when the expression is
+`func + const` (GAS semantics), or masks bit 0 when it does not. Not a bugfix-queue item until something observable
+is shown.
 
 ## Summary
 `.set lbl, func + N` adds the raw `st_value` of `func`, which carries the interworking bit 0 on a Thumb function symbol, so `lbl` is one byte past where GAS puts it. Same missing check as the `.org` report (`asm-org-thumb-function-symbol-off-by-one.md`): the offset of a symbol inside its section excludes the Thumb bit.

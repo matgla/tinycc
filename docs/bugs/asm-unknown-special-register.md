@@ -30,6 +30,9 @@ int main(void)
 | tcc -O0 / -O1 / -O2 / -Os | compiles, no diagnostic |
 
 Judge: `o0  a.c host (0, '6: error: special'), tcc -O0 (0, '')`.
+The bug-desk task built from this block checks the rejection (`[compile-error special]` in the hidden `.expect`,
+test_qemu.py): after the fix the block must fail to compile with "special" in the message (e.g. `unknown special
+register 'bogusreg'`); msr with the same name too.
 Disassembly at -O0 (with an added `msr bogusreg, %0`): `f3ef 80ff  mrs r0, <SYSm 0xff>` and `f380 88ff  msr <SYSm 0xff>, r0`.
 
 ## Root cause

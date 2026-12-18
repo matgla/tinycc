@@ -3122,6 +3122,9 @@ def _whole_line(pattern):
     return r"(?m)^" + pattern + r"[ \t]*\r?\n"
 
 
+_COMPILE_ERROR = re.compile(r'^\[compile-error (.+)\]$')
+
+
 def _run_qemu_test(test_file, expected_exit_code, args=None, defines=None, opt_level="-O0", output_dir=None, timeout=10,
                    float_abi=None, extra_objs=None, ccompat=True):
     expected_lines, expect_exit = load_expect_file(test_file)
@@ -3132,6 +3135,16 @@ def _run_qemu_test(test_file, expected_exit_code, args=None, defines=None, opt_l
         opt_suffix += f"_{float_abi}"
     config = CompileConfig(extra_cflags=opt_level, output_suffix=opt_suffix, output_dir=output_dir,
                            float_abi=float_abi, extra_objs=extra_objs, ccompat=ccompat)
+    # `[compile-error TEXT]` in the .expect: the program must be rejected, with TEXT in the diagnostics
+    # (a missing-diagnostic report's test; nothing runs)
+    errs = [m.group(1) for m in map(_COMPILE_ERROR.match, expected_lines) if m]
+    if errs:
+        res = compile_testcase([CURRENT_DIR / Path(f) for f in ([test_file] if isinstance(test_file, (str, Path)) else test_file)],
+                               MACHINE, config=config)
+        assert not res.success, f"{test_file} {opt_level}: compiled, expected an error containing {errs!r}"
+        for e in errs:
+            assert e in (res.error or ""), f"{test_file} {opt_level}: error does not mention {e!r}:\n{res.error}"
+        return
     sut, loglines = run_test(test_file, MACHINE, args, defines=defines, config=config)
     expected_lines = _strip_compiler_output(expected_lines, loglines)
     try:

@@ -926,6 +926,16 @@ def compile_testcase(test_file, machine, compiler=None, cflags=None, config=None
         if "-dump-ir" not in (config.extra_cflags or ""):
             config.extra_cflags = (config.extra_cflags + " -dump-ir").strip()
 
+    # `// tcc: no-ccompat` in a source: build it in tcc's safe default mode (a report whose bug only shows there)
+    if config.ccompat:
+        for f in _as_file_list(test_file):
+            try:
+                if re.search(r"^\s*//\s*tcc:\s*no-ccompat\b", (CURRENT_DIR / Path(f)).read_text(errors="replace"), re.M):
+                    config.ccompat = False
+                    break
+            except OSError:
+                pass
+
     # Determine output directory
     output_dir = config.output_dir or (CURRENT_DIR / "build")
     output_dir.mkdir(parents=True, exist_ok=True)
