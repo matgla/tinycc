@@ -222,10 +222,19 @@ int inline_body_has_return_stmt(TokenString *func_str)
   return 0;
 }
 
-/* Return 1 if the function body uses __builtin_apply_args().
- * That builtin captures the *calling* function's argument register block.
- * Inlining such a function changes whose frame is captured, producing wrong
- * results (pr47237). */
+/* Return 1 if the function body uses a builtin whose meaning belongs to the
+ * function that contains it, so the body must never be expanded into another
+ * function:
+ *   __builtin_apply_args  captures the *calling* function's argument register
+ *                         block; inlining changes whose frame is captured,
+ *                         producing wrong results (pr47237).
+ *   __builtin_apply       the argument block it forwards belongs to the
+ *                         enclosing frame's call.
+ *   __builtin_return      returns from the function that contains it; expanded
+ *                         into a caller, it returns from the caller instead
+ *                         (docs/bugs/builtin-return-in-inlined-body-returns-from-caller.md).
+ *   __builtin_longjmp / __builtin_setjmp  jump to a label in the enclosing
+ *                         frame, which a token replay cannot reproduce. */
 int inline_body_has_apply_args(TokenString *func_str)
 {
   const int *tp;
@@ -240,7 +249,8 @@ int inline_body_has_apply_args(TokenString *func_str)
     CValue tcv;
 
     tok_get(&tv, &tp, &tcv);
-    if (tv == TOK_builtin_apply_args || tv == TOK_builtin_longjmp || tv == TOK_builtin_setjmp)
+    if (tv == TOK_builtin_apply_args || tv == TOK_builtin_longjmp || tv == TOK_builtin_setjmp ||
+        tv == TOK_builtin_return || tv == TOK_builtin_apply)
       return 1;
     if (tv == TOK_EOF || tv == 0)
       break;

@@ -2596,6 +2596,15 @@ static void unary_funcall_body(void)
         (inline_body_has_static_local(inline_fn->func_str) ||
          inline_body_has_unsafe_shadowed_ident(inline_fn->func_str, call_func_sym)))
       force_always_inline = 0;
+    /* A body that uses __builtin_return / __builtin_apply / __builtin_apply_args
+     * returns from, or captures the frame of, the function that contains it:
+     * expanded into a caller, those return from / capture the caller.  The
+     * auto-inline, called-once and nested routes decline such bodies through
+     * inline_body_has_apply_args; this route must decline them too
+     * (docs/bugs/builtin-return-in-inlined-body-returns-from-caller.md). */
+    if (force_always_inline && inline_fn && inline_fn->func_str &&
+        inline_body_has_apply_args(inline_fn->func_str))
+      force_always_inline = 0;
     /* Note: has_inline_asm no longer blocks always_inline expansion.
      * tccasm.c's maybe_substitute_inline_const_arg() substitutes constant
      * arguments for 'n'/'i' asm constraints during inline replay, so

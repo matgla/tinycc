@@ -2735,6 +2735,7 @@ TEST_FILES = [
     ("1058_asm_r_operand_frame_pointer_r7.c", 0),
     ("1059_asm_r7_clobber_output_store_before_restore.c", 0),
     ("1060_asm_vcvt_directed_rounding_odd_sreg.c", 0),
+    ("1061_builtin_return_in_inlined_body.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
