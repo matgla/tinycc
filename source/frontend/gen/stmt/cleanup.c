@@ -53,6 +53,36 @@ static inline const char *clinl_name(Sym *fs)
   return fs ? get_tok_str(fs->v & ~SYM_FIELD, NULL) : "?";
 }
 
+/* Build the cleanup argument SValue for the variable vs, already vset on vtop
+ * (r = vs->r, c = vs->c, sym/vreg back-filled): &vs, the address of the
+ * object.  A VLA is the exception: its object lives behind its frame slot,
+ * which holds the base pointer, so its address is the pointer loaded from
+ * that slot (the value a[i] uses), not the slot's address
+ * (docs/bugs/cleanup-of-vla-gets-slot-address.md). */
+static void clinl_push_vs_arg(Sym *vs)
+{
+  vset(&vs->type, vs->r, vs->c);
+  vtop->sym = vs;
+  vtop->vr = vs->vreg; /* Set vreg so gaddrof() can compute correct address */
+  if (vs->type.t & VT_VLA)
+  {
+    /* Load the base pointer out of the VLA's slot. */
+    SValue dest;
+    svalue_init(&dest);
+    dest.type = vs->type.ref ? vs->type.ref->type : vs->type; /* element type */
+    mk_pointer(&dest.type);                                    /* -> element pointer */
+    dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+    dest.r = 0;
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, vtop, NULL, &dest);
+    *vtop = dest;
+  }
+  else
+  {
+    mk_pointer(&vtop->type);
+    gaddrof();
+  }
+}
+
 static int try_inline_cleanup_call(Sym *fs, Sym *vs)
 {
   if (!tcc_state->ir) {
@@ -131,11 +161,7 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   TCC_DBG_TRACE(dbg_clinl, (stderr, "[CLINL] %s: INLINING\n", clinl_name(fs)));
 
   /* Build the argument SValue: &vs (address of the cleanup variable). */
-  vset(&vs->type, vs->r, vs->c);
-  vtop->sym = vs;
-  vtop->vr = vs->vreg;
-  mk_pointer(&vtop->type);
-  gaddrof();
+  clinl_push_vs_arg(vs);
   SValue arg_val = *vtop;
   --vtop;
 
@@ -306,11 +332,7 @@ void try_call_scope_cleanup(Sym *stop)
       continue;
 
     vpushsym(&fs->type, fs);
-    vset(&vs->type, vs->r, vs->c);
-    vtop->sym = vs;
-    vtop->vr = vs->vreg; /* Set vreg so gaddrof() can compute correct address */
-    mk_pointer(&vtop->type);
-    gaddrof();
+    clinl_push_vs_arg(vs);
     // gfunc_call(1);
     SValue src1;
     const int call_id = tcc_state->ir ? tcc_state->ir->next_call_id++ : 0;
