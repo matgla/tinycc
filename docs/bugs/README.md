@@ -411,7 +411,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc export: a struct member or parameter named like a private typedef or enumerator is refused as a use of it](module-export-private-name-as-member-or-param-rejected.md) (every level (compile error))
 - [-fmodule-header: a function's __nonnull__ lands on the last declarator of a declaration list (a variable) and the function loses it](module-header-nonnull-on-wrong-declarator-in-list.md) (every level (header text))
 - [-fmodule-header: the const? _Generic twin of an `in` parameter says `const char const *`](module-header-qconst-twin-duplicate-const.md) (every level (header text))
-- [`&&L` before an `asm goto` naming `L`: the asm label `LG.N` stays undefined, link fails](asm-goto-after-label-address-taken-undefined-lg-symbol.md) (every level)
 - [ssa:vrp sv_apply_edge back-propagates `*p == K` into the pointer phi p, pinning the pointer to K](vrp-edge-deref-compare-pins-pointer-phi.md) (-O1 up)
 - [ssa:vrp sv_try_fold_regreg folds `CMP a, b LSL #1` as a repeat of the dominating `CMP a, b`](vrp-regreg-fold-ignores-barrel-shift.md) (-O1 up)
 - [AAPCS argument alignment ignores an aligned member type and a long long bitfield: struct passed from an odd register (ABI mismatch with gcc)](aapcs-member-alignment-ignores-nested-type-align-and-bitfield.md) (every level)

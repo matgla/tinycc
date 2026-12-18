@@ -3329,7 +3329,11 @@ ST_FUNC void asm_instr(void)
                  path only.  Name the edge after a stub tcc lays out between
                  them (tcc_asm_emit_inline) and give the label itself a name
                  for the stub to branch to. */
-              if (!csym->c)
+              /* c <= 0: a LABEL_ADDR_TAKEN marker (&&label) is as much "no
+                 ELF symbol yet" as 0 -- the label's symbol is created here and
+                 its value filled in at the label definition, as when the asm
+                 goto comes first. */
+              if (csym->c <= 0)
                 put_extern_sym2(csym, SHN_UNDEF, 0, 0, 1);
               asmname = asm_get_prefix_name(tcc_state, "LGo.", ++asmgoto_n);
               Sym *stub = asm_label_find(asmname);
@@ -3344,7 +3348,11 @@ ST_FUNC void asm_instr(void)
             else
             {
               asmname = asm_get_prefix_name(tcc_state, "LG.", ++asmgoto_n);
-              if (!csym->c)
+              /* c <= 0: a LABEL_ADDR_TAKEN marker (&&label) is as much "no
+                 ELF symbol yet" as 0 -- the label's symbol is created here and
+                 its value filled in at the label definition, as when the asm
+                 goto comes first. */
+              if (csym->c <= 0)
                 put_extern_sym2(csym, SHN_UNDEF, 0, 0, 1);
               get_asm_sym(asmname, csym);
             }
