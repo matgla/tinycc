@@ -1315,6 +1315,21 @@ UT_TEST(test_fold_known_bits_xor_and_unknown_bit_guard)
   return 0;
 }
 
+UT_TEST(test_fold_nonlval_load_imm_folds_and_resolves)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
+  int i_load = ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(0, I32), utb_imm(64, I32));
+  int i_and = ssa_add_instr3(&c, TCCIR_OP_AND, utb_temp(1, I32), utb_temp(0, I32), utb_imm(128, I32));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(1, I32));
+  fold_build_rebuild(&c);
+  UT_ASSERT(ssa_opt_fold(c.ctx) >= 2);
+  UT_ASSERT_EQ(utb_op(c.ir, i_load), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ(utb_op(c.ir, i_and), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ((int32_t)utb_src1(c.ir, i_and).u.imm32, 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
 /* ========================================================================
  * Suite registration
  * ======================================================================== */

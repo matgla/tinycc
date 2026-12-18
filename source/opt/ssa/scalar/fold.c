@@ -73,11 +73,15 @@ static IRQuadCompact *fold_single_dom_def(IRSSAOptCtx *ctx, IROperand op, int us
   return &ctx->ir->compact_instructions[vi->def_instr];
 }
 
-/* Resolve a vreg to its constant `ASSIGN #imm` single dominating def. */
+/* Resolve a vreg to its constant `ASSIGN #imm` (or non-lval `LOAD #imm`)
+ * single dominating def. */
 static int try_resolve_const_vreg(IRSSAOptCtx *ctx, IROperand op, int use_idx, int32_t *out_val)
 {
   IRQuadCompact *dq = fold_single_dom_def(ctx, op, use_idx);
-  if (!dq || dq->op != TCCIR_OP_ASSIGN)
+  if (!dq)
+    return 0;
+  if (dq->op != TCCIR_OP_ASSIGN &&
+      !(dq->op == TCCIR_OP_LOAD && !tcc_ir_op_src1_is_lval(ctx->ir, dq)))
     return 0;
   return fold_read_imm32(ctx->ir, tcc_ir_op_get_src1(ctx->ir, dq), out_val);
 }
@@ -220,6 +224,11 @@ static FoldKB32 fold_known_bits(IRSSAOptCtx *ctx, IROperand op, int at_idx,
     /* Materialises its condition as 0 or 1. */
     return (FoldKB32){0xFFFFFFFEu, 0u};
   case TCCIR_OP_LOAD:
+    /* Non-lval LOAD of an immediate (created by const forwarding) moves that
+     * immediate directly into dest; non-lval 32-bit LOAD copies src1. */
+    if (!s1.is_lval && (fold_read_imm32(ir, s1, &v) ||
+                        (irop_get_btype(dd) == IROP_BTYPE_INT32 && irop_get_btype(s1) == IROP_BTYPE_INT32)))
+      return fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
     /* The emitter picks LDRB/LDRH from the source's type and signedness: an
      * unsigned narrow load zero-extends. */
     if (s1.is_lval && s1.is_unsigned) {
@@ -1398,6 +1407,18 @@ OPT_GEN_SSA(fold_ubfx, TCCIR_OP_UBFX) {
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(result, irop_get_btype(dest)));
 }
 
+OPT_GEN_SSA(fold_load_nonlval_imm, TCCIR_OP_LOAD) {
+  int32_t v = 0;
+  MATCH();
+  BIND(dest);
+  BIND(src1);
+  GUARD(
+    when(is_value_dest(dest) && !irop_is_64bit(dest) && !src1.is_lval);
+    and_not(tcc_ir_barrel_shift_at(ir, q));
+    and(fold_read_imm32(ir, src1, &v)));
+  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(v, irop_get_btype(dest)));
+}
+
 OPT_GEN_SSA(fold_sbfx, TCCIR_OP_SBFX) {
   int32_t result = 0;
   MATCH();
@@ -1862,6 +1883,7 @@ int ssa_opt_fold(IRSSAOptCtx *ctx)
       _comb_changes += c ? c : opt_dsl_dispatch_fold_select_equal_vreg(ctx, i);
       break;
     }
+    case TCCIR_OP_LOAD:   _comb_changes += opt_dsl_dispatch_fold_load_nonlval_imm(ctx, i); break;
     case TCCIR_OP_ASSIGN: _comb_changes += fold_assign_lo_word(ctx, i); break;
     case TCCIR_OP_PACK64: _comb_changes += fold_pack64_of_halves(ctx, i); break;
     case TCCIR_OP_AND: {

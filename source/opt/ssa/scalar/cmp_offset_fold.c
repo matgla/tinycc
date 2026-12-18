@@ -193,15 +193,35 @@ static int co_operands_match(IRSSAOptCtx *ctx, IROperand a, IROperand b)
   return 0;
 }
 
+static int co_vreg_defined_between(TCCIRState *ir, int def_idx, int use_idx, int32_t vr)
+{
+  int k;
+  for (k = def_idx + 1; k <= use_idx; k++)
+  {
+    const IRQuadCompact *kq = &ir->compact_instructions[k];
+    IROperand d;
+    if (kq->op == TCCIR_OP_NOP || !irop_config[kq->op].has_dest)
+      continue;
+    if (kq->op == TCCIR_OP_STORE_INDEXED)
+      continue;
+    d = tcc_ir_op_get_dest(ir, kq);
+    if (irop_get_vreg(d) == vr && irop_dest_defines_vreg(d))
+      return 1;
+  }
+  return 0;
+}
+
 /* Re-reading lval `keep` at `use_idx` instead of `def_idx` preserves semantics
- * when both sit in the same block, `keep` is a non-volatile deref of a stable
- * pointer, and nothing in (def_idx, use_idx) can write memory or branch. */
+ * when both sit in the same block, `keep` is a non-volatile deref of a pointer
+ * unmodified in (def_idx, use_idx], and nothing in (def_idx, use_idx) can write
+ * memory or branch. */
 static int co_lval_movable_down(IRSSAOptCtx *ctx, IROperand keep, int def_idx, int use_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRCFG *cfg = ctx->cfg;
   IROperand addr;
   int32_t vr;
+  int ty;
   if (def_idx >= use_idx)
     return 0;
   if (cfg && (cfg->instr_to_block[def_idx] < 0 ||
@@ -214,9 +234,16 @@ static int co_lval_movable_down(IRSSAOptCtx *ctx, IROperand keep, int def_idx, i
   addr = keep;
   addr.is_lval = 0;
   vr = irop_get_vreg(addr);
-  if (vr < 0 || !ssa_opt_vreg_is_stable(ctx, vr))
+  if (vr < 0)
     return 0;
-  return ir_range_safe(ir, def_idx, use_idx, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL));
+  ty = TCCIR_DECODE_VREG_TYPE(vr);
+  if (ty != TCCIR_VREG_TYPE_TEMP && ty != TCCIR_VREG_TYPE_PARAM)
+    return 0;
+  if (ty == TCCIR_VREG_TYPE_TEMP && !ssa_opt_vreg_is_stable(ctx, vr))
+    return 0;
+  if (!ir_range_safe(ir, def_idx, use_idx, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL)))
+    return 0;
+  return !co_vreg_defined_between(ir, def_idx, use_idx, vr);
 }
 
 /* Rewrite `CMP (x ^ y), y` / `CMP y, (x ^ y)` to `CMP x, #0` when every flag

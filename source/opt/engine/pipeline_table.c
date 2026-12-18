@@ -23,7 +23,6 @@
 /* Only gated table entries call these, and those carry no function in an
  * O0-only compiler (PASS_GATED below). */
 static int tcc_ir_opt_known_bits_cascade_ex(IROptCtx *ctx) __attribute__((unused));
-static int tcc_ir_opt_const_prop_cascade_ex(IROptCtx *ctx) __attribute__((unused));
 static int tcc_ir_opt_memory_trigger_ex(IROptCtx *ctx) __attribute__((unused));
 static int tcc_ir_opt_entry_store_cleanup_ex(IROptCtx *ctx) __attribute__((unused));
 #endif
@@ -71,23 +70,6 @@ static int tcc_ir_opt_known_bits_cascade_ex(IROptCtx *ctx)
     total += ch;
   }
   CASCADE_END(ctx, total, silent);
-}
-
-static int tcc_ir_opt_const_prop_cascade_ex(IROptCtx *ctx)
-{
-  TCCIRState *ir = ctx->ir;
-  int total = 0;
-  for (int i = 0; i < 4; i++) {
-    int ch = 0;
-    ch += tcc_ir_opt_const_prop_tmp(ir);
-    ch += tcc_ir_opt_const_var_prop(ir);
-    ch += tcc_ir_opt_value_tracking(ir);
-    if (!ch)
-      break;
-    total += ch;
-  }
-  total += tcc_ir_opt_const_prop_tmp(ir);
-  return total;
 }
 
 /* PASS/PASS_GATED take a TCCIRState* pass, the _CTX forms an IROptCtx* one. */
@@ -158,7 +140,6 @@ static const IROptPass memory_passes[] = {
   PASS_GATED("bf_insert_extract", tcc_ir_opt_bitfield_insert_extract, FLAG(opt_const_prop)),
   /* Needs the post-forwarding symmetric register form, and must precede the fusion group folding a trailing shift into the CMP. */
   PASS_GATED("cmp_field_fuse", tcc_ir_opt_cmp_field_fuse, FLAG(opt_const_prop)),
-  PASS_GATED_CTX("const_cascade", tcc_ir_opt_const_prop_cascade_ex, FLAG(opt_const_prop)),
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
   PASS_GATED("stack_bool", tcc_ir_opt_stack_bool_diamond, FLAG(opt_const_prop)),
   /* Internal fixpoint: the outer memory loop's sl_forward trigger can stall mid-cascade and skip later iterations. */
