@@ -416,3 +416,99 @@
 - 2: a1.c is invalid (alias attribute on a definition: gcc and clang refuse it, judge `rejected`; tcc accepts it), so no alias program ran.
 
 **Open.**  Lines 48-50, 82-83 and 86-90 never ran in these programs: weak undefined symbols seem to be resolved before this function. Not tried: the dlsym path (lines 57-75, tcc -run on a native host, not the ARM target), the dynsym branch, SHN_COMMON.
+
+## `prepare_dynamic_rel`
+
+- hash: a41feed140
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Counts dynamic relocations needed in an allocated section (`TCC_OUTPUT_DYN`) to size its `SHT_RELX` section, and converts `R_X86_64_PC32` against defined `STV_HIDDEN` symbols to `R_X86_64_PLT32`.
+
+**Needs.**
+1. Returns a count >= the number of dynamic relocations `x86_64-link.c:relocate` writes into `qrel` for every relocation type (`R_X86_64_32`, `R_X86_64_32S`, `R_X86_64_64`, `R_X86_64_PC32`, `R_X86_64_PC64`).
+2. `R_X86_64_PC32` resolves locally in PIE (`output_type != TCC_OUTPUT_DLL`) and for defined `STV_HIDDEN` symbols.
+3. Absolute (`SHN_ABS`) or weak undefined `R_X86_64_64` relocations in PIE match `relocate`'s dynamic-reloc emission.
+
+**Checked by.**
+1. `prepare_dynamic_rel:299-335` handles `32`/`32S`/`64`/`PC32`, but NOTHING handles `R_X86_64_PC64`, which `source/backend/arch/x86_64/x86_64-link.c:252-263` emits dynamically when `s1->output_type == TCC_OUTPUT_DLL`.
+2. `prepare_dynamic_rel:323-335`.
+3. `prepare_dynamic_rel:299-313` reserves a slot for every `R_X86_64_64`, matching `x86_64-link.c:182-195` (`x86-64-pie-relative-reloc-rebases-absolute-symbol.md` tracks `SHN_ABS`/weak `R_X86_64_RELATIVE` in `relocate`).
+
+**Tried.**  `out/dyn1.c` (`R_X86_64_64` in `.rodata`/`.data`), `out/dyn2.c`, `out/dyn3.c` (`R_X86_64_PC32` to hidden symbol, lines `325-326`), and `out/dyn4_empty_data.c` (`15 of 17` combined lines ran) all judged `same`.
+
+**Open.**  `TCC_OUTPUT_DLL` (`-shared`) paths (lines `334-335`, and missing `R_X86_64_PC64` case) were not judged because `DIR/judge` builds executables.
+
+## `relocate_section`
+
+- hash: a05a764e00
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.** Applies all relocations in `sr` to section `s` (recording patches on lazy DWARF sections, handling spilled sections, or calling `relocate`), and updates `sr->link` and size for dynamic `SHF_ALLOC` relocation tables.
+
+**Needs.**
+1. Non-DWARF target sections (`!is_dwarf`), `sr`, and `symtab_section` are loaded before reading/patching; spilled sections use `section_spill_ptr` and `section_spill_flush`.
+2. Lazy DWARF sections (`is_dwarf && s->lazy && !s->materialized`) record `R_DATA_32DW` patches via `add_reloc_patch` (relativizing DWARF-to-DWARF targets by `sh_addr`); materialized DWARF `R_DATA_32DW` relocs write directly with `add32le` without emitting dynamic relocations.
+3. For `sr->sh_flags & SHF_ALLOC`, `sr->link` is set to `s1->dynsym` and under `TCC_OUTPUT_DYN` `sr->sh_size` shrinks to the `qrel` entries actually emitted.
+
+**Checked by.**
+1. `source/obj/tccelf_reloc.c:146-150, 183-189, 216-217`.
+2. `source/obj/tccelf_reloc.c:153-177, 197-212`.
+3. `source/obj/tccelf_reloc.c:220-232`.
+
+**Tried.** `out/hello.c` (`same`, 23 of 45 lines) and `out/test_debug.c` (`// flags: -g`, `same`, 34 of 45 lines including lazy DWARF patching).
+
+**Open.** Materialized DWARF path (200-201, 210-211), `section_spill_ptr` error return (186), and `SHF_ALLOC` `sr` shrinking under `TCC_OUTPUT_DYN` (222-229) were not exercised under `judge`.
+
+## `put_got_entry`
+
+- hash: 471210451c
+- status: draft
+- report: put-got-entry-local-jmp-slot-mismatch.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Allocates a GOT slot (and PLT stub + `sym@plt` symbol when `dyn_reloc_type == R_JMP_SLOT`) for `sym_index`, records its GOT/PLT relocation, and caches the offsets in `sym_attr`.
+
+**Needs.**
+1. Duplicate lookups short-circuit when `attr->plt_offset` (for `R_JMP_SLOT`) or `attr->got_offset` (otherwise) is already nonzero.
+2. When `s1->dynsym` is present, the `R_RELATIVE` `.got` relocation path is taken only when `!need_plt_entry && sym->st_shndx < SHN_LORESERVE`, and `attr->got_offset` is set to match `got_offset` for `fill_local_got_entries`.
+3. When `need_plt_entry`, `.plt` is created if absent, `attr->plt_offset` is created, and `attr->plt_sym` (`sym@plt`) is added to `s1->symtab`.
+
+**Checked by.**
+1. `source/obj/tccelf_reloc.c:388-389`.
+2. NOTHING (`source/obj/tccelf_reloc.c:422-423` enters `R_RELATIVE` on `.got` for `STB_LOCAL` even when `need_plt_entry == 1` and when `sym->st_shndx >= SHN_LORESERVE`, leaving `attr->got_offset == 0` so `fill_local_got_entries` fails — new report `put-got-entry-local-jmp-slot-mismatch.md`).
+3. `source/obj/tccelf_reloc.c:392-400, 453-465`.
+
+**Tried.** `out/test_got_local_data.c` (`same`, local `SHN_ABS` data), `out/test_got_dup.c` (`same`, duplicate GOT entry), `out/test_static.c` (`same`, `!s1->dynsym`), `out/test_abs_local3.c` (`error`: `tcc: error: fill_local_got_entries: huh?`, while `arm-none-eabi-gcc` links cleanly).
+
+**Open.** `put-got-entry-local-jmp-slot-mismatch.md` (and `STB_LOCAL` / `STV_HIDDEN` `SHN_ABS` handling in `R_RELATIVE` / `.dynsym`).
+
+## `tcc_add_runtime`
+
+- hash: 3b85b8fd11
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Resets `s1->filetype` and links pragma libraries, standard C/math/pthread/crtend libraries (unless `-nostdlib`), and ARM FP + `libtcc1` compiler runtime libraries (unless `-nodefaultlibs`) in dependency order.
+
+**Needs.**
+1. `s1->filetype` is cleared to `0` so `-Wl,-whole-archive` does not apply to runtime libraries.
+2. `-nodefaultlibs` skips all runtime libraries; `-nostdlib` skips standard libraries (`c`, `m`, `pthread`, `crtn.o`) while retaining compiler runtime (ARM FP lib and `libtcc1`).
+3. Shared ARM FP lib (`tccelf_arm_fp_lib_is_shared`) is added before `libc`, while static ARM FP archive is added before `libtcc1.a` so `libtcc1.a` resolves FP archive references à la carte.
+
+**Checked by.**
+1. `source/obj/tccelf_reloc.c:1057`.
+2. `source/obj/tccelf_reloc.c:1060-1061, 1086, 1145`.
+3. `source/obj/tccelf_reloc.c:1080-1083, 1138-1143`.
+
+**Tried.** `out/hello.c`, `out/test_bounds.c` (`// flags: -fsanitize=bounds`), `out/test_attrs_ctors.c` (`// float-abi: hard`), `out/test_static.c` — all `same` (12 of 28 lines).
+
+**Open.** `-nodefaultlibs`, shared FP lib (`tccelf_arm_fp_lib_is_shared`), `do_backtrace`, and `option_pthread` paths were not executed under `judge`.

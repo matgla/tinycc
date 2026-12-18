@@ -1501,3 +1501,69 @@
 - 5: -Wunused with nested blocks and loops (b1.c, c2.c): same, no false warning.
 
 **Open.**  Weak: the code ran, but the interesting paths did not. Line 1584 (unused popped under -Wunused) ran only in the last programs, and line 1629 (the outlived local list) ran in few. Nested functions did not run: GNU nested functions are rejected by the host (a4.c, b2.c), so the captured-types path in the 1606-1614 comment is untried. The recover.c and function.c error-path callers (check_only) were not driven. gen_function_depth > 0 with keep != 0 was not driven.
+
+## `sym_park_proto`
+
+- hash: e5fbb547a5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  When a newly declared file-scope external prototype `s` has only properties that `sym_unpark` can rebuild identically and its `Sym`s all lie on `global_stack` above `stack_before` (or in `params_res` in memory), replaces `s`, its function-type `f`, and its parameters with a tagged `ParkedProto` on `ts->sym_identifier` and unlinks and frees those `Sym`s.
+
+**Needs.**
+1. Only file-scope, non-IR, named external prototypes (`!VT_STATIC`, `!VT_INLINE`, `!VT_TYPEDEF`, no `asm_label`, no `prev_tok`, no `SymLocalFacts`, `r == VT_CONST | VT_SYM`, `c == 0`, `sym_scope == 0`, `vreg == 0`) are parked.
+2. No external pointer (e.g. `params_res` spilled to disk, `capi_facts`, `yasc_default_attach`, or an earlier declaration) continues to key on `f`'s address or expect `s` on `global_stack` while parked.
+3. Every field of `f` (`v`, `r`, `c`, `vreg`, `prev_tok`, `attr_facts`, `type`, `a`, `f`) and every parameter `p` (`v`, `r`, `c`, `sym_scope`, `vreg`, `a`, `yasc`, `ymod`, `type`) is either fixed, checked, or faithfully stored in `ParkedProto` (including no bit collision between `(p->v & ~SYM_FIELD)` and `PARK_*`, and `f->next != &sym_params_spilled`).
+4. Every type referenced by `rec->ret` and `rec->params[i].type` remains valid for the whole TU without `s`, `f`, or `p` (only base types, tags on `global_stack`, and interned `ptr_nodes`, not `sym_push`ed array/VLA/restrict/function Syms).
+5. `s`, `f`, and all parameters `p` (unless `sym_params_track` already moved `p`s off `global_stack` into memory-resident `params_res`) lie on `global_stack` strictly above `stack_before`, `stack_before` is reachable from `global_stack`, unlinking leaves all other Syms pushed above `stack_before` (e.g. parameter-list tags) intact, and `gs_bottom` is cleared if unlinked.
+6. Every reader of `ts->sym_identifier` and `global_stack` either skips parked functions safely or calls `sym_unpark(ts)` first.
+
+**Checked by.**
+1. `symtab.c:897-903`; caller `decl.c:3126,3142-3143` additionally requires `l == VT_CONST`, `!ad.asm_label`, `!ad.alias_target`, `!sym_find(v)`. (`s->yasc` and `s->ymod` are not checked: `decl.c:3140` sets `SYM_UNUSED_OK` on `sym->ymod` before parking, which `unused.c` only reads for `VT_STATIC` functions; `s->yasc` is unused on function Syms.)
+2. `symtab.c:917-919` rejects `tracked >= 0 && params_res[tracked].rec >= 0` (already spilled); `991-992` removes memory-resident `f` from `params_res`; `c_api.c:226` sets `f->a.attr_facts = 1` (rejected at `904`); `decl.c:2544` (`yasc_default_bind`) clears `mine->fn = NULL` before `sym_park_proto`; `decl.c:3134` applies `attr_apply_decl_facts` before parking (`s->a.attr_facts` rejected at `902`).
+3. `f` checked at `904` and saved at `957-959`; `p` checked at `906-909` (`park_attr_zero` `843-849` drops `p->a.param_array`, which is only read in function bodies/inlines, never on prototypes) and encoded at `963-967` (`PARK_*` bits `0x01000000..0x80000000` sit above `TOK_IDENT`..`tok_ident` in practice, though `0x01000000..0x08000000` are below `SYM_FIRST_ANOM = 0x10000000` if `tok_ident` ever reached `0x01000000`; `YASC_PARAM_LITERAL` is rejected before parking by `decl.c:2600` `yasc_literal_params_check`; `p->ymod` `SYM_UNUSED_OK` is only read in definitions). `sym_params_release` never runs between `post_type` and `sym_park_proto`.
+4. `park_type_ok` (`831-841`) walks `sym_is_pointer_node` (`783-786`, which rejects `YASC_PMOD_RESTRICT` pointers too) and allows only `SYM_STRUCT` tags or `t->ref == NULL` at the leaf; `local_stack == NULL` at `897` guarantees tags are file-scope or parameter-list tags kept on `global_stack`.
+5. `917-952`: `park_in` (`852-858`) for `n < 8 || tracked >= 0`, and open-addressed hash set (`868-885`, `930-951`, `small[64]` when `mask < 64` or `tcc_malloc` when larger) for `n >= 8 && tracked < 0`; `977-988` unlinks only matching Syms while preserving others and resets `gs_bottom` at `983-984`; `993-999` frees `p`s, `f`, `s`. Reachability of `stack_before` from `global_stack` relies on `decl.c` not popping `stack_before` during `type_decl`.
+6. Checked callers across `source/`: `sym_find` (`symtab.c:1173`), `sym_push` (`1524`), `global_identifier_push` (`1553`), `sym_copy` (`attr_merge.c:555`), `nested_link`/`nested_relink` (`nested.c:234,500`) all call `sym_unpark`; `sym_parked_free_all` (`symtab.c:1134`) frees unreferenced parked records at TU end; `canonical_global_sym`, `check_shadow_at`, `nested_unlink`, and `inline/analysis.c` all guard with `SYM_IS_PARKED`.
+
+**Tried.**
+- `out/p2.c` (verdict `same`): typedef'd function type `fn_t`, function-pointer return `f_fp`, `struct`/`enum`/`const * const *`/`volatile` params, local variable shadowing a parked proto, block-scope `extern` redecl, never-used parked proto.
+- `out/p3.c`, `out/p8.c` (verdict `same`): `#pragma yasc` parked prototypes exercising `YASC_PARAM_C`, `YASC_PARAM_OUTMAYBE`, `YASC_PARAM_OK0`, `YASC_PARAM_OKGE`, `YASC_PARAM_SEL`, `YASC_PARAM_QCONST`, and `-Wlifetime` diagnostic on `takes(p, ok: 0)`.
+- `out/p6.c`, `out/p7.c` (verdict `same` with `// flags: -fno-internal-spill`): `n = 10` (`small[64]`), `n = 40` (`tcc_malloc` `set`, hitting `930-951` and `990`), `typedef` 10-param reject path (`948-950`), function-pointer return reject (`905`), parameter-list tag preservation (`987`). Line `919` (`params_res` spilled to disk before parking) and `984` (`p == gs_bottom` while unlinking) were not triggered.
+- `out/p9.c` (verdict `same`): parked file-scope prototype shadowed by a GNU nested function (`nested_link`) and an `auto` nested prototype.
+
+**Open.**
+Whether line `919` (`params_res[tracked].rec >= 0`) can be reached in practice, and the theoretical `PARK_SEL` (`0x01000000`) overlap if `tok_ident` ever exceeded `16M` tokens.
+
+## `sym_unpark`
+
+- hash: be598de0b8
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Reconstructs the file-scope function `Sym` `s`, its function-type `Sym` `f`, and its parameter `Sym`s from the tagged `ParkedProto` on `ts->sym_identifier`, frees the `ParkedProto`, splices the rebuilt `Sym`s at the bottom of `global_stack`, and sets `ts->sym_identifier = s`.
+
+**Needs.**
+1. `ts->sym_identifier` actually holds a valid `ParkedProto *` tagged with bit 0 (`SYM_IS_PARKED`), and `sym_unpark` is never called twice on the same `ts` without re-parking.
+2. Every field of `s`, `f`, and each parameter `p` that `sym_park_proto` allowed or saved is restored to the exact representation callers expect (`v`, `type`, `r`, `vreg`, `a`, `f`, `yasc`, `sym_scope`, `next`, `prev`, `prev_tok`), and `rec` is freed once.
+3. Parameter `Sym`s and `f` are chained in `global_stack` order (bottom-up: `param[0]`, ..., `param[n-1]`, `f`, `s`, with `f->next` pointing to `param[0] -> ... -> param[n-1] -> NULL`) and handle `nb_params == 0` (`bottom == f`).
+4. The rebuilt chain is spliced below everything on `global_stack` (`bottom->prev = NULL`, `gs_bottom = bottom`), handling `global_stack == NULL` and stale/NULL `gs_bottom`, and `gs_bottom` is never left dangling if `global_stack` is later popped.
+5. `ts->sym_identifier` is updated to `s` before returning `s`, so `sym_push` / `global_identifier_push` / `nested_link` / `sym_find` chain or read `s` normally.
+
+**Checked by.**
+1. All callers (`symtab.c:1173,1524,1553`, `attr_merge.c:555`, `nested.c:234,500`) guard with `SYM_IS_PARKED(ts->sym_identifier)`; `sym_unpark` (`1035`) untags with `~(uintptr_t)1` and replaces `ts->sym_identifier` at `1098`.
+2. `1040-1083`: allocates and zero-initializes `f`, each `p`, and `s`; restores `p->v` (masking out `PARK_*` and ORing `SYM_FIELD`), `p->yasc`, `p->type`, `p->r = VT_LOCAL | VT_LVAL`, `p->vreg = -1`, `p->a.param_volatile`, `p->sym_scope`, `f->v = SYM_FIELD`, `f->type = rec->ret`, `f->vreg = -1`, `f->a = rec->fa`, `f->f = rec->f`, `s->v = ts->tok`, `s->type.t = rec->t`, `s->type.ref = f`, `s->r = VT_CONST | VT_SYM`, `s->a = rec->a`, and frees `rec` at `1083`. Exact agreement with `sym_park_proto` is also checked by `#ifdef TCC_PARK_VERIFY` (`symtab.c:1001-1030`).
+3. `1042-1074`: `bottom` records the first parameter (or `f` when `nb_params == 0` at `1072-1073`); `p->prev = below` and `*plast = p` build `s->prev == f`, `f->prev == p[n-1]`, ..., `p[0] == bottom`, and `f->next == p[0] -> ... -> p[n-1] -> NULL`.
+4. `1086-1097`: sets `global_stack = s` when `global_stack == NULL` (line `1087`), otherwise walks from `gs_bottom ? gs_bottom : global_stack` to the tail (`gs_bottom->prev == NULL`), links `gs_bottom->prev = s`, sets `bottom->prev = NULL`, and caches `gs_bottom = bottom`. Note: `state.c:535` pops all of `global_stack` at TU end before `sym_parked_free_all` (`1139`) clears `gs_bottom = NULL`; `recover.c:1056` only pops down to `b` (`>= gs_bottom` unless `b == NULL`).
+5. `1098-1099`: `ts->sym_identifier = s; return s;`.
+
+**Tried.**
+- `out/p5.c` (verdict `same`, 53/54 lines): unparked a 0-parameter prototype (`bottom == f`, line `1073`). Line `1087` (`global_stack == NULL` on unpark) did not run because `tccdefs_.h` startup pushes symbols onto `global_stack` before user code begins.
+- `out/p2.c`, `out/p3.c`, `out/p6.c`, `out/p7.c`, `out/p8.c`, `out/p9.c` (verdicts `same`): unparked 0-, 1-, 3-, 10-, and 40-parameter prototypes (C and `#pragma yasc`) via `sym_find`, `sym_push` (local shadowing), `nested_link`, and `external_sym` redeclaration/definition.
+
+**Open.**
+Nothing.

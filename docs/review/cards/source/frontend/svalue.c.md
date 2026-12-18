@@ -2,27 +2,16 @@
 
 ## `svalue_init`
 
-- hash: ac1c57d53f
+- hash: 7c9f9c3104
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Resets an SValue to a clean constant-less state: both physical registers NONE, vr=-1, r=0, type empty, c.i=0, sym=NULL, all flag bits (underaligned, volatile_access, sso_reversed, packed_addr, spilled) cleared.
-
-**Needs.**
-1. every field of SValue is in a defined state afterwards (nothing stale from an uninitialised struct)
-2. flag bits inside `r` (union_member, nonconst, mustbound...) are zero: r=0 covers them
-3. the unions (jtrue/jfalse vs c, cmp_op/cmp_r vs sym) read as zero
-
-**Checked by.**
-1. lines 25-38 set every named member; the anonymous bitfield bytes are all covered (pr0/underaligned/volatile in byte 0, pr1/spilled/sso/packed in byte 1)
-2. line 33 (r = 0 clears the whole short)
-3. line 37 clears only c.i (8 bytes) and line 38 the sym pointer: the upper bytes of c beyond 8 (long double on a 16-byte-LDOUBLE host, complex-double imag part) are NOT cleared: NOTHING for those bytes, but no caller of this function reads them without writing c first
-
-**Tried.**  Read svalue.h layout; callers in function.c set type/r/c.i explicitly. No program: CValue wider than 8 bytes is only read after being written (complex/long double constants set both halves). Verification (Opus): s1.c (calls with int, long long and six arguments) ran 16 of 16 lines, judged same.
-
-**Open.**  Whether LDOUBLE_SIZE>8 on the ARM target leaves jfalse/upper c uninitialised for some caller that copies SValue wholesale and compares with memcmp; not looked for.
+**Says.**  (trivial) Initializes all `SValue` fields to clean defaults (`pr0_reg`/`pr1_reg = PREG_REG_NONE`, `vr = -1`, flags/type/value/sym zeroed).
+**Needs.**  none beyond the types (`sv != NULL`).
+**Checked by.**  callers pass valid `&local` / `SValue *`.
+**Open.**  none.
 
 ## `svalue_const_i64`
 

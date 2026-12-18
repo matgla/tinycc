@@ -504,45 +504,45 @@
 
 - hash: 38b3d72fb0
 - status: draft
-- report: addr-reassoc-address-taken-param.md, bfi-insert-reads-param-after-store-through-its-address.md, cprop-load-redundant-over-store-through-param-address.md, ivsr-param-limit-addrtaken-skipped.md, loop-unroll-ignores-address-of-counter.md, phi-copies-param-written-by-nested-function.md, ptr-iv-exit-subst-address-taken.md, var-forward-param-written-through-address.md, var-to-param-forward-param-written-through-address.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Sets the addrtaken flag of the vreg's interval; ignores a negative or type-0 vreg and a missing interval.
+**Says.**  Sets `interval->addrtaken = 1` on `vreg`'s `IRLiveInterval` when `vreg >= 0` has a non-zero vreg type and an allocated interval.
 
 **Needs.**
-1. every vreg whose address is taken (LEA, nested-function capture) reaches this call
-2. the vreg is in range (else live_interval exits)
+1. If `vreg >= 0` and `TCCIR_DECODE_VREG_TYPE(vreg) != 0`, `ir` is non-NULL and `vreg`'s position is within `ir`'s live-interval array bounds (or that array is NULL).
+2. Every construct that takes or aliases a `VAR`/`PARAM` address (`&x`, `&param.field`, nested capture, `NL_SETJMP`, inline asm `"m"`, `LEA`, `tir` load) calls `tcc_ir_vreg_flag_addrtaken_set`, and no pass clears `addrtaken` while another non-`LEA` alias remains.
 
 **Checked by.**
-1. put.c: the LEA case (line 371-373) guards by tcc_ir_vreg_is_valid; capture by nested function: other callers, not in this group
-2. put.c line 371 tcc_ir_vreg_is_valid; legacy tcc_ir_set_addrtaken passes an unchecked vreg
+1. `source/ir/vreg.c:372-375` guards `vreg < 0 || TCCIR_DECODE_VREG_TYPE(vreg) == 0` and `interval != NULL` (`tcc_ir_vreg_live_interval` exits on out-of-bounds position); `!ir` is NOT checked when `vreg >= 0`.
+2. Callers in `put.c:373`, `unary.c:166`, `primary.c:283`, `nested.c:964,1185`, `decl.c:2893`, `tccasm.c:3294`, `tir.c:1881`, `ubsan.c:194`, `regalloc.c:555` set it; `body_essential.c:962` clears `iv->addrtaken = 0` after removing dead `LEA`s before an infinite loop if no `LEA` remains.
 
-**Tried.**  1: out/a1.c, addresses of llong/float params and a long long var (&a, &b, &y) with writes through the pointer: same at all levels. The consequences of a flag that is read too late or ignored by a pass are the open reports listed in `report`.
+**Tried.**  `t02_struct_param_field_addr.c`, `t04_nested_nlgoto.c`, `t05_slot_reuse_empty.c` (6 of 6 lines ran), `t06_tir_roundtrip.c`, `t08_inline_asm_m.c`, `t09_complex_spill_and_ternary_addr.c`: all judged `same`.
 
-**Open.**  A NULL interval (arrays not allocated) silently drops the flag; the comment says unit tests only.
+**Open.**  `ir == NULL` is unchecked when `vreg >= 0`; `body_essential.c:962` clears `addrtaken` checking only surviving `LEA`s (not inline asm `"m"` or nested captures in a function with an infinite loop, not tested under `judge`).
 
 ## `tcc_ir_vreg_flag_addrtaken_get`
 
 - hash: 8030b89ec2
 - status: draft
-- report: addr-reassoc-address-taken-param.md, bfi-insert-reads-param-after-store-through-its-address.md, cprop-load-redundant-over-store-through-param-address.md, ivsr-param-limit-addrtaken-skipped.md, loop-unroll-ignores-address-of-counter.md, phi-copies-param-written-by-nested-function.md, ptr-iv-exit-subst-address-taken.md, var-forward-param-written-through-address.md, var-to-param-forward-param-written-through-address.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  1 if the vreg's interval has addrtaken set, else 0 (also for a non-vreg or no interval).
+**Says.**  Returns `1` iff `vreg >= 0`, `TCCIR_DECODE_VREG_TYPE(vreg) != 0`, and `tcc_ir_vreg_live_interval(ir, vreg)` returns a non-NULL interval with `addrtaken` set; otherwise returns `0`.
 
 **Needs.**
-1. the flag was set before the query for every address-taken vreg
-2. the answer 0 for an invalid vreg is safe for the caller
+1. If `vreg >= 0` and `TCCIR_DECODE_VREG_TYPE(vreg) != 0`, `ir` is non-NULL and `vreg`'s position is within `ir`'s live-interval array bounds (or that array is NULL).
+2. Agrees with `tcc_ir_vreg_flag_addrtaken_set` on the same `IRLiveInterval.addrtaken` bit, and callers do not restrict the query to `VAR` while skipping `PARAM`.
 
 **Checked by.**
-1. NOTHING in this function; the flag is set at IR emission (put.c LEA), before all passes
-2. line 383; a position >= size still exits instead of returning 0
+1. `source/ir/vreg.c:383-386` guards `vreg < 0 || TCCIR_DECODE_VREG_TYPE(vreg) == 0` and `interval != NULL`; `!ir` is NOT checked when `vreg >= 0`.
+2. Both `tcc_ir_vreg_flag_addrtaken_set` and `tcc_ir_vreg_flag_addrtaken_get` use the identical type check and `tcc_ir_vreg_live_interval(ir, vreg)`; callers honor it except `source/opt/flat/loop/iv_analysis.c:331`, which gates on `TCCIR_VREG_TYPE_VAR` only (tracked by open report `ivsr-param-limit-addrtaken-skipped.md`).
 
-**Tried.**  Passes that rely on it without checking it (reports below) are known. out/a1.c did not run it; out/v2.c (claude-opus-5-5): a loop variable whose address escapes in the loop (licm, iv analysis) and an address-taken complex local: same (4 of 5 lines).
+**Tried.**  `t01_spills_mix.c`, `t02_struct_param_field_addr.c`, `t05_slot_reuse_empty.c`, `t07_spill_pool_reuse.c`, `t08_inline_asm_m.c`: all judged `same`, covering 4 of 5 lines (line 384 did not run because callers check `vreg >= 0` before calling).
 
-**Open.**  Every pass that treats an address-taken PARAM/VAR as stable misses the check in those reports; none new found here.
+**Open.**  `ir == NULL` is unchecked when `vreg >= 0`.
 
 ## `tcc_ir_vreg_type_set_fp`
 

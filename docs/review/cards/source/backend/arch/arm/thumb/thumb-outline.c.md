@@ -748,3 +748,57 @@ windows into the global table (creating a body where an occurrence pays), and re
 - 8 (per-TU reset) not tested with several TUs; a body index surviving a TU boundary was not tried.
 - Condition 7 and the choice of windows belong to the caller and were not reviewed.
 - No new bug found; the function is small and I judge the code right, but the coverage is 32/45 lines.
+
+## `outline_insn_ok`
+
+- hash: 1e72866a95
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 only when the Thumb instruction `(h1, h2, size)` can safely execute inside a `-Os` outlined body called via `BL` (no branches, no PC-relative reads, no SP writes, no references to `LR` or `PC`).
+
+**Needs.**
+1. Every 16-bit instruction accepted (`size == 2`) has no branch, no PC-relative access, no write to SP, and no reference to LR or PC.
+2. In `0xE800` (load/store dual/exclusive/multiple, lines 237-255), `TBB`/`TBH`/`LDREX`/`STREX` and `SRS`/`RFE` are rejected, `SP`/`LR`/`PC` are excluded from register lists and dual data registers, and `SP` writeback is rejected.
+3. In `0xEA00` (data processing shifted reg, lines 256-264), `0xF000` (modified/plain binary imm and branches, lines 265-287), and `0xFA00` (data processing reg, lines 299-305), branches/misc control (`h2 & 0x8000`) are rejected, `SP`/`LR`/`PC` are rejected where encoded, and `rn == 15` is only reached for encodings where `Rn=15` ignores `PC` (`MOV`/`MVN`/`BFC`/`SXTH`/`UXTH`/`SXTB`/`UXTB`).
+4. In `0xF800`/`0xF900` (load/store single, lines 288-298), `rn` is not `LR`/`PC`, `rt` is not `SP`/`LR`/`PC`, pre/post-indexed writeback on `SP` is rejected, and any register-offset index `Rm = h2 & 15` (`!(h1 & 0x0080) && !(h2 & 0x0800)`) is not `SP`/`LR`/`PC`.
+5. In `0xFB00` (multiply/divide, lines 306-310), `rn`, `rd`, `rm` are not `SP`/`LR`/`PC` and `ra` is `15` (unused) or `< 13`.
+6. Unknown/coprocessor/FP instructions are rejected.
+
+**Checked by.**
+1. `thumb-outline.c:197-233` (rejects `BX/BLX` at 207, `LDR` lit at 212, `ADR` at 220, hints except `NOP`/`IT` at 228-229, and `SP` adjust/`CBZ`/`PUSH`/`POP`/`B`/`SVC`/`UDF` at 232; allows `SP`-base read-only `LDR`/`STR`/`ADD` at 218, 222).
+2. `thumb-outline.c:237-255` (`!p && !w` rejects exclusive/table branch at 242; checks `rn == 15 || rn == 14`, `rt`/`rt2 >= 13`, `rn == 13 && w` at 245-247; checks `op == 1 || op == 2`, `rn >= 13`, `h2 & 0xE000` at 249-253).
+3. `thumb-outline.c:256-287,299-305` — **partial**: `h2 & 0x8000` rejected at 267; `rd == 15` allowed only when `s == 1` (`TST/TEQ/CMP/CMN`) at 261, 275; `ADR` (`op == 0x00, 0x0A`) and `rn == 15 && op != 0x16` rejected at 282, 284; **NOTHING** checks the `op` bits when `rn == 15` in `0xEA00` (259), `0xF000` modified imm (273), or `0xFA00` (304) (relies on backend never emitting non-MOV/MVN/BFC/extend ops with `rn == 15`).
+4. `thumb-outline.c:288-298` checks `rn`, `rt`, and `SP` writeback; **NOTHING** checks `Rm = h2 & 15` for register-offset `LDR.W`/`STR.W` (`!(h1 & 0x0080) && !(h2 & 0x0800)`) against `R_IS_SP_LR_PC(rm)` (indirectly protected only because `tccls.c` does not allocate `LR` and `lr_held` in `tcc_gen_machine_outline_analyze` blocks ops after `outline_insn_writes_lr`).
+5. `thumb-outline.c:306-310`.
+6. `thumb-outline.c:311` (`return 0;`).
+
+**Tried.**  `out/outline_1.c` (`same`, 37 of 92 lines ran; 1 body, 3 calls), `out/outline_cases.c` (`same`, 52 of 92 lines ran), `out/outline_more.c` (`same`, 43 of 92 lines ran), `out/outline_ldr_lr.c` (`same`, 42 of 92 lines ran; 1 body, 3 calls).
+
+**Open.**  Whether any backend path can leave `R_LR` live into a `LDR.W`/`STR.W [Rn, LR]` without `outline_insn_writes_lr` setting `lr_held` (note `outline_insn_writes_lr` does not mark `BL`/`BLX` if `BL` encoding lacks nibble `0xE`), and uncovered `0xE800`/`0xF000` `ADR`/`SBFX`/`UBFX` branches in `outline_insn_ok`.
+
+## `tcc_gen_machine_outline_shrink_between`
+
+- hash: 3fa1cfefe2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns an upper bound on the bytes shed in the real pass, relative to the rehearsal, by `-Os` outlined windows starting strictly between IR indices `from_ir` and `to_ir`.
+
+**Needs.**
+1. `plan_body` / `plan_save` are already populated for the current function before the real pass checks `cbz_forward_ok_biased`.
+2. Every outlined window that can reduce the byte distance from `from_ir` to `to_ir` starts at an index `k` with `from_ir < k < to_ir` and `k < plan_n` (i.e., no window starts at `<= from_ir` and ends inside `(from_ir, to_ir]`, nor starts inside `(from_ir, to_ir)` and ends past `to_ir` unless its full `plan_save[k]` is counted).
+3. `plan_save[k]` is an upper bound on the bytes saved by window `k` between the rehearsal and the real pass.
+
+**Checked by.**
+1. `source/ir/codegen.c:7419` (`tcc_gen_machine_outline_analyze` populates `plan_*` at end of rehearsal before the real pass); line 1125 handles `!plan_body` (`return 0`).
+2. `arm-thumb-call.c:3791-3797` (`cbz_forward_ok_biased` passes `from_ir = jump_ir` (`TCCIR_OP_JUMPIF`) and `to_ir = target_ir` (branch target or `next_instruction_index`); `outline_op_kind_ok` at `thumb-outline.c:365-379` rejects `JUMPIF` so no window spans `from_ir`, and `WINDOW_SIZE`/`WINDOW_EXTEND` at `thumb-outline.c:836,883` stop before `is_jump_target`).
+3. `thumb-outline.c:868,930` (`plan_save[k] = s - 4 = 2 * nhw - 4`, and fallback in `outline_window_close` at lines 1082-1088 emits the full `s` bytes).
+
+**Tried.**  `out/outline_shrink2.c` (`same`, 8 of 8 lines ran; `TCC_OUTLINE_STATS=2` shows 1 body, 5 calls, 170 bytes saved).
+
+**Open.**  Nothing.

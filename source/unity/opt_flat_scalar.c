@@ -11,8 +11,6 @@
 #include "../opt/flat/scalar/cmp_field_fuse.c"
 #undef LOG_CMPFUSE
 #undef USING_GLOBALS
-#include "../opt/flat/scalar/inline_param_copy.c"
-#undef USING_GLOBALS
 #include "../opt/flat/scalar/narrow_store.c"
 #undef USING_GLOBALS
 #include "../opt/flat/scalar/sdiv_pow2.c"

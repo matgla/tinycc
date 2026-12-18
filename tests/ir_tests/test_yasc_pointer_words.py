@@ -1,4 +1,4 @@
-"""A yasc pointer's words go against its '*' (docs/yasc_cheatsheet.md).
+"""A yasc pointer's words go against its '*' (docs/yasc/cheatsheet.md).
 
 `*owned`, `*view`, `*borrows(s)`: no space between the '*' and its word.
 `?` (may be null; it was the word `maybe`) comes first: `*?owned`, `*?`.

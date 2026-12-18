@@ -64,21 +64,25 @@
 
 - hash: c88f996a98
 - status: draft
-- report: abs-builtin-bitfield-operand-not-extracted.md, bit-builtin-argument-pending-compare-not-materialised.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: bswap-pending-compare-reaches-rev.md, islessgreater-integer-operand-not-converted.md, islessgreater-static-initializer-crashes.md, isnanl-isinfl-integer-argument-not-converted.md, copysignl-integer-operand-passed-unconverted.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Emits FUNCPARAMVAL per vstack argument, calls a helper, pops args+func, pushes an ret_type temp in REG_IRET.
+**Says.**  Emits `TCCIR_OP_FUNCPARAMVAL` for `argc` arguments on `vtop`, emits `TCCIR_OP_FUNCCALLVAL` to helper `func_tok`, pops them, and pushes the result with `ret_type`.
 
-**Needs.**  1. argc args are on the vstack, already plain values of the helper's parameter types
-2. ret_type matches the helper
+**Needs.**
+1. `tcc_state->ir != NULL` (not in `NOEVAL_WANTED` or file-scope static initializer).
+2. At least `argc` values sit on `vstack`, each already converted to the helper's parameter type and not a pending `VT_CMP` / `VT_JMP` or raw `VT_BITFIELD`.
+3. `ret_type` matches the helper's ABI return type (if `VT_PTR`, caller fills `type.ref` if needed).
 
-**Checked by.**  1. NOTHING here; callers (chk.c:665 casts first). Bit-field/pending-compare operands are the open reports abs-builtin-bitfield-operand-not-extracted.md and bit-builtin-argument-pending-compare-not-materialised.md
-2. callers
+**Checked by.**
+1. NOTHING in `gen_builtin_libcall` (`misc.c:129` dereferences `tcc_state->ir`); callers must guard (open report `islessgreater-static-initializer-crashes.md`).
+2. NOTHING in `gen_builtin_libcall` (`misc.c:135-140` passes `&vtop[...]` straight to `tcc_ir_put`); callers must materialize/cast (open reports `bswap-pending-compare-reaches-rev.md`, `islessgreater-integer-operand-not-converted.md`, `isnanl-isinfl-integer-argument-not-converted.md`, `copysignl-integer-operand-passed-unconverted.md`).
+3. `misc.c:146-155` sets `dest.type.t = ret_type` and `vtop->type.t = ret_type`.
 
-**Tried.**  b1.c ffs/popcount/parity/bswap helper paths: same, 21/21 lines.
+**Tried.**  `out/t09_gen_builtin_libcall.c` (21/21 lines, `va_arg`, `isnan`, `copysign`, `fmin`/`fmax`, `bswap32`/`bswap64`, `same`) and `out/t23_libcall_edge.c` (21/21 lines, `va_arg` mix, `ilogb`, bit-field operands to `bswap32`/`fmin`/`copysign`, `same`).
 
-**Open.**  Reports not reproduced (rule).
+**Open.**  Only the caller-side bugs already tracked in the open reports above.
 
 ## `gen_ir_call_args`
 
@@ -632,3 +636,51 @@
 - 1, 3, 4-6, 8: out/m1.c: @bswap of uint16/int16/uint32/int32/uint64/uint8 and of a volatile uint16 lvalue, nested @min(@max()), @src().line, @discard(f()) with its side effect counted, @assert: right apart from 7.
 
 **Open.**  Weak: one program (written in verification; the Sonnet session stopped at its spend limit). Not run: @src() as a default argument, `@src().nosuch`, the @bswap refusal paths (bit-field, enum, bool, pointer), NDEBUG @assert.
+
+## `yasc_src_push`
+
+- hash: 90d63c2bc5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Pushes a `struct __yasc_src` value for `line` onto `vtop`, either as a default-argument `marker`, a `NOEVAL_WANTED` dummy, or a local temporary initialized with `src_header_sym()` and `line`.
+
+**Needs.**
+1. Not in a file-scope data initializer (`DATA_ONLY_WANTED`), because `src_header_sym()` needs a pointer relocation.
+2. In `-O0` mode, `get_temp_local_var` does not alias another live `@src()` value in the same call/expression.
+3. `src_tag` members (`__fn`, `line`) exist in that order and `src_header_sym()` builds the header in `.rodata` (`NOSTATIC_WANTED`-safe).
+
+**Checked by.**
+1. `misc.c:661-663` reports `tcc_error`.
+2. `misc.c:680` calls `get_temp_local_var`; `call.c` pins argument slots (`pin_call_arg_temp_slot`) and `get_temp_local_var` scans `vstack..vtop`.
+3. `misc.c:649, 684-699` via `yasc_src_tag()` (`misc.c:472`) and `src_header_sym()` (`misc.c:570`).
+
+**Tried.**  `out/t11_yasc_src_assert.c` (38/39 lines, `same`) and `out/t21_yasc_two_src.c` (33/39 lines, two `@src()` args on different lines in one call and expression, `same`).
+
+**Open.**  Line 662 (`DATA_ONLY_WANTED` error path) not run under `DIR/judge` (already tested by `tests/ir_tests/test_yasc_src.py`).
+
+## `at_assert`
+
+- hash: ef1d757b95
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Parses `@assert(EXPR)` (with `tok` at `'('`), expands it into `((void)sizeof((EXPR) ? 1 : 0))` under `NDEBUG` or `((EXPR) ? (void)0 : __yasc_assert_fail("EXPR", @src().file, line, @src().func))`, and parses the rewrite via `begin_macro` + `unary()`.
+
+**Needs.**
+1. `tok == '('` and the operand is non-empty.
+2. `NDEBUG` state is taken from the site where `@assert` is written (including saved inline bodies via `yasc_assert_save` / `pp_yasc_unexpanded_arg`).
+3. `__yasc_assert_fail` arguments match `(expr, file, line, func)` (`__assert_fail` signature) and `line` is the call-site line.
+
+**Checked by.**
+1. `misc.c:861-869` (`expect`, `tcc_error`).
+2. `misc.c:863` -> `assert_operand` -> `pp_yasc_unexpanded_arg` (`tccpp.c:8951`) restores saved `*ndebug` and unexpanded text.
+3. `misc.c:907-929` emits `(text, @src().file, (unsigned)line, @src().func)`.
+
+**Tried.**  `out/t11_yasc_src_assert.c` (58/62 lines, `@assert`, `alias` of `@assert`, `NDEBUG`, `same`) and `out/t20_yasc_inline_assert.c` (58/62 lines, `@assert` inside `static inline` with and without `NDEBUG`, `same`).
+
+**Open.**  Error-exit lines `862, 866-868` not run under `DIR/judge`.

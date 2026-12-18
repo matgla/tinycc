@@ -4,7 +4,7 @@ A build hands every file the same flags -- build_rootfs.sh gives libc's
 compiles -ccompat -- so the extension is what tells the yasc sources apart:
 a .yc file is compiled as if -ccompat were not there (the safe defaults, the
 yasc dialect from its first line), and the options come back for the files
-after it.  docs/yasc_modules.md, "File names".
+after it.  docs/yasc/modules.md, "File names".
 """
 
 import shutil

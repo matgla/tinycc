@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -124,7 +125,7 @@ static void vstore_emit_memmove_copy(SValue *dst_lval, SValue *src_lval, int siz
 /* Copy aggregate lvalue *src_slot into a fresh private temporary local and
  * replace *src_slot with that temporary so later calls or aliasing writes
  * through the original lvalue cannot mutate an assignment expression's result. */
-static void vstore_snapshot_aggregate(SValue *src_slot, const CType *type)
+static __attribute__((noinline)) void vstore_snapshot_aggregate(SValue *src_slot, const CType *type)
 {
   int align = 1;
   int size = type_size((CType *)type, &align);
@@ -387,151 +388,13 @@ ST_FUNC void vstore(void)
    expression's parse, an initializer's under the parser's recursion. */
 static unsigned char *vstore_cid;
 
-static __attribute__((noinline)) void vstore_value_1(void);
-
-static void vstore_value(void)
+static __attribute__((noinline)) void vstore_cplx_to_cplx(int ft, int copy_underaligned, const SValue *orig_dst)
 {
-  unsigned char *outer = vstore_cid; /* a store vstore_value_1 makes nests */
-  vstore_cid = NULL;
-  vstore_value_1();
-  tcc_free(vstore_cid);
-  vstore_cid = outer;
-}
-
-static __attribute__((noinline)) void vstore_value_1(void)
-{
-  int sbt, dbt, ft, r, size, align, bit_size, bit_pos, delayed_cast;
-  if (vtop[-1].type.t & VT_RODATA_REL)
-    rodata_rel_store_error();
-  /* -fsanitize=null,alignment handlers: the check of the destination's
-     pointer reports a store */
-  if (tcc_state->sanitize & (SAN_NULL | SAN_ALIGN))
-    ubsan_access_kind(&vtop[-1], UBSAN_STORE);
-#ifdef CONFIG_TCC_BCHECK
-  /* -b: a scalar's destination and source are checked here (a struct copy
-     checks both before it takes their addresses, below) */
-  if ((vtop[-1].type.t & VT_BTYPE) != VT_STRUCT)
-  {
-    if (vtop->r & VT_MUSTBOUND)
-      gbound();
-    if (vtop[-1].r & VT_MUSTBOUND)
-    {
-      vswap();
-      gbound();
-      vswap();
-    }
-  }
-#endif
-  /* A byte-reversed (big-endian scalar_storage_order) member is read through
-     gv() and written by sso_store_reversed(), never copied as raw memory. */
-  if ((vtop->r & VT_LVAL) && vtop->sso_reversed)
-    gv(RC_TYPE(vtop->type.t));
-  if ((vtop[-1].r & VT_LVAL) && vtop[-1].sso_reversed)
-  {
-    sso_store_reversed();
-    return;
-  }
-  SValue orig_src = *vtop;
-  SValue orig_dst = vtop[-1];
-  /* Either side reached through a packed member (or a misaligned offset) may
-   * sit at any address, whatever its type's alignment says: such a copy must
-   * not name the word-aligned __aeabi_memmove4/8, whose contract -- and the
-   * backend's inline LDM/STM expansion of it -- needs aligned pointers. */
-  const int copy_underaligned = orig_src.underaligned || orig_dst.underaligned;
-  (void)copy_underaligned; /* read by the TCC_ARM_EABI memmove4/8 choice only */
-
-  /* Eagerly snapshot source const_init_data before gaddrof in the memmove
-   * path invalidates it.  Used at vstore_done to propagate through struct
-   * copies. */
-  /* The snapshot is on the heap only when taken (vstore_cid), and vstore_value
-   * frees it whichever way this returns: vstore has many early-return /
-   * branch exits (complex, bitfield, scalar, void) that bypass the
-   * vstore_done consumer below.  Both consumers -- the memcpy into
-   * dst_sym->const_init_data and attach_const_init_to_temp -- copy the bytes
-   * rather than retain the pointer. */
-  int vstore_src_cid_size = 0;
-  if ((orig_src.r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_LOCAL | VT_LVAL) &&
-      (orig_dst.r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_LOCAL | VT_LVAL))
-  {
-    int src_size = type_size(&vtop->type, &(int){0});
-    unsigned char *sd = find_sv_const_init(&orig_src, src_size);
-    if (sd && src_size > 0 && src_size <= 256)
-    {
-      vstore_cid = tcc_malloc(src_size);
-      memcpy(vstore_cid, sd, src_size);
-      vstore_src_cid_size = src_size;
-    }
-  }
-
-  /* Invalidate captured const_init_data for any tracked local sym whose
-   * frame range overlaps the destination of this store. Catches direct
-   * writes like `m[3] = x`; writes through derived pointers are not
-   * tracked here, so const_init_data must be consumed eagerly by callers
-   * before the variable's address escapes. */
-  if ((vtop[-1].r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL))
-  {
-    int dst_off = (int)vtop[-1].c.i;
-    int dst_align;
-    int dst_size = type_size(&vtop[-1].type, &dst_align);
-    Sym *s;
-    for (s = local_stack; s; s = s->prev)
-    {
-      SymLocalFacts *f = sym_facts_peek(s);
-      if (!f || !f->const_init_data || !f->const_init_valid)
-        continue;
-      if (f->const_init_in_progress)
-        continue;
-      int base = (int)s->c;
-      if (dst_off + dst_size > base && dst_off < base + f->const_init_size)
-      {
-        f->const_init_valid = 0;
-      }
-    }
-  }
-
-  /* Track writes to static-storage globals so that inline-eval can decide
-   * whether `*&g` in a callee body may fold to the initializer. Two cases
-   * poison a sym g for future folds:
-   *   (a) a direct store whose lvalue still carries VT_SYM → g
-   *   (b) &g is stored into a non-const pointer lvalue — the pointer
-   *       could later be used to write g indirectly. */
-  if (!nocode_wanted)
-  {
-    if ((vtop[-1].r & VT_SYM) && vtop[-1].sym && (vtop[-1].r & VT_VALMASK) == VT_CONST)
-      vtop[-1].sym->a.possibly_written = 1;
-    if ((vtop->r & (VT_VALMASK | VT_SYM | VT_LVAL)) == (VT_CONST | VT_SYM) && vtop->sym &&
-        (vtop[-1].type.t & VT_BTYPE) == VT_PTR)
-    {
-      CType *pointed = pointed_type(&vtop[-1].type);
-      if (pointed && !(pointed->t & VT_CONSTANT))
-        vtop->sym->a.possibly_written = 1;
-    }
-  }
-
-  ft = vtop[-1].type.t;
-  sbt = vtop->type.t & VT_BTYPE;
-  dbt = ft & VT_BTYPE;
-
-  verify_assign_cast(&vtop[-1].type);
-
-  /* If destination is complex but source is not, cast source to complex first
-   * so the complex store path below handles both components (real + imag). */
-  if ((ft & VT_COMPLEX) && !(vtop->type.t & VT_COMPLEX))
-    gen_cast(&vtop[-1].type);
-
-  /* Complex-to-complex assignment: decompose into component-wise stores.
-   * When base types differ (e.g. float complex → double complex), each
-   * component is individually cast.  When they match, we use memcpy.
-   * When base types differ, first convert to a local temp, then memcpy.
-   * When the source is a constant, decompose into two scalar stores
-   * to avoid gaddrof() on a constant (which can't produce a valid address). */
-  if ((ft & VT_COMPLEX) && (vtop->type.t & VT_COMPLEX))
-  {
     int src_bt = vtop->type.t & VT_BTYPE;
     int dst_bt = ft & VT_BTYPE;
     int src_is_const = (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
-    int dst_aliased = fe_expr_assign_depth > 0 && vstore_dst_may_alias(&orig_dst);
-    int dst_volatile = orig_dst.volatile_access || (orig_dst.type.t & VT_VOLATILE);
+    int dst_aliased = fe_expr_assign_depth > 0 && vstore_dst_may_alias(orig_dst);
+    int dst_volatile = orig_dst->volatile_access || (orig_dst->type.t & VT_VOLATILE);
     SValue pre_temp;
     svalue_init(&pre_temp);
 
@@ -919,6 +782,13 @@ static __attribute__((noinline)) void vstore_value_1(void)
         if (src.c.i == dst.c.i)
         {
           vtop->type = saved_complex_type;
+          if (dst_aliased)
+          {
+            if (pre_temp.r != 0)
+              *vtop = pre_temp;
+            else
+              vstore_snapshot_aggregate(vtop, &saved_complex_type);
+          }
           return;
         }
 
@@ -1003,18 +873,157 @@ static __attribute__((noinline)) void vstore_value_1(void)
         tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[0], &call_id_sv, NULL);
         vtop -= 4;
       }
-    }
-    if (dst_aliased)
-    {
-      if (pre_temp.r != 0)
-        *vtop = pre_temp;
-      else
+      if (dst_aliased)
       {
-        CType ctype = vtop->type;
-        ctype.t = (ctype.t & ~VT_BTYPE & ~VT_VOLATILE) | dst_bt | VT_COMPLEX;
-        vstore_snapshot_aggregate(vtop, &ctype);
+        if (pre_temp.r != 0)
+          *vtop = pre_temp;
+        else
+        {
+          CType ctype = vtop->type;
+          ctype.t = (ctype.t & ~VT_BTYPE & ~VT_VOLATILE) | dst_bt | VT_COMPLEX;
+          vstore_snapshot_aggregate(vtop, &ctype);
+        }
       }
     }
+}
+
+static __attribute__((noinline)) void vstore_value_1(void);
+
+static void vstore_value(void)
+{
+  unsigned char *outer = vstore_cid; /* a store vstore_value_1 makes nests */
+  vstore_cid = NULL;
+  vstore_value_1();
+  tcc_free(vstore_cid);
+  vstore_cid = outer;
+}
+
+static __attribute__((noinline)) void vstore_value_1(void)
+{
+  int sbt, dbt, ft, r, size, align, bit_size, bit_pos, delayed_cast;
+  if (vtop[-1].type.t & VT_RODATA_REL)
+    rodata_rel_store_error();
+  /* -fsanitize=null,alignment handlers: the check of the destination's
+     pointer reports a store */
+  if (tcc_state->sanitize & (SAN_NULL | SAN_ALIGN))
+    ubsan_access_kind(&vtop[-1], UBSAN_STORE);
+#ifdef CONFIG_TCC_BCHECK
+  /* -b: a scalar's destination and source are checked here (a struct copy
+     checks both before it takes their addresses, below) */
+  if ((vtop[-1].type.t & VT_BTYPE) != VT_STRUCT)
+  {
+    if (vtop->r & VT_MUSTBOUND)
+      gbound();
+    if (vtop[-1].r & VT_MUSTBOUND)
+    {
+      vswap();
+      gbound();
+      vswap();
+    }
+  }
+#endif
+  /* A byte-reversed (big-endian scalar_storage_order) member is read through
+     gv() and written by sso_store_reversed(), never copied as raw memory. */
+  if ((vtop->r & VT_LVAL) && vtop->sso_reversed)
+    gv(RC_TYPE(vtop->type.t));
+  if ((vtop[-1].r & VT_LVAL) && vtop[-1].sso_reversed)
+  {
+    sso_store_reversed();
+    return;
+  }
+  SValue orig_src = *vtop;
+  SValue orig_dst = vtop[-1];
+  /* Either side reached through a packed member (or a misaligned offset) may
+   * sit at any address, whatever its type's alignment says: such a copy must
+   * not name the word-aligned __aeabi_memmove4/8, whose contract -- and the
+   * backend's inline LDM/STM expansion of it -- needs aligned pointers. */
+  const int copy_underaligned = orig_src.underaligned || orig_dst.underaligned;
+  (void)copy_underaligned; /* read by the TCC_ARM_EABI memmove4/8 choice only */
+
+  /* Eagerly snapshot source const_init_data before gaddrof in the memmove
+   * path invalidates it.  Used at vstore_done to propagate through struct
+   * copies. */
+  /* The snapshot is on the heap only when taken (vstore_cid), and vstore_value
+   * frees it whichever way this returns: vstore has many early-return /
+   * branch exits (complex, bitfield, scalar, void) that bypass the
+   * vstore_done consumer below.  Both consumers -- the memcpy into
+   * dst_sym->const_init_data and attach_const_init_to_temp -- copy the bytes
+   * rather than retain the pointer. */
+  int vstore_src_cid_size = 0;
+  if ((orig_src.r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_LOCAL | VT_LVAL) &&
+      (orig_dst.r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_LOCAL | VT_LVAL))
+  {
+    int src_size = type_size(&vtop->type, &(int){0});
+    unsigned char *sd = find_sv_const_init(&orig_src, src_size);
+    if (sd && src_size > 0 && src_size <= 256)
+    {
+      vstore_cid = tcc_malloc(src_size);
+      memcpy(vstore_cid, sd, src_size);
+      vstore_src_cid_size = src_size;
+    }
+  }
+
+  /* Invalidate captured const_init_data for any tracked local sym whose
+   * frame range overlaps the destination of this store. Catches direct
+   * writes like `m[3] = x`; writes through derived pointers are not
+   * tracked here, so const_init_data must be consumed eagerly by callers
+   * before the variable's address escapes. */
+  if ((vtop[-1].r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL))
+  {
+    int dst_off = (int)vtop[-1].c.i;
+    int dst_align;
+    int dst_size = type_size(&vtop[-1].type, &dst_align);
+    Sym *s;
+    for (s = local_stack; s; s = s->prev)
+    {
+      SymLocalFacts *f = sym_facts_peek(s);
+      if (!f || !f->const_init_data || !f->const_init_valid)
+        continue;
+      if (f->const_init_in_progress)
+        continue;
+      int base = (int)s->c;
+      if (dst_off + dst_size > base && dst_off < base + f->const_init_size)
+      {
+        f->const_init_valid = 0;
+      }
+    }
+  }
+
+  /* Track writes to static-storage globals so that inline-eval can decide
+   * whether `*&g` in a callee body may fold to the initializer. Two cases
+   * poison a sym g for future folds:
+   *   (a) a direct store whose lvalue still carries VT_SYM → g
+   *   (b) &g is stored into a non-const pointer lvalue — the pointer
+   *       could later be used to write g indirectly. */
+  if (!nocode_wanted)
+  {
+    if ((vtop[-1].r & VT_SYM) && vtop[-1].sym && (vtop[-1].r & VT_VALMASK) == VT_CONST)
+      vtop[-1].sym->a.possibly_written = 1;
+    if ((vtop->r & (VT_VALMASK | VT_SYM | VT_LVAL)) == (VT_CONST | VT_SYM) && vtop->sym &&
+        (vtop[-1].type.t & VT_BTYPE) == VT_PTR)
+    {
+      CType *pointed = pointed_type(&vtop[-1].type);
+      if (pointed && !(pointed->t & VT_CONSTANT))
+        vtop->sym->a.possibly_written = 1;
+    }
+  }
+
+  ft = vtop[-1].type.t;
+  sbt = vtop->type.t & VT_BTYPE;
+  dbt = ft & VT_BTYPE;
+
+  verify_assign_cast(&vtop[-1].type);
+
+  /* If destination is complex but source is not, cast source to complex first
+   * so the complex store path below handles both components (real + imag). */
+  if ((ft & VT_COMPLEX) && !(vtop->type.t & VT_COMPLEX))
+    gen_cast(&vtop[-1].type);
+
+  /* Complex-to-complex assignment: outlined so `vstore_value_1` keeps its
+   * stack frame under the parser recursion budget. */
+  if ((ft & VT_COMPLEX) && (vtop->type.t & VT_COMPLEX))
+  {
+    vstore_cplx_to_cplx(ft, copy_underaligned, &orig_dst);
     return;
   }
 
@@ -1169,13 +1178,13 @@ static __attribute__((noinline)) void vstore_value_1(void)
         goto vstore_done;
       }
 
-      if (size == 1 && align == 1)
+      if ((size == 1 || size == 2) && align == 1)
       {
         SValue d, tmp;
         CType copy_type;
 
         copy_type.ref = NULL;
-        copy_type.t = VT_BYTE | VT_UNSIGNED;
+        copy_type.t = (size == 1 ? VT_BYTE : VT_SHORT) | VT_UNSIGNED;
 
         svalue_init(&tmp);
         tmp.type = copy_type;
@@ -1184,46 +1193,6 @@ static __attribute__((noinline)) void vstore_value_1(void)
         if (src_is_vec_rvalue)
         {
           /* Value already in src.vr — emit STORE directly. */
-          tmp.vr = src.vr;
-        }
-        else
-        {
-          SValue s;
-          svalue_init(&s);
-          s.type = copy_type;
-          s.r = src.r;
-          s.vr = src.vr;
-          s.sym = src.sym;
-          s.c.i = src.c.i;
-          s.volatile_access = src.volatile_access;
-          tmp.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-          tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, &s, NULL, &tmp);
-        }
-
-        svalue_init(&d);
-        d.type = copy_type;
-        d.r = dst.r;
-        d.vr = dst.vr;
-        d.sym = dst.sym;
-        d.c.i = dst.c.i;
-        d.volatile_access = dst.volatile_access;
-
-        tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp, NULL, &d);
-      }
-      else if (size == 2 && align == 1)
-      {
-        SValue d, tmp;
-        CType copy_type;
-
-        copy_type.ref = NULL;
-        copy_type.t = VT_SHORT | VT_UNSIGNED;
-
-        svalue_init(&tmp);
-        tmp.type = copy_type;
-        tmp.r = 0;
-
-        if (src_is_vec_rvalue)
-        {
           tmp.vr = src.vr;
         }
         else

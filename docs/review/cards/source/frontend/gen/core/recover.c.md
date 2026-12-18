@@ -787,3 +787,67 @@ none
 - a1.c g: for-init `i` stays declared (recover-resume-for-scope-leaks.md); a2.c: do tail (recover-resume-do-while-missing-semicolon.md).
 
 **Open.**  Not looked at: n==1 with in_switch path, vla scopes, defer (cl), nested-function levels, error inside a resumed replay (recover_close_level on lev[0] when an error occurs in the middle). Programs a1-a4, b1-b4 are in out/.
+
+## `recover_restore`
+
+- hash: 3b9aaa4138
+- status: draft
+- report: recover-file-scope-error-resets-pack-stack.md, recover-defer-error-leaks-local-scope.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Restores saved parser, scope, inline-expansion, initializer, and diagnostic state after a `longjmp` to recovery point `r`, unwinds open switches, lists, checks, labels, inline asm, and `unsafe` regions, and checks un-replayed `defer` bodies in `RECOVER_BODY` before freeing `r->scopes` and popping `all_cleanups`.
+
+**Needs.**
+1. Expression, evaluation, and parser flags/counters modified since `recover_save` are put back (`vtop`, `nocode_wanted`, `unevaluated_operand`, `global_expr`, `func_param_decl_depth`, `param_names`, `struct_body_depth`, `ym_depth`, `defer_body_level`, `cleanup_error_exit`, `check_only`, `parse_flags`, `pending_call_temp_slots`, `diag_parse`, `init_brace_depth`, `init_self_*`, `pp_pragma_capture`, pending expression/yasc flags).
+2. `local_scope` and `local_stack` match the recovery point's scope level when an aborted inner replay (`RECOVER_INLINE`) or struct body (`RECOVER_STRUCT`) returns to its enclosing parser frame.
+3. Heap-allocated state opened since `recover_save` (`hidden_labels`, `cur_switch`/`dummy_sw`, `decl_list`, `init_ovr_top`, `call_arg_checks`, `objsize_calls`, `fortify_calls`, `r->scopes`, `all_cleanups` and `defer_str`) is unwound and freed.
+4. Scope, function, inline-expansion, and dialect context (`cur_scope`, `loop_scope`, `root_scope`, `func_*`, `rsym`, `funcname`, `diag_replay_file`, `compile_replay`, `yasc`, `in_inline_expansion`, `inline_expansion_depth`, `diag_flow_only`, `inline_return_*`, `diag_anchor`) is restored, with file-scope recovery re-syncing `s1->yasc` to the active file.
+5. Preprocessor `pack_stack` keeps directives already processed before the error in effect rather than reverting to `r->pack`.
+6. `s1->warn_none` is restored whenever a `defer` replay or other path changed it.
+7. Inline asm (`s1->asm_inline`) and `unsafe` region (`s1->unsafe_depth`) are reset only for the aborted region, without clearing an enclosing `unsafe { }` block outside `RECOVER_INLINE`/`RECOVER_STRUCT`.
+8. Un-replayed `defer` bodies in `RECOVER_BODY` (`!cls->vreg`) are type-checked once under `check_only` and `nocode_wanted` with `cur_scope` restored and their `defer_str` freed.
+
+**Checked by.**
+1. `source/frontend/gen/core/recover.c:197-212, 239-243, 249-253, 260-263`.
+2. NOTHING in `recover_restore` (`r->local_scope` is saved at `recover.c:142`, never restored here). `tccgen_decls_recovering` (`recover.c:1058`), `recover_resume` (`recover.c:1101-1109, 1182`), and `call.c:3287-3288` restore them, but `defer_replay` (`defer.c:174-208`) and `struct_body_recovering` (`recover.c:1228-1260`) do not (`recover-defer-error-leaks-local-scope.md`).
+3. `source/frontend/gen/core/recover.c:213, 215-217, 238, 244, 264-271, 288-290`.
+4. `source/frontend/gen/core/recover.c:218-235, 245-246`; `recover.c:1046-1047` re-syncs `s1->yasc` to `file->yasc`.
+5. NOTHING: `recover.c:236-237` unconditionally overwrites `s1->pack_stack` and `pack_stack_ptr` from `r->pack` (`recover-file-scope-error-resets-pack-stack.md`).
+6. `recover.c:205-206` restores `s1->warn_none` when `defer_body_level != r->defer_level`; any change to `warn_none` without changing `defer_body_level`: NOTHING.
+7. `recover.c:247-248` (`asm_inline_recover`); `recover.c:254-259` (`tcc_unsafe_reset` unconditionally clears `s1->unsafe_depth` even for inner `RECOVER_INLINE`/`RECOVER_STRUCT`): NOTHING.
+8. `source/frontend/gen/core/recover.c:276-289`.
+
+**Tried.**
+- 7: `out/rec_unsafe_struct5.c` (error in `struct S` inside `unsafe { }` followed by `ufn()` under `-Wyasc-unsafe-call`; `s1->unsafe_depth` was zeroed, yet `tcc` emitted no extra diagnostic because `tcc_vwarning_once` suppresses warnings when `s1->nb_errors > 0` and `recover_body_errored` disables IR flow checks).
+- 6, 8: `out/rec_cov2.c` (un-replayed `defer` inside `switch`, `82 of 86` lines ran), `out/rec_asm2.c` (line 248 `asm_inline_recover`), `out/rec_defer_maxerr.c` (`-fmax-errors=1`): all `same`.
+
+**Open.**
+Line 206 (`if (defer_body_level != r->defer_level)`) did not execute in any judged program (needs `tcc_recover_stop` or an outer jump out of a second silenced `defer` copy). Whether any non-warning error gated on `s1->unsafe_depth` can fire after an inner `RECOVER_STRUCT`/`RECOVER_INLINE` error inside `unsafe { }` was not exhaustively checked.
+
+## `replay_body_recovering`
+
+- hash: 7f40acb208
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Replays token string `ts` under a `RECOVER_INLINE` recovery point via `recover_call(replay_block, ts, RECOVER_INLINE)`, and when an error ends the replay, marks `callee` non-inlineable so later call sites do not expand it again.
+
+**Needs.**
+1. `ts` is a valid borrowed `TokenString` (`alloc >= 2` via `begin_macro(ts, 2)`) whose underlying token buffer is not freed by `end_macro()` on normal completion or error unwind.
+2. An error inside `ts` unwinds `tok_macro_stack()` back to `ts`, restores enclosing state, marks any enclosing function body `errored = 1`, and flips `syntax_only`.
+3. On error, `callee` (when non-NULL with `callee->type.ref`) gets `func_noinline = 1` and its auto-inline flags cleared, while `callee == NULL` (`defer_replay`) does not dereference `callee`.
+4. The caller puts back token-stream and scope state (`tok`, `tokc`, `local_stack`, `local_scope`) left by the replay.
+
+**Checked by.**
+1. `recover.c:1276` (`begin_macro(ts, 2)`), `tccpp.c:2948-2949` (`end_macro` nulls `str->data.str` when `str->alloc >= 2` before `tok_str_free`); callers `call.c:3218-3226` and `defer.c:197` (`tok_str_borrow`).
+2. `recover.c:1335` (`recover_call`), `recover.c:349-358, 447-455` (`tcc_recover_jump`), `recover.c:1310-1314` (`recover_restore`, `recover_body_errored`, `recover_syntax_only`).
+3. `recover.c:1335-1341` (`callee && callee->type.ref`).
+4. `call.c:3227-3288` restores `tok`/`tokc`, `local_stack`, `local_scope`, labels, pack, and anchor; `defer.c:199-207` restores `tok`/`tokc` and hidden names (its `local_scope` gap is tracked under `recover_restore`'s report).
+
+**Tried.**
+- 1-3: `out/rec_inline_body.c`, `out/rec_inline_body2.c` (`always_inline` body with an error called twice; 7 of 7 lines ran, `same`), `out/rec_cov2.c` (`defer` replay with `callee == NULL`).
+
+**Open.** Nothing.

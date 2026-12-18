@@ -986,3 +986,27 @@
 - Not attacked: yasc paths (1560, 1809-1810, 2025-2032, 2743-2755), `-b` bcheck, va_arg_pack clone, `__multi3`, guard heads (2871-2886), self-recursion records (3237-3247), the -W/facts note calls (1609-1624, 3245-3260).
 - Weak callee replaced in another unit versus `try_inline_const_eval`: the gate is outside this function; not checked.
 - The inline-expansion policy conditions (2638-2776) were read only for correctness gates, not exercised one by one.
+
+## `inline_sig_has_unbindable_type`
+
+- hash: e575483380
+- status: draft
+- report: inline-label-addr-complex-sig-not-refused.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if the function type `ref` has a `_Complex` or `VT_VECTOR` return type or parameter, so `always_inline` token replay refuses it.
+
+**Needs.**
+1. `ref` is non-NULL.
+2. Every type that token-replay parameter binding or return lowering cannot handle is covered by `VT_COMPLEX | VT_VECTOR`.
+3. Every token-replay inline route (including `has_addr_of_label` and `guard_head`) checks this predicate or an equivalent signature check.
+
+**Checked by.**
+1. `call.c:2591` (`call_func_sym->type.ref && inline_sig_has_unbindable_type(...)`).
+2. `call.c:622, 624-626` test `VT_COMPLEX | VT_VECTOR` on return and each `sym_first(ref)` parameter; `call.c:3033-3042` copies `VT_STRUCT` via `vstore()`.
+3. NOTHING for `has_addr_of_label` at `call.c:2887` (known open report `inline-label-addr-complex-sig-not-refused.md`). `guard_head` at `call.c:2871` also skips it, though guard heads are small loop headers.
+
+**Tried.**  `out/t01_inline_sig.c` (7/7 lines, `_Complex` and `vector_size` params/returns, `long long`, `struct`, `same`) and `out/t22_always_inline_types.c` (5/7 lines, `_BitInt`, struct wrapping `_Complex`, variadic `always_inline`, `same`).
+
+**Open.**  Nothing beyond `inline-label-addr-complex-sig-not-refused.md`.

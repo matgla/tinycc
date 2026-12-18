@@ -2,10 +2,10 @@
 
 ## `tcc_ir_barrel_shift_fusion`
 
-- hash: aba8fb1e89
+- hash: bf769c38f1
 - status: draft
 - report: none
-- by: MiniMax-M4 (high), 2026-12-04
+- by: MiniMax-M4 (high), 2026-12-04; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  It returns nothing: for every ADD/SUB/AND/OR/XOR/CMP it replaces an operand that is the single-use
@@ -67,3 +67,27 @@ result of an immediate 32-bit SHL/SHR/SAR/ROR by that shift's own source, record
 - Lines 149-151 are reported as not run in every batch although `asr` and `lsr` fusions are visible in the generated code (`out/q1_baseline.o`); the judge's line map and code.md seem to disagree there. Not resolved.
 - Lines 217-221 and 225 (a jump, a jump target or a redefinition of the shift's source between the two instructions) were never reached, so needs 9 and 10 are attacked only in their non-jump half; see Tried.
 - The whole function (55-246) and its helper (24-52) were read; no line range was left out. The x86_64 backend's use of the annotation was not read.
+
+## `barrel_build_target_map`
+
+- hash: b0234134fb
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Builds and returns a byte map `map[0..n-1]` marking every instruction index that is already flagged `is_jump_target` or targeted by a `JUMP`, `JUMPIF`, or `SWITCH_TABLE`.
+
+**Needs.**
+1. `n == ir->next_instruction_index`, and every `JUMP`/`JUMPIF` target `t` in `[0, n)` is marked.
+2. Every `SWITCH_TABLE` entry `table->targets[j]` and `table->default_target` in `[0, n)` is marked.
+3. Every other branch target (`asm goto` via `INLINE_ASM`, computed goto `&&label` via `IJUMP`, `SWITCH_LOAD`) already has `q->is_jump_target == 1` when `barrel_build_target_map` runs.
+
+**Checked by.**
+1. `barrel_shift.c:24,32-37` (`barrel_shift.c:66` passes `n = ir->next_instruction_index`).
+2. `barrel_shift.c:38-50`.
+3. `barrel_shift.c:30-31` relies on `q->is_jump_target`. **NOTHING** in `barrel_build_target_map` scans `tcc_ir_asm_goto_target` (`INLINE_ASM` is handled earlier by `tcc_ir_asm_mark_targets`), `SWITCH_LOAD`, or `&&label` (`compact_nops.c:182-209` clears `is_jump_target` on all instructions without restoring `&&label` targets).
+
+**Tried.**  `out/barrel_cgoto_switch.c` (`same`, 21/21 lines ran), `out/barrel_asmgoto.c` (`same`, 13/21), `out/barrel_cgoto_lost_jt.c` (`same`), `out/barrel_ijump_backedge.c`, `out/barrel_ijump_or.c`, `out/barrel_ijump_var.c`, `out/barrel_ijump_temp.c` (`same`): verified `compact_nops` does clear `is_jump_target` on `&&L0` in `barrel_ijump_*` (line 31 did not run), while `tcc_ir_barrel_shift_fusion` still skipped fusion because `has_ijump` kept `s`/`x` as `VAR`/`PARAM` slots rather than `TEMP`s.
+
+**Open.**  If a `TEMP` ever holds a shift feeding a `&&label` block with no `JUMP`/`JUMPIF` after `compact_nops`, clearing `is_jump_target` on `&&label` plus missing `IJUMP` check in `barrel_shift.c:218` could let fusion cross the entry; not triggered in C tests because `IJUMP` functions keep variables off `TEMP`s.

@@ -528,7 +528,9 @@ UT_TEST(test_push_section_and_pop_section_roundtrip)
   pushed = cur_text_section;
 
   UT_ASSERT_EQ(sec_old.data_offset, 7);
-  UT_ASSERT(pushed->prev == &sec_old);
+  UT_ASSERT(last_text_section == &sec_old);
+  UT_ASSERT(pushed_sections != NULL);
+  UT_ASSERT(pushed_sections->sec == &sec_old);
   UT_ASSERT(pushed != &sec_old);
   UT_ASSERT_EQ(ind, 0);
 
@@ -536,7 +538,9 @@ UT_TEST(test_push_section_and_pop_section_roundtrip)
 
   UT_ASSERT(cur_text_section == &sec_old);
   UT_ASSERT_EQ(ind, 7);
-  UT_ASSERT(pushed->prev == NULL);
+  UT_ASSERT(pushed_sections == NULL);
+  UT_ASSERT(last_text_section == &sec_old);
+  last_text_section = NULL;
   return 0;
 }
 

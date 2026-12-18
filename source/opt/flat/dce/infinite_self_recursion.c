@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -78,39 +88,8 @@ int tcc_ir_opt_infinite_self_recursion(TCCIRState *ir, Sym *func_sym)
     }
 
     /* Volatile sym access is observable regardless of return — preserve. */
-    for (int k = 0; k <= 2; k++)
-    {
-      IROperand op;
-      if (k == 0)
-      {
-        if (!irop_config[q->op].has_dest)
-          continue;
-        op = tcc_ir_op_get_dest(ir, q);
-      }
-      else if (k == 1)
-      {
-        if (!irop_config[q->op].has_src1)
-          continue;
-        op = tcc_ir_op_get_src1(ir, q);
-      }
-      else
-      {
-        if (!irop_config[q->op].has_src2)
-          continue;
-        op = tcc_ir_op_get_src2(ir, q);
-      }
-      if (irop_is_sym(op))
-      {
-        Sym *sym = irop_get_sym_ex(ir, op);
-        if (sym && (sym->type.t & VT_VOLATILE))
-          return 0;
-      }
-    }
-
-      /* A volatile MEMBER of a non-volatile symbol only shows up on the access,
-       * not on the symbol's type. */
-      if (tcc_ir_instr_access_is_volatile(ir, q))
-        return 0;
+    if (ir_opt_instr_has_volatile_sym_or_access(ir, q))
+      return 0;
   }
 
   if (self_call_idx < 0)

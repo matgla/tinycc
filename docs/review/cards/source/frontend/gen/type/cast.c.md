@@ -70,27 +70,29 @@
 
 ## `gen_bitint_reduce`
 
-- hash: 795c877dcc
+- hash: 44c82789fd
 - status: draft
-- report: bitint-container-width-result-not-truncated.md, bitint-reduce-result-loses-bit-precise-type.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: bitint-reduce-result-loses-bit-precise-type.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Reduces a non-lvalue _BitInt(N<container) value by masking to N bits and for signed folding via ^sign - sign in the container's unsigned type.
+**Says.**  Reduces an rvalue `_BitInt(N)` (`N < bitint_compute_bits(t)`) to `N` bits (zero-extended for unsigned, sign-extended via `(v & mask) ^ sign - sign` for signed) while keeping `vtop->type` as the `_BitInt(N)` type.
 
-**Needs.**  1. type is a bit-precise int narrower than its container, value not an lvalue
-2. result carries the _BitInt type so later ops wrap again
-3. constants folded with bitint_value
-4. mask/sign pushed in the container's unsigned type
+**Needs.**
+1. Non-`_BitInt`, lvalues, and widths `N >= bitint_compute_bits(t)` (`32`, `64`) must return unchanged.
+2. Constants (`VT_CONST` without `VT_SYM`) must fold via `bitint_value(vtop->c.i, t)`.
+3. Runtime values must mask to `N` bits and (when signed) sign-extend from bit `N - 1` using unsigned container arithmetic, without losing the `_BitInt(N)` type on `vtop->type`.
+4. Pending comparisons/jumps (`VT_CMP`/`VT_JMP`) reaching `gen_bitint_reduce` must be materialized before `&`.
 
-**Checked by.**  1. line 77-80 return early.
-2. NOTHING here: result stays the container unsigned type (known: bitint-reduce-result-loses-bit-precise-type.md, bitint-container-width-result-not-truncated.md).
-3. line 81-84.
-4. line 87, 92, 94.
+**Checked by.**
+1. `cast.c:80-83`.
+2. `cast.c:84-88`.
+3. `cast.c:89-99`, EXCEPT for 64-bit containers (`_BitInt(33..63)`), where `gen_opic` -> `gen_opl` overwrites `vtop->type.t` with `VT_LLONG | VT_UNSIGNED` (`bitint-reduce-result-loses-bit-precise-type.md`).
+4. `vstack.c:54` (`vpush64` -> `vsetc` -> `vcheck_cmp` -> `tcc_ir_codegen_cmp_jmp_set`).
 
-**Tried.**  Programs bi1/bi2/bi3 (casts from int, char, short, long long, bit-fields, _BitInt lvalues to _BitInt 5..63) agree with hosts; lines 80, 83-84 never ran (constant path), not looked at further.
+**Tried.**  `out/t_bitint_all.c` (`19 of 19` lines of `gen_bitint_reduce` ran, `same`) and `out/t_bitint_cmp.c` (`(_BitInt(20))(a < b)`, `(_BitInt(20))(a && b)`, `_BitInt(1..32, 64)`, `same`).
 
-**Open.**  nothing
+**Open.**  Nothing beyond `bitint-reduce-result-loses-bit-precise-type.md`.
 
 ## `bitint_values_fit`
 

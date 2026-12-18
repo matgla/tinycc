@@ -184,3 +184,40 @@
 **Tried.**  a1.c: goto to the case label: reached line 223? goto case refused; same. Lines 227-229 never ran.
 
 **Open.**  Fall-through case (227-229) not run: a case preceded by a non-terminating instruction.
+
+## `sd_check_case_body`
+
+- hash: 7b83aeb61b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  When it returns 0: the case at `target` executes only one constant `ASSIGN` (to a non-lvalue vreg) or `STORE` (to a vreg-backed home slot) followed by `JUMP merge`, with no interior `is_jump_target`, and outputs `dest`, `val`, `merge`, `assign_idx`, and `jump_idx`.
+
+Its single caller `tcc_ir_opt_switch_to_data` relies on 0 to pack `val` into a 32-bit `.rodata`/`.data` table for `SWITCH_LOAD` and NOP the case body. Returning 1 is always safe.
+
+**Needs.**
+
+1. `target` is in `[0, n)` and, after leading `NOP`s, hits `TCCIR_OP_ASSIGN` or `TCCIR_OP_STORE` at `idx < n`, followed past `NOP`s by `TCCIR_OP_JUMP` at `jidx < n` with `merge` in `[0, n)`.
+2. No interior instruction in `(target .. jidx]` is entered from outside (no `is_jump_target` on `idx` if `idx > target`, nor on `idx + 1 .. jidx`).
+3. `dest` is a non-lvalue vreg (`ASSIGN`) or a `STORE` into a real vreg-backed home slot (`is_lval`, `vreg >= 0`, not `llocal`, tag `STACKOFF` or `VREG`).
+4. `src` is a 32-bit constant (`IMM32` or 32-bit `SYMREF`) and not an lvalue/memory read (`!is_lval && !irop_is_llocal`).
+5. The constant `src` fits the width and signedness of `dest` (and the 32-bit `SWITCH_LOAD` word matches what `ASSIGN` or `STORE` + join `LOAD` would produce, including narrow/64-bit/FP types).
+6. For `STORE`, `dest` is not `volatile` (the rewrite drops the `STORE`s and the join `LOAD`).
+
+**Checked by.**
+
+1. Lines 39-40 (`target` bounds), 44-56 (skip leading `NOP`s, require `ASSIGN` or `STORE`), 103-121 (skip trailing `NOP`s, require `JUMP` with `0 <= merge < n`).
+2. Lines 49-50 (`idx` if `idx > target`), 105-106 (`idx + 1 .. jidx`); caller `tcc_ir_opt_switch_to_data`:315 additionally runs `sd_body_has_outside_pred` over `[target .. jidx]`.
+3. Lines 66-73 (`ASSIGN` checks `!dest.is_lval`; `STORE` checks `dest.is_lval && irop_get_vreg(dest) >= 0 && !irop_is_llocal(dest)` and `STACKOFF`/`VREG`). Caller `tcc_ir_opt_switch_to_data`:332 rejects `common_dest_vr < 0` for `ASSIGN` and lines 376-419 verify single `LOAD` / non-escaping home slot for `STORE`.
+4. Lines 74-84 (`tag == IMM32` or `SYMREF`, `#if PTR_SIZE == 8` excludes `SYMREF`, `!src.is_lval && !irop_is_llocal(src)`).
+5. `ASSIGN`: lines 92-101 require `narrow_ok` (`tag == IMM32` and `sd_imm_fits` on both `src` and `dest`) or `INT32`/`FUNC` on both `dest` and `src`. `STORE`: **NOTHING** — lines 92-101 are skipped for `TCCIR_OP_STORE` (and on `PTR_SIZE == 4`, `tcc_ir_opt_switch_to_data`:421-426 does not reject `IROP_BTYPE_INT64` either).
+6. **NOTHING** in `sd_check_case_body` (nor `tcc_ir_opt_switch_to_data`:376-419) checks `!irop_access_is_volatile(dest)` on `STORE`.
+
+**Tried.**
+
+- 5 (`STORE` skipping 92-101): `out/sd_inline_narrow_sj.c` and `out/sd_inline_asmgoto.c` (exercised `STORE` form via `static inline` return slots inside `setjmp`/`asm goto` functions, lines 69-70, 72 ran; `48/61` lines in `sd_inline_store.c`, `49/61` in `sd_cover_edges.c`): `same` in QEMU (`block.c`:560-563 widens narrow inline return slots to `VT_INT`, `sra.c`:673-686/3040 converts narrow SRA stores to `ASSIGN` or widens to `INT32`, and `long long` / `float` constants use `IROP_TAG_I64`/`IROP_TAG_F32` rejected at line 75). Note: `out/sd_inline_store.c` reported `irexec` on `test_inline_plain` in `ssa:guard_collapse` (covered by `guard-collapse-cleanup-under-switch-table.md`), while QEMU output matched hosts.
+- 6 (`volatile` `STORE`): `out/sd_store_volatile.c` (`volatile signed char`/`unsigned char`/`short`): `same` — `vstore.c` emits `ASSIGN` with `dest.is_lval == 1` for local `volatile` variables, which line 67-68 rejects.
+
+**Open.**  Whether any frontend or IR pass can produce a `TCCIR_OP_STORE` with `vreg >= 0` (`is_lval == 1`) and `IMM32` `src` whose `dest.btype` is `INT8`/`INT16`/`INT64` or `volatile`, bypassing `block.c`:561 / `sra.c`:3040 / `vstore.c`:1757; lines 40, 53, 84, 99-100, 117, 121 were not hit in valid C runs.

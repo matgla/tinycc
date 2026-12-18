@@ -4,7 +4,7 @@
 
 ## Summary
 `unsigned y : 3` promotes to `int` in C, so `@max(s.y, i)` has the usual arithmetic type `int` (as
-docs/yasc_cheatsheet.md promises: "The result has the usual arithmetic type") and a negative `i` is harmless.
+docs/yasc/cheatsheet.md promises: "The result has the usual arithmetic type") and a negative `i` is harmless.
 tcc forms the common type after the bit-field has already been extracted into a plain `unsigned int`, so it takes the
 result as unsigned and refuses the program. A signed bit-field next to the unsigned one (`@max(s.w, s.y)`) is refused
 the same way.

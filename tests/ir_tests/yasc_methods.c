@@ -1,4 +1,4 @@
-/* yasc methods (docs/yasc_methods.md): a function declared in a struct body
+/* yasc methods (docs/yasc/methods.md): a function declared in a struct body
  * is the file-scope function TAG__NAME; `obj.m()` passes &obj, `p->m()`
  * passes p, a by-value self gets a copy, a method without self is called as
  * TAG.m().  Bodies see the whole struct and every method, whatever the order. */

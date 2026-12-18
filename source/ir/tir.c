@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* TCC_IR_SAVE=dir writes the IR the frontend made of each function, as the
@@ -1040,11 +1050,24 @@ void tcc_ir_tir_save(TCCIRState *ir, Sym *sym)
       }
     }
   }
-  /* write to memory first: the file is whole or not there */
+  /* write to memory first on host; on YasOS open the target file directly
+   * because its libc sysroot does not implement open_memstream. */
+#ifdef TARGETOS_YasOS
+  FILE *o = tir_open(dir, fname);
+  if (!o)
+  {
+    tcc_free(w.syms);
+    tcc_free(w.structs);
+    tcc_free(w.emitted);
+    return;
+  }
+  w.out = o;
+#else
   char *buf = NULL;
   size_t len = 0;
   w.out = open_memstream(&buf, &len);
   FILE *o = w.out;
+#endif
   fprintf(o, "/* tir: %s, the IR the frontend made, as the passes get it */\n", fname);
   tir_write_decls(&w, sym);
   /* the definition: parameters named p0.. */
@@ -1188,6 +1211,7 @@ void tcc_ir_tir_save(TCCIRState *ir, Sym *sym)
   fclose(o);
   if (w.unsupported)
     fprintf(stderr, "tir: %s: %d things it cannot write (see the file)\n", fname, w.unsupported);
+#ifndef TARGETOS_YasOS
   FILE *f = tir_open(dir, fname);
   if (f)
   {
@@ -1195,6 +1219,7 @@ void tcc_ir_tir_save(TCCIRState *ir, Sym *sym)
     fclose(f);
   }
   libc_free(buf); /* open_memstream's */
+#endif
   for (int i = 0; i < w.nstructs; i++)
     if (w.anon_v && w.anon_v[i])
       w.structs[i]->v = w.anon_v[i];

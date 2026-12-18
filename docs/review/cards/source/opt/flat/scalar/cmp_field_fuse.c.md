@@ -108,3 +108,29 @@
 - 6/7: out/c1.c k, d1.c f/g/h.
 
 **Open.**  Weak: the pass only fires after sl_forward finds work in the function (memory_trigger), so programs must compare bitfields of struct copies or locals; plain-int programs (out/a1-a3) were "missed". Never run: line 73 (no def found), 89 (s>31); 76 (non-INT32 dest) ran only in c1.c and d1.c, 121 only in some files; the lval SHR (91) falling to 117 ran. Whether a multi-def (non-SSA) vreg, a volatile lval base, or a 64-bit lval base can reach the fuse with a wrong result is not decided: no program reached those shapes. No new bug found.
+
+## `cmpf_same_base`
+
+- hash: 72d5dbf400
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if operands `a` and `b` denote the same base word (`TEMP`/`PARAM` vreg, `SYMREF` symbol+addend, or equal `imm32`, with equal `is_lval` and `btype`), and 0 otherwise.
+
+**Needs.**
+1. `a` and `b` have the same indirection (`is_lval`) and access width (`btype`).
+2. If either has a vreg (`va >= 0 || vb >= 0`), both name the same vreg (`va == vb`), and that vreg is not redefined between the two compares.
+3. If `a` and `b` are memory lvalues (`is_lval`), they are not `volatile` (fusing drops separate reads) and no store/call modifies the memory between the two compares; for `IROP_TAG_STACKOFF`, `is_param` also matches; for narrow `is_lval` (`INT8`/`INT16`), `is_unsigned` matches; for `SYMREF`, symbols are not aliases of different symbols.
+
+**Checked by.**
+1. `cmpf_same_base:39-42` checks `a.is_lval != b.is_lval` and `irop_get_btype(a) != irop_get_btype(b)`.
+2. `cmpf_same_base:43-45` checks `va >= 0 && va == vb`; `cmp_field_fuse.c:168-174` stops if anything other than `AND/SHL/SHR/NOP/ASSIGN` sits between units, though `ASSIGN` could redefine a `VAR`/`TEMP` (open report `cmp-field-fuse-deletes-live-assignment-between-compares.md` notes caller span removal).
+3. NOTHING for `is_volatile`, `is_param` on `STACKOFF`, or `is_unsigned` on narrow lvalues (caller `cmpf_trace` skips `is_lval` only when directly in `CMP`, whereas `AND(g_va, mask)` puts `GlobalSym(g_va)***DEREF***` into `baseA`).
+
+**Tried.**
+- `out/t17_cmpf.c` (`same`, 6/15 lines: `TEMP`/`PARAM` path) and `out/t29_cmpf_sym.c` (`same`, 10/15 lines: `SYMREF` path `48-53` including `volatile unsigned g_va, g_vb`, where `cmp_field_fuse` fused `g_va`/`g_vb` reads into `XOR` without runtime divergence).
+
+**Open.**
+- Lines 40-42 (`is_lval !=` / `btype !=`), 46-47 (`tag !=`), and 54 (`imm32 ==`) were not hit; whether fusing `volatile` globals in `cmp_field_fuse` drops a required volatile read at `-O1+` is latent (no runtime value mismatch without external volatile mutation).

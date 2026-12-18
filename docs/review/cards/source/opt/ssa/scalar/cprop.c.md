@@ -98,61 +98,29 @@
 
 - hash: a7d695fe81
 - status: draft
-- report: asm-input-int64-immediate-loses-high-word.md
-- by: Claude Sonnet 5.5 (high), 2026-12-04
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  For `T <-- #imm [ASSIGN]` (TEMP dest, IMM32/F32 source) it rewrites every instruction use of `T` (src1, src2, MLA accum) into the immediate, with the btype and signedness of the use, turns a copy-`LOAD` use into an `ASSIGN`, and NOPs the `ASSIGN` once no use is left (a phi use keeps it).
+**Says.**  Materializes the immediate of `ASSIGN dest = #imm` (`dest` a single-def `TEMP`) into every instruction use of `dest` and NOPs `idx` if no uses remain.
 
-**Needs.**  Every condition that must hold for the result to be right, one per line, numbered.
+**Needs.**
+1. `dest` is a non-lval `TEMP` vreg with a single total definition (`def_count == 1` and `def_phi_block < 0`, i.e., `ssa_opt_def_total(vi) == 1`) that dominates every rewritten use.
+2. `src` is a plain immediate (`IMM32` or `F32`, `!src.is_lval`) whose value is preserved (truncated/extended) when `dest` is narrower than a use's operand width.
+3. No use `uq` has a barrel-shift annotation on `src2`, reads `dest` as an lvalue/address (`is_lval`, `is_local`, `is_llocal`), writes `dest` as a base (`STORE*` dest), or is an instruction slot that cannot take an immediate (`CMP`/`BOOL_AND`/`BOOL_OR` with non-const other operand, `LOAD_INDEXED`/`STORE_INDEXED`, `MLA`, etc.).
+4. Only `SSA_USE_INSTR` uses are rewritten; `SSA_USE_PHI` uses prevent NOPing `idx`, and multiple occurrences of `dest_vr` in one `uq` keep `use_count` consistent.
+5. `LOAD` uses with `!s.is_lval` are converted to `ASSIGN` with `src2 = IROP_NONE`.
 
-1. The instruction is an `ASSIGN` of a non-lval immediate to a TEMP.
-2. `T` has exactly one definition in total (instruction defs, a phi def and an in-place `STORE` all count), so that every use sees `#imm`.
-3. The use list is complete: every reader of `T` is a recorded use, because the `ASSIGN` is deleted when the recorded ones are gone (readers outside the operand slots: inline-asm saved values, switch tables, the 4th pool operand).
-4. Every use can take a value instead of a register: not a deref (lval), not a stack slot / llocal, not the base or pointer of a store, not a barrel-shifted operand.
-5. The consumer takes an immediate in that slot at the use's width: a compare or boolean op needs the other side constant; an inline-asm marker, an indexed access, a call argument, a select arm, a conversion... must be able to load or encode it, including an `INT64` immediate (both words).
-6. The immediate means the same value at the use: btype, signedness and extension of the use operand (narrow, 64-bit IMM32 sign/zero extension, float bits) match what the `ASSIGN` produced.
-7. The `ASSIGN` is removed only when no use remains, phi uses included.
-8. A `LOAD` use that becomes an `ASSIGN` keeps its meaning (width conversion of the copy).
-9. An instruction that uses `T` twice is handled in one visit; the second use-list entry must not leave a wrong state behind.
+**Checked by.**
+1. `dest` TEMP type at `cprop.c:83`, `vi->def_count > 1` at `94`; `!dest.is_lval` and `vi->def_phi_block < 0` (`ssa_opt_def_total`): NOTHING.
+2. `irop_is_immediate` and `!src.is_lval` at `86-89` (`ssa_gen_cprop_assign_any` restricts to `IMM32`/`F32` at `738`); narrow `dest.btype` truncation before `ssa_cprop_imm_for_use` copies into wider `use.btype`: NOTHING.
+3. `tcc_ir_barrel_shift_at` at `104`; `s.is_lval || is_local || is_llocal` at `111, 125, 136`; `CMP`/`BOOL_AND`/`BOOL_OR` other-const check at `113-118, 127-129` (`CMP` `src1` only, `src2` allowed); `STORE*` dest at `141-145`. `LOAD_INDEXED`/`STORE_INDEXED` base/index or `F32` imm in integer/select ops: NOTHING.
+4. `SSA_USE_INSTR` skip at `100, 161` leaves `vi->use_count > 0` for phis so `241` only NOPs when `use_count == 0`.
+5. `LOAD` -> `ASSIGN` at `189-192`.
 
-**Checked by.**  For each number: the line that tests it, or the caller that guarantees it (`file.c: function`), or
-NOTHING.
+**Tried.**  `out/t02_cprop_imm_phi.c`, `out/t19_cprop_imm_edges.c`, `out/t24_fold_bits_cov2.c`, `out/t34_cprop_bool_select.c` (`same`, covering 73/98 lines in `t02`: `if/else` phi then `x = 0`, loop, narrow `signed char`/`unsigned short` casts, `F32` imm in `SELECT`/`FADD`/`FCMP`, `LOAD_INDEXED`/`STORE_INDEXED` with imm index, `MLA`, `BOOL_AND`).
 
-1. cprop.c lines 83, 86-90; dispatcher `ssa_gen_cprop_assign_any` (cprop.c:738-739) picks the function by tag IMM32/F32.
-2. Line 94 `vi->def_count > 1`. This is the instruction-def count only: ssa.h's `ssa_opt_def_total` (def_count + phi def) is not used. An in-place `STORE` is an instruction def, so ASSIGN + STORE is rejected. A phi def plus this `ASSIGN` as the only instruction def is NOTHING (could not build it: see Tried).
-3. use_def.c `ssa_opt_scan_instr_uses` records src1, src2, MLA accum and STORE dests; SLOT3 of LOAD/STORE_INDEXED (scale) and SELECT (cond) hold immediates only. The inline-asm saved values are not recorded; codegen.c:1254 `tcc_ir_asm_inputs_from_ir` rebuilds the operand from the marker (works for 32-bit, see 5).
-4. Lines 104 (barrel shift), 111 and 125 and 136 (lval / local / llocal), 141-146 (store dest), 147-148 (a use found in no recognised slot).
-5. Lines 113-118 and 127-129 for CMP, BOOL_AND, BOOL_OR only. For every other consumer: NOTHING in this function (the backend must cope). Found wrong for an `ASM_INPUT` marker of an `INT64` immediate: the asm loader writes one register (report above).
-6. Lines 169, 176, 183 through `ssa_cprop_imm_for_use` (ssa_opt_helpers.h:90): btype and is_unsigned are taken from the use operand; the value is not touched, so an IMM32 of `INT64` btype is extended by the use's own signedness. Nothing checks that this equals the def's meaning; it held in every program tried.
-7. Lines 199-200 (`use_count == 0`; PHI uses stay in `use_count`).
-8. Lines 189-192: NOTHING that was run (the branch never executed; see Open).
-9. Lines 98-150 and 159-196 (second entry rewrites nothing, `rewrote` stays 0, the entry stays in the list: only a retained `ASSIGN`, not a wrong value).
-
-**Tried.**  For each NOTHING without a report: what was run and did not break it.
-
-- 2 (phi def + this ASSIGN as the only instruction def): read `ssa_rename_block_instrs` (ir/ssa.c:1064-1130): only a `STORE` keeps a name in place, every other def gets a fresh name, so the phi name never meets an `ASSIGN`. Dumps of out/c1.c (narrow vars in a loop), out/i1.c (structs, bitfields, 64-bit): no phi dest with an instruction def that is an ASSIGN. Not built; attacked, not guarded.
-- 5, imm as src1/src2 of SUB DIV IMOD SHL SHR SAR UDIV UMOD (b1.c, p1.c: 28 constants incl. INT_MIN, -1, 0x7fffffff, 0xffffffff-like, x 15 inputs): same.
-- 5, CMP / TEST_ZERO / BOOL_AND / BOOL_OR / SETIF with the constant on either side (b2.c, s1.c): same.
-- 5, LOAD_INDEXED / STORE_INDEXED with an immediate index, scale 1/2/4/8, offsets beyond 4095, negative, LDRD range, byte/half/word/dword/double (g2.c): same.
-- 5, MLA accumulator, BFI source: only seen in dumps (h1.c, k1.c): `mla` with an immediate accumulator and `bfi` from an immediate encode correctly; the judge runs of k1 were not made.
-- 5, FP: F32 into FADD FSUB FMUL FDIV FCMP FNEG, float stores, calls, `(int)`/`(unsigned)` conversions, soft double conversions, returns (b4.c, h2.c, d1.c, e9.c): same.
-- 5/6, 64-bit consumers of an INT64 IMM32 (call args on registers and stack, stores, indexed stores, compares, mul/div/mod, shifts, select, PACK64, signed and unsigned extension) (c3.c, j1.c): same.
-- 5/6, narrow values: char/short/bool arguments, returns, locals with out-of-range constants (c2.c, e9.c, q1.c): same.
-- 5, SELECT arms that are immediates, big constants, constants reused after the IT block (m1.c, n1.c): same.
-- 5, switch on a constant, VLA / alloca size, `goto *p` with a constant index, bswap / clz / ctz / popcount / ffs / parity / rotate of constants (m1.c, r1.c): same.
-- 5, inline asm tied inputs that are 8/16/32-bit and float (e9.c): same. 64-bit: hit, reported.
-- 8 (LOAD use): never ran. No `T <-- T [LOAD]` with a TEMP source was found in the IR dumps of out/ programs or of 4 groups of tests/tests2 (0*-3*); no program made.
-- 3 for the `ASM_INPUT` saved value when the markers are not adjacent: could not make a pass put an instruction between them.
-
-**Open.**  What was not looked at or is not clear; or nothing.
-
-- Weak: the function was exercised well (at most 83 of 98 lines ran in one program), but lines 84, 87-89, 95, 105, 134-138, 143-145, 181-184 and 190-191 never ran: the guards for non-TEMP / non-immediate / unused / multi-def dest (hit only by the dispatcher or never), the MLA accumulator path, the STORE-dest bail-out and the `LOAD -> ASSIGN` conversion. 112 and 115-118 / 126-129 (the returns for a CMP or boolean op with a non-constant other side) ran only in part.
-- Condition 2 for a phi def: no program; if some pass can leave a phi dest redefined by an ASSIGN, line 94 lets it through (use `ssa_opt_def_total`).
-- Condition 5 for consumers that cannot be tested on the hosts: an immediate base of `LOAD_INDEXED` / `LOAD_POSTINC` (a constant address, not valid on the hosts), `CALL` through a constant, `IJUMP` of a constant.
-- The same forward is made by `ssa:const_prop_tmp` (disabling `ssa:cprop` alone leaves the asm miscompile); that function was not reviewed.
-- Dispatcher: I64 / F64 tagged immediates are not forwarded by this function (tag test at cprop.c:738); not reviewed whether that is only a missed optimisation.
-- Whole function (129 lines) was read; no line range left out.
+**Open.**  Lines `117-118, 126-129, 134-138, 181-184, 190-191` (`BOOL_AND`/`BOOL_OR`, `MLA`, `LOAD`->`ASSIGN`) did not fire in `ssa_gen_cprop_imm` (earlier passes folded constants/ops before `cprop`); whether any pass leaves `def_phi_block >= 0 && def_count == 1` on a `TEMP` `ASSIGN dest = #imm`.
 
 ## `ssa_gen_cprop_copy_var_stackoff`
 
@@ -254,7 +222,7 @@ NOTHING.
 - hash: 0109fcdb4f
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Returns 1 when two LOAD sources name the same access: same btype, same is_complex, for INT8/INT16 the same is_unsigned, for STRUCT the same ctype_idx; the caller (cprop load_redundant, cprop.c:309) has already matched the location.
@@ -272,7 +240,7 @@ NOTHING.
 - hash: d89c2d5502
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Returns 1 and the index of the last use when every use of single-def TEMP `dvi` is an instruction use in block `copy_blk` strictly after `idx`; 0 otherwise.
@@ -293,10 +261,10 @@ NOTHING.
 
 ## `cprop_copy_redef_scan`
 
-- hash: 7ec25bea95
+- hash: 08f0189bf8
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Returns 1 when nothing in (idx, max_use_idx] invalidates forwarding `src_vr`: no call/asm barrier, for an address-taken src no store at all, no defining instruction of `src_vr` before the last use.
@@ -324,7 +292,7 @@ NOTHING.
 - hash: cbf6260bf2
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Fills the static table `cprop_param_written[pos]` for every PARAM an instruction defines (or all of it on inline asm), which `cprop_param_constant` then reads.
@@ -350,7 +318,7 @@ NOTHING.
 - hash: 3c15d2956f
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Returns 1 when `src_vr` is a PARAM inside the table that no instruction wrote and whose address is not taken: its value is the arrival value everywhere, so a copy of it may be forwarded across blocks and calls.
@@ -444,7 +412,7 @@ NOTHING.
 - hash: de36e38c26
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Rewrites a deref symref operand `*&sym` to `*Tn` when an earlier ASSIGN `Tn = &sym` (same symbol and addend, no call barrier between, same block) exists; records the new use; returns 1.
@@ -459,11 +427,11 @@ NOTHING.
 **Checked by.**
 1. lines 808-811.
 2. lines 821-838.
-3. line 844 keeps btype only; `is_unsigned`, `is_complex`, `ctype_idx`: NOTHING (cleared by line 841).
+3. Lines 854-862 save `orig = *opnd_io` and restore `orig.btype`, `orig.is_unsigned`, `orig.is_complex`, and `irop_carry_access_marks(opnd_io, orig)` after zeroing (`STRUCT` `ctype_idx` remains unhandled).
 4. lines 848-850.
 5. lines 810 (local refused); asm is not a barrier here but cannot move a global.
 
-**Tried.**  (3) out/symref_unsigned.c: HIT. `unsigned char` load through `g` after `T = &g` becomes a sign-extending load: hosts and tcc -O0 print 198, tcc -O1/-O2/-Os print -58. Filed as symref-cse-drops-unsigned.md. out/symref_struct.c (word loads of a struct via `&s`): same, STRUCT is loaded word-wise here.
+**Tried.**  Unit test `test_symref_operand_cse_preserves_unsigned_narrow` in `test_ssa_opt_cprop.c` and QEMU `871_load_cse_access_width` (with `TCC_DISABLE_PASS=const_var_prop`) verify `INT16` and `is_unsigned == 1` are preserved on the rewritten `VREG` deref operand.
 
 **Open.**  `is_complex` and STRUCT `ctype_idx` paths: complex assignment goes through calls in this IR, no operand reached the rewrite with them set (out/symref_cplx.c was not a valid program).
 
@@ -485,7 +453,7 @@ NOTHING.
 **Checked by.**
 1. lines 868-872.
 2. lines 875, 887.
-3. `cprop.c: ssa_opt_symref_operand_cse_rewrite_one` — fails on the unsigned flag (see that section).
+3. `cprop.c: ssa_opt_symref_operand_cse_rewrite_one` — preserves `btype`, `is_unsigned`, `is_complex`, and access marks (`ctype_idx` for STRUCT union payload still N/A on VREG).
 
 **Tried.**  out/symref_unsigned.c (hit, attributed to the leaf), out/symref_struct.c, out/v2pf_mix.c: lines 878-886 ran.
 
@@ -496,7 +464,7 @@ NOTHING.
 - hash: e5c98dd240
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  One run of the pass: build the PARAM-written table, run the ASSIGN/STORE/LOAD generators over every instruction, free the table, then the symref operand CSE; returns the sum of changes.
@@ -514,7 +482,7 @@ NOTHING.
 - hash: d966a87fee
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Returns 1 when `def_blk` is `use_blk` or an ancestor of it in the idom tree (walks idoms, stops on self-idom); "no" is always safe.
@@ -584,7 +552,7 @@ NOTHING.
 - hash: e8c2d7a30a
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Runs the flat block-local constant propagator on the SSA IR and, if it changed anything, rebuilds the use chains and prunes phi operands of blocks the branch folding made unreachable; returns the change count.
@@ -692,3 +660,29 @@ NOTHING.
 **Open.**  Weak coverage: most programs never reached the function, because ssa:dom_def promotes most single-def VARs. What
 reached it was mainly `float`/`double`/struct bindings of inlined parameters. Needs 5, 7 and 10 are attacked or untried, not
 guarded. Setjmp and computed-goto functions were not tried.
+
+## `var_collect_facts`
+
+- hash: 4ff0430a6e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans all IR instructions and volatile metadata to populate per-`VAR` `def_count`, `def_instr`, `addrtaken`, and `bad_use` bitsets for `ssa_opt_var_to_param_forward` and `ssa_opt_var_forward`.
+
+**Needs.**
+1. Every instruction that defines or writes `VAR` `pos`'s slot increments `def_count[pos]` and records `def_instr[pos]` (and deref stores `*V <-- val` are distinguished from canonical defs or rejected via `bad_use`).
+2. Every `VAR` whose address is taken (`&V` in `src1`, `src2`, `MLA` `accum`, `LEA`, or via `variables_live_intervals[v].addrtaken` such as nested-function capture) or that is `is_volatile` is marked in `addrtaken`.
+3. Every pointer-dereference access through `V` (`*V` with `is_lval && tag == VREG && !is_local`, including `STORE`/`STORE_INDEXED`/`ASM_OUTPUT` dests, `src1`/`src2`, and `MLA` `accum`) is marked in `bad_use`.
+4. All array/bitset accesses are bounded by `f->num_vars` and `ir->variables_live_intervals_size`.
+
+**Checked by.**
+1. `has_dest` (excluding `FUNCPARAM*`) at `cprop.c:962-970`; `*V` deref `STORE`/`STORE_INDEXED` sets `bad_use` at `973-975` (still increments `def_count[pos]` at `969` — `ssa_opt_var_forward` ignores `bad_use`, which would misfire if a `VAR` had only a `*V` store). `ASM_OUTPUT` `*V` dest / `STORE_POSTINC`: NOTHING.
+2. `src1`/`src2` `&V` at `991`; `LEA` at `1007-1014`; `is_volatile` at `1019-1021`. `MLA` `accum` `&V` and `ir->variables_live_intervals[v].addrtaken` (nested-function capture): NOTHING (callers mitigate partly: `var_to_param_forward` bails on `SET_CHAIN`/`INIT_CHAIN_SLOT` at `1148`, `var_forward` checks `has_call` linearly between `def_idx` and `i` at `1262`, missing a nested call after `i` in a loop when `ssa_fallback_passes` runs).
+3. `STORE`/`STORE_INDEXED` `*V` at `973-975`; `src1`/`src2` `*V` at `995-996`; `MLA` `accum` `*V` at `998-1005`.
+4. `pos < nv` at `968, 988, 1003, 1012`; `v < nv && v < ir->variables_live_intervals_size` at `1019`.
+
+**Tried.**  `out/t04_var_facts_nested.c`, `out/t05_var_facts_nested2.c`, `out/t13_var_facts_fallback.c`, `out/t17_var_facts_fallback2.c`, `out/t21_var_facts_nested3.c` (`same`, reaching 42/49 lines in `t17`: `volatile` VAR, pointer deref `*p`, `MLA`, nested-function loops — in `t21`, `had_promotable` stayed 1 so `ssa_fallback_passes` / `ssa_opt_var_forward` did not run on the nested-capture loop).
+
+**Open.**  Lines `974-975, 989, 996, 1002-1004` (`*V` deref `STORE` / `MLA` accum / `pos >= nv`); whether a nested-captured `VAR` in a function with zero promotable variables can reach `ssa_opt_var_forward` and hit the missing `interval->addrtaken` check.

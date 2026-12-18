@@ -5,7 +5,7 @@
 ## Summary
 In a module's export block, `import mw;` re-exports all of `mw`. When the same block also has `import mw: one;`
 (before or after), importers of the module see only `one`: `uc.two()` is "module 'uc' has no export 'two'". For
-imports of a unit, docs/yasc_modules.md says "a list and a plain `import M;` of the same module in one file: the wider
+imports of a unit, docs/yasc/modules.md says "a list and a plain `import M;` of the same module in one file: the wider
 rule wins"; the re-export does the opposite. (The doc's next sentence, that a list in `export import` is an error, is
 stale: lists in the export block are accepted and recorded, out/t7.c works.)
 

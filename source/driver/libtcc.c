@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -3830,7 +3831,7 @@ static const FlagDef options_W[] = {
     {offsetof(TCCState, warn_cast_qual), WD_SAFE, "cast-qual"},
     {offsetof(TCCState, warn_cast_align), WD_SAFE, "cast-align"},
     /* yasc only: a C cast does whatever it takes; cast<...>(x) names what may
-       change (docs/yasc_casts.md).  An error in the safe default. */
+       change (docs/yasc/casts.md).  An error in the safe default. */
     {offsetof(TCCState, warn_old_style_cast), WD_SAFE_ERR, "old-style-cast"},
     /* gcc has it on by default */
     {offsetof(TCCState, warn_address_of_packed_member), WD_ALL, "address-of-packed-member"},
@@ -4930,7 +4931,7 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         break;
       }
       /* -fmodule-header-private=DIR: where a `module private NAME;` unit's C
-         header goes instead (docs/yasc_modules.md): the build names two
+         header goes instead (docs/yasc/modules.md): the build names two
          directories and never reads the sources for the word. */
       if (strstart("module-header-private=", &optarg))
       {
@@ -4939,14 +4940,14 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         break;
       }
       /* -fmodule-dir=DIR: yasc module interfaces are written to the first
-         and looked up in each (docs/yasc_modules.md) */
+         and looked up in each (docs/yasc/modules.md) */
       if (strstart("module-dir=", &optarg))
       {
         tcc_split_path(s, &s->module_dirs, &s->nb_module_dirs, optarg);
         break;
       }
       /* -fmodule-src=DIR: where `import a.b` looks for a/b.yc when the
-         interface is missing or older than its source (docs/yasc_modules.md
+         interface is missing or older than its source (docs/yasc/modules.md
          "Building interfaces on demand") */
       if (strstart("module-src=", &optarg))
       {

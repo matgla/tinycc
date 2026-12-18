@@ -39,3 +39,29 @@
 - Lines 30-31, 35-36, 42-48, 52-53, 61-62, 66-67, 71-72 did not run in t1/t3/t4 but did in t2 (all 62 lines).
 - Hard-float ABI and the open pragma float-abi report not exercised. The accumulate test acc(0.1f,0.3f,100) made the hosts disagree among themselves (not tcc), so it was dropped; no tcc verdict on it.
 - Only 6 judge runs / 5 programs used; call sites in arm-thumb-fp.c (complex add) not looked at.
+
+## `__aeabi_fsub`
+
+- hash: 2448a8c91a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Computes IEEE-754 binary32 `a - b` in round-to-nearest-even by flipping `b`'s sign bit and delegating to `__aeabi_fadd`.
+
+**Needs.**
+
+1. Flipping `b`'s sign bit and calling `__aeabi_fadd` agrees with IEEE-754 subtraction on `±0.0f` (`(-0) - (-0) = +0`, `(-0) - (+0) = -0`), `±inf`, exact cancellation (`x - x -> +0.0f`), subnormals, rounding ties, and overflow.
+2. Any NaN input produces a NaN result (note: if `a` is non-NaN and `b` is NaN, flipping `b`'s sign bit changes the NaN sign bit, which IEEE 754 leaves unspecified for subtraction).
+
+**Checked by.**
+
+1. `fadd.c:153-154` (`ub.u ^= FLOAT_SIGN_BIT; return __aeabi_fadd(a, ub.f);`) together with `__aeabi_fadd` (`fadd.c:40-54, 59-73, 134-138`) and `sfp_round_pack_float` (`soft_common.h:253-305`).
+2. `fadd.c:28-37` (`is_nan_f` returns `a_bits` or `b_bits`).
+
+**Tried.**
+
+- `out/atk_fsub.c`: tested all 4 signed-zero combinations, `±inf` combinations, subnormals and normal/subnormal boundary cancellation, halfway ties, large exponent differences, overflow, and NaN propagation (`same`, `4 of 4 lines of __aeabi_fsub ran`).
+
+**Open.**  Nothing.

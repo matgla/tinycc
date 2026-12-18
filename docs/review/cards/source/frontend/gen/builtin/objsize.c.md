@@ -897,27 +897,31 @@
 
 ## `objsize_for_phase`
 
-- hash: fd913bc702
+- hash: d61942b7c8
 - status: draft
-- report: ab-loop-start-value-wrap.md, ab-loop-init-cap-stale-start.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: objsize-for-max-ignores-narrow-counter-type.md, objsize-branch-ignores-for-step-phase.md, objsize-for-nested-noeval-pops-outer-loop.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  At the step phase decides whether the condition is `i <op> const` with a constant start <= max (l->ok); at the body phase drops ok if the step is not i++.
+**Says.**  Advances the top watched `for` loop (`ab_top`) to `phase` (`AB_COND`, `AB_STEP`, `AB_BODY`), validating the loop's constant start, upper bound `l->max`, and step so `l->ok` holds only when every iteration up to `l->max` runs.
+
 **Needs.**
-1. the condition is exactly the last comparison (1835)
-2. the loop runs to max: the start, as i holds it and as the compare sees it, is <= max
-3. the start found is the last store of i in the init, none dropped
-4. op is <, <=, or unsigned forms, bound not >2^31
-5. the step is +1 (step_ok)
+1. `ab_top` belongs to the current `for` statement (every `block.c` `for` header balances `objsize_for_begin` and `objsize_for_end`).
+2. `l->cmp_res` is still the top-level condition expression (not negated by `!` or wrapped by `&&`/`||` with an unchanged `SValue` key).
+3. `l->max` fits in `l->isym->type.t` (not exceeding narrow unsigned/signed or `_BitInt` maximums) and `n - 1` at line 1879 does not signed-overflow `long long` (`n == LLONG_MIN`).
+4. `l->step_ok` is only true if the step executes unconditionally (no branches in `AB_STEP`).
+5. `c0` is computed in `l->isym->type.t` (`ab_in_type`) and compared with the same signedness as `gen_op_impl` (`ab_cmp_unsigned`).
+
 **Checked by.**
-1. 1835
-2. NOTHING: c0 is taken from the written constant, signed (1859); not converted to i's type, unsigned compare not honoured
-3. NOTHING: objsize_ab_store drops the 5th store of the init
-4. 1843-1852, 1859
-5. 1863 (with the hole in objsize_ab_store)
-**Tried.**  2: out/p2.c (int i=-1; i <= 4u) and p4.c (unsigned char i = -250) false warning at -O0; 3: out/p3.c false warning.
-**Open.**  signed char/short condition operands (cast temps make ab_int_local fail: only missed warnings).
+1. NOTHING (`objsize_for_begin` returns early on `NOEVAL_WANTED` / `!tcc_warn_wanted`, while `block.c` still runs `objsize_for_phase`/`objsize_for_end` on the outer loop -> `objsize-for-nested-noeval-pops-outer-loop.md`).
+2. Line 1866 (`sv_same(vtop, &l->cmp_res)`); `gen_test_zero` flips `cmp_op` (in `sym` union) and `gvtst_set` updates `jtrue`/`jfalse` (in `c.i` union), so `sv_same` rejects them (`t02_not_and_cond.c`).
+3. NOTHING (line 1894 checks only `l->max > 0x7fffffff`, not `l->isym->type.t`'s max -> `objsize-for-max-ignores-narrow-counter-type.md`; line 1879 `n - 1` has no `LLONG_MIN` guard).
+4. NOTHING (`objsize_branch` line 1931 ignores `l->phase == AB_STEP` -> `objsize-branch-ignores-for-step-phase.md`).
+5. Line 1893 (`ab_in_type`) and line 1895 (`ab_cmp_unsigned`), both missing `_BitInt` handling (covered by their own reports).
+
+**Tried.**  `t01_base.c`, `t02_not_and_cond.c`, `t08_cov_misc.c`, `t12_cov_ll.c` (38 of 39 lines covered; only defensive `!objsize_ab_watch || !l` at line 1859 unreached because `block.c` guards callers on `objsize_ab_watch`). `t06_narrow_wrap.c` (`o0`), `t09_step_branch.c` (`o0`), `t13_nested_sizeof_miss.c` (`o0`).
+
+**Open.**  `n == LLONG_MIN` at line 1879 (`l->max = n - 1` signed overflow UB in the compiler) was identified by inspection and not run under an ASan/UBSan-instrumented `armv8m-tcc`.
 
 ## `objsize_for_end`
 
@@ -967,43 +971,49 @@
 
 ## `objsize_ab_op`
 
-- hash: 1d2b30be96
+- hash: 4b7065807e
 - status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: objsize-ab-op-recursive-gen-op-clobbers-pending.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Records the operands and result of the last `+` and, in the condition phase, of the last comparison.
+**Says.**  Captures the operands and result of comparison ops in `AB_COND` (`l->cmp_*`) and `+` ops (`ab_add`) across `gen_op_impl()`.
+
 **Needs.**
-1. a, b, result belong to the same op (pending_op match, 1924)
-2. only the latest op is kept (consumers check sv_same with the result)
+1. `gen_op_impl()` does not clobber the outer call's `pending_op`, `a`, `b`, `inc_vr` via recursive `gen_op()` calls.
+2. Unevaluated (`nocode_wanted`) expressions do not pollute `l->cmp_*` or `ab_add`.
+
 **Checked by.**
-1. 1924
-2. callers: objsize_for_phase 1835, subscript_begin 1984
-**Tried.**  p1.c to p4.c ran it; nothing wrong in it.
-**Open.**  nothing
+1. NOTHING (uses a single `static` state -> `objsize-ab-op-recursive-gen-op-clobbers-pending.md`).
+2. NOTHING (no `nocode_wanted` guard at line 1948; `0 && ...` leaves `VT_CONST` on `vtop` for `cmp_res`, and `ab_add` is reset at phase transitions).
+
+**Tried.**  `t01_base.c`, `t08_cov_misc.c` (18 of 19 lines covered; only line 1949 `!l` unreached when `objsize_ab_watch` is balanced). `t14_bitint_op_clobber.c` (`o0`: `signed _BitInt(12)` cast in `TOK_LE` calls `gen_op(TOK_SHL)` and drops `cmp_res`).
+
+**Open.**  Nothing.
 
 ## `objsize_ab_store`
 
-- hash: 89265e0130
+- hash: bc32eaec95
 - status: draft
-- report: ab-loop-step-any-temp.md, ab-loop-init-cap-stale-start.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: objsize-ab-store-ignores-cond-phase.md, objsize-ab-store-records-nocode-wanted-stores.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Records init stores, validates the single `i = x + 1` step, counts body stores of i.
+**Says.**  Records constant initializers in `AB_INIT`, checks for a single `+ 1` increment in `AB_STEP`, and counts body stores to `l->ivr` in `AB_BODY` for watched loops.
+
 **Needs.**
-1. all init stores are recorded
-2. a step is i = i + 1 exactly: the addend is i's own value
-3. exactly one step store
-4. stores to ivr in the body are counted
+1. Only executed stores (`!nocode_wanted`) are recorded.
+2. Stores to the loop variable in `AB_COND` are also tracked/invalidated, not silently ignored.
+3. For nested loops, `AB_BODY` stores to an outer loop's `ivr` still increment `l->nstores`.
+
 **Checked by.**
-1. NOTHING: ninit < 4 (1944), the 5th is dropped silently
-2. NOTHING: any TEMP vreg accepted (1964)
-3. 1963 (!step_ok)
-4. 1966
-**Tried.**  1: out/p3.c; 2: out/p1.c (i = i*2+1); both false warnings at -O0.
-**Open.**  nothing
+1. NOTHING (no `nocode_wanted` check -> `objsize-ab-store-records-nocode-wanted-stores.md`).
+2. NOTHING (`AB_COND` is skipped -> `objsize-ab-store-ignores-cond-phase.md`).
+3. Lines 1980, 1982, 1996, 2011 (`l == ab_top` guards `AB_INIT`/`AB_STEP`, while `AB_BODY` runs for any enclosing `l`).
+
+**Tried.**  `t08_cov_misc.c` (26 of 26 lines covered, `same`). `t03_cond_store.c` (`o0`), `t15_step_nocode.c` (`o0`), `t16_warray_bounds_2.c` (`o0`), `t18_lvl2_fp.c` (`o0`).
+
+**Open.**  Nothing.
 
 ## `objsize_ab_subscript_begin`
 
@@ -1044,23 +1054,25 @@
 
 - hash: b20b7dfca6
 - status: draft
-- report: vla-sizeof-addr-taken-lost.md, dead-var-store-drops-assignment-used-as-store-address.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Marks a local pointer variable possibly_written when its address is taken, unless in an unevaluated context.
+**Says.**  Marks a tracked local pointer variable `s` as `possibly_written = 1` when its address is taken outside an unevaluated operand (`!NOEVAL_WANTED`).
 
 **Needs.**
-1. the call happens for every evaluated `&p` of a local pointer
-2. NOEVAL_WANTED is true only when the code really is not run
+1. Every `&v` on a tracked local pointer variable calls `objsize_addr_taken(v->sym)`.
+2. `os_local_ptr(s)` matches the exact set of variables tracked by `objsize_store` and `objsize_ident`.
+3. Unevaluated operands (`sizeof(&p)`) do not poison `s`.
 
 **Checked by.**
-1: unary.c: unary_take_address line 135-137 (caller condition).
-2: objsize.c:336 trusts NOEVAL_WANTED; NOTHING checks that a VLA bound in sizeof, which does run, is not NOEVAL.
+1. `expr/unary.c:135-137` calls `objsize_addr_taken(vtop->sym)` when `VT_LVAL`, `VT_LOCAL`, `VT_PTR`.
+2. `objsize.c:336` uses `os_local_ptr(s)`, matching `objsize_store` (`objsize.c:298`) and `objsize_ident` (`objsize.c:368`).
+3. `objsize.c:336` checks `!NOEVAL_WANTED`.
 
-**Tried.**  out/t5.c: `&p` inside `sizeof(int[(*(pp=&p)=b,n)])`: hit (O1/O2/Os read old p; dead_var_store). out/t1.c same shape, irexec. `&p` outside sizeof (t3, t4): same. Verification (Opus): out/t6.c, `*(pp = &p) = b;` as a plain statement with no sizeof and no VLA, gives the same hit, and TCC_DISABLE_PASS=dead_var_store fixes t5 and t6 at -O1/-O2/-Os: the fault is in tcc_ir_opt_dead_var_store_elim (opt/flat/memory/var_store_elim.c), which drops `V1 <-- &V0` because the store `V1***DEREF*** <-- T0` is not counted as a read of V1. Not this function.
+**Tried.**  `out/t10_objsize.c` (4/4 lines, `__builtin_object_size` after `&q` passed to helper, `same`).
 
-**Open.**  Whether NOEVAL_WANTED is false while a VLA bound inside sizeof is parsed (condition 2) is not checked; the t5 hit does not depend on it.
+**Open.**  nothing.
 
 ## `objsize_label`
 
@@ -1425,3 +1437,93 @@ arguments, for -Wformat-overflow / -Wformat-truncation; 0 when it cannot say.
 - out/a1.c, b1.c, c2.c: the hosts disagree (gcc and clang give different __builtin_object_size answers for members, pointers and flexible arrays), no verdict. out/c1.c: rejected (clang refuses an alias with a size of its own).
 
 **Open.**  Weak: the heap (622-634), late-offset (646-650), ELF-size (654-655), VLA (670-674) and frame-pointer (677-704) branches did not run in a judged program; the hosts' own disagreement on types 1/3 leaves little a judge can decide. Card written in verification (the Sonnet session stopped at its spend limit).
+
+## `objsize_call_begin`
+
+- hash: c5141891a5
+- status: draft
+- report: alloc-mul-overflow-misses-module-libc.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Creates an `ObjCall` descriptor for a direct call to `fsym` when `fsym` is a known alloc/dealloc/string/format library function or carries alloc/dealloc attributes or a pending deprecated warning.
+
+**Needs.**
+1. `fsym` is a non-NULL `VT_FUNC` symbol and `reverse_funcargs` is off.
+2. Static functions and `-fno-builtin` (`NO_BUILTIN_ALL`) do not match by-name library entries `obj_fn_named(name)`.
+3. Attribute facts (`alloc_size`, `malloc`, `dealloc`) and `obj_fn_named` entries merge cleanly without losing `dealloc_tok` or `kind`.
+4. `fsym->asm_label` / yasc module libc imports are handled consistently.
+
+**Checked by.**
+1. `objsize.c:1009-1010`.
+2. `objsize.c:1018` checks `!(fsym->type.t & VT_STATIC) && !(tcc_state->no_builtin_funcs & NO_BUILTIN_ALL)`.
+3. `objsize.c:1034-1061`.
+4. NOTHING for yasc module libc (open report `alloc-mul-overflow-misses-module-libc.md`) or `fsym->asm_label`.
+
+**Tried.**  `out/t17_objsize_alloc.c` (42/45 lines, `alloc_size(1, 2)` + `malloc(my_free, 1)`, `same`), `out/t18_objsize_diag.c` (39/45 lines, `-Wstringop-overflow`, `-Wfree-nonheap-object`, `-Wmismatched-dealloc`, `same`), `out/t19_objsize_rev.c` (line 1010 `-freverse-funcargs`, `same`), `out/t24_objsize_static.c` (static `malloc_user`, `same`). Note: `t17_objsize_alloc.c` with two runtime size args initially printed `-1` vs host `28` (a known scope limit of `objsize_call_end`, not `objsize_call_begin`).
+
+**Open.**  Line 1030 (`dep_line` deprecated `sprintf` path) not run; `asm_label` on `malloc`/`free` not tested.
+
+## `ab_in_type`
+
+- hash: 2cfa7c4108
+- status: draft
+- report: ab-in-type-ignores-bitint-width.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns `v` converted to the value range of integer type `t` (masked and, for signed types, sign-extended).
+
+**Needs.**
+1. `t` has an integer basic type (`VT_BYTE`, `VT_SHORT`, `VT_INT`, `VT_LLONG`).
+2. `bits` matches the actual value width of `t` (including `IS_BITINT(t)` widths, not just the storage container `bt`).
+3. Shift `1LL << bits` and `bits - 1` stay defined for `bits < 64` (8, 16, 32).
+
+**Checked by.**
+1. `objsize_for_phase` via `ab_int_local` (`VT_BOOL` excluded at line 1891, bitfields excluded at line 1797).
+2. NOTHING (only checks `bt`, missing `IS_BITINT(t)` -> `ab-in-type-ignores-bitint-width.md`).
+3. Line 1814 returns early for `bits == 64`; `bits` is otherwise 8, 16, or 32.
+
+**Tried.**  `t01_base.c` (`same`), `t12_cov_ll.c` (`same`, covers line 1815), `t04_narrow_bitint.c` (`o0`: `unsigned _BitInt(4) i = 20` misses out-of-bounds warning).
+
+**Open.**  Nothing.
+
+## `ab_cmp_unsigned`
+
+- hash: adda13584d
+- status: draft
+- report: ab-cmp-unsigned-ignores-bitint-rank.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns nonzero iff the C usual arithmetic conversions of integer comparison operands `a` and `b` yield an unsigned comparison.
+
+**Needs.**
+1. Both `a` and `b` are integer types without `VT_BITFIELD`.
+2. Rank and signedness follow C usual arithmetic conversions (`compare.c:combine_types`), including `IS_BITINT` width ranking and 32-bit `long` vs 64-bit `long long` on ARMv8-M.
+
+**Checked by.**
+1. `objsize_for_phase` lines 1868-1870 (`ab_int_local` and `ab_const` guarantee integer non-bitfield operands).
+2. NOTHING (`IS_BITINT` width/rank ignored -> `ab-cmp-unsigned-ignores-bitint-rank.md`; standard integer widths match 32-bit ARM).
+
+**Tried.**  `t01_base.c` (`same`), `t12_cov_ll.c` (`same`, covers line 1829), `t07_bitint_cmp.c` (`o0`: `int` vs `unsigned _BitInt(20)` misclassified as unsigned, missing warning).
+
+**Open.**  Nothing.
+
+## `objsize_ab_inc`
+
+- hash: 67800ebfb2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Records `lv->vr` in `ab_inc_vr` (or `-1`) right before `inc()` executes `gen_op('+')` for a postfix `++`/`--`.
+
+**Needs.**  None beyond the types (`ab_int_local(lv)` guards `lv->vr`, and `objsize_ab_op` resets `ab_inc_vr = -1`).
+
+**Checked by.**  Line 1836 (`ab_int_local(lv)`), `op.c:934` -> `objsize_ab_op` line 1959.
+
+**Tried.**  `t01_base.c`, `t08_cov_misc.c` (3 of 3 lines covered, `same`).
+
+**Open.**  Nothing.

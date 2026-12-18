@@ -39,3 +39,31 @@
 4. SAR/SHR shapes (a3.c unclean, b2.c, g2.c): same; edge constants 0x7fffffff/0x80000000/0xffffffff in g2.c: same.
 
 **Open.**  Lines 157-178 and 259-270 (STORE-defined VAR) are never reached by programs I could write, so condition 7 is neither broken nor proven; the VAR def-census 158-178 ignores non-STORE writers, which is only harmless while that path is unreachable. Condition 3 (def_idx = last def, not reaching def) is a latent hole: needs a multi-def temp whose last def is ZEXT/AND/SHR. Weak: no hit; most of the narrowing branch ran only via simple shapes.
+
+## `cn64_hi_is_zero`
+
+- hash: 7231f223b4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 2 (and `*imm_out`) if `op` is a 32-bit-range immediate, 1 if `op` is a non-lval `TEMP` or single-def non-escaped `VAR` defined by `ZEXT`, `SHR >= 32` of an `INT64`, or `AND` with a `>= 0`/high-zero mask, else 0.
+
+**Needs.**
+1. If `op` is immediate, `(uint64_t)irop_get_imm64_ex(ir, op) >> 32 == 0` (note `IMM32` negative values sign-extend so `>> 32 != 0`).
+2. Otherwise `op` must directly read the vreg's value (`irop_dest_defines_vreg(op)`, not a deref/symref/llocal), and `vr >= 0`.
+3. If `vr` is a `TEMP`: `def_idx[pos]` must be the ONLY definition of `vr` and must precede the `CMP` (not be from a later instruction or another branch).
+4. If `vr` is a `VAR`: `vr` must have a single definition before the `CMP`, must not have its address taken (`LEA`) or be modified via a nested-function static chain or `volatile` storage, and narrowing `CMP` must not drop a 64-bit `volatile` access.
+5. `qd` (`ZEXT`, `SHR >= 32` on `INT64`, or `AND` with zero-hi-word immediate) must guarantee bits 32..63 of `qd`'s destination are zero.
+
+**Checked by.**
+1. `cmp_narrow_64.c:26-34`.
+2. `cmp_narrow_64.c:42-47`.
+3. `cmp_narrow_64.c:50-55` reads `def_idx[pos]`. **NOTHING** in `cn64_hi_is_zero` or `tcc_ir_opt_cmp_narrow_64` (`cmp_narrow_64.c:195-200`) checks `tcc_ir_vreg_has_single_def` or `di < cmp_idx` for `TEMP` (unlike `VAR`, which checks both `single_def` and `var_unsure`).
+4. `cmp_narrow_64.c:61-73` checks `tcc_ir_vreg_has_single_def` and `TCCIR_OP_LEA`. **NOTHING** checks `di < cmp_idx`, `tcc_ir_frame_shared_with_nested(ir)`, or `volatile`.
+5. `cmp_narrow_64.c:78-102`.
+
+**Tried.**  `out/cn64_multidef_temp.c`, `out/cn64_direct_temp.c`, `out/cn64_hit_test.c`, `out/cn64_extra_cases.c`, `out/cn64_nested_capture.c`, `out/volatile_cmp_test.c` (`same`, covering 39+32+35 lines of 48): ternary merge `TEMP`s emit `ASSIGN` at the join rather than `ZEXT`/`SHR`/`AND` directly, nested-captured `VAR`s are accessed via `LOAD`/frame slots, and `volatile` `VAR` kept `ldrd` in disassembly.
+
+**Open.**  `TEMP` missing single-def / `di < cmp_idx` check is latent unless an earlier pass produces a multi-def `TEMP` whose last def is `ZEXT`/`SHR`/`AND`.

@@ -4,7 +4,7 @@ Every yasc file records the error names it uses ({u16 value, u8 flags, u8
 len, name}); the linker reads all of them: one name with two values, or two
 names with one value where a value came from a hash, is an error.  Explicit
 aliases (`FileNotFound = ENOENT`) are fine.  error_name() is in
-yasc_error_name.c (test_qemu.py).  docs/plans/yasc_errors.md.
+yasc_error_name.c (test_qemu.py).  docs/yasc/errors.md.
 """
 
 import shutil

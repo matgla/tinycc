@@ -46,3 +46,27 @@
 - Whether a store removed before an endless loop is acceptable (an interrupt handler or another thread reading it) was not judged: the judge cannot see it.
 - Why `__typeof__(spin) other; other();` (direct call, t7/t10) is not hit while the pointer forms are: not traced; presumably the sym's type is replaced by its own definition's type, or the call reads the Sym differently.
 - Backend side of the collapsed function (prologue of a function with stack arguments, big frames, variadic functions) was not examined; `mov r4, r0` stays in front of the `b .` in s4 at -O2, harmless.
+
+## `nc_jump_exits`
+
+- hash: 5f3e15e130
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if jump target `jt`, after skipping `NOP`s, lands past the last live instruction `last_idx` (or `>= n`), meaning that edge can reach the epilogue.
+
+**Needs.**
+1. `jt >= 0` so `ir->compact_instructions[t]` does not index negatively.
+2. `n == ir->next_instruction_index` and `last_idx` is the index of the last non-`NOP` instruction.
+3. Caller applies `nc_jump_exits` to every control-flow target (including `SWITCH_TABLE` entries and `default_target`).
+
+**Checked by.**
+1. Caller `tcc_ir_opt_noreturn_collapse` (`noreturn_collapse.c:156, 169`) checks `jt < 0` before calling.
+2. Caller `noreturn_collapse.c:35, 139-147`.
+3. NOTHING in `nc_jump_exits`; caller `tcc_ir_opt_noreturn_collapse` omits `SWITCH_TABLE` / `SWITCH_LOAD` (covered by open report `noreturn-collapse-ignores-switch-table-exit.md`).
+
+**Tried.**  `out/p09_trap_and_nc.c` (4/5 lines covered, `same`).
+
+**Open.**  Nothing beyond `noreturn-collapse-ignores-switch-table-exit.md` in its caller.

@@ -1101,10 +1101,108 @@ static int ld_parse_output_section_contents(LDParser *p, LDOutputSection *os)
   return 0;
 }
 
-static int ld_parse_sections(LDParser *p)
+static int ld_parse_output_section_def(LDParser *p, const char *name, int set_align_one)
 {
   TCCState *s1 = p->s1;
-  LDOutputSection *os;
+  if (p->ld->nb_output_sections >= LD_MAX_OUTPUT_SECTIONS)
+    return tcc_error_noabort("too many output sections");
+
+  LDOutputSection *os = &p->ld->output_sections[p->ld->nb_output_sections];
+  pstrcpy(os->name, sizeof(os->name), name);
+  os->memory_region_idx = -1;
+  os->load_memory_region_idx = -1;
+  os->phdr_idx = -1;
+  if (set_align_one)
+    os->align = 1;
+  os->current_offset = 0;
+  p->ld->current_section_idx = p->ld->nb_output_sections;
+
+  if (p->tok == LDTOK_NUM)
+  {
+    os->address = p->tok_num;
+    os->has_address = 1;
+    ld_next_token(p);
+  }
+
+  /* Section type flags: (NOLOAD) is kept -- its inputs get no file contents -- (COPY), (INFO), ... are skipped. */
+  if (p->tok == '(')
+  {
+    ld_next_token(p);
+    if (p->tok == LDTOK_NAME && !strcmp(p->tok_buf, "NOLOAD"))
+      os->noload = 1;
+    while (p->tok != ')' && p->tok != LDTOK_EOF)
+      ld_next_token(p);
+    if (p->tok == ')')
+      ld_next_token(p);
+  }
+
+  if (p->tok == ':')
+    ld_next_token(p);
+  if (ld_parse_header_at(p, os))
+    return -1;
+
+  os->start_lc = p->ld->location_counter;
+
+  if (p->tok == '{')
+  {
+    ld_next_token(p);
+    ld_parse_output_section_contents(p, os);
+    ld_expect(p, '}');
+  }
+
+  /* Suffix clauses (> region, AT > load region, :phdr) may appear in any order. */
+  for (;;)
+  {
+    if (p->tok == '>')
+    {
+      ld_next_token(p);
+      if (p->tok == LDTOK_NAME)
+      {
+        os->memory_region_idx = ld_script_find_memory_region(p->ld, p->tok_buf);
+        ld_next_token(p);
+      }
+    }
+    else if (p->tok == ':')
+    {
+      ld_next_token(p);
+      if (p->tok == LDTOK_NAME)
+      {
+        for (int i = 0; i < p->ld->nb_phdrs; i++)
+        {
+          if (!strcmp(p->ld->phdrs[i].name, p->tok_buf))
+          {
+            os->phdr_idx = i;
+            break;
+          }
+        }
+        ld_next_token(p);
+      }
+    }
+    else if (p->tok == LDTOK_NAME && !strcmp(p->tok_buf, "AT"))
+    {
+      ld_next_token(p);
+      if (p->tok == '>')
+      {
+        ld_next_token(p);
+        if (p->tok == LDTOK_NAME)
+        {
+          os->load_memory_region_idx = ld_script_find_memory_region(p->ld, p->tok_buf);
+          ld_next_token(p);
+        }
+      }
+    }
+    else
+    {
+      break;
+    }
+  }
+
+  p->ld->nb_output_sections++;
+  return 0;
+}
+
+static int ld_parse_sections(LDParser *p)
+{
   ld_next_token(p); /* skip 'SECTIONS' */
   if (ld_expect(p, '{'))
     return -1;
@@ -1127,132 +1225,12 @@ static int ld_parse_sections(LDParser *p)
       }
 
       /* Output section definition starting with . */
-      if (p->ld->nb_output_sections >= LD_MAX_OUTPUT_SECTIONS)
-      {
-        return tcc_error_noabort("too many output sections");
-      }
-      os = &p->ld->output_sections[p->ld->nb_output_sections];
-      os->name[0] = '.';
-      pstrcpy(os->name + 1, sizeof(os->name) - 1, p->tok_buf);
-      os->memory_region_idx = -1;
-      os->load_memory_region_idx = -1;
-      os->phdr_idx = -1;
-      os->align = 1;
-      p->ld->current_section_idx = p->ld->nb_output_sections;
+      char sec_name[128];
+      sec_name[0] = '.';
+      pstrcpy(sec_name + 1, sizeof(sec_name) - 1, p->tok_buf);
       ld_next_token(p);
-
-      /* Optional address */
-      if (p->tok == LDTOK_NUM)
-      {
-        os->address = p->tok_num;
-        os->has_address = 1;
-        ld_next_token(p);
-      }
-
-      /* Section type flags: (NOLOAD) is kept -- its inputs get no file
-
-
-         contents -- (COPY), (INFO), ... are skipped. */
-
-
-      if (p->tok == '(')
-
-
-      {
-
-
-        ld_next_token(p);
-
-
-        if (p->tok == LDTOK_NAME && !strcmp(p->tok_buf, "NOLOAD"))
-
-
-          os->noload = 1;
-
-
-        while (p->tok != ')' && p->tok != LDTOK_EOF)
-
-
-          ld_next_token(p);
-
-
-        if (p->tok == ')')
-
-
-          ld_next_token(p);
-
-
-      }
-
-      /* Section content in braces */
-      if (p->tok == ':')
-      {
-        ld_next_token(p);
-      }
-      if (ld_parse_header_at(p, os))
+      if (ld_parse_output_section_def(p, sec_name, 1))
         return -1;
-
-      /* Track section start for relative offset calculation */
-      os->current_offset = 0;
-      os->start_lc = p->ld->location_counter;
-
-      if (p->tok == '{')
-      {
-        ld_next_token(p);
-        ld_parse_output_section_contents(p, os);
-        ld_expect(p, '}');
-      }
-
-      /* Suffix clauses -- memory region (> R), load region (AT > R), and
-         program header (:PHDR) -- may appear in any order.  GNU-ld scripts
-         conventionally write "> R AT > LMA :PHDR" (AT before the phdr tag),
-         so parse them in a loop instead of once each in a fixed order, which
-         silently dropped a :PHDR that followed AT. */
-      for (;;)
-      {
-        if (p->tok == '>')
-        {
-          ld_next_token(p);
-          if (p->tok == LDTOK_NAME)
-          {
-            os->memory_region_idx = ld_script_find_memory_region(p->ld, p->tok_buf);
-            ld_next_token(p);
-          }
-        }
-        else if (p->tok == ':')
-        {
-          ld_next_token(p);
-          if (p->tok == LDTOK_NAME)
-          {
-            for (int i = 0; i < p->ld->nb_phdrs; i++)
-            {
-              if (!strcmp(p->ld->phdrs[i].name, p->tok_buf))
-              {
-                os->phdr_idx = i;
-                break;
-              }
-            }
-            ld_next_token(p);
-          }
-        }
-        else if (p->tok == LDTOK_NAME && !strcmp(p->tok_buf, "AT"))
-        {
-          ld_next_token(p);
-          if (p->tok == '>')
-          {
-            ld_next_token(p);
-            if (p->tok == LDTOK_NAME)
-            {
-              os->load_memory_region_idx = ld_script_find_memory_region(p->ld, p->tok_buf);
-              ld_next_token(p);
-            }
-          }
-        }
-        else
-          break;
-      }
-
-      p->ld->nb_output_sections++;
     }
     else if (p->tok == LDTOK_NAME)
     {
@@ -1279,122 +1257,8 @@ static int ld_parse_sections(LDParser *p)
       }
       else if (p->tok == ':' || p->tok == '{' || p->tok == LDTOK_NUM || p->tok == '(')
       {
-        /* Output section */
-        if (p->ld->nb_output_sections >= LD_MAX_OUTPUT_SECTIONS)
-        {
-          return tcc_error_noabort("too many output sections");
-        }
-        os = &p->ld->output_sections[p->ld->nb_output_sections];
-        pstrcpy(os->name, sizeof(os->name), name);
-        os->memory_region_idx = -1;
-        os->load_memory_region_idx = -1;
-        os->phdr_idx = -1;
-        os->current_offset = 0;
-        p->ld->current_section_idx = p->ld->nb_output_sections;
-
-        if (p->tok == LDTOK_NUM)
-        {
-          os->address = p->tok_num;
-          os->has_address = 1;
-          ld_next_token(p);
-        }
-
-        /* Section type flags: (NOLOAD) is kept -- its inputs get no file
-
-
-           contents -- (COPY), (INFO), ... are skipped. */
-
-
-        if (p->tok == '(')
-
-
-        {
-
-
-          ld_next_token(p);
-
-
-          if (p->tok == LDTOK_NAME && !strcmp(p->tok_buf, "NOLOAD"))
-
-
-            os->noload = 1;
-
-
-          while (p->tok != ')' && p->tok != LDTOK_EOF)
-
-
-            ld_next_token(p);
-
-
-          if (p->tok == ')')
-
-
-            ld_next_token(p);
-
-
-        }
-
-        if (p->tok == ':')
-          ld_next_token(p);
-        if (ld_parse_header_at(p, os))
+        if (ld_parse_output_section_def(p, name, 0))
           return -1;
-
-        os->start_lc = p->ld->location_counter;
-
-        if (p->tok == '{')
-        {
-          ld_next_token(p);
-          ld_parse_output_section_contents(p, os);
-          ld_expect(p, '}');
-        }
-
-        /* Suffix clauses (> region, AT > load region, :phdr) in any order --
-           see the matching loop in the dotted-section branch above. */
-        for (;;)
-        {
-          if (p->tok == '>')
-          {
-            ld_next_token(p);
-            if (p->tok == LDTOK_NAME)
-            {
-              os->memory_region_idx = ld_script_find_memory_region(p->ld, p->tok_buf);
-              ld_next_token(p);
-            }
-          }
-          else if (p->tok == ':')
-          {
-            ld_next_token(p);
-            if (p->tok == LDTOK_NAME)
-            {
-              for (int i = 0; i < p->ld->nb_phdrs; i++)
-              {
-                if (!strcmp(p->ld->phdrs[i].name, p->tok_buf))
-                {
-                  os->phdr_idx = i;
-                  break;
-                }
-              }
-              ld_next_token(p);
-            }
-          }
-          else if (p->tok == LDTOK_NAME && !strcmp(p->tok_buf, "AT"))
-          {
-            ld_next_token(p);
-            if (p->tok == '>')
-            {
-              ld_next_token(p);
-              if (p->tok == LDTOK_NAME)
-              {
-                os->load_memory_region_idx = ld_script_find_memory_region(p->ld, p->tok_buf);
-                ld_next_token(p);
-              }
-            }
-          }
-          else
-            break;
-        }
-
-        p->ld->nb_output_sections++;
       }
     }
     else

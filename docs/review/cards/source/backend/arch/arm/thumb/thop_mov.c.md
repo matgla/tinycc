@@ -137,3 +137,21 @@
 **Tried.**  n/a
 
 **Open.**  nothing
+
+## `th_movw`
+
+- hash: 7d6c5e9428
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Trivial table-driven wrapper calling `thop_emit_table(&TH_MOVW, ...)` to emit a 32-bit `MOVW Rd, #imm16` (used for `:lower16:` relocations).
+
+**Needs.** None beyond the types.
+
+**Checked by.** `thop_mov.c:108`.
+
+**Tried.** Exercised in `out/t21_movw_and_lda_stl.c` (`same`, 2/2 lines).
+
+**Open.** Nothing.

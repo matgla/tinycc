@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -378,6 +388,15 @@ static int sl_fwd_addr_alias(const SlFwdDeadStore *d, IROperand op)
   if (irop_is_local(op) && !op.is_lval && !irop_is_llocal(op) && irop_get_sym_ex(ir, op) == d->sym)
   {
     int64_t base_off = irop_get_imm64_ex(ir, op);
+    if (d->sym)
+      return 1;
+    int obj_lo, obj_hi;
+    if (tcc_ir_frame_object_at(ir, (int)base_off, &obj_lo, &obj_hi) &&
+        d->off + d->store_w > obj_lo && d->off < obj_hi)
+      return 1;
+    if (base_off > INT_MIN && tcc_ir_frame_object_at(ir, (int)(base_off - 1), &obj_lo, &obj_hi) &&
+        d->off + d->store_w > obj_lo && d->off < obj_hi)
+      return 1;
     if (base_off <= d->off && (d->off - base_off) < 1024)
       return 1;
   }

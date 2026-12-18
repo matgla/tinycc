@@ -4,44 +4,24 @@
 
 - hash: b8dc11e47d
 - status: draft
-- report: string-calls-redirects-user-function.md, string-calls-drops-asm-label.md, frontend-string-redirect-ignores-asm-label.md, frontend-string-redirect-takes-user-function.md, string-calls-ignores-asm-label.md, string-calls-redirects-user-posix-named-functions.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
+- report: string-calls-ignores-asm-label.md, string-calls-redirects-user-posix-named-functions.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Retargets calls to string builtins to `__tcc_*` helpers, and turns `memcmp(a,b,1)` with a used result into `__tcc_memcmp1(a,b)`.
+**Says.**  Redirects calls to recognized string/memory library builtins (`strlen`, `memmove`, `bcopy`, ..., `strcmp`, `strncmp`) to their `__tcc_*` runtime helpers, and specializes `memcmp(a, b, 1)` to two-argument `__tcc_memcmp1(a, b)`.
 
 **Needs.**
-1. The callee is the library function, not the program's own function of that name.
-2. The declaration has no asm label naming another symbol.
-3. The call's argument count and types match the helper's.
-4. The call operand is the function itself, not a variable holding a function pointer.
-5. Each helper exists in the runtime and behaves as the library function does.
-6. For memcmp1: the third argument equals 1 on every path to the call.
-7. For memcmp1: the result type is int, and removing the third argument loses no side effect.
-8. Rewriting the symref pool entry changes this call only.
-9. The parameter removal, callee change and argc change happen together or not at all.
+1. `callee` is actually the standard C/POSIX library function (not a user-defined function with a different prototype, and not renamed via an asm label).
+2. For `memcmp(a, b, n)` when `n == 1`, `arg2` reliably evaluates to `1` on every path to `i` and has no `volatile` side-effect dropped by NOPing `FUNCPARAMVAL` 2; `change_callee_sym` succeeds before `arg2` is NOPed, and `argc` is 3.
+3. For `STRBI_STRNCMP`, `change_callee_sym(..., "__tcc_strncmp", VT_INT)` produces a compatible call ABI (`FUNC_OLD` returning `VT_INT`).
 
 **Checked by.**
-1. Partly: line 43 (`purity.c: ir_opt_sym_is_library_helper`: static, inline, defined `__`); a later or external definition: NOTHING (report).
-2. NOTHING (report).
-3. NOTHING (covered by the first report; a wrong count for a reserved name is not a valid program). Line 88 only requires that argument 2 exists.
-4. NOTHING in the function (line 39 takes any symref); the frontend loads the pointer first.
-5. NOTHING in the function; `lib/arm_string.S` / `lib/builtin.c` (names found by grep, bodies not read).
-6. Lines 88-91, `const_eval.c: ir_opt_eval_const_u64` (open report eval-const-u64-address-taken-after-use.md).
-7. Line 79 and line 94 (VT_INT); arguments are evaluated before FUNCPARAM.
-8. NOTHING in the function; `tccir_operand.c: tcc_ir_pool_add_symref` does not deduplicate, but a copied operand would share the entry.
-9. NOTHING: line 93 drops the parameter before line 94 can fail (out of symbols only).
+1. `const_string_calls.c:43-44` uses `ir_opt_helper_table_name(callee)` (`purity.c:81-108`), which misses asm labels (`string-calls-ignores-asm-label.md`) and user POSIX-named functions with incompatible prototypes (`string-calls-redirects-user-posix-named-functions.md`).
+2. `const_string_calls.c:88-96` uses `ir_opt_eval_const_u64` (which rejects `volatile` vars, `const_eval.c:118`, though `eval-const-u64-address-taken-after-use.md` is open for loop-carried address-taken vars); `ir_opt_nop_call_param(ir, i, 2)` runs before checking `!change_callee_sym(...)` (`93-94`).
+3. `const_string_calls.c:103` calls `change_callee_sym` (`FUNC_OLD` `VT_INT`); `t18_memcmp1.c` verified `strncmp` ABI matches on ARMv8-M.
 
 **Tried.**
-- 4: `int (*mempcpy)(int,int)` global pointer, objdump at -O0/-O1: still an indirect call (clang rejects the program, so not judged).
-- 4: same with `index`: branches to `__tcc_strchr` at -O1; the frontend redirects that name by arity, so not attributed to this pass.
-- 5: strlen, strcmp, strncmp, memcmp1 on runtime strings (memc2.c): same.
-- 8: two memcmp calls plus strcmp's address taken (shared.c): same. Inlined memcmp with n = 1, k, 2 (inl.c): same.
-- 8: memcmp in a 3-trip loop (unr.c): same, but the memcmp1 lines did not run, so it proves nothing about copied operands.
-- 6: n assigned in two branches (tern.c): same.
-- 9: not run (needs symbol exhaustion).
-- o0 asm2.c, asmlab.c (strcmp with asm label `my_cmp`): -O0 and -O1 print `-1`, hosts `195`; the frontend redirect, not this pass: frontend-string-redirect-ignores-asm-label.md.
-- o0 idx.c, stp.c (own `index(int,int)` / `stpcpy(int,int)`): -O0 and -O1 wrong (`0`, `32`); the frontend redirect, not this pass: frontend-string-redirect-takes-user-function.md.
+- `out/t16_str_sim.c` (same; 32/49 lines) and `out/t18_memcmp1.c` (same; 35/49 lines, covering `memcmp(a,b,1)`, `memcmp(a,b,2)`, `strncmp`, `bcopy`, and `volatile size_t n = 1` not folded).
 
-**Open.**  The helper bodies were not compared with the library. Whether any earlier pass copies a call so that two share one symref entry.
-
+**Open.**
+- `ir_opt_nop_call_param` before `change_callee_sym` check (`93-95`) is only reachable on OOM (`sym_push2` / `external_global_sym` failure).

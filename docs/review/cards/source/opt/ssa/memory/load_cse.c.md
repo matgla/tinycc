@@ -192,10 +192,10 @@ other in every case.
 
 ## `gload_process_block`
 
-- hash: 1da9b32c68
+- hash: 4110329a63
 - status: draft
 - report: none
-- by: claude-sonnet-5-5, 2026-12-03
+- by: Antigravity, 2026-12-18 (updated from claude-sonnet-5-5)
 - kind: rewrites
 
 **Says.**  Walks the dominator tree with a per-path table of known memory contents (global loads/stores, frame-slot stores, stores through TEMP
@@ -258,6 +258,7 @@ immediate of an earlier value; returns the number of rewrites.
 - lcse_join_filter_globals: only constructed diamonds/switches tried; the LCSE_JOIN_MAX_BLOCKS give-up path (1393, 1410) not reached.
 - 2026-12-04 (Claude Opus 5.5): body changed (93b9c5b67b -> 1da9b32c68) by 2bb900ba01: a STORE_INDEXED is tracked with the stored value's width, and an opaque stored value drops the overlapping entries (load-cse-wide-load-after-byte-store, closed); line 1847 still uses dest's width (see that note).
 - 2026-12-04 (Claude Opus 5.5): `const-local-table-ignores-store-indexed-base.md` closed: fixed by cedb0614be; its test 991_clt_store_indexed_base.c fails on the 12-03 base compiler (wt-base-20261203) at -O1/-O2/-Os and passes now at every level; the change covers the report's missing condition.
+- 2026-12-18 (Antigravity): scalar `gload_process_block` now skips `op.is_complex` operands and restricts `TCCIR_OP_FUNCPARAMVAL` forwarding to `IROP_BTYPE_INT32` (`load_cse.c:1651-1660`).
 
 ## `tvstore_track_imm`
 
@@ -467,52 +468,51 @@ b1, b4, b9, b13: same.
 
 - hash: dbf46d4fbb
 - status: draft
-- report: anon-union-member-not-marked-union.md
-- by: GLM-5.4 (low), 2026-12-05
+- report: struct-copy-int-chunks-marked-nonpointer-writes.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Answers whether a store leaves a tracked read alive: yes when the store's lvalue is marked as a write of a non-pointer scalar and the read as a read of a pointer object (C11 6.5p7: such a store cannot legally change it).
+**Says.**  Returns 1 if a tracked indirect pointer load `e` may survive a non-pointer scalar store (`store_nonptr && e->ptr_obj`) under strict aliasing (C11 6.5p7).
 
 **Needs.**
-1. The store's lvalue is marked only for a write of an object that is not a pointer, not `char`, not a bitfield.
-2. The read's lvalue is marked only for a read of a pointer object.
-3. Neither lvalue is a member of a union (reading another member than was written is legal).
+1. `store_nonptr` (`IROP_AUX_ALIAS_PTR` on store `dest`) is set only on true non-pointer scalar writes (never on struct-copy chunks, pointers, `char`, or union/anon-union members).
+2. `e->ptr_obj` (`IROP_AUX_ALIAS_PTR` on load `src1`/`base`) is set only on pointer-typed non-union object reads.
 
 **Checked by.**
-NOTHING in this file: both marks are set in `ir/gen/put.c` (`ir_put_lvalue_writes_nonpointer`, `ir_put_lvalue_reads_pointer`) and the function trusts them.
-NOTHING in this file: same.
-NOTHING: `put.c` tests `sv->union_member`, which the frontend does not set for a member of an anonymous union.
+1. `source/ir/gen/put.c:117-125, 138-139` (`ir_put_lvalue_writes_nonpointer`): sets `IROP_AUX_ALIAS_PTR` on struct-copy integer chunks (`struct-copy-int-chunks-marked-nonpointer-writes.md`) and misses designated initializers of anonymous union members (`anon-union-designator-store-not-marked-union.md`, latent).
+2. `source/ir/gen/put.c:111-115, 130-131` (`ir_put_lvalue_reads_pointer`) and `load_cse.c:2236, 2330` (both CSE'd reads must carry `ptr_obj`).
 
-**Tried.**
-b11: HIT. `s->p`, `s->i[0] = 5`, `s->p` with an anonymous union in a struct: -O1/-O2/-Os print 1, hosts and -O0 print 0 (`out/b11.c`, `out/anon_union_load_cse_direct.c`). The named-member form `fb` in b11 is right.
+**Tried.**  `out/iload_cover.c` (`same`, 2/2 lines, pointer load across non-aliasing `int` store and across `union` write); `out/iload_cover2.c` (`same`, `LOAD_INDEXED`). Did not re-test open report `struct-copy-int-chunks-marked-nonpointer-writes.md`.
 
-**Open.**  nothing
+**Open.**  `struct-copy-int-chunks-marked-nonpointer-writes.md` (and latent `anon-union-designator-store-not-marked-union.md`).
 
 ## `iload_kill_unplaced`
 
 - hash: a36ee6479e
 - status: draft
-- report: anon-union-member-not-marked-union.md
-- by: GLM-5.4 (low), 2026-12-05
+- report: struct-copy-int-chunks-marked-nonpointer-writes.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  On a store whose range cannot be checked, drops every tracked read except those `iload_spared` keeps.
+**Says.**  Drops every tracked entry in `st->iloads` that `iload_spared(e, store_nonptr)` does not spare when a store or pointer write has no placed target range.
 
 **Needs.**
-1. The removal loop visits the entry moved into the freed slot (it steps back).
-2. The store really may write any tracked address, so only the type fact may keep an entry.
-3. The type fact is right (see `iload_spared`).
+1. `store_nonptr` is `1` only when the store cannot overlap any non-union pointer load tracked in `st->iloads` (notably excluding untyped aggregate copy chunks and union stores).
+2. Any entry spared by `iload_spared(e, store_nonptr)` (`store_nonptr && e->is_ptr_read && !e->is_union_member`) truly aliases nothing the store writes.
+3. Removing an entry by swap-and-pop (`st->iloads[k] = st->iloads[--st->ilcount]; k--;`) re-examines the swapped-in tail entry and preserves lookup semantics for all callers.
+4. Every caller that writes outside placed stack/symbol ranges invokes `iload_kill_unplaced` (or a stronger kill) before keeping surviving `iloads` entries.
 
 **Checked by.**
-1. Lines 815-816.
-2. `load_cse.c: gload_process_block` (1764-1768, 2055-2056: only when `can_check` is 0 and no alias fact applies).
-3. NOTHING (same as `iload_spared` 3).
+1. `NOTHING` for aggregate copy chunks: callers (`source/opt/ssa/memory/load_cse.c:1759,2054,2073`) read `irop_access_alias_ptr(dest)` from `source/ir/gen/put.c`, which marks int-chunk struct copy stores as non-pointer writes (`struct-copy-int-chunks-marked-nonpointer-writes.md`). Direct and anonymous-union member `union_member` propagation in `source/frontend/gen/expr/unary.c:909,924-925,996-997` and `source/frontend/gen/decl/struct.c:32-72` holds (closed `anon-union-member-not-marked-union.md` verified fixed and dropped).
+2. `load_cse.c:813` delegates to `iload_spared(&st->iloads[k], store_nonptr)`, relying on condition 1 (`NOTHING` when `store_nonptr` is mis-set on aggregate copy chunks).
+3. `load_cse.c:812,815-816`: `k--` decrements `k` before the loop's `k++`, re-checking the element moved from `--st->ilcount`; `iloads` lookups match by entry key rather than array index.
+4. Callers `load_cse.c:1768`, `2054`, `2073` call `iload_kill_unplaced` on unplaced stores and non-`STORE` writes through `*T` (`has_dest`).
 
 **Tried.**
-b1, b3, b4, b9: same (stores through parameter and variable pointers).
-`out/anon_union_load_cse_direct.c`: HIT through line 813 (store `P0 <-- #5 STORE_INDEXED #4`, base a PARAM).
+- `out/p1.c` (`same`, 6/7 executable lines of `iload_kill_unplaced`, missing line `814`) and `out/p11.c` (`same`, `struct S { int *p; int x; }; *q = n` sparing `s->p`, 5/7 lines covering `814` and missing `815-816`) together cover all `7/7` executable lines (`812-816`). Matched open `struct-copy-int-chunks-marked-nonpointer-writes.md` for `NOTHING` #1/#2; did not build a separate trigger for that already-reported bug.
 
-**Open.**  nothing
+**Open.**
+- Latent hardening report `anon-union-designator-store-not-marked-union.md` remains open in `docs/bugs/`.
 
 ## `iload_remove_vr`
 
@@ -666,29 +666,37 @@ Not run by any program: the judge builds without `-fyasc-facts`, so `dc->yf` is 
 
 - hash: 44dfccfaf7
 - status: draft
-- report: anon-union-member-not-marked-union.md
-- by: GLM-5.4 (low), 2026-12-05
+- report: load-cse-store-indexed-width-from-base.md, struct-copy-int-chunks-marked-nonpointer-writes.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  On a store through a TEMP pointer whose byte range is known, drops every tracked read of another base, every read with a runtime index, and every read of the same base whose bytes overlap the store's.
+**Says.**  Drops every entry `e` in `st->iloads` not spared by `iload_spared` or `-fyasc-facts` (`tcc_ir_yf_alias_apart`) when `e` has a different base, a register index, or a constant byte range `[eo, eh)` overlapping `[store_lo, store_hi)`.
 
 **Needs.**
-1. The store's range is exact: `[0, size)` from the base for a STORE, `[idx << scale, + size)` for a STORE_INDEXED with a constant index.
-2. The entry's range is exact: offset `idx_imm << scale`, width `slot_btype_bytes`.
-3. A read of another base is dropped unless an alias fact holds them apart.
-4. A spared entry (line 935) is really not written by the store.
+1. Caller-supplied `[store_lo, store_hi)` covers the full byte range modified by the store (in particular using the stored value's width for `STORE_INDEXED`, not the 4-byte base pointer width).
+2. `store_nonptr` is `1` only when the store cannot alias any `is_ptr_read && !is_union_member` load spared by `iload_spared`.
+3. When `e->base_vr != store_base_vr && dc && dc->yf`, `tcc_ir_yf_alias_apart(dc->yf, e->base_vr, store_base_vr)` returns non-zero only if the two base pointers cannot alias.
+4. When `e->base_vr == store_base_vr` and `!iload_idx_is_reg(e)`, `eo = (int)e->idx_imm * (1 << e->scale)`, `eh = eo + slot_btype_bytes(e->btype)`, and `eo < store_hi && eh > store_lo` holds for every byte overlap without signed `int` overflow; otherwise `kill = 1`.
+5. Swap-and-pop (`load_cse.c:950-951`) does not skip inspecting any moved tail element.
 
 **Checked by.**
-1. `load_cse.c: gload_process_block` (1734-1750): size is `dest`'s btype. For a STORE_INDEXED that is the fused address type, a word, so a wider value's upper half is not in the range: NOT a bug in practice, a wider store is lowered as ADD + STORE or as member stores (p2, p3, p4, dumps only).
-2. Lines 944-946.
-3. Line 937-939 and 941.
-4. NOTHING (same as `iload_spared` 3).
+1. `NOTHING` in caller `load_cse.c:1735-1752`: `int store_btype = irop_get_btype(dest);` takes the `INT32` base pointer's 4-byte width even for 8-byte `INT64`/`FLOAT64` `STORE_INDEXED`, setting `store_hi = io + 4` instead of `io + 8` (`load-cse-store-indexed-width-from-base.md`).
+2. `NOTHING` for aggregate copy chunks via `load_cse.c:1759` -> `iload_spared` at line `935` (`struct-copy-int-chunks-marked-nonpointer-writes.md`). Closed `anon-union-member-not-marked-union.md` verified fixed in `unary.c` and `struct.c` and dropped.
+3. `load_cse.c:937-940` delegates to `tcc_ir_yf_alias_apart(dc->yf, e->base_vr, store_base_vr)` (`source/ir/lifetime.c`) when `e->base_vr != store_base_vr && dc && dc->yf`.
+4. `load_cse.c:941-948` forces `kill = 1` on `e->base_vr != store_base_vr || iload_idx_is_reg(e)`, and otherwise computes `[eo, eh)` and tests `eo < store_hi && eh > store_lo`. Signed `int` overflow on extreme `idx_imm` or `store_lo` is `NOTHING`.
+5. `load_cse.c:950-951` decrements `k--` after moving `st->iloads[--st->ilcount]` into `st->iloads[k]`.
 
 **Tried.**
-b1, b9, b13 (`*p`, `*c`, `*w = 7` at one base, loads at other offsets): same.
-`out/b11.c` `fa`: HIT through line 935 (store `T7 <-- #5 STORE_INDEXED #4`, base the TEMP `b + k`).
+- `out/p22.c` triggers `NOTHING` #1: `DIR/judge` confirmed `hit` (`want: "1007
+"`, `got: {"O1": "1001
+", "O2": "1001
+", "Os": "1001
+"}`); filed `load-cse-store-indexed-width-from-base.md` (disabling `ssa:guard_collapse` still hits in `ssa:load_cse`; disabling `ssa:load_cse` alone still folds in `ssa:guard_collapse`; disabling both preserves the reload).
+- `out/p8.c` (`same`) covers `16/19` executable lines of `iload_kill_for_store` (all except `-fyasc-facts` lines `936-939`).
+- `out/p13.c` (`same`, `12/19` lines under `judge` because `judge` injects `-ccompat`); compiled directly with `TCC_YF_STATS=1 ./armv8m-tcc -fno-pic -mno-sb-relative-got -w -O2 -fyasc-facts -c p13.c -o p13.o` printed `yasc-facts: load_cse: 2 loads kept over a store through another pointer in 'case_restrict_reload'`, confirming lines `937-939` execute without `-ccompat`.
 
-**Open.**  nothing
+**Open.**
+- `NOTHING` #4 (extreme offset/index signed `int` overflow) was not probed; `judge` does not exercise `-fyasc-facts` lines `937-939` because it forces `-ccompat`; `tcc_ir_yf_alias_apart` (`source/ir/lifetime.c`) was not audited in full.
 
 ## `iload_track_stored`
 
@@ -1541,3 +1549,33 @@ Every judged program: same (24 of 29 lines). 2490 (empty CFG) and 2514-2517 (sta
 **Tried.**  out/v_g1.c (verifier: `*p = x; a = *p;` through a parameter pointer): same, 3 of 5 lines ran.
 
 **Open.**  nothing
+
+## `lcse_linear_narrow_reloads`
+
+- hash: 2c50d533a1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Scans straight-line instructions backwards (up to 64 non-NOP steps) from a sub-word `INT8`/`INT16` local `STACKOFF` load into a plain `VAR` to match a same-slot `STORE` of an unredefined non-64-bit `TEMP` `xv`, and rewrites the reload via `sstore_narrow_reload`.
+
+**Needs.**
+1. Runs only when `!ctx->no_stack_fwd && n >= 2` and `"ssa:load_cse:linear_reload"` is enabled, and aborts if the function contains `IJUMP` or `INLINE_ASM`.
+2. Any control-flow entry (`JUMP`, `JUMPIF`, `SWITCH_TABLE` entries or default) between the matched store `j` and the load `i` stops the backward search (`tgt[j + 1]`).
+3. Any intervening instruction between `j` and `i` that may overwrite the slot or `V` (block-ending ops, calls, returns, asm, nonlocal/chain/trap/VLA/src-update hazards, or any dest touching `V`) stops the search, and `V` cannot be address-taken or volatile so indirect stores cannot alias it.
+4. Load `i` (`!tcc_ir_barrel_shift_at`) and store `j` access the exact same local non-`llocal`, non-complex `STACKOFF` offset with `is_lval == 1`, load `btype` `INT8`/`INT16` into `VAR` `v`, and store `btype` equal to `bt`, `INT32`, or `INT16` (for `INT8` load).
+5. Store source `x` is a plain non-64-bit `TEMP` (`xv`) whose register is not written between `store + 1` and `i - 1`, and `sstore_narrow_reload` preserves load width and signedness.
+
+**Checked by.**
+1. `load_cse.c:1208-1215`: checks `ctx->no_stack_fwd || n < 2 || tcc_ir_opt_pass_disabled("ssa:load_cse:linear_reload")` and returns `0` on `TCCIR_OP_IJUMP` or `TCCIR_OP_INLINE_ASM`.
+2. `load_cse.c:1211-1229,1248-1249`: marks `JUMP`/`JUMPIF`/`SWITCH_TABLE` targets and `default_target` in `tgt`, breaking whenever `tgt[j + 1]` is set (stopping both if `i` itself is a target and before any join in `(j, i]`).
+3. `load_cse.c:1231-1232,1243-1244,1254-1267`: rejects volatile (`tcc_ir_access_is_volatile`) and non-forwardable/address-taken `VAR` (`vslot_var_forwardable`), breaks on `stop` hazards (`IROP_ENDS_BLOCK | IR_HZ_RETURN | IR_HZ_CALL | IR_HZ_ASM | IR_HZ_NONLOCAL | IR_HZ_CHAIN | IR_HZ_TRAP | IR_HZ_VLA | IR_HZ_UPDATES_SRC`), and breaks on any dest with `irop_get_vreg(d) == v` (`store` stays `-1` unless it is the matching `STORE`).
+4. `load_cse.c:1236-1245,1262-1266`: verifies `!tcc_ir_barrel_shift_at`, `STACKOFF`, `is_lval`, `is_local`, `!is_llocal`, `!is_complex`, `bt`/`dbt` compatibility, `VAR` `v`, and matching `irop_get_stack_offset`.
+5. `load_cse.c:1271-1283`: checks `x` (`VREG`, `!is_lval`, `!is_local`, `!is_llocal`, `!is_64bit`, `TEMP`), scans `store + 1 .. i - 1` for `redef`, and calls `sstore_narrow_reload(ctx, i, q, xv, src1)`.
+
+**Tried.**
+- `out/p14.c` (`same`, static inline `signed char` / `unsigned short` helpers with folded branch) covered `54/70` lines of `lcse_linear_narrow_reloads` (observed `SBFX`/`UBFX` rewrite in `p14.dump`; lines not hit in `p14.c`: `1209`, `1215`, `1223-1228`, `1245`, `1252`, `1255-1257`, `1260`, `1275`, `1279-1280`). `out/p1.c` covered `22/70` lines (`same`).
+
+**Open.**
+- Switch-table target stops (`1223-1228`), `IJUMP`/`INLINE_ASM` bailouts (`1215`), `stop` hazard stops (`1255-1257`), `xv` `redef` stops (`1279-1280`), and 64-step limit (`1247`) were verified by code inspection rather than dedicated `DIR/judge` triggers; `sstore_narrow_reload` and `vslot_var_forwardable` bodies are outside this 3-function group and not fully audited.

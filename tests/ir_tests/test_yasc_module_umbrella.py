@@ -11,7 +11,7 @@
 - A part of an umbrella that imports the umbrella (or #includes its header) is
   a cycle, said as such.
 
-docs/yasc_modules.md, "Umbrella modules".
+docs/yasc/modules.md, "Umbrella modules".
 """
 
 import shutil

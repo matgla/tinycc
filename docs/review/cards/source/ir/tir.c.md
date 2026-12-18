@@ -218,45 +218,49 @@
 
 - hash: 2f0f7d8245
 - status: draft
-- report: tir-decl-str-nested-enum-typedef-name.md, tir-save-enum-typedef-in-function-pointer-type.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: tir-save-enum-typedef-in-function-pointer-type.md, tir-save-c23-ellipsis-funcptr.md, tir-save-complex-int-drops-base-type.md, tir-save-truncates-long-decl-params.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Spells a C type, or a declarator when name is given, so the saved file can declare it.
+**Says.**  Formats a C type and optional declarator name into `buf` as C declaration syntax without storage-class or `inline` specifiers, replacing enums with integers and `[-1]` array bounds with `[]`.
 
 **Needs.**
-1. Every type name written is declared in the file (no typedef name).
-2. Output fits buf (d[1024], pb[512], strings of the caller 256).
-3. A flexible array `[-1]` is turned into `[]`.
-4. A function's parameters are spelled the same way as the function.
+1. Top-level storage (`VT_STORAGE`) and `VT_INLINE` must be stripped and `type_to_str_c_only` saved/restored.
+2. Every enum type anywhere in `t` (top-level, function parameter/return, pointer/array target) must be spelled as an integer rather than an undeclared tag or typedef name.
+3. Function types (`VT_FUNC`) with `FUNC_ELLIPSIS` and zero fixed parameters (`(...)`) must spell `"..."` without a leading comma, both directly and behind pointers/arrays.
+4. `_Complex` integer types (`_Complex char`, `_Complex short`, `_Complex int`, `_Complex long long`) must preserve their base integer type instead of printing bare `"_Complex"`.
+5. Internal and output buffers (`d[1024]`, `pb[512]`, `buf[size]`) must hold the full declarator without silent truncation into invalid C syntax.
+6. Flexible/unsized array bounds `[-1]` must become `[]` without corrupting identifiers.
 
 **Checked by.**
-1. only top-level enum (321-322) and the FUNC branch; NOTHING for an enum nested in a pointer to function or an array of pointers to function (new bug).
-2. pstrcat truncates; callers' tb[256] not checked here.
-3. lines 327-329.
-4. the recursion at 308, 317; not for PTR to FUNC (same new bug).
+1. Lines 297-299, 325.
+2. Lines 300-318, 321-322 check outermost enums (not bitfields) and `VT_FUNC` params/return when `name != NULL` (closed `tir-decl-str-nested-enum-typedef-name.md` fix holds for these); NOTHING for enums inside `VT_PTR` or `VT_ARRAY` (`type_to_str` at line 323 keeps typedef/`<anonymous>`/`enum` tags — `tir-save-enum-typedef-in-function-pointer-type.md`).
+3. Lines 312-313 handle `VT_FUNC && name`; NOTHING when delegated to `type_to_str` at line 323 (`source/frontend/gen/type/compare.c:211-212` emits `(, ...)` — `tir-save-c23-ellipsis-funcptr.md`).
+4. NOTHING (`type_to_str` at `source/frontend/gen/type/compare.c:114-124` emits bare `"_Complex"` for integer complex types — `tir-save-complex-int-drops-base-type.md`).
+5. NOTHING (`pstrcpy`/`pstrcat` silently truncate `d[1024]`/`pb[512]` at lines 302-317 — `tir-save-truncates-long-decl-params.md`).
+6. Lines 328-329 (C identifiers cannot contain `[`).
 
-**Tried.**  b2.c judged hit: `static int (*tab[2])(color_t, int);` -> loader error, at every level (verification). a1.c the same with struct node *, color_t, ... . b1.c with a plain pointer `(*tab)(color_t)`: written the same way but judged same, because `(color_t)` reloads as an old-style identifier list (tab gets another type silently).
+**Tried.**  `b_enum_nested_verify.c` verified top-level `color_t` parameters/return and scalar struct members compile back cleanly (closed `tir-decl-str-nested-enum-typedef-name.md` fix holds), while `color_t arr[2]` hits `tir-save-enum-typedef-in-function-pointer-type.md`. `b_c23_ellipsis_fp.c`, `b_cpx_llong_struct.c`, `b_long_param_list.c` hit conditions 3, 4, 5. `b_cov_all.c` and `b_cov_final.c` exercised `FUNC_NEW` `void`, `FUNC_OLD`, `[-1]` -> `[]`, and enum params (`26/27` lines ran in `b_cov_all.c`, `25/27` in `b_cov_final.c`).
 
-**Open.**  Typedef names of anonymous structs in a nested position and the 256-byte callers with long types not tried.
+**Open.**  Check `b_anon_enum_ptr.c` (why `enum { A } *p;` inside a function body passed `same`: local pointer types are not re-declared in the TIR header). Also check qualifiers/attributes not preserved by `type_to_str` (e.g. `VT_SELF_REL` or variable-level `aligned(N)`).
 
 ## `tir_type_str`
 
 - hash: 9ca8e7cabf
 - status: draft
-- report: tir-decl-str-nested-enum-typedef-name.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  tir_decl_str of a type with no name. (trivial)
+**Says.**  Trivial forwarding wrapper that formats a C type `t` with no declarator name via `tir_decl_str(t, NULL, buf, size)`.
 
-**Needs.**  none beyond the types (its faults are tir_decl_str's)
+**Needs.**  None beyond the types (callers pass non-`VT_FUNC` types: `f.ctype` for `IROP_BTYPE_STRUCT` or `tir_struct_type(s)`).
 
-**Checked by.**  line 334
+**Checked by.**  Line 334 (`tir_decl_str(t, NULL, buf, size)`); callers at lines 449, 594, 900.
 
-**Tried.**  none
+**Tried.**  `b_cov_final.c` (`3/3` lines ran).
 
-**Open.**  nothing
+**Open.**  Nothing.
 
 ## `tir_same_op`
 
@@ -1210,3 +1214,91 @@ none
 - 7/9: `out/a2.c`, `out/c2.c` const/writable statics, strings with NUL, sparse 300-byte table; same
 
 **Open.**  Not run in any program: the error lines 1659, 1682, 1689, 1764, 1824, 1835, 1841 (invalid files only). `.init` of a table with relocations is open report tir-init-address-table-written-as-zero.md. `.iv` fact values (tir_iv_set, field widths) not examined; wide-char strings not tried (header forbidden).
+
+## `tir_write_op`
+
+- hash: 56f21247c4
+- status: draft
+- report: tir-save-truncates-long-symbol-names.md, tir-save-truncates-long-struct-tag.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Writes one `IROperand` in textual IR syntax (or `raw(...)` / `unsupported` if `tir_decode`/`tir_build` does not round-trip) so `tir_read_op` reconstructs an identical `IROperand`.
+
+**Needs.**
+1. An operand whose decoded fields do not rebuild bit-identically via `tir_build` must fall back to `raw(...)` (if pool-free) or increment `w->unsupported`.
+2. Plain `IMM32` operands with `kind` 1/2/3 (`cond`, `arg`, `call`) must preserve their condition/call encoding without colliding with non-plain immediates.
+3. All vreg encodings (`V`/`T`/`P`, negative vregs `vneg`, `zvreg` `!z(pos)`, `pin`) and flags (`lval`, `uns`, `param`, `cplx`, `ldbl`, `aux`, `symflags`) must survive formatting and re-parsing.
+4. Symbol names in `sym(...)` must be written in full without truncation (`tir_sym_name` into `nb`).
+5. `:ctype(...)` struct types must be written in full without truncating long struct tags in `tb[256]`.
+6. Integer, float, stack offset, and symref addend values (`INT64_MIN`, `INT32_MIN`, `-0.0`, hex bits, negative addends) must parse back to the exact bit pattern.
+
+**Checked by.**
+1. Lines 349-364 (`tir_same_op(tir_build(&f, pidx, cidx), op)`).
+2. Lines 370-395 (`plain_imm` checks all modifiers are zero; matches `tir_read_op` at 1513-1535).
+3. Lines 396-431, 462-479 (matches `tir_read_op` at 1370-1512); defensive `!f.sym` at 433-438.
+4. NOTHING (`char nb[64]` at line 348 truncates names >= 64 chars via `tir_sym_name` — `tir-save-truncates-long-symbol-names.md`).
+5. NOTHING (`char tb[256]` at line 448 truncates struct tags > 248 chars — `tir-save-truncates-long-struct-tag.md`).
+6. Lines 418-444 (matches `tir_num` in `tir_read_op`).
+
+**Tried.**  `b_op_edge.c` (`78/101` lines ran) and `b_cov_all.c` (`81/101` lines ran) verified `INT64_MIN`, `INT32_MIN`, `-0.0f`/`-0.0`, negative symref addends, `cond`, `arg`, `call`, `f32`, `f64`, `stackoff`, `:ctype`, and flags `!p`, `!c`, `!nv`, `!a4`, `!ua`, `!ap`, `!sf`, `!z` all round-trip as `same`. `b_pin.c` did not trigger `pin` (register variable stayed normal).
+
+**Open.**  Defensive fallback paths (`raw(...)`, `!tir_same_op` with pool/struct, `!f.sym`, `:ctype!u`, `!ld(N)`, `pin(u)`) were not triggered by normal C inputs; `tir_vname` writes `?N` if a vreg type outside `V`/`T`/`P` ever occurred.
+
+## `tir_emit_struct`
+
+- hash: b4b16d6d0f
+- status: draft
+- report: tir-emit-struct-zero-width-bitfield.md, tir-emit-struct-bitfield-drops-alignment.md, tir-emit-struct-pad-after-flex-array.md, tir-write-decls-duplicate-struct-tag.md, tir-save-truncates-long-struct-tag.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Emits a C `struct`/`union` definition (after any value-embedded member structs) with layout attributes, explicit padding, and a `_Static_assert` on `sizeof` matching `s->c`.
+
+**Needs.**
+1. Embedded value struct/array-of-struct members must be emitted first without infinite recursion.
+2. Incomplete structs (`s->c < 0`) must stop after forward declaration without emitting `{ ... }`.
+3. Struct tag names (`tb[256]`) and member declarations (`mb[512]`) must not be truncated or collide with another struct's tag.
+4. Zero-width bitfields (`VT_BITFIELD` with `BIT_SIZE == 0`) must be emitted as `: 0`, not as full named members.
+5. Structs with bitfields (`natural < 0`) must preserve both smaller `#pragma pack(N)` and larger `__attribute__((aligned(N)))` as well as non-bitfield member alignment/padding.
+6. Non-natural structs (`natural == 0`) ending in a flexible array member must not emit explicit `__tir_padN` fields after the flexible array member.
+
+**Checked by.**
+1. Lines 575-591 (`w->emitted[i]`, recursive `tir_emit_struct` on value/array-of-struct members).
+2. Lines 595-596 (`if (!tir_struct_complete(s)) return;`).
+3. NOTHING for tag collisions (`tir-write-decls-duplicate-struct-tag.md`) or tag/member truncation in `tb[256]`/`mb[512]` (lines 593, 622 — `tir-save-truncates-long-struct-tag.md`).
+4. NOTHING (line 638 checks `if (bits)` instead of `if (m->type.t & VT_BITFIELD)` — `tir-emit-struct-zero-width-bitfield.md`).
+5. Lines 599-618, 658 preserve `s->r < maxa` (`#pragma pack`) and `s->a.packed`; NOTHING for `s->r > maxa` (`aligned(N)`) or member alignment/padding (`tir-emit-struct-bitfield-drops-alignment.md`).
+6. NOTHING (lines 653-654 emit `char __tir_padN[...];` after `flex[]` when `(int)s->c > cur` — `tir-emit-struct-pad-after-flex-array.md`).
+
+**Tried.**  `b_zero_bf.c` hit condition 4; `b_bf_aligned.c` and `b_bf_member_aligned.c` hit condition 5; `b_flex_pad.c` hit condition 6; `b_dup_struct_tag.c` and `b_two_long_structs.c` hit condition 3. `b_cov_all.c` (`57/65` lines ran) and `b_cov_final.c` (`44/65` lines ran) verified incomplete structs, nested value structs, `#pragma pack` bitfields, packed/aligned structs, and aligned unions.
+
+**Open.**  Line 624 (`VT_VOID` member skip) did not run; HFA/float-abi classification when `natural == 0` inserts `char __tir_padN` into an aligned floating struct under `// float-abi: hard` was not tested.
+
+## `tir_write_decls`
+
+- hash: 9f2eab57fe
+- status: draft
+- report: tir-save-merges-same-named-statics.md, tir-write-decls-duplicate-struct-tag.md, tir-save-truncates-long-struct-tag.md, tir-save-truncates-long-decl-params.md, tir-write-decls-truncates-long-asm-label.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Collects all struct types needed by `fsym`, `w->syms`, and `pool_ctype`, emits struct forward declarations and definitions, and declares every non-anonymous symbol referenced by the IR function.
+
+**Needs.**
+1. All structs referenced in `fsym->type`, `w->syms`, and `pool_ctype` must be collected, anonymous structs temporarily named `__tir_sN`, and distinct structs given distinct tag names without tag truncation.
+2. Distinct non-anonymous symbols in `w->syms` must be emitted with distinct names (not merged).
+3. Symbol declarations (`db[1024]`) and `__asm__("...")` labels (`lb[300]`) must not be truncated.
+4. Deferred static initializers (`dd->init`) replayed as tokens must remain valid C in the saved file.
+5. Defined objects must carry accurate linkage, section, flexible-array sizing, and variable alignment.
+
+**Checked by.**
+1. Lines 877-904 collect all struct types and rename anonymous structs; NOTHING for duplicate block-scope struct tags (`tir-write-decls-duplicate-struct-tag.md`) or `tb[256]` truncation at line 899 (`tir-save-truncates-long-struct-tag.md`).
+2. NOTHING (lines 913-955 emit `get_tok_str(s->v, NULL)` without deduplicating block-scope statics — `tir-save-merges-same-named-statics.md`).
+3. NOTHING (`db[1024]` at line 908 — `tir-save-truncates-long-decl-params.md`; `lb[300]` at line 940 — `tir-write-decls-truncates-long-asm-label.md`).
+4. Lines 916-939 replay `dd->init` tokens via `get_tok_str` (untested for undeclared enum/static references because variadic `f` in `b_deferred_enum.c` still had `.init` at `tcc_ir_tir_save`).
+5. Lines 943-979 handle `static`/`extern` functions, `asm_label`, custom sections, `.bss`, and initialized flexible array lengths; NOTHING for variable-level `__attribute__((aligned(N)))` or `__attribute__((weak))` / `__attribute__((alias))`.
+
+**Tried.**  `b_dup_struct_tag.c`, `b_two_long_structs.c`, `b_long_param_list.c`, and `b_long_asm_label.c` hit conditions 1 and 3. `b_cov_all.c` (`53/71` lines ran) and `b_cov_final.c` (`50/71` lines ran) verified `pool_ctype`, anonymous structs, `static` functions, `.bss`, custom sections, `asm_label`, and initialized flexible array globals (`= {.data = {[1] = 0}}`).
+
+**Open.**  Line 912 (`IS_ASM_SYM`) did not run (`__aeabi_idiv` is `VT_FUNC`, not `VT_ASM`). Also open: whether a deferred static initializer (`dd->init`) referencing an enum constant or another unreferenced static can be reached when `tcc_ir_tir_save` runs before `prune_unused_statics`, and whether dropping variable-level `aligned(N)`/`weak`/`alias` on globals causes `tirdiff`.

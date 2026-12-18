@@ -3,7 +3,7 @@
 The lines in between are compiled as any others (their macros work in the
 module) and are also copied, as they are written, into the module's C header
 (-fmodule-header=): the macros a module cannot export, and text for other
-compilers and targets (an `#ifdef __x86_64__` stays).  docs/yasc_modules.md,
+compilers and targets (an `#ifdef __x86_64__` stays).  docs/yasc/modules.md,
 "The C header".
 """
 

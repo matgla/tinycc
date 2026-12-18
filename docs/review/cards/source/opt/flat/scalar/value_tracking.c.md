@@ -55,52 +55,29 @@
 
 - hash: d0cca4fc44
 - status: draft
-- report: vt-arith-ignores-computed-goto-label.md, vt-asm-goto-kills-live-def.md, value-tracking-computed-goto-label-not-merge.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: value-tracking-computed-goto-label-not-merge.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Rewrites an integer binop with tracked-constant VAR operands into an ASSIGN of the result (or its constant
-src2 into an immediate) and updates the destination's constant state.
+**Says.**  Constant-folds `ADD`/`SUB`/`XOR`/`AND`/`OR`/`SHL`/`SHR`/`SAR`/`MUL`/`MLA` when both inputs are constant (using `state` for `VAR` operands), or substitutes a constant `VAR` `src2` with an immediate, and updates `state` for `dest_pos` and operand defs.
 
 **Needs.**
-1. The tracked value is the operand's value on every path into the instruction.
-2. A recorded result holds on every path that reads it afterwards.
-3. A definition NOPed by the commit has no remaining reader.
-4. A VAR operand is the variable's value, not a dereference of it.
-5. The destination is the variable itself, not `*V`.
-6. The fold width and signedness are the operation's.
-7. A shift count outside [0, width) is not folded.
-8. An address-taken or volatile destination is not recorded as constant.
-9. Every VAR still read by a surviving instruction has its def marked live.
-10. MLA: product and accumulator are evaluated at the destination's width.
-11. A substituted src2 carries no barrel-shift annotation.
+1. Any `VAR` operand read from `state` (`src1`, `src2`, `accum`) is a direct register/value read of the variable, not an `is_lval` pointer dereference (`*V_ptr`), and `state` entries are invalidated at all merge points (`vt_analyze`).
+2. `q` has no fused barrel-shift annotation (`tcc_ir_barrel_shift_at(ir, q) == 0`) when substituting an immediate `src2` or folding.
+3. Evaluation width (`is_64`) and result truncation (`btype`) match the instruction's semantics (for `MLA`, 32-bit `dest` wraps at 32 bits; when `src1` is `INT64` and `src2` is `INT32`, `is_64` reflects the 64-bit operation; `SUBST` widens 32-bit bitwise `src2` on `INT64` `src1` to zero-extended `INT64`).
+4. If `dest` is `VAR` and overwritten with a folded constant, its previous `def_idx` is killed only if no intervening branch/read needs it (`VT_CLEAR_DEF`).
 
 **Checked by.**
-1. 897, 960 (generation only); NOTHING for computed-goto labels (report).
-2. NOTHING for computed-goto labels (report).
-3. 873-876, 1010; main loop JUMPIF def_gen. NOTHING for asm goto (report; shown through the STORE path only).
-4. NOTHING (vt_handle_compare tests `is_lval`; here 894 and 958 do not).
-5. NOTHING (dest_pos comes from vt_var_pos, which ignores `is_lval`).
-6. 901-902, 939-940, 963-964, 986-987. In the 2a path the width is src2's, not the operation's: NOTHING for shifts.
-7. const_eval.c: ir_opt_const_binop.
-8. 855-856.
-9. 872-876, 1010. In the 2a path src1's def is not cleared when the evaluation fails: NOTHING.
-10. 924-929 (result is typed INT64 whatever the destination is).
-11. NOTHING here (tccir_operand.c: tcc_ir_set_src2 aborts in debug builds only).
+1. NOTHING for `is_lval` in `vt_var_pos` (`value_tracking.c:226-232`, unlike `vt_handle_compare:1033` which checks `src1.is_lval`); NOTHING for `IJUMP` merge invalidation in `vt_analyze` (`value-tracking-computed-goto-label-not-merge.md`).
+2. NOTHING — `vt_handle_arithmetic` never checks `tcc_ir_barrel_shift_at(ir, q)` (flat barrel-shift fusion runs later in Phase 2 `run_opt_pipeline`).
+3. `vt_handle_arithmetic:901-902` uses `src1` `btype` in branch 1; branch 2a (`963-964`) uses `irop_get_btype(src2)` instead of `src1`/`dest`, and `MLA` (`928-929`) forces `is_64 = 1; btype = IROP_BTYPE_INT64` even for 32-bit `MLA`; `SUBST` (`998-1004`) does not widen `INT32` `val2` for `INT64` bitwise ops.
+4. `vt_clear_binop_operands:869-879` and `vt_handle_arithmetic:1010` clear `def` on surviving operands; `vt_commit_binop_fold:855-865` avoids tracking `is_addrtaken` dests and kills prior unreferenced `def_idx`.
 
 **Tried.**
-1/2: a label entered by `goto *p` with constants from the fall-through: hit (out/cg.c, out/cg2.c, out/ij.c, out/j2.c f/g), report vt-arith-ignores-computed-goto-label.md.
-3: a def before `asm goto` redefined on the fall-through: hit (out/ag.c, out/j2.c h), report vt-asm-goto-kills-live-def.md.
-4: `*p + 1`, `n - *p` with a constant pointer: the deref was through a TEMP in the IR, same.
-5: `*p = k + 1; *p += 2` with a constant pointer in a dead branch: same, weak (never executed).
-6: 32-bit shifts with a `long long` count, 64-bit shifts with an `int` count: counts and values went through TEMPs or the first path, same.
-9: not run; needs an out-of-range shift, which is UB if executed.
-10: not run; MLA lines 905-929 never executed.
-11: not run.
+- `out/t13_vt_arith4.c` (`same`, 47/76 lines), `out/t23_vt_mla.c` (`same`, 53/76 lines including `SUBST` at 998-999), `out/t32_vt_mla2.c` (`same`, 47/76 lines; 64-bit shifts/MLA operands were loaded into `TEMP`s before `value_tracking`, so branch 2a `INT64+INT32` and `MLA` 64-bit promotion were not triggered).
 
-**Open.**  MLA folding (905-933) was never reached; whether any MLA exists when value_tracking runs is unknown.
-Switch-table and setjmp entries were not attacked. The asm-goto kill through vt_commit_binop_fold has no program
-(`out/ak.c` was same).
+**Open.**
+- Lines 907-929 (`MLA` fold) and 1002-1003 (64-bit `SUBST`) did not execute; whether any flat pass between Phase 2 (`gens_fusion`) and `memory_group` can leave an `MLA` with a `VAR` `src1` and immediate `src2` or a `VAR` `src2` on an `INT64` shift for `vt_handle_arithmetic` is open.
 
 ## `vt_handle_compare`
 
@@ -747,3 +724,59 @@ if the fold is reachable. asm goto was not run.
 **Checked by.**  ir_opt_get_call_param_operand.
 **Tried.**  e.c ran it (isinf not through this path); same.
 **Open.**  nothing.
+
+## `vt_analyze`
+
+- hash: 0d5de07c04
+- status: draft
+- report: value-tracking-computed-goto-label-not-merge.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Computes per-function metadata for `value_tracking`: `max_vreg`, `max_tmp`, `is_merge` bitset, `var_def_count` (capped at 2), `is_addrtaken` (`addrtaken || is_volatile`), and `has_control_flow` / `has_vla` / `has_prefetch` / `has_ijump`.
+
+**Needs.**
+1. `max_vreg` and `max_tmp` bound every `VAR`/`TEMP` position accessed in `value_tracking` (including 4th operands like `MLA` accumulator and `SELECT` condition).
+2. `is_merge` marks every instruction reachable via more than one incoming edge, any backward edge, function entry (if also branched to), or any indirect/computed-goto target (`IJUMP`).
+3. `var_def_count` counts every instruction that may write a `VAR` (including `INLINE_ASM` outputs).
+4. `is_addrtaken` marks every `VAR` that is volatile or whose address is taken in `ir` (`interval->addrtaken || interval->is_volatile`).
+
+**Checked by.**
+1. `vt_analyze:129-141` scans slots `0..2` (`dest`, `src1`, `src2`); 4th operand (`accum`/`SELECT`) must already be defined in slots `0..2` unless uninitialized.
+2. `vt_analyze:144-200` counts `JUMP`/`JUMPIF`, `INLINE_ASM` goto targets, `SWITCH_TABLE` entries/default, and fall-through (except `JUMP`/`RETURN`/`SWITCH_TABLE`); `SWITCH_TABLE` backward/entry-0 targets without `pred_count > 1` are not specially marked, and `IJUMP` (`&&label`) targets are NOT marked in `is_merge` (`value-tracking-computed-goto-label-not-merge.md`).
+3. `vt_analyze:206-214` checks `has_dest` and `tcc_ir_op_dest_vreg`; verified in `out/t27_asm_vt.ir` that `INLINE_ASM` output sets `dest_vreg` (`has_dest`).
+4. `vt_analyze:220-222` reads `interval->addrtaken || interval->is_volatile` rather than scanning `LEA` directly (depends on `const_var_prop`'s `refresh_stale_var_addrtaken` accuracy; see `const-var-prop-mla-accum-lea-judged-dead.md`).
+
+**Tried.**
+- `out/t15_cmpf_switch.c` (`same`, 64/74 lines), `out/t30_cov.c` (`same`, 65/74 lines including `VLA` and loop), `out/t27_asm_vt.c` (`same`, `INLINE_ASM` output).
+
+**Open.**
+- Lines 157-164 (`asm goto`) and 193 (`PREFETCH`) were not exercised.
+
+## `vt_step_store`
+
+- hash: dc80598bf0
+- status: draft
+- report: vt-step-store-unknown-temp-skips-addrtaken-invalidation.md
+- by: Antigravity, 2026-12-18 (updated)
+- kind: fact
+
+**Says.**  Updates `value_tracking` constant and `lea_var_map` state on `TCCIR_OP_STORE`: tracks constant stores through `lea_map`-backed `TEMP`s or direct non-addrtaken `VAR`s, propagates `lea_var_map` aliases, and invalidates tracked address-taken constants on unknown pointer stores.
+
+**Needs.**
+1. In the `TEMP` store path (`1271-1298`), `tmp_pos` still holds `&var_pos` (not redefined since `LEA`), `src1` is a plain immediate (not `SYMREF`), `var_pos` is not `volatile`, and `dest` is not `volatile` (if `var_pos` is `volatile`, `VT_SET_CONST` must not run).
+2. If `dest` is a `TEMP` pointer NOT in `lea_map` (or `tmp_pos > c->max_tmp`), all tracked `addrtaken` constants are invalidated via `vt_invalidate_addrtaken_consts(c)`.
+3. In the direct `VAR` store path (`1300-1345`), if `lea_propagated` becomes 1 (`dest` receives `&V_y`), any prior constant state on `dest_pos` is invalidated.
+4. `src1` `VT_CLEAR_DEF` runs whenever `src1` is a `VAR` read by the store (not only in `else if (dest_pos >= 0 ...)`).
+
+**Checked by.**
+1. `vt_store_covers_var:1257-1264` checks `!vi->is_float && !vi->is_complex && !vi->is_struct` and width (`INT64` vs `INT32`), but does NOT check `vi->is_volatile` (`t05_vt_store2.ir` shows `T1 <-- #42` folding a `volatile int` load); `vt_step_store:1279` checks `irop_is_immediate(src1)` without `!irop_is_sym(src1)` (though `irop_is_immediate` is false for `SYMREF`).
+2. NOTHING — `vt_step_store:1271-1349` enters the `if (addr_vr is TEMP)` branch, skips `lea_map` when `gen != vt_lea_gen`, and bypasses `else { vt_invalidate_addrtaken_consts(c); }` (confirmed miscompile in `out/t09_vt_store3.c`, `vt-step-store-unknown-temp-skips-addrtaken-invalidation.md`).
+3. NOTHING — `vt_step_store:1315` guards `VT_INVALIDATE` inside `if (!lea_propagated ...)`, leaving any prior constant in `state[dest_pos]` alive if `V_p` receives a `lea_map`-tracked `TEMP`.
+4. `src1` `VT_CLEAR_DEF` now runs unconditionally at the end of `vt_step_store` (`value_tracking.c:1344-1349`) whenever `src1` is a `VAR`, including `*T_ptr = V_x`. Also `dest.is_lval` is checked before taking the `TEMP`-pointer `lea_map` path (`value_tracking.c:1272`).
+
+**Tried.**
+- `out/t09_vt_store3.c` (`hit` at `-O1/-O2/-Os`, `value_tracking`: `test_unknown_temp_store` returns `10` instead of `20`), `out/t13_vt_arith4.c` (`same`, `uintptr_t p = 0; p = (uintptr_t)&y;`), `out/t23_vt_mla.c` (`same`, 19/43 lines).
+
+**Open.**
+- Lines 1287 (overflow of `VT_MAX_ADDRTAKEN`), 1294, 1306-1311 (`lea_var_map` propagation), 1320 (`has_prefetch`), 1330, 1336, 1339-1343 were not hit; whether a `VAR` stored through `*T_ptr` can have its earlier constant def erroneously NOPed by a later `VAR` redef (missing `VT_CLEAR_DEF` on `src1` in branch 1) is open.

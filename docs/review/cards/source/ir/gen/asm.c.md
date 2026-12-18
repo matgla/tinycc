@@ -65,21 +65,25 @@
 
 ## `tcc_ir_add_inline_asm`
 
-- hash: a11465e576
+- hash: 66ae5a9025
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
+- by: Antigravity, 2026-12-16
+- kind: rewrites
 
-**Says.**  Legacy wrapper returning tcc_ir_asm_add.
+**Says.**  Records an inline-asm block in `ir->inline_asms` via `tcc_ir_asm_add` and stores `out_join` only when the statement has both label and output operands.
 
-**Needs.**  none beyond the types
+**Needs.**
+1. An invalid `ir`, `asm_str`, or operand/output/label count must not write `ir->inline_asms[id]`.
+2. `out_join` is stored as non-zero only when both `nb_labels` and `nb_outputs` are non-zero, matching `tcc_asm_emit_inline`.
 
-**Checked by.**  trivial
+**Checked by.**
+1. `asm.c:109` (`id >= 0 && id < ir->inline_asm_count`, after `tcc_ir_asm_add` returns `-1` for `!ir` or errors on invalid counts).
+2. `asm.c:110` (`(nb_labels && nb_outputs) ? out_join : 0`); `source/frontend/tccasm.c:2919` (`out_join && nb_labels > 0 && nb_outputs > 0`).
 
-**Tried.**  none
+**Tried.**  `out/asm_goto_out.c` (`same`, 5 of 5 lines ran).
 
-**Open.**  nothing
+**Open.**  none
 
 ## `tcc_ir_put_inline_asm`
 

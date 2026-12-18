@@ -1288,3 +1288,91 @@ A hit found on the way is outside this function: gbs-store-into-dropped-static.m
 5. 64-bit multiply (many shapes, mixed widths, constants, derefs): m2.c same, but line 2562 never ran.
 
 **Open.**  weak on 64-bit MUL: thumb_emit_mul64_mop (2085-2162) did not run in any program (the front end splits 64-bit MUL into UMULL and MUL), so its overlap conditions (5) are unexamined; it may be unreachable from C. The deref-immediate case and the 7 ORRS free-register condition were not attacked with new programs. No new bug found.
+
+## `thumb_emit_rev64`
+
+- hash: 0b78be27f2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Lowers `TCCIR_OP_REV64` into two `REV` instructions (with a third scratch register when source and destination register pairs coincide) and writes back both 32-bit halves when `dest` is not a plain register pair.
+
+**Needs.**
+1. `src1` is a 64-bit operand (or dereferenceable pointer to 64-bit); if `src1` is a plain `MACH_OP_REG`, both `r0` and `r1` are valid hardware registers.
+2. Scratch registers allocated for `rd_lo`, `rd_hi`, `rs_lo`, `rs_hi`, and `t` do not clobber live source registers or a `dest` pointer register when `dest->needs_deref`.
+3. The two `th_rev` instructions execute in an order (or via `t`) that never overwrites `rs_lo` or `rs_hi` before the other `th_rev` reads it.
+4. When `store == true`, `dest` supports `mach_make_lo_half` / `mach_make_hi_half` and `mach_writeback_dest` stores both 32-bit words.
+5. Live condition flags are preserved (`th_mov_reg` uses `flags_safe()`, `th_rev` preserves flags).
+
+**Checked by.**
+1. `arm-thumb-alu.c:1822-1835`; `mach_resolve_deref_64` (`arm-thumb-alu.c:220`); `mach_make_hi_half` (`arm-thumb-alu.c:301` errors if `r1` invalid).
+2. `arm-thumb-alu.c:1812, 1822-1828, 1832, 1835` — NOTHING excludes `dest->u.reg.r0` or `src1` before `rd_lo`/`rd_hi` scratch allocation at lines 1816-1818 if `dest` had `needs_deref` (safe while `TCCIR_OP_REV64` dest is never an lvalue).
+3. `arm-thumb-alu.c:1837-1856` (`lo_first_clobbers = rd_lo == rs_lo`, `hi_first_clobbers = rd_hi == rs_hi`).
+4. `arm-thumb-alu.c:1857-1865` — NOTHING handles `dest->kind == MACH_OP_REG && dest->needs_deref` (`mach_make_hi_half` would fail on `r1 = -1`; relies on `REV64` dest never having `is_lval`).
+5. `arm-thumb-alu.c:1844` (`flags_safe()`).
+
+**Tried.**  `out/rev64_attacks.c` (in-place `r0:r1`, deref `*p`, spilled dest, swapped args; 45/47 lines ran) and `out/rev64_cdiv_double.c` (`same`, `same`).
+
+**Open.**  Lines 1849-1850 (`rd_lo == rs_lo && rd_hi != rs_hi`) were not hit by regalloc in the tests; `dest->needs_deref` path is unreachable unless a pass fuses `REV64` + `STORE` through pointer.
+
+## `tcc_gen_machine_cmp_eq64_mop`
+
+- hash: 8514845d0a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Emits a 64-bit equality comparison (`ORRS Rt, Rlo, Rhi` against `#0` when a free scratch exists, else `CMP hi; IT EQ; CMPEQ lo`) that sets the `Z` flag for `EQ`/`NE` consumers.
+
+**Needs.**
+1. Only `Z`-reading conditions (`TOK_EQ` / `TOK_NE`) consume the flags (`N`/`C`/`V` are undefined).
+2. `src1` and `src2` registers (including pointer registers when `needs_deref`) are excluded from scratch allocations until both pairs are materialized.
+3. For a 64-bit immediate `r_src2`, `imm_lo` and `imm_hi` are checked via `th_cmp_imm` before deciding whether each half needs a scratch register.
+4. `thumb_try_orrs_zero64` allocates only a genuinely free hardware register `rt` (not live in `ir->ls` or `scratch_global_exclude`) whose `th_orr_reg` encodes validly.
+5. No literal pool flush occurs between `th_it(EQ)` and the second `CMP`.
+6. Scratch restoration in `mach_release_all` preserves APSR `Z`.
+
+**Checked by.**
+1. Caller `source/ir/codegen.c:5795-5812` restricts dispatch to `SETIF`/`JUMPIF`/`SELECT` with `TOK_EQ`/`TOK_NE`.
+2. `arm-thumb-alu.c:2625-2644, 2681, 2689-2697`.
+3. `arm-thumb-alu.c:2648-2666, 2701-2712`.
+4. `thumb_try_orrs_zero64` (`arm-thumb-alu.c:131-150`, calls `tcc_ls_find_free_scratch_reg`).
+5. `arm-thumb-alu.c:2706` (`th_literal_pool_reserve_upcoming_bytes(6)`).
+6. `restore_scratch_reg` (`POP`/`LDR` do not modify APSR flags).
+
+**Tried.**  `out/cmp_eq64_umaal.c` (zero compare, both-imm, deref, spill; 49/52 lines) and `out/umaal_cmp64_edge.c` (high non-imm / low imm, zero compare under register pressure; 48/52 lines, covering all 52 lines across both; `same`).
+
+**Open.**  Nothing.
+
+## `tcc_gen_machine_umaal_mop`
+
+- hash: e7bb63ab1c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Lowers `TCCIR_OP_UMAAL` (`dest = src1 * src2 + acc_lo + acc_hi`) into `th_umaal`, resolving operand/destination register overlaps and 32-bit vs 64-bit accumulators.
+
+**Needs.**
+1. Plain register homes of `s1`, `s2`, `accum`, `dest` and the loaded `rn`, `rm` registers are excluded from scratch allocation.
+2. `rd_lo` and `rd_hi` are distinct from each other and from `rn`, `rm`, and are valid GPRs.
+3. A 32-bit `accum` (`!accum.is_64bit`) zero-extends `acc_hi` to `#0`.
+4. Loading `acc_lo`/`acc_hi` into `rd_lo`/`rd_hi` does not clobber an overlapping accumulator half (`al == rd_hi || ah == rd_lo`).
+5. Neither `accum` nor `dest` is register-indirect (`needs_deref`), and `mach_load_slot` inside `mach_move_into` does not clobber `rn`/`rm`.
+6. `mach_writeback_dest` stores `rd_lo` and `rd_hi` to `dst_lo` and `dst_hi` without mutual clobber.
+
+**Checked by.**
+1. `arm-thumb-alu.c:3168-3183`.
+2. `arm-thumb-alu.c:3185-3195`.
+3. `arm-thumb-alu.c:3159-3160`.
+4. `arm-thumb-alu.c:3198-3207`.
+5. Caller `source/opt/ra/umaal_fusion.c:109, 119, 134` guarantees `!is_lval` on `dest`, `s1`, `s2`, `accum`; NOTHING passes `excl` to `mach_load_slot` inside `mach_move_into` (safe because `get_scratch_reg_with_save` pushes/pops if a spill offset > 4095 needs a temp).
+6. `arm-thumb-alu.c:3173-3174, 3186, 3191, 3211-3212`.
+
+**Tried.**  `out/cmp_eq64_umaal.c` (`same`, 45/47 lines), `out/umaal_cmp64_edge.c` (`same`, 45/47 lines), `out/umaal_swap_test.c` (`same`, 45/47 lines).
+
+**Open.**  Lines 3200-3201 (`al == rd_hi || ah == rd_lo`) were not reached by the test allocations; `umaal_fusion.c` has an unrelated open bug (`umaal-value-stable-ignores-address-taken-param.md`).

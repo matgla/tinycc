@@ -106,13 +106,13 @@
 
 ## `ssa_run_list`
 
-- hash: e9b98b37e3
+- hash: e7ef026e11
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09; updated by Antigravity, 2026-12-18
 - kind: fact
 
-**Says.**  Runs each pass of a list through ssa_run_one and sums the counts.
+**Says.**  Runs each pass of a list matching `mode_mask` and `stage_mask` through `ssa_run_one` and sums the counts.
 
 **Needs.**  none beyond the types
 
@@ -160,10 +160,10 @@
 
 ## `tcc_ir_ssa_opt_run`
 
-- hash: cf8d2ef6c8
+- hash: f850512e3a
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09; updated by Antigravity, 2026-12-18
 - kind: fact
 
 **Says.**  Runs the SSA schedule: main loop (max 5) with target gens, addr_reassoc once, bool_norm, convergence tail, then guard_collapse; returns total changes.
@@ -205,3 +205,25 @@
 **Tried.**  Not reached by programs beyond 3 rounds; lines 377-380 not covered by my program.
 
 **Open.**  Generators' own conditions belong to ssa_opt_arm.c.
+
+## `tcc_ir_opt_run_ssa_early`
+
+- hash: 7b879ea72b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-18
+- kind: fact
+
+**Says.**  Runs up to 3 iterations of the `SM_EARLY`-tagged passes in `ssa_passes` matching `SM_MAIN` or `SM_FB`.
+
+**Needs.**
+1. Only target-independent passes that maintain valid IR for subsequent pre-RA deconstruction are tagged `SM_EARLY`.
+2. Context initialized and freed around the loop (`tcc_ir_ssa_opt_init` / `tcc_ir_ssa_opt_free`).
+
+**Checked by.**
+1. `driver.c:295-330` and `444`: `SM_EARLY` filter in `ssa_run_list`.
+2. `driver.c:441-446`: init/loop/free pair.
+
+**Tried.**  Full `test_qemu.py` (`6829 passed`), `diff_olevels.py --seeds 0-2000` (`0` divergences), `test-golden-ir`.
+
+**Open.**  Nothing.

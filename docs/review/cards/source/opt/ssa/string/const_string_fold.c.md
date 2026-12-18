@@ -265,3 +265,87 @@
 **Tried.**  a1/a2/a3: same.
 
 **Open.**  weak/ifunc link-time overrides; out-of-bounds ADD addends.
+
+## `strcpy_prepare`
+
+- hash: 6e14fbcb47
+- status: draft
+- report: strcpy-block-copy-unaligned-source-symbol.md, eval-stack-const-string-ignores-byte-overwrite.md
+- by: Antigravity, 2026-12-16 (merged into const_string_fold.c 2026-12-17)
+- kind: fact
+
+**Says.**  Decides whether a `strcpy(dst, src)` call can fold into `TCCIR_OP_BLOCK_COPY(out_dst, out_src, out_size)` and computes the destination stack slot, source `.rodata` symbol reference, and byte count `len + 1`.
+
+**Needs.**
+1. `c->ir` and `c->call_idx` name a `FUNCCALLVAL`/`FUNCCALLVOID` of library `strcpy`/`__tcc_strcpy`, and arguments 0 (`dst`) and 1 (`src`) exist.
+2. `dst` is a direct local stack-slot address (`IROP_TAG_STACKOFF`, `!dst.is_lval`, `!irop_is_llocal(dst)`), not vreg spill-slot metadata (`irop_get_vreg(dst) == -1`), and not a stack-passed parameter (`!dst.is_param`).
+3. The runtime address of `dst` is 4-byte aligned (so `STM`/`STRD` in `tcc_gen_machine_block_copy_mop` does not fault).
+4. `src` evaluates to a NUL-terminated constant string in read-only memory (`src_sym`) of length `len >= 0` whose bytes `0..len` equal the runtime contents of `src` at the call (and `src_sym` has no unrelocated bytes).
+5. The runtime address of `src_sym` (`symbol address + sr->addend`) is 4-byte aligned (so `LDM` in `tcc_gen_machine_block_copy_mop` does not fault).
+6. If `c->is_valued`, the call's return value (if any) has no uses, because `BLOCK_COPY` defines no result vreg.
+7. `dst` and `src_sym` do not overlap, and `len + 1` is positive and fits in `int`.
+
+**Checked by.**
+1. `const_string_fold_core` resolves library callee and dispatches here; `ir_opt_get_call_param_operand` fetches args 0 and 1.
+2. Checks `irop_get_tag(dst) != IROP_TAG_STACKOFF || dst.is_lval`.
+3. Checks `(irop_get_stack_offset(dst) & 3) != 0`.
+4. Calls `ir_opt_eval_const_string` + `ir_opt_eval_const_string_operand` or `ir_opt_eval_stack_const_string`, checking `len < 0`.
+5. Checks `sr != NULL` and `(sr->addend & 3) == 0`; symbol alignment is NOTHING (`strcpy-block-copy-unaligned-source-symbol.md`).
+6. Checks `rv = tcc_ir_op_dest_vreg(...)`; if `rv != -1`, requires `c->ssa != NULL`, `vi = ssa_opt_vinfo(c->ssa, rv)`, and `vi->use_count == 0`.
+7. `ir_opt_get_constant_string_from_symref` requires non-`SHF_WRITE`, `len >= 0`.
+
+**Tried.**
+`p1`..`p10`: same, except `p9_stack_src_modified.c` (`eval-stack-const-string-ignores-byte-overwrite.md`).
+
+**Open.**
+Whether `FUNCCALLVAL` can ever reach `strcpy_prepare` with `dest` having `vreg == -1` and `is_lval == 1`.
+
+## `strcpy_can_fold`
+
+- hash: c856bd7127
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16 (merged into const_string_fold.c 2026-12-17)
+- kind: fact
+
+**Says.**  Forwards `c` to `strcpy_prepare` with temporary outputs to report whether the `strcpy` call at `c->call_idx` can fold to `TCCIR_OP_BLOCK_COPY`.
+
+**Needs.**
+1. `c` is a valid `StrFoldCtx *`, and `strcpy_prepare` returns 1 only when all folding preconditions hold.
+
+**Checked by.**
+1. Calls `strcpy_prepare(c, &dst, &src, &size)` directly.
+
+**Tried.**
+Covered by `p1_param_struct.c`..`p10_pca_dst_is_param.c`.
+
+**Open.**
+Nothing beyond `strcpy_prepare`.
+
+## `strcpy_fold`
+
+- hash: 4ed12e825b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16 (merged into const_string_fold.c 2026-12-17)
+- kind: rewrites
+
+**Says.**  Rewrites a foldable `strcpy` call at `c->call_idx` into `TCCIR_OP_BLOCK_COPY(dst, src, size)` and NOPs its `FUNCPARAM*` instructions.
+
+**Needs.**
+1. `c->ir` and `c->call_idx` denote a `FUNCCALL*` for which `BLOCK_COPY(dst, src, size)` is sound and the return value has no uses.
+2. All `FUNCPARAMVAL`/`FUNCPARAMVOID` instructions for this call precede `c->call_idx`, are NOPed, and belong to no other call.
+3. The 3-operand pool block (`dst`, `src`, `size` as `IMM32` with `IROP_BTYPE_INT32`) is valid for `TCCIR_OP_BLOCK_COPY`, and surviving instruction flags remain valid.
+4. Returns `1` when folded and `0` when declined, and the caller invalidates/rebuilds vreg index and SSA state.
+
+**Checked by.**
+1. Calls `strcpy_prepare(c, &dst, &src, &size)`.
+2. Calls `ir_opt_nop_call_params(c->ir, c->call_idx)`.
+3. Appends `dst`, `src`, `irop_make_imm32(-1, size, VT_INT)` to the pool and overwrites `q->op` and `q->operand_base`.
+4. `const_string_fold_core` dirties vreg index and `tcc_ir_ssa_opt_const_string_fold` calls `tcc_ir_ssa_opt_rebuild`.
+
+**Tried.**
+`p3`, `p4`, `p7`, `p8`, `p10`.
+
+**Open.**
+Nothing.

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* Shared core for const_prop_tmp (flat + SSA wrappers); Branch A, see docs/plan_legacy_flat_ir_ssa_retire.md */
@@ -504,7 +514,9 @@ static void cpt_track_tmp_def(CPTCtx *c, int i)
   if (pos > c->max_tmp_pos)
     return;
   IROperand cur_src1 = tcc_ir_op_get_src1(ir, q);
-  if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_CVT_FTOF) && irop_is_immediate(cur_src1) &&
+  if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_CVT_FTOF ||
+       (q->op == TCCIR_OP_STORE && !dest.is_lval)) &&
+      irop_is_immediate(cur_src1) &&
       cpt_const_survives_operand(irop_get_imm64_ex(ir, cur_src1), dest))
   {
     int64_t v = irop_get_imm64_ex(ir, cur_src1);

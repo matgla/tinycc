@@ -99,6 +99,12 @@ not run alone.  The single models that were (Bolt, Nemotron Super, Muse Glimmer 
 Flash-Next alone: card + programs, 3 rounds with the judge.""",
                         found="""\
 not run alone; as the coder in bolt-next it reached every line and found nothing."""),
+    "nemochonk": dict(analyst=None, coder="nemochonk", loops=1, rounds=3, how="""\
+NemoChonk Nano 95B-A7B IQ3_S (ROCm0, llama-server) alone: card + programs in 1 loop, 3 rounds with the judge.""",
+                      found="""not run yet."""),
+    "nemochonk-ac": dict(analyst="nemochonk", coder="nemochonk", loops=1, rounds=2, how="""\
+NemoChonk Nano 95B-A7B IQ3_S (ROCm0, llama-server): STAGE1 analysis -> 2 coder rounds (1 loop, no revision).""",
+                         found="""not run yet."""),
 }
 DEFAULT = "qwen35"
 
@@ -300,7 +306,8 @@ def _coder_env(eng, model, d, paths, tir):
     eng.use(model)
     m = ai.MODELS[model]; b = m["body"]
     env = dict(os.environ, FSEC_URL=eng.url() + "/chat/completions",
-               FSEC_MODEL=ai._strata_model(m) if m["engine"] == "strata" else model, FSEC_DRY="0",
+               FSEC_MODEL=ai._strata_model(m) if m["engine"] == "strata" else model,
+               FSEC_DRY="0" if m["engine"] == "strata" else str(b.get("dry_multiplier", 0.8)),
                FSEC_TEMP=str(b.get("temperature", 0.6)), FSEC_TOP_P=str(b.get("top_p", 0.95)))
     if b.get("top_k"): env["FSEC_TOP_K"] = str(b["top_k"])
     if b.get("chat_template_kwargs"): env["FSEC_KWARGS"] = json.dumps(b["chat_template_kwargs"])

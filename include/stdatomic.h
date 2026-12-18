@@ -1,3 +1,12 @@
+/*===---- stdatomic.h - Standard header for atomic types and operations -----===
+ *
+ * Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+ * See https://llvm.org/LICENSE.txt for license information.
+ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ *
+ *===-----------------------------------------------------------------------===
+ */
+
 /* C header of yasc module stdatomic (stdatomic.yc), written by tcc -fmodule-header.
    Do not edit: it is written again when the module's interface changes. */
 #ifndef YASC_MODULE_STDATOMIC_H
@@ -85,9 +94,12 @@
 #ifdef __YASC__
 #pragma yasc import stdatomic
 #else
+#ifndef __yasc_def_stdatomic_memory_order_relaxed
+#define __yasc_def_stdatomic_memory_order_relaxed
 typedef enum {
   memory_order_relaxed = 0, memory_order_consume = 1, memory_order_acquire = 2, memory_order_release = 3, memory_order_acq_rel = 4, memory_order_seq_cst = 5,
 } memory_order;
+#endif
 typedef _Atomic(_Bool) atomic_bool;
 typedef _Atomic(char) atomic_char;
 typedef _Atomic(signed char) atomic_schar;
@@ -125,9 +137,12 @@ typedef _Atomic(size_t) atomic_size_t;
 typedef _Atomic(ptrdiff_t) atomic_ptrdiff_t;
 typedef _Atomic(intmax_t) atomic_intmax_t;
 typedef _Atomic(uintmax_t) atomic_uintmax_t;
+#ifndef __yasc_def_stdatomic_atomic_flag
+#define __yasc_def_stdatomic_atomic_flag
 typedef struct {
   atomic_bool value;
 } atomic_flag;
+#endif
 void __atomic_thread_fence(memory_order order);
 void __atomic_thread_fence(memory_order order);
 void __atomic_signal_fence(memory_order order);

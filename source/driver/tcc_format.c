@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* What it changes and what it keeps: docs/tcc_format.md. #included by
@@ -698,7 +708,7 @@ static int ft_next_sig(FmtState *st, int i)
   return -1;
 }
 
-/* yasc: a pointer's `?` (may be null; docs/yasc_cheatsheet.md) -- after a
+/* yasc: a pointer's `?` (may be null; docs/yasc/cheatsheet.md) -- after a
    '*' or a '[' (neither ever starts a conditional's '?'), or against an int
    handle's owned / view (`int ?owned(close) fd`) -- not a conditional; and
    `?out` where a parameter starts (after '(' or ',', never a conditional) */

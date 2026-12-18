@@ -10,7 +10,7 @@ yasc_slices.c:227) before comparing with len, so 4294967298 passes as 2 and no t
 `out/a1.c` (judge verdict o0), len-4 slice, `get(s, 4294967298LL)`:
 | build | output | rc |
 |---|---|---|
-| stated (yasc: `// expect: 3`, `// expect-rc: 1`; docs/yasc_cheatsheet.md: "`s[i]` ... checked at every `-O` (`udf #254` past the end)") | `3` | 1 (trap) |
+| stated (yasc: `// expect: 3`, `// expect-rc: 1`; docs/yasc/cheatsheet.md: "`s[i]` ... checked at every `-O` (`udf #254` past the end)") | `3` | 1 (trap) |
 | tcc -O0 / -O1 / -O2 / -Os | `3`, `3` | 0 |
 
 ## Root cause

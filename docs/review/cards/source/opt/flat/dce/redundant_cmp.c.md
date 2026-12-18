@@ -103,3 +103,61 @@ recompute the same flags.
 **Open.**  The cross layout's `ldbl` byte is not compared (x86_64 only; long double CMPs are 64-bit or calls, so not
 reached on ARM).  Pool-indexed operands with equal values but different pool indices are refused (a missed
 optimization, not a miscompile).
+
+## `rcmp_next_real`
+
+- hash: 60b1c2e2cf
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial helper: returns the smallest index `>= from` with `op != TCCIR_OP_NOP`, or `-1` if none exists before `n`.
+
+**Needs.**  None beyond the types (`from >= 0`).
+
+**Checked by.**  Callers in `tcc_ir_opt_redundant_cmp` (`redundant_cmp.c:199, 222, 250`) pass `i + 1 >= 1`, `L > j >= 1`, and `j + 1 >= 2`.
+
+**Tried.**  `out/p09_trap_and_nc.c` (5/5 lines covered, `same`).
+
+**Open.**  Nothing.
+
+## `rcmp_is_terminator`
+
+- hash: 5b88bb59b0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 only when `op` unconditionally transfers control away (`JUMP`, `IJUMP`, `SWITCH_TABLE`, `RETURNVALUE`, `RETURNVOID`, `TRAP`) so the following instruction is unreachable by fall-through.
+
+**Needs.**
+1. Every `op` for which `rcmp_is_terminator` returns 1 must never fall through to `idx + 1` in emitted machine code.
+2. Returning 0 for other ops (`JUMPIF`, `SWITCH_LOAD`, calls) is conservative and only inhibits the taken-edge optimization.
+
+**Checked by.**
+1. `redundant_cmp.c:122-123` (`JUMP`, `IJUMP`, `SWITCH_TABLE`, `RETURNVALUE`, `RETURNVOID`, `TRAP` all end their basic block with no fall-through).
+2. `redundant_cmp.c:120-124`.
+
+**Tried.**  `out/p08_rcmp_taken.c` (3/3 lines covered, `same`).
+
+**Open.**  Nothing.
+
+## `rcmp_is_entry`
+
+- hash: fb3d1fdeed
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial bitmap lookup: returns bit `idx` of `entry`.
+
+**Needs.**  None beyond the types (`0 <= idx < n` where `entry` has `(n + 7) / 8` bytes).
+
+**Checked by.**  Callers in `tcc_ir_opt_redundant_cmp` (`redundant_cmp.c:206, 225, 228, 253`) pass `k` bounded by `0 <= i + 1 <= k <= j < n`, `0 < L < n`, `L + 1 <= k <= m < n`, and `j + 1 <= k <= m < n`.
+
+**Tried.**  `out/p01_rcmp_cgoto.c`, `out/p13_rcmp_switch_multi.c` (2/2 lines covered).
+
+**Open.**  Nothing.

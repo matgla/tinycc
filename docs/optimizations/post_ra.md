@@ -13,7 +13,7 @@ SSA opt → Phi resolution → Live interval construction → Graph coalescing
 
 ## Passes
 
-### tcc_ir_move_coalescing (`ir/regalloc.c`)
+### `tcc_ir_move_coalescing` (`source/ir/regalloc_post.c`)
 
 Eliminates register-to-register copies (ASSIGN dest = src) by making
 both sides share the same physical register.
@@ -37,13 +37,13 @@ at the ASSIGN.
 - Two-address relaxation: at dst.end, if the instruction reads dst and
   writes a result in src_reg, coalescing is safe (ARM two-operand form)
 
-### tcc_ir_opt_post_ra_forward_diamond (`ir/opt_promote.c`)
+### `tcc_ir_opt_post_ra_forward_diamond` (`source/opt/flat/cfg/if_convert.c`)
 
 Forwards values through diamond control flow after register allocation.
 Pattern: `if (x) a = ...; else b = ...; c = ...` where c uses either a
 or b — if a == b on both paths, the diamond collapses to a single value.
 
-### Codegen Peepholes (`arm-thumb-gen.c`)
+### Codegen Peepholes (`source/backend/arch/arm/thumb/arm-thumb-gen.c`)
 
 Post-emission peephole optimizations in the thumb-2 code generator:
 
@@ -55,7 +55,7 @@ Post-emission peephole optimizations in the thumb-2 code generator:
 | Narrow instruction selection | Select narrowest valid encoding for operations |
 | Two-address relaxation | Use two-address forms (e.g. `ADD Rd, Rn, Rm` instead of `ADD Rd, Rn, Rm, #0`) |
 
-### Branch Optimization (`arm-thumb-gen.c`)
+### Branch Optimization (`source/backend/arch/arm/thumb/arm-thumb-gen.c`)
 
 Branch range analysis and encoding selection:
 - Tracks all branch instructions during dry-run
@@ -80,7 +80,7 @@ Post-RA passes then optimize the final register assignment.
 ## Rejected: post-phi dead-ASSIGN elimination
 
 A `ra_dead_assign_elim` pass — eliminating ASSIGN copies whose destination is
-overwritten before any read — was prototyped in `ir/regalloc.c` and left
+overwritten before any read — was prototyped in `source/ir/regalloc*.c` and left
 disabled until it was removed in the 2026-07-19 relocation batch.
 
 Phi resolution emits one copy per CFG edge for every phi; when an earlier pass

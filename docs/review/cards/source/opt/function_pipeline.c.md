@@ -174,12 +174,10 @@ loop is untested. Conditions 4 and 5 are unproven either way.
 **Needs.**
 1. A frame shared with nested functions or a static chain is invisible to escape analysis, so no forwarding pass may run on it.
 2. struct_copy_roundtrip_elim is sound for the function whenever it runs.
-3. Line 133: cmp_expr_fold only follows a change by copy_source_load_fwd.
 
 **Checked by.**
-1. function_pipeline.c:131, 137, 151, 160 (tcc_ir_frame_shared_with_nested).
-2. NOTHING at the call site (line 146-149 has no nested-frame test); it relies on the pass. The open reports struct-copy-roundtrip-ignores-inline-asm-write.md and struct-copy-roundtrip-ignores-computed-goto-label.md cover the pass itself.
-3. line 133.
+1. function_pipeline.c:249 (`tcc_ir_frame_shared_with_nested`).
+2. NOTHING at the call site: it relies on the pass (`copy_source_load_fwd` at line 251; `cmp_expr_fold` follow-up was retired with `cmp_expr_fold.c`). The open reports struct-copy-roundtrip-ignores-inline-asm-write.md and struct-copy-roundtrip-ignores-computed-goto-label.md cover the pass itself.
 
 **Tried.**  2: n1.c: `B = A; g(); A = B;` with a nested g that writes A: same (the pass keeps it). n2.c: copy from a global then a nested write and read: same. Line 134 never ran in these.
 
@@ -207,24 +205,46 @@ loop is untested. Conditions 4 and 5 are unproven either way.
 
 ## `tcc_ir_opt_run_function_pipeline`
 
-- hash: 520787c0b1
+- hash: 2592c86fb1
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Antigravity, 2026-12-18 (updated from Sonnet 5.5)
 - kind: fact
 
-**Says.**  Runs the passes in order: tail recursion, switch_head, propagation, opt pipeline, store/load forwarding, dead store and cleanup, post-pipeline, property analysis, memmove_global_load_fwd; returns nothing.
+**Says.**  Runs the pipeline in order: tail recursion, switch_head, `run_early_ssa_stage`, `run_propagation_passes`, opt pipeline, store/load forwarding, dead store and cleanup, post-pipeline, property analysis, and late reopt/memmove passes; returns nothing.
 
 **Needs.**
 1. Pass order: tail_recursion and switch_head before anything moves the layout they recorded.
-2. memmove_global_load_fwd runs after analyze_function_properties, so the property is computed before the copy call is removed.
+2. `run_early_ssa_stage` runs on acyclic functions at `-O1+` before `run_propagation_passes` so flat scalar/memory/fusion passes see promoted SSA temps and pruned early CFG.
 3. memmove_global_load_fwd is sound on a frame shared with nested functions.
 
 **Checked by.**
-1. function_pipeline.c:435-443.
-2. function_pipeline.c:451-455.
+1. `function_pipeline.c:707-715`.
+2. `function_pipeline.c:716-722`.
 3. NOTHING (line 453 tests optimize and opt_redundant_store only); the open report memmove-global-fwd-ignores-call-result.md covers the pass.
 
 **Tried.**  3: n1.c and n2.c, which have nested functions, reached 17 of 23 lines: same.
 
 **Open.**  Late reopt phase (ir_late_reopt_phase) paths were not exercised.
+
+## `run_early_ssa_stage`
+
+- hash: e1a92ed189
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-18
+- kind: rewrites
+
+**Says.**  At `-O1+` (including cyclic functions), builds SSA, runs the early target-independent SSA passes (`tcc_ir_opt_run_ssa_early`), deconstructs out of SSA (`tcc_ir_ssa_deconstruct`), frees SSA/CFG, and when `opt_jump_threading` is enabled runs a convergence loop (`jump_threading`, `eliminate_fallthrough`, `jumpif_invert`, optional `orphan_cmp_elim` + `dce`, `compact_nops`) followed by `canon_loop_header_branches` (including relocating split header exit trampolines past the loop body before `final_exit`).
+
+**Needs.**
+1. Skipped when `-O0` or disabled via `TCC_DISABLE_PASS=ssa:early`.
+2. `tcc_ir_ssa_deconstruct` promotes multi-def TEMPs and coalesces single-block/disjoint copies before subsequent stages run, and `canon_loop_header_branches` restores canonical loop header branch/trampoline layout.
+
+**Checked by.**
+1. `function_pipeline.c`: checks `optimize < 1` and `tcc_ir_opt_pass_disabled("ssa:early")`.
+2. `function_pipeline.c`: calls `tcc_ir_opt_run_ssa_early`, `tcc_ir_ssa_deconstruct`, frees SSA/CFG, and runs jump-threading/cleanup + `canon_loop_header_branches`.
+
+**Tried.**  Verified across `test_codegen_asm.py` (`307 passed`), `test_qemu.py` (`6957 passed, 1 skipped, 4 xfailed`), `test_golden_ir.py` (`23 passed`), `test-frontend` (`233 passed`), `test-asm` (`201 passed`), `diff_olevels.py --seeds 0-2000` (`0` divergences), and `regression_disasm.py --suite ir` (`-283` / `-0.55%` instructions).
+
+**Open.**  Nothing.

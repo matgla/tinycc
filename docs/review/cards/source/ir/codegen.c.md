@@ -1941,26 +1941,29 @@ Landing on a hop that the real pass takes only in some situations (e.g. `jump_ho
 
 ## `tcc_ir_asm_inputs_from_ir`
 
-- hash: 143ac4efe8
+- hash: 0f8b5585ce
 - status: draft
-- report: asm-input-marker-symref-not-rebuilt.md, asm-memory-operand-loses-its-address.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: asm-memory-operand-read-forwarded-to-a-value.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Rebuilds the plain 'r' inputs of an inline asm from the ASM_INPUT markers the optimizer left, so a folded constant or copied vreg is read instead of a deleted local slot.
+**Says.**  Updates inline-asm input `SValue`s in `vals[]` from the preceding `TCCIR_OP_ASM_INPUT` markers in `ir` when passes folded or renamed them.
 
-**Needs.**  1. the marker count equals the number of read operands, and they directly precede INLINE_ASM (NOPs skipped).
-2. the marker for operand i is the marker with the same position; order is outputs-read first, then inputs.
-3. a marker that names a symbol address or a memory-derived operand is rebuilt faithfully (iroperand_to_svalue keeps symbol, lval, offset).
-4. '+' outputs and memory constraints keep the saved value.
-5. operand type is kept from the saved value.
-6. the vreg of a marker is still defined at the asm statement.
+**Needs.**
+1. Marker count immediately before `codegen_instruction_idx` (skipping `NOP`s) matches `nb_reads` in declaration order (outputs with `is_rw || addr_read`, then inputs).
+2. Output operands (`i < ia->nb_outputs`) are left untouched so `is_rw` / `addr_read` write-backs keep their original destination `SValue`.
+3. Memory-constraint inputs (`"mQoV<>"`) rebuild `vals[i]` only when `vals[i]` was a `TEMP` lvalue (`VT_LVAL`) whose marker changed to another direct object (`asm_input_memory_source`); they must not lose their object address when passes rewrite the marker to a value or `SYMREF`/spilled vreg.
+4. Non-memory inputs rebuild `vals[i]` whenever the marker became an immediate, a symbol address (`!is_lval`), a `STACKOFF` (`Addr[StackLoc]`), or a different vreg (`vr != vals[i].vr`), preserving `vals[i].type`.
 
-**Checked by.**  1. lines 1237-1247; 2. lines 1228-1232 and 1254; 3. NOTHING: known, asm-input-marker-symref-not-rebuilt.md; 4. line 1252; 5. line 1259-1261; 6. NOTHING: known, asm-memory-operand-loses-its-address.md.
+**Checked by.**
+1. Lines 1284-1295 (`markers[]` walk; bails out if `nb_markers != nb_reads`).
+2. Lines 1300-1301 (`if (i < ia->nb_outputs) continue;`).
+3. Lines 1313-1333 (`vals[i].r & VT_LVAL` and `TCCIR_VREG_TYPE_TEMP`, calls `asm_input_memory_source`). Fails via `asm_input_memory_source` (see its new reports) and via `deref_indexed_fusion` (`asm-memory-operand-read-forwarded-to-a-value.md`). Also `VAR`/`PARAM` pointer base (`vals[i].vr` non-`TEMP`) is skipped at line 1327.
+4. Line 1334 (`!is_imm && !is_sym_addr && (vr < 0 || vr == vals[i].vr)`) — NOTHING checks `irop_get_tag(mark) == IROP_TAG_STACKOFF` (`vr < 0` skips rebuilding if a pass folds `&local` into `ASM_INPUT`).
 
-**Tried.**  a3.c: constant input `zero`, a vreg input, a '+r' output with an input, three asm statements, ARM asm under tcc, plain C on the hosts: same at all levels (28 of 31 lines ran).
+**Tried.**  `out/t04_asm_symref_and_stackoff.c` and `out/t13_asm_misc.c` (`same`, covering 37 of 41 lines: `&local` was not folded into `ASM_INPUT` `"r"` by current passes).
 
-**Open.**  More than MAX_ASM_OPERANDS reads cannot overflow reads[] (nb_operands is checked in inline_asm_by_id). Markers moved apart by passes (hoisting, DCE of one marker) give a safe return at 1246.
+**Open.**  Whether any pass folds `Addr[StackLoc]` directly into a non-memory `ASM_INPUT` marker (making line 1334 skip it).
 
 ## `tcc_ir_codegen_inline_asm_ir`
 
@@ -2256,10 +2259,10 @@ Landing on a hop that the real pass takes only in some situations (e.g. `jump_ho
 
 ## `try_reassign_scratch_conflict`
 
-- hash: 65cbbbd1ec
+- hash: fe21fb0d30
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  For a register `r` that the dry run would have to push at instruction `insn_i`, it moves the single integer vreg interval holding `r` to the lowest free callee-saved register (patching the IR interval, the LS interval, the per-instruction live map and `dirty_registers`) and returns that register, or -1 if it cannot.
@@ -2335,3 +2338,119 @@ Landing on a hop that the real pass takes only in some situations (e.g. `jump_ho
 - c2: loops, ifs, do-while around the producer: same.
 
 **Open.**  The patched register against codegen scratch use (e.g. a division libcall or a param whose load needs a temporary) is not reached by adjacency: any op between the FUNCPARAMVALs stops the scan. 2574 never ran as a false branch in these programs, and 2617 is not code. The asm goto entry and R1-R3 clobber by codegen of FUNCCALLVAL are not tried. The code hardly broke: weak on hidden entries.
+
+## `tcc_ir_mark_return_value_incoming_regs`
+
+- hash: 034a31e6ef
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Sets `incoming_reg0 = 0` (and `incoming_reg1 = 1` for 64-bit `FUNCCALLVAL`) as a register-preference hint on non-`PARAM` vregs receiving call results or feeding `RETURNVALUE` at `-O1+`.
+
+**Needs.**
+1. Must never overwrite `incoming_reg0`/`incoming_reg1` on a `TCCIR_VREG_TYPE_PARAM` interval (where `incoming_reg0 < 0` is ABI state for stack-passed arguments).
+2. `dest.vr` / `vr` is valid in `ir` before indexing `tcc_ir_vreg_live_interval`.
+3. Consumers of `incoming_reg0` on non-`PARAM` intervals (`TEMP`/`VAR`) must treat it only as a soft preference within the matching register file (no ABI pinning or VFP/GPR cross-file swap).
+
+**Checked by.**
+1. Lines 420, 455, 475, 488 (`TCCIR_DECODE_VREG_TYPE(...) == TCCIR_VREG_TYPE_PARAM` skipped at `FUNCCALLVAL`, `RETURNVALUE`, and every `LOAD`/`ASSIGN` hop).
+2. Lines 409, 453, 487 (`>= 0 && tcc_ir_vreg_is_valid(ir, ...)` and non-NULL `interval`).
+3. `source/ir/regalloc.c:1229` checks `iv->reg_type == LS_REG_TYPE_INT`; `source/backend/generators/regalloc.c:684` checks `LS_IS_VFP_REG(wanted_reg) == LS_IS_VFP_REG(have_reg)` and skips `phi_pinned`.
+
+**Tried.**  `out/t09_mark_retval_and_asm.c` (`same`, covering 52 of 57 lines including 9th stack parameter assigned from `callee32`, 64-bit `FUNCCALLVAL`, and depth-5 copy chain to `RETURNVALUE`).
+
+**Open.**  Nothing.
+
+## `asm_input_memory_source`
+
+- hash: ccbeafcd73
+- status: draft
+- report: asm-input-memory-source-drops-symref.md, asm-input-memory-source-rejects-spilled-pointer.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Resolves an `"mQoV<>"` `ASM_INPUT` marker operand `cur` to a directly addressable object operand `*out` (`1` on success, `0` when none).
+
+**Needs.**
+1. Direct stack slot object (`IROP_TAG_STACKOFF && !irop_is_llocal(cur)`) is accepted as `*out = cur`.
+2. Direct global/static symbol object (`IROP_TAG_SYMREF` with `cur.is_lval && irop_is_sym(cur)`) is accepted as `*out = cur`.
+3. Pointer dereference through a vreg (`IROP_TAG_VREG`, `cur.is_lval`) is accepted whenever the vreg has a live allocation, whether in a register or spilled to a frame slot (since `arm-thumb-asm.c` lowers `VT_LLOCAL` `"m"` operands).
+4. Materialized scalar value (`!cur.is_lval` defined by a single `LOAD`/`ASSIGN` from a non-llocal `IROP_TAG_STACKOFF`) resolves `*out` to that `STACKOFF` (and must not resolve a bare `Addr[StackLoc]` `!is_lval` source as a memory object).
+
+**Checked by.**
+1. Lines 1242-1246 (`IROP_TAG_STACKOFF && !irop_is_llocal(cur)`).
+2. NOTHING — `IROP_TAG_SYMREF` reaches line 1248 (`irop_get_tag(cur) != IROP_TAG_VREG`) and returns `0`; `tcc_ir_asm_inputs_from_ir` keeps the dead saved `SValue` and reads `[r0]`.
+3. Lines 1251-1258 — line 1254 rejects `(interval->allocation.r0 & PREG_SPILLED)`, returning `0` when the rewritten pointer vreg is spilled.
+4. Lines 1260-1270 (`tcc_ir_find_defining_instruction` + `LOAD`/`ASSIGN` from `IROP_TAG_STACKOFF && !irop_is_llocal`); NOTHING checks `src.is_lval` on line 1267.
+
+**Tried.**  `out/t03_f3.c` (`hit` at `-O1`, `-O2`, `-Os`: `"m"(*p)` with `p = &g` folded by `symref_prop`, `same` with `TCC_DISABLE_PASS=symref_prop`); `out/t05_asm_spilled_mem_addr.c` (`hit` at `-O1`, `-O2`, `-Os`: `"m"(*q)` with `T24` spilled across 8 calls).
+
+**Open.**  Check whether `src.is_lval` at line 1267 can ever be `0` (`Addr[StackLoc]`).
+
+## `tcc_ir_codegen_inline_asm_by_id`
+
+- hash: 3a6798d529
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Materializes operands, register allocations, clobbers, and `reserved_regs` for `INLINE_ASM` payload `id`, then emits the statement via `tcc_asm_emit_inline`.
+
+**Needs.**
+1. `id` and operand/label counts are in bounds (`0 <= id < inline_asm_count`, `0 <= nb_operands + nb_labels <= MAX_ASM_OPERANDS`).
+2. Inputs are synced with IR (`tcc_ir_asm_inputs_from_ir`) and all operands get their physical register/spill locations (`tcc_ir_fill_registers`).
+3. `reserved_regs[]` contains every physical register (`r0` and `r1` if non-spilled `< NB_ASM_REGS`) of every interval live across `codegen_instruction_idx`, and un-reserves operand registers only when doing so cannot clobber a value live after the asm (either the register is `r4-r11` saved/restored by `asm_gen_code`, or the value is dead after the asm, and never for non-`regvar` lvalue address registers).
+
+**Checked by.**
+1. Lines 1348-1358, 1365 (`tcc_error` guards, `nb_operands + nb_labels > 0` check before `memcpy`).
+2. Lines 1369-1376.
+3. Lines 1387-1448 (intervals with `start <= asm_instr_idx <= end` mark `reserved_regs`; lines 1441-1447 skip `(vals[i].r & VT_LVAL) && !ops[i].regvar` and clear `pr0_reg`/`pr1_reg`). `source/ir/regalloc.c:213` (`ra_build_asm_prefix`) marks intervals crossing `INLINE_ASM` as crossing a call so live values are placed in `r4-r11` (which `asm_gen_code` saves/restores) rather than `r0-r3`.
+
+**Tried.**  `out/t01_asm_live_input_clobber.c`, `out/t02_asm_temp_live_across.c`, `out/t09_mark_retval_and_asm.c`, `out/t13_asm_misc.c` (`same`, covering 48 of 59 lines).
+
+**Open.**  `pr1_reg` clearing for 64-bit value operands (blocked at codegen by open `asm-input-int64-register-value-loses-high-word.md`).
+
+## `ir_codegen_call_returns_flags`
+
+- hash: 350507eb63
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Table lookup returning 1 when `q` is a `FUNCCALLVOID` to one of the four soft-float comparison helpers (`__aeabi_cfcmple`, `__aeabi_cfcmpeq`, `__aeabi_cdcmple`, `__aeabi_cdcmpeq`) that leave their result in CPSR flags.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Lines 2752-2756; `out/t08_cmp0_fuses.c` (6 of 6 lines ran, `same`).
+
+**Open.**  Nothing.
+
+## `ir_codegen_cmp0_fuses`
+
+- hash: ffab7eeead
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 with `*cmp_idx_out` when an `ADD`/`SUB`/`AND` writing `dest_ir` at `i` can emit `ADDS`/`SUBS`/`ANDS` and skip the following `CMP #0` / `TEST_ZERO` before a `JUMPIF EQ/NE`.
+
+**Needs.**
+1. The arithmetic op sets `Z` identically to `CMP dest_ir, #0` (32-bit operation, `dest_ir` is not a pointer deref `*p` where `dest_ir.vr` is the pointer rather than the sum, and `cmp_s1` has the same vreg and is not a pointer deref `*p` or volatile).
+2. `nq` at `cmp_idx` is `CMP <dest>, #0` or `TEST_ZERO <dest>`, and the first non-`NOP`/non-identity-move after `cmp_idx` is `JUMPIF` with `TOK_EQ` (`0x94`) or `TOK_NE` (`0x95`).
+3. Neither the fall-through nor the taken target of `JUMPIF` reads flags (`N, C, V` differ from `CMP #0`).
+4. Nothing in `[i+1 .. next_jmpif_idx]` is a branch target (`is_jump_target` or `branch_target_reset[]`), and if `window` is set, only `NOP`/identity moves/plain `LOAD` (and `STORE` when `dest_ir` is an unaliased register) intervene without overwriting `dest_ir` or writing memory that `cmp_s1` re-reads.
+
+**Checked by.**
+1. Callers at `codegen.c:5604, 5877` check `!a.src1.is_64bit && !a.dest.is_64bit`; lines 3344-3347 check volatile and `!irop_is_vreg_value(cmp_s1)` on `cmp_s1`; line 3354 checks `irop_get_vreg(cmp_s1) == irop_get_vreg(dest_ir)`. NOTHING checks `irop_op_is_lval(dest_ir) && !irop_is_vreg_value(dest_ir)` on `dest_ir` itself (safe if `ADD`/`SUB`/`AND` dest is never a deref).
+2. Lines 3300-3316, 3348-3353.
+3. Lines 3317-3320 (`ir_codegen_flags_read_at` on `next_jmpif_idx + 1` and `jdest` — note `ir_codegen_flags_read_at` only skips `NOP`, not identity moves).
+4. Lines 3294-3299 (`ir_codegen_flag_window_end`), 3327-3336 (`is_jump_target`, `branch_target_reset[]`, `STORE` + `is_lval(cmp_s1)`).
+
+**Tried.**  `out/t08_cmp0_fuses.c`, `out/t15_cmp0_and_asm_edge.c` (`same`, covering 37 of 45 lines).
+
+**Open.**  Nothing.

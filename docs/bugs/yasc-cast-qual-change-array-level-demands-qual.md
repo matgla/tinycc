@@ -5,7 +5,7 @@
 ## Summary
 `cast<as(const char (*view)[4])>(a)` with `char (*view a)[4]` is refused: "is a pointer conversion: unsafe_cast<qual(...)>".
 The same cast one level up, `char *view` to `const char *view`, passes, and so does the plain initialisation
-`const char (*view c)[4] = a;`. docs/yasc_casts.md (line 86) reserves `qual` for dropping a qualifier or adding const
+`const char (*view c)[4] = a;`. docs/yasc/casts.md (line 86) reserves `qual` for dropping a qualifier or adding const
 below a non-const POINTER level (`char **` to `const char **`); an array is not a pointer level, so adding const to its
 element is as safe as at level 0.
 
@@ -25,7 +25,7 @@ int f(void)
 ```
 | build | result |
 |---|---|
-| expected (docs/yasc_casts.md) | no diagnostic |
+| expected (docs/yasc/casts.md) | no diagnostic |
 | tcc -O0 | `8: error: cast<as(const char (*view)[4])>: 'char (*view)[4]' to 'const char (*view)[4]' is a pointer conversion: unsafe_cast<qual(const char (*view)[4])>` |
 
 Judge verdict `o0`. Also out/qa3.c (a run program, `// expect: 7` twice): its `char *` -> `const char *view` cast in g

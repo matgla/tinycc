@@ -547,3 +547,33 @@
 - 10: out/va.c (variadic, six arguments, 400-byte frame, long long constant): same, elision ran.
 
 **Open.**  Nested functions writing captured variables were not run (clang rejects them, so the judge cannot). Lines 276-467 were read only against the open endless-loop report. Other hits met: out/tc.c, out/tc2.c, and out/pc.c (`f` returns 6 instead of 8 at -O1; TCC_DISABLE_PASS=pure_forward gives 8) are pure-forward-return-not-call-result.md; out/ll.c, ll2.c, ll3.c are local-only-elide-load-of-pointer-is-local.md. No miscompile was traced to this function beyond the known loop report, which was not re-run.
+
+## `ir_opt_op_is_essential`
+
+- hash: 622f8b1196
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 0 only when `q` (at `idx` in `ir`) has no externally observable effect (nor backward/self jump) and may be treated as non-anchoring/elidable by `tcc_ir_opt_useless_function_body` and `ir_opt_op_is_inf_dead_anchor`.
+
+**Needs.**
+1. Any jump that can loop (`target <= idx`) returns 1 (caller `tcc_ir_opt_useless_function_body` handles finite-loop exits via `ir_opt_backward_jump_has_cond_exit`).
+2. Every instruction that transfers control non-locally, mutates caller-visible/stack state, traps, runs asm, or changes SP returns 1 (except `STORE` directly to a non-volatile `PARAM` under `ir_late_reopt_phase`, or `RETURNVALUE` when caller `useless_function_body` proved uniform constant return).
+3. Any call classified non-essential (`FUNCCALLVAL`/`FUNCCALLVOID` with `ir_opt_callee_is_body_elidable`, or `FUNCPARAMVAL`/`FUNCPARAMVOID` whose `call_id` is in `pure_call_ids`) truly terminates without side effects or volatile reads/writes.
+4. Any volatile read or write in any operand of `q` (including `FUNCPARAM*` arguments, `FUNCCALLVAL` dest, `STORE`-to-`PARAM` source, `LOAD_INDEXED`/`LOAD_POSTINC` base without `is_lval`, and 4th `accum` operands of `MLA`/`UMAAL`/`FMA`..) returns 1.
+5. In `dead_before_infinite_loop` (`ir_opt_op_is_inf_dead_anchor`), `RETURNVOID` is not treated as unobservable on a returning path.
+
+**Checked by.**
+1. `body_essential.c:199-207` (`JUMP`/`JUMPIF` with `target >= 0 && target <= idx`).
+2. `body_essential.c:208-249` (returns 1 for all listed side-effecting/control/VLA/asm/switch/trap/store ops; `STORE` to non-volatile `!is_lval` `PARAM` under `ir_late_reopt_phase` returns 0 at `:240-244`; `TCCIR_OP_SET_CHAIN` is NOT in the switch — NOTHING).
+3. `body_essential.c:250-261` -> `ir_opt_callee_is_body_elidable` (`:78-94`) -> `tcc_ir_get_func_purity` (`func_purity.c:374-456`). NOTHING prevents `tcc_ir_infer_func_purity` (`func_purity.c:216-370`) from marking a `for (;;);` function without stores as `CONST`.
+4. `body_essential.c:267-272` checks `has_dest`/`has_src1`/`has_src2` via `ir_opt_operand_access_is_volatile` (`:175-192`), which requires `op.is_lval` (`:179`), missing `LOAD_INDEXED`/`LOAD_POSTINC` base operands (`NOTHING`); `FUNCPARAMVAL`/`FUNCPARAMVOID` (`:256-261`), `FUNCCALLVAL`/`FUNCCALLVOID` (`:250-255`), and `STORE`-to-`PARAM` (`:240-244`) return early before `:267-272` (`NOTHING`); 4th `accum` operand is unchecked (`NOTHING`).
+5. `body_essential.c:632` returns 0 for `RETURNVOID`, but caller `ir_inf_dead_find_sink` (`:657-660, 899-907`) aborts if any `dead` entry cannot reach a sink.
+
+**Tried.**
+- `out/p10_essential_paths.c`, `out/p11_essential_vol_and_reopt.c` (`same`; 27/36 lines covered, volatile dest `f_vol` kept).
+- `out/check_essential.c` (`-O2` vs `-O2 -fno-dce` objdump): confirmed `f_pure_vol` (volatile `vx` passed to `__attribute__((const))` callee) and `f_load_idx` (volatile `p[i]` lowered to `LOAD_INDEXED`) drop their volatile reads at `-O2`, and `f_spin` drops the call to `static void spin(void) { for (;;) {} }` (not judge-`hit` because volatile reads of RAM don't alter stdout and `spin` hangs at `-O0`).
+
+**Open.**  Early returns in `FUNCPARAM*`, `FUNCCALL*`, and `ir_late_reopt_phase` `STORE`, the `op.is_lval` requirement in `ir_opt_operand_access_is_volatile` (`LOAD_INDEXED`/`LOAD_POSTINC`), missing 4th `accum` check, `TCCIR_OP_SET_CHAIN` omission, and purity inference of no-store infinite loops (`spin`).

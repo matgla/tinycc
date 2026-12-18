@@ -9,7 +9,7 @@ as a builtin (builtin/misc.c at_assert).
 - The module's C header gets C's assert macro after the include guard, for C
   callers only (yasc importers call the alias).
 The run-time behaviour is in yasc_assert.c (test_qemu.py, every -O level).
-docs/yasc_modules.md "Aliases", docs/yasc_cheatsheet.md.
+docs/yasc/modules.md "Aliases", docs/yasc/cheatsheet.md.
 """
 
 import shutil

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -50,6 +60,61 @@ static uint8_t *barrel_build_target_map(TCCIRState *ir, int n)
     }
   }
   return map;
+}
+
+/* True when (from, to) is straight-line with no control flow, no jump targets
+ * (including `to`), and no definition of `watch_vr`. */
+static int barrel_straight_line_safe(TCCIRState *ir, const uint8_t *is_target,
+                                     int from, int to, int32_t watch_vr)
+{
+  if (is_target[to])
+    return 0;
+  for (int j = from + 1; j < to; j++)
+  {
+    IRQuadCompact *jq = &ir->compact_instructions[j];
+    TccIrOp bop = jq->op;
+    if (is_target[j])
+      return 0;
+    if (bop == TCCIR_OP_NOP)
+      continue;
+    if (bop == TCCIR_OP_JUMP || bop == TCCIR_OP_JUMPIF ||
+        bop == TCCIR_OP_IJUMP || bop == TCCIR_OP_SWITCH_TABLE)
+      return 0;
+    if (irop_config[bop].has_dest && tcc_ir_op_dest_has_vreg(ir, jq) &&
+        tcc_ir_op_dest_vreg(ir, jq) == watch_vr)
+      return 0;
+  }
+  return 1;
+}
+
+/* Leave a `(x << a) >> b` pair (1 <= a <= b <= 31) intact for
+ * tcc_ir_opt_shift_pair_to_ubfx: fusing the outer SHR/SAR here would leave
+ * the SHL behind and block downstream UBFX / VRP / load_combine folds. */
+static int barrel_leaves_shift_pair_for_ubfx(TCCIRState *ir, const IROptDU *du,
+                                             const uint8_t *is_target,
+                                             int shift_idx, int32_t src_vr,
+                                             int stype, int64_t b)
+{
+  if ((stype != 2 && stype != 3) || b < 1 || b > 31)
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(src_vr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  if (ir_opt_du_uses(du, src_vr) != 1 || !ir_opt_du_is_single_def(du, src_vr))
+    return 0;
+  int shl_idx = ir_opt_du_def(du, src_vr, shift_idx);
+  if (shl_idx < 0)
+    return 0;
+  IRQuadCompact *lsq = &ir->compact_instructions[shl_idx];
+  if (lsq->op != TCCIR_OP_SHL || tcc_ir_op_get_dest(ir, lsq).btype == IROP_BTYPE_INT64 ||
+      !tcc_ir_op_src2_is_imm(ir, lsq) || tcc_ir_op_src2_is_sym(ir, lsq))
+    return 0;
+  int64_t a = tcc_ir_op_src2_imm(ir, lsq);
+  if (a < 1 || a > b)
+    return 0;
+  IROperand t0 = tcc_ir_op_get_src1(ir, lsq);
+  if (t0.is_lval || !irop_has_vreg(t0))
+    return 0;
+  return barrel_straight_line_safe(ir, is_target, shl_idx, shift_idx, irop_get_vreg(t0));
 }
 
 void tcc_ir_barrel_shift_fusion(TCCIRState *ir)
@@ -204,28 +269,15 @@ void tcc_ir_barrel_shift_fusion(TCCIRState *ir)
 
       int32_t shift_src_vr = irop_get_vreg(shift_src1);
 
+      if (!shift_src1.is_lval &&
+          barrel_leaves_shift_pair_for_ubfx(ir, &du, is_target, shift_idx, shift_src_vr, stype, amount))
+        continue;
+
       IROperand other = tcc_ir_op_get_src1_or_2(ir, q, attempt != 0);
       if (!irop_has_vreg(other))
         continue;
 
-      int safe = !is_target[i];
-      for (int j = shift_idx + 1; j < i && safe; j++)
-      {
-        IRQuadCompact *jq = &ir->compact_instructions[j];
-        TccIrOp bop = jq->op;
-        if (is_target[j])
-          safe = 0;
-        if (bop == TCCIR_OP_JUMP || bop == TCCIR_OP_JUMPIF)
-          safe = 0;
-        if (bop == TCCIR_OP_NOP)
-          continue;
-        if (irop_config[bop].has_dest)
-        {
-          if (tcc_ir_op_dest_has_vreg(ir, jq) && tcc_ir_op_dest_vreg(ir, jq) == shift_src_vr)
-            safe = 0;
-        }
-      }
-      if (!safe)
+      if (!barrel_straight_line_safe(ir, is_target, shift_idx, i, shift_src_vr))
         continue;
 
       /* For the swap path: rewrite src1 to the non-shift operand so the

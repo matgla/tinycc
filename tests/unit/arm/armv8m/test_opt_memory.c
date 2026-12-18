@@ -348,6 +348,38 @@ UT_TEST(test_sl_forward_cross_bb_fallthrough)
   return 0;
 }
 
+/* GUARD: passing `foo + 1` (one-past-start / end pointer into an object
+ * starting at StackLoc[-12]) aliases earlier stores to `foo[0]` at -12,
+ * even though the escaped offset (-8) sits above the stored slot (-12). */
+UT_TEST(test_sl_forward_escaped_end_ptr_aliases_start_of_frame_object)
+{
+  TCCIRState *ir = utb_new();
+  utb_pools_init(ir);
+  ir->frame_obj_count = ir->frame_obj_cap = 1;
+  ir->frame_objs = tcc_mallocz(FRAME_OBJ_WORDS * sizeof(int32_t));
+  ir->frame_objs[0] = -12;
+  ir->frame_objs[1] = 4;
+  ir->frame_objs[2] = 4;
+
+  static Sym callee_sym;
+  uint32_t sidx = tcc_ir_pool_add_symref(ir, &callee_sym, 0, 0);
+  IROperand callee = irop_make_symref(0, sidx, 0, I32);
+
+  int store = utb_emit(ir, TCCIR_OP_STORE, slot_lval(-12), utb_imm(42, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, slot_addr(-8), utb_imm(0, I32));
+  utb_emit(ir, TCCIR_OP_FUNCCALLVOID, UTB_NONE, callee, utb_imm((int32_t)TCCIR_ENCODE_CALL(1, 0), I32));
+  int load = utb_emit(ir, TCCIR_OP_LOAD, utb_temp(0, I32), slot_lval(-12), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(0, I32), UTB_NONE);
+
+  (void)tcc_ir_opt_sl_forward(ir);
+
+  UT_ASSERT_EQ(utb_op(ir, store), TCCIR_OP_STORE);
+  UT_ASSERT_EQ(utb_op(ir, load), TCCIR_OP_LOAD);
+
+  utb_free(ir);
+  return 0;
+}
+
 /* ========================================================= memmove_global_load_fwd */
 
 /* POSITIVE: __aeabi_memcpy4 from a global into a local stack slot, followed by a

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -154,6 +164,91 @@ int ir_opt_is_pure_fallthrough_instruction(TCCIRState *ir, int idx)
       return 0;
     name = ir_opt_helper_table_name(callee);
     return ir_opt_is_pure_helper_name(name);
+  default:
+    return 0;
+  }
+}
+
+int ir_opt_op_reads_alu_values(TccIrOp op)
+{
+  switch (op)
+  {
+  case TCCIR_OP_ADD:
+  case TCCIR_OP_SUB:
+  case TCCIR_OP_MUL:
+  case TCCIR_OP_DIV:
+  case TCCIR_OP_UDIV:
+  case TCCIR_OP_PDIV:
+  case TCCIR_OP_UMOD:
+  case TCCIR_OP_IMOD:
+  case TCCIR_OP_AND:
+  case TCCIR_OP_OR:
+  case TCCIR_OP_XOR:
+  case TCCIR_OP_SHL:
+  case TCCIR_OP_SAR:
+  case TCCIR_OP_SHR:
+  case TCCIR_OP_ROR:
+  case TCCIR_OP_CMP:
+  case TCCIR_OP_TEST_ZERO:
+  case TCCIR_OP_SETIF:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+int ir_opt_op_clobbers_non_store(TccIrOp op)
+{
+  switch (op)
+  {
+  case TCCIR_OP_FUNCCALLVAL:
+  case TCCIR_OP_FUNCCALLVOID:
+  case TCCIR_OP_STORE_INDEXED:
+  case TCCIR_OP_STORE_POSTINC:
+  case TCCIR_OP_BLOCK_COPY:
+  case TCCIR_OP_TRAP:
+  case TCCIR_OP_INLINE_ASM:
+  case TCCIR_OP_ASM_INPUT:
+  case TCCIR_OP_ASM_OUTPUT:
+  case TCCIR_OP_SETJMP:
+  case TCCIR_OP_LONGJMP:
+  case TCCIR_OP_NL_SETJMP:
+  case TCCIR_OP_NL_LONGJMP:
+  case TCCIR_OP_BUILTIN_APPLY:
+  case TCCIR_OP_BUILTIN_APPLY_ARGS:
+  case TCCIR_OP_BUILTIN_RETURN:
+  case TCCIR_OP_VLA_ALLOC:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+int ir_opt_op_is_call_asm_vla_or_nonlocal(TccIrOp op)
+{
+  switch (op)
+  {
+  case TCCIR_OP_FUNCCALLVAL:
+  case TCCIR_OP_FUNCCALLVOID:
+  case TCCIR_OP_CALLSEQ_BEGIN:
+  case TCCIR_OP_CALLARG_REG:
+  case TCCIR_OP_CALLARG_STACK:
+  case TCCIR_OP_CALLSEQ_END:
+  case TCCIR_OP_INLINE_ASM:
+  case TCCIR_OP_ASM_INPUT:
+  case TCCIR_OP_ASM_OUTPUT:
+  case TCCIR_OP_SETJMP:
+  case TCCIR_OP_LONGJMP:
+  case TCCIR_OP_NL_SETJMP:
+  case TCCIR_OP_NL_LONGJMP:
+  case TCCIR_OP_BUILTIN_APPLY_ARGS:
+  case TCCIR_OP_BUILTIN_APPLY:
+  case TCCIR_OP_BUILTIN_RETURN:
+  case TCCIR_OP_TRAP:
+  case TCCIR_OP_VLA_ALLOC:
+  case TCCIR_OP_VLA_SP_SAVE:
+  case TCCIR_OP_VLA_SP_RESTORE:
+    return 1;
   default:
     return 0;
   }

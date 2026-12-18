@@ -2,10 +2,10 @@
 
 ## `ra_linear_scan`
 
-- hash: 6a0e0bef70
+- hash: 514f7fcaf3
 - status: draft
 - report: ret-share-owner-evicted.md, hardfloat-prolog-double-param-clobbered.md, deferred-param-loop-phi-coalesce.md, loop-phi-coalesce-exit-block-reads-old-value.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13; updated by Antigravity, 2026-12-18
 - kind: fact
 
 **Says.**  Gives each interval a register (or pair) or a spill slot so that two values live at once never share a
@@ -32,7 +32,7 @@ location, and returns the masks of registers it used.
    (ret-share-owner-evicted.md). 1668-1696 has the same blind spot if the partner expired before cur.
 3. 2638: `ra_ret_tail_closed`.
 4. 2654-2680 (partner and coalesce members); the vreg absorbed by a loop-phi coalesce into `a`: NOTHING.
-5. 2423-2424 (pair_extract), 2238-2240 (pair boundary op list, no dest check), 1931, 2006, 2485, 2607: NOTHING that
+5. `2423-2424` (`pair_extract`), `1913-1921` (`wants_return_pair`), `1964-1971` (pair inheritance), `2243-2248` (pair boundary), `2496` (phi boundary), `2615` (`pref_reg` boundary): all require `!cur->is_param` and defining-dest match so entry parameters never inherit or retire an instruction-0 donor (`bug_shl32_or_and_all_ones.c`).
    cur is defined at cur->start.
 6. `ra_safe_loop_phi_coalesce`, `ra_safe_exit_phi_coalesce` (textual; open reports); an inner back-edge that
    re-executes cur's def, and partner writes after a second parallel copy: NOTHING.
@@ -282,25 +282,27 @@ location, and returns the masks of registers it used.
 
 - hash: bf0c86df49
 - status: draft
-- report: alive-share-misses-dead-def-write.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  1 if vreg may be live anywhere in [lo,hi]; unknown gives 1.
+**Says.**  Returns 1 if `vreg` may be live or defined anywhere in instruction range `[lo, hi]`, conservatively returning 1 when `info` has no row for `vreg` or `lo > hi`.
 
-**Needs.**  
-1. NULL row, empty range -> busy (conservative).
-2. hi clamped to n-1; word-skip only when a whole word [k,k+63] is inside the range and row word is 0.
-3. Row has bits for every instruction where vreg is live-in or live-out, including a def that is never read (open report).
+**Needs.**
+1. `info` is valid and `vreg` has a dense row in `info->rows`, else return 1.
+2. `hi` is clamped to `info->n - 1` and `lo <= hi`, else return 1.
+3. The 64-bit word-skip (`(k & 63) == 0 && row[w] == 0 && k + 63 <= hi`) only skips aligned 64-instruction blocks completely inside `[lo, hi]` whose bits in word `k >> 6` are all zero.
+4. `info->rows` conservatively marks every instruction where `vreg` is live-in, live-out, or defined (including `INLINE_ASM` writes and deferred `FUNCPARAMVAL` uses at `CALL`).
 
-**Checked by.**  
-1. 382-383, 386-387.
-2. 384-385, 391 (k&63==0 and k+63<=hi).
-3. NOTHING (builder, see alive-share-misses-dead-def-write.md).
+**Checked by.**
+1. `regalloc_scan.c:ra_alive_row` (358-369), lines 381-383.
+2. `regalloc_scan.c`: 384-387.
+3. `regalloc_scan.c`: 388-399.
+4. `regalloc_scan.c:ra_alive_build`: 472-689.
 
-**Tried.**  Reading the loop: the skip is correct; bit test 396 correct. o1.c (verifier: pressure/brpress/retpress, loop-free, 14 values over calls) ran 10 of 16 lines, same.
+**Tried.**  `out/p05_setjmp_lib_alive.c`, `out/p10_alive_exit_phi_2.c`, `out/p20_alive_long_hole.c`, `out/p23_alive_long_hole_vfp.c`, `out/p31_alive_word_skip.c`, `out/p34_alive_word_skip_exact.c`, `out/p37_asm_goto_backedge_alive.c` all judged `same` (13/16 lines ran including the 64-instruction word skip in `p34`).
 
-**Open.**  The row content is built elsewhere (ra_widen_*), not judged here.
+**Open.**  Nothing.
 
 ## `ra_alive_free`
 
@@ -509,29 +511,29 @@ location, and returns the masks of registers it used.
 
 - hash: 7984c7d5bb
 - status: draft
-- report: alive-share-misses-dead-def-write.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  1 when every active holder of r is provably dead over cur's whole range.
+**Says.**  Returns 1 when physical register `r` is held by at least one active interval and every active holder of `r` is provably dead across all of `[cur->start, cur->end]`.
 
-**Needs.**  
-1. cur crossing a call needs a callee-saved r.
-2. Every holder excludes precolored, coalesced, loop-phi, shared, addrtaken, float.
-3. Holder not live in [cur->start, cur->end] by the row.
-4. Rows cover the writes of dead defs.
-5. Holders found via active only (a borrower is not in active).
+**Needs.**
+1. `alive` is valid (`ra_alive_build` succeeded) and `0 <= r < tcc_state->registers_for_allocator`.
+2. If `cur->crosses_call`, `r` must be a callee-saved integer register.
+3. Every active holder `a` of `r` (`a != cur`, `a->stack_location == 0`, `a->r0 == r || a->r1 == r`) is not `precolored`, `caller_save`, `co_member`, `loop_phi_locked`, `reg_shared`, `addrtaken`, `FLOAT`, or `DOUBLE`.
+4. Every active holder `a` of `r` is dead across `[cur->start, cur->end]` (`!ra_alive_busy(...)`), and `holders > 0`.
+5. `RaAliveInfo` reflects all control-flow paths (no unmodelled back-edges, indirect jumps, or `returns_twice` re-entries).
 
-**Checked by.**  
-1. 1201-1208.
-2. 1218-1221.
-3. 1222.
-4. NOTHING (alive-share-misses-dead-def-write.md).
-5. interlock at caller 1428+ (not here).
+**Checked by.**
+1. `regalloc_scan.c`: 1226-1229.
+2. `regalloc_scan.c`: 1230-1237.
+3. `regalloc_scan.c`: 1239-1250.
+4. `regalloc_scan.c`: 1251-1254.
+5. `regalloc_scan.c:ra_alive_worth_building`: 415-440 (rejects `co_member` and backward `JUMP`/`JUMPIF`), `ra_alive_build`: 482-487 (rejects `IJUMP`/`SWITCH_TABLE`/`SWITCH_LOAD`); `cfg.c`: 87-88 (`asm goto` edges included in CFG); NOTHING in `ra_alive_worth_building` checking backward `asm goto` (`INLINE_ASM`) or `SETJMP`/`NL_SETJMP` (though `regalloc.c:1049` spills across `SETJMP`).
 
-**Tried.**  Not reached by cg1/cg2. o1.c (verifier: pressure/brpress, loop-free, 14 values across calls) ran 20 of 26 lines, same at every level; the holder rejections 1219-1221 and the crosses_call refusal 1198-1200 did not run.
+**Tried.**  `out/p05_setjmp_lib_alive.c`, `out/p10_alive_exit_phi_2.c`, `out/p20_alive_long_hole.c`, `out/p23_alive_long_hole_vfp.c`, `out/p31_alive_word_skip.c`, `out/p34_alive_word_skip_exact.c`, `out/p37_asm_goto_backedge_alive.c` (backward `asm goto` loop) all judged `same` (21/26 lines ran).
 
-**Open.**  Item 4 is the open report. Item 3 for a donor that is a param of address-taken-by-callee kind: a->addrtaken only.
+**Open.**  See `ra_safe_exit_phi_coalesce` item 7: INT `alive_share` (`regalloc_scan.c:2856`) does not set `cur->alive_shared = 1`, and `regalloc_scan.c:2556` does not check `ra_reg_has_other_holder` before coalescing onto a partner.
 
 ## `ra_spill_pool_expire`
 
@@ -721,3 +723,35 @@ A slot freed while a loop back edge still reads it is not this function's condit
 **Tried.**  p1, p2, p3: 22 of 22 lines ran, same at all levels.
 
 **Open.**  reg_shared/alive_shared are not copied; the open alive-share report concerns the scan, not this copy.
+
+## `ra_safe_exit_phi_coalesce`
+
+- hash: ca50bc1d31
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 when an exit-phi / merge copy `cur <- partner` can safely share `partner`'s register and remove `partner` from `active`.
+
+**Needs.**
+1. `cur->start` is valid (`[0, n)`) and `cur->end >= partner->end` so transferring `partner`'s register to `cur` does not free it early.
+2. `cur`'s first definition (`def_pos >= cur->start`) is a pure `ASSIGN cur <- partner`.
+3. Every path reachable in control flow from `def_pos + 1` (without `IJUMP` / `SWITCH_TABLE` / `SWITCH_LOAD`) neither reads nor writes `partner` (checked via `ra_instr_touches_vreg`).
+4. No `FUNCPARAMVAL` reading `partner` before `def_pos` is deferred to a `FUNCCALL` reachable after `cur` is modified in `(b)`.
+5. Every `INLINE_ASM` (`asm goto`) target and `RETURNS_TWICE` (`SETJMP`) re-entry is accounted for in reachability.
+6. Every other definition of `cur` (`j != def_pos`) is reachable from `def_pos + 1` (`visited[j]`) or is another parallel copy `cur <- partner` (with no intervening read/write of `partner` before the merge).
+7. `partner` is the sole active holder of `hr` (e.g., not an `alive_share` borrower whose original owner is still in `active` past `partner->end`).
+
+**Checked by.**
+1. `regalloc_scan.c`: 252-253, 261-262.
+2. `regalloc_scan.c`: 265-277.
+3. `regalloc_scan.c`: 279-317 (DFS stopping on `RETURN*`/`TRAP`, rejecting `IJUMP`/`SWITCH_*`, checking `ra_instr_touches_vreg`).
+4. NOTHING (same deferred-`FUNCPARAMVAL` class as `docs/bugs/deferred-param-loop-phi-coalesce.md`, which was filed on `ra_safe_loop_phi_coalesce`).
+5. NOTHING in lines 299-316 (`INLINE_ASM` falls through to `i + 1` only; `ssa_has_unsupported_ops` disables SSA for `asm goto`/`SETJMP`, though `ra_build_assign_hints` + linear scan still run).
+6. `regalloc_scan.c`: 332-349, EXCEPT NOTHING at lines 337-338 where `TCCIR_OP_STORE` is skipped unconditionally even when `dest` is a promoted `TEMP` (`!dest.is_lval`, `ssa.c:1120`), and NOTHING checking sibling path instructions after a `(c)` parallel copy `j`.
+7. NOTHING at the INT call site `regalloc_scan.c:2556-2566` (unlike FLOAT at 1820 and boundary reuse at 2492, `regalloc_scan.c:2556` does not call `ra_reg_has_other_holder(active, active_count, partner, hr)`).
+
+**Tried.**  `out/p07_ke_ops.c`, `out/p12_ssa_var_defs_dom.c`, `out/p14_exit_phi_store.c`, `out/p18_exit_phi_high_pressure.c`, `out/p21_ssa_asm_narrow.c`, `out/p22_exit_phi_reach.c`, `out/p26_exit_phi_hp_deep.c`, `out/p27_float_exit_phi.c`, `out/p30_exit_phi_while1.c`, `out/p33_exit_phi_gap.c`, `out/p36_exit_phi_reachable_gap.c` all judged `same`.
+
+**Open.**  Lines 273-353 of `ra_safe_exit_phi_coalesce` were not reached (`p07`/`p12`/`p21` exited at lines 262 or 272; `ra_coalesce_graph` coalesced the `p22`/`p26`/`p30`/`p33`/`p36` candidates into `co_member` first), so conditions 4-7 remain unverified at runtime. Related open reports on sibling `ra_safe_loop_phi_coalesce`: `loop-phi-coalesce-exit-block-reads-old-value.md`, `deferred-param-loop-phi-coalesce.md`.

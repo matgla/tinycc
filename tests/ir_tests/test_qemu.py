@@ -2546,7 +2546,7 @@ TEST_FILES = [
     ("bug_cmp0_fusion_barrel_shift.c", 0),
     # ra:struct_arg_split: small by-value struct args built in a slot become scalar word PARAMs.
     ("882_struct_arg_word_split.c", 0),
-    # yasc dialect: defer (docs/plans/yasc_errors.md)
+    # yasc dialect: defer (docs/yasc/errors.md)
     ("yasc_defer.c", 0),
     # a defer with a _Complex result: settled into a scalar temp (8 of 16 bytes)
     ("bug_yasc_defer_complex_return.c", 0),
@@ -2562,7 +2562,7 @@ TEST_FILES = [
     ("c23_auto.c", 0),
     # yasc move(p) / borrow(p)
     ("yasc_move.c", 0),
-    # @src() and yasc default arguments (docs/yasc_default_args.md)
+    # @src() and yasc default arguments (docs/yasc/default_args.md)
     ("yasc_src.c", 0),
     # @assert and an alias of it: the text unexpanded, NDEBUG checks without evaluating
     ("yasc_assert.c", 0),
@@ -2721,6 +2721,7 @@ TEST_FILES = [
     ("1054_pp_fixes.c", 0),
     ("1055_static_and_objsize_fixes.c", 0),
     ("1056_switch_and_asm_goto_fixes.c", 0),
+    ("1057_licm_field_ptr_scaled_load.c", 0),
     ("1051_asm_expr_neg_set.c", 0),
     ("1052_asm_float_inf_nan.c", 0),
     ("1053_asm_goto_stub_sp_bias.c", 0),
@@ -3230,8 +3231,7 @@ def _generate_matrix_params(test_list):
 _MATRIX_PARAMS, _MATRIX_IDS = _generate_matrix_params(TEST_FILES)
 # Features that are not written yet, each with its open report.  strict: the test
 # fails once the feature works, so the mark goes with the report.
-_UNWRITTEN = {"bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md",
-              "1059_asm_r7_clobber_output_store_before_restore.c": "docs/bugs/asm-r7-clobber-output-store-before-restore.md"}
+_UNWRITTEN = {"bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md"}
 _MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_UNWRITTEN[p[0]]))
                   if isinstance(p[0], str) and p[0] in _UNWRITTEN else p for p in _MATRIX_PARAMS]
 
@@ -3341,6 +3341,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1053_codegen_label_addr_and_cmp_fold.c", 0),
     ("1055_static_and_objsize_fixes.c", 0),
     ("1056_switch_and_asm_goto_fixes.c", 0),
+    ("1057_licm_field_ptr_scaled_load.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 
@@ -3544,7 +3545,7 @@ def test_abi_hfa_gcc_interop(opt_level, tmp_path):
                    float_abi="hard", extra_objs=[gcc_obj])
 
 
-# yasc modules (docs/yasc_modules.md): geom, then shapes (which imports geom),
+# yasc modules (docs/yasc/modules.md): geom, then shapes (which imports geom),
 # then main (which imports shapes and so geom).  An importer needs the
 # interface (.ymi) of every module it imports, so the modules are compiled here
 # in order, with the flags the QEMU Makefile gives its sources (the interface
@@ -3594,7 +3595,7 @@ def test_yasc_modules_run(opt_level, tmp_path):
         sut.logfile.close()
 
 
-# yasc modules whose bodies import each other (docs/yasc_modules.md "Cycles"):
+# yasc modules whose bodies import each other (docs/yasc/modules.md "Cycles"):
 # yasc_cycle/cyc_a.yc imports cyc_b below its export block, cyc_b's interface
 # imports cyc_a.  No interface exists beforehand: each compile builds the ones
 # it is missing (cyc_a's object needs cyc_b's interface, which needs cyc_a's).
@@ -3629,7 +3630,7 @@ def test_yasc_module_cycle_run(opt_level, tmp_path):
         sut.logfile.close()
 
 
-# yasc methods across a module (docs/yasc_methods.md): yasc_methods_mod.c
+# yasc methods across a module (docs/yasc/methods.md): yasc_methods_mod.c
 # exports a struct with methods, yasc_methods_mod_main.c imports it and calls
 # them as methods (the interface carries each method's marker and prototype,
 # an inline one's body too).

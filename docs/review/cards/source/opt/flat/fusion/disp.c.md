@@ -2,15 +2,16 @@
 
 ## `disp`
 
-- hash: 52bcac4c61
+- hash: 154a8e1372
 - status: draft
 - report: disp-fusion-forwards-copy-into-multidef-base.md
-- by: Claude Sonnet 5.5 (high), 2026-12-04
+- by: Antigravity, 2026-12-18 (updated from Claude Sonnet 5.5)
 - kind: rewrites
 
-**Says.**  `disp` (flat pass, `source/opt/flat/fusion/disp.c`, 27-181) turns a LOAD, STORE or lvalue-source ASSIGN whose address is a single-use
-`base ± #imm` ADD/SUB into `LOAD_INDEXED`/`STORE_INDEXED [base, #imm, scale 0]` and NOPs the ADD. If `base` is a single-use TEMP defined by an
-ASSIGN copy, it also reads `base` from the copy's source and NOPs the copy.
+**Says.**  `disp` (flat pass, `source/opt/flat/fusion/disp.c`) turns a `LOAD`, `STORE`, or lvalue-source `ASSIGN` whose address is a single-def
+`base ± #imm` `ADD`/`SUB` into `LOAD_INDEXED`/`STORE_INDEXED [base, #imm, scale 0]`. Handles both single-use addresses (unwrapping single-use
+`ASSIGN` base copies too and NOPing `ADD` immediately) and shared TEMP addresses whose every use in the function is a foldable displacement
+target with `base` held across each window (NOPing `ADD` once no uses of `addr_vr` remain). Validates `ir_opt_du_is_single_def` and `ir_xform_indexed_operands_hold`.
 
 **Needs.**
 1. The access goes through memory at the vreg's value (the operand is a deref), not a register move written as LOAD/STORE/ASSIGN.
@@ -71,3 +72,21 @@ ASSIGN copy, it also reads `base` from the copy's source and NOPs the copy.
 - A STORE through a VAR address is not excluded (line 61 tests loads only); tcc copies a VAR to a TEMP first, so it was not reached.
 - Only -O1 IR was read in detail; the -O2-only phases (inlining) can make other copy shapes, not tried.
 - Whole function (27-181) was read; nothing left unreviewed.
+
+## `tcc_ir_opt_gens_disp_ex`
+
+- hash: ed63261ee8
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-18 (updated)
+- kind: fact
+
+**Says.**  Runs `opt_dsl_dispatch_disp_flat` across `LOAD`, `STORE`, and `ASSIGN` instructions via `OPT_FLAT_SWITCH_WALK` over a single `IROptDU`.
+
+**Needs.**  none beyond the types
+
+**Checked by.**  `disp.c:191-194` (trivial 4-line wrapper).
+
+**Tried.**  none (trivial); `2/2` lines ran across tests.
+
+**Open.**  none

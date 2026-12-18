@@ -23,6 +23,7 @@
 #define USING_GLOBALS
 #include "tcc.h"
 #include "arm-thumb-callsite.h"
+#include "arm-thumb-gen.h"
 #include "codegen_mop_stubs.h"
 
 #define CGSTUB_MAX_CALLS 8192
@@ -1343,4 +1344,16 @@ MachineOperand mach_make_hi_half(const MachineOperand *op)
     break;
   }
   return hi;
+}
+
+int is_valid_opcode(thumb_opcode op)
+{
+  return (op.size == 2 || op.size == 4);
+}
+
+int ot_check(thumb_opcode op)
+{
+  if (!is_valid_opcode(op))
+    tcc_ice("received invalid opcode: 0x%x\n", op.opcode);
+  return 0;
 }

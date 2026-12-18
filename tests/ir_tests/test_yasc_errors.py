@@ -3,7 +3,7 @@
 The run-time behaviour is in yasc_errors.c (test_qemu.py, every -O level).
 An error is a non-zero int (errno values, or a hash of the name); `!T` is a
 T or an error, and can only be used through try, catch, return, assignment
-of the same type or an argument of that type.  docs/plans/yasc_errors.md.
+of the same type or an argument of that type.  docs/yasc/errors.md.
 """
 
 import re

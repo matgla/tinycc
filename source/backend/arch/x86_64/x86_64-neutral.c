@@ -4,7 +4,24 @@
  * Thumb (outlining, literal pools, cbz, predication, ldrd/strd pairing, the
  * rodata anchor, the size rehearsal "dry run", per-instruction caches).  Here
  * every one answers "not done" / does nothing.  Plan: move these defaults into
- * generic code so a backend implements only what it has. */
+ * generic code so a backend implements only what it has.
+ *
+ * Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
 #include "tcc.h"
 
 int tcc_gen_machine_ands_is_direct(MachineOperand src2)

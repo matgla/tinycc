@@ -74,3 +74,29 @@
 5. Arms with a store, a cleanup attribute, a different constant, or a return of a variable (b1.c, c1.c): same.
 
 **Open.**  Lines 48, 54, 60 never ran in any program (bad index, both RETURNVOID, differing tags); 52 (unequal op) ran in b1/b2, 55-56 (equal non-return op) only in c1, 63 (equal non-IMM32 tag) only in b2. Small switches (< 10 cases) did not reach this pass at all (a1.c, a2.c missed). Whether an IMM32 operand with is_lval set can reach RETURNVALUE is not known. The function is weak: it only ran on all-return switches.
+
+## `sc_resolve_chain`
+
+- hash: 54703c905c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Follows `TCCIR_OP_NOP` fall-throughs and unconditional `TCCIR_OP_JUMP` branches from `start` using `visited` to detect cycles, returning the first non-`NOP`/non-`JUMP` instruction index or `-1` on cycle or out-of-bounds.
+
+**Needs.**
+1. `ir` is non-NULL and `visited` is a zero-initialized array of at least `ir->next_instruction_index` bytes.
+2. Every instruction skipped (`NOP` and unconditional `JUMP`) has no runtime side effect before reaching the returned instruction index.
+3. No `JUMP` target or fall-through steps past `n` without returning `-1`.
+
+**Checked by.**
+1. `switch_collapse.c:74,88,95,107` allocates `n` bytes and `memset`s `visited` to 0 before each call.
+2. `sc_resolve_chain:28-35` skips only `TCCIR_OP_NOP` and `TCCIR_OP_JUMP` (no side effects).
+3. `sc_resolve_chain:23-26,38` loops only while `cur >= 0 && cur < n`, checks/sets `visited[cur]`, and returns `-1` if the loop exits.
+
+**Tried.**
+- `out/t15_cmpf_switch.c` (`same`, 12/16 lines) and `out/t30_cov.c` (`same`, 10/16 lines).
+
+**Open.**
+- Lines 25 (cycle), 33-34 (`JUMP` in chain — case bodies in `t15`/`t30` started with `ASSIGN`, not direct `JUMP`), and 38 (OOB return `-1`) were not hit at runtime.

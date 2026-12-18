@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite a yasc module to the export-section form (docs/yasc_modules.md).
+"""Rewrite a yasc module to the export-section form (docs/yasc/modules.md).
 
 A module declares all its exports at the top, in one `export { ... }` block
 after its imports; functions are defined below it.  This moves every

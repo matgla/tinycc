@@ -2,10 +2,10 @@
 
 ## `try_eliminate_iv_counter`
 
-- hash: 85bf0f7f58
+- hash: 5023d2f614
 - status: draft
 - report: ivsr-register-limit-early-exit.md
-- by: Claude Opus 5.5, 2026-12-02
+- by: Claude Opus 5.5, 2026-12-02; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  The loop's limit test on the counter may become a test of the derived pointer against `base + limit * size`.
@@ -73,13 +73,13 @@
 
 ## `transform_derived_iv`
 
-- hash: 3bec266b3a
+- hash: 2a526b9222
 - status: draft
 - report: none
-- by: claude-sonnet-5-5, 2026-12-03
+- by: Antigravity, 2026-12-18 (updated from claude-sonnet-5-5)
 - kind: rewrites
 
-**Says.**  For one derived induction variable (an address base + iv*stride read by an ADD/MLA/LOAD_INDEXED/STORE_INDEXED), it inserts `ptr = base [+ init_offset]` after the preheader, rewrites the use to read `ptr` (ASSIGN/LOAD/STORE, or ADD ptr,rel for group members), NOPs the SHL and the `iv +/- k`, and inserts `ptr += stride` after the IV update (or after the last use of the address when the use follows the update). Returns 0 (nothing), 1/2 (partial), 3 (full).
+**Says.**  For one derived induction variable (an address base + iv*stride read by an ADD/MLA/LOAD_INDEXED/STORE_INDEXED), it inserts `ptr = base [+ init_offset]` after the preheader, rewrites the use to read `ptr` (ASSIGN/LOAD/STORE, or ADD ptr,rel for group members; `LOAD_INDEXED`/`STORE_INDEXED` now preserve `btype`, `is_unsigned`, and access marks on `ptr_lval`), NOPs the SHL and the `iv +/- k`, and inserts `ptr += stride` after the IV update (or after the last use of the address when the use follows the update). Returns 0 (nothing), 1/2 (partial), 3 (full).
 
 **Needs.**
 1. The base has the same value on every iteration (vreg not redefined in the loop, memory base not written, not volatile).

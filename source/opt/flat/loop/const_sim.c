@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -44,6 +54,7 @@ typedef struct LcsSlot
   int     btype;    /* IROP_BTYPE_INT32 / INT64 / FLOAT32 / FLOAT64 */
   int     is_unsigned; /* narrow (INT8/INT16) sign — residual must extend right */
   int     is_addr;  /* value is a stack offset (Addr[StackLoc[value]]) */
+  int     is_param; /* address/offset is parameter-relative (VT_PARAM) */
 } LcsSlot;
 
 typedef struct LcsCallSlot
@@ -54,6 +65,7 @@ typedef struct LcsCallSlot
 typedef struct LcsMemSlot
 {
   int32_t offset;          /* stack offset (negative = local) */
+  int     is_param;        /* parameter-relative stack namespace */
   int64_t value;
   int     btype;
   int     is_unsigned;     /* sign of a narrow store */
@@ -80,10 +92,10 @@ typedef struct LcsState
   int           mem_overflow; /* set when we needed to track > LCS_MAX_MEM_SLOTS */
 } LcsState;
 
-static LcsMemSlot *lcs_mem_get(LcsState *st, int32_t offset)
+static LcsMemSlot *lcs_mem_get(LcsState *st, int32_t offset, int is_param)
 {
   for (int i = 0; i < st->n_mem; i++)
-    if (st->mem[i].offset == offset)
+    if (st->mem[i].offset == offset && st->mem[i].is_param == is_param)
       return &st->mem[i];
   if (st->n_mem >= LCS_MAX_MEM_SLOTS)
   {
@@ -92,6 +104,7 @@ static LcsMemSlot *lcs_mem_get(LcsState *st, int32_t offset)
   }
   LcsMemSlot *s = &st->mem[st->n_mem++];
   s->offset = offset;
+  s->is_param = is_param;
   s->value = 0;
   s->btype = IROP_BTYPE_INT32;
   s->is_unsigned = 0;
@@ -103,13 +116,13 @@ static LcsMemSlot *lcs_mem_get(LcsState *st, int32_t offset)
 }
 
 /* Slots are keyed by exact offset: a sub-word store must invalidate the overlapping word slot (bitfield seed 11840). */
-static void lcs_mem_clobber_overlaps(LcsState *st, int32_t offset, int width,
-                                     const LcsMemSlot *keep)
+static void lcs_mem_clobber_overlaps(LcsState *st, int32_t offset, int is_param,
+                                     int width, const LcsMemSlot *keep)
 {
   for (int i = 0; i < st->n_mem; i++)
   {
     LcsMemSlot *m = &st->mem[i];
-    if (m == keep)
+    if (m == keep || m->is_param != is_param)
       continue;
     int mw = ir_opt_store_btype_size_bytes(m->btype);
     if (mw <= 0)
@@ -123,11 +136,13 @@ static void lcs_mem_clobber_overlaps(LcsState *st, int32_t offset, int width,
 }
 
 /* Accepts a literal Addr[StackLoc[off]] operand or a TEMP/VAR slot marked is_addr. */
-static int lcs_resolve_stack_addr(const LcsState *st, IROperand op, int32_t *out_off)
+static int lcs_resolve_stack_addr(const LcsState *st, IROperand op,
+                                  int32_t *out_off, int *out_is_param)
 {
   if (irop_is_local(op) && !op.is_lval && irop_get_tag(op) == IROP_TAG_STACKOFF)
   {
     *out_off = irop_get_stack_offset(op);
+    *out_is_param = op.is_param ? 1 : 0;
     return 1;
   }
   int32_t vr = irop_get_vreg(op);
@@ -143,9 +158,20 @@ static int lcs_resolve_stack_addr(const LcsState *st, IROperand op, int32_t *out
   if (slot && slot->known && slot->is_addr)
   {
     *out_off = (int32_t)slot->value;
+    *out_is_param = slot->is_param;
     return 1;
   }
   return 0;
+}
+
+/* Guard non-param stack offset arithmetic against crossing the 0/+1 backend boundary. */
+static int lcs_stack_addr_step_valid(int32_t base_off, int is_param, int64_t new_off)
+{
+  if (new_off != (int32_t)new_off)
+    return 0;
+  if (!is_param && ((base_off <= 0) != ((int32_t)new_off <= 0)))
+    return 0;
+  return 1;
 }
 
 static int lcs_op_supported(TccIrOp op)
@@ -245,9 +271,11 @@ static int lcs_read_operand(const TCCIRState *ir, const LcsState *st,
     if (irop_is_local(op) && op.is_lval && irop_get_tag(op) == IROP_TAG_STACKOFF)
     {
       int32_t off = irop_get_stack_offset(op);
+      int is_param = op.is_param ? 1 : 0;
       for (int i = 0; i < st->n_mem; i++)
       {
-        if (st->mem[i].offset == off && st->mem[i].known)
+        if (st->mem[i].offset == off && st->mem[i].is_param == is_param &&
+            st->mem[i].known)
         {
           *out = st->mem[i].value;
           return 1;
@@ -280,9 +308,11 @@ static int lcs_read_operand(const TCCIRState *ir, const LcsState *st,
       (type == TCCIR_VREG_TYPE_TEMP || !irop_is_local(op)))
   {
     int32_t off = (int32_t)slot->value;
+    int is_param = slot->is_param;
     for (int i = 0; i < st->n_mem; i++)
     {
-      if (st->mem[i].offset == off && st->mem[i].known)
+      if (st->mem[i].offset == off && st->mem[i].is_param == is_param &&
+          st->mem[i].known)
       {
         *out = st->mem[i].value;
         return 1;
@@ -315,7 +345,8 @@ static LcsSlot *lcs_dest_slot(LcsState *st, IROperand op)
   return NULL;
 }
 
-static int lcs_set_slot(LcsState *st, IROperand op, int64_t value, int btype, int is_unsigned, int is_addr)
+static int lcs_set_slot(LcsState *st, IROperand op, int64_t value, int btype,
+                        int is_unsigned, int is_addr, int is_param)
 {
   LcsSlot *slot = lcs_dest_slot(st, op);
   if (!slot)
@@ -325,18 +356,19 @@ static int lcs_set_slot(LcsState *st, IROperand op, int64_t value, int btype, in
   slot->btype = btype;
   slot->is_unsigned = is_unsigned;
   slot->is_addr = is_addr;
+  slot->is_param = is_addr ? (is_param ? 1 : 0) : 0;
   return 1;
 }
 
 static int lcs_write_operand(LcsState *st, IROperand op, int64_t value, int btype)
 {
-  return lcs_set_slot(st, op, value, btype, op.is_unsigned, 0);
+  return lcs_set_slot(st, op, value, btype, op.is_unsigned, 0, 0);
 }
 
 /* Tags the destination slot as an address so later loads/stores resolve through it. */
-static int lcs_write_addr_operand(LcsState *st, IROperand op, int32_t stack_offset)
+static int lcs_write_addr_operand(LcsState *st, IROperand op, int32_t stack_offset, int is_param)
 {
-  return lcs_set_slot(st, op, stack_offset, IROP_BTYPE_INT32, 0, 1);
+  return lcs_set_slot(st, op, stack_offset, IROP_BTYPE_INT32, 0, 1, is_param);
 }
 
 /* Mask a result to its operand width so 32-bit overflow wraps. */
@@ -570,9 +602,10 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
     if (irop_is_sym(src1) || irop_is_llocal(src1)) { r.action = 0; return r; }
     /* A non-lval Addr[StackLoc[X]] source is really a LEA. */
     int32_t addr_off;
-    if (lcs_resolve_stack_addr(st, src1, &addr_off) && !src1.is_lval)
+    int addr_is_param = 0;
+    if (lcs_resolve_stack_addr(st, src1, &addr_off, &addr_is_param) && !src1.is_lval)
     {
-      if (!lcs_write_addr_operand(st, dest, addr_off)) { r.action = 0; return r; }
+      if (!lcs_write_addr_operand(st, dest, addr_off, addr_is_param)) { r.action = 0; return r; }
       return r;
     }
     int64_t v;
@@ -604,14 +637,17 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
         st->vars[dpos].btype = dbt;
         st->vars[dpos].is_unsigned = dest.is_unsigned;
         st->vars[dpos].is_addr = 0;
+        st->vars[dpos].is_param = 0;
         recorded_in_var = 1;
       }
     }
 
     int32_t off;
+    int off_is_param = 0;
     if (irop_is_local(dest) && dest.is_lval && irop_get_tag(dest) == IROP_TAG_STACKOFF)
     {
       off = irop_get_stack_offset(dest);
+      off_is_param = dest.is_param ? 1 : 0;
     }
     else if (dest.is_lval)
     {
@@ -631,12 +667,13 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
         return r;
       }
       off = (int32_t)slot->value;
+      off_is_param = slot->is_param;
     }
     else
     {
       r.action = 0; return r;
     }
-    LcsMemSlot *ms = lcs_mem_get(st, off);
+    LcsMemSlot *ms = lcs_mem_get(st, off, off_is_param);
     if (!ms) { r.action = 0; return r; }
     ms->value = store_val;
     ms->btype = dbt;
@@ -647,7 +684,7 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
       int sw = ir_opt_store_btype_size_bytes(dbt);
       if (sw <= 0)
         sw = 4;
-      lcs_mem_clobber_overlaps(st, off, sw, ms);
+      lcs_mem_clobber_overlaps(st, off, off_is_param, sw, ms);
     }
     return r;
   }
@@ -655,14 +692,18 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
   case TCCIR_OP_LEA:
   {
     int32_t addr_off;
+    int addr_is_param = 0;
     if (irop_is_local(src1) && irop_get_tag(src1) == IROP_TAG_STACKOFF)
+    {
       addr_off = irop_get_stack_offset(src1);
-    else if (!lcs_resolve_stack_addr(st, src1, &addr_off))
+      addr_is_param = src1.is_param ? 1 : 0;
+    }
+    else if (!lcs_resolve_stack_addr(st, src1, &addr_off, &addr_is_param))
     {
       r.action = 0;
       return r;
     }
-    if (!lcs_write_addr_operand(st, dest, addr_off)) { r.action = 0; return r; }
+    if (!lcs_write_addr_operand(st, dest, addr_off, addr_is_param)) { r.action = 0; return r; }
     return r;
   }
 
@@ -670,9 +711,10 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
   {
     /* ASSIGN dest <- Addr[StackLoc[X]] is LEA-equivalent. */
     int32_t addr_off;
-    if (lcs_resolve_stack_addr(st, src1, &addr_off) && !src1.is_lval)
+    int addr_is_param = 0;
+    if (lcs_resolve_stack_addr(st, src1, &addr_off, &addr_is_param) && !src1.is_lval)
     {
-      if (!lcs_write_addr_operand(st, dest, addr_off)) { r.action = 0; return r; }
+      if (!lcs_write_addr_operand(st, dest, addr_off, addr_is_param)) { r.action = 0; return r; }
       return r;
     }
     int64_t v;
@@ -866,26 +908,37 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
         !tcc_ir_barrel_shift_at(ir, q))
     {
       int32_t a1_off, a2_off;
-      int a1_is_addr = lcs_resolve_stack_addr(st, src1, &a1_off) &&
+      int a1_is_param = 0, a2_is_param = 0;
+      int a1_is_addr = lcs_resolve_stack_addr(st, src1, &a1_off, &a1_is_param) &&
                        (!src1.is_lval || irop_is_local(src1));
-      int a2_is_addr = lcs_resolve_stack_addr(st, src2, &a2_off) &&
+      int a2_is_addr = lcs_resolve_stack_addr(st, src2, &a2_off, &a2_is_param) &&
                        (!src2.is_lval || irop_is_local(src2));
       if (a1_is_addr && !a2_is_addr)
       {
         int64_t v2_int;
         if (!lcs_read_operand(ir, st, src2, &v2_int)) { r.action = 0; return r; }
-        int32_t new_off = (op == TCCIR_OP_ADD)
-                            ? (int32_t)(a1_off + v2_int)
-                            : (int32_t)(a1_off - v2_int);
-        if (!lcs_write_addr_operand(st, dest, new_off)) { r.action = 0; return r; }
+        int64_t new_off = (op == TCCIR_OP_ADD)
+                            ? ((int64_t)a1_off + v2_int)
+                            : ((int64_t)a1_off - v2_int);
+        if (!lcs_stack_addr_step_valid(a1_off, a1_is_param, new_off) ||
+            !lcs_write_addr_operand(st, dest, (int32_t)new_off, a1_is_param))
+        {
+          r.action = 0;
+          return r;
+        }
         return r;
       }
       if (!a1_is_addr && a2_is_addr && op == TCCIR_OP_ADD)
       {
         int64_t v1_int;
         if (!lcs_read_operand(ir, st, src1, &v1_int)) { r.action = 0; return r; }
-        int32_t new_off = (int32_t)(a2_off + v1_int);
-        if (!lcs_write_addr_operand(st, dest, new_off)) { r.action = 0; return r; }
+        int64_t new_off = (int64_t)a2_off + v1_int;
+        if (!lcs_stack_addr_step_valid(a2_off, a2_is_param, new_off) ||
+            !lcs_write_addr_operand(st, dest, (int32_t)new_off, a2_is_param))
+        {
+          r.action = 0;
+          return r;
+        }
         return r;
       }
       /* addr - addr and other address combinations have no stack-model meaning. */
@@ -1162,7 +1215,8 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
     {
       IROperand s1 = tcc_ir_op_get_src1(ir, q);
       int32_t off = irop_get_stack_offset(d);
-      LcsMemSlot *ms = lcs_mem_get(st, off);
+      int off_is_param = d.is_param ? 1 : 0;
+      LcsMemSlot *ms = lcs_mem_get(st, off, off_is_param);
       if (!ms) continue;
       int mem_idx = (int)(ms - st->mem);
       /* Also clobbers packed sub-word slots of the same word. */
@@ -1170,7 +1224,7 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
         int sw = ir_opt_store_btype_size_bytes(irop_get_btype(d));
         if (sw <= 0)
           sw = 4;
-        lcs_mem_clobber_overlaps(st, off, sw, ms);
+        lcs_mem_clobber_overlaps(st, off, off_is_param, sw, ms);
       }
       if (mem_flow_unsafe[mem_idx])
         continue;
@@ -1209,6 +1263,7 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
             dslot->value = irop_get_stack_offset(s1);
             dslot->btype = IROP_BTYPE_INT32;
             dslot->is_addr = 1;
+            dslot->is_param = s1.is_param ? 1 : 0;
             *ddef = 1;
           }
         }
@@ -1238,7 +1293,8 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
         if (aslot && aslot->known && aslot->is_addr)
         {
           int32_t off = (int32_t)aslot->value;
-          LcsMemSlot *ms = lcs_mem_get(st, off);
+          int off_is_param = aslot->is_param;
+          LcsMemSlot *ms = lcs_mem_get(st, off, off_is_param);
           if (ms)
           {
             int mem_idx = (int)(ms - st->mem);
@@ -1246,7 +1302,7 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
               int sw = ir_opt_store_btype_size_bytes(irop_get_btype(d));
               if (sw <= 0)
                 sw = 4;
-              lcs_mem_clobber_overlaps(st, off, sw, ms);
+              lcs_mem_clobber_overlaps(st, off, off_is_param, sw, ms);
             }
             if (!mem_flow_unsafe[mem_idx])
             {
@@ -1300,6 +1356,7 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
         slot->value = irop_get_imm64_ex(ir, s1);
         slot->btype = irop_get_btype(s1);
         slot->is_addr = 0;
+        slot->is_param = 0;
         *has_def = 1;
       }
       else if (irop_is_local(s1) &&
@@ -1310,6 +1367,7 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
         slot->value = irop_get_stack_offset(s1);
         slot->btype = IROP_BTYPE_INT32;
         slot->is_addr = 1;
+        slot->is_param = s1.is_param ? 1 : 0;
         *has_def = 1;
       }
       else
@@ -1324,26 +1382,49 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
       IROperand s1 = tcc_ir_op_get_src1(ir, q);
       IROperand s2 = tcc_ir_op_get_src2(ir, q);
       int32_t base_off;
-      if (lcs_resolve_stack_addr(st, s1, &base_off) && (!s1.is_lval || irop_is_local(s1)) &&
+      int base_is_param = 0;
+      if (lcs_resolve_stack_addr(st, s1, &base_off, &base_is_param) &&
+          (!s1.is_lval || irop_is_local(s1)) &&
           irop_is_immediate(s2) && !irop_is_sym(s2))
       {
         int64_t imm = irop_get_imm64_ex(ir, s2);
-        slot->known = 1;
-        slot->value = (q->op == TCCIR_OP_ADD) ? (base_off + imm) : (base_off - imm);
-        slot->btype = IROP_BTYPE_INT32;
-        slot->is_addr = 1;
-        *has_def = 1;
+        int64_t new_off = (q->op == TCCIR_OP_ADD) ? ((int64_t)base_off + imm) : ((int64_t)base_off - imm);
+        if (lcs_stack_addr_step_valid(base_off, base_is_param, new_off))
+        {
+          slot->known = 1;
+          slot->value = (int32_t)new_off;
+          slot->btype = IROP_BTYPE_INT32;
+          slot->is_addr = 1;
+          slot->is_param = base_is_param;
+          *has_def = 1;
+        }
+        else
+        {
+          slot->known = 0;
+          *has_def = 0;
+        }
       }
       else if (q->op == TCCIR_OP_ADD &&
-               lcs_resolve_stack_addr(st, s2, &base_off) && (!s2.is_lval || irop_is_local(s2)) &&
+               lcs_resolve_stack_addr(st, s2, &base_off, &base_is_param) &&
+               (!s2.is_lval || irop_is_local(s2)) &&
                irop_is_immediate(s1) && !irop_is_sym(s1))
       {
         int64_t imm = irop_get_imm64_ex(ir, s1);
-        slot->known = 1;
-        slot->value = base_off + imm;
-        slot->btype = IROP_BTYPE_INT32;
-        slot->is_addr = 1;
-        *has_def = 1;
+        int64_t new_off = (int64_t)base_off + imm;
+        if (lcs_stack_addr_step_valid(base_off, base_is_param, new_off))
+        {
+          slot->known = 1;
+          slot->value = (int32_t)new_off;
+          slot->btype = IROP_BTYPE_INT32;
+          slot->is_addr = 1;
+          slot->is_param = base_is_param;
+          *has_def = 1;
+        }
+        else
+        {
+          slot->known = 0;
+          *has_def = 0;
+        }
       }
       else
       {
@@ -1411,9 +1492,11 @@ static int lcs_any_mem_used_after(TCCIRState *ir, const LcsState *st,
       if (!irop_is_local(ops[k]) || irop_get_tag(ops[k]) != IROP_TAG_STACKOFF)
         continue;
       int32_t off = irop_get_stack_offset(ops[k]);
+      int off_is_param = ops[k].is_param ? 1 : 0;
       for (int m = 0; m < st->n_mem; m++)
       {
-        if (st->mem[m].written && st->mem[m].offset == off)
+        if (st->mem[m].written && st->mem[m].offset == off &&
+            st->mem[m].is_param == off_is_param)
           return 1;
       }
     }
@@ -1648,6 +1731,67 @@ static IROperand lcs_residual_src(TCCIRState *ir, int btype, int64_t val)
   return irop_make_i64(-1, tcc_ir_pool_add_i64(ir, val), btype);
 }
 
+static int lcs_temp_defined_in_loop_used_outside(TCCIRState *ir, int eff_start, int eff_end, int max_tmp)
+{
+  if (max_tmp < 0)
+    return 0;
+  int n = ir->next_instruction_index;
+  int bytes = max_tmp / 8 + 1;
+  uint8_t *def_in_loop = tcc_mallocz((size_t)bytes);
+  for (int i = eff_start; i <= eff_end; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    if (!irop_dest_defines_vreg(d))
+      continue;
+    int32_t vr = irop_get_vreg(d);
+    if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(vr);
+      if (pos >= 0 && pos <= max_tmp)
+        def_in_loop[pos / 8] |= (uint8_t)(1u << (pos % 8));
+    }
+  }
+
+  int used_out = 0;
+  for (int i = 0; i < n && !used_out; i++)
+  {
+    if (i >= eff_start && i <= eff_end)
+      continue;
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    IROperand ops[4];
+    int nops = 0;
+    if (irop_config[q->op].has_src1) ops[nops++] = tcc_ir_op_get_src1(ir, q);
+    if (irop_config[q->op].has_src2) ops[nops++] = tcc_ir_op_get_src2(ir, q);
+    if (tcc_ir_op_is_mac(q->op)) ops[nops++] = tcc_ir_op_get_accum(ir, q);
+    if (irop_config[q->op].has_dest)
+    {
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (!irop_dest_defines_vreg(d))
+        ops[nops++] = d;
+    }
+    for (int k = 0; k < nops; k++)
+    {
+      int32_t vr = irop_get_vreg(ops[k]);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+      {
+        int pos = TCCIR_DECODE_VREG_POSITION(vr);
+        if (pos >= 0 && pos <= max_tmp && (def_in_loop[pos / 8] & (1u << (pos % 8))))
+        {
+          used_out = 1;
+          break;
+        }
+      }
+    }
+  }
+  tcc_free(def_in_loop);
+  return used_out;
+}
+
 int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
                     int header_idx, int preheader_idx, int allow_extension)
 {
@@ -1755,7 +1899,8 @@ int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
   uint8_t *written_bitmap = tcc_mallocz((size_t)written_bitmap_bytes);
   if (!lcs_scan_body(ir, eff_start, eff_end, &max_var, &max_tmp,
                      written_bitmap, written_bitmap_bytes) ||
-      max_tmp >= LCS_MAX_TMP_POS)
+      max_tmp >= LCS_MAX_TMP_POS ||
+      lcs_temp_defined_in_loop_used_outside(ir, eff_start, eff_end, max_tmp))
   {
     tcc_free(written_bitmap);
     return 0;
@@ -1948,11 +2093,13 @@ int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
        * number loses the frame base and the next *p faults (lcs-residual-
        * drops-stack-address).  The IV residual cannot need this: an IV is an
        * immediate-initialized counter, never an address slot. */
-      s = irop_make_stackoff(-1, (int32_t)val, /*is_lval*/ 0, /*is_param*/ 0, IROP_BTYPE_INT32);
+      s = irop_make_stackoff(-1, (int32_t)val, /*is_lval*/ 0,
+                             /*is_param*/ st.vars[p].is_param, IROP_BTYPE_INT32);
     }
     else
       s = lcs_residual_src(ir, btype, val);
-    write_instr_at_nop(ir, slot_pos++, TCCIR_OP_ASSIGN, d, s, IROP_NONE);
+    TccIrOp residual_op = st.vars[p].is_addr ? TCCIR_OP_LEA : TCCIR_OP_ASSIGN;
+    write_instr_at_nop(ir, slot_pos++, residual_op, d, s, IROP_NONE);
   }
 
   /* Residual STOREs only where the final value differs from the pre-loop one. */
@@ -1964,7 +2111,8 @@ int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
     if (ms->initial_known && ms->value == ms->initial_value) continue;
     if (slot_pos > slot_end) break;
     int btype = ms->btype ? ms->btype : IROP_BTYPE_INT32;
-    IROperand d = irop_make_stackoff(-1, ms->offset, /*is_lval*/ 1, /*is_param*/ 0, btype);
+    IROperand d = irop_make_stackoff(-1, ms->offset, /*is_lval*/ 1,
+                                   /*is_param*/ ms->is_param, btype);
     d.is_unsigned = ms->is_unsigned;
     int64_t val = ms->value;
     IROperand s = lcs_residual_src(ir, btype, val);

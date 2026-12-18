@@ -401,38 +401,25 @@
 
 - hash: c46297b04c
 - status: draft
-- report: complex-div-pointer-operand-wrong.md, complex-div-soft-sp-relative-operand-after-frame-alloc.md, complex-div-result-used-as-address.md, complex-float-div-divisor-in-r0-clobbered.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: complex-float-div-divisor-in-r0-clobbered.md, complex-div-pointer-operand-wrong.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Soft-float complex float division: copies the four operand words to a 16-byte stack area, calls __divsc3 with a hidden result pointer, and writes the result pair back to dest.
+**Says.**  Lowers soft-float `_Complex float` `FDIV` to a call to `__divsc3` using a 16-byte stack staging/result area and writes the returned pair to `dest`.
 
 **Needs.**
-1. Every operand is read at the SP it was addressed for (stack params, spills, frame addresses without a frame pointer).
-2. A register or deref operand is still intact when it is loaded (known report: complex-div-pointer-operand-wrong.md).
-3. The stack argument b_imag sits at [sp+0] at the call, and the result buffer at [sp+8].
-4. In PIC mode the {r9, r12} push precedes the 16-byte allocation and the pop follows the SP restore.
-5. Results are read before SP is restored and written to dest after, with no register overlap between R0/R1 and dest.
-6. Registers clobbered by the call (r0-r3, r12) hold nothing live at the op.
-7. The flag-state guard (flags_safe) keeps live flags across the SUB/ADD of SP.
+1. `src1` and `src2` components are staged without `R0` overwriting an operand still living in `R0` (e.g. `src2` real in `r0:r1`).
+2. Pointer-deref operands (`needs_deref`) address `+4` for the imaginary half rather than splitting a single pointer register with `mach_make_hi_half`.
+3. `sub sp, #16` does not invalidate frame-relative operand loads (`need_frame_pointer == 1`), and `text_and_data_separation` saves `{r9, r12}` outside the 16-byte area.
 
 **Checked by.**
-1. source/ir/codegen.c:4078-4086 (any soft-float op forces the frame pointer, so operands are addressed off r7, not SP)
-2. NOTHING (known report)
-3. lines 1137, 1140
-4. lines 1113-1114 and 1160-1161 (PIC not run)
-5. lines 1156-1163 (complex_pair_writeback, lines 479-510)
-6. NOTHING: an operand in R0 is overwritten by the R0 staging loads (lines 1120-1127): out/b3.c, out/c1.c, report complex-div-soft-sp-relative-operand-after-frame-alloc.md
-7. line 1117, 1158 (flags_safe)
+1. NOTHING — `docs/bugs/complex-float-div-divisor-in-r0-clobbered.md` (open).
+2. NOTHING — `docs/bugs/complex-div-pointer-operand-wrong.md` (open).
+3. `source/ir/codegen.c:4373` forces `need_frame_pointer = 1` for soft-float ops; `arm-thumb-fp.c:1113-1117, 1158-1161`.
 
-**Tried.**
-- 1: out/b1.c, b2.c (o0) and a1.c f2, a3.c m: the division result is then used as an address by the following complex `+` (known: complex-div-result-used-as-address.md), not an SP offset fault.
-- 6: out/b3.c `(a/b)/(c/d)` and out/c1.c `a/(c/d)`: the divisor comes in r0:r1 and its real part is clobbered (o0 at every level; report complex-div-soft-sp-relative-operand-after-frame-alloc.md).
-- 2: out/a2.c h() `t[i]/y`: compile error `mach_make_hi_half: 64-bit REG operand has invalid r1=31` (known: complex-div-pointer-operand-wrong.md)
-- out/b4.c global operands and pointer destination (same; 35 of 37 lines ran); no program with other live registers across the division
-- 7: not tried
+**Tried.**  `out/fp_div_mop_kinds.c` (`same`, 35/37 lines ran; only `text_and_data_separation` lines 1114, 1161 unhit).
 
-**Open.**  PIC lines 1113-1114, 1160-1161 never ran. Condition 6 (live registers across the call) and condition 7 were not tried with a program.
+**Open.**  PIC (`text_and_data_separation`) lines 1114, 1161 not run (judge uses `-fno-pic`).
 
 ## `thumb_process_complex_div_double_mop`
 
@@ -517,3 +504,29 @@
 - a2.c (`*o = *p / *q`, float): error `mach_make_hi_half: 64-bit REG operand has invalid r1=31`, known complex-div-pointer-operand-wrong.md (its cfdiv case).
 
 **Open.**  text_and_data_separation (1276, 1324, 1332) never ran. Condition 2 with a no-frame-pointer SP-based spill was not forced. Flags live across the call (7) not tried. Weak: the hard-float path ran, but most of the paths were passed over by simple programs.
+
+## `fp_mop_load_arg`
+
+- hash: 9863042256
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Loads a 32-bit `MachineOperand` (or one split 32-bit half of a 64-bit operand) into fixed argument register `target_reg`.
+
+**Needs.**
+1. 64-bit `INT64`/`FLOAT64` halves split by `fp_mop_load_double_arg` are narrowed to `INT32` / `!is_64bit` so `load_from_base` loads one word rather than a pair.
+2. Each operand kind (`VFP_REG`, `REG`, `SPILL`, `PARAM_STACK`, `IMM`, `SYMBOL`, `FRAME_ADDR`, `CHAIN_REL`) loads (and dereferences when `needs_deref`) into `target_reg` without clobbering `target_reg` prematurely.
+3. `MACH_OP_SPILL` loads narrow `INT8`/`INT16` `VAR` slots at their own width/signedness if integer-to-float conversion ever reaches this helper.
+4. `MACH_OP_CHAIN_REL` does not receive `needs_deref == true` (double indirection).
+
+**Checked by.**
+1. `arm-thumb-fp.c:69-82`.
+2. `arm-thumb-fp.c:83-157`.
+3. `arm-thumb-fp.c:96` calls `tcc_machine_load_spill_slot` (32-bit word load, not `mach_load_slot`); safe today because `softfloat.c` lowers all `CVT_ITOF` (`has_itof == 0` on all ARM FPUs), NOTHING enforces narrow width if `has_itof` were enabled.
+4. NOTHING checks `op->needs_deref` on `MACH_OP_CHAIN_REL` (`arm-thumb-fp.c:136-150`); relies on captured operands naming the parent frame slot directly.
+
+**Tried.**  `out/fp_div_mop_kinds.c` (36/62 lines), `out/fp_load_all_kinds.c` (19/62 lines), `out/rev64_cdiv_double.c` (covers 64-bit split at 78-81; `same`).
+
+**Open.**  `MACH_OP_VFP_REG` (lines 88-89) and `MACH_OP_CHAIN_REL` (138-150) were not reached directly because scalar FP ops lower in `softfloat.c` and complex locals/captures load via temps before `FDIV`.

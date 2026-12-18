@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -20,29 +30,6 @@
 #include "opt_loop_utils.h"
 #include "cfg.h"
 #include "licm.h"
-
-static int ub_elide_get_operand(TCCIRState *ir, IRQuadCompact *q, int k, IROperand *out)
-{
-  if (k == 0)
-  {
-    if (!irop_config[q->op].has_dest)
-      return 0;
-    *out = tcc_ir_op_get_dest(ir, q);
-  }
-  else if (k == 1)
-  {
-    if (!irop_config[q->op].has_src1)
-      return 0;
-    *out = tcc_ir_op_get_src1(ir, q);
-  }
-  else
-  {
-    if (!irop_config[q->op].has_src2)
-      return 0;
-    *out = tcc_ir_op_get_src2(ir, q);
-  }
-  return 1;
-}
 
 int tcc_ir_opt_ub_only_body_elide(TCCIRState *ir)
 {
@@ -108,23 +95,8 @@ int tcc_ir_opt_ub_only_body_elide(TCCIRState *ir)
       break;
     }
 
-    /* Volatile sym access on any operand keeps the body alive. */
-    for (int k = 0; k <= 2; k++)
-    {
-      IROperand op;
-      if (!ub_elide_get_operand(ir, q, k, &op))
-        continue;
-      if (irop_is_sym(op))
-      {
-        Sym *sym = irop_get_sym_ex(ir, op);
-        if (sym && (sym->type.t & VT_VOLATILE))
-          return 0;
-      }
-      /* Only the symbol's own type is checked above; a volatile MEMBER, a
-       * `volatile T *` deref or a cast is recorded on the access instead. */
-      if (tcc_ir_instr_access_is_volatile(ir, q))
-        return 0;
-    }
+    if (ir_opt_instr_has_volatile_sym_or_access(ir, q))
+      return 0;
   }
 
   /* No STOREs → nothing to elide. */
@@ -155,7 +127,7 @@ int tcc_ir_opt_ub_only_body_elide(TCCIRState *ir)
     for (int k = 0; k <= 2; k++)
     {
       IROperand op;
-      if (!ub_elide_get_operand(ir, q, k, &op))
+      if (!ir_opt_get_operand(ir, q, k, &op))
         continue;
       /* Bare STACKOFF operand touched other than by a pure read: treat slot as initialised. */
       if (!stack_blocked_overflow && irop_get_tag(op) == IROP_TAG_STACKOFF && irop_is_local(op) && irop_get_vreg(op) == -1)

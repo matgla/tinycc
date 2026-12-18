@@ -89,8 +89,11 @@ void *tcc_realloc_at(void *ptr, unsigned long size, const char *file, int line)
   return tcc_realloc(ptr, size);
 }
 
+static void stub_sections_forget(void *ptr);
+
 void tcc_free(void *ptr)
 {
+  stub_sections_forget(ptr);
   free(ptr);
 }
 
@@ -314,12 +317,54 @@ int ind;
  * the data_offset/prev fields they set up themselves. */
 struct Section;
 struct TCCState;
+struct StubSectionEntry
+{
+  const struct TCCState *s1;
+  char name[64];
+  struct Section *sec;
+};
+static struct StubSectionEntry stub_sections[64];
+
+static void stub_sections_forget(void *ptr)
+{
+  size_t i;
+  if (!ptr)
+    return;
+  for (i = 0; i < sizeof(stub_sections) / sizeof(stub_sections[0]); i++)
+  {
+    if (stub_sections[i].sec == ptr)
+      stub_sections[i].sec = NULL;
+  }
+}
+
 struct Section *find_section(struct TCCState *s1, const char *name)
 {
+  size_t i;
   struct Section *sec;
-  (void)s1;
-  (void)name;
+  const char *key = name ? name : "";
+  /* Unnamed/unknown token placeholder "?" must not alias unrelated sections. */
+  if (strcmp(key, "?") != 0)
+  {
+    for (i = 0; i < sizeof(stub_sections) / sizeof(stub_sections[0]); i++)
+    {
+      if (stub_sections[i].sec && stub_sections[i].s1 == s1 && strcmp(stub_sections[i].name, key) == 0)
+        return stub_sections[i].sec;
+    }
+  }
   sec = (struct Section *)tcc_mallocz(1024);
+  if (strcmp(key, "?") != 0)
+  {
+    for (i = 0; i < sizeof(stub_sections) / sizeof(stub_sections[0]); i++)
+    {
+      if (!stub_sections[i].sec)
+      {
+        stub_sections[i].s1 = s1;
+        snprintf(stub_sections[i].name, sizeof(stub_sections[i].name), "%s", key);
+        stub_sections[i].sec = sec;
+        break;
+      }
+    }
+  }
   return sec;
 }
 

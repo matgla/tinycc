@@ -1925,29 +1925,29 @@ orn/bic/eor/adc/sbc with S in IT were not tried. `.n` was compared with GNU as o
 
 ## `thumb_vcvt_opcode`
 
-- hash: ca2e1a0203
+- hash: 0f7e72c5ae
 - status: draft
-- report: asm-conditional-vcvt-rejected.md
-- by: Antigravity, 2026-12-15
+- report: asm-vcvt-half-fixed-forms-rejected.md, asm-vcvt-directed-rounding-drops-d-bit.md
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Builds a vcvt/vcvtr/vcvta/n/p/m opcode from the dotted mnemonic types (dest.src) and two VFP register operands, patching rounding-mode bits.
+**Says.**  Parses `vcvt[r|a|n|p|m][cond].<dest>.<src>` inline assembly and returns the encoded 32-bit T32 VFP conversion instruction.
 
-**Needs.**  
-1. `orig_token_str` is the full mnemonic 'vcvt[rm].<dst>.<src>' with two dots.
-2. Exactly two operands of the sizes th_vcvt_convert expects.
-3. Rounding-mode letter only with an integer destination (s32/u32); mlen 4 or 5 only.
-4. Mnemonic has no condition suffix (otherwise rejected).
+**Needs.**
+1. Two VFP register operands are parsed and match the source/destination widths (`f32`/`s32`/`u32` vs `f64`).
+2. All valid FPv5-SP `vcvt` forms (including half-precision `vcvtb`/`vcvtt` and 3-operand fixed-point `#fbits`) are accepted.
+3. Optional condition suffixes (for IT blocks) and rounding-mode letters (`r`, `a`, `n`, `p`, `m`) are validated and stripped cleanly.
+4. ARMv8 directed-rounding encoding (`a`, `n`, `p`, `m`) preserves bit 22 (`D`, odd destination S-register bit), `Vd`, `sz`, `M`, and `Vm`.
 
-**Checked by.**  
-1. Source L3693 two-operand count, L3699 result.size == 0 -> tcc_error unsupported.
-2. L3715-L3724: mode letter / to_int check else 'unsupported VFP instruction'.
-3. NOTHING for operand register classes (ops[0].reg/ops[1].reg used with no type check).
-4. NOTHING: a condition suffix (vcvtne) reaches the L3723 error even when valid inside an IT block.
+**Checked by.**
+1. `arm-thumb-asm.c:3694-3699` checks `nb_ops == 2`; NOTHING checks operand kind (`ops[0].type`, `ops[1].type`) or S- vs D-register consistency.
+2. NOTHING — `asm-vcvt-half-fixed-forms-rejected.md` (open).
+3. `arm-thumb-asm.c:3715-3746`.
+4. NOTHING — `arm-thumb-asm.c:3765` masks with `~0xffff0000u`, clearing bit 22 (`D`), so odd destination S-registers write to `s(N-1)` (`asm-vcvt-directed-rounding-drops-d-bit.md`).
 
-**Tried.**  Standalone -c + objdump: vcvt.s32.f32 s0,s1 -> eebd 0ae0, vcvtr.s32.f32 -> eebd 0a60, vcvta.u32.f32 -> febc 0a60, vcvt.f32.s32 -> eeb8 0ae0 (all as objdump disassembles). `vcvt.f32.u32 s0` (one operand) gives 'two operands expected'. Conditional vcvt was not rerun; the report matches the L3723 error text.
+**Tried.**  `out/vcvt_odd_sreg.c` (`o0`, fails at `-O0/-O1/-O2/-Os`), `out/vcvt_variants.c` (`same`, 46/50 lines ran: `vcvtr`, `vcvta.u32`, `vcvtn.u32`, `vcvtne`, `vcvtrne`, `vcvt.{f32,s32,u32}`).
 
-**Open.**  The rewrite of result.opcode in the 'a/n/p/m' branch masks 0xffff0000 etc. and was only checked for vcvta.u32.f32, not n/p/m or s32 with f64; with a src of f64 not run. Half-precision/fixed forms are in other reports.
+**Open.**  Error paths (lines 3698, 3710, 3742, 3754) and unchecked non-VFP register operands in `ops[]`.
 
 ## `thumb_ssat_opcode`
 

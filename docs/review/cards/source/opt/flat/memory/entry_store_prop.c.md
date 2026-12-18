@@ -2,10 +2,10 @@
 
 ## `tcc_ir_opt_param_home_fwd`
 
-- hash: 3ca72dce81
+- hash: f3fd575f85
 - status: draft
 - report: param-home-fwd-ignores-derived-pointer-store.md, param-home-fwd-ignores-static-chain.md
-- by: Kimi (exact model version unavailable), 2026-12-03
+- by: Kimi (exact model version unavailable), 2026-12-03; updated by Antigravity, 2026-12-18
 - kind: rewrites
 
 **Says.** A word of a by-value parameter that still has its incoming value can be read as the incoming PARAM (or the TEMP loaded from the incoming stack word), and its entry home store can go when no other read needs the home.
@@ -33,10 +33,10 @@
 4. All four operand positions are scanned (1729-1791). Widths and complex extents are computed at 1767-1773; direct overlapping stores set `bad`, indexed/block/other writes abort (1775-1784), and non-exact or volatile reads set `keep` (1785-1790). The entry store is removed only for `!bad && !keep` (1843-1847).
 5. NOTHING for derived pointers. Only a direct non-lvalue STACKOFF whose own offset intersects `[lo,hi)` aborts (1760-1765). A base outside that range followed by pointer arithmetic or `STORE_INDEXED` is not resolved: the report.
 6. `keep` prevents only the store deletion (1785-1790, 1843-1847); the pass never deletes a read. Exact reads are replaced at 1805-1841.
-7. The function returns without rewriting for inline asm, label addresses and returns-twice calls (1663-1665). A call reaches a home only through an escaped address (condition 5) or the static chain (condition 10).
+7. The function returns without rewriting for inline asm, label addresses, returns-twice calls, static-chain children, and parents with nested functions (1664-1666).
 8. Collection stops at `PHF_MAX` candidates (1677-1678), and a call makes the whole pass return when candidates exceed the budget (1794-1803). Both paths leave the IR unchanged.
 9. All candidate and alias scans finish before the rewrite loop (1728-1803 versus 1805-1848). The rewrites change operands and turn only entry STOREs into NOPs; no instruction is inserted or removed, so saved indices remain valid.
-10. NOTHING. The early return (1664) does not ask for nested functions: the second report.
+10. Entry check `ir->has_static_chain || (tcc_state && tcc_state->nb_nested_funcs > 0)` (1665) skips both static-chain children writing parent stack slots and parents whose stack slots may be captured.
 11. NOTHING. An operand without a scalar width gets `hi - lo`, the extent of the homes, not its own size: one that starts below `lo` can be
     skipped although it reaches a home.
 12. NOTHING in the pass: it does not ask for `addrtaken`.

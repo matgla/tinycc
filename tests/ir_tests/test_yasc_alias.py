@@ -6,7 +6,7 @@
 - TARGET a compiler builtin (__builtin_alloca): every use of NAME reads as it.
 - An exported alias follows the module's namespace like any export (M.NAME,
   `as c` c.NAME, `import M *` NAME); the module's C header gets
-  `#define NAME(PARAMS) TARGET(PARAMS)`.  docs/yasc_modules.md, "Aliases".
+  `#define NAME(PARAMS) TARGET(PARAMS)`.  docs/yasc/modules.md, "Aliases".
 """
 
 import shutil

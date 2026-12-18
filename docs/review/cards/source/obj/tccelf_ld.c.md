@@ -340,3 +340,81 @@
 - Linked a program against the real libc/libm (out/a.c). Judge: same, 22 of 22 lines ran. Only well-formed tables were exercised.
 
 **Open.**  Weak: only well-formed system libraries ran. A truncated or looping version table in a hostile .so (conditions 1-3) would read out of bounds or loop forever. I could not test this and report it as unchecked, not as a confirmed bug. Also not examined: set_ver_to_ver's growth loop, which reallocs once per index (up to 32767 times) and is only slow.
+
+## `tcc_load_dll`
+
+- hash: 74b1e34dda
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Loads an ELF shared library's non-local `.dynsym` symbols and `.gnu.version*` tables into `s1->dynsymtab_section` and registers its `DT_SONAME` (or basename) via `tcc_add_dllref`.
+
+**Needs.**
+1. Rejects wrong-endian/wrong-machine DSOs and DSOs without `SHT_DYNAMIC`.
+2. `dynstr` is non-NULL before `DT_SONAME` offsets `dynstr + dt->d_un.d_val`, and duplicate loads of the same `soname` are skipped via `tcc_add_dllref`.
+3. Hidden versioned symbols (`vsym & 0x8000`) do not satisfy new unversioned links or shadow default (`@@`) metadata in `s1->dynsymtab_section`.
+4. `SHN_UNDEF` DSO symbols do not satisfy `bind_exe_dynsyms` or lock a `verneed` version ahead of a later defining DSO.
+5. `v.versym` entry count equals `nb_syms` before calling `store_version` and indexing `v.versym[i]`.
+
+**Checked by.**
+1. `tcc_load_dll:203-206, 226-227`.
+2. `tcc_load_dll:230-237`: NOTHING checks `dynstr != NULL` if `SHT_DYNAMIC` has `DT_SONAME` without `SHT_DYNSYM`.
+3. NOTHING: `tcc_load_dll:273-280` calls `set_elf_sym` before checking `(vsym & 0x8000) == 0`.
+4. NOTHING: `tcc_load_dll:273-280` passes `SHN_UNDEF` symbols to `set_elf_sym` and `set_sym_version`.
+5. `tcc_load_dll:239-242, 278`.
+
+**Tried.**  `out/dyn1.c`..`out/dyn4_empty_data.c` (`59 of 68` lines ran) judged `same`; `readelf` audit of `/lib64/libc.so.6` and `/lib64/libm.so.6` showed no `OBJECT` size mismatch or `libm` `verneed` vs `libc` `verdef` mismatch (`memcpy`/`powf`/`log2f`/`sinh` differ only in `FUNC` vs `IFUNC`).
+
+**Open.**  Crafted DSOs lacking `SHT_DYNSYM`, exposing hidden-only symbols, or with conflicting `verneed`/`verdef` across two DSOs were not tested.
+
+## `ld_next`
+
+- hash: a6f096513e
+- status: draft
+- report: ldscript-quoted-filename-rejected.md, ldscript-nested-script-clobbers-reader-state.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Lexes the next linker-script token (`LD_TOK_NAME`, `LD_TOK_EOF`, or punctuation char) from `s1->fd`, skipping whitespace and `/* ... */` comments.
+
+**Needs.**
+1. Skips whitespace and `/* ... */` comments cleanly up to `CH_EOF`.
+2. Scans unquoted path/name tokens and pushes back the terminating character into `s1->cc`.
+3. Recognizes double-quoted `"..."` path/filename tokens as `LD_TOK_NAME`.
+4. Does not conflate byte `0xff` in `ld_inp` with `CH_EOF` (`-1`), and keeps reader state intact across nested `ld_add_file` script loads.
+
+**Checked by.**
+1. `ld_next:336-361`.
+2. `ld_next:343-444`.
+3. NOTHING: `ld_next:334-451` lacks `case '"':`, so `"` hits `default:` (`448-450`) and `ld_add_file_list:505` errors with `filename expected`.
+4. NOTHING: `source/obj/tccelf_ld.c:312-324` (`ld_inp`) returns signed `char b`, and `tcc_load_ldscript` overwrites `s1->fd`/`s1->cc` (`ldscript-nested-script-clobbers-reader-state.md`).
+
+**Tried.**  `out/ld3.c` (`INPUT ( "0empty.ld" )`) and `out/ld4.c` (`INPUT ( "/lib64/libm.so.6" )`) judged `error` under `x86_64-tcc` while GNU `ld.bfd` accepts both (`42`); `out/dyn1.c`..`out/dyn4_empty_data.c` (`26 of 26` lines ran) judged `same`.
+
+**Open.**  `0xff` byte handling in `ld_inp` was not tested.
+
+## `ld_export_standard_symbols`
+
+- hash: 2c0803f9de
+- status: draft
+- report: link-without-script-boundary-symbols-end-bss-start.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Computes `.text`, `.data`, `.bss`, and overall `SHF_ALLOC` layout bounds and exports/updates standard boundary symbols (`__bss_start*`, `_edata`, `_etext`, `_end`, `end`, `__heap_start__`, ...) as `SHN_ABS` globals.
+
+**Needs.**
+1. Only non-empty `SHF_ALLOC` sections contribute to bounds, including `.text.*`/`.data.*`/`.bss.*`.
+2. Only boundary names not defined by user code/objects may be set or updated.
+3. Referenced boundary names must exist as placeholders before `bind_exe_dynsyms` checks undefined symbols.
+
+**Checked by.**
+1. `ld_export_standard_symbols:1122-1156`.
+2. NOTHING: `set_or_update_global_sym` (`source/obj/tccelf_ld.c:1087-1103`) overwrites existing non-`SHN_UNDEF` definitions (`link-without-script-boundary-symbols-end-bss-start.md`).
+3. NOTHING: `bind_exe_dynsyms` (`source/obj/tccelf_output.c:1426`) runs before `ld_export_standard_symbols` (`1522`), rejecting `end`/`__bss_start` references (`link-without-script-boundary-symbols-end-bss-start.md`).
+
+**Tried.**  `out/dyn2.c` (`36 of 36` lines ran) and `out/dyn4_empty_data.c` (empty `.data`/`.bss`) both judged `same`.
+
+**Open.**  Nothing beyond the open report.

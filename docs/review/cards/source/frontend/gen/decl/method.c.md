@@ -4,25 +4,26 @@
 
 - hash: 1995bfe8ae
 - status: draft
-- report: method-symbol-truncated-at-511.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: yasc-method-symbol-truncated-at-511.md
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Registers method TAG.NAME (tag Sym gets YASC_HAS_METHODS, slot TAG->NAME->TAG__NAME) and records the marker's kind/tag/name for the declaration that follows.
+**Says.**  Consumes a `__yasc_method` / `__yasc_method_decl` `TAG` `NAME` marker, registers `TAG.NAME -> TAG__NAME` in `ym_slots`, and sets `yasc_method_cur_*` for the declaration that follows.
 
 **Needs.**
-1. The tag names a struct/union Sym.
-2. TAG__NAME is a distinct symbol per (tag, name).
-3. The name tokens are plain identifiers, three tokens follow the marker.
+1. Marker is followed by valid struct/union tag token `t` and method name `name`, and `struct_find(t)` finds a `VT_STRUCT` (or `union`, which also uses `VT_STRUCT`).
+2. `ym_method_symbol(t, name)` produces a collision-free symbol token for `TAG__NAME`.
+3. `yasc_method_cur_kind` is cleared by the caller before the next declaration that has no marker.
 
 **Checked by.**
-1. method.c:505-507 (struct_find, VT_STRUCT test, tcc_error).
-2. NOTHING for length: ym_method_symbol truncates at 511 (line 192); ym_slot_insert (127) only catches the same slot. Other collisions (a__b + c vs a + b__c) end as a redefinition error.
-3. The emitter, decl/method.c replay (marker written by the compiler itself).
+1. `method.c:505-507`.
+2. NOTHING — `ym_method_symbol` truncates at 511 chars (`yasc-method-symbol-truncated-at-511.md`).
+3. `module.c:798` (`yasc_method_cur_kind = 0`).
 
-**Tried.**  out/p4.c (two 520-char method names: rejected as redeclaration, new bug, see report), out/p5.c (7 structs x 150 methods: table growth and rehash correct), p1/p3 (calls by obj, pointer, typedef, tag).
+**Tried.**
+- `t07_export_strip.c` (`same`, 16/17 lines), `t11_yasc_default_alias.c` (`same`, 16/17 lines).
 
-**Open.**  Collisions between tag/name splits (a, b__c) vs (a__b, c) were reasoned, not run: both end in a redefinition error, never a miscompile.
+**Open.**  Line 507 error path for unknown struct tag not exercised.
 
 ## `yasc_method_find`
 
@@ -354,23 +355,21 @@ full scan of the table.
 
 ## `yasc_methods_struct_done`
 
-- hash: 97c3f71b25
+- hash: e3d5b0f1b7
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  After a body is complete, errors if a pending method of TAG shares its name with a field.
+**Says.**  Trivial check at struct completion verifying via `find_field` that no field of `tag` shares a name with any pending method of `tag`.
 
-**Needs.**  1. every method of the tag is in ym_pending
-2. the tag's fields are complete so find_field sees them
+**Needs.**  None beyond the types.
 
-**Checked by.**  1. method.c ~line 379-390: methods are pushed to ym_pending as parsed; ym_pending[].tag==tag matches.
-2. struct.c:1498 calls it after the layout.
+**Checked by.**  `method.c:413-420`; tested in `t07_export_strip.c` (`same`, 7/9 lines) and `t11_yasc_default_alias.c` (`same`, 7/9 lines).
 
-**Tried.**  Not run; an open report concerns null facts, unrelated. Verifier: out/m1.c (methods, prototype in body, TAG.m(), p->m(), by-value self) ran this function, judge `same` at every level.
+**Tried.**  `t07_export_strip.c`, `t11_yasc_default_alias.c`.
 
-**Open.**  Methods flushed before the struct is done (cannot happen: flush runs at the next file-scope declaration).
+**Open.**  Error path (lines 419-420) not tested as valid code.
 
 ## `ym_add_marker`
 
@@ -451,3 +450,83 @@ full scan of the table.
 **Tried.**  Callers: decl.c:2400 only when pending > 0 at file scope. The existing methods tests cover order. Verifier: out/m1.c (methods, prototype in body, TAG.m(), p->m(), by-value self) ran this function, judge `same` at every level.
 
 **Open.**  A method declared when the tag token is TOK_LINENUM-affected, or a flush with a pending macro in progress (macro_ptr) was not tried.
+
+## `ms_feed`
+
+- hash: 5c353511c5
+- status: draft
+- report: ms-feed-misclassifies-yasc-ptr-and-at-attr-as-method.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Token-by-token state machine classifying a yasc struct/union member as field vs method (`m->name`, `m->in_body`, `MS_END`, `MS_CLOSE`).
+
+**Needs.**
+1. Recognizes function body `'{'` only at `level == 0` after `')'` when no `struct`/`union`/`enum` tag is waiting (`!m->tag_waits`).
+2. Keeps `m->tag_waits` across parenthesized constructs attached to `struct`/`union`/`enum` (attributes, tagged-union discriminators `union(k)`, etc.).
+3. At `'('` before any `':'`/`'='`/`'['`, identifies `m->prev` as a method name ONLY when `m->prev` is a real identifier name, NOT a type/tag, NOT a yasc pointer/handle/return qualifier (`owned`, `view`, `?`, `borrows`, `takes`, `c_api`), and NOT an `'@'`-prefixed declaration word (`@deprecated`, `@unimplemented`).
+
+**Checked by.**
+1. `method.c:249-256`.
+2. `method.c:259` only preserves `tag_waits` for `TOK_ATTRIBUTE1`/`2` (unlike `yasc_export_capture:3875` which also checks `borrows`/`takes`/`owned`/`UNION`/`'@'`).
+3. NOTHING for `TOK_view`, `TOK_maybe` (`"?"`), or `m->prev2 == '@'`: `method.c:266-274` only excludes `borrows`, `takes`, `owned`, `c_api`, and `struct`/`union`/`enum` (`error` in `t05e_ms_view_fnptr.c`, `t05f_ms_maybe_fnptr.c`, `t05h_ms_deprecated_field.c`).
+
+**Tried.**
+- `t07_export_strip.c` (`same`, 40/47 lines), `t11_yasc_default_alias.c` (`same`, 37/47 lines), `t05g_ms_tagged_union.c` (`same`, 35/47 lines).
+- `t05e_ms_view_fnptr.c`, `t05f_ms_maybe_fnptr.c`, `t05h_ms_deprecated_field.c` (`error`): confirmed #3 on `int *view (*fp)(void);`, `int *? (*fp)(void);`, and `@deprecated("old") int x;`.
+
+**Open.**  Check whether `struct tok borrows(text) { ... } x;` inside another struct with methods causes `yasc_methods_strip` to split `struct tok ...` awkwardly when `ms_feed` clears `tag_waits` at `borrows(`.
+
+## `yasc_method_member`
+
+- hash: d7cb2de3c9
+- status: draft
+- report: yasc-method-symbol-truncated-at-511.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Consumes one member of a yasc struct/union using `ms_feed`, replaying fields immediately (`return 0`) and buffering methods under `TAG__NAME` for file-scope replay (`return 1`).
+
+**Needs.**
+1. `ms_feed` agrees on field vs method classification and member boundaries (`MS_END`/`MS_CLOSE`).
+2. Methods are allowed only in named, file-scope, non-nested structs, one method per declaration, with no duplicate method names.
+3. `buf[name_at] == m.name` holds when `name_now` fires (no extra tokens such as `TOK_PACK_REPLAY` inserted into `str` between `m.name` and `'('`).
+4. `TAG__NAME` does not truncate/collide (`ym_method_symbol`).
+
+**Checked by.**
+1. `method.c:334` (fails when `ms_feed` misclassifies `t05e`/`t05f`/`t05h`).
+2. `method.c:370-385`.
+3. `method.c:344-347` checks `buf[name_at] != m.name` and errors (`pp_pragma_capture = str` could insert `TOK_PACK_REPLAY` if `#pragma pack` sits between method name and `'('`).
+4. NOTHING — `ym_method_symbol` uses `char buf[512]` (`yasc-method-symbol-truncated-at-511.md`).
+
+**Tried.**
+- `t07_export_strip.c` (`same`, 51/62 lines), `t11_yasc_default_alias.c` (`same`, 50/62 lines), `t05g_ms_tagged_union.c` (`same`, 25/62 lines).
+
+**Open.**  Whether `#pragma pack` placed literally between a method name and `'('` triggers the line 347 internal error.
+
+## `yasc_methods_strip`
+
+- hash: 634299e71f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Copies an exported `TokenString` with methods removed from any `struct`/`union` body marked `YASC_HAS_METHODS` (returning `NULL` if unchanged).
+
+**Needs.**
+1. Fast-paths out (`NULL`) when `!ym_any` or no `YASC_HAS_METHODS` struct body is encountered.
+2. Tracks `level` accurately across `{}`/`()`/`[]` so `tag_waits` only matches top-level `struct`/`union` headers (must NOT underflow `level` to `-1` at the stripped struct's closing `}`).
+3. Keeps `tag_waits` across `struct __attribute__((...)) TAG {` without capturing attribute tokens as `tag`.
+4. `ms_feed` accurately distinguishes fields from methods inside the struct body (subject to `ms_feed`'s invariants).
+
+**Checked by.**
+1. `method.c:650-651,703`.
+2. NOTHING — `method.c:699,751` executes `continue;` on the opening `'{'` at `level == 0`, skipping `level++` at line 757, so the closing `'}'` at line 760 decrements `level` to `-1` (harmless for single-struct export pieces, would skip a second top-level struct with methods in the same piece).
+3. `method.c:697,721` (`level == 0 && tag_waits && t >= TOK_UIDENT && !tag`).
+4. `method.c:698` (inherits `ms_feed`'s bug for `view`/`?`/`@deprecated` fields).
+
+**Tried.**
+- `t07_export_strip.c` (`same`, 58/60 lines): exported struct with fields, function pointer field, anonymous struct field, and inline/non-inline methods.
+
+**Open.**  Confirm whether any valid single C declaration can contain a second `struct` with methods at `level == 0` after the first struct's `'}'` where `level == -1` would suppress stripping.

@@ -52,15 +52,15 @@
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
-**Says.**  Test entry: classify name then evaluate val.
+**Says.**  Unit-test entry point: classifies `name` via `bitop_classify` and evaluates `val` via `bitop_eval`, returning `1` (`*out` set) when foldable or `0` otherwise.
 
-**Needs.**  none beyond the types
+**Needs.**  none beyond the types (`out != NULL` when `bitop_classify(name).kind != BOP_NONE`; `name == NULL` is handled safely by `bitop_classify`).
 
-**Checked by.**  -
+**Checked by.**  `source/opt/ssa/scalar/bitop_const_fold.c:83-89` (`bitop_classify` checks `if (name)` and returns `BOP_NONE` on mismatch; `bitop_eval` enforces `clz`/`ctz` of `0` guards and `op.is64` width).
 
-**Tried.**  -
+**Tried.**  Unit-test-only helper (not called by compiler `source/`); exercised directly by `tests/unit/arm/armv8m/test_ssa_opt_bitop_const_fold.c` (`test_bcf_popcount_parity`, `test_bcf_clz_ctz_ffs`, `test_bcf_clrsb`, `test_bcf_bswap`, `test_bcf_no_fold`), while `bitop_classify`/`bitop_eval` run end-to-end via `bitop_call_fold` in IR tests.
 
-**Open.**  Only used by unit tests; judge never runs it. Verifier: no caller in source/ (tests/unit/arm/armv8m/test_ssa_opt_bitop_const_fold.c only), so no compiled program can run it. Section incomplete.
+**Open.**  Nothing.
 
 ## `bitop_call_fold`
 

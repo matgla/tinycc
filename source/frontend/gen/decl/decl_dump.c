@@ -10,7 +10,7 @@
  */
 
 /* decl_dump.c -- -fdump-decls: what every declared name in this unit is, and
- * where it is declared, one line per name (docs/yasc_editor.md).
+ * where it is declared, one line per name (docs/yasc/editor.md).
  *
  *   f	atoi	-:19:5
  *

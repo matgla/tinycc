@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -85,15 +95,12 @@ static int32_t ssa_narrow_store_imm(IROperand d, int32_t c)
   return c;
 }
 
-/* A var-SLOT STORE of a plain VALUE covering every read completely redefines the
- * variable, so the renamer turns it into an ASSIGN with a FRESH SSA name.
- * Phi placement must agree, or a fresh name defined on one arm is lost at the
- * join (wrong code) — hence this single predicate shared by both.  Returns the
- * VAR position, or -1 when the store must stay a real memory write.
- *
- * The source must be a plain value: a STORE whose src is StackLoc/SYMREF/deref
- * is a memory LOAD into the var, and as an ASSIGN it would vanish from the
- * stack/global store-liveness scans and let DSE drop the slot's init stores. */
+/* A var-SLOT STORE covering every read completely redefines the variable:
+ * either a plain VALUE (converted to ASSIGN with a fresh SSA name) or a memory
+ * LOAD (converted to LOAD with a fresh SSA name).  Phi placement must agree, or
+ * a fresh name defined on one arm is lost at the join (wrong code) — hence this
+ * single predicate shared by both.  Returns the VAR position, or -1 when the
+ * store must stay a real memory write. */
 static int ssa_store_slot_def_pos(TCCIRState *ir, IRQuadCompact *q,
                                   const uint8_t *store_def_ok, int num_vars)
 {
@@ -103,30 +110,50 @@ static int ssa_store_slot_def_pos(TCCIRState *ir, IRQuadCompact *q,
   int32_t dvr = irop_get_vreg(d);
   if (dvr < 0 || TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_VAR)
     return -1;
-  /* A word or a 64-bit integer write, covering every read of the var.  An
-   * inlined helper's int64_t parameter is bound with a 64-bit STORE; updated
-   * in place it stayed one multi-def TEMP that no constant reaches.  A narrow
-   * STORE truncates, so it defines the var only when it stores a constant,
-   * which the renamer writes as the var holds it (ssa_narrow_store_imm). */
   IROperand s = tcc_ir_op_get_src1(ir, q);
-  int bytes = d.btype == IROP_BTYPE_INT32 ? 4 : d.btype == IROP_BTYPE_INT64 ? 8 : 0;
+  int stag = irop_get_tag(s);
+  int src_is_load =
+      !d.is_complex && !s.is_complex &&
+      (s.is_lval || irop_is_local(s)) &&
+      (stag == IROP_TAG_VREG || stag == IROP_TAG_STACKOFF ||
+       stag == IROP_TAG_SYMREF || stag == IROP_TAG_IMM32);
+  int bytes = (d.btype == IROP_BTYPE_INT32 || (!d.is_complex && d.btype == IROP_BTYPE_FLOAT32))
+                  ? 4
+                  : (d.btype == IROP_BTYPE_INT64 || (!d.is_complex && d.btype == IROP_BTYPE_FLOAT64))
+                        ? 8
+                        : 0;
   if ((d.btype == IROP_BTYPE_INT8 || d.btype == IROP_BTYPE_INT16) &&
-      irop_get_tag(s) == IROP_TAG_IMM32 && !s.is_lval)
+      ((stag == IROP_TAG_IMM32 && !s.is_lval) ||
+       (src_is_load && s.btype == d.btype && s.is_unsigned == d.is_unsigned)))
     bytes = d.btype == IROP_BTYPE_INT8 ? 1 : 2;
   if (!irop_is_local(d) || !bytes)
     return -1;
   int pos = TCCIR_DECODE_VREG_POSITION(dvr);
   if (pos >= num_vars || store_def_ok[pos] > bytes)
     return -1;
+  if (src_is_load) {
+    /* LOAD derives its width from src1 while dest.is_64bit triggers a 64-bit
+     * pair load: require matching width/scalarness for 64-bit/float, and
+     * INT8/16/32 sources for INT32 so load_mop matches STORE behavior. */
+    if (d.btype == IROP_BTYPE_FLOAT32 || d.btype == IROP_BTYPE_FLOAT64 || d.btype == IROP_BTYPE_INT64)
+      return s.btype == d.btype ? pos : -1;
+    if (d.btype == IROP_BTYPE_INT32)
+      return (s.btype == IROP_BTYPE_INT8 || s.btype == IROP_BTYPE_INT16 ||
+              s.btype == IROP_BTYPE_INT32)
+                 ? pos
+                 : -1;
+    return pos;
+  }
   /* A symbol's ADDRESS (a SYMREF without is_lval) is a constant like an
    * immediate; only an is_lval SYMREF reads the global.  Left a memory write,
    * the address store kept the SRA field VAR's previous def under the same
    * TEMP name, and the zero a compound literal's fill stored first reached the
    * code: `movs r0, #0; ldr r0, =msg` for every Zig panic message slice. */
-  int src_is_value = (irop_get_tag(s) == IROP_TAG_VREG && !s.is_lval) ||
-                     irop_get_tag(s) == IROP_TAG_IMM32 ||
-                     (irop_get_tag(s) == IROP_TAG_I64 && !s.is_lval && bytes == 8) ||
-                     (irop_get_tag(s) == IROP_TAG_SYMREF && !s.is_lval && bytes == 4);
+  int src_is_value = (stag == IROP_TAG_VREG && !s.is_lval &&
+                      (bytes == 4 || s.btype == d.btype)) ||
+                     (stag == IROP_TAG_IMM32 && bytes == 4) ||
+                     (stag == IROP_TAG_I64 && !s.is_lval && bytes == 8) ||
+                     (stag == IROP_TAG_SYMREF && !s.is_lval && bytes == 4);
   return src_is_value ? pos : -1;
 }
 
@@ -1106,11 +1133,16 @@ static void ssa_rename_block_instrs(TCCIRState *ir, IRSSAState *ssa, IRBasicBloc
     if (q->op == TCCIR_OP_STORE) {
       int pos = ssa_store_slot_def_pos(ir, q, ssa->var_store_def_ok, num_vars);
       if (pos >= 0 && raw_bitset_test(ssa->is_promotable, pos)) {
-        q->op = TCCIR_OP_ASSIGN; /* falls through to fresh-def dest handling */
         IROperand d = tcc_ir_op_get_dest(ir, q), s = tcc_ir_op_get_src1(ir, q);
-        if (d.btype == IROP_BTYPE_INT8 || d.btype == IROP_BTYPE_INT16) {
-          s.u.imm32 = ssa_narrow_store_imm(d, s.u.imm32);
-          tcc_ir_op_set_src1(ir, q, s);
+        if (s.is_lval || irop_is_local(s)) {
+          q->op = TCCIR_OP_LOAD; /* memory load into fresh SSA temp */
+        } else {
+          q->op = TCCIR_OP_ASSIGN; /* falls through to fresh-def dest handling */
+          if ((d.btype == IROP_BTYPE_INT8 || d.btype == IROP_BTYPE_INT16) &&
+              irop_get_tag(s) == IROP_TAG_IMM32) {
+            s.u.imm32 = ssa_narrow_store_imm(d, s.u.imm32);
+            tcc_ir_op_set_src1(ir, q, s);
+          }
         }
       }
     }
@@ -1596,6 +1628,15 @@ static void ssa_promote_multidef_temps_to_vars(TCCIRState *ir, IRCFG *cfg)
 
   tcc_free(def_block);
   tcc_free(temp_to_var);
+}
+
+void tcc_ir_ssa_promote_multidef(TCCIRState *ir)
+{
+  IRCFG *cfg = tcc_ir_cfg_build(ir);
+  if (!cfg)
+    return;
+  ssa_promote_multidef_temps_to_vars(ir, cfg);
+  tcc_ir_cfg_free(cfg);
 }
 
 /* Functions calling setjmp/longjmp keep every local VAR in its stack slot

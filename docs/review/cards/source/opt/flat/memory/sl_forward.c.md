@@ -249,7 +249,7 @@ operands, STORE sources, LOAD_INDEXED) within a basic block and across a two-pre
 
 ## `sl_fwd_addr_alias`
 
-- hash: 37bacb221b
+- hash: 0a3fc195fb
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
@@ -541,3 +541,65 @@ operands, STORE sources, LOAD_INDEXED) within a basic block and across a two-pre
 **Tried.**  b1.c, b2.c: static callees that write globals/arrays/through a maybe-pointer, conditional call: same. e1.c: >16 entries, pointer stores overlapping, partial-word stores through casts: same. a3.c: 64-bit unsigned/signed immediates: same. c1.c: RMW forms; no non-STORE op carries an lval global dest. a2.c (asm-label alias): unclean (hosts disagree), not retried since it is the known alias report.
 
 **Open.**  Double definition of a stored TEMP by a pure call (4227 skips the redefinition scan); STRUCT-btype store >16 bytes; the 16-entry table full path only lightly exercised.
+
+## `sl_fwd_narrow_demand_only`
+
+- hash: c9ffb1488f
+- status: draft
+- report: sl-fwd-narrow-demand-ignores-jumpif.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if every reachable use of `target_vr` (and of `AND`/`OR`/`XOR`/`ASSIGN` destinations it feeds) from `start_idx` needs only the low `load_bits` bits.
+
+**Needs.**
+1. Every instruction reading `target_vr` (including as a `STORE_INDEXED` index or `STORE` pointer dest) is handled and checked for narrow demand.
+2. Control cannot leave the straight-line scan to another block where `target_vr` (or a derived `dst_vr`) is read wider than `load_bits` (`JUMPIF`, `JUMP`, `RETURNVALUE`, `SWITCH_TABLE`, `IJUMP`, `is_jump_target`).
+3. At least one narrow use is seen before any redefinition or exit (returning 0 when unused).
+4. Recursive chains (`AND`, `OR`, `XOR`, `ASSIGN`) terminate and only accept non-lvalue vreg destinations whose uses are likewise narrow.
+5. `AND` masks fit within `mask_lim` (`(1u << load_bits) - 1`).
+
+**Checked by.**
+1. Lines 62-77 check `src1`, `src2`, `MLA` accum; lines 126-127 check `src1 == target_vr` for `STORE*` — NOTHING checks `STORE_INDEXED` `src2` (index) or `STORE` `dest` lval when `src1 == target_vr` too, nor other `tcc_ir_op_is_mac` accumulators.
+2. Line 57 stops at `i > start_idx && q->is_jump_target`; lines 88-93 stop at `JUMP`/`RETURNVOID` — NOTHING stops at `JUMPIF` (when `!reads_target`), `RETURNVALUE`, `SWITCH_TABLE`, or `IJUMP`, and `JUMP`/`RETURNVOID` return 1 on `found_use` without checking liveness at the jump target (`sl-fwd-narrow-demand-ignores-jumpif.md`).
+3. Lines 51, 92, 98, 133 (`found_use ? 1 : 0`), line 57 (`return 0` at `is_jump_target`).
+4. Line 47 (`depth > 6`); lines 140-144, 151-155, 160-164 — NOTHING checks `!tcc_ir_op_dest_is_lval` or `!irop_is_64bit` on `AND`/`OR`/`XOR`/`ASSIGN` `dst_vr`.
+5. Lines 134-138 (`src2_is_imm`, `(imm & ~mask_lim) == 0`).
+
+**Tried.**
+- `out/t13_sl_narrow_hit.c`: `hit` at -O1/-O2/-Os (`test_or_jump_out`: `sl_fwd_narrow_demand_only` skipped `JUMPIF` and returned 1 at `JUMP`, forwarding `0x12345` unmasked while taken `JUMPIF` returned `0x12345` instead of `0x2345`; `sl-fwd-narrow-demand-ignores-jumpif.md`).
+- `out/t01_sl_narrow_jumpif.c`: `hit` at -O1/-O2/-Os in `entry_store` (`entry-store-narrow-const-untruncated.md`); `same` with `TCC_DISABLE_PASS=entry_store`.
+- `out/t02_sl_narrow_idx_store.c`, `out/t05_sl_narrow_not_entry.c`, `out/t09_sl_narrow_direct.c`: `same` (42/85 lines covered in `t02`, 40/85 in `t09`; `VAR` loads/stores emitted `SHL`/`SHR` or `LOAD` before `STORE_INDEXED`, hitting `default: return 0`).
+
+**Open.**
+`STORE_INDEXED` with `src1 == src2 == target_vr` and non-lval `dst_vr` checks in `AND`/`OR`/`XOR`/`ASSIGN` were not reached because frontend expressions emitted `LOAD`/`SHL`/`SHR` into `VAR`s ahead of the index/dest; needs an IR pattern where a single `TEMP` feeds both `src1` and `src2` of `STORE_INDEXED`.
+
+## `sl_fwd_all_uses_self_narrowing`
+
+- hash: e99aed04d1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 iff `value_vr` has at least one read and every read of `value_vr` anywhere in the function is an `AND` with an immediate mask fitting in `load_bits` or a 32-bit `SHL` by at least `32 - load_bits`.
+
+**Needs.**
+1. `value_vr >= 0`, `0 < load_bits < 32`, and caller (`sl_forward.c:2337`) only uses it for a single-definition `TEMP` from a `<= 32`-bit integer store to a `<= 16`-bit load.
+2. Every instruction reading `value_vr` (including `src1`, `src2`, `tcc_ir_op_is_mac` accum, and `dest` lval pointers) is visited.
+3. For `AND`, it is 32-bit, the other operand is a plain non-symbol immediate fitting in `(1u << load_bits) - 1`, and `value_vr` is read as a value (not dereferenced via `is_lval`/`llocal`).
+4. For `SHL`, `value_vr` is `src1` (not `src2`), read as a value (not dereferenced), 32-bit, and shift amount is a plain immediate `>= 32 - load_bits`.
+5. At least one read exists (`found == 1`).
+
+**Checked by.**
+1. Line 275 (`value_vr < 0 || load_bits <= 0 || load_bits >= 32`); `sl_forward.c:2330-2337`.
+2. Lines 287-292 check `has_src1`, `has_src2`, `TCCIR_OP_MLA` accum — NOTHING checks `dest` lval (`*value_vr = ...`) or non-`MLA` `tcc_ir_op_is_mac` accumulators (`UMAAL`).
+3. Lines 300-313 check `!irop_is_64bit(dest)`, `irop_is_immediate && !irop_is_sym`, `(m & ~mask_lim) == 0` — NOTHING checks `!a.is_lval && !irop_is_llocal(a)` (or `b`).
+4. Lines 319-327 check `src1 == value_vr`, `src2_is_imm && !src2_is_sym`, `!irop_is_64bit(dest/src1)`, `sh >= 32 - load_bits` — NOTHING checks `!src1_is_lval && !src1_is_llocal`.
+5. Line 334 (`return found`).
+
+**Tried.**
+- `out/t03_sl_self_narrow.c` (31/45 lines), `out/t24_sl_self_narrow_all.c`, `out/t30_sl_self_narrow_attack.c`: `same`; `*(volatile uint8_t *)(base + (uintptr_t)v) = 1` + `v & 0xff`, `SHL #24/#31`, negative masks, 64-bit `AND`, and unused `v` all produced identical outputs because casting `uint8_t` to pointer/`uint64_t` emitted an extending `ZEXT`/`ADD` that failed the self-narrowing check.
+
+**Open.**
+`sl_forward.c:2338` breaks before the `addr_vr` stale-tracker check (`sl_forward.c:2529`), though `load_via_lea` / `addr_vr` is already constrained for non-local loads; `dest` lval and `is_lval` in `AND`/`SHL` remain latent on raw IR without an intervening `ZEXT`/`ASSIGN`.

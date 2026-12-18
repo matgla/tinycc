@@ -3,6 +3,7 @@
  *
  *  Copyright (c) 2001, 2002 Fabrice Bellard
  *  Copyright (c) 2009 Frédéric Feret (x86_64 support)
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public

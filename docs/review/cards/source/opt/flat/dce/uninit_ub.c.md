@@ -55,42 +55,6 @@
 
 **Open.**  StackLoc / bare VAR destination (lines 27, 30-35) not run. An sret-buffer store as the only effect not tried. Any function that reaches it in a running program executes UB first (the entry block always runs), so only dead functions can drive it.
 
-## `udr_get_operand`
-
-- hash: ee3a741cc3
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Fetches operand 0/1/2 of a quad if the op has that slot, else returns 0.
-
-**Needs.**  none beyond the types.
-
-**Checked by.**  The `irop_config` has_* tests at lines 46, 52, 58.
-
-**Tried.**  nothing needed.
-
-**Open.**  nothing
-
-## `udr_instr_has_volatile_operand`
-
-- hash: de740f4f2c
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, card reworked 2026-12-10
-- kind: fact
-
-**Says.**  Returns 1 if any operand names a volatile symbol or the quad's access is marked volatile; the answer "1" only makes the caller more conservative.
-
-**Needs.**  none beyond the types (a missed volatile would only matter in `tcc_ir_instr_access_is_volatile`, a different file).
-
-**Checked by.**  lines 72-80. The loop calls the quad-level access test once per slot, which is redundant but harmless.
-
-**Tried.**  r1.c, r2.c, r3.c (2026-12-10) reach it with valid programs: the read of the uninitialised local follows `__builtin_trap()` / `__builtin_unreachable()` in a function main never calls, so the program has no UB and clang does not warn (dead code after a noreturn builtin), while tcc keeps TRAP/UNREACHABLE inside the entry block and the read after it (IR dump: `TRAP`, `T1 <-- V0 [LOAD]`); judged same, 7 of 11 lines; a volatile global store (r1.c t3) is caught first by the store case, the volatile-sym / access branch (74-76) did not run.
-
-**Open.**  The volatile-symbol branch (74-76) not run. The quad-level test looks at lval operands only; I did not review it (volatile_access.c).
-
 ## `udr_has_inline_asm_or_ijump`
 
 - hash: 483f43f91d

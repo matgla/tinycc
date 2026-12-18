@@ -180,3 +180,39 @@ ZEXTs' sources, so the reads of `a` and `b` move from the ZEXTs to the OR.
 - Condition 11 is a defect of `du_chains.c`, not of this function, and is latent: it becomes a miscompile the
   day a SELECT with a vreg condition or a vreg scale exists before this pass.
 - Nothing in `tcc_ir_opt_pack64` was left unread; the function is 82 lines.
+
+## `pack64_find_var_const_value`
+
+- hash: df13b79fb6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 and `*out_imm` iff at least one `ASSIGN`/`STORE` to `var_vr` exists in `[0, before_idx)` and all such instructions write the same immediate; used solely as a conservative skip guard inside `pack64_operand_resolves_const`.
+
+**Needs.**  none beyond the types (only feeds `pack64_operand_resolves_const` to skip `pack64_implicit`, so a false positive only misses a pack fold and never miscompiles).
+
+**Checked by.**  `pack64.c:282-306` (guarded skip-only helper; caller `pack64.c:443-444` passes `&dummy`).
+
+**Tried.**  none (trivial skip-only guard; `out/sib_and_pack64_cov.c` and `out/pack64_u64x_cov.c` tested constant-half packing with `same`).
+
+**Open.**  none
+
+## `pack64_operand_resolves_const`
+
+- hash: 51ca45fef4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Walks an operand's single-def `ASSIGN`/`LOAD`/`SHL`/`SAR`/`SHR` chain up to `budget` / 16 hops and returns 1 iff it resolves to a constant; used solely by `tcc_ir_opt_pack64_implicit` to skip packing when both halves are constant.
+
+**Needs.**  none beyond the types (bounded by `hop < 16 && budget > 0`, shifts masked by `amt & mask`; only called at `pack64.c:443-444` to skip `pack64_implicit`, so over-approximation never miscompiles).
+
+**Checked by.**  `pack64.c:316-377`.
+
+**Tried.**  none (trivial skip-only guard; `out/sib_and_pack64_cov.c` and `out/pack64_u64x_cov.c` tested constant-half packing with `same`).
+
+**Open.**  none

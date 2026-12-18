@@ -232,39 +232,32 @@ a1, a3 (union/escape-free locals): missed, locals became vregs.
 
 ## `ir_opt_pure_expr_equal_impl`
 
-- hash: a27a14ac85
+- hash: e86167b29a
 - status: draft
-- report: addr-taken-param-expr-equal-ignores-store-through-pointer.md, cse-eq-deref-ignores-access-width-sign.md, nonvreg-expr-equal-stackoff-ignores-is-unsigned.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: cse-eq-vreg-deref-ignores-memory-store.md, cse-eq-deref-ignores-access-width-sign.md, cse-eq-memory-stable-ignores-builtin-setjmp.md, cse-eq-memory-stable-ignores-join-at-second-read.md, cse-eq-vreg-redefined-by-back-edge.md, nonvreg-expr-equal-stackoff-ignores-is-unsigned.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns 1 when the operand `a` read at a_use_idx and `b` read at b_use_idx are provably the same value (same immediate, same memory name, or defs of the same shape), else 0.
+**Says.**  Returns 1 only when operands `a` (at `a_use_idx`) and `b` (at `b_use_idx`) evaluate to the same runtime value.
 
 **Needs.**
-1. Immediates are equal in value and both are immediates.
-2. Neither operand names a volatile variable.
-3. A LOAD temp compared with a direct memory operand: same address and memory unchanged between the reads.
-4. Non-vreg operands: same slot/symbol, same access type (width, signedness) and memory unchanged between uses.
-5. Both lval or both not.
-6. A vreg without a def (PARAM, or no def before use) holds the same value at both uses, also when its address is taken and written through a pointer between them.
-7. Two different defs: each vreg has a single def, and the defs are structurally equal with operands equal at their own positions.
-8. Vregs used by both expressions are not redefined between (back edge, loops, joins).
-9. Access width/signedness of a deref through a vreg pointer equals.
+1. Recursion terminates cleanly (`depth <= 12`).
+2. Immediates match in value, width, and signedness/FP-ness (`IMM32` vs `I64` vs `F32` vs `F64`).
+3. Volatile variable reads and volatile memory derefs (`SYMREF`, `STACKOFF`, or `VREG` with `is_lval`) are never equated.
+4. Cross-tag comparison (`LOAD` temp vs direct `SYMREF`/`STACKOFF`) requires matching address/type/sign and stable memory between `lidx` and `use_idx`.
+5. Non-vreg comparisons (`SYMREF`/`STACKOFF`) require matching address, access width/sign (`btype`, `is_unsigned`), and stable memory between `a_use_idx` and `b_use_idx` when `is_lval`.
+6. Vreg comparisons require matching `is_lval`, matching access type/width/signedness (`btype`, `is_unsigned`), stable memory between `a_use_idx` and `b_use_idx` when `is_lval`, and a single common value on every path (not merely equal textual `tcc_ir_find_defining_instruction` index or `addrtaken` stability).
 
 **Checked by.**
-1. line 372-376
-2. line 382
-3. lines 404-409 (address and stability); stability scan not path-aware (open reports: join, setjmp)
-4. line 414 and 417-418; signedness for STACKOFF: NOTHING (nonvreg-expr-equal-stackoff-ignores-is-unsigned.md)
-5. line 424
-6. NOTHING (line 441 returns true for two def-less uses; no store scan)
-7. lines 446-449
-8. lines 437-449 only by "single def"; the back-edge case is open report cse-eq-vreg-redefined-by-back-edge.md
-9. NOTHING (cse-eq-deref-ignores-access-width-sign.md)
+1. Lines 369-370 check `depth > 12`.
+2. Lines 372-377 check `irop_get_imm64_ex(ir, a) == irop_get_imm64_ex(ir, b)` without checking tag/width/`is_unsigned` (`IMM32` sign-extends in `irop_get_imm64_ex`: NOTHING).
+3. Lines 382-383 call `tcc_ir_operand_names_volatile_var` (catches volatile `VAR`/`PARAM` only); volatile `SYMREF`, `STACKOFF`, and `VREG` derefs (`irop_access_is_volatile`) are NOT checked at lines 404, 408, 414, 425 (NOTHING).
+4. Lines 397-410 call `ir_opt_load_temp_addr`, `ir_opt_nonvreg_expr_equal` (open report `nonvreg-expr-equal-stackoff-ignores-is-unsigned.md`), and `ir_opt_pure_def_memory_stable` (open reports `cse-eq-memory-stable-ignores-builtin-setjmp.md`, `cse-eq-memory-stable-ignores-join-at-second-read.md`).
+5. Lines 412-421 call `ir_opt_nonvreg_expr_equal` and `ir_opt_pure_def_memory_stable` (same open reports).
+6. Line 424 checks `a.is_lval != b.is_lval`; `btype` and `is_unsigned` are checked ONLY for `a_vr < 0 || b_vr < 0` at 433-434 (missing for `a_vr >= 0`: open report `cse-eq-deref-ignores-access-width-sign.md`, and NOTHING for non-lval `VREG`s); `a_def_idx < 0 || a_def_idx == b_def_idx` at 440-457 returns 1 before `tcc_ir_vreg_has_single_def` (open report `cse-eq-vreg-redefined-by-back-edge.md`); `a.is_lval` VREG derefs NEVER call `ir_opt_pure_def_memory_stable(ir, a_use_idx, b_use_idx)` at 425-462 (NOTHING -> confirmed `hit` in `t10_isnan_deref_store.c`).
 
 **Tried.**
-- 6: out/addr_param_cmp.c, out/a1.c: HIT, new bug addr-taken-param-expr-equal-ignores-store-through-pointer.md
-- 9: out/a2.c `s`: hit, the known deref width report
-- 3/4: out/a2.c f (call to bump between global reads), g (store to *p), h (store via aliasing q), a1.c h (asm memory clobber + store): same, correct.
+- `t10_isnan_deref_store.c`: `hit` (`__isnanf(*p)`, `isnan(*p)`, `isnan((double)*p)` separated by `*q = NaN` print `1\n1\n1\n` at `-O1`/`-O2`/`-Os`, expected `0\n0\n0\n`; `TCC_DISABLE_PASS=cmp_expr_fold` restores `0\n0\n0\n`, filed as `cse-eq-vreg-deref-ignores-memory-store.md`).
+- `t02_expr_eq_chains.c`, `t08_expr_eq_types_imm_load.c`, `t09_expr_eq_deep_and_addrtaken.c`, `t11_expr_eq_coverage.c`, `t12_expr_eq_more.c`, `t15_expr_eq_imm_and_struct.c`, `t20_copy_fwd_big.c`: `same` for `IMM32`/`I64` (`f_imm_types`, `f_imm_u32_i64`), non-lval `btype`/`is_unsigned` (`f_narrow_vreg`, `f_char_param_sign`), and volatile `SYMREF`/`VREG` derefs in single-threaded RAM.
 
-**Open.**  Only 2 judge batches (4 programs); the volatile, SETIF/CMP, MLA, FUNCCALLVAL and depth>12 paths were not exercised by me. Weak coverage beyond the one bug.
+**Open.**  Lines 404-409 (`ir_opt_load_temp_addr` return branch) did not run even with `struct Big10` in `t20`; volatile `SYMREF`/`VREG` derefs in `ir_opt_pure_expr_equal_impl` cannot fail single-threaded RAM judge runs without MMIO/ISR.

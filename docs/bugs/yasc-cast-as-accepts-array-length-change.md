@@ -3,7 +3,7 @@
 **Status:** open · **Severity:** missing diagnostic (yasc cast) · **Found:** 2026-12-10 (Sonnet review of `yc_same_unqualified`, reduced by claude-opus-5-5) · **Reported by:** Sonnet 5.5 (Claude Code) (program qa4.c), claude-opus-5-5 (verification, reduction)
 
 ## Summary
-docs/yasc_casts.md (line 83): a change of the pointee type needs `ptr`. `int (*view)[3]` to `int (*view)[4]` changes
+docs/yasc/casts.md (line 83): a change of the pointee type needs `ptr`. `int (*view)[3]` to `int (*view)[4]` changes
 the pointee (`int[3]` to `int[4]`), yet `cast<as(int (*view)[4])>(a)` compiles without a word. A change of the element
 type (`int[3]` to `long[3]`) is caught ("is a pointer conversion: cast<ptr(...)>").
 
@@ -23,7 +23,7 @@ int f(void)
 ```
 | build | result |
 |---|---|
-| expected (docs/yasc_casts.md) | line 8: an error that names `ptr` |
+| expected (docs/yasc/casts.md) | line 8: an error that names `ptr` |
 | tcc -O0 | no diagnostic |
 
 Judge verdict `o0`. (Sonnet's qa4.c casts a `view` PARAMETER, whose pointee is read-only, so there tcc asks for `qual`

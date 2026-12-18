@@ -123,23 +123,27 @@
 
 ## `thumb_callee_sym_is_aeabi`
 
-- hash: 13f694940c
+- hash: 7d5e881646
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  True when the callee symbol's name starts with __aeabi_.
+**Says.**  Returns 1 if `sym` names a runtime helper using the base (soft-float) PCS (`__aeabi_*` or the six 16-bit float conversion helpers) even under `-mfloat-abi=hard`, and 0 otherwise.
 
-**Needs.**  1. a NULL sym answers no
-2. a user function is not named __aeabi_ (reserved namespace)
+**Needs.**
+1. Every base-PCS runtime helper called through `thumb_build_call_layout_from_ir` / `handle_return_value_mop` under `-mfloat-abi=hard` is matched.
+2. `sym == NULL` (indirect calls) and non-helper user functions return 0.
+3. Argument layout and return-value handling query the same predicate.
 
-**Checked by.**  1. line 92.
-2. NOTHING: a user may declare any name; only reserved by the standard.
+**Checked by.**
+1. `arm-thumb-callsite.c:94-95, 101-105` (matches `__aeabi_*` and all 6 `_Float16`/`__bf16` helpers emitted by `cast.c`).
+2. `arm-thumb-callsite.c:96-100, 106`.
+3. `arm-thumb-callsite.c:118` (`thumb_call_layout_abi_flags`) and `arm-thumb-call.c:2238` (`mach_callee_is_aeabi`).
 
-**Tried.**  2: a user-declared __aeabi_* function would get soft-float argument passing; that matches the runtime helpers' real ABI, and such names are reserved, so not pursued. No program run. out/c1.c (Opus verification, double multiply/divide calls __aeabi helpers): same, 4 of 5 lines ran.
+**Tried.**  `out/aeabi_fp16_bf16.c` (`same` under `// float-abi: hard`, 10/12 lines ran; lines 97 and 106 covered across other tests).
 
-**Open.**  nothing
+**Open.**  Only checks `sym->v` (not `asm_label` if a user function were given an `__asm__("__aeabi_...")` alias).
 
 ## `thumb_call_layout_abi_flags`
 

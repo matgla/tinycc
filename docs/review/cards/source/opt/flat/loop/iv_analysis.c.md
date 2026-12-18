@@ -497,3 +497,29 @@ Callers: `loop_unroll.c:197`, `const_sim.c:1664`, `loop_eliminate.c:28` and `:26
 **Tried.**  a1, a6 (SELECT/ternary shape) reached lines 740-745; the temp was single-def. "same".
 
 **Open.**  A TEMP with two defs (inlining or unrolling output) was not constructed. Lines 746-756 (non-canon vreg) never ran.
+
+## `iv_read_reachable_outside`
+
+- hash: 992bb43cc9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if `iv_vr` may be address-taken or read along any control-flow path leaving `loop`, or 0 if `iv_vr` is dead on every exit.
+
+**Needs.**
+1. `iv_vr` is not address-taken anywhere in the function (including `LEA` at index `0` or `n-1`, `&iv_vr` in `ASSIGN`/`STORE`/`FUNCPARAMVAL`, and nested-function static-chain capture via `tcc_ir_vreg_flag_addrtaken_get`).
+2. Every exit from `[lo, hi]` is enqueued: `JUMP`/`JUMPIF` leaving `[lo, hi]`, fall-through past `hi`, `IJUMP`, `SWITCH_TABLE`, and `INLINE_ASM` (`asm goto` exits).
+3. Every outside instruction reachable from an exit checks all operand slots that can read `iv_vr` (`src1`, `src2`, `MLA` `accum`, `STORE_INDEXED` base, `ASM_INPUT`, `RETURNVALUE`) BEFORE killing the path on a direct redefinition (`continue`).
+4. Indirect writes through `iv_vr` (`d.is_lval` non-local) or paths re-entering `[lo, hi]` conservatively return 1, and every successor of `k` (`JUMP`, `JUMPIF`, fall-through, `IJUMP`, `SWITCH_TABLE`, `asm goto`) is walked.
+
+**Checked by.**
+1. Line 231 calls `ir_opt_vreg_address_taken_between(ir, iv_vr, 0, n - 1)`, which loops `start_idx + 1 .. end_idx - 1` (NOTHING checks index `0` or `n - 1`, `StackLoc` `&iv_vr` in non-`LEA` ops, or `tcc_ir_vreg_flag_addrtaken_get`).
+2. Lines 241-257 handle `IJUMP`, `SWITCH_TABLE`, `JUMP`, `JUMPIF`, and `hi + 1` fall-through; NOTHING checks `INLINE_ASM` (`asm goto` targets) in `[lo, hi]`.
+3. Lines 282-301 check `has_src1`, `has_src2`, and `MLA` `accum` before line 289 (`has_dest` redefinition).
+4. Lines 265-269, 276-280, 294-300, 303-312; NOTHING checks `INLINE_ASM` (`asm goto` targets) in the outside BFS.
+
+**Tried.**  `out/p07_iv_nested_addrtaken.c` (`same`), `out/p08_iv_asm_goto_exit.c` (`same`), `out/p09_iv_addr_at_idx0_or_assign.c` (`same`, 42/60 lines), `out/p21_iv_switch_and_redef.c` (`same`), `out/p22_insert_realloc_and_switch.c` (`same`, 42/60 lines including `SWITCH_TABLE` outside loop).
+
+**Open.**  In `p07`/`p08`/`p21`, `iv_strength_reduction` already declined `addrtaken`/`INLINE_ASM` loops upstream before calling `iv_read_reachable_outside`, so no miscompile was triggered from the missing `addrtaken` / `asm goto` checks here.

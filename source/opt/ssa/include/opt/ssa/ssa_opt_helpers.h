@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -106,5 +116,62 @@ static inline int ssa_cprop_imm_other_operand_const(TCCIRState *ir, IRQuadCompac
   if (irop_get_vreg(other) == old_vr)
     return 1;
   return irop_is_immediate(other) && !other.is_lval;
+}
+
+/* Keep `&sym(+0) ± imm` un-folded on 32-bit targets when every live use of `q`'s
+ * temp is a dereference fitting an indexed offset (`-255..4095`) so
+ * deref_indexed lowers `*p` directly to `[r, #imm]` without materializing
+ * `&sym + imm` via an extra ADD/literal. */
+static inline int ssa_opt_symref_defer_to_indexed_deref(IRSSAOptCtx *ctx, const IRQuadCompact *q,
+                                                        const IRPoolSymref *sr, int64_t na)
+{
+  if (PTR_SIZE != 4 || !sr || sr->addend != 0 || na < -255 || na > 4095)
+    return 0;
+  TCCIRState *ir = ctx->ir;
+  IROperand dest = tcc_ir_op_get_dest(ir, q);
+  int32_t dvr = irop_get_vreg(dest);
+  IRSSAVregInfo *dvi = (dvr >= 0) ? ssa_opt_vinfo(ctx, dvr) : NULL;
+  if (!dvi || dvi->use_count <= 0)
+    return 0;
+  int seen_lval = 0;
+  for (int u = 0; u < dvi->use_count; u++) {
+    if (dvi->uses[u].kind != SSA_USE_INSTR)
+      return 0;
+    IRQuadCompact *uq = &ir->compact_instructions[dvi->uses[u].idx];
+    if (uq->op == TCCIR_OP_ASSIGN && !tcc_ir_op_dest_is_lval(ir, uq)) {
+      int32_t cvr = tcc_ir_op_dest_vreg(ir, uq);
+      IRSSAVregInfo *cvi = (cvr >= 0 && TCCIR_DECODE_VREG_TYPE(cvr) == TCCIR_VREG_TYPE_TEMP)
+                             ? ssa_opt_vinfo(ctx, cvr) : NULL;
+      if (cvi && cvi->use_count == 0)
+        continue;
+    }
+    int has_lval_use = 0;
+    if (uq->op == TCCIR_OP_STORE && irop_get_vreg(tcc_ir_op_get_dest(ir, uq)) == dvr) {
+      IROperand ud = tcc_ir_op_get_dest(ir, uq);
+      if (!ud.is_lval || irop_is_local(ud))
+        return 0;
+      has_lval_use = 1;
+    }
+    if (irop_config[uq->op].has_src1) {
+      IROperand u1 = tcc_ir_op_get_src1(ir, uq);
+      if (irop_get_vreg(u1) == dvr) {
+        if (!u1.is_lval || irop_is_local(u1))
+          return 0;
+        has_lval_use = 1;
+      }
+    }
+    if (irop_config[uq->op].has_src2) {
+      IROperand u2 = tcc_ir_op_get_src2(ir, uq);
+      if (irop_get_vreg(u2) == dvr) {
+        if (!u2.is_lval || irop_is_local(u2))
+          return 0;
+        has_lval_use = 1;
+      }
+    }
+    if (!has_lval_use)
+      return 0;
+    seen_lval = 1;
+  }
+  return seen_lval;
 }
 

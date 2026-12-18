@@ -1,5 +1,5 @@
 /* yasc error unions: `!T`, `error.NAME`, error sets, try, catch, errdefer.
- * docs/plans/yasc_errors.md.  yasc_errors+abi.c is plain C and calls into
+ * docs/yasc/errors.md.  yasc_errors+abi.c is plain C and calls into
  * this file: it sees an error union as an unsigned long long, the value in
  * the low word and the error in the high word. */
 #pragma yasc

@@ -10,7 +10,7 @@
  */
 
 /* c_api.c -- yasc `c_api(T)`: the type C callers see in place of a yasc one
- * (docs/yasc_c_api.md).
+ * (docs/yasc/c_api.md).
  *
  *   const char * borrows(static) maybe c_api(char *) dlerror(void);
  *   int execv(const char *path, const char * const c_api(char * const) argv[]);

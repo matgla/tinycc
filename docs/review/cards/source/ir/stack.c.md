@@ -319,3 +319,69 @@
 **Tried.**  none.
 
 **Open.**  nothing
+
+## `tcc_ir_stack_build`
+
+- hash: d258845885
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Rebuilds `ir->stack_layout` (`slots`, `offset_hash_*`, and sorted `vreg_slots`) from all intervals in `ir->ls.intervals[0..ir->ls.next_interval_index-1]` with `stack_location != 0`.
+
+**Needs.**
+1. `ir` is non-NULL.
+2. `ir->ls.next_interval_index > 0` and at least one interval has `stack_location != 0`.
+3. No stack-backed interval has `stack_location == INT32_MIN` (the empty-slot sentinel in `offset_hash_keys`).
+4. `layout->slots`, `layout->offset_hash_*`, and `layout->vreg_slots` have capacity for up to `estimated_slots` entries.
+5. `slot->size` and `slot->alignment` cover the interval's full width (including `_Complex` types and any interval reusing `existing_idx >= 0`).
+6. No consumer reads `ir->stack_layout` before `tcc_ir_stack_build` runs, or relies on `slot->size` for `_Complex` / shared slots afterwards.
+
+**Checked by.**
+1. `source/ir/stack.c:253` (`if (!ir) return;`).
+2. `source/ir/stack.c:264-276` (`n <= 0` and `estimated_slots == 0` early returns).
+3. NOTHING (implicit: frame offsets are small relative offsets, never `INT32_MIN`).
+4. `source/ir/stack.c:280-283` (`tcc_ir_stack_layout_ensure_capacity`, `tcc_ir_stack_layout_offset_hash_ensure_capacity`, and `tcc_malloc` of `estimated_slots` `TCCStackVregSlot` entries).
+5. NOTHING (`source/ir/stack.c:307-317` maps only `LS_REG_TYPE_LLONG`/`DOUBLE`/`DOUBLE_SOFT` to 8 and defaults to `RA_GPR_SLOT`; `source/ir/stack.c:295-303` skips widening `slot->size` on `existing_idx >= 0`).
+6. `source/backend/generators/regalloc.c:1143` (`compute_stack_layout` calls `tcc_ir_build_stack_layout` after all optimizations; no post-RA pass or codegen reads `ir->stack_layout`, and pre-RA callers `sl_forward.c:1253` and `licm.c:990`/`alias.c:43` see `slot_count == 0`).
+
+**Tried.**  `t01_spills_mix.c`, `t03_ubsan_llong_addrtaken.c`, `t05_slot_reuse_empty.c`, `t07_spill_pool_reuse.c`, `t09_complex_spill_and_ternary_addr.c`, `t10_hardfloat_spills.c`: all judged `same`, covering 58 of 60 lines across the suite (only line 254 `!ir` and line 300 `slot->vreg == -1` did not run, as `slot->vreg` is always initialized from `ls_it->vreg >= 0`).
+
+**Open.**  `slot->size` / `slot->alignment` under-sizing for `LS_REG_TYPE_COMPLEX_*` and un-widened `existing_idx >= 0` slots are latent if a post-RA pass ever queries `ir->stack_layout`.
+
+## `tcc_ir_build_stack_layout`
+
+- hash: 499deb8e61
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Legacy wrapper that calls `tcc_ir_stack_build(ir)`.
+
+**Needs.**  None beyond the types (forwards to `tcc_ir_stack_build`).
+
+**Checked by.**  `source/ir/stack.c:537` calls `tcc_ir_stack_build(ir)`.
+
+**Tried.**  `t01_spills_mix.c` (and all other judged tests): 3 of 3 lines ran, `same`.
+
+**Open.**  Nothing.
+
+## `tcc_ir_assign_physical_register`
+
+- hash: 8787ddbe1e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Legacy wrapper that calls `tcc_ir_stack_reg_assign(ir, vreg, offset, r0, r1)`.
+
+**Needs.**  None beyond the types (`ir` non-NULL when `vreg` has an interval; front-end callers such as `ubsan.c:191` that call it before `tcc_ir_set_llong_type` rely on `compute_stack_layout` overwriting `allocation` after register allocation).
+
+**Checked by.**  `source/ir/stack.c:543` calls `tcc_ir_stack_reg_assign(ir, vreg, offset, r0, r1)`; `source/backend/generators/regalloc.c:1136` reassigns `allocation` for all allocated intervals.
+
+**Tried.**  `t01_spills_mix.c`, `t03_ubsan_llong_addrtaken.c`: 3 of 3 lines ran, `same`.
+
+**Open.**  Nothing.

@@ -44,3 +44,29 @@
 - The ASSIGN/STORE copy branch (lines 155-176) never ran in any program: a front-end shape that gives `V <-- V [ASSIGN]` into a VAR was not found; ASSIGN of temps (`old = x++`) was refused by line 171.
 - The pass runs only when entry_store changed something (trigger, pipeline_table.c:237); every program needed a local array and an external call to cause that. Loops with a bound that is not an immediate never reach the guard code.
 - Nothing was run for asm goto or SWITCH_TABLE back edges.
+
+## `redundant_loop_vreg_redefined`
+
+- hash: fa010bb11b
+- status: draft
+- report: redundant-loop-vreg-redefined-misses-two-hop-backedge.md, redundant-loop-check-guard-does-not-dominate.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if `vr` has a non-exempt (`d != skip_idx`) definition in `(guard_idx, cmp_idx)` or a definition `d` in `[cmp_idx, scan_end]` from which a single backward `JUMP`/`JUMPIF` at `b >= d` jumps to `(guard_idx, cmp_idx]`.
+
+**Needs.**
+1. Every modification of `vr` in the IR sets `tcc_ir_op_dest_vreg(ir, dq) == vr` (i.e. `vr` is not address-taken/volatile/captured and modified through a pointer, call, or `asm`).
+2. A definition `d >= cmp_idx` can reach `cmp_idx` without re-checking the guard only via a single backward `JUMP`/`JUMPIF` located at `b >= d` and `b <= scan_end` (no multi-hop backward edges via `u` in `(cmp_idx, d)`, no branches past `scan_end`, no `IJUMP`/`asm goto`/`SWITCH_TABLE`).
+3. `guard_idx` dominates `cmp_idx` and no branch enters `(guard_idx, cmp_idx]` from outside the guard.
+
+**Checked by.**
+1. NOTHING — `redundant_loop_vreg_redefined:34` checks only `tcc_ir_op_dest_vreg(ir, dq) != vr` (open report `redundant-loop-check-guard-does-not-dominate.md` case D).
+2. NOTHING — `redundant_loop_vreg_redefined:38-46` scans `for (int b = d; b <= scan_end && b < n; b++)` and checks `t > guard_idx && t <= cmp_idx && t <= b`, missing multi-hop backward edges through `(cmp_idx, d)` (confirmed miscompile in `out/t14_reassoc_loop.c`, `redundant-loop-vreg-redefined-misses-two-hop-backedge.md`) as well as `IJUMP` (`redundant-loop-check-guard-does-not-dominate.md` case E).
+3. NOTHING — `tcc_ir_opt_redundant_loop_check` checks neither dominance nor non-guard entries (`redundant-loop-check-guard-does-not-dominate.md` cases A, B, C, F, G, H).
+
+**Tried.**
+- `out/t14_reassoc_loop.c` (`hit` at `-O1/-O2/-Os`, `esp_cleanup`: `test_redundant_loop_two_hop` returns `6` instead of `105` when `d = 23` branches backward via `24 -> 21 -> 10`).
+
+**Open.**
+- Nothing.

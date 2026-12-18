@@ -453,25 +453,17 @@ Ordered by payoff ÷ risk. Each needs its own design note.
 
 ## 4. Explicitly out of scope
 
-This plan does **not** re-propose work already planned elsewhere. Cross-check
-before starting any item:
+This plan does **not** re-propose work already planned elsewhere:
 
-- **Flat→SSA pass retirement** — `docs/plan_legacy_flat_ir_ssa_retire.md`,
-  `docs/plan_legacy_loop_ssa_replacement.md` (all 14 per-pass entries closed),
-  `docs/plans/legacy_opt_porting_status.md`. The flat↔SSA pairs listed in the
-  audit (DSE, `cmp_expr_fold`, `add_reassoc`, VAR-forwarding, `float_narrow`,
-  `symaddr_cse`/`global_addr_hoist`) belong to that plan, not this one.
-- **`ssa_opt_loop.c` consolidation and pass-invalidation churn** —
-  `docs/plans/ssa_opt_loop_consolidation.md` already states the theme; Phase 3
-  above supplies the file:line evidence and the CFG-rebuild count it lacked.
+- **Flat→SSA pass retirement** — already settled; the flat↔SSA pairs audited
+  here (DSE, `cmp_expr_fold`, `add_reassoc`, VAR-forwarding, `float_narrow`,
+  `symaddr_cse`/`global_addr_hoist`) belong to that completed track, not this plan.
+- **SSA loop-analysis substrate** — Phase 3 above directly addresses defining
+  a shared SSA loop-analysis substrate with measured rebuild counts.
 - **Output quality / instruction count** — the `codegen-gap-*` work. Nothing
   here should move an instruction count. If it does, that is a bug in the
   refactor, *except* where a plan item explicitly notes a latent correctness fix
   (4.6, 4.8, 4.9, 2.1, 1.6).
-
-One open TODO this plan directly answers: `docs/plan_legacy_loop_ssa_replacement.md`
-still has **`[ ] Define the SSA loop-analysis substrate needed by replacements`**
-open — that is Phase 3.1, now with a measured size.
 
 ---
 

@@ -97,28 +97,44 @@ memory operand, and returns the number cleared.
 
 - hash: faa13eba5b
 - status: draft
-- report: asm-input-marker-symref-not-rebuilt.md, const-var-prop-mla-accum-lea-judged-dead.md, const-var-prop-neg-vreg-replaces-address-of-temp-slot.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  A 7-line wrapper: returns 0 if the pass is switched off by name, else returns the change count of `tcc_ir_opt_const_var_prop__timed(ir)` (the real pass), optionally timed.
+**Says.**  Pass entry wrapper that returns 0 if `"const_var_prop"` is disabled and otherwise runs `tcc_ir_opt_const_var_prop__timed(ir)` under `TCC_PASS_TIMED`.
 
 **Needs.**
-
-1. When the pass is disabled (TCC_DISABLE_PASS=const_var_prop) nothing is rewritten and 0 is returned.
-2. `r` is always assigned before it is returned, whether or not pass timing is on.
-3. The return value is the real pass's change count, unaltered, so the callers' fixpoint loops (pipeline_table.c:81-89, 220-233) see every change.
-4. The wrapper must not run the pass without the opt_const_prop flag (the gate is outside, in the pipeline table).
-5. The body (`__timed`) rewrites only what is provably constant; that is NOT decided in this function.
+1. None beyond the types (`ir` non-NULL when not disabled).
 
 **Checked by.**
+1. `tcc_ir_opt_const_var_prop:251-254` (trivial pass-gating and timing wrapper; note `const-var-prop-mla-accum-lea-judged-dead.md` and `const-var-prop-neg-vreg-replaces-address-of-temp-slot.md` belong to `const_var_prop__timed` / helpers).
 
-1. const_var_prop.c:251 (`tcc_ir_opt_pass_disabled` returns early).
-2. opt.h:476-484, TCC_PASS_TIMED assigns `res` on both branches (the timed branch was read only as far as line 484).
-3. const_var_prop.c:253-254: `r` is returned unchanged.
-4. pipeline_table.c:122 (PASS_GATED with FLAG(opt_const_prop)); the callers at pipeline_table.c:84 and 223/230 call it directly, without the flag. NOTHING in the wrapper itself.
-5. NOTHING in this function: it lives in `tcc_ir_opt_const_var_prop__timed`, which code.md does not show.
+**Tried.**
+- Trivial (4/4 lines covered in all runs, e.g. `out/t01_vt_store.c`).
 
-**Tried.**  Verifier (claude-opus-5-5, 2026-12-11): out/k1.c (constants through branches, a loop and a reassigned mask): same, 4 of 4 lines of the wrapper ran. Sonnet ran nothing. Condition 4: the direct callers at pipeline_table.c:84, 223, 230 call the pass without the FLAG(opt_const_prop) gate. I did not check whether those groups are gated by the same flag. Condition 5: I wrote no programs. The three open reports on the `- report:` line are the known failures of the body.
+**Open.**
+- Nothing.
 
-**Open.**  Weak: one program (k1.c, added by the verifier) ran the wrapper. The wrapper is trivial, and the whole body (`__timed`, const_var_prop.c:257 onward) was not reviewed. Whether the direct callers in pipeline_table.c respect FLAG(opt_const_prop) was not checked. The pass timer's end branch (opt.h after line 484) was not read.
+## `ir_has_variadic_stack_arg_call`
+
+- hash: fbe2ed49ef
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if any `FUNCCALLVAL`/`FUNCCALLVOID` in `ir` targets a direct `FUNC_ELLIPSIS` callee with `argc > 4`, and 0 otherwise.
+
+**Needs.**
+1. Every variadic call that passes anonymous arguments on the stack in ARM AAPCS is a direct call (`callee != NULL`) with `callee->type.ref->f.func_type == FUNC_ELLIPSIS`.
+2. Every variadic call that passes anonymous arguments on the stack has `argc > 4` (i.e., no 64-bit / double-word aligned arguments push an argument onto the stack while `argc <= 4`).
+
+**Checked by.**
+1. NOTHING — `ir_has_variadic_stack_arg_call:237-239` skips indirect calls (`callee == NULL`) through variadic function pointers.
+2. NOTHING — `ir_has_variadic_stack_arg_call:241-243` checks only `argc > 4`, ignoring 64-bit arguments (`long long`, `double`) that consume two argument registers (or align to `r2:r3`) so a 3rd/4th argument lands on the stack (`argc <= 4`).
+
+**Tried.**
+- `out/t11_variadic.c` (`same`, testing indirect variadic call `fn(x, a, b, c, d, e)` with 6 args and `vsum(x, b, c)` with `long long b` and `argc == 3`; `const_var_prop` did not miscompile these).
+
+**Open.**
+- Both gaps are unchecked in the predicate, though `const_var_prop` only triggers the underlying lower-level ABI bug on specific call-region shapes (like varargs seed 31282).

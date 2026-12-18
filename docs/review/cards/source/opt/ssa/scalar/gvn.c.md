@@ -41,10 +41,10 @@ Address-taken VAR `v` with `*gp = 100` between: out/c1.c g, same.
 
 ## `gvn_try_pure_call`
 
-- hash: e8f555c97b
+- hash: cf41637ce4
 - status: draft
 - report: none
-- by: MiniMax-M4, 2026-12-03
+- by: MiniMax-M4, 2026-12-03; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  For a call to a "pure" runtime helper it looks for an earlier call of the same helper with the same
@@ -666,10 +666,10 @@ SETIF into `dest = earlier result`; otherwise it records the pair. Returns 1 whe
 
 ## `gvn_try_lea`
 
-- hash: ba6a87b9cf
+- hash: c42b52e2f4
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Antigravity, 2026-12-18 (updated from Sonnet 5.5)
 - kind: rewrites
 
 **Says.**  Turns a `T = LEA temp-local-slot` into `T = ASSIGN T0` when a dominating `T0 = LEA` of the same slot (vreg and offset) exists; otherwise records it.
@@ -686,7 +686,7 @@ SETIF into `dest = earlier result`; otherwise it records the pair. Returns 1 whe
 
 **Checked by.**
 1. gvn.c:436, 439. When `vi` is NULL (temp numbered past vinfo_cap) the count is not tested.
-2. gvn.c:443 for lvalue; llocal: NOTHING.
+2. `gvn.c:443-445` checks `is_lval`, `vreg < -1`, and excludes `VR_IS_TEMP_LOCAL(irop_get_vreg(src))`; llocal: NOTHING.
 3. gvn.c:443 (vreg < -1), 451-453; is_param and llocal: NOTHING (relies on temp-local slots never carrying them).
 4. gvn.c:451 keys the offset; a frame offset does not move within a function.
 5. gvn.c: gvn_visit / gvn_reset (dominator scope); 455 also rejects a later index.
@@ -716,10 +716,10 @@ SETIF into `dest = earlier result`; otherwise it records the pair. Returns 1 whe
 
 ## `pcse_match`
 
-- hash: a43254c1de
+- hash: 9a19ef9aa0
 - status: draft
 - report: pure-call-cse-ignores-barrel-shift-in-add-sub.md, pure-call-cse-vreg-unchanged-misses-back-edge-write.md, pure-call-cse-ignores-direct-write-to-addrtaken-local.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  If call `i` repeats the pure call `k` with equal arguments and unchanged memory, it deletes call `i` and its parameters and replaces its result with `k`'s.
@@ -876,3 +876,31 @@ SETIF into `dest = earlier result`; otherwise it records the pair. Returns 1 whe
 **Tried.**  Ran in every program (32 of 36 lines); uncovered lines are the cfg-empty return and realloc growth.
 
 **Open.**  Realloc growth path (1716-1718) not reached (needs >16 stack entries, wide dominator tree). The reverse order pushes children reversed so they pop in order; looks right.
+
+## `pcse_same_value`
+
+- hash: d8642b7b13
+- status: draft
+- report: pure-call-cse-ignores-barrel-shift-in-add-sub.md, pure-call-cse-vreg-unchanged-misses-back-edge-write.md, pure-call-cse-ignores-direct-write-to-addrtaken-local.md, pure-call-cse-add-param-written-before-first-call.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if operands `a` (at `apos`) and `b` (at `bpos`) compute the same non-volatile value (recursing up to depth 2 through single-def `TEMP` `ADD`/`SUB`/`LOAD` defs) and lowers `*lo` to include lvalue reads.
+
+**Needs.**
+1. Depth bounded, neither operand is `llocal` or names a volatile variable/access, tags match, and `a.is_lval == b.is_lval` and `irop_is_local(a) == irop_is_local(b)`.
+2. For lvalues (`a.is_lval`): access `btype` and `is_unsigned` match; `VREG`s have `vr >= 0`, equal vreg ID, and are unchanged between `apos` and `bpos` on all CFG paths; non-vregs match via `ir_opt_nonvreg_expr_equal` (and `STACKOFF` `is_unsigned` agrees) and are unwritten between `apos` and `bpos`; `*lo` is lowered to `min(*lo, apos, bpos)`.
+3. For non-lvalue `VREG` with `va == vb`: `irop_is_local` and `btype`/`is_unsigned` match, `va` is unchanged on all CFG paths (including back-edges and indirect writes/calls to address-taken `PARAM`/`VAR`), and `*lo` is lowered to `min(*lo, apos, bpos)` when `va` is not a single-def `TEMP`.
+4. For distinct single-def `TEMP`s (`va != vb`): `qa`/`qb` are both non-volatile `ADD`/`SUB` with identical dest `btype` and identical `tcc_ir_barrel_shift_at`, or both non-volatile `LOAD` with identical dest `btype`/`is_unsigned`, and their canonized sources recursively satisfy `pcse_same_value`.
+5. Immediates match on `btype` and `irop_get_imm64_ex`; other non-vregs match via `ir_opt_nonvreg_expr_equal`.
+
+**Checked by.**
+1. `depth > 2`, `llocal`, `a.is_lval != b.is_lval` at `gvn.c:1439`, volatile var at `1441`, `tag` at `1444`; `irop_is_local(a) == irop_is_local(b)` for `VREG`: NOTHING.
+2. `access_is_volatile`, `btype`, `is_unsigned` at `1448-1450`; `pcse_vreg_unchanged` at `1454` (linear scan misses back-edges: open bug `pure-call-cse-vreg-unchanged-misses-back-edge-write.md`); `ir_opt_nonvreg_expr_equal` at `1457` (misses slot writes between calls: open bug `pure-call-cse-ignores-direct-write-to-addrtaken-local.md`); `*lo` updated at `1459-1462`.
+3. `va == vb` calls `pcse_vreg_unchanged` at `1470-1471`; back-edge writes, `*lo` update for non-single-temp, `tcc_ir_vreg_flag_addrtaken_get`, `irop_is_local`, `btype`/`is_unsigned`: NOTHING (new bug `pure-call-cse-add-param-written-before-first-call.md`).
+4. `ADD`/`SUB` dest `btype` at `1480-1482`, `LOAD` at `1494-1500`; `tcc_ir_barrel_shift_at` equality on `ADD`/`SUB`: NOTHING (open bug `pure-call-cse-ignores-barrel-shift-in-add-sub.md`).
+5. Immediates at `1502-1504`; non-vregs at `1505`.
+
+**Tried.**  `out/t06_pcse_addrtaken.c` (`hit` at `-O1`, `-O2`, `-Os`, `irexec: ssa:pure_call_cse`, filed as `pure-call-cse-add-param-written-before-first-call.md`); `out/t22_pcse_cov.c` and `out/t25_pcse_cov2.c` (`same`, covering 44/61 lines in `t25`: `ADD`/`SUB` recursion, `LOAD` lval, `IMM32`, `F32`, `SYMREF`, volatile skip, cross-block).
+
+**Open.**  Lines `1495-1500` (`LOAD` recursion — `pcse_canon` normally unwraps `LOAD` first); whether `VREG` with `is_local && !is_lval` (`&p`) can share `va == vb` with value `p` in `FUNCPARAMVAL`.

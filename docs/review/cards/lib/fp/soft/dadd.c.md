@@ -78,3 +78,29 @@
 6: same programs; only the dsub path was attacked, dadd internals not reviewed here.
 
 **Open.**  DOUBLE_SIGN_BIT definition not viewed (a 64-bit constant is assumed); NaN sign/payload was only compared as "is NaN". Weak: a 4-line wrapper.
+
+## `__aeabi_dneg`
+
+- hash: 06a4cfabe2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns `a` with its IEEE-754 binary64 sign bit inverted and all exponent and significand bits unchanged.
+
+**Needs.**
+
+1. Only bit 63 (`DOUBLE_SIGN_BIT`) is inverted; bits 62..0 are preserved unchanged across `±0.0`, subnormals, normals, `±inf`, and NaNs without quieting or trapping.
+2. The `union { double d; uint64_t u; }` copy lowers correctly in the soft-float AAPCS (`r0:r1` in, `r0:r1` out) without an armv8m union-store drop.
+
+**Checked by.**
+
+1. `dadd.c:235-237` (`ua.u ^= DOUBLE_SIGN_BIT`, where `DOUBLE_SIGN_BIT` is `1ULL << 63` in `soft_common.h:15` / `fp_abi.h:53`).
+2. `lib/fp/build/soft/dadd.o` lowers `dadd.c:228-238` to `eor.w r1, r1, #0x80000000; bx lr` (no stack union store).
+
+**Tried.**
+
+- `out/atk_dneg.c`: verified `-a` and explicit `__aeabi_dneg(a)` across `±0.0`, `±min_subnormal`, `±max_subnormal`, `DBL_MIN`, `±DBL_MAX`, `±inf`, `±qNaN`, `±1.0` (`judge` hosts and tcc `-O0/-O1/-O2/-Os` all agreed on raw bits; `run.py` under QEMU exited 0 with matching bits; `judge` reported `missed` because `dadd.ci` records 0 line entries for the 2-instruction leaf).
+
+**Open.**  sNaN bit-preservation on C unary `-a` was not tested in `judge` because `gcc -O2` quieted `volatile double` sNaN on x87/host (`7ff0000000000001 -> fff8000000000001`), though `__aeabi_dneg` preserves bit 51 (`fff0000000000001`).

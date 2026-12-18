@@ -585,3 +585,31 @@
 - 6 with float source: refused by design ("only an integer becomes an enum", out/c2.c).
 
 **Open.**  Lines 495-498 (compile-time error print), 536-542 never judged under a verdict other than diag output, 529 (enum with no enumerators) not reachable. Traps i1-i4 only judged "missed", so run-time trap emission rests on the t1-t3/u1-u3 "same" results. The ubsan.c helpers were not reviewed. Weak on the enum paths: only the known report was found.
+
+## `yc_need`
+
+- hash: 87a61d14ef
+- status: draft
+- report: yasc-cast-as-accepts-array-length-change.md, yasc-cast-qual-change-array-level-demands-qual.md, yasc-cast-align-member-needs-wcast-align.md, yasc-cast-bitint-uses-container-width.md, yasc-cast-as-fnptr-same-type-rejected.md, yasc-cast-packed-member-align-needs-flag.md, yasc-cast-handle-forges-owned-without-unsafe.md, yasc-cast-float16-rejected-no-such-conversion.md, yasc-cast-complex-conversion-classified-as-bits.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Classifies a yasc conversion from operand `vtop` (of type `st`) to `dt`, populating `YcNeed` with required permissions (`YC_AS`, `YC_INT`, `YC_TRUNC`, `YC_BITS`, `YC_FLOAT`, `YC_ENUM`, `YC_PTR`, `YC_ALIGN`, `YC_ADDR`, `YC_QUAL`, `YC_FN`), alignment/qualifier details, `unsafe` flag, or `bad` diagnostic.
+
+**Needs.**
+1. Pointer-to-pointer casts must compare function pointers (setting `YC_AS` when identical, `YC_FN`+`unsafe` otherwise), detect pointee changes (`YC_PTR`), check array bounds (`yc_same_unqualified`) and qualifier changes (`yc_qual_change`), and detect alignment increases via `yc_known_align` and `vtop->packed_addr` regardless of warning flags.
+2. Pointer-to-integer (`YC_ADDR`) must reject `_Bool` and integers narrower than `PTR_SIZE * 8` bits; integer-to-pointer must set `YC_ADDR` or `YC_FN` with `unsafe`.
+3. `_BitInt(N)` width checks (`yc_int_fits`, `yc_int_bits`, `yc_need:312`) must use `BITINT_WIDTH(t)` rather than storage container size.
+4. `_Float16`/`__bf16` must be recognized by `yc_is_flt` and `yc_mant`, and `_Complex` conversions must not be forced into `YC_BITS` when sizes differ.
+5. `int` handles converted to `int owned(...)` must require `unsafe` / `yc_yasc_quals` enforcement rather than silently accepting forged ownership.
+
+**Checked by.**
+1. `yasc_cast.c:272-302`, EXCEPT: line 279 leaves `n->perms == 0` for identical fnptrs (`yasc-cast-as-fnptr-same-type-rejected.md`); `yc_same_unqualified` walks arrays (`yasc-cast-as-accepts-array-length-change.md`); `yc_qual_change` walks arrays (`yasc-cast-qual-change-array-level-demands-qual.md`); `yc_known_align` misses array notes without `-Wcast-align` (`yasc-cast-align-member-needs-wcast-align.md`); `vtop->packed_addr` is not set without `-Waddress-of-packed-member` (`yasc-cast-packed-member-align-needs-flag.md`).
+2. `yasc_cast.c:304-328`, EXCEPT line 312 checks `type_size` bytes rather than `_BitInt` width (`yasc-cast-bitint-uses-container-width.md`).
+3. NOTHING: `yc_int_bits` (`yasc_cast.c:98-108`) uses `type_size * 8` (`yasc-cast-bitint-uses-container-width.md`).
+4. NOTHING: `yc_is_flt` (`yasc_cast.c:76-79`) uses `is_float` omitting `VT_HALF`/`VT_BF16` (`yasc-cast-float16-rejected-no-such-conversion.md`); `yc_need:331` classifies all differing `VT_COMPLEX` casts as `YC_BITS` (`yasc-cast-complex-conversion-classified-as-bits.md`).
+5. NOTHING: `yc_apply:759` and `yc_yasc_quals:458` skip handles (`yasc-cast-handle-forges-owned-without-unsafe.md`).
+
+**Tried.**  `out/t_yasc_cast_cov.c` (`57 of 79` lines, `same`), `out/t_yasc_cast_cov2.c` (`38 of 79` lines, `same`), `out/t_yasc_cast_bad.c` (`o0`), and individual bug reproducers (`t_yasc_cast_bitint_diag.c`, `t_yasc_cast_fn_as.c`, `t_yasc_cast_packed_align.c`, `t_yasc_cast_handle_rval.c`, `t_yasc_cast_float16.c`, `t_yasc_cast_complex.c`, `t_yasc_cast_complex2.c`).
+
+**Open.**  `__bf16` and `VT_VECTOR` casts were not runtime-tested under `yc_need`.

@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -879,7 +880,7 @@ struct Sym
 #define YASC_DROP 0x08  /* `drop T *p`: the callee consumes *p */
 #define YASC_VIEW 0x10  /* `T * view p`: p borrows its target, never frees it */
 #define YASC_FRESH 0x20 /* a call's owned result, not yet taken by anything */
-/* yasc errors (docs/plans/yasc_errors.md), on other Syms than pointer nodes: */
+/* yasc errors (docs/yasc/errors.md), on other Syms than pointer nodes: */
 #define YASC_ERRSET 0x40   /* an error set's tag Sym (enum-like); also `error` alone */
 #define YASC_ERRUNION 0x80 /* an error union's node: type is the payload; in an
                               AttributeDef, a `!` before the type */
@@ -887,7 +888,7 @@ struct Sym
    pointer was written in regular C -- a header, or a macro defined in one --
    in a unit that has yasc in it.  C says nothing about ownership, so such a
    pointer converts to and from owned / view ones without a diagnostic:
-   checks start at the yasc variable it lands in (docs/yasc_modules.md,
+   checks start at the yasc variable it lands in (docs/yasc/modules.md,
    "Legacy C"). */
 #define YASC_UNCHECKED 0x40
 /* On a parameter's pointer node (ERRUNION's bit, which only goes on other

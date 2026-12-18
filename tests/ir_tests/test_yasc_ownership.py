@@ -234,7 +234,7 @@ def test_qualifiers_do_not_change_code(tmp_path, level):
 
 
 # ---------------------------------------------------------------------------
-# Regular C seen from yasc: unchecked pointers (docs/yasc_modules.md, "Legacy C")
+# Regular C seen from yasc: unchecked pointers (docs/yasc/modules.md, "Legacy C")
 #
 # A file is yasc when it is the main file of a yasc unit, says #pragma yasc, or
 # is an imported interface; an #include starts in regular C.  A pointer written

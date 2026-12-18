@@ -58,10 +58,10 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 ## `mx_unroll`
 
-- hash: 05554384f9
+- hash: 209bb3ee7a
 - status: draft
 - report: mx-narrow-forward-ignores-write-to-addrtaken-param.md, mx-entry-state-ignores-computed-goto-label.md, mx-entry-ignores-asm-goto-to-header.md
-- by: Claude Sonnet 5.5 (high), 2026-12-04
+- by: Claude Sonnet 5.5 (high), 2026-12-04; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  For a single-header loop with no calls whose every branch is decided by constants known above it, replaces the loop by N (2..16) renamed copies of its body without the back edge, after forwarding narrow inlined-parameter STOREs and turning known indexes into immediates.
@@ -248,25 +248,25 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 - hash: 703b533bdd
 - status: draft
-- report: loop-unroll-drops-final-counter-value.md, loop-unroll-ignores-address-of-counter.md, zig-counter-header-copy-loses-pointer-write.md, zig-counter-init-clobbered-through-pointer.md, zig-counter-step-skipped-on-exit-path.md
-- by: Kimi K3.1 Pro, 2026-12-05
+- report: loop-elim-deletes-copy-of-iv.md, loop-elim-removes-endless-goto-loop.md, loop-unroll-deletes-user-preloop-guard.md, loop-unroll-drops-final-counter-value.md, loop-unroll-ignores-address-of-counter.md, iv-init-ignores-switch-and-asm-goto-entry.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.** Builds loop metadata for a bounded CFG candidate, canonicalizes a Zig carrier counter, then attempts elimination or ordinary unrolling.
+**Says.**  Bounds a single-entry loop within `SSA_UNROLL_MAX_SPAN` via `lcs_cand_span`, canonicalizes Zig double-carrier counters, and attempts constant-trip elimination, symbolic elimination, or full unrolling.
 
-**Needs.** 1. The candidate must be a valid bounded single-entry loop span.
-2. Zig canonicalization must preserve all direct and indirect counter/value-step effects.
-3. Elimination and unrolling must preserve final counter values and reject unsupported counter writes.
-4. The synthetic one-loop record must remain valid if the IR grows.
+**Needs.**
+1. `ir`, `cfg`, `member`, `scratch` valid; `eff_end - eff_start <= SSA_UNROLL_MAX_SPAN` (256), contiguous `member` region dominated by `header_b`, no `label_block`.
+2. `canonicalize_zig_counter`, `try_eliminate_loop`, `try_eliminate_loop_symbolic`, and `try_unroll_loop_ex` preserve semantics when `loop` is passed with `one.num_loops == 1` and `loop.depth = depth`.
+3. `canonicalize_zig_counter` only runs when `sp.start == sp.header` and carrier/value steps satisfy all aliasing/entry/liveness conditions.
 
-**Checked by.** 1. `loop_unroll.c:316-327` obtains and copies `LcsSpan` metadata from `lcs_cand_span`.
-2. `loop_unroll.c:328` invokes the canonicalizer; the three reported pointer/exit-effect gaps are listed above.
-3. `loop_unroll.c:330-340` delegates to the elimination/unroller guards; the final-counter and address-of-counter reports are listed above.
-4. `loop_unroll.c:335-340` supplies the sibling loop record required by `try_unroll_loop_ex`.
+**Checked by.**
+1. `loop_cand.c: lcs_cand_span` (lines 146–158) and `lcs_mark_headers` (lines 119–125).
+2. `unroll_try_candidate_at` builds `one` with `num_loops = 1` (lines 344–347); open bugs in callees are filed in `docs/bugs/`.
+3. `canonicalize_zig_counter` checks entry jumps into `(h..end]` (lines 409–419), though `sp.start != sp.header` is not checked by `canonicalize_zig_counter` itself (see open `zig-counter-*` reports).
 
-**Tried.** `out/select_counter.c`, `out/zig_basic.c`, `out/zig_copy.c`, `out/zig_mask.c`, `out/zig_narrow_step.c`, and `out/mla_final_counter.c` judged `same`; no listed report was reproduced.
+**Tried.**  `t05_ivsr_member_before_hdr.c`, `t08_unroll_mx_temp_local.c`, `t16_dtc_dtz_coverage.c`, `t18_unroll_coverage.c`, `t34_piv_unroll_cov.c` (`same`, all 21/21 lines covered across `t16`, `t18`, `t34`).
 
-**Open.** The shared elimination/unrolling implementations were inspected for their call contract, not exhaustively re-reviewed.
+**Open.**  If `canonicalize_zig_counter` returns 1 while all three unroll/eliminate calls return 0, `unroll_try_candidate_at` returns 0 despite having mutated the IR (`canonicalize_zig_counter` is intended to be semantics-preserving). Open callee bugs are listed in `- report:`.
 
 ## `unroll_try_candidate`
 
@@ -308,23 +308,23 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 - hash: d6140b2ea9
 - status: draft
-- report: loop-unroll-drops-final-counter-value.md, loop-unroll-ignores-address-of-counter.md, zig-counter-header-copy-loses-pointer-write.md, zig-counter-init-clobbered-through-pointer.md, zig-counter-step-skipped-on-exit-path.md
-- by: Kimi K3.1 Pro, 2026-12-05
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.** Runs bounded outermost-loop unrolling and, unless optimizing for size or disabled, a second leaf-loop phase, returning the total change count.
+**Says.**  Runs `unroll_try_candidate` on outermost loops (`stop_first = 1`), and unless `-Os` or `ssa:loop_unroll_inner` is disabled, runs `unroll_inner_candidate` (`depth = 2`) on leaf loops (`stop_first = 1`).
 
-**Needs.** 1. Candidate iteration must rebuild the CFG as transformations require and obey pass limits.
-2. The inner phase must be selected only under its intended option conditions.
-3. Both callbacks must preserve loop semantics and return accurate change counts.
+**Needs.**
+1. `ir` is a valid `TCCIRState *`.
+2. `stop_first == 1` so CFG/instruction-shifting unrolls trigger a fresh CFG rebuild before inspecting further headers.
 
-**Checked by.** 1. `loop_unroll.c:355,359` delegates to `lcs_run_outermost` and `lcs_run_leaf` with the pass limits.
-2. `loop_unroll.c:357-359`.
-3. The callbacks delegate to `unroll_try_candidate_at`, whose checks and five open reports apply here.
+**Checked by.**
+1. `loop_cand.c: lcs_run_outermost` (lines 179–188) and `lcs_run_leaf` (lines 241–252).
+2. `loop_unroll.c:363, 367` pass `stop_first = 1`.
 
-**Tried.** `out/select_counter.c`, `out/mla_final_counter.c`, and the four Zig carrier programs judged `same`; no known report was reproduced.
+**Tried.**  `t08_unroll_mx_temp_local.c`, `t18_unroll_coverage.c`, `t34_piv_unroll_cov.c` (`same`, 5/5 lines covered).
 
-**Open.** No new wrapper-level issue; reported transformation gaps remain open in the callee.
+**Open.**  Nothing.
 
 ## `late_unroll_value`
 
@@ -650,10 +650,10 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 ## `late_unroll_candidate`
 
-- hash: 54e663ec00
+- hash: 7fae19ce88
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Fully unrolls (through try_unroll_loop_ivs) a top-tested, straight-line, store-free table-reading loop of an
@@ -708,12 +708,12 @@ unrollers take the loops); g.c `unclean` (left shift of a negative value, the pr
 - Line 429 ran only in some programs; 409, 412, 421, 446, 452, 458, 463 (several refusals) never ran.
 - A weak const table overridden from another unit (12) cannot be tested by the one-file judge.
 
-## `mx_walk`
+## `mx_walk_ex`
 
-- hash: 53dd8ebbdb
+- hash: 6e0a9a7077
 - status: draft
 - report: mx-walk-takes-volatile-entry-constant.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  Returns the trip count of [start..end] simulated from the entry constants (0 = undecidable); with `rewrite`, turns known indexes of LOAD/STORE_INDEXED and ADD/SUB src2 in the unrolled copies into immediates.
@@ -795,3 +795,27 @@ and fills READS with those read indices; 1 if forwardable.
 volatile, jump-target and X-redefinition refusals were not attacked in a case that reaches them; the x_mem branch
 (1034) never accepted.  Value X updated by an op that writes its src (post-increment) between S and a read is
 checked only for loads (1054), by dest for values; not tried.
+
+## `mx_temp_classify`
+
+- hash: 8d874cd23d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16; refreshed 2026-12-18
+- kind: fact
+
+**Says.**  Returns 1 iff temporary `vr` has exactly one defining instruction in `[start..end]`, no mentions outside `[start..end]`, all uses strictly after `def` (none on the `def` instruction itself), and no `is_jump_target` in `(def..last_use]`.
+
+**Needs.**
+1. Every instruction slot that can name `vr` (`dest`, `src1`, `src2`, and `IROP_A_SLOT3`) is checked, distinguishing defs (`k == 0 && irop_dest_defines_vreg(o)`) from uses.
+2. Every mention of `vr` lies in `[start..end]` and `def` executes before every use with no join or jump entry between `def` and `last_use`.
+3. No inner backward jump within `[start..end]` jumps from after `def` back to or before `def` (checked by caller `mx_unroll`), and post-check rewrites (`mx_narrow_store_apply`) do not extend uses past an `is_jump_target`.
+
+**Checked by.**
+1. `loop_unroll.c: mx_temp_local` lines 896–929 (`has_dest`, `has_src1`, `has_src2`, `IROP_A_SLOT3`).
+2. Lines 932–951 (`i < start || i > end`, `def >= 0 || is_use`, `def < 0`, `is_jump_target` in `def+1..last_use`).
+3. Caller `mx_unroll` (`loop_unroll.c:1121–1128` rejects inner back-edges; `mx_narrow_store_plan` lines 1049–1061 checks `is_jump_target` and no redef of `X` in `(s..last]`).
+
+**Tried.**  `t14_mx_temp_local_while1.c`, `t17_mx_temp_local_const_trip.c`, `t24_mx_temp_local_edge.c` (`same`; `-O2` IR dump of `t17` confirms `mx_unroll` ran and renamed `T7..T9` via `mx_temp_local`, though `judge` does not report separate coverage for the static inlined function).
+
+**Open.**  Nothing.

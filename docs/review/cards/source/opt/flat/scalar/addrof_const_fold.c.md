@@ -82,37 +82,28 @@ Chain lines 538-556 and 742-767 never ran (VAR-dest LEA is not a TEMP). SYMREF v
 
 ## `acf_look_through`
 
-- hash: 49a6f5aade
+- hash: ec8741814e
 - status: draft
-- report: addrof-fold-load-source-taken-as-address.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: acf-look-through-ignores-addrtaken-var.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Given the src1 of a store through an address temp, returns the IMM32/SYMREF constant it stands for (src1 itself, or what its single-def TEMP was assigned/loaded from, or what a single-def VAR held), keeping src1's btype.
+**Says.**  Resolves a `STORE` value operand `*val` (`src1`) through at most one single-def `TEMP` (`ASSIGN`/`LOAD` of `IMM32`/`SYMREF`, or `ASSIGN`/`LOAD` of a single-def `VAR` written earlier by `STORE`/`ASSIGN` of `IMM32`/`SYMREF`), updating `*val` with `src1`'s `btype` and returning the resolved operand tag.
 
 **Needs.**
-1. For a TEMP src1 defined by a LOAD, the LOAD's src1 operand must be the value itself, not an address to dereference (an lval SYMREF or lval IMM32 is a read of memory, not a constant).
-2. The single def of TEMP t1 dominates the store at i (only defs before i are counted; a def after i in a loop is not seen).
-3. In the second hop the stored constant is the VAR's value at the load, not some other def: var_def_count==1 and the first STORE/ASSIGN to v1 before def_idx is that def, and it reaches the load.
-4. A STORE whose dest VAR is a pointer var being dereferenced (dest is lval) is not a def of v1's value.
-5. The constant is 32-bit and its btype/width equals the width used at the store (btype is overwritten with src1's).
-6. The loaded VAR is not modified through an alias between its def and the load (address-taken).
-7. The result at the caller is only valid when the caller proves the store is the one constant store (callers' concern, see open reports).
+1. On the first hop (`src1` is a `TEMP`), `t1` has no definitions after `def_idx` before `i`, and `def_idx` dominates `i` with no intervening redefinition.
+2. When `def_q` is `ASSIGN`/`LOAD` of a `VAR` `v1` (second hop), `var_def_count[v1] == 1` implies `v1` is not modified between its `STORE`/`ASSIGN` (`j`) and `def_idx`, so `v1` is neither address-taken nor `volatile`, and no aliasing store/call/asm occurs in `(j, def_idx)`.
+3. Replacing `effective_val.btype = src1.btype` preserves the runtime value (no truncation/extension mismatch when `rsrc` or `def_src` is wider/narrower than `v1` or `src1`, and matching `is_unsigned`).
+4. `def_src` on the second hop is a value read of `v1`, not an address operand (`STACKOFF` without `is_lval` / `LEA`).
 
 **Checked by.**
-1. NOTHING (line 57 tests only the tag and 64-bit-ness; is_lval of def_src is never looked at): violated, addrof-fold-load-source-taken-as-address.md
-2. line 37 (j < i) for the def count; dominance: NOTHING
-3. line 71 (def count 1) and line 73-91 (first match before def_idx); reach: NOTHING
-4. line 79 requires VAR dest but never tests dest.is_lval for STORE: NOTHING
-5. line 61/72 copy src1's btype: NOTHING for width of the constant
-6. NOTHING
-7. callers (addrof_const_fold.c: param/local fold; open reports narrow-store-addrof-fold.md etc.)
+1. `acf_look_through:43-50` checks `def_count == 1` in `[0, i)` and callers (`param_addrof_const_fold:117`, `local_addrof_const_fold:432`) enforce single-BB (`IR_FN_JUMP | IR_FN_IJUMP | IR_FN_SWITCH_TABLE | IR_FN_INNER_TARGET`).
+2. NOTHING — `var_def_count` (`addrof_const_fold.c:148-160, 467-478`) counts only `dest_vreg == VAR`, ignoring `LEA`/pointer stores (`*q = 99`), calls, and `is_volatile`. Confirmed miscompile in `out/t08_acf2.c` (`acf-look-through-ignores-addrtaken-var.md`).
+3. NOTHING — `acf_look_through:67,94` unconditionally overwrites `effective_val.btype = src1.btype` without checking width/signedness truncation on `v1` or `def_q`; `param-addrof-fold-narrow-store.md` and `narrow-store-addrof-fold.md` already cover the caller's store width.
+4. `acf_look_through:59` restricts `def_q` to `TCCIR_OP_ASSIGN` or `TCCIR_OP_LOAD` (and `74` checks `VREG_TYPE_VAR`).
 
 **Tried.**
-- 1: a1,a2,b1,b2,c1,e1,g1,g2 (`*p = g` with global g / arr[0] / *gp, locals via LEA): all "missed", 0 of 51 lines ran. Dumps show ptr_local_fwd and the store-forwarding passes rewrite `p=&x; *p=v` to a direct `V0 <-- T1 [STORE]` before ZZ_ladrof, so the pass never sees a store through a LEA temp with a LOAD source.
-- 2,3,4: a3 (conditional def, loop store) same: missed.
-- (verifier) 1: out/v1.c, `*(int *)&x = g;` / `= arr[1];` on a parameter (the cast keeps the LEA temp alive past ptr_local_fwd): hit at -O1/-O2/-Os, x reads as &g: addrof-fold-load-source-taken-as-address.md. The local form (`*(int *)&y = g`) stayed right.
-- (verifier) out/v2.c, `*(T *)&x = C` forms on params and a local: hit only on the byte store into an int parameter (known: param-addrof-fold-narrow-store.md); the full-width stores and the short store into a zeroed local agree.
-- struct field, array element, volatile, signed char, chained pointers (e1,g1): LEA shape that survives (`T4 <-- V0` after ADD) is not recognised by the pass, so look-through was not reached.
+- `out/t08_acf2.c` (`hit` at `-O1/-O2/-Os`, `ZZ_padrof`: `test_acf_param_addrtaken` returns `5` instead of `99`; `test_acf_param_narrow` `same` `44` because frontend already truncated `300` to `44`).
 
-**Open.**  Sonnet's 9 programs ran 0 of 51 lines; the verifier's out/v1.c, v2.c reach it through `*(int *)&x = ...` (a cast of the address keeps a direct LEA temp), and condition 1 is violated (report). The second hop (lines 64-95) did not fold in the one form tried (`int t = g; *(int *)&x = t;`: the VAR's def is a LOAD, not STORE/ASSIGN). The local path (line 590) ran only with constant sources.
+**Open.**
+- Whether a `volatile` `VAR` `v1` or an `ASSIGN T1 <-- StackOff[V1]` address operand can reach line 73 (`def_svr`) is untested; `t08_acf2.c` did not run the `local_addrof_const_fold` path (`ptr_local_fwd` folded `*(&x) = y` first).

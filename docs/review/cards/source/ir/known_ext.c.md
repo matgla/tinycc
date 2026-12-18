@@ -647,3 +647,75 @@
 **Tried.** Reached by r2_2.c, r1_5.c, r2_6.c (second batch); all verdicts "same", no break found. The full rewrite path (returning 1) was not reached in any program: the guard at L689 (single def/use) or the load-shape checks rejected candidates before the rewrite was applied.
 
 **Open.** The alias/effective-type condition (whether narrowing a word load to a byte load is observationally equivalent under all aliasing rules) was not tested. The little-endian assumption (Need 6) is guaranteed by the target but not verified by any program.
+
+## `ke_transfer`
+
+- hash: 6fbc88701c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Computes the conservative bitmask of bits that instruction `q` may leave set in its plain 32-bit `TEMP` destination (`ke_plain_def >= 0`).
+
+**Needs.**
+1. For `TCCIR_OP_BFI` without barrel shift, `bfi_params` specifies `width > 0` and `lsb + width <= 32` with 32-bit operands; otherwise return `KE_ALL`.
+2. Any side annotation (`barrel_shift`, `shift64_dead_half`, `zero_half64`, or `bfi_params` on non-`BFI`) invalidates the simple transfer and must return `KE_ALL`.
+3. Destination `d` is a 32-bit scalar or `IROP_BTYPE_STRUCT` (`TEMP`); any 64-bit or float/complex `TEMP` is poisoned by the caller.
+4. For `ASSIGN`, `s1`'s register image transfers unchanged (`ke_val` returns `KE_ALL` if `s1` is 64-bit, `llocal`, `lval`, or non-scalar32).
+5. For `LOAD`, memory loads (`s1.is_lval`) zero-extend iff `s1.is_unsigned && !s1.is_complex`; non-lval narrow `VREG` reads emit `UXTB`/`UXTH`/`LDRB`/`LDRH` (unsigned) or `SXTB`/`SXTH`/`LDRSB`/`LDRSH` (signed, keeping `v` only if `(v & ~(w >> 1)) == 0`).
+6. For `LOAD_INDEXED` / `LOAD_POSTINC`, the emitter zero-extends narrow loads according to destination `d` (`ke_load_mask(d)`).
+7. For `STORE` into a plain `TEMP` `d`, register-resident writes copy `m`, spilled narrow writes extend by `d`'s type (so a signed narrow `d` with `(m & ~(w >> 1)) != 0` may set upper bits and returns `KE_ALL`).
+8. `AND`/`OR`/`XOR`/`SELECT` bound bits bitwise; `SHL`/`SHR`/`SAR` require immediate `k` in `[0, 31]` (and `SAR` requires sign bit 0 in `m`); `UDIV`/`UMOD` bound by `ke_smear` (and `k - 1` when `k > 0`); `UBFX` requires immediate `s2` with `width > 0`.
+9. `SETIF`/`BOOL_OR`/`BOOL_AND` return `0` or `1` (`1u`), and `CLZ` returns `0..32` (`<= 0x3Fu`).
+10. For `FUNCCALLVAL`, `ke_direct_callee` names this TU's non-weak internal/hidden function whose `func_ret_zext` describes `r0` at all returns (or `ke->self_ret` when `ke->self_ok` on recursive self-calls).
+
+**Checked by.**
+1. `known_ext.c:ke_bfi_field` (220-231), 237-244.
+2. `known_ext.c`: 246-248.
+3. `known_ext.c:tcc_ir_known_ext`: 789-790, 803-811, 861.
+4. `known_ext.c:ke_val`: 98-111; `ke_transfer`: 255-256.
+5. `known_ext.c`: 263-275; `arm-thumb-mem.c:tcc_gen_machine_load_mop`: 92-153.
+6. `known_ext.c`: 276-278.
+7. `known_ext.c`: 279-290; `arm-thumb-mem.c:tcc_gen_machine_store_mop`: 632-650.
+8. `known_ext.c`: 291-330.
+9. `known_ext.c`: 331-336.
+10. `known_ext.c:ke_direct_callee`: 204-217; `ke_ret_type_ok`: 520-534; `ke_body_returns`: 542-578; `function.c`: 1819-1821; `ret.c:gfunc_return_keep_zext_promise`: 31-38.
+
+**Tried.**  `out/p07_ke_ops.c`, `out/p11_ke_switch_narrow.c`, `out/p15_ke_bfi_bitfield.c`, `out/p19_ke_params_select.c`, `out/p25_ke_more.c`, `out/p28_ke_store_temp.c`, `out/p32_ke_unused_branches.c`, `out/p35_ke_ret_struct_and_load.c` all judged `same`.
+
+**Open.**  Lines 241 (`!ke_bfi_field`), 248, 264, 273-274, 279, 284-289, 296-297, 315-316, 320, 323, 328, and 341 (`self_ok` recursive call return mask) were not directly executed in `DIR/judge` coverage, though inspected in source.
+
+## `ke_transfer_sw`
+
+- hash: 1701932c3a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Computes the narrowest bit-width (`1..32`) from whose top bit instruction `q`'s plain 32-bit `TEMP` destination is sign-extended.
+
+**Needs.**
+1. Any side annotation (`barrel_shift`, `shift64_dead_half`, `zero_half64`, `bfi_params`) must return `32`.
+2. `ASSIGN` preserves `ke_sw(ke, s1)` for 32-bit non-poisoned `TEMP` destinations.
+3. `LOAD` returns `32` if `s1` is 64-bit or complex; for `s1.is_lval`, returns `8`/`16` only when narrow signed (`!s1.is_unsigned`); for non-lval `VREG` narrow signed reads (`SXTB`/`SXTH` or `LDRSB`/`LDRSH`), returns `min(ke_sw(ke, s1), w)`.
+4. `LOAD_INDEXED` / `LOAD_POSTINC` return `8`/`16` only when `d` is narrow signed (`!d.is_complex && !d.is_unsigned`), else `32`.
+5. `STORE` into a plain `TEMP` `d` computes source sign width `sv` (`8`/`16` for narrow signed `s1.is_lval`, else `ke_sw(ke, s1)`), returns `32` if `d` is narrow unsigned, and returns `sv <= w ? sv : 32` if `d` is narrow signed (spilled store truncates/sign-extends by `d`'s width).
+6. `AND`/`OR`/`XOR`/`SELECT` preserve sign extension from `max(ke_sw(s1), ke_sw(s2))`.
+7. `SAR` by immediate `0 <= k <= 31` yields `max(1, ke_sw(ke, s1) - k)`.
+8. `SBFX` with immediate `s2` (`width = (k >> 5) & 0x1F`, defaulting `0 -> 8` per `tcc_gen_machine_sbfx_mop`) yields `min(ke_sw(ke, s1), width)` when `lsb == 0`, else `width` (assuming `lsb + width <= 32`).
+
+**Checked by.**
+1. `known_ext.c`: 354-356.
+2. `known_ext.c`: 363-364; `tcc_ir_known_ext`: 789.
+3. `known_ext.c`: 365-382; `arm-thumb-mem.c:tcc_gen_machine_load_mop`: 92-153.
+4. `known_ext.c`: 383-390.
+5. `known_ext.c`: 391-413; `arm-thumb-mem.c:tcc_gen_machine_store_mop`: 632-650.
+6. `known_ext.c`: 414-418.
+7. `known_ext.c`: 419-425.
+8. `known_ext.c`: 426-439; `arm-thumb-alu.c:tcc_gen_machine_sbfx_mop`: 1914-1916.
+
+**Tried.**  `out/p07_ke_ops.c`, `out/p11_ke_switch_narrow.c`, `out/p19_ke_params_select.c`, `out/p25_ke_more.c`, `out/p32_ke_unused_branches.c`, `out/p35_ke_ret_struct_and_load.c` all judged `same`.
+
+**Open.**  Lines 356, 370, 386-391, 396-412 (`STORE` narrow), 429, and 432 (`SBFX` width-0 default) were not hit in `DIR/judge` coverage.

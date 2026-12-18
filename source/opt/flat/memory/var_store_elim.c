@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -178,12 +188,18 @@ int tcc_ir_opt_dead_var_store_elim(TCCIRState *ir)
       if (pos >= 0)
         var_read[pos / 8] |= (1 << (pos % 8));
     }
-    /* STORE_INDEXED/STORE_POSTINC dest is a pointer read, not a def */
-    if (q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
+    /* Indirect/indexed dests (STORE_INDEXED, STORE_POSTINC, *ptr = rhs) read
+     * the pointer operand rather than defining the variable's own storage. */
+    if (irop_config[q->op].has_dest)
     {
-      int pos = var_pos_in_range(tcc_ir_op_get_dest(ir, q), max_var);
-      if (pos >= 0)
-        var_read[pos / 8] |= (1 << (pos % 8));
+      IROperand dst = tcc_ir_op_get_dest(ir, q);
+      if (q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC ||
+          (dst.is_lval && !irop_is_local(dst)) || irop_is_llocal(dst))
+      {
+        int pos = var_pos_in_range(dst, max_var);
+        if (pos >= 0)
+          var_read[pos / 8] |= (1 << (pos % 8));
+      }
     }
   }
 

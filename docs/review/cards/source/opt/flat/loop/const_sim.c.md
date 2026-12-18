@@ -2,7 +2,7 @@
 
 ## `lcs_exec`
 
-- hash: e48e398ef2
+- hash: 84e0e80de0
 - status: draft
 - report: lcs-int-compare-after-float-compare-read-as-float.md
 - by: claude-sonnet-5-5, 2026-12-03
@@ -48,7 +48,7 @@ loop target, leave through the exit edge, or give up (action 0 makes the whole f
 
 ## `lcs_fold_region`
 
-- hash: b07713af3f
+- hash: 2212fb35f2
 - status: draft
 - report: lcs-entry-state-ignores-cycle-around-loop.md
 - by: claude-sonnet-5-5, 2026-12-03
@@ -138,7 +138,7 @@ addresses (no params, symbols, llocals, indexed or post-increment access), so bo
 
 ## `lcs_init_var_state`
 
-- hash: a18e5a6780
+- hash: 12eba59841
 - status: draft
 - report: lcs-preloop-store-through-pointer-sets-pointer-slot.md, lcs-preloop-store-to-var-keeps-old-constant.md, lcs-entry-state-ignores-switch-and-asm-goto-edges.md, lcs-entry-state-ignores-cycle-around-loop.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
@@ -175,7 +175,7 @@ addresses (no params, symbols, llocals, indexed or post-increment access), so bo
 
 ## `lcs_read_operand`
 
-- hash: 2789896454
+- hash: 0fdce798a9
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
@@ -216,7 +216,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_mem_get`
 
-- hash: 78c36334f7
+- hash: 79c76a751e
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -240,7 +240,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_mem_clobber_overlaps`
 
-- hash: 3846b067cb
+- hash: e425fa3004
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -264,7 +264,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_resolve_stack_addr`
 
-- hash: cba4b81f03
+- hash: 2ebb36443c
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -354,7 +354,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_set_slot`
 
-- hash: 9c4d7c1a5a
+- hash: 7f94f76782
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -378,7 +378,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_write_operand`
 
-- hash: 878fffe7f3
+- hash: 1e1ac77bac
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -400,7 +400,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_write_addr_operand`
 
-- hash: 8c533b079a
+- hash: 4e6f7a8f87
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -534,7 +534,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_any_mem_used_after`
 
-- hash: 799e1b9b09
+- hash: 40baa0d367
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -625,3 +625,61 @@ FP: e4.c, c4.c: float and double constants: same
 **Tried.**  `probe.c` (`review_pipeline.py eval` same): 7 of 8 lines of lcs_residual_src ran; not: 1648.
 
 **Open.**  None.
+
+## `lcs_eval_softcall`
+
+- hash: 3ba18e0490
+- status: draft
+- report: lcs-eval-softcall-f2uiz-zero-extends.md, lcs-int-compare-after-float-compare-read-as-float.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Evaluates a soft-float or 64-bit AEABI helper (`kind`, `is_double`, `params[0..nparams-1]`) into `*out`/`*out_btype` or updates `st`'s pending FP comparison state, returning 1 on success and 0 to decline.
+
+**Needs.**
+1. `nparams` covers the operands read by `kind` (1 for conversions 5-14, 2 for arithmetic 1-4, compares 20-23, and i64 ops 30-33).
+2. 64-bit shift count `a1` is `< 64` (unsigned) so host shift is defined and not baked in past C semantics; `a0 >> a1` on negative `int64_t` matches ARM `__aeabi_lasr`.
+3. `fdiv`/`ddiv` divisor is not zero (or IEEE semantics match), and `f2iz`/`f2uiz`/`d2iz`/`d2uiz` inputs are within target integer range (UB otherwise).
+4. Returned 32-bit `IROP_BTYPE_INT32` results use the same 64-bit sign-extension convention as `lcs_truncate` (`(int64_t)(int32_t)(uint32_t)v`) because `evaluate_compare_condition` compares full `int64_t` values.
+5. Setting `st->cmp_is_fp = 1` for kinds 20-23 is cleared by any subsequent integer `CMP`/`TEST_ZERO` before the next `JUMPIF`.
+6. Soft-float rounding/comparison semantics (including NaN and `-0.0`) match `__aeabi_*` and `lcs_evaluate_fp_compare`.
+
+**Checked by.**
+1. `const_sim.c: lcs_exec` (724, 735-739 via `lcs_classify_softcall`).
+2. Line 369 (`if (kind != 33 && ((uint64_t)a1 >= 64)) return 0;`); arithmetic right shift on host is NOTHING in standard C (implementation-defined, matches ARM on GCC/Clang).
+3. Lines 403, 416 (`if (b.u == 0) return 0;`); out-of-range float-to-int is UB in C, no guard needed for UB-free input.
+4. NOTHING: lines 432 (`f2uiz`) and 458 (`d2uiz`) zero-extend `(int64_t)(uint32_t)v` instead of sign-extending, breaking `==`/`!=`/`<u`/`>=u` in `evaluate_compare_condition` (hit in `out/p01_lcs_f2uiz_cmp.c`, report `lcs-eval-softcall-f2uiz-zero-extends.md`).
+5. NOTHING in `lcs_exec`: `CMP` (754-767) and `TEST_ZERO` (769-781) leave `st->cmp_is_fp = 1` (known open report `lcs-int-compare-after-float-compare-read-as-float.md`).
+6. Lines 397-467 use IEEE-754 `float`/`double` and `lcs_evaluate_fp_compare` checks `unordered` (`a != a || b != b`).
+
+**Tried.**  `out/p02_lcs_softcall_all.c` (`same`, 60/80 lines), `out/p17_lcs_64bit_and_barrel.c` (`same`, `d2iz`/`d2uiz`/`i2d`/`ui2d` lines 460-467), `out/p01_lcs_f2uiz_cmp.c` (`hit` at `-O2`/`-Os`, `5215` vs `4771`, fixed by `TCC_DISABLE_PASS=ssa:loop_const_sim`).
+
+**Open.**  Lines 369-380 (`__aeabi_llsl`/`llsr`/`lasr`/`lmul`) were not executed by `const_sim` in our tests because 64-bit shifts/muls in the tested loops were not present as softcalls in `lcs_fold_region`.
+
+## `lcs_scan_body`
+
+- hash: abe90a35d0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans `[start_idx, end_idx]` to reject unsupported opcodes, unmodelled barrel shifts, global/llocal/address-taken-VAR accesses, and non-VAR/TEMP destinations, while computing `max_var`, `max_tmp`, and `written_var_bitmap`.
+
+**Needs.**
+1. Every non-NOP opcode in `[start_idx, end_idx]` is handled by `lcs_exec`, and every barrel-shifted op is one `lcs_apply_barrel_shift` models (`ADD`/`SUB`/`AND`/`OR`/`XOR`/`CMP`, shift type 1..4).
+2. No operand accesses a `SYMREF` or `LLOCAL`, and any `is_local && !is_lval` source is only on `ASSIGN`/`LOAD`/`LEA`/`ADD`/`SUB` (never on dest).
+3. Every `VAR` accessed (directly or via `STORE *(VAR_p)`) is not address-taken (`addrtaken`) and not `_Complex`, so its value cannot be aliased or modified outside `LcsState`.
+4. Any non-VAR/non-TEMP dest (e.g. `PARAM` pointer store) is rejected or fails cleanly in `lcs_exec`.
+5. Every written `VAR` has its bit recorded in `written_var_bitmap` (`pos < written_var_bitmap_bytes * 8`), and `max_var`/`max_tmp` bound all accessed VAR/TEMP positions.
+
+**Checked by.**
+1. Lines 988-990 (`lcs_op_supported`) and 994-1007 (`tcc_ir_barrel_shift_at`).
+2. Lines 1017-1020 (dest) and 1063-1072 (src1/src2).
+3. Lines 1035, 1082 (`li && (li->addrtaken || li->is_complex)`), EXCEPT line 1032 skips this check when `store_through_vreg` is 1 (`STORE` via non-local vreg dest): NOTHING stops `STORE *(VAR_p)` on an address-taken pointer `p` whose `src` wasn't loaded via a separate `ASSIGN` (when `p` is loaded via `ASSIGN T <- Vp`, line 1082 catches `Vp` on the `ASSIGN`).
+4. NOTHING on line 1045: `else if (!store_through_vreg) return 0;` leaves `STORE *(PARAM_p)` accepted by `lcs_scan_body` (against its comment on line 1047), though `lcs_exec:625` bails when `slot == NULL`.
+5. Lines 1031, 1037-1038, 1043, 1080, 1090; `const_sim.c: lcs_fold_region` (1733-1755) sizes `written_bitmap` from `outer_max_var`.
+
+**Tried.**  `out/p02_lcs_softcall_all.c` (`same`), `out/p03_lcs_scan_store_addrtaken_ptr.c` (`same`: frontend emitted `T3 <-- V2 [ASSIGN]` before `STORE`, caught by line 1082), `out/p04_lcs_scan_coverage.c` (`same`), `out/p17_lcs_64bit_and_barrel.c` (`same`, 59/74 lines including barrel shifts), `out/p20_relayout_end_label.c` with `TCC_DISABLE_PASS=loop_relayout` (`same`).
+
+**Open.**  Pre-loop entry state soundness (`lcs_init_var_state`) has open reports `lcs-entry-state-ignores-switch-and-asm-goto-edges.md`, `lcs-preloop-store-to-var-keeps-old-constant.md`, `lcs-preloop-store-through-pointer-sets-pointer-slot.md`, and `lcs-entry-state-ignores-cycle-around-loop.md`.

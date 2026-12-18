@@ -255,3 +255,35 @@
 3. Not run: regions of different origin within 8 MB (needs a custom linker script; one try of -T under the judge failed for the missing harness symbols).
 
 **Open.**  Condition 2 on a region larger than 16 MB, or two regions closer than 8 MB that each hold sections far apart, is not tried. Lines 992, 1008, 1011, 1017 never ran. Only one linker script (the harness one) was available.
+
+## `arm_add_hot_text_veneers`
+
+- hash: 11aaf738f3
+- status: draft
+- report: range-veneer-drops-branch-addend.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  When linking with `--hot-text`, redirects cross-boundary Thumb `BL`/`B.W` relocations in `.text` through 20-byte IP-relative veneers placed on the caller's side and rejects non-branch PC-relative relocations that cross the hot-block boundary.
+
+**Needs.**
+1. No-op when `--hot-text` produced no hot block (`!s1->hot_text_end`), and pre-allocated `.text` space covers all emitted veneers and 2-byte alignment padding.
+2. Cross-boundary classification (`hot_text_branch_side` / `hot_text_in_block`) uses the un-veneered hot block end (`block_end`) even after `side == 1` veneers extend `s1->hot_text_end`.
+3. Every `sym_index` read from `.rel.text` is within initial `1 .. nb_syms - 1`, and pointers into `sr->data` and `symtab_section->data` remain valid across `put_veneer_reloc` and `set_elf_sym`.
+4. Non-branch PC-relative relocations (`hot_text_pc_relative`) crossing between the hot block and outside are diagnosed with `tcc_error_noabort`.
+5. Redirected `R_ARM_THM_PC22` / `R_ARM_THM_JUMP24` branches have plain PC-bias addend (`-4`, no `sym + N` offset) so jumping to the veneer lands at offset 0 of the veneer.
+6. A global veneer symbol name `__tcc_hot_veneer_%d` does not collide with an existing non-undefined global symbol.
+7. Caller sites preserve `R9` (GOT base) and allow `IP` (`R12`) clobbering per AAPCS.
+
+**Checked by.**
+1. `arm-link.c:829` (`if (!s1->hot_text_end) return;`) and `tccelf_output.c:1110` (`arm_hot_text_veneer_bytes(s1) + 8`).
+2. `arm-link.c:827,850,858,862,880-881` (saves `block_end`, temporarily restores `s1->hot_text_end = block_end` during classification, advances `s1->hot_text_end` after `side == 1`).
+3. `arm-link.c:843,846,876` and `put_veneer_reloc` (`arm-link.c:805-820`, writes veneer relocs into separate `.rel.text.veneers` section so `sr` does not grow; `symtab` and `rel` reloaded after `set_elf_sym`).
+4. `arm-link.c:851-860` (`hot_text_pc_relative(type)`).
+5. NOTHING (retargets `rel->r_info = ELFW(R_INFO)(veneer_of[sym_index], type)` at line 878 leaving the instruction's implicit addend intact; same gap as `range-veneer-drops-branch-addend.md` line 61).
+6. NOTHING (`set_elf_sym` at lines 874-875 with `STV_HIDDEN` ignores a duplicate if `__tcc_hot_veneer_%d` already exists; `__tcc_*` is reserved namespace).
+7. `tccelf_output.c:922-923` (`--hot-text` enabled only when `s1->text_and_data_separation` is set, reserving `R9` as GOT base).
+
+**Tried.**  All 18 judged programs in `out/` ran lines 823-830 (early return when `!s1->hot_text_end`), because `judge` builds single-file bare-metal ELFs with `-fno-pic -mno-sb-relative-got` (and its flag whitelist rejects `-mpic-data-is-text-relative` and `--hot-text=FILE`).
+
+**Open.**  Lines 831-884 (veneer emission, `R_ARM_YASOS_HOT_VENEER` relocation, `hot_text_pc_relative` cross-boundary check, `=name` flash-copy exemption, and YAFF/GOT slot runtime execution) are unexercised under `judge` and require YasOS `-mpic-data-is-text-relative -ffunction-sections -Wl,--hot-text=FILE` plus the YasOS loader.

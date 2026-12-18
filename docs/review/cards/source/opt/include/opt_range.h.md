@@ -31,3 +31,31 @@
 4, 5, 6: not tried separately.
 
 **Open.**  Callers ptr_store_dse.c:345 and xform.c:40 not tested for the same missing-direct-write hazard (xform.c's ir_xform_same_block users, const_local_table's JOIN-only query not attacked). Only one program-batch run (4 programs in out/sb1.c plus the minimized one).
+
+## `ir_range_safe_except`
+
+- hash: 858fa4db15
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 iff `ir_range_first_hazard_except(ir, lo, hi, mask, except) < 0`: no instruction strictly between `lo` and `hi` carries a hazard in `mask` (with opcode hazards ignored for ops in `except` while instruction-level hazards still apply), and if `IR_HZ_JOIN_END` is in `mask` and `hi > lo`, `hi` is not a jump target; returns 0 on hazard or inverted range (`hi < lo` when `lo >= 0`).
+
+**Needs.**
+1. `ir != NULL` and `0 <= lo < ir->next_instruction_index`, `0 <= hi < ir->next_instruction_index` (if `lo < 0` and `hi < lo`, `range.c:67-68` returns `lo < 0`, making `ir_range_safe_except` return 1).
+2. Every `q->op` in `(lo, hi)` is `< TCCIR_OP_COUNT` and `< 128` (since `IROpSet` holds `uint64_t w[2]` in `op_props.h:89`).
+3. Callers check `lo` itself when `lo` can carry a hazard, and check `hi` when `hi` can carry non-join hazards or when `hi == lo` (`range.c:69-75` scans `(lo, hi)` only and checks `IR_HZ_JOIN_END` at `hi` only when `hi > lo`).
+4. Callers only clear genuinely harmless bits from `IR_HZ_ALL` or place genuinely harmless ops in `except` (all three callers — `xform.c: ir_xform_same_block`, `umaal_fusion.c: umaal_straight`, `cmp_expr_fold.c: cef_memory_stable_between` — carry explicit `IR_LEGACY_GAP_HZ` / `IR_LEGACY_GAP_OPS` exclusions and inverted-range shortcuts).
+
+**Checked by.**
+1. NOTHING in `opt_range.h` or `range.c`; relies on valid indices from callers.
+2. `tccir.h:286` (`TCCIR_OP_COUNT` < 128) and `op_props.h:89`.
+3. Caller-side (`umaal_fusion.c:99` checks `from` with `IR_HZ_FROM_OP`; `range.c:69-75` enforces `(lo, hi)` and `hi > lo`).
+4. NOTHING in `ir_range_safe_except`; open caller gap reports exist for `cmp_expr_fold.c` (`IR_HZ_JOIN_END`, `IR_HZ_NONLOCAL`) and `ir_xform_same_block` (`IR_HZ_JOIN`, `IR_HZ_ASM`, `IR_HZ_NONLOCAL`).
+
+**Tried.**
+- `out/test_xform_reads_mem.c`, `out/test_du_collision.c`, `out/test_deref_shl_redef_min.c`, `out/test_umaal_asmgoto.c`, `out/test_cef_volatile.c` (2/2 lines ran; `test_deref_shl_redef_min.c` hit via `ir_xform_same_block` -> `ir_gen_deref_indexed_fusion` missing index redefinition check).
+
+**Open.**
+- The `IR_LEGACY_GAP_HZ` / `IR_LEGACY_GAP_OPS` exclusions in the three callers (`xform.c`, `umaal_fusion.c`, `cmp_expr_fold.c`).

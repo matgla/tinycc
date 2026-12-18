@@ -55,3 +55,27 @@
 - verified: Claude Opus 5.5, 2026-12-03: the report is right and reproduces (3 at -O1, -O2, -Os). Under 4 the guard for a
   block-scope `extern` was wrong: no `Sym` merge while `c <= 0`. That is a bug in plain C, found in `dce_dead_global_stores`.
   Under 6 SELECT was not named. Condition 2 (`_Complex`) and x86_64 stay open.
+
+## `gsd_read_reset`
+
+- hash: fd6f3c2476
+- status: draft
+- report: global-store-dse-ignores-alias-symbol.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Kills pending global stores in `pend` that an lvalue operand `op` may read: matching symbol entries for a symref, none for a stack slot, and all pending stores for any other dereference.
+
+**Needs.**
+1. Non-lvalue operands return immediately; unknown/pointer dereferences reset `*np = 0`.
+2. Stack slot operands (`STACKOFF`, `is_local`, `is_llocal`) cannot alias global symbols (note `irop_is_llocal` is `IROP_W_IS_NONE`).
+3. A symref read kills pending stores of `ref->sym` and every symbol aliasing the same object (`__attribute__((alias))` or `__asm__` label).
+
+**Checked by.**
+1. `global_store_dse.c:24-25, 42`.
+2. `global_store_dse.c:40-41`.
+3. `global_store_dse.c:26-39`: checks `pend[k].sym == ref->sym`, which misses symbol aliases (`global-store-dse-ignores-alias-symbol.md`).
+
+**Tried.**  `out/gsd_cover.c` (`same`, 12/16 lines). Did not re-test open report `global-store-dse-ignores-alias-symbol.md`.
+
+**Open.**  `global-store-dse-ignores-alias-symbol.md`.

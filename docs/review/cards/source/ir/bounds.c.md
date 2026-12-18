@@ -1356,3 +1356,165 @@ Union of coverage: every line of the function ran (1625 and 1706-1708 in p2, 162
 - 7: out/p2.c f1-f3 (p + (k&3), p - m>>14, p[-i] loops): same.
 
 **Open.**  ZEXT (880-896) and the LEA case (878) never ran in any program (casts to unsigned char/short, params of those types; IR apparently uses other ops). Not reached either: 913-914 (default), 921-923 and 927-929 only partly, 950/954/958-960 (SHL/SAR/SHR with a non-constant count), 969-996 partly (UDIV, DIV with k<0), 1001-1008 (IMOD with negative divisor), 1013. So conditions 5 and the negative branches of 4 are reasoned only. Condition 6 is a suspected unsoundness for pointer-as-integer arithmetic that I could not turn into a valid program with a definite wrong warning (it needs address-dependent values).
+
+## `ab_slice`
+
+- hash: 07c61fd444
+- status: draft
+- report: bounds-slice-8-pass-limit-drops-chain.md, bounds-slice-misses-unrelated-guard-false-positive.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Populates `c->map` with every followable vreg on which array subscripts, pointer dereferences, deallocators, related branch conditions, and loop-with-site conditions depend.
+
+**Needs.**
+1. Every seed vreg (`frees`, `sites`, and `derefs` when `ir->ab_on`) is followed unless address-taken or past `AB_MAX_TRACK`.
+2. Every backward dependency chain from a followed vreg through defining instructions reaches its inputs without dropping due to pass-count or ordering limits.
+3. For `!ir->ab_on` (`-Wuse-after-free` alone), every forward copy / `LOAD` / `STORE` / `ADD` / `SUB` from a followed pointer is also followed.
+4. Every branch condition operand that can prune an infeasible path reaching a site/deref/free (including guards on unrelated variables) is followed so `ab_narrow` can detect contradictory conditions.
+5. `c->nt` stays within `AB_MAX_TRACK` and `rel` stays within `[TCCIR_VREG_TYPE_VAR..TCCIR_VREG_TYPE_PARAM]`.
+
+**Checked by.**
+1. `bounds.c:485-495` and `ab_follow` (`bounds.c:387-397`).
+2. NOTHING — `bounds.c:496` stops after `pass < 8` forward scans (`b3_slice_chain9.c` -> `o0`).
+3. `bounds.c:523-526` (forward propagation on `ASSIGN`/`LOAD`/`STORE`/`ADD`/`SUB`).
+4. NOTHING — `bounds.c:541-548` skips branch operands when neither loop-with-site nor `ab_related` holds (`b4_slice_unrelated_guard.c` -> `o0`).
+5. `bounds.c:393` (`c->nt >= AB_MAX_TRACK`) and `bounds.c:482,509` (`ab_followable`).
+
+**Tried.**  `b9_uaf_only.c` (`same`, 52/55 lines) exercised UAF-only forward slicing; `b7_loop_uaf.c` (`same`, 51/55 lines) exercised loop conditions and deref slicing; `b3_slice_chain9.c` (`o0`) broke (2); `b4_slice_unrelated_guard.c` (`o0`) broke (4).
+
+**Open.**  `AB_MAX_TRACK == 128` cap silently stops following extra vregs in large functions.
+
+## `ab_instr`
+
+- hash: eacdd3e1ab
+- status: draft
+- report: bounds-eval-pointer-bitwise-uses-offset.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Updates `c->cur[s]` for the vreg defined by instruction `i`, computing intervals, pointer object/remaining-byte bounds, `.wide`, `.var`, and `.freed`.
+
+**Needs.**
+1. Inlined (`c->inl[i]`) and non-32-bit-int (`!ab_int_op(d)`) destinations become `AB_TOP`.
+2. In `!ir->ab_on` mode, `.freed` propagates only through `ASSIGN`/`LOAD`/`STORE`/`ADD`/`SUB`.
+3. Non-pointer-preserving ops clear `obj`, `rlo`, `rhi` AND must not evaluate pointer operands' object-relative offsets as integer addresses in `ab_eval`.
+4. Narrow integer types (`int8`/`uint8`/`int16`/`uint16`) clamp/reset out-of-range intervals to `ab_type_range(d)`.
+5. `.wide` propagates from inputs and `c->cur[c->nt].lo`; `.var` is set for `VAR`/`PARAM` pointers; `.freed` propagates through pointer copies and `ADD`/`SUB` and clears on redefinition by other ops.
+
+**Checked by.**
+1. `bounds.c:1036-1037`.
+2. `bounds.c:1038-1050`.
+3. Partial: `bounds.c:1057-1059` clears `obj`/`rlo`/`rhi` after `ab_eval`, but NOTHING in `ab_eval` (`bounds.c:883,935`) checks `a.obj || b.obj` for `ZEXT`/`MUL`/`SHL`/`SAR`/`SHR`/`AND`/`OR`/`XOR`/`DIV`/`UDIV`/`IMOD`/`UMOD` (`b1_ptr_bitwise.c` -> `o0`).
+4. `bounds.c:1061-1063`.
+5. `bounds.c:1066-1086`.
+
+**Tried.**  `b6_dreport_variants.c` (`same`, 37/47 lines) and `b7_loop_uaf.c` (`same`, 35/47 lines) exercised alloc, pointer arithmetic, type range, `.var`, `.wide`, and `.freed`; `b1_ptr_bitwise.c` (`o0`) broke (3).
+
+**Open.**  None beyond `bounds-eval-pointer-bitwise-uses-offset.md`.
+
+## `ab_constrain`
+
+- hash: 8af4c1727d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Narrows intervals `*x` and `*y` under `x COND y` and returns `0` iff the condition is proven infeasible.
+
+**Needs.**
+1. Signed `<`, `<=`, `>`, `>=` avoid 32-bit overflow when subtracting/adding 1 (`INT32_MIN`/`INT32_MAX` boundaries).
+2. Unsigned `<`, `<=`, `>`, `>=` handle negative signed-32 representations (`>= 0x80000000u`) soundly without wrapping or false infeasibility.
+3. `==` intersects `[lo, hi]` and synchronizes both operands; `!=` trims singleton endpoints without underflow/overflow.
+4. `x->lo <= x->hi && y->lo <= y->hi` decides feasibility.
+
+**Checked by.**
+1. `bounds.c:1113-1118` (uses `int64_t` and checks `y->hi == INT32_MIN || x->lo == INT32_MAX`).
+2. `bounds.c:1095-1111` (delegates to signed when same-sign; clamps `x` to `[0, y->hi - !eq]` when `y->lo >= 0`; leaves cross-sign `y` conservative).
+3. `bounds.c:1130-1150`.
+4. `bounds.c:1152`.
+
+**Tried.**  `b10_loop_coverage.c` (`same`, 34/54 lines) and `b7_loop_uaf.c` (`same`, 33/54 lines); `b8_constrain_unsigned.c` (`o0`) confirmed unsigned wrap-around `u >= 4u && u <= 5u` safely stays `[0, 5]` (conservative, no false positive); `b5_constrain_eq.c` (`o0`) showed `ab_narrow` does not track `a + 4` literal stackoff in `CMP`.
+
+**Open.**  In `TOK_EQ` (`bounds.c:1135`), `*y = *x` copies `.var`/`.wide`/`.freed`/`.rlo`/`.rhi` asymmetrically when two same-object pointers are compared (`a + 4 == q` vs `q == a + 4`), though `ab_narrow` currently ignores `Addr[StackLoc]` in `CMP` so `.var` mismatch is masked.
+
+## `ab_block`
+
+- hash: a664155d72
+- status: draft
+- report: bounds-block-wide-branch-join-silences-rest.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Abstractly executes checks, frees, instructions, and edge narrowing/propagation for basic block `b`.
+
+**Needs.**
+1. Budget guard (`AB_BUDGET`) sets `c->abort` to bound compile time.
+2. Sites, derefs, and frees at instruction `i` run before instruction `i`'s state update (`ab_instr`).
+3. `JUMPIF` narrows `tmp` and `tmp2` with `cond` and `ab_negate(cond)` and only propagates feasible edges.
+4. When a branch condition is `.wide`, only paths that may not execute get `nt.lo = 1`, and post-branch merge blocks reachable unconditionally must not stay marked `nt.lo = 1`.
+5. `noreturn` / `TRAP` (`tcc_ir_cfg_instr_ends_flow`) outside inlined bodies marks enclosing active loops `has_exit = 1`.
+
+**Checked by.**
+1. `bounds.c:1396-1400`.
+2. `bounds.c:1402-1413`.
+3. `bounds.c:1421-1448`.
+4. NOTHING — `bounds.c:1437-1444` sets `nt.lo = 1` on both `tmp` and `tmp2` (outside loop exits), which `ab_hull` keeps `1` at the join block (`b2_wide_cond_join.c` -> `o0`).
+5. `bounds.c:1452-1459`.
+
+**Tried.**  `b10_loop_coverage.c` (`same`, 42/51 lines) and `b7_loop_uaf.c` (`same`, 38/51 lines) exercised `JUMPIF`, `JUMP`, `RETURNVALUE`, `noreturn`, and `ab_cond_wide`; `b2_wide_cond_join.c` (`o0`) broke (4).
+
+**Open.**  None beyond `bounds-block-wide-branch-join-silences-rest.md`.
+
+## `ab_loop`
+
+- hash: 3fb49df31b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Analyzes natural loop `li` by unrolling up to `AB_UNROLL` definite iterations when `l->has_site`, then widening to a post-fixpoint, narrowing twice, marking `.wide`, and running one quiet pass to propagate loop exits.
+
+**Needs.**
+1. Unrolling stops immediately if `!l->back_reach` (loop terminated) or `l->has_exit` (uncertain exit reached) or `c->abort`.
+2. Widening/narrowing disables checking (`c->checking = 0, c->uaf_ok = 0, l->quiet = 1`) and terminates via `ab_widen_lo`/`ab_widen_hi` and `ab_leq`.
+3. Any slot whose `[lo, hi]` or `[rlo, rhi]` grew during widening/narrowing is marked `.wide = 1` before the final exit-propagating pass.
+4. `c->uaf_ok` and `c->checking` are restored around the final pass (`c->uaf_ok` restored before final pass, `c->checking` after) and `c->act` / `l->active` / `l->back` are cleaned up on all exit paths.
+
+**Checked by.**
+1. `bounds.c:1517-1528`.
+2. `bounds.c:1532-1579`, `ab_widen_lo`/`ab_widen_hi` (`bounds.c:1241-1249`), `ab_leq` (`bounds.c:1494-1501`).
+3. `bounds.c:1581-1583`.
+4. `bounds.c:1584-1599`.
+
+**Tried.**  `b10_loop_coverage.c` (`same`, 67/76 lines) exercised definite unrolling, `has_exit` break, widening/narrowing, `.wide` marking, and negative induction variable widening; `b7_loop_uaf.c` (`same`, 25/76 lines) exercised definite-trip UAF inside a loop.
+
+**Open.**  Widening/narrowing loops (`bounds.c:1546-1578`) do not merge `nh[s].wide` or `nh[s].var` into `h[s]`, though `VARS`/`PARAMS` get `.var = 1` in `ab_instr` and changed ranges get `.wide = 1` at line 1582.
+
+## `ab_dreport`
+
+- hash: 18c7ac17e1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Formats and emits `-Warray-bounds` diagnostics and declaration/allocation/offset notes for every out-of-bounds pointer dereference recorded in `c->dhits`.
+
+**Needs.**
+1. Skips entries with `!h->side`; `d->width` is non-zero before `% w` and `/ w`.
+2. Distinguishes `AB_OBJ_FRAME`, `AB_OBJ_GLOBAL`, and `AB_OBJ_ALLOC` (checking `o->slo <= o->shi`), plus unknown/merged objects (`o == NULL` or `h->obj <= 0`).
+3. Uses byte-offset phrasing when unaligned or `h->partial` is set, and array-subscript phrasing when aligned and `!h->partial`.
+4. Emits matching declaration/allocation note and subscript/offset range note.
+
+**Checked by.**
+1. `bounds.c:1915-1918`, guaranteed `w > 0` by `ab_collect_derefs` (`bounds.c:1787`).
+2. `bounds.c:1919-1945`.
+3. `bounds.c:1916,1941-1966`.
+4. `bounds.c:1967-1980`.
+
+**Tried.**  `b6_dreport_variants.c` (`same`, 52/60 lines) exercised partial frame byte access, global array range, struct pointer subscript, and `malloc` size-range allocation notes.
+
+**Open.**  Nothing.

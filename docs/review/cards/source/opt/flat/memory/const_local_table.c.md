@@ -386,3 +386,21 @@ wrong code, but the probe is not side-effect free. STORE_POSTINC and other late-
 **Tried.**  3. p6.c, p7.c: loads folded, same output. No program reaches a non-TEMP load dest.
 
 **Open.**  A direct load into a VAR/lval dest with !has_addr: first loop returns -1 so the object is kept; not run (fold false).
+
+## `tcc_ir_opt_const_local_table_ex`
+
+- hash: e0d208597d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial pass wrapper that returns 0 when `clt_disabled()` is set and otherwise runs `tcc_ir_opt_const_local_table(ctx->ir)`.
+
+**Needs.**  None beyond the types (`ctx != NULL`).
+
+**Checked by.**  `const_local_table.c:798-800`.
+
+**Tried.**  Trivial (3/4 lines executed across all judged tests).
+
+**Open.**  Nothing.

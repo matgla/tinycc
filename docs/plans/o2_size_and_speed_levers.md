@@ -13,8 +13,7 @@ given in §1. No estimate is carried over from an earlier plan.
 
 Scope note: this plan is about **the quality of the code we emit**. The
 optimizer's own compile-time cost and structure are a separate track —
-see [opt_pass_dedup_and_perf.md](opt_pass_dedup_and_perf.md). Pass-migration
-status lives in [legacy_opt_porting_status.md](legacy_opt_porting_status.md).
+see [opt_pass_dedup_and_perf.md](opt_pass_dedup_and_perf.md).
 
 ---
 

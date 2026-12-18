@@ -122,29 +122,36 @@ for each declarator, rejecting invalid members.
 
 ## `find_field`
 
-- hash: 1babb43cd7
+- hash: 4721b87717
 - status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: ovr-find-field-anonymous-member-override-init.md, anon-union-designator-store-not-marked-union.md
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Returns the member Sym named v (descending into anonymous struct/union members) and its cumulative offset in *cumofs; a top-level call errors if the type is not a complete struct/union or the name is absent.
+**Says.**  Looks up member `v` in struct/union `type` (descending into anonymous struct/union members), storing its cumulative byte offset in `*cumofs` and setting `*via_anon_union = 1` when an anonymous union was traversed.
 
 **Needs.**
-1. top-level type is a struct/union before type->ref is read.
-2. v is an identifier token.
-3. the struct is complete (c >= 0) before members are walked.
-4. member list is loaded (sym_first), not the spilled sentinel.
-5. *cumofs is the sum of offsets along the anonymous-member chain.
-6. recursion only into anonymous members.
-7. the recursive call (SYM_FIELD set) skips the top-level checks and returns NULL on a miss.
+1. Top-level calls (`!(v & SYM_FIELD)`) reject non-struct/union types, non-identifier field tokens (`v < TOK_UIDENT`), and incomplete types after calling `yasc_tag_complete(type)`.
+2. Calls that already pass `v | SYM_FIELD` (`method.c:418`, `module.c:1882`, and recursive calls) guarantee `type` is `VT_STRUCT`, `type->ref` is non-NULL, and `v` is a valid field token.
+3. Member iteration starts with `sym_first(s)` and sets `*cumofs = s->c` on match, adding `s->c` on return from each enclosing anonymous member.
+4. `*via_anon_union` is set to `1` whenever the path passes through an anonymous union member (`IS_UNION(s->type.t)`), and callers that need union alias/override tracking initialize it and pass non-NULL (and handle multi-level union paths).
+5. Top-level calls error with `"field not found: %s"` if absent; `SYM_FIELD`-tagged calls return `NULL`.
 
 **Checked by.**
-1. line 31. 2. line 33. 3. lines 35-38 (yasc_tag_complete may substitute the complete type). 4. line 42. 5. lines 47, 56. 6. line 50. 7. lines 28, 61, 63 (s is NULL at loop end).
+1. Lines 34-45.
+2. Lines 34, 46-48; callers `method.c:415-418` (`t.ref = tag`), `module.c:1882` (checks `(t->t & VT_BTYPE) != VT_STRUCT || !t->ref || tok < TOK_UIDENT`), and recursive line 59.
+3. Lines 48-67.
+4. Lines 63-64; `unary.c:883-884` initializes `via_anon_union = 0` and passes `&via_anon_union`. NOTHING for `ovr_find_field` (`initializer.c:732` passes `NULL` and uses `*cumofs ? NULL : type` — known open bugs `ovr-find-field-anonymous-member-override-init.md` and `anon-union-designator-store-not-marked-union.md`).
+5. Lines 69-71.
 
-**Tried.**  Anonymous nesting, a miss in one anonymous member then a hit later, incomplete type: by reading. out/v1.c (verifier: nested anonymous struct/union members, a member struct, offsetof): same, 20 of 25 lines (not 32-38, 62: the error paths). No NOTHING.
+**Tried.**
+- `out/t_field.c` (`same`, 22/27 lines): nested anonymous structs and anonymous unions inside a struct/union, member offsets, and union type-punning access.
+- `out/t_field_notfound.c` (`same`, 17/27 lines): missing field error (line 70).
+- `out/t_field_inc.c` (`same`, 8/27 lines): incomplete struct dereference (lines 41-44).
+- `out/t_field_err1.c` (`missed`, 4/27 lines) and `out/t_field_err2.c` (`missed`, 5/27 lines): non-struct base (line 38) and non-identifier field (line 40). Together, 27/27 lines ran.
 
-**Open.**  Callers' use of *cumofs after a NULL return (value then unspecified) not examined.
+**Open.**
+- Nothing.
 
 ## `check_fields`
 

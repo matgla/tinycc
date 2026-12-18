@@ -57,7 +57,7 @@ Judge verdict `o0` for all three. The higher levels were not compared: the value
 Pass: none (front end). `source/frontend/gen/decl/module.c`, `yasc_import_decl` 553-559 registers the plain names
 through `yasc_star_add` (3329) and `yasc_only_add` (3350), which fill `yasc_star_map` from exports in `m->own`; a
 module's constants are kept apart in `YascLoaded.cx` and are defined as macros under their plain name when the module
-is loaded (docs/yasc_modules.md, "A constexpr by its module's name"). Neither side compares the two, so the macro
+is loaded (docs/yasc/modules.md, "A constexpr by its module's name"). Neither side compares the two, so the macro
 expands before the symbol lookup that would have found `me`'s listed `LIMIT` (inference from the code and the output;
 not traced in a debugger).
 

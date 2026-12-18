@@ -1,4 +1,22 @@
 /*
+ * Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
+/*
  * -Wlifetime: yasc ownership flow, checked on the raw IR.
  *
  * The frontend records what the IR cannot say: which locals and parameters
@@ -142,7 +160,7 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   v->untracked = 0;
   v->implicit_view = 0;
   /* a pointer declared in regular C (no owned or view: yasc forbids that) is
-     unchecked: a view nothing is checked on (docs/yasc_modules.md, "Legacy
+     unchecked: a view nothing is checked on (docs/yasc/modules.md, "Legacy
      C"); without the mark (a unit with no yasc file), `view maybe` */
   if (q & YASC_UNCHECKED)
     q |= YASC_VIEW;

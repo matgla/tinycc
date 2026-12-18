@@ -4,7 +4,7 @@
 
 ## Summary
 A yasc default argument may be the address of a static function or object
-(docs/yasc_default_args.md). The default is evaluated once where it is written
+(docs/yasc/default_args.md). The default is evaluated once where it is written
 (yasc_default_param, under DATA_ONLY_WANTED) and copied into each call by
 yasc_default_push. Nothing marks the symbol as used, so the unused-static pruning
 (prune_unused_statics, -fdrop-unused-statics, on from -O1) finds no reference in any

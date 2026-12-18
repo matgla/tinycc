@@ -1,7 +1,7 @@
 /* yasc error_name(), <yasc.h>'s try_errno / try_neg, across two files: every
  * file records the error names it uses in the yasc_errname section, and the
  * file calling error_name also records the errno names its errno.h defines.
- * The records must survive --gc-sections.  docs/plans/yasc_errors.md. */
+ * The records must survive --gc-sections.  docs/yasc/errors.md. */
 #pragma yasc
 #include <errno.h>
 #include <stdio.h>

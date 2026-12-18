@@ -9,7 +9,7 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
-/* yasc_slices.c -- yasc's slices (docs/plans/yasc_slices.md).
+/* yasc_slices.c -- yasc's slices (docs/yasc/slices.md).
  *
  * `[]T` is a pointer and a length that go together: `s[i]` is checked
  * against `s.len` (a trap otherwise, at every -O; the optimizer drops the

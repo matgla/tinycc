@@ -192,27 +192,26 @@ its block.
 
 ## `ssa_store_slot_def_pos`
 
-- hash: 555429e894
+- hash: d1397764d7
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: Antigravity, 2026-12-18 (updated from GLM-5.4)
 - kind: fact
 
-**Says.**  Returns the VAR position of a STORE that fully redefines a local variable with a plain value (the renamer turns it into an ASSIGN with a fresh SSA name, and the def/live scans count it as a kill), else -1 and the STORE stays a memory write.
+**Says.**  Returns the VAR position of a STORE that fully redefines a local variable either with a plain value (turned into `ASSIGN` with a fresh SSA name) or with a memory read (`deref`/`StackLoc`/`SYMREF` with `is_lval || irop_is_local`, turned into `LOAD` with a fresh SSA name), else `-1` and the STORE stays a memory write. Handles 32/64-bit integer and scalar `FLOAT32`/`FLOAT64` slots (`!d.is_complex`), plus narrow `INT8`/`INT16` slots with immediate or matching-width/signedness load sources.
 
 **Needs.**
-1. The dest is a local var slot (is_local) of a VAR below `num_vars` (lines 99-104, 115).
-2. The store's width covers every read of the variable: `store_def_ok[pos] <= bytes` (line 118), where `store_def_ok` is `max_read` of `ssa_scan_var_global` (widest read, 0xFF sticky for a non-scalar access).
-3. A narrow (INT8/INT16) store counts only with an immediate source (lines 112-113), so the renamer can write the truncated constant (`ssa_narrow_store_imm`).
-4. The source is a value, not a load: VREG with !is_lval, IMM32, I64 (only for 8 bytes), SYMREF address with !is_lval (only for 4 bytes) (lines 125-128).
-5. The def scans (`ssa_scan_var_defs`, `ssa_scan_dominating_defs`, `ssa_compute_live_in`) and the renamer (`ssa_rename_block_instrs` 1106) get the **same answer** for the same instruction, so that every fresh name the renamer creates has a kill in `def_blocks` and a phi where names join.
-6. A store whose source is a memory read is left a memory write so DSE keeps the slot's init stores (comment 93-95).
+1. The dest is a local var slot (is_local) of a VAR below `num_vars`.
+2. The store's width covers every read of the variable: `store_def_ok[pos] <= bytes`, where `store_def_ok` is `max_read` of `ssa_scan_var_global` (widest read, 0xFF sticky for a non-scalar access).
+3. A narrow (`INT8`/`INT16`) store counts only with a plain `IMM32` source (truncated by `ssa_narrow_store_imm`) or a memory load of matching `btype` and `is_unsigned`.
+4. Memory-load sources match `load_mop` width/scalarness (`s.btype == d.btype` for `FLOAT32`/`FLOAT64`/`INT64`; `INT8`/`16`/`32` for `INT32`); plain value sources exclude `is_lval` memory operands.
+5. The def scans (`ssa_scan_var_defs`, `ssa_scan_dominating_defs`, `ssa_compute_live_in`) and the renamer (`ssa_rename_block_instrs`) get the same answer for the same instruction, so that every fresh name the renamer creates has a kill in `def_blocks` and a phi where names join.
 
-**Checked by.**  1: lines 99-104, 115; 2: line 118 (the contents of `store_def_ok`: `ssa_global_read_width`); 3: lines 112-113; 4: lines 125-128; 5: NOTHING; 6: lines 125-128 (a STACKOFF/symref/deref source is none of the four).
+**Checked by.**  1: `ssa.c:107-130`; 2: `ssa.c:132-133`; 3: `ssa.c:125-128`; 4: `ssa.c:134-157`; 5: shared helper between scans and `ssa_rename_block_instrs` (`ssa.c:1133-1149`).
 
-**Tried.**  p_slotcopy.c, p_sracopy.c, p_compact.c (STOREs to var/struct slots from temps, parameters and constants, read after a join and around a loop), p_single.c `inl` (an inlined `long long` parameter bound to a variable: INT64 path, line 111), p_promo.c. All "same". Not reached: line 100 (TCC_NO_STORE2ASSIGN), 113-116 (narrow immediate), 119 (a read wider than the store), 128 (symbol address store).
+**Tried.**  `test_ir_ssa.c` (`test_ssa_rename_slot_store_deref_to_load_and_float_to_assign`), `20080529-1`, `pr39228`, `384_fuzz_load_cse_barrel_shift_imm`, `bug_ssa_inline_narrow_load_sign`.
 
-**Open.**  Condition 5 has a hole on paper: the predicate reads the *current* src operand. At scan time a source that is a var slot (`STORE x <- [y]`, y a promoted variable) is "not a value" (in-place, no kill recorded, and `nonconst_def` set for x), but at rename time `y` has already been renamed to a TEMP (tag VREG), so the same STORE becomes an ASSIGN with a fresh name that no def scan recorded. Shape `x = 1; if (c) x = y; use x` would then read 1 on both paths. It is blocked today by `nonconst_def` unless x also has a non-store def or is an SRA field var (those are exempt from the store-only rule). No program produced a slot-source STORE before SSA (the frontend loads through a temp), so this is unconfirmed.
+**Open.**  See pre-existing note on `STORE x <- [y]` where `y` is a promoted VAR renamed earlier by `ssa_rename_block_instrs`.
 
 ## `ssa_mark_addrtaken`
 
@@ -689,10 +688,10 @@ duplicated pair was searched for exhaustively. Lines 1152, 1159, 1163 never ran.
 
 ## `ssa_rename_block_instrs`
 
-- hash: a8cc487cfe
+- hash: 77fd2ab2bc
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Antigravity, 2026-12-18 (updated from Sonnet 5.5)
 - kind: rewrites
 
 **Says.**  Rewrites one block so that every operand naming a promoted VAR names its current SSA TEMP, and every covering or non-STORE definition of such a VAR pushes a fresh TEMP.
@@ -719,7 +718,7 @@ duplicated pair was searched for exhaustively. Lines 1152, 1159, 1163 never ran.
 7. NOTHING in this function.
 8. NOTHING for the value_def, non-global, single-block and multi_block_def rules of ssa_var_promotable; off_mixed is tested only by the dom_def, store-only (const/SRA) and prom_single rules.
 9. NOTHING.
-10. Lines 1110-1113, ssa_narrow_store_imm; ssa.c:112-113 requires an IMM32 source.
+10. `ssa.c:1137-1146` rewrites memory-read sources (`s.is_lval || irop_is_local(s)`) to `TCCIR_OP_LOAD` and plain values to `TCCIR_OP_ASSIGN` (with `ssa_narrow_store_imm` for `INT8`/`INT16` immediates).
 
 **Tried.**
 - 5: out/o.c IR dump (-O2): the front end copies the pointer to a TEMP before each deref write; no VAR-deref dest on a non-STORE op seen in the dumps. o.c was only dumped.
@@ -913,3 +912,79 @@ function has IJUMP, SETJMP, NL_SETJMP or asm goto).
 - 6: out/b2.c MLA-shaped `a*b+c`, same.
 
 **Open.**  Weak: the code ran (42 of 47 lines in each program; not run: 1355, 1364, 1378-1380, the error paths), but no program differed, so only "attacked, not found". Not tried: unreachable-block shapes with dead code after return, VLAs, nested functions with var compaction, -g, allocation-failure paths, huge functions (compact_temps map sizes), x86_64 mode. 9 programs of 40 used (7 files).
+
+## `ssa_scan_var_defs`
+
+- hash: 51768f5c99
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans instructions and variable live intervals to populate `SSAVarInfo` bitsets (`addrtaken`, `def_blocks`, `multi_block_def`, `def_outside_entry`, `nonstore_def`, `nonconst_def`, `value_def`, `off_mixed`, `var_btype`) for SSA promotion and phi placement.
+
+**Needs.**
+1. `num_vars > 0` and `has_def` allocation succeeds.
+2. Every `LEA` (source), `ASM_INPUT` (source), and `ASM_OUTPUT` (dest) on a `VAR` marks `addrtaken`; `LEA`'s `dest` still records a covering definition, while `ASM_*` skip def recording.
+3. Ops with `has_dest` that do not define a fresh SSA name (`STORE_INDEXED`, `STORE_POSTINC`, `FUNCPARAMVAL`, `FUNCPARAMVOID`, and `STORE` failing `ssa_store_slot_def_pos`) are excluded from `def_blocks` (agreeing with `ssa_compute_live_in` and `ssa_rename_block_instrs`) and mark `nonconst_def`.
+4. `LOAD_POSTINC` (if ever present before SSA) writing back `src1` is not a `VAR`.
+5. `var_btype` (which omits `is_complex`) matches all covering defs of the promoted `VAR`.
+6. Uninitialized `VAR`s (`!has_def`) mark `nonconst_def`; any `STACKOFF` operand with `imm32 != original_offset` (in slots `0..2`) marks `off_mixed`; `intervals[v].addrtaken` and `is_volatile` mark `addrtaken`.
+
+**Checked by.**
+1. `ssa.c:tcc_ir_ssa_construct`: 869; `ssa_scan_var_defs`: 176-177.
+2. `ssa.c:ssa_mark_addrtaken`: 135-151; `ssa_scan_var_defs`: 190-192.
+3. `ssa.c`: 196-214 (mirrors `ssa_compute_live_in`: 620-630 and `ssa_rename_block_instrs`: 1105-1127).
+4. NOTHING in `ssa_scan_var_defs` (`LOAD_POSTINC` is only created post-SSA).
+5. NOTHING for multi-btype defs or `is_complex` in `ssa_scan_var_defs`: 241-242.
+6. `ssa.c`: 246-285; NOTHING for slot 3 (`IROP_A_SLOT3`) in lines 257-271.
+
+**Tried.**  `out/p12_ssa_var_defs_dom.c`, `out/p17_ssa_edges.c`, `out/p21_ssa_asm_narrow.c`, `out/p24_ssa_var_more.c`, `out/p32_ke_unused_branches.c`, `out/p38_ssa_dom_only.c` all judged `same` (70/83 lines ran).
+
+**Open.**  Lines 198-202 (`FUNCPARAMVAL`/`STORE_INDEXED`/`STORE_POSTINC` on a `VAR`), 211-212, 268-270 (`off_mixed`), and 284 were not reached in `DIR/judge` coverage.
+
+## `ssa_scan_dominating_defs`
+
+- hash: 410c3dae2a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Sets `info->dom_def` for local `VAR`s written by exactly one clean definition (`def_at[v] >= 0`) that dominates every read of that `VAR`.
+
+**Needs.**
+1. Any non-clean or multiple write (`LOAD_POSTINC` `src1` write-back, `STORE_POSTINC`, `STORE` failing `ssa_store_slot_def_pos`, or >1 def) sets `def_at[v] = -2`, while `STORE_INDEXED` and `!irop_is_local(d)` `STORE`s are treated as reads, not definitions.
+2. Every read of a `VAR` (`src1`, `src2`, slot 3 for MAC/`LOAD_INDEXED`/`STORE_INDEXED`/`SELECT`, and any non-defining `dest`) is checked for dominance by `def_at[v]` (`db == ub ? d < i : tcc_ir_cfg_dominates(cfg, db, ub)`).
+3. Unreachable read blocks (`ub < 0` or `dom_tin[ub] < 0`) must fail dominance (`ok == 0`).
+4. `VAR`s marked `addrtaken` (`LEA`, `ASM_*`, `is_volatile`) or `off_mixed` are rejected by caller `ssa_var_promotable`.
+
+**Checked by.**
+1. `ssa.c`: 315-337.
+2. `ssa.c`: 338-363.
+3. `cfg.c:tcc_ir_cfg_dominates`: 627-644 (`dom_tin[ub] < 0` returns 0).
+4. `ssa.c:ssa_var_promotable`: 703, 706.
+
+**Tried.**  `out/p07_ke_ops.c`, `out/p11_ke_switch_narrow.c`, `out/p17_ssa_edges.c`, `out/p38_ssa_dom_only.c` all judged `same` (48/52 lines ran).
+
+**Open.**  Lines 316 (`LOAD_POSTINC`), 323 (`STORE` through `!irop_is_local` `VAR`), 332 (`NOP`), and 362 (`!ok` dominance rejection) were not reached in `DIR/judge` coverage.
+
+## `tcc_ir_ssa_promote_multidef`
+
+- hash: 7c3ac8b480
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-18
+- kind: rewrites
+
+**Says.**  Builds a fresh CFG and promotes any temporary (`TEMP`) defined in multiple places to a local variable (`VAR`) via `ssa_promote_multidef_temps_to_vars`.
+
+**Needs.**
+1. CFG accurately captures all blocks and control-flow edges of `ir`.
+
+**Checked by.**
+1. `ssa.c:1603-1607`: calls `tcc_ir_cfg_build(ir)` and frees `cfg` after promotion.
+
+**Tried.**  Exercised via `tcc_ir_ssa_deconstruct` in `run_early_ssa_stage` across the IR suite and fuzz seeds `0-2000`.
+
+**Open.**  Nothing.

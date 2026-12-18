@@ -369,7 +369,6 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/scalar/bool.c",
     "source/opt/flat/scalar/branch.c",
     "source/opt/flat/scalar/call_result.c",
-    "source/opt/flat/scalar/cmp_expr_fold.c",
     "source/opt/flat/scalar/cmp_field_fuse.c",
     "source/opt/flat/scalar/const_aggregate.c",
     "source/opt/flat/scalar/const_call_fold.c",
@@ -389,7 +388,6 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/scalar/symref_const_prop.c",
     "source/opt/flat/scalar/value_tracking.c",
     "source/opt/flat/scalar/var_tmp_fwd.c",
-    "source/opt/flat/scalar/inline_param_copy.c",
     "source/opt/flat/scalar/var_to_tmp.c",
     # source/opt/ra/
     "source/opt/ra/branch_thread.c",

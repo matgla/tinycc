@@ -23,3 +23,4 @@
 #undef RA_DEADCOPY_MARK
 #undef UF_FIND
 #undef VIDX
+#undef VREMAP

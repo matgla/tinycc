@@ -2,10 +2,10 @@
 
 ## `gen_function_body`
 
-- hash: e292e8ae27
+- hash: a302eb07ea
 - status: draft
 - report: select-equal-slot-arms-drops-second-it-load.md, vla-pointer-param-row-size-slot-never-written.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10; updated by Antigravity, 2026-12-18
 - kind: rewrites
 
 **Says.**  Compiles one parsed function: runs the IR passes, regalloc and codegen, then publishes inlining class, purity, constant-result and zero-extension facts about it, folds identical bodies (ICF), patches label differences, and tears down per-function state.
@@ -731,3 +731,33 @@ purpose? Not looked at.
 **Tried.**  out/a2.c (side-effecting bounds in `int a[side(n)]` and `int b[m][side(m)]`) printed the same as hosts for those; out/a5.c an erroring function with a VLA parameter: same.
 
 **Open.**  Lines 2158, 2174, 2181 and the sanitizer paths were not reached by a clean run.
+
+## `gen_function_recovered`
+
+- hash: 80ac3fc662
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Restores frontend/compiler state after an error outside `gen_body_recovering`, and either skips past `}` or re-parses the body in check-only mode without setup.
+
+**Needs.**
+1. `s1->check_only` balances back to what `recover_restore` restored, and nothing emitted during recovery reaches the object.
+2. All `local_stack` entries, `global_label_stack` entries (marking unresolved `LABEL_FORWARD` as `LABEL_DEFINED`), `label_diff_fixups`, and `nested_funcs[i]->func_str` added since `fr` started are cleaned up.
+3. `sym->type.ref` is marked un-inlinable and compiled; `local_scope`, `cur_text_section`, `funcname`, `func_vt`, `func_var`, `ind`, `func_ind`, `split_func_start`, `cur_func_sym`, `nocode_wanted`, and `s1->ir` are reset; `gen_function_depth` and `outlived_locals` match `fr->depth_inc` and `fr->outlived_mark`.
+4. When `fr->phase == 0` and the lexer is still at `fr->buf_ptr`, macro expansions pushed during setup (such as `func_vla_arg`) are popped back to `fr->mstack` and `tok`/`tokc`/`file->line_num` are restored to `{`.
+5. On `fr->phase == 1` (`gen_body_recovering` already parsed `}`), `next()` consumes the closing `}`; on `fr->phase == 0 && tok == '{'`, the body is checked once via `gen_function_check_only` (`func_check_no_setup = 1`), or skipped with balanced `{`/`}` if setup failed again.
+6. Any remaining `vla_param_exprs`, `tcc_ir_check_end()` state, and `CONFIG_TCC_DEBUG` `dump_ir` overrides do not corrupt subsequent functions.
+
+**Checked by.**
+1. `function.c:749, 773` (`check_only++` / `check_only--`), `core/recover.c:209` (`recover_restore`).
+2. `function.c:750-772` (`if (fr->started)`).
+3. `function.c:774-802`.
+4. `function.c:805-817`.
+5. `function.c:818-841`.
+6. NOTHING in `gen_function_recovered` (`vla_param_exprs` freed in `gen_function_check_only_1:1996` on retry or `state.c:443` at finish; `irverify.c:372` disables `V.on` when `nb_errors > 0`; `dump_ir` override is `CONFIG_TCC_DEBUG`-only).
+
+**Tried.**  `out/recov_3.c` (`// diag: -Wall`, `phase == 1` invalid inline asm in `bad_asm` followed by `ok_after`): 39 of 67 lines ran; `bad_asm` recovered and `ok_after` still reported its own diagnostics. The `phase == 0` branch (`805-840`) could not be reached via `judge` because `post_type` in `declarator.c` rejects bad VLA bounds before `gen_function`.
+
+**Open.**  Whether any non-VLA error in `knr_params_receive` (`function.c:1126`) or `func_vla_arg` after `post_type` can reach `805-840`, and whether a `phase == 1` error inside `compile_nested_functions` leaves parent `dump_ir` or `tcc_ir_check_end()` stale.

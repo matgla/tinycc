@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -71,6 +81,13 @@ int32_t ir_opt_mla_accum_vreg(const struct TCCIRState *ir, const struct IRQuadCo
  * memory — see TCCIRState.func_has_volatile_access. */
 int tcc_ir_instr_access_is_volatile(const struct TCCIRState *ir, const struct IRQuadCompact *q);
 int tcc_ir_operand_names_volatile_var(const struct TCCIRState *ir, IROperand op);
+/* Fetch operand k (0=dest, 1=src1, 2=src2) of q; 0 when absent. */
+int ir_opt_get_operand(const struct TCCIRState *ir, const struct IRQuadCompact *q, int k, IROperand *out);
+/* 1 if any operand names a VT_VOLATILE symbol or the instruction is a volatile access. */
+int ir_opt_instr_has_volatile_sym_or_access(const struct TCCIRState *ir, const struct IRQuadCompact *q);
+int ir_opt_op_reads_alu_values(TccIrOp op);
+int ir_opt_op_clobbers_non_store(TccIrOp op);
+int ir_opt_op_is_call_asm_vla_or_nonlocal(TccIrOp op);
 
 int is_power_of_2(int64_t n);
 

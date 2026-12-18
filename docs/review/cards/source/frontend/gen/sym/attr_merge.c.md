@@ -45,27 +45,37 @@
 
 ## `merge_symattr`
 
-- hash: 0fa2681605
+- hash: 1b03ed49f9
 - status: draft
-- report: none
-- by: Antigravity
-- kind: fact
+- report: typedef-packed-attribute-packs-members.md, typedef-aligned-applies-to-pointer.md, typedef-aligned-overrides-variable-aligned.md, nested-auto-proto-drops-deprecated-and-attr-facts.md
+- by: Antigravity, 2026-12-16
+- kind: rewrites
 
-**Says.** Merges non-zero `SymAttr` flags and tighter non-default visibility from `sa1` into `sa`, keeping any non-zero `sa->aligned`.
+**Says.**  Merges the declaration-level `SymAttr` flags (`aligned`, `packed`, `weak`, `nodebug`, `visibility`, `vis_explicit`, `dllexport`, PE `nodecorate`, `dllimport`, `naked`, `transparent_union`, `used`) from `sa1` into `*sa`.
 
 **Needs.**
-1. `sa->aligned` is preserved once non-zero rather than overwritten.
-2. `sa1->visibility` tightens `sa->visibility` (`STV_DEFAULT` replaced, or smaller enum selected).
-3. Boolean attributes OR cleanly (guarded by `#ifdef TCC_TARGET_PE` for `nodecorate`).
+1. Every caller only passes attributes that belong to the target declaration itself, not typedef-only attributes (`packed`, `weak`, `used`) or typedef alignments that an explicit variable `aligned(M)` or pointer/function declarator must override.
+2. Taking the maximum of `aligned` (`sa1->aligned > sa->aligned`) matches C/GCC rules for every caller (redeclarations and `_Alignas` specifiers keep the strictest alignment; variable declarations with an explicit `aligned` over a typedef do not).
+3. `packed`, `weak`, `nodebug`, `dllexport`, `nodecorate`, `dllimport`, `naked`, `transparent_union`, and `used` combine monotonically by bitwise OR without losing an earlier declaration's setting or leaking across unrelated declarations.
+4. `visibility` picks the most constrained non-`STV_DEFAULT` visibility (`STV_INTERNAL` 1 < `STV_HIDDEN` 2 < `STV_PROTECTED` 3) and records `vis_explicit` if either declaration set it.
+5. Per-symbol analysis/lifecycle flags (`addrtaken`, `nested_func`, `possibly_written`, `tu_no_readers`, `param_volatile`, `tentative`, `tu_unused`, `guard_head`, `regpair_ret`, `proto_own`, `nonnull`, `param_array`, `pure_via_sret`, `attr_facts`) and type-layout flags (`sso_be`) live on `sa` (not `sa1`), so merging `sa1` into `sa` never drops them and callers that inspect `sa` do not miss attributes merged earlier.
 
 **Checked by.**
-1. attr_merge.c:29-30 check `if (sa1->aligned && !sa->aligned)`.
-2. attr_merge.c:34-40 select `STV_DEFAULT` replacement or `vis > sa1->visibility`.
-3. attr_merge.c:31-33,41-49 OR remaining attribute bits.
+1. NOTHING for `btype.c:898` (`sym_to_attr`): typedef `packed` leaks into struct members and variables (`typedef-packed-attribute-packs-members.md`), and typedef `aligned` leaks onto pointers/functions (`typedef-aligned-applies-to-pointer.md`) and blocks variable `aligned(M)` (`typedef-aligned-overrides-variable-aligned.md`). `decl/declarator.c:256` (`merge_attr`), `attr_merge.c:536` (`patch_storage`), and `decl/struct.c:1301,1497` pass declaration-level `AttributeDef`s.
+2. `attr_merge.c:31-32` keeps the largest `aligned` (matches redeclarations and `_Alignas`); for typedef + variable `aligned(M)`, NOTHING: `btype.c:898` + `attr_merge.c:31-32` + `attribute.c:745` keep the larger typedef alignment (`typedef-aligned-overrides-variable-aligned.md`).
+3. `attr_merge.c:33-35,44-51` OR each flag into `*sa`. For typedefs (`btype.c:898`), `packed` leaks (`typedef-packed-attribute-packs-members.md`); `weak`/`used` on typedefs: NOTHING.
+4. `attr_merge.c:36-43`: `STV_DEFAULT == 0`, `STV_INTERNAL == 1`, `STV_HIDDEN == 2`, `STV_PROTECTED == 3`, so `vis > sa1->visibility` selects the smaller enum value (more constrained visibility) whenever `sa1->visibility != STV_DEFAULT`.
+5. `decl/decl.c:2286-2289` (`nested_auto_adopt`): NOTHING — it calls `merge_symattr(&ad->a, &s->a); s->a = ad->a;`, overwriting `s->a` with `ad->a` and dropping `s->a.attr_facts` and `s->a.addrtaken` (`nested-auto-proto-drops-deprecated-and-attr-facts.md`, compounded by `nested_auto_proto` skipping `attr_apply_decl_facts`). `decl/struct.c:1301,1497`: `struct_layout` (`struct.c:243,375,401`) reads `d->ad->a` rather than `type->ref->a`, and `merge_symattr` does not merge `sso_be`.
 
-**Tried.**  `probe.c` (`review_pipeline.py eval` same): 18 of 18 lines of merge_symattr ran.
+**Tried.**
+- `out/m6.c`, `out/m6_clean.c` (verdict `o0`): `extern int g1 __attribute__((aligned(16))); int g1 __attribute__((aligned(4))) = 7;` and reverse order agree with GCC and Clang (`16 16`); `typedef int A16 __attribute__((aligned(16))); A16 g_after __attribute__((aligned(4))) = 7;`, `__attribute__((aligned(4))) A16 g_before = 9;`, and `A16 g_a1 __attribute__((aligned(1))) = 11;` print `16 7 16 9 16 11` on tcc -O0 vs `4 7 4 9 1 11` on hosts (`typedef-aligned-overrides-variable-aligned.md`).
+- `out/p4.c` (verdict `same`): `struct S_var { char c; A16 x __attribute__((aligned(4))); };` matches hosts (`offsetof == 16`, `sizeof == 32`).
+- `out/m7.c` (verdict `same`): `#pragma GCC visibility` combinations (`protected`+`hidden`, `internal`+`protected`, `hidden`+`visibility("default")`), `transparent_union`, `weak`, `used`, `nodebug` compile and execute identically.
+- `out/m5.c` (verdict `o0`): `auto int f(int x) __attribute__((deprecated));` loses both `-Wdeprecated-declarations` warnings (`nested-auto-proto-drops-deprecated-and-attr-facts.md`). `out/m8.c` (verdict `same`): `auto` nested function called indirectly before definition prints `11 12`.
+- `out/m1.c` (verdict `unclean`): hosts themselves disagree on forward-declared `struct __attribute__((packed)) S1;` / `aligned(16)` (clang applies them to the later definition, gcc ignores them). `out/m2.c` (verdict `same`): `scalar_storage_order("big-endian")` on a forward `struct` declaration matches little-endian hosts (clang ignores `scalar_storage_order`; gcc ignores it on forward decls).
 
-**Open.** Nothing.
+**Open.**
+Whether `typedef` with `weak`, `visibility`, `used`, or `naked` triggers a detectable miscompile or link difference when referenced in a single TU.
 
 ## `merge_funcattr`
 

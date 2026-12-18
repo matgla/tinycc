@@ -187,3 +187,25 @@
 **Tried.**  nothing needed
 
 **Open.**  nothing
+
+## `sc_plain_op`
+
+- hash: bd1d055f8b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 iff `op` neither transfers control nor writes memory other than through its destination operand.
+
+**Needs.**
+1. No op returning 1 is a branch, call, indirect jump, inline asm, `SETJMP`/`LONGJMP`, `RETURN*`, `TRAP`, `BLOCK_COPY`, `VLA_*`, or `LOAD_POSTINC`/`STORE_POSTINC` (implicit pointer write-back).
+2. Any soft-float op listed (`FADD`..`FCMP`, `CVT_*`, `FMIN`, `FMAX`) that lowers to a runtime libcall does not clobber caller frame slots `[off, off + width)` or live `vr` registers.
+
+**Checked by.**
+1. `self_store.c`: 102-159 (`switch` + `tcc_ir_op_is_mac(op)`).
+2. AAPCS frame isolation + RA call-clobbering rules (`regalloc.c`: intervals crossing implicit FP calls are caller-save-free or spilled).
+
+**Tried.**  `out/p03_complex_phi.c`, `out/p06_complex_ssa_phi.c`, `out/p11_ke_switch_narrow.c`, `out/p12_ssa_var_defs_dom.c`, `out/p13_capture_lookup.c`, `out/p15_ke_bfi_bitfield.c`, `out/p35_ke_ret_struct_and_load.c` all judged `same` (4/6 lines ran).
+
+**Open.**  Lines 157-158 (`default: return tcc_ir_op_is_mac(op);` for `UMAAL`/`FMA`/`SMLABB`) were not reached in `DIR/judge` coverage (`p29` did not hit `self_store` over `FMA`).

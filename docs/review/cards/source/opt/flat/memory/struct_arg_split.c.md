@@ -4,56 +4,31 @@
 
 - hash: 0e0614a9e5
 - status: draft
-- report: sas-ijmp-label-not-an-entry.md, sas-value-redefined-before-call.md, cprop-load-redundant-over-store-through-param-address.md
-- by: Claude Sonnet 5.5 (high), 2026-12-04
+- report: sas-ijmp-label-not-an-entry.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Under -O1 and up, a by-value struct argument (4, 8, 12 or 16 bytes, alignment <= 4, no VFP candidate) whose every word was written by a
-32-bit store of a plain value in the PARAM's own basic block becomes one scalar PARAM per word fed with the stored values; the slot's stores are
-deleted when no other instruction reads the slot, and the later PARAMs and the CALL's argc are renumbered. Returns the number of arguments rewritten.
-It only has something to do under hard float: with soft float SRA has already removed the slot (every program below carries
-`#pragma comment(option, "-mfloat-abi=hard -mfpu=fpv5-sp-d16")`).
+**Says.**  Replaces eligible by-value struct `FUNCPARAMVAL` arguments with per-word 32-bit scalar `FUNCPARAMVAL`s fed by their resolving `STORE` values, removes all non-volatile `STORE`s to objects with no remaining readers, and shifts later argument indices and `call` `argc`.
 
 **Needs.**
-1. Control enters the code between a word's store and the PARAM only by fall-through: every other entry (jump, jumpif, switch table, `goto *p` label) is known; no asm, returns-twice, nonlocal goto, static chain.
-2. The PARAM itself (and the instruction after it) is not a jump target.
-3. The slot's frame object never has its address taken, is never accessed with an unknown or out-of-object extent, and is never written by an op other than STORE.
-4. Each word is written by the nearest preceding write, which is a 32-bit INT32 STORE of exactly that word in the same basic block; any other overlapping write (partial, wide, struct, call result) rejects.
-5. The stored value is a plain INT32 vreg, constant or symbol address (not an lval, not narrow, not complex).
-6. A stored vreg is not redefined between its store and the PARAM.
-7. A stored vreg is not redefined between the PARAM and its CALL (a PARAM's source is read when the call is lowered; the front end emits a PARAM before the later arguments are evaluated).
-8. Nothing writes the slot's bytes between the PARAM and the CALL.
-9. The CALL found is the PARAM's own call (call id), exists, and the PARAM is not volatile.
-10. The argument is passed as a row of words: size 4/8/12/16, AAPCS and C alignment <= 4, not an HFA / _Complex, and the call has no float/double/HFA/_Complex argument under hard float (AAPCS C.5).
-11. The stores are deleted only when every read of the object is a converted argument, and volatile stores are kept.
-12. The renumbering is right: later PARAM indices move up by the words gained, argc grows, inserted instructions shift the pending candidates' CALL indices, jump targets and labels move with the insertion.
-13. The new argc fits the encoding.
+1. Target follows AAPCS word-splitting (not x86_64), frame not relaid, no static chain/nested funcs, `sas_scan` succeeds (`> 0`).
+2. Each converted candidate `c` is in a non-escaped, non-opaque frame object whose every read is a converted candidate (`ob->reads == 0` after restoring `!c->ok` counts), `!s.target[i] && !s.target[i+1]`, `!sas_call_has_vfp_arg`, and `argc + words - 1 <= 0x7FFF`.
+3. `sas_resolve` finds an exact non-volatile 32-bit `STORE` for every word in the same BB with no intervening branch/jump-target/overwrite, and `sas_may_def` catches EVERY instruction between `found` and `c->call` that can modify `vreg(v)` (including `STORE StackLoc[V_var]` where `dest.is_lval == 1`, and calls/pointer stores when `v` is an address-taken `VAR`).
+4. Non-volatile `STORE`s of dead objects (`ob->stores_gone`) are NOPed before rewriting candidates, and volatile `STORE`s are kept.
+5. Rewriting candidates in reverse index order updates `pidx`, `argc`, and `s.cand[m].call` (`m < k` with `call > p`) consistently.
 
 **Checked by.**
-1. NOTHING for `goto *p` / `&&label` entries (is_jump_target is only set by JUMP/JUMPIF; scan lines 368-389 do not see IJMP). Other entries: 356-357 (asm, returns twice, nonlocal, chain), 463-464 (static chain, nested functions), 372-389 (is_jump_target, JUMP/JUMPIF, switch table targets and default), 307-308 and 317-318 (walk stops at a branch, return, no-fallthrough, or a target).
-2. 491 (`!s.target[i] && !s.target[i + 1]`).
-3. 412-425 (non-lval frame operand = escaped, unknown extent = opaque, non-STORE dest = opaque), 490 and 504 (`!escaped && !opaque`, extent inside the object), 524.
-4. 304-319 with 230-248 (`sas_writes`: only an exact INT32 STORE counts, any other overlap returns 0).
-5. 325 and 251-263 (`sas_value_ok`).
-6. 327-331 with 164-178 (`sas_may_def`).
-7. NOTHING: the scan at 327-331 ends at `c->idx`; 335-340 looks at the slot only.
-8. 335-340.
-9. 213-225, 486, 490 (`c->call >= 0`), 192 and 325 (volatile).
-10. 196, 198, 200-201, 205, 270-293 (`sas_call_has_vfp_arg`, used at 491).
-11. 498-505 (reads of the object, also from a candidate left alone), 509-527, 524 (volatile stores kept).
-12. 545-561 (shift of the PARAM indices), 581-584, 574 (`gsym_cse_insert_before`; a label table through `&&L` followed the insertion in `out/d1.c`).
-13. 493-494.
+1. Lines 460-478.
+2. Lines 488-510 (`c->ok`, `reads++` for `!c->ok`, re-check `reads/escaped/opaque`); `sas_scan` misses `IJUMP` targets (`sas-ijmp-label-not-an-entry.md`).
+3. `sas_resolve` (`struct_arg_split.c:298-346`) and `sas_may_def` (`struct_arg_split.c:165-181`) — NOTHING in `sas_may_def` recognizes `TCCIR_OP_STORE` to a `VAR` (`dest` is `IROP_TAG_STACKOFF` with `dest.is_lval == 1`, so `!o.is_lval` at line 177 is false), nor calls/pointer writes when `v` is an address-taken `VAR`.
+4. Lines 513-532 (`!tcc_ir_access_is_volatile(ir, d)`).
+5. Lines 535-591.
 
 **Tried.**
-- 1: `out/b1.c` (`&&L` loop that rewrites the slot and `goto *t` to the label at the PARAM): HIT, wrong at -O1/-O2/-Os, right with the pass off: sas-ijmp-label-not-an-entry.md.
-- 7: `out/sas_param_redef.c` (`use(1, s, x++)` with `s = {x, y}`) and `out/e3.c`: HIT, right with the pass off: sas-value-redefined-before-call.md.
-- Also found, in another function: `out/e2.c` (an address-taken parameter loaded twice over `*q = 99`): HIT through ssa:cprop, not this pass: cprop-load-redundant-over-store-through-param-address.md.
+- `out/t25_sas_natural_hit.c` (88/98 lines, `same`), `out/t18_sas_sra_off.c` (`same` with `TCC_DISABLE_PASS=sra`), `out/t28_sas_split_stack.c` (42/98 lines, `same`): exercised single/multi-arg splits, stack-splitting, store elimination, and `mut(&y)` / `y = 99` between store and call; in all cases the frontend/SSA loaded `VAR`s into `TEMP`s (`T0 <-- V0 [LOAD]; StackLoc[s] <-- T0 [STORE]`) rather than storing `V0` directly, so `T0` remained immutable up to `call`.
 
 **Open.**
-- Attacked and not wrong, so "attacked, not guarded" at best: stores split by `switch` table entries (`out/b3.c`, the stores did not qualify, so it proves little); a vreg redefined by `x += 3` between store and PARAM (`out/c4.c`; `out/g6.c` was rejected as invalid C); two words of one `P` vreg; narrow values (`out/e1.c`, `out/j1.c`: shorts, chars, signed/unsigned casts); 64-bit halves (`out/c2.c`); struct passed twice, in two calls, as argument of a nested call (`out/c1.c`, `out/f1.c`); variadic callee with struct, int and struct after (`out/i1.c`); stack words and tail-call shapes (`out/h1.c`, `out/a2.c`); loops, unrolled loops, always_inline copies of the call (`out/f5.c`, `out/k1.c`); array elements as arguments (`out/j6.c`); sibling-scope slots (`out/j5.c`); a label table `static void *tab[] = {&&L1, &&L2}` after a rewritten call (`out/d1.c`, labels followed).
-- Not attacked: HFA/_Complex detection edge cases (union of floats is not an HFA for tcc and not tested against another compiler: judged against tcc -O0 only); `argc + words - 1 > 0x7FFF` (494), `tcc_ice` at 575 and `tcc_ir_pool_ensure` at 565 never ran; duplicated call ids after unrolling or inlining (the shift loop at 549-560 counts `argc` PARAMs backwards and would take another copy's PARAMs if one of this call's were missing; no program found that); a PARAM whose CALL lies in another branch than the next call with the same id (cross-jumping runs later); a store through an op with a frame operand beyond `sas_nops` (UMAAL is skipped at line 101: its fourth operand is ignored, a frame operand there cannot be produced from C); unaligned/packed struct words (rejected as not exact in the programs tried by reading, not run).
-- Judged programs about 31 of the 40 allowed; "missed" never came back for programs that carried the pragma, except the ones with the pass off. Under soft float the pass cannot be reached in the programs tried (SRA first), so the judge's own coverage run (soft) can report "missed" for programs without the pragma.
-- The whole function (lines 454-596) and its helpers were reviewed.
+`sas-ijmp-label-not-an-entry.md` is already open. The missing `TCCIR_OP_STORE`-to-`VAR` and address-taken-`VAR` checks in `sas_may_def` (`struct_arg_split.c:177`) are latent if an earlier pass leaves a `VAR` directly in `STORE`'s `src1`.
 
 ## `sas_nops`
 
@@ -331,3 +306,30 @@ It only has something to do under hard float: with soft float SRA has already re
 
 **Open.**  nothing
 
+## `sas_scan`
+
+- hash: 796f2523dd
+- status: draft
+- report: sas-ijmp-label-not-an-entry.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Aborts (`-1`) on asm/nonlocal/chain/returns-twice ops, returns `0` if no candidate by-value struct `FUNCPARAMVAL` exists, else builds `s->target[]` and classifies every frame object's `escaped`, `opaque`, and non-candidate `reads` counts.
+
+**Needs.**
+1. No instruction may have hidden frame effects (`asm`, `nonlocal`, `chain`, `IROP_A_RETURNS_TWICE`) or call a `returns_twice` library function (e.g., `setjmp`).
+2. `s->target[]` marks every instruction reachable other than by fall-through (`is_jump_target`, `JUMP`, `JUMPIF`, `SWITCH_TABLE`, and `IJUMP`/computed goto targets).
+3. Every frame reference (`sas_frame_ref`) across all operands (`sas_nops`) of every non-NOP instruction is recorded against its frame object: non-lval address sets `escaped`, unknown/out-of-bounds/non-`STORE` write sets `opaque`, non-candidate read increments `reads`.
+4. Only `FUNCPARAMVAL` struct operands matching `sas_is_cand_param` are excluded from `reads`.
+
+**Checked by.**
+1. Line 360 checks `IR_HZ_ASM | IR_HZ_NONLOCAL | IR_HZ_CHAIN` and `IROP_A_RETURNS_TWICE` — NOTHING calls `tcc_ir_calls_returns_twice(ir)` for library `setjmp` (`FUNCCALLVAL`).
+2. Lines 372-393 (`is_jump_target`, `JUMP`, `JUMPIF`, `switch_tables`) — NOTHING handles `IJUMP` (`sas-ijmp-label-not-an-entry.md`).
+3. Lines 396-431 (`sas_nops`, `sas_frame_ref`, `sas_obj_at`, `escaped`, `opaque`, `reads`).
+4. Lines 404, 426 (`cand_param && k == has_dest`, and `tcc_ir_opt_struct_arg_split:502-504` restores `reads++` if `!c->ok`).
+
+**Tried.**
+- `out/t28_sas_split_stack.c` (53/60 lines), `out/t25_sas_natural_hit.c` (48/60 lines), `out/t29_sret_dealias_loop.c` (45/60 lines): `same` at all levels; covered switch tables, `escaped`, multi-word candidate scanning, and `reads` accounting.
+
+**Open.**
+`sas-ijmp-label-not-an-entry.md` is already open for `IJUMP`. Missing `tcc_ir_calls_returns_twice(ir)` at line 360 is latent; in `sas_resolve`, `JUMPIF`/`JUMP`/call barriers around `setjmp` make it hard to trigger a split across library `setjmp` without a post-`setjmp` `STORE` overwrite.

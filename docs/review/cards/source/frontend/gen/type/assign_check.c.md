@@ -984,3 +984,61 @@
 **Tried.**  Verifier: out/d2.c ran all 3 lines (unsafe(p) on one line), `same`.
 
 **Open.**  nothing
+
+## `fe_check_conversion`
+
+- hash: 02eebba250
+- status: draft
+- report: wconversion-nested-narrow-sum-keeps-operand-width.md, yasc-errunion-store-int-warns-sign-conversion-to-u64.md, wconversion-float-const-to-unsigned-half-range.md, wconversion-int64-const-to-float-unchecked.md, wconversion-float16-conversions-unchecked.md, wconversion-local-init-loses-narrow-and-cmp.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Checks an implicit conversion from `sv` to scalar arithmetic type `dt` and emits `-Woverflow`, `-Wconversion`, or `-Wsign-conversion` when the value or sign may change.
+
+**Needs.**
+1. Skips vector/complex types, non-arithmetic types, `_Bool` destinations, and (yasc) error-union destinations.
+2. For integer constant -> integer: emits `-Woverflow` when out of `[ -2^(n-1), 2^n - 1 ]` (for `n < 64`), `-Wsign-conversion` when negative into unsigned or when an unsigned value >= `2^(n-1)` converts to signed (same width or narrower), and `-Wconversion` when a non-negative value >= `2^(n-1)` narrows into signed.
+3. For float constant -> integer: warns `-Wconversion` iff `v` is non-integral, NaN/Inf, `< lo`, or `>= hi` where `lo = du ? 0 : -2^(n-1)` and `hi = du ? 2^n : 2^(n-1)`.
+4. For integer/float constant -> float (`float`, `double`, `long double`, `_Float16`, `__bf16`): warns `-Wconversion` iff the exact constant value changes upon rounding to the destination float type (NaN stays NaN).
+5. For non-constant integer -> integer: stays silent for `VT_CMP`/`VT_JMP`/`VT_JMPI` (`0`/`1`) and when `fe_narrow_fits` proves the range fits (for assignments, arguments, returns, and local initializations alike); otherwise emits `-Wconversion` when narrowing or `-Wsign-conversion` when signedness changes without narrowing.
+6. For non-constant float/int -> int/float (`_Float16`/`__bf16` included): emits `-Wconversion` when converting float -> int, integer with `fe_value_bits > fe_mantissa_bits` -> float, or wider float -> narrower float.
+
+**Checked by.**
+1. `assign_check.c:916-919`; NOTHING for `_Float16`/`__bf16` (`is_float` excludes `VT_HALF`/`VT_BF16`; `wconversion-float16-conversions-unchecked.md`); NOTHING for yasc error unions (`verify_assign_cast:1105`; `yasc-errunion-store-int-warns-sign-conversion-to-u64.md`).
+2. `assign_check.c:923-958` (line 947 classifies `signed char sc = 200U;` under `-Wconversion` like Clang rather than `-Wsign-conversion` like GCC).
+3. `assign_check.c:968-975`; NOTHING for correct `hi` on unsigned/signed (`971` writes `ldexp(1.0, n - du)` instead of `n - !du`, halving unsigned range and causing false warnings on `200.0` -> `unsigned char` etc.; `wconversion-float-const-to-unsigned-half-range.md`).
+4. `assign_check.c:976-979`; NOTHING for `dbt == VT_DOUBLE` or direct integer-to-float round-trip check (`965-979` converts `int64`/`uint64` through `double v` and only checks `dbt == VT_FLOAT`, missing `9007199254740993LL -> double` and `0xffffffffffffffffULL -> float`; `wconversion-int64-const-to-float-unchecked.md`).
+5. `assign_check.c:983-1007`; NOTHING for `fe_narrow` survival across `vswap()` in `init_putv` (`initializer.c:1437`; `wconversion-local-init-loses-narrow-and-cmp.md`); NOTHING for nested `+ - *` narrow arithmetic (`op.c:609`; `wconversion-nested-narrow-sum-keeps-operand-width.md`).
+6. `assign_check.c:1008-1015`; NOTHING for `_Float16`/`__bf16` (`wconversion-float16-conversions-unchecked.md`).
+
+**Tried.**  `out/fe_check_conversion_clean.c` (`same`, 68/73 lines ran) and `out/fe_check_conversion_cov2.c` (`same`, adds line 998: `signed char sc = uc`).
+
+**Open.**  `float f = 0.0 / 0.0;` produces a non-constant-expression warning in TCC because `0.0 / 0.0` is not constant-folded (GCC and Clang fold it to NaN and stay silent); `(int64_t)v` at `assign_check.c:972` invokes UB in the host compiler when `v` is NaN or out of `int64_t` range; `signed char sc = 200.0;` (`[2^(n-1), 2^n)` into signed) is not warned because `n - du` also doubled signed `hi` (Clang warns `-Wliteral-conversion`, GCC is silent).
+
+## `yasc_verify_assign`
+
+- hash: 72a27e7706
+- status: draft
+- report: yasc-verify-assign-skips-owned-ptr-to-bool.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Enforces yasc ownership, move/borrow, restrict, and handle-vs-int assignment/argument/return rules when storing `vtop` into `dt`.
+
+**Needs.**
+1. An `int` handle (`type_is_handle`) stored into a plain `int` must be rejected unless passed to a regular-C parameter (`yasc_argument && yasc_argument_c`), and a fresh owned handle result stored into a non-owned `int` must error as never released.
+2. A non-constant un-owned value stored into an owned handle must error, and moving an owned handle lvalue (unless to a `drop` parameter or returning a non-constant var) must warn `-Wimplicit-move`.
+3. A fresh `owned` pointer result (`YASC_FRESH`, non-lval) stored into any non-owned non-`YASC_UNCHECKED` target (including `_Bool`) must be rejected as never freed.
+4. A pointer from regular C (`YASC_UNCHECKED`) entering a yasc `owned`/`view`/`borrows` target (except null pointers) must emit `-Wunchecked`; an owned pointer handed to a regular-C parameter must warn `-Wimplicit-move` (or note moved temp if fresh), and a fresh owned pointer stored into a regular-C place must note moved temp.
+5. Storing an un-owned pointer into an `owned` target (except null) must error (with parameter-specific message when `YASC_BODY_PARAM` view), storing into `YASC_RESTRICT` must check `yasc_verify_restrict`, and moving an owned pointer lvalue must warn `-Wimplicit-move`.
+
+**Checked by.**
+1. `assign_check.c:425-445` (skip when `(dq | sq) & YASC_UNCHECKED` at line 418; note C-struct `int` field has `dq == 0`).
+2. `assign_check.c:442-446` (`yasc_verify_move`).
+3. NOTHING when `dt` is not `VT_PTR` (`assign_check.c:449` returns early if `(dt->t & VT_BTYPE) != VT_PTR || (vtop->type.t & VT_BTYPE) != VT_PTR`): `bool b = make_str()`, `return make_str()` in `bool f(void)`, and `take_bool(make_str())` silently accept and leak the owned pointer (`yasc-verify-assign-skips-owned-ptr-to-bool.md`).
+4. `assign_check.c:452-469` (except `yasc_owned_to_unchecked` is silent for non-var lvalues like `s.p`).
+5. `assign_check.c:470-488`.
+
+**Tried.**  `out/t_yasc_assign_cov.c` and `out/t_yasc_assign_cov2.c` (`-Wlifetime`) exercise handle and pointer rules across lines 415-488; `out/t_yasc_assign_bool.c` hits the missing `_Bool` check (`o0`).
+
+**Open.**  Non-variable owned lvalues (`s.p`) passed to a regular-C parameter (`yasc_owned_to_unchecked`) or stored in a regular-C struct member (`ctx.cp = p` without `move`) were not checked separately.

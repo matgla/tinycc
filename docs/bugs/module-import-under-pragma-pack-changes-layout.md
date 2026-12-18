@@ -5,7 +5,7 @@
 ## Summary
 `import m;` while `#pragma pack` is in effect parses m's interface under the importer's pack state. An exported struct
 gets other member offsets than in m's own compile, so the two objects disagree about the ABI. Nothing is diagnosed.
-docs/yasc_modules.md already refuses `export` under `#pragma pack` because "the importer would need the same pack
+docs/yasc/modules.md already refuses `export` under `#pragma pack` because "the importer would need the same pack
 state"; the importer's side has no such guard.
 
 The judge cannot run it: an own module needs a second file, and in the judge a libc `import` under pack failed with a

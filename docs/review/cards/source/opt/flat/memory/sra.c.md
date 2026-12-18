@@ -1533,3 +1533,33 @@ The callers still demand a single definition (defs[t]==1) and check the src oper
 **Tried.**  `probe.c` (`review_pipeline.py eval` same): 11 of 13 lines of sra_wide_access ran; not: 779, 783.
 
 **Open.**  None.
+
+## `sra_expand_whole`
+
+- hash: aeb4a13ea3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Rewrites a whole-range copy or `sret` call `e` of SRA unit `u` into per-field loads from `e->slot`/`base` into `u`'s field VARs (`e->dir == 0`) or stores from `u`'s field VARs through `base` (`e->dir == 1`).
+
+**Needs.**
+1. Every byte of `[e->off - u->lo, e->off - u->lo + e->n)` has disjoint fields and no field straddles the range boundary, and all live bytes (for `whole_r`/`param_words`) have widths in `SB(u)->width`.
+2. `base` (when `!e->sret`) is a non-volatile, non-aliasing register pointer aligned to at least 4 bytes (`__aeabi_memcpy4/8` / `__aeabi_memmove4/8`) and valid at `e->call`.
+3. Fields of width 8 are 8-byte aligned inside `u` and split/packed cleanly as two 32-bit words; narrow fields (`w < 4`) are unsigned.
+4. `e->slot` (when `e->sret`) resolves to a fixed frame address whose 64-bit loads are at least 4-byte aligned.
+5. `base` does not alias `u` (otherwise `memmove` overlap would corrupt source bytes).
+
+**Checked by.**
+1. `sra.c:2734-2748,2781` (`sra_fill_gaps`, `sra_range_clean`, `sra_fields_disjoint`).
+2. `sra.c:1398-1406,1438-1457` (`sra_call_kind` requires `__aeabi_{memcpy,memmove}{4,8}`, checks non-local/non-volatile `VREG` `other` with no instructions between params and `call`).
+3. `sra.c:521,2781` (`at & 7`, `sra_narrow_fields_unsigned`); lines 1639-1655, 1670-1680.
+4. `sra.c:2466-2476,2588` (`sra_concrete`); line 1629 (`!(d & 3)` sets `ALIGN4_OK`, `e->slot` at `u->lo + at` for `w == 8` has `at & 7 == 0`).
+5. `sra.c:2480-2482,2580-2582` (`troot[w.other_t] == unit` rejected) plus non-escape of `u`.
+
+**Tried.**
+- `out/t32_sra_whole_24.c` (50/51 lines covered, `same` at all levels) and `out/t21_sra_whole_all.c` (30/51 lines, `same`): exercised `e->dir == 0` with `sret == 0` and `sret == 1`, `e->dir == 1`, `w == 8`, `w == 4`, `w == 2`, and `w == 1`.
+
+**Open.**
+Line 1629 (`if (!w) continue;`) was not hit because test structs had no unused padding gaps; `base` in `sra_expand_whole:1628-1630` keeps any pre-existing `IROP_AUX_ALIGN4_OK` if `d & 3 != 0`, though `__aeabi_memcpy4` pointers carry no `ALIGN4_OK` and `LDRB`/`LDRH`/`STRB`/`STRH` do not need word alignment.

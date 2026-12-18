@@ -49,3 +49,29 @@
 - X a local variable (not a parameter) whose address is taken (`out/b2_c.c`): the PACK64 loop body never ran there (62 lines); the pass looks unused for that shape.
 - Programs in `out/` that stop the compiler: none.
 - 2026-12-04 (Claude Opus 5.5): b1_b, b1_c, b2_a, b2_e judged `hit` (irexec ZZ2_p64t); GLM's two reports merged into pack64-tautology-ignores-store-through-address.md (one root cause, one fix).
+
+## `p64taut_trace_back`
+
+- hash: 0a86ac1114
+- status: draft
+- report: p64taut-trace-back-ignores-intermediate-var-writes.md, pack64-tautology-ignores-store-through-address.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Walks `ASSIGN`/`LOAD` value-copy chains backwards up to 32 hops through `temp_def_idx` and `var_def_idx`, returning the first non-copy defining instruction index (or the last copy index when the root vreg has no def).
+
+**Needs.**
+1. Every hop `vreg` in `TEMP`/`VAR` has `pos` within `max_temp_pos`/`max_var_pos` and `< 32` hops, and stops at non-copy ops or non-value copies (derefs/symrefs/immediates).
+2. Every copy `q` traversed must preserve the low 32 bits unchanged (no narrowing `INT8`/`INT16` truncation or width change).
+3. Every intermediate `VAR` traversed must not be multiply-defined (including `STORE`s whose dest defines the `VAR`), must not be modified through its address (`LEA` + call/store/asm) between its defining copy and the consumer, and must be defined before its read.
+4. When `didx < 0` because a slot is multiply-defined (`-2`), returning `prev_didx` must not make a multiply-defined intermediate `VAR` look single-defined at `prev_didx`.
+
+**Checked by.**
+1. `pack64_tautology.c:38-79`.
+2. **NOTHING** checks operand `btype` on `q` (`ASSIGN`/`LOAD`); narrow `uint8_t`/`uint16_t` casts in practice lower via `SHL`/`SHR`/`AND`, stopping the trace.
+3. **NOTHING** checks `TCCIR_OP_LEA`/calls/stores on intermediate `VAR`s, and caller `pack64_tautology.c:145` skips all `TCCIR_OP_STORE`s (even `V0 <-- T1 [STORE]`). **Confirmed bug** (`p64taut-trace-back-ignores-intermediate-var-writes.md`).
+4. `pack64_tautology.c:60-61` returns `prev_didx` whenever `didx < 0` (conflating `-1` no-def with `-2` multiply-defined).
+
+**Tried.**  `out/p64taut_interm_call.c` (`hit` at -O1/-O2/-Os, `"irexec": "ZZ2_p64t"`, intermediate `y` written via `write_u64(&y, z)` while `x` is untouched); `out/p64taut_store_opaque.c` (`hit` at -O1/-O2/-Os, `"irexec": "ZZ2_p64t"`, intermediate `y` written via `V0 <-- T1 [STORE]`); `out/p64taut_narrow_store.c`, `out/p64taut_store_y.c`, `out/p64taut_hit_test.c`, `out/p64taut_extra_cases.c` (`same`, 28/31 lines ran).
+
+**Open.**  none

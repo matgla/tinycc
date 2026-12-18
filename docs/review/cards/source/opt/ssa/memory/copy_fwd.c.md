@@ -1005,3 +1005,75 @@ read is left, and moves the stores that built a source object into the destinati
 - v1.c (added by the verifier): no volatile access in the function (the `struct S *volatile gp` of c1/d1 makes cfw_relay return early at its func_has_volatile_access test), D escapes through a call, S filled in the copy's block, memcpy(q, ...) / memcpy(q, gp, ...) between the stores and the copy: same, 2 of 2 lines of cfw_addr_known ran.
 
 **Open.**  Only v1.c (verifier) reaches the function, through cfw_touches_unknown (line 1574). c1/d1 did not, because cfw_relay returns early when the function has a volatile access (`gp` is a volatile pointer). Conditions 5 and 6 are attacked by v1.c, not guarded. Not examined: the paths where a copy helper is a memmove (1815), and a redefinition of the parameter by an op with a second def not in the POSTINC list (inline asm outputs, calls with sret).
+
+## `cfw_esc_map`
+
+- hash: e4887346cc
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns a per-instruction byte map (or `NULL` if none) marking every instruction reachable from an escape of frame object `[lo, hi)`.
+
+**Needs.**
+1. `c->acc` records every `CFA_ESCAPE` overlapping `[lo, hi)` (at `at >= 0`, or `at < 0` when named outside IR operands such as inline asm).
+2. `c->pred` / `c->bstart` / `c->nb` accurately represent all control-flow edges of the function (no unenumerated edges).
+3. Cache eviction of `c->esc_map` (size `CFW_ESC_MAPS = 8`) never frees a map still held by an active caller.
+
+**Checked by.**
+1. `copy_fwd.c:943-964, 973-981` and `cfw_scan` (`copy_fwd.c:364-507`) + `tcc_ir_asm_frame_ref` (`copy_fwd.c:2057`).
+2. `copy_fwd.c:986-999` over `c->pred`, with `ssa_opt_copy_fwd` (`copy_fwd.c:1950`) bailing out on `TCCIR_OP_IJUMP` and `cfw_build_cfg` (`copy_fwd.c:842-916`) handling `JUMP`, `JUMPIF`, `SWITCH_TABLE`, and `asm goto` (`tcc_ir_asm_goto_target`).
+3. `copy_fwd.c:968-972`; `cfw_copy` and `cfw_relay` hold at most 2 maps at once (destination and frame source) and make no nested `cfw_esc_map` calls.
+
+**Tried.**  `out/cfw_test2.c` (`same`, 53/57 lines); `out/cfw_relay_cover2.c` (`same`, 53/57 lines).
+
+**Open.**  Lines 961 and 975-976 (`any == 2` for `at < 0` inline asm ref on an anonymous frame slot) were not reached because inline asm `"m"(d)` prevented `cfw_copy` from matching `d`.
+
+## `cfw_touches_unknown`
+
+- hash: e010d6ecd6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if instruction `i` may read or write a frame object through a pointer, call, inline asm, or unmodeled opcode rather than through `c->acc`.
+
+**Needs.**
+1. Every opcode not proven memory-safe or frame-only returns 1 (calls except known-address copy helpers, inline asm, post-inc, unknown `BLOCK_COPY` / indexed accesses, unknown opcodes).
+2. Any lvalue/`llocal` operand of a whitelisted opcode that is not a resolved frame access (`cfw_frame_mem == 1`), variable home (`STACKOFF` with `vreg >= 0`), or unmodified non-address-taken incoming pointer parameter (`cfw_incoming_ptr`) returns 1.
+3. `cfw_incoming_ptr` guarantees the `PARAM` cannot alias a local frame object of the current function and is never redefined.
+
+**Checked by.**
+1. `copy_fwd.c:1568-1658` (`default: return 1;`). Note early returns at `1573-1575` (copy helper `FUNCCALL*`) and `1584` (`LOAD_INDEXED`/`STORE_INDEXED`) do not inspect `dest` of `FUNCCALLVAL`, though `FUNCCALLVAL` dest is not `is_lval` and `cfw_relay` rejects `D` write overlap via `c->acc`.
+2. `copy_fwd.c:1659-1681` checks `dest`, `src1`, `src2`, and MAC/`SELECT` 4th operand.
+3. `copy_fwd.c:1513-1551` checks `TCCIR_VREG_TYPE_PARAM`, `!c->param_redef[pos]`, and `!li->addrtaken`.
+
+**Tried.**  `out/cfw_test2.c` (`same`, 22/36 lines, including `cfw_incoming_ptr` store across escaped `D`).
+
+**Open.**  Early-return paths (`1573-1575`, `1580-1584`, `1656-1657`) and `MAC`/`SELECT` slot 3 (`1669-1670`) were not exercised in `cfw_relay` (`cfw_test2.c` exercised the straight-line and `cfw_incoming_ptr` paths).
+
+## `cfw_relay_slot`
+
+- hash: 0ecb740014
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Validates moving a frame write at `from` to destination frame offset `to` (checking alignment, volatile, and offset limits) and builds the rewritten operand `*out` and its slot index.
+
+**Needs.**
+1. `to` has at least the alignment of `from` (and for a copy helper, at least `c->copy_align[call]`).
+2. For `FUNCPARAMVAL`: `pidx == 0` and the call is either a copy helper (`copy_len > 0`) or struct-return (`sret_param`).
+3. For `STORE`/`BLOCK_COPY`: `x->at == x->insn`, direct non-volatile non-`llocal` frame access at `from`, `to` fits `int16_t` when `IROP_BTYPE_STRUCT`, and `IROP_AUX_ALIGN4_OK` is cleared if `to & 3`.
+
+**Checked by.**
+1. `copy_fwd.c:1691-1692, 1698-1699` (`cfw_frame_align`).
+2. `copy_fwd.c:1693-1702` (`pidx == 0`, `copy_len > 0 || sret_param == x->insn`).
+3. `copy_fwd.c:1703-1720` (`cfw_direct_frame`, `off == from`, `!irop_is_llocal`, `!tcc_ir_access_is_volatile`, `[-32768, 32767]` check, `to & 3` clears `IROP_AUX_ALIGN4_OK`).
+
+**Tried.**  `out/cfw_relay_cover.c` (`same`, 11/27 lines, `sret_param` path 1693-1701); `out/cfw_test2.c` (`same`, 7/27 lines); `out/cfw_relay_cover2.c` (`same`, 5/27 lines).
+
+**Open.**  Lines 1703-1720 (`STORE`/`BLOCK_COPY` relay path) were not reached because `mem_inline` or alignment mismatch prevented `cfw_relay` from reaching them on the tested shapes.

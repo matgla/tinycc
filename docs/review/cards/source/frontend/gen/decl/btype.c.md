@@ -111,28 +111,26 @@ Lines no `same` program ran: 195-197, 215-216, 222, 283, 287, 290-292, 306, 311-
 
 - hash: a01b416f86
 - status: draft
-- report: alignas-last-specifier-wins-not-strictest.md, overaligned-local-slot-not-aligned.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: typedef-aligned-applies-to-pointer.md
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Parses `_Alignas(type|const)` and returns log2+1 of the alignment.
+**Says.**  Parses `_Alignas(type-name)` or `_Alignas(constant-expression)` and returns the alignment encoded as `exact_log2p1(n)`.
 
-**Needs.**  
-1. n power of two and positive for the expression form
-2. result fits the 5-bit aligned field
-3. multiple _Alignas take the strictest
+**Needs.**
+1. `_Alignas(0)` returns `0` (no effect per C11 6.7.5p6) and negative or non-power-of-two constant expressions are rejected.
+2. `_Alignas(type-name)` uses the type's alignment (or `ad1.a.aligned` when specified on the type-name), without applying a typedef's `aligned(N)` to a derived pointer or function type.
+3. Alignment values returned fit `AttributeDef.a.aligned` (5 bits, up to `1 << 30`) and `Sym.r` where stored.
 
-**Checked by.**  
-1. line 91.
-2. expr_const limits n to 32 bits, n<0 rejected, max 1<<30 gives 31: fits.
-3. NOTHING in this function (caller btype.c:239 assigns), that is the open report.
+**Checked by.**
+1. `btype.c:90-95` (`n < 0 || (n & (n - 1)) != 0` errors; `exact_log2p1(0)` returns `0`).
+2. `btype.c:83-86`; `ad1.a.aligned` is NOT cleared when `type_decl` derives `*` or `()` (open report `typedef-aligned-applies-to-pointer.md`). Also `ad1.a.aligned` overrides `type_size` even if `aligned(N)` is smaller than the type's natural alignment (GCC/clang disagree on this extension, see `t03_alignas.c`).
+3. NOTHING — `exact_log2p1` handles up to `0x80000000u` (32), though `n < 0` rejects `0x80000000u` and `Sym.r` truncates `>= 65536` (`struct-alignment-65536-truncated-to-zero.md`).
 
-**Tried.**  p3 attempt invalid on the hosts (attribute placement / uninitialised const arg). out/q1.c
-(`_Alignas(16) int`, `_Alignas(D8) char`, `_Alignas(int[4]) char`): the parsed alignments are right, but the
-`_Alignas(16)` local is not 16-aligned at any level (o0, reduced to out/al16.c): overaligned-local-slot-not-aligned.md
-(the fault is in frame layout, not here).
+**Tried.**
+- `t03c_alignas.c` (`same`, 13/14 lines): `_Alignas(0)`, `_Alignas(16)`, `_Alignas(double)`, `_Alignas(A16)`, `_Alignas(struct S16)` on globals and struct members.
 
-**Open.**  yasc paths and the typedef-vs-_Alignas strength merge got no verdict.
+**Open.**  `btype.c:92` error path for invalid integer alignment not exercised in a valid-code test; `_Alignas(int __attribute__((aligned(2))))` and `_Alignas(char __attribute__((aligned(8))))` differ between host GCC and Clang.
 
 ## `btype_yasc_slice`
 

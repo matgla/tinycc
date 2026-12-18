@@ -11,7 +11,7 @@ calls in a yasc `#if`:
 - `#if UINT64_C(1) << 40` in yasc code calls the function, as C's `#if`
   expands the macro.
 
-docs/yasc_modules.md, "Constexpr functions".
+docs/yasc/modules.md, "Constexpr functions".
 """
 
 import shutil

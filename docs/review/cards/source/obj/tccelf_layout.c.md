@@ -373,3 +373,55 @@ trivial
 7: out/w2.c (strong undefined function behind a branch): rejected by the host linker, so it gives no verdict; the tcc error at 192 was not seen.
 
 **Open.**  Weak: the code hardly ran. Lines 126-131, 137-180 and 192 never ran under the judge (no shared library on this target), so conditions 2-6 and 8 are read, not run. No new bug found; reading only suggests 4, 5 and 8 as candidates if a dynamic-link test setup (YAFF library) is ever available.
+
+## `set_sec_sizes`
+
+- hash: 9ef9d8794b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Sets final `sh_size` (and `SHF_ALLOC` on dynamic relocation sections under `TCC_OUTPUT_DYN`), suppresses `.ARM.exidx` and `.stab*` sections, and returns the count of relocations targeting executable sections (`textrel`).
+
+**Needs.**
+1. Non-`SHF_ALLOC` `SHT_RELX` sections whose target `s1->sections[s->sh_info]` is `SHF_ALLOC` are promoted to `SHF_ALLOC` with `sh_size = count * sizeof(ElfW_Rel)` under `TCC_OUTPUT_DYN` (and `textrel` counts `SHF_EXECINSTR` targets), or keep `sh_size = data_offset` under `TCC_OUTPUT_FORMAT_YAFF`.
+2. Remaining `SHF_ALLOC` sections, `SHT_ARM_ATTRIBUTES` (on ARM), and all non-reloc sections when `s1->do_debug` get `sh_size = data_offset`.
+3. `SHT_ARM_EXIDX` (on ARM) and `.stab`/`.stabstr`/`.rel.stab*`/`.rela.stab*` have `sh_flags = 0` and `sh_size = 0`.
+4. Any `SHT_ARM_EXIDX` section is cleared before a relocation section referencing it (`s->sh_info`) is checked for `SHF_ALLOC`.
+
+**Checked by.**
+1. `source/obj/tccelf_layout.c:267-293` (and `prepare_dynamic_rel` in `source/obj/tccelf_reloc.c:277`).
+2. `source/obj/tccelf_layout.c:295-302`.
+3. `source/obj/tccelf_layout.c:306-320`.
+4. NOTHING (relies on `.ARM.exidx` preceding `.rel.ARM.exidx` in `s1->sections`).
+
+**Tried.** `out/hello.c`, `out/test_debug.c` (`-g`), `out/test_stab2.c` (`.stab`/`.stabstr`), `out/test_attrs_ctors.c` (`.ARM.attributes`) — all `same` (up to 21 of 29 lines). `TCC_OUTPUT_DYN` (272-280) and `TCC_TARGET_YAFF` (291) do not run in the bare-metal ELF judge.
+
+**Open.** `TCC_OUTPUT_DYN` and `TCC_TARGET_YAFF` paths were not executed under the bare-metal ELF judge.
+
+## `fill_dynamic`
+
+- hash: d4aaabc163
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Appends ELF `.dynamic` entries (`DT_HASH`, `DT_GNU_HASH`, `DT_STRTAB`, `DT_SYMTAB`, relocations, PLT/GOT, symbol versioning, init/fini arrays, `DT_DEBUG`, `DT_NULL`) using `dyninf` and current section addresses/sizes.
+
+**Needs.**
+1. `dyninf->dynamic`, `dyninf->dynstr`, `s1->dynsym->hash`, and `dyninf->gnu_hash` are allocated before the call.
+2. Whenever `s1->plt && s1->plt->reloc`, `s1->got` is non-NULL (`DT_PLTGOT`).
+3. Both calls to `fill_dynamic` (sizing before `layout_sections` and filling after) see the same presence of optional entries (`.preinit_array`, `.init_array`, `.fini_array`, `.init`, `.fini`, `plt->reloc`, `versym`/`verneed`).
+4. When `versym_section && verneed_section` are non-NULL, `dt_verneednum` matches the `verneed` entry count.
+
+**Checked by.**
+1. `source/obj/tccelf_output.c:1414-1420, 1449, 1497-1498`.
+2. `source/obj/tccelf_reloc.c:403-404` (`put_got_entry` always allocates in `s1->got`).
+3. `source/obj/tccelf_output.c:1500-1501, 1596-1597`.
+4. NOTHING (guaranteed by `version_add` / dynamic symbol loading).
+
+**Tried.** `out/hello.c`, `out/test_attrs_ctors.c` (`.init_array`/`.fini_array`/`.init`/`.fini`), `out/test_preinit.c` (`.preinit_array`), `out/test_debug.c` (`DT_DEBUG`) — all `same` (36 of 43 lines covered across runs).
+
+**Open.** `s1->plt && s1->plt->reloc` (1064-1067) and `versym_section && verneed_section` (1074-1076) paths were not reached without dynamic library imports.

@@ -542,3 +542,84 @@
 
 **Open.**  Lines 1185-1186 (non-inline nested function with no sym type) were not reached by every program (g1/g2 at always_inline ran 32 of 34 lines). No -O1+ levels were checked for composite captures; the known report covers them. Condition 2's "offset 0 means unallocated" was not attacked separately.
 
+## `ir_call_is_tail_positioned`
+
+- hash: 313cc061ed
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 only when the call at `call_idx` is a real function call whose result (if any) is immediately returned (or discarded by `RETURNVOID`) with nothing but dead `NOP`s after it, so callers may convert the function to `tail_call_only`.
+
+**Needs.**
+1. Pseudo-calls that emit inline instructions (`__tcc_vfp_ret_*`, `tcc_is_inline_machine_call`) return 0.
+2. No non-`NOP` instruction and no jump target (`is_jump_target`) sits between `call_idx` and the matching return instruction `j`, nor on any `NOP` after `j`.
+3. `j` is `RETURNVOID` (after `FUNCCALLVOID` or `FUNCCALLVAL`), or `RETURNVALUE` whose `src1` vreg equals `call_dest`'s vreg (`>= 0`).
+4. `ret_src` is a plain value read (`!ret_src.is_lval`, `!call_dest.is_lval`) of matching width, type, and signedness with `call_dest` (no unperformed truncation/extension/dereference).
+5. Callers veto `tail_call_only` if the call returns a hard-float VFP value, uses stack args/frame/`sret`/SSP/static chain/`text_and_data_separation`/varargs/complex FP.
+
+**Checked by.**
+1. `regalloc.c:71-77`.
+2. `regalloc.c:86` checks `!nq->is_jump_target` and `80-81, 114-120` skip `TCCIR_OP_NOP`; `NOTHING` checks `is_jump_target` on skipped `NOP`s between `call_idx` and `j` or after `j`.
+3. `regalloc.c:88-108`.
+4. `NOTHING` in `ir_call_is_tail_positioned` (frontend/lowering emits `LOAD`/`ZEXT`/`SEXT` before `RETURNVALUE`).
+5. Callers `regalloc.c:441-447`, `regalloc.c:1366-1396`, and `codegen.c:4346, 4486, 4506, 7867`.
+
+**Tried.**  `out/tail_1b.c`, `out/tail_1c.c`, `out/tail_1d.c`, `out/tail_1e.c`, `out/tail_1f.c` (`goto`/`goto *p`/`switch` to dead statement after call): C frontend does not emit `RETURNVOID`, and with `RETURNVALUE` a bypassed call requires a phi so `call_vr != ret_vr`. `out/tail_2.c` (`return *get_ptr(x)`), `out/tail_3c.c` (`return (unsigned char)get_wide(x)`), `out/tail_4.c` (`f_tail`, `f_trunc64`, 26 of 33 lines), `out/tail_5b.c` (`-minline-atomics`, `if/return`, 27 of 33 lines), `out/tail_6.c` (`// float-abi: hard`, 27 of 33 lines): all `same`.
+
+**Open.**  If `TCCIR_OP_RETURNVOID` is ever emitted or introduced via TIR/IR optimization after a `NOP` with `is_jump_target == 1`, `ir_call_is_tail_positioned` will still return 1 and `codegen.c:7867` may omit the epilogue.
+
+## `run_register_coalescing`
+
+- hash: 9f898b8d72
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Swaps the physical register of one `VAR` having an `incoming_reg0` hint with an overlapping `blocker` holding `wanted_reg`, updating `LSLiveInterval`, `IRLiveInterval`, `dirty_registers`, and `live_regs_by_instruction`.
+
+**Needs.**
+1. Both `hint_li` and `blocker` live in registers (`stack_location == 0`, `0 <= r0 < PREG_NONE`, `r1 < 0`), do not cross calls, belong to the same register file (both GPR or both VFP), and neither is a split vreg with multiple `LSLiveInterval`s.
+2. Neither `hint_li` nor `blocker` is `phi_pinned`, neither is a graph-coalesced `co_member` (whose erased copies require the class register), and `blocker` is not ABI-pinned (`PARAM` or `b_iri->incoming_reg0 >= 0`, e.g. `static_chain_vreg`).
+3. No other interval `c` holds `have_reg` anywhere overlapping `[blocker->start, blocker->end]` (inclusive, including point intervals `start == end`) or holds `wanted_reg` anywhere overlapping `[hint_li->start, hint_li->end]`.
+4. `ls.intervals` bounds and `live_regs_by_instruction` are still accurate after `ra:ssa_post_ra` and `ra:jump_thread`, and updating `live_regs_by_instruction` at `766` preserves bits of any third interval sharing `have_reg` or `wanted_reg` at an endpoint.
+
+**Checked by.**
+1. `regalloc.c:660, 684, 691, 699` check `r0 >= 0`, `r1 < 0`, `!crosses_call`, same register file; `NOTHING` checks `stack_location == 0`, `r0 < PREG_NONE`, or split vregs.
+2. `regalloc.c:673, 704, 711` check `hint_iri->phi_pinned`, `b` not `PARAM`, `b_iri->phi_pinned`; `NOTHING` checks `hint_li->co_member`, `b->co_member`, or `b_iri->incoming_reg0 >= 0`.
+3. `regalloc.c:729-739` checks `c != hint_li && c != blocker`, `NOTHING` for inclusive endpoints (`<`/`>` misses point intervals `start == end` and touching endpoints).
+4. `NOTHING` for post-RA interval staleness after `ra:ssa_post_ra`/`ra:jump_thread`, and `NOTHING` for endpoint bit preservation at `766`.
+
+**Tried.**  `out/coal_1.c` through `out/coal_10.c`: at `-O1`+ (`-O1`, `-O2`, `-Os`), `ssa_var_promotable` (`ssa.c:706, 711`) promotes every register-resident value-defined `VAR` to `TEMP`, so `663` skips them all; at `-O0`, only `FUNCCALLVAL` dests get `incoming_reg0 = 0` (`codegen.c:437`) and they already receive `r0` (`677` skips; 15 of 76 lines ran in `coal_5.c`).
+
+**Open.**  If any `STORE`-only non-`addrtaken` `VAR` ever receives a register (`r0 >= 0`) and `incoming_reg0 >= 0` at `-O1`+, the missing `co_member`, `stack_location`, `incoming_reg0`, and `<=`/`>=` boundary checks can corrupt registers.
+
+## `tcc_ir_backend_regalloc_pipeline`
+
+- hash: 1f94332685
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Runs the backend register-allocation and post-allocation passes in order, preserving `tcc_state->registers_for_allocator` across the per-function allocator cap and finalizing stack layout and nested functions.
+
+**Needs.**
+1. `pop_local_syms` and `tcc_ir_mark_return_value_incoming_regs` precede `setup_register_allocation` and `tcc_ir_ssa_regalloc`.
+2. `tcc_state->registers_for_allocator` capped by `setup_register_allocation` (`IJUMP` / `-O0`) is restored before nested functions or later functions run.
+3. `run_jump_threading_loop` runs after `run_ssa_and_post_ra_passes` and before `tcc_ir_opt_redundant_cmp`.
+4. `compute_min_stack_ref` and `run_register_coalescing` run before `compute_stack_layout`, which runs before `finalize_nested_functions` (so parent capture offsets are final).
+5. `shift64_dead_half`, `zero_half64`, and `cmp_hi_only` run in order (`zero_half64` before `cmp_hi_only`) and no pass below them invalidates their single-use / dead-half / compare-half side-table annotations.
+
+**Checked by.**
+1. `regalloc.c:1407-1408, 1414, 1421`.
+2. `regalloc.c:1410, 1437`.
+3. `regalloc.c:1421, 1424, 1430-1431`.
+4. `regalloc.c:1435, 1439, 1468, 1471`.
+5. `regalloc.c:1450-1464` enforces order among the three annotation passes; `NOTHING` enforces the comment invariant (`1447, 1454, 1461`) that nothing below rewrites operands (`compute_stack_layout` at `1468` calls `tcc_ir_move_coalescing` -> `ra_copy_propagate`/`ra_retarget_producer`, and `run_post_alloc_passes` at `1482` calls `tcc_ir_opt_returnvalue_merge`).
+
+**Tried.**  `out/pipeline_1.c` (exercising 64-bit `zero_half64`, `shift64_dead_half`, and `cmp_hi_only` with copies and conditional branches; 49 of 53 lines ran, only `do_bench` lines `1476-1479` skipped): `same` (`ra_copy_propagate` and `ra_retarget_producer` only propagate copies already counted before the annotations).
+
+**Open.**  Nothing.

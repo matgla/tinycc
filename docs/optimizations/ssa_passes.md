@@ -173,7 +173,7 @@ Runs: load_cse → cprop → fold → branch → DCE in a loop.
 ## Loop Transforms (Flat IR, Before SSA)
 
 These run on flat IR immediately before CFG/SSA construction in
-`ir/regalloc.c`:
+`source/ir/regalloc_entry.c`:
 
 | Pass | Gate | Description |
 |------|------|-------------|
@@ -194,7 +194,7 @@ These run on flat IR immediately before CFG/SSA construction in
 ## Target-Specific Generators (ARM)
 
 Registered via `tcc_ir_ssa_opt_register_target()` from
-`arch/arm/ssa_opt_arm.c`:
+`source/backend/arch/arm/ssa_opt_arm.c`:
 
 | Generator | Description |
 |-----------|-------------|

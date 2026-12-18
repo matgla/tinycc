@@ -32,5 +32,6 @@ static int add_fields(struct A *x) {
 int main(void) {
     struct A a = { .i = 3, .j = 5 };
     a.i = 3;
+    while (sink(0) < 0) {}
     return sink(add_fields(&a));
 }

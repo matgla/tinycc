@@ -519,3 +519,33 @@
 **Tried.**  none.
 
 **Open.**  nothing.
+
+## `tcc_ir_opt_reroll`
+
+- hash: 948deafc1e
+- status: draft
+- report: reroll-operand-equiv-ignores-vreg-flags.md, reroll-identity-rename-checks-only-iteration-1.md, reroll-label-entry-skips-counter-init.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans flat IR for `N >= 4` consecutive structurally equivalent blocks of period `P in [3, 32]` and rewrites the longest safe run into a counted loop via `reroll_rewrite`.
+
+**Needs.**
+1. Period `P` fits in `[REROLL_MIN_PERIOD, max_P]` with `i + REROLL_MIN_REPEATS * P <= n` and `N >= REROLL_MIN_REPEATS`.
+2. Body `[base, base+P)` contains no unsafe op, no inner `is_jump_target` (`i > 0`), and keeps every call-param/call group whole; iterations `1..N-1` contain no `is_jump_target`.
+3. `block_matches` only matches instructions whose opcodes, barrel shifts, and operands are semantically equivalent (including `is_unsigned`, `is_lval`, `is_local`, `is_llocal`, `is_const`, `is_param`, and 4th-slot operands for all `IROP_A_SLOT3` ops).
+4. Cross-iteration renaming (`internal_defs` via `collect_body_defs`) only renames vregs genuinely defined in `[base, base+P)`, not pointer-use `dest` operands of `STORE`/`STORE_INDEXED`/`STORE_POSTINC` or `FUNCPARAMVAL`.
+5. `reroll_is_safe` ensures either every iteration `1..N-1` has identity rename on `internal_defs`, or no vreg written in `[run_lo, run_hi)` is referenced outside `[run_lo, run_hi)` (including 4th-slot `IROP_A_SLOT3` operands).
+6. Rewriting updates all control-flow entries to `[base, base+P*N)` (including `ir->label_pos` for `goto *p` and `asm goto`) to enter at the counter init `base`, sets `is_jump_target` on `body_start`, widens `frame_objs`, and advances `i` past the rewritten loop.
+
+**Checked by.**
+1. `reroll.c`: lines 529, 539, 544-546, 550, 574, 578.
+2. `reroll.c`: `body_safe_periods` lines 255-287, `block_matches` line 215.
+3. `reroll.c`: `block_matches` lines 211-226, `operand_equiv` lines 130-188, `extra_operand_equiv` lines 191-201 — **NOTHING** for `is_unsigned`, `is_lval`, `is_local`, `is_llocal`, `is_const`, `is_param`, and `u.imm32` (`vr >= 0`) in the `va_is_vlike && vb_is_vlike` branch (lines 141-158), and **NOTHING** for `FMA`/`FMS`/`FNMS`/`UMAAL`/`SMLABB..SMLATT` in `extra_operand_equiv` (lines 195-196).
+4. **NOTHING** (`collect_body_defs` lines 236-241 does not filter out non-defining `dest` operands such as `STORE` addresses).
+5. `reroll.c`: `reroll_is_safe` lines 441-450 — **NOTHING** for iterations `2..N-1` in `run_has_identity_rename` (known open bug: `docs/bugs/reroll-identity-rename-checks-only-iteration-1.md`), and **NOTHING** for `IROP_A_SLOT3` external uses in `run_safe_no_external_use` (lines 352-356).
+6. `reroll.c`: `reroll_rewrite` lines 477-496, 518-520, 590 — **NOTHING** for `ir->label_pos` (known open bug: `docs/bugs/reroll-label-entry-skips-counter-init.md`).
+
+**Tried.**  `p24_reroll_out_signed_unsigned.c` confirmed **`hit`** (`-O2`, `-Os`: `-195` vs `2365`; `irexec: ssa:reroll`) on condition 3 (`operand_equiv` ignoring `is_unsigned`); filed `reroll-operand-equiv-ignores-vreg-flags.md`. `p01_reroll_store_param.c`, `p15_reroll_mla_slot3_v2.c`, `p25_reroll_out_hardfloat_itof.c`, `p26_reroll_copy_only.c`, `p30_reroll_copy_only_ptr.c` ran `same` (41/42 lines of `tcc_ir_opt_reroll` covered overall).
+
+**Open.**  Condition 4 (`STORE` `PARAM` `dest` in `collect_body_defs`) was blocked from triggering because `tccgen` loads `PARAM` pointers into fresh `TEMP`s before `STORE`; `run_safe_no_external_use` missing `IROP_A_SLOT3` external uses was blocked before `ssa:reroll` because `gens_fusion` skips `VAR` accumulators (`is_lval`).

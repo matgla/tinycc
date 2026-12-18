@@ -730,3 +730,57 @@
 - out/a1.c (static table, three calls) and out/a2.c (-ffunction-sections, gc-sections): both "same", 25 of 40 lines ran; the normal path works.
 
 **Open.**  Lines 245, 250-251, 257-258, 265, 269, 275-277, 286-290 (every error path) never ran: the judge builds one C file and cannot corrupt an object or an archive. Only two programs, so the multi-object and archive-member paths (path changes, archive offsets) were not exercised; the judge's single file may not even create more than one LazyRels per section. Weak: the code hardly ran beyond the happy path.
+
+## `section_materialize`
+
+- hash: d36139ca1a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Loads all deferred disk chunks of a lazy section into `sec->data`, applies any pending relocation patches, frees the deferred chunk list, and marks the section materialized.
+
+**Needs.**
+1. Returns immediately when `!sec->lazy || sec->materialized`.
+2. `sec->data` is allocated for `sec->data_offset` bytes (preserving any existing prefix) with `sec->data_base == 0` before reading chunks at `sec->data + c->dest_offset`.
+3. Each unmaterialized chunk is read from `c->source_path` at `c->file_offset` for `c->size` bytes into `sec->data + c->dest_offset`.
+4. Pending relocation patches are applied after loading all chunks, then chunk metadata is freed and `sec->lazy = 0; sec->materialized = 1`.
+
+**Checked by.**
+1. `source/obj/tccelf.c:539-540`.
+2. `source/obj/tccelf.c:543-547` (`section_realloc`; deferred sections exclude `SHT_NOBITS` per `tccelf_load.c:621` and never set `data_base != 0`, which is only set on spilled `.text` at `tccelf_output.c:1192`).
+3. `source/obj/tccelf.c:551-577` (`open`/`lseek`/`full_read`; `open` failure at `560-564` and short read at `567-570` log to `stderr` and leave zeroes without aborting).
+4. `source/obj/tccelf.c:580-591` (`apply_reloc_patches` bounds-checks `offset + 4 <= size` at `tccelf.c:647`; `sec->has_deferred_chunks` is left unchanged while `deferred_head`/`deferred_tail` are cleared).
+
+**Tried.**  `out/t03_dbg.c` (`// flags: -g`), `out/t05_dbg_gc.c` (`-g -ffunction-sections -Wl,--gc-sections`), `out/t06_dbg_ubsan_ssp.c` (`-g -fsanitize=undefined -fsanitize=bounds -fstack-protector-strong`), `out/t07_tcov_all.c` (`-ftest-coverage -g`), and `out/t09_dbg_large.c` (`-g` with large structs/arrays): all `same`, covering 16 of 22 lines (not hit: `540`, `556`, I/O error paths `562-563, 569`, and `583` `apply_reloc_patches`).
+
+**Open.**  Line `583` (`apply_reloc_patches`) only runs when a DWARF section in `[dwlo, dwhi)` collects patches in `relocate_section` and is later materialized (e.g. YAFF debug output); single-file ELF judge links materialize non-`[dwlo, dwhi)` debug sections without patches and stream `[dwlo, dwhi)` sections via `section_write_streaming`.
+
+## `section_write_streaming`
+
+- hash: 850cee0241
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Streams a lazy section's deferred disk chunks, in-memory prefix/gaps, and sorted 4-byte relocation patches directly to `f` without materializing the whole section in memory.
+
+**Needs.**
+1. Falls back to `fwrite(sec->data, 1, sec->data_offset, f)` when `!sec->lazy || sec->materialized`.
+2. Sorts relocation patches by offset so `patch_safe_prefix` and `apply_patches_to_buffer` advance monotonically.
+3. For any gap before a chunk (`c->dest_offset > output_pos`), writes bytes covered by `sec->data` (with patches applied) and zero-fills any remaining gap.
+4. Streams each chunk in `<= 1024`-byte reads from `c->source_path` at `c->file_offset`, using `patch_safe_prefix` and `lseek` rewind so no 4-byte patch is split across buffer boundaries, then applies patches in `[buf_start, buf_end)`.
+5. Writes any trailing bytes up to `sec->sh_size` after the last chunk (including any `sec->data` written after the last chunk, or trailing zero padding).
+
+**Checked by.**
+1. `source/obj/tccelf.c:714-722` (`tccelf_output.c:151, 192` already check `s->lazy && !s->materialized`).
+2. `source/obj/tccelf.c:725-728` (`sort_patches_by_offset`).
+3. `source/obj/tccelf.c:735-770` (`sec->data` up to `data_allocated` with patches at `741-759`, then zero-fill at `762-768`).
+4. `source/obj/tccelf.c:772-818` (`787` uses raw `read` instead of `full_read`; `open`/`read` error paths at `775-776` and `789-790` skip/break and leave `output_pos` out of sync while still returning `0`).
+5. NOTHING for trailing `sec->data`: `source/obj/tccelf.c:822-833` unconditionally zero-fills `sec->sh_size - output_pos` without checking `sec->data` (unlike `741-759`), which would drop bytes if an `.S`/`.c` file appended to a lazy section after an `.o` chunk in one `tcc` run.
+
+**Tried.**  `out/t03_dbg.c`, `out/t05_dbg_gc.c`, `out/t06_dbg_ubsan_ssp.c`, `out/t07_tcov_all.c`, and `out/t09_dbg_large.c` (`// flags: -g` variants): all `same`, covering 50 of 67 lines (not hit: `717-721` fallback, `764-767` zero-gap after `from_data`, `775-776` / `789-790` I/O errors, `824-831` trailing `sh_size` pad).
+
+**Open.**  The trailing `sec->data` vs zero-fill discrepancy (`822-833`) is only reachable when in-memory data is appended after a deferred `.o` chunk in the same `TCCState`, not from single-file `DIR/judge` compiles.

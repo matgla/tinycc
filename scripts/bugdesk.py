@@ -16,7 +16,7 @@ starts `batch.py go --reports ...` for the first item once no batch runs and the
 Each batch: tasks from the reports, fixes (S on Qwen4, M/L on Flash-Next), grade, merge, judge, approval by
 Flash-Next, one refix of a rejection, deliver to the shared tinycc tree (a rejected fix is noted in its report).
 """
-import calendar, json, os, re, shutil, sys, threading, time, glob, subprocess, urllib.parse
+import calendar, json, os, re, shlex, shutil, sys, threading, time, glob, subprocess, urllib.parse
 from collections import deque
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import bugdesk_config as CFG
@@ -901,6 +901,16 @@ def run_engine(r):
     return "B50" if gpu_tag == "b50" else "Qwen4"
 
 
+def _read_json_dict(path):
+    """Read a JSON object from path, returning None if missing, unreadable, or malformed."""
+    try:
+        with open(path) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 _RUN_META_CACHE = {}
 def _run_meta(r):
     for f in (r + "/meta.json", r + "/result.json"):
@@ -955,13 +965,46 @@ def _read_cfg_cached(p):
     return d
 
 
+def _proc_fd1_log(pid):
+    """If process `pid`'s stdout (fd 1) points to a regular file (not /dev/null or a pipe), return its path."""
+    if not pid:
+        return ""
+    try:
+        tgt = os.readlink("/proc/%s/fd/1" % pid)
+    except OSError:
+        return ""
+    if tgt.startswith("/") and tgt != "/dev/null" and os.path.isfile(tgt):
+        return tgt
+    return ""
+
+
+def _log_tail(logp, n=10):
+    """Return the last `n` non-empty lines from `logp` (handling CR progress updates)."""
+    if not logp or not os.path.isfile(logp):
+        return []
+    try:
+        with open(logp, "rb") as fh:
+            sz = fh.seek(0, 2)
+            fh.seek(max(0, sz - 16384))
+            raw = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    lines = []
+    for ln in raw.splitlines():
+        if "\r" in ln:
+            ln = ln.rsplit("\r", 1)[-1]
+        if ln.strip():
+            lines.append(ln.rstrip())
+    return lines[-n:]
+
+
 def _gpu_servers():
-    """Active strata / llama-server instances across GPUs: [{kind, gpu, port, cfg_path, cfg, ctx, log, unit}]."""
+    """Active strata / llama-server instances across GPUs: [{kind, gpu, port, cfg_path, cfg, ctx, log, pid}]."""
     if host.remote():
         return host.query("servers", 3.0, [])
     srvs = []
     seen_ports = set()
-    for _, comm, args in _proc_snap()["entries"]:
+    for pid, comm, args in _proc_snap()["entries"]:
         if "serve/server.py" in args and "--config " in args:
             mc = re.search(r"--config\s+(\S+)", args)
             mp = re.search(r"--port\s+(\d+)", args)
@@ -974,8 +1017,13 @@ def _gpu_servers():
             gpu_id = "b50" if (be == "sycl" or "b50" in cfg_p.lower() or port == CFG.PORT_STRATA_B50) else "7900"
             a = cfg.get("args") or []
             ctx = next((a[i + 1] for i, x in enumerate(a) if x in ("--max-context", "--max-ctx") and i + 1 < len(a)), "?")
+            log_p = _proc_fd1_log(pid)
+            if not log_p:
+                unit_log = "%s/strata-strata-%s.log" % (CFG.BENCH_WORK, "b50" if gpu_id == "b50" else "bench")
+                cfg_log = cfg.get("log") or ""
+                log_p = unit_log if os.path.isfile(unit_log) and (not os.path.isfile(cfg_log) or os.path.getmtime(unit_log) >= os.path.getmtime(cfg_log)) else cfg_log
             srvs.append({"kind": "strata", "gpu": gpu_id, "port": port, "cfg_path": cfg_p, "cfg": cfg,
-                         "model": cfg.get("model_name") or "strata", "ctx": ctx, "log": cfg.get("log") or ""})
+                         "model": cfg.get("model_name") or "strata", "ctx": ctx, "log": log_p, "pid": pid})
         elif "llama-server" in args and "--models-preset" not in args:
             mp = re.search(r"--port\s+(\d+)", args)
             port = int(mp[1]) if mp else 8080
@@ -985,10 +1033,34 @@ def _gpu_servers():
             dev = (md[1] if md else "").lower()
             gpu_id = "b50" if ("b50" in dev or dev == "vulkan0") else "7900"
             ma = re.search(r"--alias\s+(\S+)", args)
+            log_p = _proc_fd1_log(pid)
+            if not log_p:
+                ll = llama_logs()
+                log_p = ll[-1] if ll else ""
             srvs.append({"kind": "llama", "gpu": gpu_id, "port": port, "cfg_path": "", "cfg": {},
-                         "model": ma[1] if ma else "llama-server", "ctx": "?", "log": ""})
+                         "model": ma[1] if ma else "llama-server", "ctx": "?", "log": log_p, "pid": pid})
     srvs.sort(key=lambda s: (0 if s["gpu"] == "7900" else 1 if s["gpu"] == "b50" else 2, s["port"]))
     return srvs
+
+
+def _server_loading(srv):
+    """True while a running Strata or llama-server has not yet opened its serving /metrics or /health endpoint."""
+    if not srv:
+        return False
+    port = srv.get("port")
+    if srv.get("kind") == "strata":
+        return _http_json("http://127.0.0.1:%d/metrics" % port) is None
+    h = _http_json("http://127.0.0.1:%d/health" % port)
+    return h is None or h.get("status") not in (None, "ok")
+
+
+def _server_loading_line(srv):
+    """Latest non-empty line from `srv["log"]` while the server is starting/loading."""
+    for ln in reversed(_log_tail(srv.get("log"), 6)):
+        s = ln.strip()
+        if s and not s.startswith("[strata] stopped"):
+            return s
+    return ""
 
 
 _HTTP_JSON_CACHE = {}
@@ -1051,6 +1123,7 @@ def _judge_live(bname=None):
         except OSError:
             pass
     return {"active": active, "batch": os.path.basename(os.path.dirname(sf)) if sf else "",
+            "kind": "size" if "size" in label else "approve",
             "label": label, "task": task, "strata": strata_txt, "mtime": max(jl_mt, sf_mt)}
 
 
@@ -1103,6 +1176,11 @@ def _strata_server_lines(srv, multi=False):
                 return [line + "  " + C["y"] + "[" + live_txt + "]" + C["x"]]
             return [line, C["y"] + "  generating now: " + live_txt + C["x"]]
         return [line]
+    load_ln = _server_loading_line(srv)
+    if load_ln:
+        if multi:
+            return [head + "  " + C["y"] + "loading: " + load_ln[:110] + C["x"]]
+        return [head, C["y"] + "  loading: " + load_ln[:140] + C["x"]]
     # fallback: matching requests.jsonl
     rq = sorted((f for f in glob.glob((CFG.BENCH_WORK + "/*/runs/*/requests.jsonl"))
                  if os.path.exists(os.path.dirname(f) + "/strata.log") and (_run_meta(os.path.dirname(f)).get("gpu") or "7900") == srv["gpu"]),
@@ -1196,6 +1274,10 @@ def llama_stats():
         m = re.search(r"draft acceptance = +([\d.]+) \( *(\d+) accepted / +(\d+) generated", l)
         if m: acc[0] += int(m[2]); acc[1] += int(m[3]); last["acc"] = float(m[1])
     lp = last.get("prompt eval", (0, 0)); lt = last.get("eval", (0, 0))
+    if pp[0] == 0 and tg[0] == 0:
+        tail = _log_tail(logs[-1], 6)
+        if tail:
+            return [C["b"] + "llama-server " + os.path.basename(logs[-1])[6:-4] + C["x"] + "  " + C["y"] + "loading: " + tail[-1].strip()[:120] + C["x"]]
     return [C["b"] + "llama-server " + os.path.basename(logs[-1])[6:-4] + C["x"] +
             "  last request: prefill %d tok @ %.0f t/s, decode %d tok @ %.1f t/s, draft acc %.2f" % (lp[0], lp[1], lt[0], lt[1], last.get("acc", 0)) +
             "   total: prefill %s @ %.0f t/s, decode %s @ %.1f t/s, drafts %d/%d (%.0f%%)" % (hm(pp[0]), pp[0] / max(1e-9, pp[1] / 1000), hm(tg[0]),
@@ -1314,7 +1396,7 @@ def screen():
                           else C["d"] + "cleared %s (u shows all)" % time.strftime("%H:%M", time.localtime(MON["cleared"]))) + C["x"]
     o = [C["b"] + "Bug desk  " + time.strftime("%T") + C["x"] + cinfo + "   " + gpu(), review_coverage_line()]
     o.append(C["d"] + "%-14s %-6s %-31s %-8s %6s %5s %6s %6s %5s %6s %5s  %-15s %-26s %s" % ("model", "effort", "function", "state", "min", "steps", "fresh", "cache", "hit%", "output", "t/s", "  ctx  win cmp", "programs judged", "reports") + C["x"])
-    ev = []; now = secs(time.strftime("%T"))
+    now = secs(time.strftime("%T"))
     now_ts = time.time()
     cutoff = max(now_ts - GONE, clr) if clr else (now_ts - GONE)
     rows = []  # (running, end, line); --all shows every run
@@ -1383,7 +1465,6 @@ def screen():
             if not run:
                 _ROW_CACHE[(d, n)] = (rkey, line)
             rows.append((run, jmt, line))
-            if run and (not clr or jmt > clr): ev += [(x[0], name, x[1], x[2]) for x in s["ev"][-60:]]
     # bug-fix runs of ~/repos/llm_runner/bench/tinycc_agent of the last 12 hours
     for f in sorted(glob.glob((CFG.BENCH_WORK + "/*/runs/*/opencode.jsonl")), key=os.path.getmtime):
         if time.time() - os.path.getmtime(f) > 43200: continue
@@ -1393,18 +1474,21 @@ def screen():
         res, gr = r + "/result.json", r + "/grade/grade.json"; b = int(m[1]) / 1000; note = "fixing"
         if os.path.exists(r + "/STOPPED"): continue   # stopped on purpose: not shown
         if os.path.exists(gr):
-            g = json.load(open(gr)); st = "done"; x = os.path.getmtime(res if os.path.exists(res) else gr)
-            nf = len(g.get("new_failures") or [])
-            note = "hidden tests %s/%s%s%s" % (g.get("hidden_pass"), g.get("hidden_total"), ", NEW FAILURES %d" % nf if nf else "", "" if g.get("build_ok") else ", DOES NOT BUILD")
-            if g.get("commits") == 0: st, note = "failed", note + ", NO COMMIT (out of time?)"
+            g = _read_json_dict(gr); x = os.path.getmtime(res if os.path.exists(res) else gr)
+            if g is None:
+                st, note = "failed", "empty/invalid grade.json"
+            else:
+                st = "done"
+                nf = len(g.get("new_failures") or [])
+                note = "hidden tests %s/%s%s%s" % (g.get("hidden_pass"), g.get("hidden_total"), ", NEW FAILURES %d" % nf if nf else "", "" if g.get("build_ok") else ", DOES NOT BUILD")
+                if g.get("commits") == 0: st, note = "failed", note + ", NO COMMIT (out of time?)"
         elif os.path.exists(res): st, x, note = "grading", os.path.getmtime(res), "hidden tests run now"
         else: st, x = ("running", time.time()) if time.time() - os.path.getmtime(f) < 1800 else ("failed", os.path.getmtime(f))
-        run = st in ("running", "grading"); e = x - b; col = C["y"] if run else C["g"] if st == "done" else C["r"]; nm = (run_engine(r) + " " + os.path.basename(r))[:14] if re.match(r"q\d+(-fb|-fn|-refix(?:-fb|-fn)?)?$", os.path.basename(r)) else os.path.basename(r)[:14]
+        run = st in ("running", "grading"); e = x - b; col = C["y"] if run else C["g"] if st == "done" else C["r"]; nm = (run_engine(r) + " " + os.path.basename(r))[:14] if re.match(r"q\d+(?:-basefix-\d+)?(-fb|-fn|-refix(?:-fb|-fn)?)?$", os.path.basename(r)) else os.path.basename(r)[:14]
         g_id = _run_meta(r).get("gpu")
         if g_id == "b50" and not nm.startswith("B50"): nm = ("B50 " + os.path.basename(r))[:14]
         rows.append((run, x, "%-14s %-6s %-31s %s%-8s%s %6.1f %5d %6s %6s %4.0f%% %6s %5.0f  %s %s" % (nm, "", "FIX " + r.split("/")[-3], col, st, C["x"], e / 60, s["steps"],
             hm(s["fresh"]), hm(s["cache"]), 100 * s["cache"] / max(1, s["cache"] + s["fresh"]), hm(s["out"]), s["out"] / max(1, e), ctxcol(s, run, True), note)))
-        if run and (not clr or os.path.getmtime(f) > clr): ev += [(z[0], nm, z[1], z[2]) for z in s["ev"][-60:]]
     try: rows += lr_task_rows()
     except Exception as e: rows.append((1, time.time(), C["r"] + "local review rows: %s" % str(e)[:120] + C["x"]))
     if not ALL:   # running rows first, then the finished ones of the last GONE seconds, newest first
@@ -1445,19 +1529,9 @@ def screen():
         "llama-server" if unit_active("llama-bench") or (srvs and srvs[0]["kind"] == "llama") else "strata")
     o += fit(["", sep(ehdr, W)] + estats, max(4, 2 + len(estats)))
     o += [C["d"] + "fresh = input not from cache (MiniMax: tokens only when it ends); t/s = output over the whole run, tools included; judge says hit = miscompile candidate" + C["x"]]
-    if any(r[0] for r in rows): ev += llama_events(clr)
-    cut_t = time.strftime("%T", time.localtime(clr)) if clr and time.strftime("%F", time.localtime(clr)) == time.strftime("%F") else ""
-    ev = [e for e in ev if " ".join(e[3].split()) and (not cut_t or not e[0] or e[0] > cut_t)]   # MiniMax logs empty "says" events
-    ev.sort(key=lambda x: x[0])
-    # USER 2026-12-04: Qwen events (bench fixes, local Qwen reviews, llama-server), then Qwen's streamed thinking/output
-    # in place of the other models' events
-    qev = [e for e in ev if e[1].startswith(("Qwen", "FlashN", "Strata", "B50", "7900")) or e[2] == "llama"]
-    room = max(8, H - 2 - len(o)); ne = room * 2 // 5; ns = room - ne
-    def evline(t, who, k, x):
-        x = " ".join(x.split()); l = "%s %-13s %-6s %s" % (t, who, k, x); l = l[:W - 1]
-        return (C["r"] if k == "judge" and re.search(r"\bhit\b", x) else C["g"] if k == "judge" else C["d"] if k == "does" else C["y"] if k == "thinks" else C["b"] if k == "llama" else "") + l + C["x"]
-    o += fit([sep("Qwen events", W)] + [evline(*e) for e in qev[-(ne - 1):]], ne)
-    o += fit(stream_box(W, ns - 1, clr=clr), ns)
+    # USER 2026-12-16: Qwen events dropped; stream_box gets all remaining vertical space
+    room = max(6, H - 2 - len(o))
+    o += fit(stream_box(W, room - 1, clr=clr), room)
     return [_cut(x, W) for x in o[:H - 1]]
 
 
@@ -1488,26 +1562,85 @@ def _stream_active(f, oc_cwd):
     return (time.time() - os.path.getmtime(f)) < 15
 
 
-def _server_fallback_lines(gpu_id, srvs, w):
-    s = next((x for x in srvs if x["gpu"] == gpu_id), None)
-    if not s:
-        return ["%s (idle)" % GPU_LABELS.get(gpu_id, gpu_id)]
-    out = _strata_server_lines(s, multi=True)
-    logp = s.get("log")
-    if logp and os.path.isfile(logp):
-        try:
-            with open(logp, "rb") as fh:
-                sz = fh.seek(0, 2); fh.seek(max(0, sz - 8192))
-                tail = fh.read().decode("utf-8", "replace").splitlines()[-8:]
-            out += [C["d"] + l[:w] + C["x"] for l in tail if l.strip()]
-        except OSError:
-            pass
+def _starting_runs():
+    """Active `run.py --task ...` invocations keyed by gpu ('7900'/'b50')."""
+    out = {}
+    for _, _, args in _proc_snap()["entries"]:
+        if "run.py" not in args:
+            continue
+        mt = re.search(r"--task\s+(\S+)", args)
+        mg_tag = re.search(r"--tag\s+(\S+)", args)
+        if not mt or not mg_tag:
+            continue
+        mg = re.search(r"--gpu\s+(\S+)", args)
+        g = mg[1] if mg else "7900"
+        out[g] = {"task": mt[1], "tag": mg_tag[1], "gpu": g}
     return out
 
 
-def _render_stream_pane(f, W, n, clr=0, gpu_tag="", fallback=None):
+def _active_batch_dir():
+    """Directory of the currently running batch.py batch, or ''."""
+    qr = q_load().get("running")
+    if qr and qr.get("continue") and (unit_active("bench-go") or any(re.search(r"\bbatch\.py\b", c) for c in procs())):
+        bd = os.path.join(CFG.BENCH_WORK, "batches", qr["continue"])
+        if os.path.isdir(bd):
+            return bd
+    for c in procs():
+        if re.search(r"\bbatch\.py\b", c):
+            m = re.search(r"\b(?:auto|approve|merge|judge|refix|fallback|deliver)\s+([\w.-]+)", c)
+            if m:
+                bd = os.path.join(CFG.BENCH_WORK, "batches", m[1])
+                if os.path.isdir(bd):
+                    return bd
+    if unit_active("bench-go") or any(re.search(r"\bbatch\.py\b", c) for c in procs()):
+        bjs = sorted(glob.glob(CFG.BENCH_WORK + "/batches/*/batch.json"),
+                     key=lambda p: os.path.getmtime(os.path.dirname(p) + "/batch.out")
+                     if os.path.exists(os.path.dirname(p) + "/batch.out") else os.path.getmtime(p))
+        if bjs:
+            return os.path.dirname(bjs[-1])
+    return ""
+
+
+def _fmt_log_line(ln, w):
+    s = ln.strip()
+    col = (C["g"] if s.startswith("ready:")
+           else C["r"] if ("error" in s.lower() or "failed" in s.lower() or "traceback" in s.lower())
+           else C["y"] if (s.startswith(("[strata]", "loading")) or "loading" in s.lower() or "starting" in s.lower())
+           else C["d"])
+    return col + ln[:w] + C["x"]
+
+
+def _server_fallback_lines(gpu_id, srvs, w, n_lines=10, start_info=None, batch_dir=None):
+    s = next((x for x in srvs if x["gpu"] == gpu_id), None)
+    if not s and not start_info and not batch_dir:
+        return ["%s (idle)" % GPU_LABELS.get(gpu_id, gpu_id)]
+    out = []
+    if s:
+        out += _strata_server_lines(s, multi=True) if s["kind"] == "strata" else llama_stats()
+    if batch_dir:
+        bout = _log_tail(os.path.join(batch_dir, "batch.out"), 5)
+        if bout:
+            out += [_fmt_log_line(l, w) for l in bout]
+    if start_info:
+        t, tag = start_info["task"], start_info["tag"]
+        tout = _log_tail(os.path.join(CFG.BENCH_WORK, t, tag + ".out"), 5)
+        if tout:
+            out += [_fmt_log_line(l, w) for l in tout]
+        sl = os.path.join(CFG.BENCH_WORK, t, "runs", tag, "strata.log")
+        if os.path.isfile(sl) and (not s or _realpath(sl) != _realpath(s.get("log") or "")):
+            stail = _log_tail(sl, max(6, n_lines // 2))
+            if stail:
+                out += [_fmt_log_line(l, w) for l in stail]
+    if s:
+        tail = _log_tail(s.get("log"), max(8, n_lines))
+        if tail:
+            out += [_fmt_log_line(l, w) for l in tail]
+    return out or ["%s (starting...)" % GPU_LABELS.get(gpu_id, gpu_id)]
+
+
+def _render_stream_pane(f, W, n, clr=0, gpu_tag="", fallback=None, fallback_head=None):
     if not f:
-        head = "%s: waiting for stream" % (gpu_tag or "Qwen")
+        head = fallback_head or ("%s: waiting for stream" % (gpu_tag or "Qwen"))
         body = [_cut(l, W) if l else "" for l in (fallback or [])]
         return [sep(head, W)] + fit_tail(body, n)
     age = time.time() - os.path.getmtime(f)
@@ -1548,6 +1681,8 @@ def stream_box(W, n, clr=0):
     now = time.time()
     srvs = _gpu_servers()
     srv_gpus = {s["gpu"] for s in srvs}
+    starts = _starting_runs()
+    bdir = _active_batch_dir()
     qr = q_load().get("running")
     run_gpus = set(parse_gpus(qr.get("gpus"))) if (qr and (unit_active("bench-go") or any("batch.py" in c for c in procs()))) else set()
     two_gpus = ("7900" in srv_gpus and "b50" in srv_gpus) or len(run_gpus) > 1
@@ -1558,20 +1693,73 @@ def stream_box(W, n, clr=0):
         g = _stream_gpu(f)
         if g not in by_gpu:
             by_gpu[g] = (f, os.path.getmtime(f), _stream_active(f, oc_cwd))
-    f7, mt7, act7 = by_gpu.get("7900", (None, 0, False))
-    fb, mtb, actb = by_gpu.get("b50", (None, 0, False))
+
+    def _pane_state(g):
+        f, mt, act = by_gpu.get(g, (None, 0, False))
+        s = next((x for x in srvs if x["gpu"] == g), None)
+        st = starts.get(g)
+        loading = _server_loading(s)
+        starting = False
+        if not act:
+            if loading:
+                starting = True
+            elif st is not None:
+                sf_st = os.path.join(CFG.BENCH_WORK, st["task"], "runs", st["tag"], "stream.txt")
+                if not f or _realpath(f) != _realpath(sf_st) or not os.path.exists(sf_st):
+                    starting = True
+            elif bdir and (g in run_gpus or g in srv_gpus or not srvs) and f:
+                rd = os.path.dirname(f)
+                bout_p = os.path.join(bdir, "batch.out")
+                if (os.path.exists(rd + "/grade/grade.json") or os.path.exists(rd + "/result.json")) and os.path.exists(bout_p) and os.path.getmtime(bout_p) > mt:
+                    starting = True
+        if starting:
+            f = None
+        head = None
+        if f is None:
+            gl = GPU_LABELS.get(g, g)
+            if loading:
+                head = "%s: loading %s" % (gl, s.get("model") or "model")
+            elif st:
+                head = "%s: starting %s" % (gl, st["task"])
+            elif bdir:
+                head = "%s: starting next bugfix" % gl
+        return f, mt, act, s, st, starting, head
+
+    f7, mt7, act7, s7, st7, ld7, hd7 = _pane_state("7900")
+    fb, mtb, actb, sb, stb, ldb, hdb = _pane_state("b50")
     concurrent = bool(f7 and fb and (
         (act7 and actb) or two_gpus or (abs(mt7 - mtb) < 600 and (now - max(mt7, mtb) < 900))))
     split_2x = (two_gpus or concurrent) and W >= 70
     if split_2x and (f7 or fb or two_gpus):
         lw = (W - 3) // 2; rw = W - 3 - lw
-        left = _render_stream_pane(f7, lw, n, clr, "7900 XTX", _server_fallback_lines("7900", srvs, lw))
-        right = _render_stream_pane(fb, rw, n, clr, "B50", _server_fallback_lines("b50", srvs, rw))
+        left = _render_stream_pane(f7, lw, n, clr, "7900 XTX", _server_fallback_lines("7900", srvs, lw, n, st7, bdir), hd7)
+        if st7 and st7["task"].startswith("basefix_") and not actb and not sb and not stb:
+            b50_fb = [C["d"] + "B50 unloaded — bugfix tasks start after base passes check" + C["x"]]
+            right = _render_stream_pane(None, rw, n, clr, "B50", b50_fb, "B50: waiting for basefix on 7900 XTX")
+        else:
+            right = _render_stream_pane(fb, rw, n, clr, "B50", _server_fallback_lines("b50", srvs, rw, n, stb, bdir), hdb)
         sep_col = C["d"] + " │ " + C["x"]
         return [_pad_vis(l, lw) + C["x"] + sep_col + _cut(r, rw) for l, r in zip(left, right)]
-    if not fs:
-        return [sep("Qwen thinking / output: nothing streamed in the last hour", W)]
-    if not fresh:
+    active_g = next((g for g in ("7900", "b50") if (g == "7900" and (ld7 or s7 or st7)) or (g == "b50" and (ldb or sb or stb))), None)
+    if active_g is None and run_gpus:
+        active_g = next(iter(sorted(run_gpus)))
+    if active_g:
+        g_f = f7 if active_g == "7900" else fb
+        g_ld = ld7 if active_g == "7900" else ldb
+        g_st = st7 if active_g == "7900" else stb
+        g_hd = hd7 if active_g == "7900" else hdb
+        if g_ld or (not g_f and (g_st or bdir)):
+            return _render_stream_pane(None, W, n, clr, GPU_LABELS.get(active_g, "Qwen"),
+                                       _server_fallback_lines(active_g, srvs, W, n, g_st, bdir), g_hd)
+    if not fs or not fresh:
+        if active_g or bdir:
+            g_fb = active_g or "7900"
+            st_x = starts.get(g_fb)
+            hd_x = hd7 if g_fb == "7900" else hdb if g_fb == "b50" else None
+            return _render_stream_pane(None, W, n, clr, GPU_LABELS.get(g_fb, "Qwen"),
+                                       _server_fallback_lines(g_fb, srvs, W, n, st_x, bdir), hd_x)
+        if not fs:
+            return [sep("Qwen thinking / output: nothing streamed in the last hour", W)]
         f_any = max(fs, key=os.path.getmtime)
         if now - os.path.getmtime(f_any) > 3600:
             return [sep("Qwen thinking / output: nothing streamed in the last hour", W)]
@@ -1773,23 +1961,26 @@ def qwen_rows(W=150, clr=0):
         log = open(Q + sh + ".out").read() if _os.path.exists(Q + sh + ".out") else ""
         inb = set()
         for bj in glob.glob(T + "batches/*/batch.json"):
-            inb |= set(json.load(open(bj)).get("tasks", []))
+            inb |= set((_read_json_dict(bj) or {}).get("tasks", []))
         for t in m.group(1).split():
             if t in inb: continue   # shown in its batch
             R = T + t; g = R + "/runs/" + tag + "/grade/grade.json"; fail = re.search(r"^%s (prep failed|green_base failed|too little RAM.*)$" % t, log, re.M)
             if _os.path.exists(g):
-                d = json.load(open(g)); w = ""
-                try: w = " %4.0f s" % json.load(open(R + "/runs/" + tag + "/run.json")).get("wallclock_s", 0)
-                except Exception:
-                    mm = re.findall(r'"wallclock_s": ([0-9.]+)', open(R + "/" + tag + ".out").read()) if _os.path.exists(R + "/" + tag + ".out") else []
-                    w = " %4.0f s" % float(mm[-1]) if mm else ""
-                su = d.get("suite") or {}
-                to = False
-                try: to = '"timed_out": true' in open(R + "/" + tag + ".out").read()
-                except OSError: pass
-                ok = d.get("build_ok") and d.get("hidden_total") and d.get("hidden_pass") == d.get("hidden_total") and not d.get("new_failures") and (d.get("commits") or 0) > 0
-                txt = "%s%-7s%s %shidden %s/%s, suite failures %s, new %d, commits %s, report %s,%s  %s" % (C["g"] if ok else C["r"], "PASS" if ok else "FAIL", C["x"],
-                    ("timed out, " if to else "") + ("no commit, " if not d.get("commits") else ""), d.get("hidden_pass"), d.get("hidden_total"), su.get("failures"), len(d.get("new_failures") or []), d.get("commits"), "deleted" if d.get("report_deleted") else "kept", w, d.get("source_diff", ""))
+                d = _read_json_dict(g); w = ""
+                if d is None:
+                    txt = "%s%-7s%s %s" % (C["r"], "FAIL", C["x"], "empty/invalid grade.json")
+                else:
+                    try: w = " %4.0f s" % json.load(open(R + "/runs/" + tag + "/run.json")).get("wallclock_s", 0)
+                    except Exception:
+                        mm = re.findall(r'"wallclock_s": ([0-9.]+)', open(R + "/" + tag + ".out").read()) if _os.path.exists(R + "/" + tag + ".out") else []
+                        w = " %4.0f s" % float(mm[-1]) if mm else ""
+                    su = d.get("suite") or {}
+                    to = False
+                    try: to = '"timed_out": true' in open(R + "/" + tag + ".out").read()
+                    except OSError: pass
+                    ok = d.get("build_ok") and d.get("hidden_total") and d.get("hidden_pass") == d.get("hidden_total") and not d.get("new_failures") and (d.get("commits") or 0) > 0
+                    txt = "%s%-7s%s %shidden %s/%s, suite failures %s, new %d, commits %s, report %s,%s  %s" % (C["g"] if ok else C["r"], "PASS" if ok else "FAIL", C["x"],
+                        ("timed out, " if to else "") + ("no commit, " if not d.get("commits") else ""), d.get("hidden_pass"), d.get("hidden_total"), su.get("failures"), len(d.get("new_failures") or []), d.get("commits"), "deleted" if d.get("report_deleted") else "kept", w, d.get("source_diff", ""))
             elif fail: txt = "%s%-7s%s %s" % (C["r"], "failed", C["x"], fail.group(1))
             elif sh == "queue" and not live and not _os.path.exists(R + ".prep.out"): txt = "not run (queue stopped)"
             else:
@@ -1853,8 +2044,12 @@ def batch_now(bd):
     bname = os.path.basename(bd)
     found = []
     for pid, comm, args in _proc_snap()["entries"]:
+        cmd0 = os.path.basename((args.split() or [""])[0])
+        if cmd0 in ("opencode", "opencode-pty") or (cmd0.startswith("python") and "/run.py " in args):
+            continue
         is_relevant = (real in args or bd in args or "make" in args.split()[0:3] or args.startswith("make") or "/make " in args
-                       or "optdiff.py" in args or "grade.py" in args or "asan.py" in args or "pytest" in args)
+                       or "optdiff.py" in args or "grade.py" in args or "asan.py" in args or "pytest" in args
+                       or "green_base.py" in args)
         if not is_relevant:
             continue
         try: cwd = _os.path.realpath(_os.readlink("/proc/%s/cwd" % pid))
@@ -1865,26 +2060,32 @@ def batch_now(bd):
         if not (cwd.startswith(real) or real in args or bd in args or in_run):
             continue
         sub = cwd[len(real):] if cwd.startswith(real) else (cwd if in_run else "")
-        if "make" in args.split()[0:3] or args.startswith("make") or "/make " in args:
-            if "judge-asan" in sub or "judge-asan" in args or (in_run and "/asan" in sub):
-                found.append("ASan suite" if "test" in args else "ASan build")
+        in_base = "/base/" in (cwd + "/") or "/base/" in args
+        if "green_base.py" in args:
+            found.append("base IR suite")
+        elif "make" in args.split()[0:3] or args.startswith("make") or "/make " in args:
+            if "judge-asan" in sub or "judge-asan" in args or (in_run and "/asan" in sub) or "/base/asan" in args:
+                found.append("base ASan" if in_base else ("ASan suite" if "test" in args else "ASan build"))
+            elif "test-golden-ir" in args and in_base:
+                found.append("base golden IR")
             elif "test" in args:
                 found.append("whole suite")
             elif "cross" in args:
-                found.append("build")
+                found.append("base build" if in_base else "build")
         elif "pytest" in args:
-            if "test_ir_checks" in args: found.append("golden IR")
+            if in_base: found.append("base IR suite")
+            elif "test_ir_checks" in args: found.append("golden IR")
             elif "test_qemu" in args: found.append("hidden tests")
             elif in_run and "/asan" in sub: found.append("ASan suite")
             else: found.append("pytest")
         elif "optdiff.py" in args:
-            found.append("code size")
+            found.append("base codesize" if in_base else "code size")
         elif "grade.py" in args:
             found.append("grading")
         elif "asan.py" in args:
-            found.append("ASan")
+            found.append("base ASan" if in_base else "ASan")
     jv = _judge_live(bname)
-    if jv["active"]:
+    if jv["active"] and jv.get("kind") != "size":
         step = "approving " + jv["task"] if jv["task"] else (jv["label"] or "judge")
         if jv["strata"]:
             st_short = re.sub(r"\s*\(max \d+\)", "", jv["strata"]).split(" (stop")[0]
@@ -1896,8 +2097,12 @@ def batch_now(bd):
             if m and "run.py" in args:
                 mg = re.search(r"--gpu\s+(\S+)", args)
                 gl = GPU_LABELS.get(mg[1], mg[1]) if mg else ""
-                found.append(("agent %s [%s]" % (m[1], gl)) if gl else ("agent " + m[1]))
-    order = ["ASan build", "ASan suite", "ASan", "hidden tests", "golden IR", "whole suite", "build", "code size", "grading"]
+                if m[1].startswith("basefix_"):
+                    found.append(("fixing base [%s]" % gl) if gl else "fixing base")
+                else:
+                    found.append(("agent %s [%s]" % (m[1], gl)) if gl else ("agent " + m[1]))
+    order = ["base build", "base IR suite", "base golden IR", "base ASan", "base codesize", "fixing base",
+             "ASan build", "ASan suite", "ASan", "hidden tests", "golden IR", "whole suite", "build", "code size", "grading"]
     found = sorted(set(found), key=lambda x: order.index(x) if x in order else 99)
     return ", ".join(found)
 
@@ -1913,7 +2118,7 @@ def batch_stage(bd, lines, done):
     jv = _judge_live(os.path.basename(bd))
     # USER 2026-12-05: the judge model's approval (batch.py approve) after the batch judge
     ap = [l for l in lines if re.match(r"\S+ (approve|judge: (waiting|Flash-Next|Qwen4))", l) or " refix " in l]
-    if (ap and lines.index(ap[-1]) >= len(lines) - 3) or jv["active"]:
+    if (ap and lines.index(ap[-1]) >= len(lines) - 3) or (jv["active"] and jv.get("kind") != "size"):
         yes = sum(1 for l in lines if re.search(r" approve \S+(?: \([^)]*\))?: YES", l))
         no = sum(1 for l in lines if re.search(r" approve \S+(?: \([^)]*\))?: NO", l))
         m = re.match(r"\S+ (.*)", ap[-1]) if ap else None
@@ -1942,6 +2147,69 @@ def ctx_limit():
             if m: return int(m[1])
     return 0
 _CTX_INFO_CACHE = {}
+_REQ_STATS_CACHE = {}
+def _req_stats(rd):
+    """Parse requests.jsonl timings once per (mtime, size): context series and per-task totals/averages."""
+    rq = rd + "/requests.jsonl"
+    try:
+        st = os.stat(rq); key = (st.st_mtime, st.st_size)
+    except OSError:
+        return None
+    with _CACHE_LOCK:
+        hit = _REQ_STATS_CACHE.get(rd)
+        if hit and hit[0] == key:
+            return hit[1]
+    ctx, cr = [], []
+    p_n = c_n = p_ms = g_n = g_ms = da = do = 0
+    est_p_s = est_g_s = 0.0
+    reqs = 0
+    try:
+        with open(rq, errors="replace") as fh:
+            for l in fh:
+                try:
+                    x = json.loads(l).get("timings")
+                except ValueError:
+                    continue
+                if not isinstance(x, dict) or not x:
+                    continue
+                reqs += 1
+                pn = x.get("prompt_n") or 0
+                cn = x.get("cache_n") or 0
+                pms = x.get("prompt_ms") or 0
+                gn = x.get("predicted_n") or 0
+                gms = x.get("predicted_ms") or 0
+                ctx.append(pn + cn)
+                cr.append(cn)
+                p_n += pn
+                c_n += cn
+                p_ms += pms
+                g_n += gn
+                g_ms += gms
+                da += x.get("draft_n_accepted") or 0
+                do += x.get("draft_n") or 0
+                if pn > 0 and (x.get("prompt_per_second") or 0) > 0:
+                    est_p_s += pn / x["prompt_per_second"]
+                if gn > 0 and (x.get("predicted_per_second") or 0) > 0:
+                    est_g_s += gn / x["predicted_per_second"]
+    except OSError:
+        return None
+    if not reqs:
+        res = None
+    else:
+        pp_tps = (p_n / (p_ms / 1000.0)) if p_ms > 0 else ((p_n / est_p_s) if est_p_s > 0 else None)
+        tg_tps = (g_n / (g_ms / 1000.0)) if g_ms > 0 else ((g_n / est_g_s) if est_g_s > 0 else None)
+        hit_pct = (100.0 * c_n / (c_n + p_n)) if (c_n + p_n) > 0 else None
+        dft_pct = (100.0 * da / do) if do > 0 else None
+        res = {
+            "reqs": reqs, "ctx": ctx, "cr": cr,
+            "prompt_n": p_n, "cache_n": c_n, "predicted_n": g_n,
+            "pp_tps": pp_tps, "tg_tps": tg_tps, "hit_pct": hit_pct, "dft_pct": dft_pct,
+        }
+    with _CACHE_LOCK:
+        _REQ_STATS_CACHE[rd] = (key, res)
+    return res
+
+
 def ctx_info(rd, live):
     """USER 2026-12-04: context window use and compactions of a bench run, from its requests.jsonl; a compaction is
     run.py's rule (context_cuts): a stream past 20k ends where a request falls below 60 % of it (opencode cut the history)"""
@@ -1952,14 +2220,9 @@ def ctx_info(rd, live):
     if not live:
         hit = _CTX_INFO_CACHE.get(rd)
         if hit and hit[0] == ckey: return hit[1]
-    ctx, cr = [], []
-    try:
-        for l in open(rq, errors="replace"):
-            try: x = json.loads(l).get("timings")
-            except ValueError: continue
-            if x: ctx.append((x.get("prompt_n") or 0) + (x.get("cache_n") or 0)); cr.append(x.get("cache_n") or 0)
-    except OSError: return ""
-    if not ctx: return ""
+    rs = _req_stats(rd)
+    if not rs or not rs["ctx"]: return ""
+    ctx, cr = rs["ctx"], rs["cr"]
     cuts = [f for _, f in context_cuts(list(zip(ctx, cr)))]   # per stream: subagent requests interleave
     lim = ctx_limit() if live else 0; cur = ctx[-1]
     pc = (" (%s%.0f%%%s)" % (C["r"] if cur > 0.8 * lim else C["y"] if cur > 0.6 * lim else "", 100 * cur / lim, C["x"])) if lim else ""
@@ -2081,7 +2344,74 @@ def triage_rows(W=150, clr=0):
     return out
 
 
+def _latest_task_run(root, task, tag, oc_cwd=()):
+    """Return (run_dir, mark) for the active or most recently updated attempt of `task` under `tag`."""
+    best = None
+    base = os.path.join(root, task, "runs")
+    for rank, (sfx, mark) in enumerate((("", ""), ("-fb", "F:"), ("-fn", "N:"),
+                                        ("-refix", "R:"), ("-refix-fb", "R2:"), ("-refix-fn", "RN:"))):
+        cand = os.path.join(base, tag + sfx)
+        if not os.path.isdir(cand):
+            continue
+        gr_live = os.path.exists(cand + "/grade") and not os.path.exists(cand + "/grade/grade.json")
+        oc_live = False
+        if oc_cwd:
+            rw = _realpath(cand + "/work")
+            oc_live = any(c == rw or c.startswith(rw + "/") for c in oc_cwd)
+        mt = 0.0
+        for p in (cand + "/meta.json", cand + "/stream.txt", cand + "/opencode.jsonl", cand + "/grade/grade.json", cand):
+            try:
+                mt = max(mt, os.path.getmtime(p))
+            except OSError:
+                pass
+        key = (1 if (gr_live or oc_live) else 0, mt, rank)
+        if best is None or key > best[0]:
+            best = (key, cand, mark)
+    return (best[1], best[2]) if best else (os.path.join(base, tag), "")
+
+
 _SHELL_CNT_CACHE = {}
+
+
+def _shell_count(rd):
+    """Count completed shell tool calls in opencode.jsonl (cached by mtime+size); '' if no log."""
+    f = rd + "/opencode.jsonl"
+    try:
+        stf = os.stat(f); skey = (stf.st_mtime, stf.st_size)
+    except OSError:
+        return ""
+    with _CACHE_LOCK:
+        hit = _SHELL_CNT_CACHE.get(f)
+        if hit and hit[0] == skey:
+            return str(hit[1])
+    try:
+        with open(f, errors="replace") as fh:
+            n = sum(1 for l in fh if '"tool":"shell"' in l and '"status":"completed"' in l)
+    except OSError:
+        return ""
+    with _CACHE_LOCK:
+        _SHELL_CNT_CACHE[f] = (skey, n)
+    return str(n)
+
+
+def _task_avg_stats(rd):
+    """Return (pp/s, tg/s, dft%, hit%) strings averaged over a finished task's requests."""
+    rs = _req_stats(rd)
+    if rs:
+        pp_s = ("%.0f" % rs["pp_tps"]) if rs["pp_tps"] is not None else "-"
+        tg_s = ("%.1f" % rs["tg_tps"]) if rs["tg_tps"] is not None else "-"
+        dft_s = ("%.0f%%" % rs["dft_pct"]) if rs["dft_pct"] is not None else "-"
+        hit_s = ("%.0f%%" % rs["hit_pct"]) if rs["hit_pct"] is not None else "-"
+        return (pp_s, tg_s, dft_s, hit_s)
+    oc = rd + "/opencode.jsonl"
+    if os.path.exists(oc):
+        s = scan(oc, False)
+        tot_in = ((s.get("fresh") or 0) + (s.get("cache") or 0)) if s else 0
+        hit_s = ("%.0f%%" % (100.0 * s["cache"] / tot_in)) if tot_in > 0 else "-"
+        return ("-", "-", "-", hit_s)
+    return ("-", "-", "-", "-")
+
+
 def batch_rows(W=150, clr=0):
     # batch.py pipeline: one line per batch (stage = last line of batch.out), then the tasks as compact cells,
     # as many per line as the window is wide (merge tasks included)
@@ -2092,23 +2422,29 @@ def batch_rows(W=150, clr=0):
     bjs = sorted(glob.glob(T + "batches/*/batch.json"), key=lambda x: _os.path.getmtime(_os.path.dirname(x) + "/batch.out") if _os.path.exists(_os.path.dirname(x) + "/batch.out") else 0)
     for bj in bjs[::-1]:
         if out: break
-        bd = _os.path.dirname(bj); b = json.load(open(bj)); tag = b.get("tag")
+        bd = _os.path.dirname(bj); b = _read_json_dict(bj)
+        if not b: continue
+        tag = b.get("tag")
         if not OLD and not re.match(r"q(?:[4-9]|\d\d)", b["name"]): continue   # 2026-12-10: q10+ were hidden
         if _os.path.basename(bd) != b["name"] or _os.path.exists(bd + "/STOPPED"): continue   # a moved-away or stopped copy
         lines = [l for l in open(bd + "/batch.out").read().splitlines() if l.strip()] if _os.path.exists(bd + "/batch.out") else []
         done = _os.path.exists(bd + "/ACCEPTED") or _os.path.exists(bd + "/DELIVERED")
         ready = any("READY FOR REVIEW" in l or "judge done" in l for l in lines)
         # running: a batch script alive, batch.py with its name, or batch.out written in the last 45 minutes
-        run = any(a.startswith(b["name"]) and a.endswith(".sh") for a in alive) or any(
-            re.search(r"\bbatch\.py\b", c) and b["name"] in c for c in procs()) or (
-            _os.path.exists(bd + "/batch.out") and time.time() - _os.path.getmtime(bd + "/batch.out") < 2700)
+        proc_run = any(a.startswith(b["name"]) and a.endswith(".sh") for a in alive) or any(
+            re.search(r"\bbatch\.py\b", c) and b["name"] in c for c in procs())
+        run = proc_run or (_os.path.exists(bd + "/batch.out") and time.time() - _os.path.getmtime(bd + "/batch.out") < 2700)
         if not (done or ready or run): continue   # a stopped batch is not shown
         if done and not ALL and time.time() - max(_os.path.getmtime(bd + "/" + x) for x in ("ACCEPTED", "DELIVERED") if _os.path.exists(bd + "/" + x)) > GONE: continue
         oc = q_outcome(b["name"])   # USER 2026-12-11: a deliver that stopped shows as such, not as REVIEW
         is_dup = oc.get("ok") is False and "duplicate" in (oc.get("text") or "").lower()
+        crashed = (not done and not ready and not proc_run and lines
+                   and ("rolling failed" in lines[-1] or "FAILED" in lines[-1] or "Traceback" in "\n".join(lines[-15:])))
         st = (C["g"] + "%-9s" % "DELIVERED" if done else C["y"] + "%-9s" % "DUPLICATE" if is_dup
               else C["r"] + "%-9s" % "NOT DELIV" if oc.get("ok") is False
-              else C["y"] + "%-9s" % "REVIEW" if ready else C["y"] + "%-9s" % "running") + C["x"]
+              else C["y"] + "%-9s" % "REVIEW" if ready
+              else C["r"] + "%-9s" % "FAILED" if crashed
+              else C["y"] + "%-9s" % "running") + C["x"]
         cells, npass, nfail = [], 0, 0
         # work trees an opencode is running in now (a fixing row without one is a stopped run, not 11 h of work)
         oc_cwd = opencode_cwds()
@@ -2124,45 +2460,40 @@ def batch_rows(W=150, clr=0):
         judging_task = jv_live["task"] if (jv_live["active"] and jv_live["task"] not in verdict) else ""
         bgpus_list = parse_gpus(b.get("gpus")) if b.get("gpus") else None
         for t in b["tasks"] + [x for x in ag if x not in b["tasks"]] + merges:
-            rd = T + t + "/runs/" + tag   # the newest run of the task: refix, else Flash-Next fallback, else retry, else first
-            nm = t.replace("merge_%s_" % b["name"], "M:")[:15]
-            for sfx, mark in (("-refix-fn", "RN:"), ("-refix-fb", "R2:"), ("-refix", "R:"), ("-fn", "N:"), ("-fb", "F:")):
-                if _os.path.isdir(T + t + "/runs/" + tag + sfx):
-                    rd = T + t + "/runs/" + tag + sfx; nm = (mark + t)[:15]; break
+            rd, mark = _latest_task_run(T, t, tag, oc_cwd=oc_cwd)
+            nm = (mark + t)[:15] if mark else t.replace("merge_%s_" % b["name"], "M:")[:15]
             gj = rd + "/grade/grade.json"
             if t in ag: nm = (ag[t][0].upper() + ":" + t)[:15]
             glab = "cloud" if t in ag else _run_gpu_label(rd, bgpus_list)
             if _os.path.exists(gj):
-                g = json.load(open(gj)); cs = g.get("codesize") or {}
-                ok = g.get("build_ok") and g.get("hidden_total") and g.get("hidden_pass") == g.get("hidden_total") and not g.get("new_failures") and (g.get("commits") or 0) > 0 and not g.get("asan_failures")   # 2026-12-10: as grade.py: ASan failures fail it
-                npass += bool(ok); nfail += not ok
-                up = max([v["bigger"] for v in cs.values()] or [0]); fl = len(g.get("flaky") or [])
-                why = "" if ok else ("no commit" if not g.get("commits") else "suite +%d" % len(g.get("new_failures") or []) if g.get("new_failures") else "no build" if not g.get("build_ok") else "ASan %d" % len(g.get("asan_failures")) if g.get("asan_failures") else "")
-                nb = len(g.get("base_failures") or [])
-                jv = verdict.get(t)
-                jtxt = (C["y"] + "judging..." + C["x"] + ", ") if t == judging_task else (
-                    "" if jv is None else (C["g"] + "judge YES" + C["x"] + ", " if jv else C["r"] + "judge NO" + C["x"] + ", "))
-                cell = (nm, C["g"] if ok else C["r"], "PASS" if ok else "FAIL", "%.1f" % ((g.get("wallclock_s") or 0) / 60), "",
-                    jtxt + "hidden %s/%s%s%s%s%s" % (g.get("hidden_pass"), g.get("hidden_total"),
-                    (", " + C["y"] + "%d functions bigger" % up + C["x"]) if up else "", (", " + C["r"] + "%d flaky" % fl + C["x"]) if fl else "",
-                    (", " + C["r"] + why + C["x"]) if why else "", ((", " + ctx_info(rd, False)) if ctx_info(rd, False) else "") +
-                    ((C["d"] + "   (%d suite tests fail on the base too: not counted)" % nb + C["x"]) if nb else "")), glab or "-")
+                g = _read_json_dict(gj)
+                sh_s = _shell_count(rd)
+                avg_st = _task_avg_stats(rd)
+                if g is None:
+                    nfail += 1
+                    cell = (nm, C["r"], "FAIL", "", sh_s, "empty/invalid grade.json", glab or "-", avg_st)
+                else:
+                    cs = g.get("codesize") or {}
+                    ok = g.get("build_ok") and g.get("hidden_total") and g.get("hidden_pass") == g.get("hidden_total") and not g.get("new_failures") and (g.get("commits") or 0) > 0 and not g.get("asan_failures")   # 2026-12-10: as grade.py: ASan failures fail it
+                    npass += bool(ok); nfail += not ok
+                    up = max([v["bigger"] for v in cs.values()] or [0]); fl = len(g.get("flaky") or [])
+                    why = "" if ok else ("no commit" if not g.get("commits") else "suite +%d" % len(g.get("new_failures") or []) if g.get("new_failures") else "no build" if not g.get("build_ok") else "ASan %d" % len(g.get("asan_failures")) if g.get("asan_failures") else "")
+                    nb = len(g.get("base_failures") or [])
+                    jv = verdict.get(t)
+                    jtxt = (C["y"] + "judging..." + C["x"] + ", ") if t == judging_task else (
+                        "" if jv is None else (C["g"] + "judge YES" + C["x"] + ", " if jv else C["r"] + "judge NO" + C["x"] + ", "))
+                    cell = (nm, C["g"] if ok else C["r"], "PASS" if ok else "FAIL", "%.1f" % ((g.get("wallclock_s") or 0) / 60), sh_s,
+                        jtxt + "hidden %s/%s%s%s%s%s" % (g.get("hidden_pass"), g.get("hidden_total"),
+                        (", " + C["y"] + "%d functions bigger" % up + C["x"]) if up else "", (", " + C["r"] + "%d flaky" % fl + C["x"]) if fl else "",
+                        (", " + C["r"] + why + C["x"]) if why else "", ((", " + ctx_info(rd, False)) if ctx_info(rd, False) else "") +
+                        ((C["d"] + "   (%d suite tests fail on the base too: not counted)" % nb + C["x"]) if nb else "")), glab or "-", avg_st)
             elif t in ag and _os.path.exists(rd + "/agent.start"):
                 el = (time.time() - int(open(rd + "/agent.start").read().split()[0])) / 60
                 nc = int(_os.popen("git -C %s rev-list --count HEAD 2>/dev/null" % (rd + "/work")).read().strip() or 1) - 1
                 dirty = len(_os.popen("git -C %s status --short 2>/dev/null" % (rd + "/work")).read().splitlines())
-                cell = (nm, C["y"], ag[t], "%.1f" % el, "", "%d files changed, %d commits" % (dirty, nc), "cloud")
+                cell = (nm, C["y"], ag[t], "%.1f" % el, "", "%d files changed, %d commits" % (dirty, nc), "cloud", ("", "", "", ""))
             elif _os.path.exists(rd + "/work"):
-                f = rd + "/opencode.jsonl"; n = 0
-                try:
-                    stf = os.stat(f); skey = (stf.st_mtime, stf.st_size)
-                    hit = _SHELL_CNT_CACHE.get(f)
-                    if hit and hit[0] == skey: n = hit[1]
-                    else:
-                        n = sum(1 for l in open(f, errors="replace") if '"tool":"shell"' in l and '"status":"completed"' in l)
-                        _SHELL_CNT_CACHE[f] = (skey, n)
-                except OSError:
-                    pass
+                sh_s = _shell_count(rd) or "0"
                 st0 = [l.split()[0] for l in lines if re.search(r" %s: (?:Qwen\S*|Flash-Next)(?: \([^)]+\))? (?:start|resumes)" % re.escape(t), l)]   # the last start: this run's
                 el = 0
                 if st0:
@@ -2172,13 +2503,13 @@ def batch_rows(W=150, clr=0):
                 rw = _os.path.realpath(rd + "/work")   # 2026-12-10: opencode's cwd is the real path (~/bench-work is a link)
                 live = gr or any(c == rw or c.startswith(rw + "/") for c in oc_cwd)
                 if not live:
-                    cell = (nm, C["d"], "stopped", "", str(n), "no opencode in its tree (stopped or crashed run)", glab or "-")
+                    cell = (nm, C["d"], "stopped", "", sh_s, "no opencode in its tree (stopped or crashed run)", glab or "-", ("", "", "", ""))
                 else:
-                    cell = (nm, C["y"], "grading" if gr else "fixing", "%.1f" % el, str(n), ("hidden tests and suite run now, " if gr else "") + ctx_info(rd, not gr), glab or "-")
+                    cell = (nm, C["y"], "grading" if gr else "fixing", "%.1f" % el, sh_s, ("hidden tests and suite run now, " if gr else "") + ctx_info(rd, not gr), glab or "-", ("", "", "", ""))
             else:
-                cell = (nm, C["d"], "queued", "", "", "", "-")
+                cell = (nm, C["d"], "queued", "", "", "", "-", ("", "", "", ""))
             if cell[2] != "queued":
-                cell = cell[:5] + (task_links(T, bd, t, rd) + cell[5], cell[6])
+                cell = cell[:5] + (task_links(T, bd, t, rd) + cell[5],) + cell[6:]
             cells.append(cell)
         live_cell = any(c[2] in ("fixing", "grading") or c[2] in ag.values() for c in cells)
         live_batch = run or live_cell or unit_active("bench-go") or any(re.search(r"\bbatch\.py\b", c) and b["name"] in c for c in procs())
@@ -2197,23 +2528,27 @@ def batch_rows(W=150, clr=0):
         bname = "batch " + b["name"]
         bgpus = (" [%s]" % fmt_gpus(b.get("gpus"))) if b.get("gpus") else ""
         lk = link(bd + "/review/REPORT.md", bname)
-        out.append("%s%s%s %s  %2d pass %2d fail %2d left   %s" % (lk or bname, " " * max(0, 14 - len(bname)), bgpus, st, npass, nfail, len(cells) - npass - nfail, stage[:max(20, W - 50)]))
+        out.append("%s%s%s %s  %2d pass %2d fail %2d left   %s" % (lk or bname, " " * max(0, 14 - len(bname)), bgpus, st, npass, nfail, len(cells) - npass - nfail, stage[:max(20, W - 64)]))
         # USER 2026-12-04: one row per task, columns like the table above
         nw = max([len(c[0]) for c in cells] + [12])
-        out.append(C["d"] + "   %-*s %-8s %-8s %6s %6s  %s" % (nw, "task", "gpu", "state", "min", "shells", "result") + C["x"])
-        # USER 2026-12-15: the output of the fixing tasks matters; at most 5 queued rows, finished ones scroll away
+        out.append(C["d"] + "   %-*s %-8s %-8s %5s %6s %5s %5s %4s %4s  %s" % (
+            nw, "task", "gpu", "state", "min", "shells", "pp/s", "tg/s", "dft", "hit%", "result") + C["x"])
+        # USER 2026-12-16: at most 2 queued rows so more finished and ongoing tasks stay visible
+        max_que = 2
         act_c = [c for c in cells if c[2] in ("fixing", "grading") or c[2] in ag.values()]
         que_c = [c for c in cells if c[2] == "queued"]
         fin_c = [c for c in cells if c not in act_c and c not in que_c]
-        keep_fin = max(2, 8 - len(act_c) - min(5, len(que_c)))
-        shown = fin_c[-keep_fin:] + act_c + que_c[:5]
+        keep_fin = max(2, 8 - len(act_c) - min(max_que, len(que_c)))
+        shown = fin_c[-keep_fin:] + act_c + que_c[:max_que]
         if len(fin_c) > keep_fin:
             out.append(C["d"] + "   ... %d finished above" % (len(fin_c) - keep_fin) + C["x"])
         for c in sorted(shown, key=cells.index):
-            row = "   %-*s %-8s %s%-8s%s %6s %6s  %s" % (nw, c[0], c[6], c[1], c[2], C["x"], c[3], c[4], c[5])
+            pp_s, tg_s, dft_s, hit_s = c[7]
+            row = "   %-*s %-8s %s%-8s%s %5s %6s %5s %5s %4s %4s  %s" % (
+                nw, c[0], c[6], c[1], c[2], C["x"], c[3], c[4], pp_s, tg_s, dft_s, hit_s, c[5])
             out.append((C["d"] + re.sub(r"\033\[[0-9;]*m", "", row) + C["x"]) if c[2] == "queued" else row)
-        if len(que_c) > 5:
-            out.append(C["d"] + "   ... %d more queued" % (len(que_c) - 5) + C["x"])
+        if len(que_c) > max_que:
+            out.append(C["d"] + "   ... %d more queued" % (len(que_c) - max_que) + C["x"])
     return out
 
 
@@ -2259,7 +2594,9 @@ def q_took(started):
 def q_label(x):
     g = "[%s] " % fmt_gpus(x.get("gpus"))
     if x.get("continue"):
-        return g + "continue " + x["continue"] + ((" (%s)" % ", ".join(x["reports"])) if x.get("reports") else "")
+        extra = [v for v in (x.get("mode"), x.get("backend"), os.path.basename(x["strata_cfg"]) if x.get("strata_cfg") else "") if v]
+        ex = (" {" + ", ".join(extra) + "}") if extra else ""
+        return g + "continue " + x["continue"] + ex + ((" (%s)" % ", ".join(x["reports"])) if x.get("reports") else "")
     return g + ", ".join(x.get("reports") or [])
 
 
@@ -2292,8 +2629,12 @@ def queue_rows(clr=0):
     if q["running"]:
         x = q["running"]
         sub = _running_batch_summary(x)
+        lbl = q_label(x)
+        if sub and len(x.get("reports") or []) > 1:
+            r0 = x["reports"][0]
+            lbl = "[%s] %d reports (%s, +%d)" % (fmt_gpus(x.get("gpus")), len(x["reports"]), r0, len(x["reports"]) - 1)
         out.append(C["y"] + "bugfix queue: #%d running %s: %s%s" % (
-            x["id"], q_took(x["started"]), q_label(x), ("  |  " + sub) if sub else "") + C["x"])
+            x["id"], q_took(x["started"]), lbl, ("  |  " + sub) if sub else "") + C["x"])
     if q["queue"]:
         out.append("bugfix queue: %d waiting (%s)" % (len(q["queue"]), ", ".join("#%d [%s]" % (x["id"], fmt_gpus(x.get("gpus"))) for x in q["queue"])))
     return out
@@ -2321,8 +2662,12 @@ def q_add(slugs, gpus=None):
     return _q_enqueue({"reports": slugs, "gpus": parse_gpus(gpus)})
 
 
-def q_add_continue(batch_name, reports=None, gpus=None):
-    return _q_enqueue({"continue": batch_name, "reports": reports or [], "gpus": parse_gpus(gpus)})
+def q_add_continue(batch_name, reports=None, gpus=None, mode=None, backend=None, strata_cfg=None):
+    entry = {"continue": batch_name, "reports": reports or [], "gpus": parse_gpus(gpus)}
+    if mode: entry["mode"] = mode
+    if backend: entry["backend"] = backend
+    if strata_cfg: entry["strata_cfg"] = strata_cfg
+    return _q_enqueue(entry)
 
 
 def q_set_gpus(qid, gpus):
@@ -2435,14 +2780,18 @@ def runner():
                 bd = os.path.join(BW, "batches", b)
                 try: os.remove(bd + "/STOPPED")
                 except OSError: pass
-                approve_only = os.path.exists(bd + "/READY_FOR_REVIEW") and os.path.exists(bd + "/review/judge.json")
+                approve_only = (item.get("mode") == "approve") if item.get("mode") in ("auto", "approve") else (
+                    os.path.exists(bd + "/READY_FOR_REVIEW") and os.path.exists(bd + "/review/judge.json"))
                 cmd = ("./batch.py approve %s --gpus %s" % (b, garg)) if approve_only else (
                     "./batch.py auto %s --gpus %s && ./batch.py approve %s --gpus %s" % (b, garg, b, garg))
-                say("item %d [%s]: %s" % (item["id"], fmt_gpus(gpus), cmd))
+                env_parts = ["BENCH_GPUS=%s" % garg]
+                if item.get("backend"): env_parts.append("BENCH_BACKEND=%s" % shlex.quote(item["backend"]))
+                if item.get("strata_cfg"): env_parts.append("BENCH_STRATA_CFG_7900=%s" % shlex.quote(item["strata_cfg"]))
+                say("item %d [%s]: %s %s" % (item["id"], fmt_gpus(gpus), " ".join(env_parts), cmd))
                 subprocess.run(["systemctl", "--user", "reset-failed", "bench-go"], capture_output=True)
                 r = subprocess.run(["systemd-run", "--user", "--wait", "--collect", "--quiet", "--unit=bench-go",
                                     "--working-directory=" + BENCH, "/bin/bash", "-c",
-                                    "BENCH_GPUS=%s %s >> %s/batches/go.out 2>&1" % (garg, cmd, BW)])
+                                    "%s %s >> %s/batches/go.out 2>&1" % (" ".join(env_parts), cmd, BW)])
                 rc, batch_res = r.returncode, b
         else:
             say("item %d [%s]: batch.py go --gpus %s --reports %s" % (item["id"], fmt_gpus(gpus), garg, ",".join(item["reports"])))
@@ -2466,7 +2815,8 @@ def runner():
 BF = {"on": False, "rows": [], "t": 0, "cur": 0, "marked": set(), "filter": 0, "gpu": 2, "msg": "", "busy": False}
 FILTERS = ("auto", "all", "S", "M", "L", "has task", "not auto")
 WHY = {"has a task": "has task", "skipped": "mk_task skip", "no runnable ```c main": "no c main", "size L": "size L",
-       "not a correctness report": "not wrong-code"}
+       "not a correctness report": "not wrong-code",
+       "invalid-input / diagnostic (not runnable oracle)": "invalid/diag"}
 
 
 def _bf_fetch():
@@ -2523,10 +2873,13 @@ def bugfix_screen():
         x = q["running"]; ql.append(C["y"] + "running #%d since %s (%s): %s" % (x["id"], x["started"][11:], q_took(x["started"]),
                                                                             q_label(x)) + C["x"])
         for s in x.get("reports") or []: inq[s] = "R"
-    for x in q["queue"]:
+    for x in q["queue"][:2]:
         ql.append("queued  #%d (%d): %s" % (x["id"], len(x.get("reports") or []), q_label(x)))
+    if len(q["queue"]) > 2:
+        ql.append(C["d"] + "... %d more queued" % (len(q["queue"]) - 2) + C["x"])
+    for x in q["queue"]:
         for s in x.get("reports") or []: inq.setdefault(s, "Q")
-    for x in q["done"][-3:]:
+    for x in q["done"][-max(1, min(3, 6 - len(ql))):]:
         # USER 2026-12-11: whether the batch was delivered (batch.py writes batches/B/OUTCOME)
         oc = q_outcome(x.get("batch"))
         col, what = (C["g"], "DELIVERED") if oc.get("ok") else (C["r"], "NOT DELIVERED") if oc.get("ok") is False else \
@@ -2534,7 +2887,7 @@ def bugfix_screen():
         ql.append(C["d"] + "done    #%d %s batch %s: " % (x["id"], x.get("ended", "")[5:16], x.get("batch") or "-") + col + what
                   + C["x"] + C["d"] + " " + (oc.get("text") or q_label(x)) + C["x"])
     o += [""] + [(l if len(re.sub(r"\033\[[0-9;]*m", "", l)) <= W else l[:W - 1] + "…") for l in ql][:6]
-    o += [""] + batch_rows(W)[:9]
+    o += [""] + batch_rows(W)[:12]
     rows = bf_rows(); n = len(rows)
     BF["cur"] = max(0, min(BF["cur"], max(0, n - 1)))
     loading = " (refreshing...)" if BF["busy"] else ""
@@ -2676,7 +3029,7 @@ def chat_screen():
     o = [C["b"] + "Bug desk: AI chat  " + time.strftime("%T") + C["x"] + "   mode " + mc[CH["mode"]] + C["b"] + CH["mode"] + C["x"] +
          "   plan: %s   implement: %s   service: %s, %s" % (AI.MODELS[mods["plan"]]["label"], AI.MODELS[mods["implement"]]["label"],
                                                           "on" if svc else "off", st.get("status", "") + (", %d queued" % st["queued"] if svc and st.get("queued") else "")),
-         C["d"] + "Tab mode (after / it completes)  Up/Down history  Enter send  Ctrl+Y copy last  F6 select/mouse  Esc monitor  / commands" + C["x"]]
+         C["d"] + "Tab mode (after / it completes)  Up/Down history  Enter send  Ctrl+Y copy last  F12 select/mouse  Esc monitor  / commands" + C["x"]]
     # the talk
     rows = _chat_history_rows(st.get("cleared", ""), W)
     # the stream of the request in progress
@@ -2759,24 +3112,25 @@ HELP_ON = {"on": False}
 # USER 2026-12-06: the screens are tabs, F1-F4 pick one from anywhere (also in the chat) and the bar is always shown
 TABS = (("monitor", "monitor"), ("bugfix", "bugfix"), ("chat", "AI chat"),
         ("help", "help"), ("verify", "verify"), ("sessions", "sessions"))
-TAB_NUM = {"sessions": 7}
 FKEYS = {"\033OP": 0, "\033OQ": 1, "\033OR": 2, "\033OS": 3,              # xterm, VTE (SS3)
          "\033[11~": 0, "\033[12~": 1, "\033[13~": 2, "\033[14~": 3,      # rxvt, older xterm
          "\033[[A": 0, "\033[[B": 1, "\033[[C": 2, "\033[[D": 3,         # the Linux console
          "\033[15~": 4, "\033[[E": 4,                                     # F5: verify
-         "\033[18~": 5}                                                   # F7: sessions
+         "\033[17~": 5}                                                   # F6: sessions
 
 
 def tab():
     if VW["on"]: return "view"
+    if HC["on"]: return "claims"
     return "help" if HELP_ON["on"] else "chat" if CH["on"] else "verify" if VF["on"] else "sessions" if SS["on"] else "bugfix" if BF["on"] else "monitor"
 
 
 def goto(name):
     HELP_ON["on"], CH["on"], VF["on"] = name == "help", name == "chat", name == "verify"
     VW["on"] = False
+    HC["on"] = name == "claims"
     if (name == "sessions") != SS["on"]:
-        SS["on"] = name == "sessions"; SS["msg"] = ""
+        SS["on"] = name == "sessions"; SS["msg"] = ""; SS["cfg"]["on"] = False
         if SS["on"]: _ss_start_refresh(force=True)
     if (name == "bugfix") != BF["on"]:
         BF["on"] = name == "bugfix"; BF["msg"] = ""
@@ -2787,11 +3141,70 @@ def tab_spans():
     """[(first column, last column, tab)] of the tab bar, 1-based: where a click picks a tab (USER 2026-12-06)"""
     out, x = [], 1
     for i, (k, label) in enumerate(TABS):
-        n = len(" F%d %s " % (TAB_NUM.get(k, i + 1), label)); out.append((x, x + n - 1, k)); x += n + 1
+        n = len(" F%d %s " % (i + 1, label)); out.append((x, x + n - 1, k)); x += n + 1
     return out
 
 
 _NOTICE_CACHE = {"key": None, "v": []}
+_HC_CACHE = {"key": None, "v": []}
+CLAIMS = BW + "/hidden-claims.json"
+HC = {"on": False, "cur": 0, "scroll": 0, "msg": "", "show_all": False}
+
+
+def _hc_all():
+    try:
+        d = json.load(open(CLAIMS))
+        return list(d.get("claims") or []) if isinstance(d, dict) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _hc_pending():
+    try:
+        st = os.stat(CLAIMS); key = (st.st_mtime, st.st_size)
+    except OSError:
+        return []
+    if _HC_CACHE["key"] == key:
+        return _HC_CACHE["v"]
+    v = [c for c in _hc_all() if c.get("status") == "pending"]
+    _HC_CACHE.update(key=key, v=v)
+    return v
+
+
+def _hc_decide(cid, status, note=""):
+    os.makedirs(os.path.dirname(CLAIMS), exist_ok=True)
+    with open(CLAIMS + ".lock", "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        claims = _hc_all()
+        target = next((c for c in claims if c.get("id") == cid), None)
+        if not target:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+            return None
+        target["status"] = status
+        target["decided"] = time.strftime("%F %T")
+        if note:
+            target["decision_note"] = note
+        if status == "approved":
+            t = target.get("task") or ""
+            for base_dir in (os.path.join(BW, t, "hidden"), os.path.join(BENCH, "tasks", t, "hidden")):
+                if not os.path.isdir(base_dir):
+                    continue
+                for fname, txt in (target.get("files") or {}).items():
+                    if "/" in fname or "\\" in fname or fname in ("", ".", ".."):
+                        continue
+                    dst = os.path.join(base_dir, fname)
+                    if os.path.isfile(dst):
+                        with open(dst, "w", encoding="utf-8") as df:
+                            df.write(txt)
+        tmp = CLAIMS + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as tf:
+            json.dump({"claims": claims}, tf, indent=1)
+        os.replace(tmp, CLAIMS)
+        fcntl.flock(lf, fcntl.LOCK_UN)
+    _HC_CACHE["key"] = None
+    return target
+
+
 def _unseen_notices():
     import bugdesk_verify as BV
     try:
@@ -2806,11 +3219,19 @@ def _unseen_notices():
 
 
 def notice_bar(W):
-    """one line per unseen notice of bugdesk_verify (the last 3): red for a warning, green for a clean commit"""
+    """one line per pending hidden-test claim + unseen notice of bugdesk_verify (the last 3)"""
+    out = []
+    try:
+        hcs = _hc_pending()
+    except Exception:
+        hcs = []
+    for c in hcs[:3]:
+        t = " ! HIDDEN TEST #%s  %s / %s " % (c.get("id"), c.get("batch"), c.get("task"))
+        out.append(_cut((("\033[43;30;1m") if C["x"] else "") + t + C["x"] + C["d"]
+                        + "  click or H: review claim (y approve / n reject)" + C["x"], W))
     try:
         ns = _unseen_notices()
-    except Exception: return []
-    out = []
+    except Exception: return out
     for n in ns:
         col = "\033[41;97;1m" if n["level"] == "warn" else "\033[42;30m"
         t = " %s %s  %s " % ("!" if n["level"] == "warn" else "ok", n["t"][11:16], n["text"])
@@ -2826,15 +3247,21 @@ def mouse(k):
     if not m or m[4] != "M": return
     b, x, y = int(m[1]), int(m[2]), int(m[3])
     if b in (64, 65) and VW["on"]: VW["scroll"] = max(0, VW["scroll"] + (-3 if b == 64 else 3)); return
+    if b in (64, 65) and HC["on"]: HC["scroll"] = max(0, HC["scroll"] + (-3 if b == 64 else 3)); return
     if b in (64, 65): return handle("\033[5~" if b == 64 else "\033[6~")
     hit = next((f for yy, a, z, f in LINKS if b == 0 and yy == y and a <= x <= z), None)
     if hit: open_view(hit); return   # USER 2026-12-07: a file link opens in the desk's viewer
     nb200 = notice_bar(200) if (b == 0 and y > 1) else []
     if b == 0 and y > 1 and nb200 and y <= 1 + len(nb200):
+        idx = y - 2
+        hcs = _hc_pending()[:3]
+        if idx < len(hcs):
+            HC.update(on=True, cur=idx, scroll=0, show_all=False, msg=""); return
+        idx -= len(hcs)
         # USER 2026-12-06: a click opens the notice's packs in the verify tab (it used to only vanish)
         import bugdesk_verify as BV
         ns = _unseen_notices()
-        run = os.path.basename((ns[y - 2] if y - 2 < len(ns) else {}).get("path") or "")[:-3]
+        run = os.path.basename((ns[idx] if idx < len(ns) else {}).get("path") or "")[:-3]
         BV.seen_all(); _NOTICE_CACHE["key"] = None; goto("verify"); VF["show_all"] = False
         rows = vf_rows(force=True)
         VF["cur"] = next((i for i, r in enumerate(rows) if r["run"] == run), 0); VF["view"] = VF["scroll"] = 0
@@ -2847,10 +3274,14 @@ def mouse(k):
 def tab_bar(W):
     cur, parts = tab(), []
     for i, (k, label) in enumerate(TABS):
-        t = " F%d %s " % (TAB_NUM.get(k, i + 1), label)
+        t = " F%d %s " % (i + 1, label)
         parts.append(("\033[7;1m" + t + C["x"]) if (k == cur and C["x"]) else ("[" + t.strip() + "]" if k == cur else C["d"] + t + C["x"]))
     if cur == "view": parts.append(("\033[7;1m view \033[0m") if C["x"] else "[view]")
-    ms = (C["d"] + "F6 select" if MOUSE["on"] else C["y"] + "F6 mouse:off (drag selects)") + C["x"]
+    hcn = len(_hc_pending())
+    if cur == "claims" or hcn:
+        lb = " H hidden(%d) " % hcn
+        parts.append(("\033[7;1m" + lb + C["x"]) if (cur == "claims" and C["x"]) else (C["y"] + lb + C["x"]))
+    ms = (C["d"] + "F12 select" if MOUSE["on"] else C["y"] + "F12 mouse:off (drag selects)") + C["x"]
     cm = ("   " + C["g"] + CLIP_MSG["s"] + C["x"]) if time.time() - CLIP_MSG["t"] < 4 else ""
     hint = ("Esc/q closes the view" if cur == "view"
             else ("x clear  %s  y copy  q quit" % ("u hide" if MON["show_all"] else "u show all")
@@ -2863,7 +3294,9 @@ def tab_bar(W):
 # All bugfix, local review, and cloud review sessions with status; Enter continues, d/x/Del removes from list
 SESS_HIDDEN = (CFG.CACHE + "/sessions-hidden.json")
 SESS_FILTERS = ("all", "interrupted", "bugfix", "review", "cloud")
-SS = {"on": False, "cur": 0, "filter": 0, "show_hidden": False, "msg": "", "t": 0, "rows": [], "busy": False}
+SS = {"on": False, "cur": 0, "filter": 0, "show_hidden": False, "msg": "", "t": 0, "rows": [], "busy": False, "rerun": False,
+      "cfg": {"on": False, "id": None, "kind": "", "buf": ""}}
+_SESS_CFG = {}
 _BATCH_SESS_CACHE = {}
 
 
@@ -2890,20 +3323,79 @@ def _q_matches_batch(item, name, tasks):
 
 def _batch_task_counts(tasks, tag):
     npass = nfail = nleft = 0
+    oc_cwd = opencode_cwds()
     for t in tasks:
-        rd = os.path.join(BW, t, "runs", tag)
-        for sfx in ("-refix-fn", "-refix-fb", "-refix", "-fn", "-fb"):
-            if os.path.isdir(os.path.join(BW, t, "runs", tag + sfx)):
-                rd = os.path.join(BW, t, "runs", tag + sfx); break
+        rd, _ = _latest_task_run(BW, t, tag, oc_cwd=oc_cwd)
         gj = os.path.join(rd, "grade", "grade.json")
         if os.path.exists(gj):
-            try: g = json.load(open(gj))
-            except Exception: g = {}
+            g = _read_json_dict(gj) or {}
             ok = g.get("build_ok") and g.get("hidden_total") and g.get("hidden_pass") == g.get("hidden_total") and not g.get("new_failures") and (g.get("commits") or 0) > 0 and not g.get("asan_failures")
             npass += bool(ok); nfail += not ok
         else:
             nleft += 1
     return npass, nfail, nleft
+
+
+def _batch_resume_cmd(name, gpus, approve_only, mode=None, backend=None, strata_cfg=None):
+    garg = ",".join(parse_gpus(gpus))
+    eff_approve = (mode == "approve") if mode in ("auto", "approve") else approve_only
+    cmd = ("batch.py approve %s --gpus %s" % (name, garg)) if eff_approve else (
+        "batch.py auto %s --gpus %s && batch.py approve %s --gpus %s" % (name, garg, name, garg))
+    env = []
+    if backend: env.append("BENCH_BACKEND=" + shlex.quote(backend))
+    if strata_cfg: env.append("BENCH_STRATA_CFG_7900=" + shlex.quote(strata_cfg))
+    return (" ".join(env) + " " + cmd) if env else cmd
+
+
+def _batch_detail_line(gpus, text, mode=None, backend=None, strata_cfg=None):
+    tags = [fmt_gpus(gpus)]
+    if mode: tags.append(mode)
+    if backend: tags.append(backend)
+    if strata_cfg: tags.append(os.path.basename(strata_cfg))
+    return "[%s] %s" % (" ".join(tags), text)
+
+
+def _review_argv_set(argv, **opts):
+    """Return a copy of review CLI argv with setup/count/flags updated."""
+    out = list(argv)
+    def drop_opt(k, has_val=True):
+        while k in out:
+            i = out.index(k)
+            del out[i:i + (2 if has_val and i + 1 < len(out) else 1)]
+    if opts.get("setup"):
+        drop_opt("--setup"); drop_opt("--to")
+        pos = 1 if out and out[0] in ("run", "rework", "triage") else 0
+        out[pos:pos] = ["--setup", opts["setup"]]
+    if "count" in opts and opts["count"] is not None:
+        drop_opt("-n"); drop_opt("--all", has_val=False)
+        pos = 1 if out and out[0] in ("run", "rework", "triage") else 0
+        out[pos:pos] = ["--all"] if opts["count"] == "all" else ["-n", str(opts["count"])]
+    if "fresh" in opts:
+        drop_opt("--fresh", has_val=False)
+        if opts["fresh"]: out.append("--fresh")
+    if "no_commit" in opts:
+        drop_opt("--no-commit", has_val=False)
+        if opts["no_commit"]: out.append("--no-commit")
+    if "no_report" in opts:
+        drop_opt("--no-report", has_val=False)
+        if opts["no_report"]: out.append("--no-report")
+    return out
+
+
+def _review_setup(argv):
+    for k in ("--setup", "--to"):
+        if k in argv:
+            i = argv.index(k)
+            if i + 1 < len(argv): return argv[i + 1]
+    return ""
+
+
+def _ss_update_row(row_id, **fields):
+    for row in SS["rows"]:
+        if row["id"] == row_id:
+            row.update(fields)
+            return row
+    return None
 
 
 def _sess_ts(s):
@@ -2927,6 +3419,7 @@ def _collect_sessions():
             "name": "queue #%d" % x["id"], "st": "queued", "col": C["y"] if x.get("continue") else C["d"],
             "when": (x.get("added") or "")[5:16], "sort": (0, -(_sess_ts(x.get("added")) or time.time())),
             "summary": "%d rep [%s]" % (len(x.get("reports") or []), fmt_gpus(x.get("gpus"))),
+            "nrep": len(x.get("reports") or []),
             "detail": what + (", ".join(x.get("reports") or []) or "-"),
             "tasks": ", ".join(x.get("reports") or []) or "-",
             "gpus": parse_gpus(x.get("gpus")),
@@ -2994,15 +3487,19 @@ def _collect_sessions():
             st, col, can_cont = "failed", C["r"], False
             detail = (lines[-1] if lines else "no base/template")
         bgpus = parse_gpus(b.get("gpus"))
-        cmd = (("batch.py approve %s --gpus %s" % (name, ",".join(bgpus))) if (ready and has_judge)
-               else ("batch.py auto %s --gpus %s && batch.py approve %s --gpus %s" % (name, ",".join(bgpus), name, ",".join(bgpus)))) if can_cont else ""
-        detail = "[%s] %s" % (fmt_gpus(bgpus), " ".join(str(detail).split()))
+        ov = _SESS_CFG.get("batch:" + name) or {}
+        if ov.get("gpus"): bgpus = parse_gpus(ov["gpus"])
+        mode = ov.get("mode"); backend = ov.get("backend"); scfg = ov.get("strata_cfg")
+        cmd = _batch_resume_cmd(name, bgpus, ready and has_judge, mode=mode, backend=backend, strata_cfg=scfg) if can_cont else ""
+        detail_txt = " ".join(str(detail).split())
+        detail = _batch_detail_line(bgpus, detail_txt, mode=mode, backend=backend, strata_cfg=scfg)
         prio = 1 if st in ("running", "interrupted", "paused") else 2
         row = {
             "id": "batch:" + name, "kind": "batch", "name": name, "st": st, "col": col,
             "when": when, "sort": (prio, -mtime),
             "summary": "%2d tasks %2d ok %2d fail" % (len(tasks), npass, nfail) if tasks else "0 tasks",
-            "detail": detail, "tasks": ", ".join(tasks) or "-", "gpus": bgpus,
+            "detail": detail, "detail_txt": detail_txt, "tasks": ", ".join(tasks) or "-", "gpus": bgpus,
+            "approve_only": bool(ready and has_judge), "mode": mode, "backend": backend, "strata_cfg": scfg,
             "can_cont": can_cont, "cmd": cmd, "reports": (q_run or {}).get("reports") if _q_matches_batch(q_run, name, tasks) else [],
         }
         if done and not run:
@@ -3031,24 +3528,32 @@ def _collect_sessions():
         elif best_n: st, col, can_cont = "paused", C["y"], True
         else: st, col, can_cont = "ready", C["y"], True
         argv = [x for x in intr_argv if x != "--fresh"] if is_intr else ["run", "--setup", RV.DEFAULT, "--all", "--list", lst]
+        rid = "review:" + os.path.basename(lst)
+        if rid in _SESS_CFG and _SESS_CFG[rid].get("argv"):
+            argv = list(_SESS_CFG[rid]["argv"])
+        rsetup = _review_setup(argv) or RV.DEFAULT
         prio = 1 if st in ("running", "interrupted", "paused", "ready") else 2
         rows.append({
-            "id": "review:" + os.path.basename(lst), "kind": "review", "name": os.path.basename(lst)[:-5],
+            "id": rid, "kind": "review", "name": os.path.basename(lst)[:-5],
             "st": st, "col": col, "when": time.strftime("%m-%d %H:%M", time.localtime(mt)), "sort": (prio, -mt),
             "summary": "%2d packs %s %d/%d" % (len(items), best_s, best_n, len(items)),
-            "detail": "%d packs left" % max(0, len(items) - best_n) if st != "done" else "all packs done",
-            "tasks": os.path.basename(lst), "can_cont": can_cont,
+            "detail": "[%s] %s" % (rsetup, "%d packs left" % max(0, len(items) - best_n) if st != "done" else "all packs done"),
+            "tasks": os.path.basename(lst), "can_cont": can_cont, "setup": rsetup,
             "cmd": ("bugdesk_review.py " + " ".join(argv)) if can_cont else "", "argv": argv,
         })
     if intr_argv and not seen_intr:
         mt = os.path.getmtime(RV.LAST) if os.path.exists(RV.LAST) else time.time()
         argv = [x for x in intr_argv if x != "--fresh"]
+        if "review:last" in _SESS_CFG and _SESS_CFG["review:last"].get("argv"):
+            argv = list(_SESS_CFG["review:last"]["argv"])
+        rsetup = _review_setup(argv) or RV.DEFAULT
         rows.append({
             "id": "review:last", "kind": "review", "name": "review-last",
             "st": "running" if rv_act else "interrupted", "col": C["y"] if rv_act else C["r"],
             "when": time.strftime("%m-%d %H:%M", time.localtime(mt)), "sort": (1, -mt),
-            "summary": "local review", "detail": " ".join(argv), "tasks": " ".join(argv),
-            "can_cont": not rv_act, "cmd": "bugdesk_review.py " + " ".join(argv), "argv": argv,
+            "summary": "local review (%s)" % rsetup, "detail": " ".join(argv), "tasks": " ".join(argv),
+            "can_cont": not rv_act, "setup": rsetup,
+            "cmd": "bugdesk_review.py " + " ".join(argv), "argv": argv,
         })
     cq = CL.load(); cl_act = unit_active(CL.UNIT); now = time.time()
     cmt = os.path.getmtime(CL.QUEUE) if os.path.exists(CL.QUEUE) else 0
@@ -3076,14 +3581,19 @@ def _collect_sessions():
 
 
 def _ss_start_refresh(force=False):
-    if SS["busy"]: return
+    if SS["busy"]:
+        if force: SS["rerun"] = True
+        return
     if not force and time.time() - SS["t"] <= 5 and SS["t"] > 0: return
     SS["busy"] = True
     def go():
         try:
-            SS["rows"] = _collect_sessions()
-            SS["t"] = time.time()
-            if SS["msg"] == "reloading...": SS["msg"] = "reloaded"
+            while True:
+                SS["rerun"] = False
+                SS["rows"] = _collect_sessions()
+                SS["t"] = time.time()
+                if SS["msg"] == "reloading...": SS["msg"] = "reloaded"
+                if not SS.get("rerun"): break
         finally:
             SS["busy"] = False
             _wake()
@@ -3121,13 +3631,16 @@ def sess_continue(r):
         if any(x.get("continue") == r["name"] for x in q_load().get("queue") or []):
             SS["msg"] = "%s is already queued to continue" % r["name"]; return
         gpus = r.get("gpus") or ["7900"]
-        qid = q_add_continue(r["name"], r.get("reports") or [], gpus=gpus)
+        qid = q_add_continue(r["name"], r.get("reports") or [], gpus=gpus,
+                             mode=r.get("mode"), backend=r.get("backend"), strata_cfg=r.get("strata_cfg"))
+        _SESS_CFG.pop(r["id"], None)
         SS["msg"] = "queued #%d [%s] to continue %s (%s)" % (qid, fmt_gpus(gpus), r["name"], r["cmd"])
     elif r["kind"] == "review":
         if not r["can_cont"]:
             SS["msg"] = "%s (%s): cannot continue" % (r["name"], r["st"]); return
         import bugdesk_review as RV
         why = RV.start(r["argv"]); invalidate_units()
+        if not why: _SESS_CFG.pop(r["id"], None)
         SS["msg"] = why or "continued %s (unit %s)" % (r["name"], RV.UNIT)
     elif r["kind"] == "cloud":
         if not r["can_cont"]:
@@ -3165,24 +3678,221 @@ def sess_remove(r):
     _ss_start_refresh(force=True)
 
 
+def _sess_set_gpus(r, gpus, persist=True):
+    gpus = parse_gpus(gpus)
+    if r["kind"] == "queue":
+        if persist: q_set_gpus(r["qid"], gpus)
+        _ss_update_row(r["id"], gpus=gpus, summary="%d rep [%s]" % (r.get("nrep", 0), fmt_gpus(gpus)))
+    elif r["kind"] == "batch":
+        if persist:
+            bj = os.path.join(BW, "batches", r["name"], "batch.json")
+            try:
+                d = json.load(open(bj)); d["gpus"] = gpus
+                tmp = bj + ".tmp"; json.dump(d, open(tmp, "w"), indent=1); os.replace(tmp, bj)
+            except (OSError, ValueError) as e:
+                SS["msg"] = "cannot set GPUs: %s" % e; return False
+        ov = dict(_SESS_CFG.get(r["id"]) or {}, gpus=gpus)
+        _SESS_CFG[r["id"]] = ov
+        _ss_update_row(
+            r["id"], gpus=gpus,
+            detail=_batch_detail_line(gpus, r.get("detail_txt", r["detail"]), mode=ov.get("mode"),
+                                      backend=ov.get("backend"), strata_cfg=ov.get("strata_cfg")),
+            cmd=_batch_resume_cmd(r["name"], gpus, r.get("approve_only"), mode=ov.get("mode"),
+                                  backend=ov.get("backend"), strata_cfg=ov.get("strata_cfg")) if r["can_cont"] else "",
+        )
+    return True
+
+
 def sess_cycle_gpus(r):
     if r["kind"] not in ("queue", "batch"):
-        SS["msg"] = "GPU selection is for bugfix queues/batches only"; return
+        SS["msg"] = "press s to cycle review setup, or R to resume with custom config" if r["kind"] == "review" else "GPU selection is for bugfix queues/batches only"
+        return
     cur = ",".join(parse_gpus(r.get("gpus")))
     keys = [k for k, _ in GPU_CHOICES]
     nxt = keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else keys[0]
     gpus = nxt.split(",")
-    if r["kind"] == "queue":
-        q_set_gpus(r["qid"], gpus)
-    else:
-        bj = os.path.join(BW, "batches", r["name"], "batch.json")
-        try:
-            d = json.load(open(bj)); d["gpus"] = gpus
-            tmp = bj + ".tmp"; json.dump(d, open(tmp, "w"), indent=1); os.replace(tmp, bj)
-        except (OSError, ValueError) as e:
-            SS["msg"] = "cannot set GPUs: %s" % e; return
-    SS["msg"] = "%s: GPUs set to %s" % (r["name"], fmt_gpus(gpus))
-    _ss_start_refresh(force=True)
+    if _sess_set_gpus(r, gpus):
+        SS["msg"] = "%s: GPUs set to %s" % (r["name"], fmt_gpus(gpus))
+        _ss_start_refresh(force=True)
+
+
+def sess_cycle_setup(r):
+    if r["kind"] != "review":
+        SS["msg"] = "press g to cycle GPUs, or R to resume with custom config" if r["kind"] in ("queue", "batch") else "setup selection is for local review sessions only"
+        return
+    import bugdesk_review as RV
+    setups = list(RV.SETUPS)
+    cur = _review_setup(r.get("argv") or []) or r.get("setup") or RV.DEFAULT
+    nxt = setups[(setups.index(cur) + 1) % len(setups)] if cur in setups else setups[0]
+    argv = _review_argv_set(r.get("argv") or [], setup=nxt)
+    _SESS_CFG[r["id"]] = {"argv": argv}
+    det = " ".join(argv) if r["id"] == "review:last" else ("[%s] %s" % (nxt, r["detail"].split("] ", 1)[-1]))
+    upd = dict(argv=argv, setup=nxt, detail=det, cmd=("bugdesk_review.py " + " ".join(argv)) if r["can_cont"] else "")
+    if r["id"] == "review:last":
+        upd["summary"] = "local review (%s)" % nxt
+        upd["tasks"] = " ".join(argv)
+    _ss_update_row(r["id"], **upd)
+    SS["msg"] = "%s: setup set to %s" % (r["name"], nxt)
+
+
+def _sess_cfg_default(r):
+    if r["kind"] in ("queue", "batch"):
+        parts = ["gpus=" + ",".join(parse_gpus(r.get("gpus")))]
+        if r["kind"] == "batch":
+            if r.get("mode"): parts.append("mode=" + r["mode"])
+            if r.get("backend"): parts.append("backend=" + r["backend"])
+            if r.get("strata_cfg"): parts.append("cfg=" + r["strata_cfg"])
+        return " ".join(parts)
+    if r["kind"] == "review":
+        argv = r.get("argv") or []
+        parts = ["setup=" + (_review_setup(argv) or r.get("setup") or "qwen35")]
+        if "-n" in argv:
+            i = argv.index("-n")
+            if i + 1 < len(argv): parts.append("-n " + argv[i + 1])
+        elif "--all" in argv:
+            parts.append("--all")
+        for fl in ("--fresh", "--no-commit", "--no-report"):
+            if fl in argv: parts.append(fl)
+        return " ".join(parts)
+    return ""
+
+
+def _sess_cfg_open(r):
+    if r["kind"] not in ("queue", "batch", "review"):
+        SS["msg"] = "%s (%s): no configurable resume options" % (r["name"], r["kind"]); return
+    if not r["can_cont"] and r["kind"] != "queue":
+        SS["msg"] = "%s (%s): cannot resume" % (r["name"], r["st"]); return
+    SS["cfg"] = {"on": True, "id": r["id"], "kind": r["kind"], "buf": _sess_cfg_default(r)}
+    SS["msg"] = ""
+
+
+def _sess_cfg_tab():
+    cfg = SS["cfg"]
+    try: toks = shlex.split(cfg["buf"])
+    except ValueError: toks = cfg["buf"].split()
+    if cfg["kind"] in ("queue", "batch"):
+        keys = [k for k, _ in GPU_CHOICES]
+        cur = next((t.split("=", 1)[1] for t in toks if t.startswith("gpus=")),
+                   next((t for t in toks if re.fullmatch(r"(?:7900|7900xtx|amd|b50|intel|intel-b50|both|all|2x|2xgpu|[0-9a-z]+,[0-9a-z,+]+)", t, re.I)), keys[0]))
+        cur_k = ",".join(parse_gpus(cur))
+        nxt = keys[(keys.index(cur_k) + 1) % len(keys)] if cur_k in keys else keys[0]
+        rest = [t for t in toks if not t.startswith("gpus=") and t != cur]
+        cfg["buf"] = " ".join(["gpus=" + nxt] + rest)
+    elif cfg["kind"] == "review":
+        import bugdesk_review as RV
+        setups = list(RV.SETUPS)
+        cur = next((t.split("=", 1)[1] for t in toks if t.startswith("setup=")),
+                   next((t for t in toks if t in RV.SETUPS), RV.DEFAULT))
+        nxt = setups[(setups.index(cur) + 1) % len(setups)] if cur in setups else setups[0]
+        rest = [t for t in toks if not t.startswith("setup=") and t != cur]
+        cfg["buf"] = " ".join(["setup=" + nxt] + rest)
+
+
+def _sess_cfg_apply(r, text, resume=True):
+    try: toks = shlex.split(text)
+    except ValueError: toks = text.split()
+    if r["kind"] in ("queue", "batch"):
+        gpus = list(r.get("gpus") or ["7900"])
+        mode = r.get("mode"); backend = r.get("backend"); scfg = r.get("strata_cfg")
+        i = 0
+        while i < len(toks):
+            t = toks[i]
+            if t.startswith("gpus="):
+                gpus = parse_gpus(t.split("=", 1)[1])
+            elif t == "--gpus" and i + 1 < len(toks):
+                gpus = parse_gpus(toks[i + 1]); i += 1
+            elif re.fullmatch(r"(?:7900|7900xtx|amd|b50|intel|intel-b50|both|all|2x|2xgpu)(?:[,+](?:7900|7900xtx|amd|b50|intel|intel-b50))*", t, re.I):
+                gpus = parse_gpus(t)
+            elif r["kind"] == "batch" and t in ("auto", "approve"):
+                mode = t
+            elif r["kind"] == "batch" and t.startswith("mode="):
+                mv = t.split("=", 1)[1].lower()
+                if mv not in ("auto", "approve", "default", ""):
+                    SS["msg"] = "unknown mode %r (expected auto or approve)" % mv; return False
+                mode = None if mv in ("default", "") else mv
+            elif r["kind"] == "batch" and t in ("strata", "llama"):
+                backend = None if t == "strata" else "llama"
+            elif r["kind"] == "batch" and t.startswith("backend="):
+                bv = t.split("=", 1)[1].lower()
+                if bv not in ("strata", "llama", ""):
+                    SS["msg"] = "unknown backend %r (expected strata or llama)" % bv; return False
+                backend = None if bv in ("strata", "") else "llama"
+            elif r["kind"] == "batch" and (t.startswith("cfg=") or t.startswith("strata_cfg=")):
+                p = os.path.expanduser(t.split("=", 1)[1])
+                if p and not os.path.exists(p):
+                    SS["msg"] = "strata cfg not found: %s" % p; return False
+                scfg = p or None
+            else:
+                SS["msg"] = "unknown option %r (use gpus=7900|b50|7900,b50%s)" % (
+                    t, " mode=auto|approve backend=strata|llama cfg=PATH" if r["kind"] == "batch" else "")
+                return False
+            i += 1
+        if r["kind"] == "batch":
+            _SESS_CFG[r["id"]] = {"gpus": gpus, "mode": mode, "backend": backend, "strata_cfg": scfg}
+            _ss_update_row(
+                r["id"], gpus=gpus, mode=mode, backend=backend, strata_cfg=scfg,
+                detail=_batch_detail_line(gpus, r.get("detail_txt", r["detail"]), mode=mode, backend=backend, strata_cfg=scfg),
+                cmd=_batch_resume_cmd(r["name"], gpus, r.get("approve_only"), mode=mode, backend=backend, strata_cfg=scfg),
+            )
+            r = dict(_ss_update_row(r["id"]) or r)
+        else:
+            if not _sess_set_gpus(r, gpus): return False
+            r = dict(_ss_update_row(r["id"]) or r)
+        SS["cfg"]["on"] = False
+        if resume:
+            sess_continue(r)
+        else:
+            SS["msg"] = "%s: config updated [%s]" % (r["name"], fmt_gpus(gpus))
+        return True
+    if r["kind"] == "review":
+        import bugdesk_review as RV
+        setup = _review_setup(r.get("argv") or []) or r.get("setup") or RV.DEFAULT
+        count = None; fresh = "--fresh" in (r.get("argv") or [])
+        no_commit = "--no-commit" in (r.get("argv") or []); no_report = "--no-report" in (r.get("argv") or [])
+        i = 0
+        while i < len(toks):
+            t = toks[i]
+            if t.startswith("setup="):
+                setup = t.split("=", 1)[1]
+            elif t in ("--setup", "--to") and i + 1 < len(toks):
+                setup = toks[i + 1]; i += 1
+            elif t in RV.SETUPS:
+                setup = t
+            elif t in ("--all", "all"):
+                count = "all"
+            elif t == "-n" and i + 1 < len(toks) and toks[i + 1].isdigit():
+                count = int(toks[i + 1]); i += 1
+            elif t.startswith("n=") and t[2:].isdigit():
+                count = int(t[2:])
+            elif t in ("--fresh", "fresh"):
+                fresh = True
+            elif t in ("--no-commit", "no-commit"):
+                no_commit = True
+            elif t in ("--no-report", "no-report"):
+                no_report = True
+            else:
+                SS["msg"] = "unknown option %r (setups: %s; -n N | --all | --fresh | --no-commit)" % (t, ", ".join(RV.SETUPS))
+                return False
+            i += 1
+        if setup not in RV.SETUPS:
+            SS["msg"] = "unknown setup %r (%s)" % (setup, ", ".join(RV.SETUPS)); return False
+        argv = _review_argv_set(r.get("argv") or [], setup=setup, count=count, fresh=fresh,
+                                no_commit=no_commit, no_report=no_report)
+        _SESS_CFG[r["id"]] = {"argv": argv}
+        det = " ".join(argv) if r["id"] == "review:last" else ("[%s] %s" % (setup, r["detail"].split("] ", 1)[-1]))
+        upd = dict(argv=argv, setup=setup, detail=det, cmd="bugdesk_review.py " + " ".join(argv))
+        if r["id"] == "review:last":
+            upd["summary"] = "local review (%s)" % setup
+            upd["tasks"] = " ".join(argv)
+        _ss_update_row(r["id"], **upd)
+        r = dict(_ss_update_row(r["id"]) or r)
+        SS["cfg"]["on"] = False
+        if resume:
+            sess_continue(r)
+        else:
+            SS["msg"] = "%s: setup set to %s" % (r["name"], setup)
+        return True
+    return False
 
 
 def sessions_screen():
@@ -3190,14 +3900,14 @@ def sessions_screen():
     rows = sess_rows(); n = len(rows); hid = len(sess_hidden())
     loading = " (refreshing...)" if SS["busy"] else ""
     o = [C["b"] + "Bug desk: sessions  " + time.strftime("%T") + C["x"] + "   " + gpu(),
-         C["d"] + "up/down j/k PgUp/PgDn select   Enter continue   g cycle GPUs (bugfix)   d/x/Del remove   u %s   f filter: %s   r reload   Esc monitor"
+         C["d"] + "up/down j/k PgUp/PgDn select   Enter continue   R resume w/ config   g GPUs   s setup   d/x remove   u %s   f %s   r reload   Esc monitor"
          % ("hide removed" if SS["show_hidden"] else "show removed", SESS_FILTERS[SS["filter"]]) + C["x"],
          "", sep("sessions: %d shown (filter %s, %d removed)%s" % (n, SESS_FILTERS[SS["filter"]], hid, loading), W)]
     if not n:
         empty_msg = "loading sessions..." if SS["busy"] else "no sessions match (u shows removed, f changes filter)"
         return [_cut(x, W) for x in (o + ["", empty_msg] + [""] * Hh)[:Hh - 2] + [C["y"] + SS["msg"][:W - 1] + C["x"]]]
     SS["cur"] = max(0, min(SS["cur"], n - 1))
-    h = max(3, Hh - len(o) - 7)
+    h = max(3, Hh - len(o) - (8 if SS["cfg"]["on"] else 7))
     top = max(0, min(SS["cur"] - h // 2, n - h))
     for i in range(top, min(n, top + h)):
         r = rows[i]; cur = i == SS["cur"]
@@ -3212,12 +3922,28 @@ def sessions_screen():
     o.append(_cut(C["b"] + "tasks   " + C["x"] + " " + r["tasks"], W))
     o.append(_cut(C["b"] + "detail  " + C["x"] + " " + r["detail"], W))
     act_txt = ("Enter -> " + r["cmd"]) if r["can_cont"] else "(cannot continue: %s)" % r["st"]
-    o.append(_cut(C["b"] + "action  " + C["x"] + " " + act_txt + C["d"] + "   (d/x removes from list)" + C["x"], W))
+    o.append(_cut(C["b"] + "action  " + C["x"] + " " + act_txt + C["d"] + "   (R resume w/ config, g GPUs, s setup, d/x remove)" + C["x"], W))
+    if SS["cfg"]["on"]:
+        hint = ("7900 | b50 | 7900,b50" + (" | mode=auto|approve | backend=strata|llama | cfg=PATH" if SS["cfg"]["kind"] == "batch" else "")
+                if SS["cfg"]["kind"] in ("queue", "batch")
+                else "setup=NAME | -n N | --all | --fresh | --no-commit")
+        o.append(_cut(C["y"] + "resume config> " + SS["cfg"]["buf"] + "_" + C["x"] + C["d"] + "   (" + hint + "; Tab cycles, Enter resumes, Esc cancels)" + C["x"], W))
     o = (o + [""] * Hh)[:Hh - 2] + [C["y"] + SS["msg"][:W - 1] + C["x"]]
     return [_cut(x, W) for x in o]
 
 
 def sessions_key(k):
+    if SS["cfg"]["on"]:
+        if k == "\033": SS["cfg"]["on"] = False; SS["msg"] = ""
+        elif k == "\t": _sess_cfg_tab()
+        elif k in ("\r", "\n"):
+            rows = sess_rows()
+            r = next((x for x in rows if x["id"] == SS["cfg"]["id"]), None)
+            if not r: SS["cfg"]["on"] = False; SS["msg"] = "selected session no longer shown"; return
+            _sess_cfg_apply(r, SS["cfg"]["buf"], resume=True)
+        elif k in ("\x7f", "\b"): SS["cfg"]["buf"] = SS["cfg"]["buf"][:-1]
+        elif len(k) == 1 and k.isprintable(): SS["cfg"]["buf"] += k
+        return
     if k == "\033": goto("monitor"); return
     if k == "u": SS["show_hidden"] = not SS["show_hidden"]; return
     if k == "f": SS["filter"] = (SS["filter"] + 1) % len(SESS_FILTERS); SS["cur"] = 0; return
@@ -3225,13 +3951,16 @@ def sessions_key(k):
     rows = sess_rows(); n = len(rows)
     if not n: return
     page = max(1, shutil.get_terminal_size((150, 45))[1] - 12)
+    cur = rows[min(SS["cur"], n - 1)]
     if k in ("j", "\033[B"): SS["cur"] = min(n - 1, SS["cur"] + 1)
     elif k in ("k", "\033[A"): SS["cur"] = max(0, SS["cur"] - 1)
     elif k == "\033[6~": SS["cur"] = min(n - 1, SS["cur"] + page)
     elif k == "\033[5~": SS["cur"] = max(0, SS["cur"] - page)
-    elif k in ("\r", "\n"): sess_continue(rows[min(SS["cur"], n - 1)])
-    elif k == "g": sess_cycle_gpus(rows[min(SS["cur"], n - 1)])
-    elif k in ("d", "x", "\033[3~"): sess_remove(rows[min(SS["cur"], n - 1)])
+    elif k in ("\r", "\n"): sess_continue(cur)
+    elif k in ("R", "e"): _sess_cfg_open(cur)
+    elif k == "g": sess_cycle_gpus(cur)
+    elif k == "s": sess_cycle_setup(cur)
+    elif k in ("d", "x", "\033[3~"): sess_remove(cur)
 
 
 # ---------------------------------------------------------------- verify tab
@@ -3569,9 +4298,9 @@ def help_screen():
     W, Hh = shutil.get_terminal_size((150, 45))
     import bugdesk_review as RV
     o = [C["b"] + "Bug desk: help" + C["x"] + "   " + C["d"] + "Esc back to the monitor" + C["x"], "",
-         C["b"] + "tabs" + C["x"] + "  F1 monitor   F2 bugfix   F3 AI chat   F4 help   F5 verify   F7 sessions   F6 toggle mouse/select   (everywhere, the chat too); outside the chat also",
-         "  b bugfix   S sessions   c AI chat   h help   m toggle mouse/select   y copy screen/file   q quit (the runs go on)",
-         "  (mouse on: click tabs/links, wheel scrolls; F6 or m turns mouse off so normal click+drag selects/copies text)",
+         C["b"] + "tabs" + C["x"] + "  F1 monitor   F2 bugfix   F3 AI chat   F4 help   F5 verify   F6 sessions   F12 toggle mouse/select   (everywhere, the chat too); outside the chat also",
+         "  b bugfix   S sessions   H hidden claims   c AI chat   h help   m toggle mouse/select   y copy screen/file   q quit (the runs go on)",
+         "  (mouse on: click tabs/links, wheel scrolls; F12 or m turns mouse off so normal click+drag selects/copies text)",
          "  notices (red: an incomplete pack, a rejected report, no commit; green: a run verified and committed) stay",
          "  under the tabs until seen: n (outside the chat) marks them seen, a click opens their packs in F5 verify",
          "  a click on a file link (a report, a function's card, a loop's name, report.md, batch report/prompt/finding)",
@@ -3588,8 +4317,9 @@ def help_screen():
          "  s  schedule cloud reviews: PROVIDER N [risk] [family] (glm, minimax) makes N group packs and queues them;",
          "     runner unit bugdesk-cloud, usage limits wait for the reset; finished packs wait for Opus review",
          "     (docs/review/cloud.md); CLI: bugdesk_cloud.py; a triage batch: /triage, then /review glm|minimax", "",
-         C["b"] + "sessions" + C["x"] + " (F7 / S: all bugfix, local review, and cloud review sessions with status)",
-         "  j/k up/down   PgUp/PgDn page   Enter continue selected   g cycle GPUs (bugfix)   d/x/Del remove   u show removed   f filter", "",
+         C["b"] + "sessions" + C["x"] + " (F6 / S: all bugfix, local review, and cloud review sessions with status)",
+         "  j/k up/down   PgUp/PgDn page   Enter continue   R/e resume with config (gpus=7900, mode=..., setup=...)",
+         "  g cycle GPUs (bugfix)   s cycle setup (review)   d/x/Del remove   u show removed   f filter", "",
          C["b"] + "bugfix mode" + C["x"] + " (open docs/bugs reports -> the fix queue; the runner starts a batch when the GPU(s) are free)",
          "  j/k up/down  PgUp/PgDn move   space mark   a mark all shown   u unmark   f filter   g GPU (7900 XTX / B50 / 7900+B50)",
          "  Enter queue the marked   d drop the last queued   r reload", "",
@@ -3635,12 +4365,93 @@ def _clip(text, label="text"):
     CLIP_MSG.update(t=time.time(), s="copied %s (%d chars)" % (label, len(text)) if ok else "sent %s via OSC52" % label)
 
 
+def _hc_rows():
+    claims = _hc_all()
+    if not HC["show_all"]:
+        claims = [c for c in claims if c.get("status") == "pending"]
+    return list(reversed(claims))
+
+
+def claims_screen():
+    import textwrap
+    W, Hh = shutil.get_terminal_size((150, 45))
+    rows = _hc_rows()
+    o = [sep("hidden test claims (model disputes broken hidden test — confirm before applying)", W)]
+    if not rows:
+        o += ["", "no pending hidden-test claims (press u to show past claims, Esc/H to close)",
+              "", C["d"] + HC["msg"] + C["x"]]
+        return [_cut(x, W) for x in (o + [""] * Hh)[:Hh - 1]]
+    HC["cur"] = max(0, min(HC["cur"], len(rows) - 1))
+    for i, c in enumerate(rows[:6]):
+        st = c.get("status") or "?"
+        sc = C["y"] if st == "pending" else C["g"] if st in ("approved", "applied") else C["r"]
+        o.append("%s #%s  %s%-16s%s  %-6s %-24s  (%s)  %s" % (
+            C["b"] + ">" + C["x"] if i == HC["cur"] else " ", c.get("id"), sc, st, C["x"],
+            c.get("batch"), c.get("task"), c.get("tag"), ", ".join((c.get("files") or {}).keys())))
+    c = rows[HC["cur"]]
+    o.append(sep("#%s %s / %s [%s]" % (c.get("id"), c.get("batch"), c.get("task"), c.get("tag")), W))
+    body = []
+    body.append(C["b"] + "Reason (CLAIM.md):" + C["x"])
+    for para in (c.get("reason") or "").splitlines():
+        body += textwrap.wrap(para, max(40, W - 4)) or [""]
+    body += ["", C["b"] + "Proposed diff:" + C["x"]]
+    for dl in (c.get("diff") or "").splitlines():
+        if dl.startswith("+") and not dl.startswith("+++"):
+            body.append(C["g"] + dl + C["x"])
+        elif dl.startswith("-") and not dl.startswith("---"):
+            body.append(C["r"] + dl + C["x"])
+        elif dl.startswith("@@"):
+            body.append(C["y"] + dl + C["x"])
+        else:
+            body.append(dl)
+    avail = max(4, Hh - len(o) - 4)
+    max_sc = max(0, len(body) - avail)
+    HC["scroll"] = max(0, min(HC["scroll"], max_sc))
+    o += body[HC["scroll"]:HC["scroll"] + avail]
+    foot = (C["y"] + "y/Enter: APPROVE & regrade   n: REJECT (compiler rework)   "
+            + C["d"] + "Tab: next   j/k/PgUp/PgDn: scroll   u: all   Esc/q: back" + C["x"])
+    return [_cut(x, W) for x in (o + [""] * Hh)[:Hh - 3] + [foot, C["y"] + HC["msg"] + C["x"]]]
+
+
+def claims_key(k):
+    rows = _hc_rows()
+    n = len(rows)
+    if k in ("\033", "q", "H"):
+        HC["on"] = False; return
+    if k == "u":
+        HC["show_all"] = not HC["show_all"]; HC["cur"] = HC["scroll"] = 0; return
+    if not n:
+        return
+    HC["cur"] = max(0, min(HC["cur"], n - 1))
+    c = rows[HC["cur"]]
+    if k == "\t":
+        HC["cur"] = (HC["cur"] + 1) % n; HC["scroll"] = 0; return
+    elif k in ("j", "\033[B"): HC["scroll"] += 1
+    elif k in ("k", "\033[A"): HC["scroll"] = max(0, HC["scroll"] - 1)
+    elif k == "\033[6~": HC["scroll"] += 12
+    elif k == "\033[5~": HC["scroll"] = max(0, HC["scroll"] - 12)
+    elif k in ("y", "\r", "\n"):
+        st = c.get("status")
+        if st != "pending":
+            HC["msg"] = "claim #%s is already %s" % (c.get("id"), st); return
+        _hc_decide(c["id"], "approved")
+        HC["msg"] = "approved claim #%s (%s): hidden test updated, regrading..." % (c["id"], c["task"])
+    elif k == "n":
+        st = c.get("status")
+        if st != "pending":
+            HC["msg"] = "claim #%s is already %s" % (c.get("id"), st); return
+        _hc_decide(c["id"], "rejected")
+        HC["msg"] = "rejected claim #%s (%s): hidden test kept valid" % (c["id"], c["task"])
+
+
 def handle(k):
-    if k == "\033[17~": toggle_mouse(); return   # F6: toggle mouse capture vs drag-select copy
+    if k == "\033[24~": toggle_mouse(); return   # F12: toggle mouse capture vs drag-select copy
     if k.startswith("\033[<"): return mouse(k)
     if k in FKEYS: goto(TABS[FKEYS[k]][0]); return
     if VW["on"]: return viewer_key(k)
+    if HC["on"]: return claims_key(k)
     if CH["on"]: return chat_key(k)
+    if SS["on"] and SS["cfg"]["on"]: return sessions_key(k)
     if k == "m" and not SC["on"]: toggle_mouse(); return
     if k == "y" and not SC["on"] and not VF["on"] and LAST_DRAW["lines"]:
         plain = "\n".join(_OSC.sub("", l) for l in LAST_DRAW["lines"][1:])
@@ -3663,6 +4474,7 @@ def handle(k):
     if k == "c": goto("chat"); return
     if k == "b": goto("monitor" if BF["on"] else "bugfix"); return
     if k == "S": goto("monitor" if SS["on"] else "sessions"); return
+    if k == "H": HC["on"] = not HC["on"]; HC["scroll"] = 0; HC["msg"] = ""; return
     if HELP_ON["on"]:
         if k == "\033": goto("monitor")
         return
@@ -3745,7 +4557,7 @@ def main():
     try:
         while True:
             W, Hh = shutil.get_terminal_size((150, 45))
-            o = {"help": help_screen, "chat": chat_screen, "bugfix": bugfix_screen, "verify": verify_screen, "sessions": sessions_screen, "monitor": screen, "view": viewer_screen}[tab()]()
+            o = {"help": help_screen, "chat": chat_screen, "bugfix": bugfix_screen, "verify": verify_screen, "sessions": sessions_screen, "monitor": screen, "view": viewer_screen, "claims": claims_screen}[tab()]()
             nb = notice_bar(W)   # USER 2026-12-06: the verifier's notices, on every tab until seen
             if tab() != "chat": o = o[:Hh - 2 - len(nb)]   # the chat leaves the bar its line itself (its input line is the last)
             else: o = o[len(nb):]

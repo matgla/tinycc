@@ -330,3 +330,81 @@ for the function or found no copy.
 **Tried.**  a5.c passed via CMP.
 
 **Open.**  Nothing for correctness.
+
+## `csf_demanded_of_result`
+
+- hash: 27ac121570
+- status: draft
+- report: csf-demanded-of-result-store-indexed-base-as-redef.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns a bitmask of bits of instruction `idx`'s `TEMP` destination observed by any consumer, falling back to `CSF_ALL64` on unmodelled uses or limits.
+
+**Needs.**
+1. `depth > 0`, `*budget >= 0`, and instruction `idx` has a single-def non-lval, non-sym `TEMP` destination `vr`.
+2. No instruction before `idx` reads `vr` (e.g. around a back-edge) in any operand slot.
+3. Every forward use up to an unconditional redefinition is accumulated via `csf_demanded_of_input`, including `src1`/`src2` on a self-redefining instruction, and returning `CSF_ALL64` for `STORE_INDEXED`/`STORE_POSTINC` `dest` uses, `lval` `dest`, `MLA`/`UMAAL` accumulators, `SELECT` condition, and barrel-shifted uses.
+4. Does not stop scanning at a conditional redefinition across branches.
+
+**Checked by.**
+1. `copy_source_load_fwd.c:300-309`
+2. `copy_source_load_fwd.c:315-329` (checks `src1`/`src2`; NOTHING for `MLA`/`SELECT`/`UMAAL` or `lval` `dest` before `idx`)
+3. `copy_source_load_fwd.c:336-360` (checks `dest_is_lval`, `MLA` accum, `SELECT` cond, barrel shift; NOTHING for `STORE_INDEXED`/`STORE_POSTINC` `dest` with `is_lval == 0` which hits `break` at 341, NOTHING for `src1`/`src2` before `break` when `dest == vr`, NOTHING for `UMAAL`)
+4. NOTHING (`break` at `copy_source_load_fwd.c:341` is purely linear).
+
+**Tried.**  `out/test_csf_demand_bug2.c` (`hit` at `-O1`/`-O2`/`-Os`: `x.p[2] = 777` emits `STORE_INDEXED` with `dest == T20` and `is_lval == 0`, causing `csf_demanded_of_result` to break and return `demand == 0`, so `G.p = other` is ignored and `777` overwrites `other[2]`; `same` with `TCC_DISABLE_PASS=copy_source_load_fwd`). Also `out/test_csf_demand.c`, `out/test_csf_fwd_src5.c`, `out/test_csf_fwd_src6.c` (37/49 lines, `same`).
+
+**Open.**  `csf-demanded-of-result-store-indexed-base-as-redef.md` filed; conditional redef and `UMAAL` remain by inspection.
+
+## `csf_store_effect`
+
+- hash: c07b6f37da
+- status: draft
+- report: csf-changed-mask-ignores-read-width.md, csfwd-ignores-alias-symbol.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Classifies whether store `idx` may write the forwarded global range `[gaddend, gaddend+width)` of `gsym` (`1`), the local copy range `[lbase, lbase+width)` (`2`), neither (`0`), or is opaque (`-1`).
+
+**Needs.**
+1. `wbytes` reflects the actual stored byte width (`src1.btype` for `STORE_INDEXED`, `dest.btype` for `STORE`).
+2. `STORE_INDEXED` checks `SYMREF` base against `gsym` and its aliases, returning `-1` for any non-`SYMREF` base.
+3. Global `SYMREF` dest checks `gsym` and its aliases; overlapping byte ranges return `0` only if `(changed & demand) == 0` with sound `changed` (accounting for read width in `csf_and_of_same_location`) and sound `demand`.
+4. Direct `VAR`/`PARAM` local writes (`irop_is_local && !is_sym && !is_llocal && vreg >= 0`) cannot overlap `lbase` (anonymous `StackLoc` with `vreg == -1`) or `gsym`.
+5. Resolvable frame stores (`csf_addr_frame_off`) overlapping `[lbase, lbase+width)` return `2`; opaque pointer stores return `-1`.
+
+**Checked by.**
+1. `copy_source_load_fwd.c:381-383` (uses `dest.btype`, safe because `STORE_INDEXED` returns at 388-398 without using `wbytes`)
+2. `copy_source_load_fwd.c:388-398` (NOTHING for symbol aliases — `csfwd-ignores-alias-symbol.md`)
+3. `copy_source_load_fwd.c:401-427` (NOTHING for symbol aliases — `csfwd-ignores-alias-symbol.md`; `csf_and_of_same_location` read width — `csf-changed-mask-ignores-read-width.md`; pairs with `csf_demanded_of_result` when `demand == 0`)
+4. `copy_source_load_fwd.c:435-444` and `memref.c:93` (`memloc_of` requires `vreg == -1` for `MEMLOC_FRAME`)
+5. `copy_source_load_fwd.c:447-454`
+
+**Tried.**  `out/test_csf_fwd_src5.c` (26/43 lines, `same`), `out/test_rse_csf_cov.c` (19/43 lines covering `STORE_INDEXED` at 390-397, `same`), and `out/test_csf_demand_bug2.c` (`hit` via `demand == 0` from `csf_demanded_of_result`).
+
+**Open.**  Nothing beyond the two open reports and `csf-demanded-of-result-store-indexed-base-as-redef.md`.
+
+## `csf_store_forwarded_source`
+
+- hash: b49cc42ae4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Matches a local-copy store `x <- Tw` whose value traces via `ASSIGN`s back to a preceding non-volatile global store `G.f <- Tv` with no intervening memory writes or calls, returning `G.f` and the store index.
+
+**Needs.**
+1. Chased `ASSIGN` chain stays within 8 hops, uses non-lval/non-sym sources, and no intermediate vreg in `chain` is redefined between `j` and `cd`.
+2. Nearest preceding `TCCIR_OP_STORE` `j` targets a non-volatile `SYMREF` lvalue (both `sym->type.t & VT_VOLATILE` and `d.is_volatile` clear) whose `src1` matches `chain`.
+3. No instruction in `(j, copy_idx)` writes memory, calls, runs asm/setjmp, or transfers/joins control (`JUMP`, `JUMPIF`, `is_jump_target`) so `j` dominates `copy_idx` with `G.f == x`.
+
+**Checked by.**
+1. `copy_source_load_fwd.c:614-627` (NOTHING for intermediate `chain` redefinition between `j` and `cd`)
+2. `copy_source_load_fwd.c:631-646` (checks `r->sym->type.t & VT_VOLATILE` at 638; NOTHING for `d.is_volatile`)
+3. `copy_source_load_fwd.c:648-656` (checks 7 write/call/asm ops; NOTHING for `JUMP`/`JUMPIF`/`is_jump_target`/`SETJMP`/`ASM_OUTPUT`/other `dest.is_lval` ops).
+
+**Tried.**  `out/test_csf_fwd_src6.c` (39/42 lines, `same`), `out/test_csf_cond_bug.c` (`same` — `VAR`s emit `LOAD` rather than `ASSIGN` and caller line 796 requires single-def `vvr`).
+
+**Open.**  Missing control-flow/jump-target check in `(j, copy_idx)` and `d.is_volatile` check by inspection; no C reproducer hit `ASSIGN` across a branch.

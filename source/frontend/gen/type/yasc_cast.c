@@ -1,6 +1,6 @@
 /*
  *  yasc casts: cast<PERMISSION(TYPE), MODIFIER, ...>(EXPR) and unsafe_cast<...>
- *  (docs/yasc_casts.md).
+ *  (docs/yasc/casts.md).
  *
  *  A C cast does whatever it takes to turn a value into a type.  A yasc cast
  *  lists what may change -- one permission carries the target type, the
@@ -13,7 +13,21 @@
  *  In yasc a C cast is -Wold-style-cast (an error in the safe default),
  *  whose message names the cast to write: the same classification.
  *
- *  This file is part of TinyCC.  LGPL 2.1 or later (see COPYING).
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "gen_priv.h"

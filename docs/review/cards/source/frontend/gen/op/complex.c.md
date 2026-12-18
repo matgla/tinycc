@@ -271,3 +271,75 @@
 - d*, e*, f2, h1: ll vs float/double variable compares: same.
 
 **Open.**  Not examined: long double complex (LDOUBLE_SIZE==16 branch is x86 only), hard-float ABI, g2's -O1 second-call difference attributed to the garbage L by inference (h1 is same), narrow-int constants (known report). About 28 programs used.
+
+## `gen_complex_from_parts`
+
+- hash: 819d4ae4b4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Packs `vtop[-1]` (real) and `vtop` (imag) into a `_Complex` `VT_CONST` when both are non-symbolic constants, else stores them into a fresh temporary local and pushes it.
+
+**Needs.**
+1. Both operands have the same real floating type (`float`, `double`, or `long double`, no `VT_COMPLEX`).
+2. `CValue` packing matches target `LDOUBLE_SIZE` (`8` on ARM: `VT_DOUBLE | VT_LONG` stored in `.d` / `cv.cplx[]`).
+3. On the non-constant path, `res_loc` does not alias `vtop[-1]` or `vtop`, and `vstore` pops nothing extra when storing `k = 1` then `k = 0`.
+4. Result type preserves `VT_LONG` (`long double _Complex`) and drops qualifiers.
+
+**Checked by.**
+1. `source/frontend/gen/expr/primary.c`:1085-1090 checks `!is_float`, `VT_COMPLEX`, and `(t1 & (VT_BTYPE | VT_LONG)) != (t2 & (VT_BTYPE | VT_LONG))`.
+2. `complex.c`:651-669 handles `VT_FLOAT`, `TYPE_IS_X87_LDOUBLE`, and 8-byte `double`/`long double`.
+3. `complex.c`:675 allocates via `get_temp_local_var` while both operands are on `vstack`, then stores `k = 1` then `k = 0`.
+4. `complex.c`:642-645 masks `elem.t &= VT_BTYPE | VT_LONG` and sets `VT_COMPLEX`.
+
+**Tried.**  `out/cplx_parts_cov.c` (`same`, 38 of 38 lines ran) and `out/cplx_neg_int_edge2.c` (`same`, 36 of 38 lines ran): constant and runtime `float`/`double`/`long double` parts with `-0.0`, call returns, and packed/volatile consumers match hosts.
+
+**Open.**  Nothing.
+
+## `gen_complex_conjugate`
+
+- hash: 8295dbcca8
+- status: draft
+- report: complex-select-stores-dropped.md, cond-complex-double-loses-imaginary-part.md, complex-llong-const-cast-temp-slot-not-held.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Delegates complex conjugation (`~z`, `__builtin_conj*`) to `gen_complex_negate_parts(0)` to negate the imaginary part while keeping the real part.
+
+**Needs.**
+1. `vtop` has `VT_COMPLEX` set.
+2. In `gen_complex_negate_parts(0)`, non-lvalue non-const operands (calls, `?:` results) are valid whole-object sources for `vstore` and keep `is_complex` across SSA phis; `res_loc` and `mat_loc` do not clobber unread data.
+3. For constant integer complex, `shift = elem_size * 8` does not shift by 64 (`VT_LLONG`).
+
+**Checked by.**
+1. `unary.c`:1421 and `primary.c`:318, 1102 check `vtop->type.t & VT_COMPLEX`.
+2. NOTHING (`cond-complex-double-loses-imaginary-part.md`, `complex-select-stores-dropped.md`, `complex-llong-const-cast-temp-slot-not-held.md`).
+3. NOTHING (`complex.c`:721 shifts by `elem_size * 8` when `is_int_complex` and `VT_CONST`, though `_Complex long long` constants are materialized in `cast.c`:769-808 or hold `imag = 0`).
+
+**Tried.**  `out/cplx_parts_cov.c` and `out/cplx_int_clean2.c` (`same`, 3 of 3 lines ran): local, global, pointer, packed-member, call-return, and constant float/double/ldouble/int/uint/short/schar/llong conjugates match hosts. `out/cplx_tern_clean.c` (`hit` at `-O1/-O2/-Os`, `complex-select-stores-dropped.md`); `out/cplx_int_isol.c` (`o0` crash on `~(sel ? ci : *pci)`, `cond-complex-double-loses-imaginary-part.md`).
+
+**Open.**  `gen_complex_negate_parts`:750 allocates `res_loc` before pushing it onto `vstack`, so line 769 allocates the same slot as `mat_loc` (benign today because real at `+0` is copied before imag at `+elem_size` is read).
+
+## `gen_complex_negate`
+
+- hash: 72c1edf519
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Delegates unary complex negation (`-z`) to `gen_complex_negate_parts(1)` to negate both real and imaginary parts.
+
+**Needs.**
+1. `vtop` has `VT_COMPLEX` set and floating base type (for integer `_Complex`, `unary.c` takes another path: `complex-narrow-int-unary-plus-minus-promotes-to-complex-int.md`).
+2. Same `gen_complex_negate_parts` materialization and SSA pair invariants as `gen_complex_conjugate`.
+
+**Checked by.**
+1. `unary.c`:1400 checks `is_float(vtop->type.t) && (vtop->type.t & VT_COMPLEX)`.
+2. `complex.c`:697-970 (shares `gen_complex_negate_parts` with `gen_complex_conjugate`).
+
+**Tried.**  `out/cplx_parts_cov.c` and `out/cplx_neg_int_edge2.c` (`same`, 3 of 3 lines ran): constant, local, global, call-return, volatile, and packed-member `-z` on `float`/`double`/`long double` `_Complex` match hosts.
+
+**Open.**  Nothing beyond `gen_complex_negate_parts` items tracked on `gen_complex_conjugate`.

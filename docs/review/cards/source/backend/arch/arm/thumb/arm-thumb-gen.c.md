@@ -422,19 +422,19 @@ else one it saves first (STR into the reserved area, or PUSH), noting which in `
 
 - hash: c704211f07
 - status: draft
-- report: asm-outputs-written-back-in-order-clobber-each-other.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: asm-output-narrow-lvalue-stored-as-word.md, asm-output-store-scratch-clobbers-pending-output.md, asm-input-int64-register-value-loses-high-word.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Thin wrapper over mach_writeback_dest; inline asm's epilog calls it once per register output, in operand order (arm-thumb-asm.c:674).
+**Says.** Trivial 1-line forwarding wrapper that calls `mach_writeback_dest(op, src_reg)` to store `src_reg` back to `op`.
 
-**Needs.**  1. (caller) the home it writes is not another output's asm register still unsaved.
+**Needs.** None beyond the types (its callers in `arm-thumb-asm.c` and callee `mach_writeback_dest` have open reports listed above).
 
-**Checked by.**  1. NOTHING: the epilog loop (arm-thumb-asm.c:622-678) stores the outputs one by one, unsequenced.
+**Checked by.** `arm-thumb-gen.c: mach_writeback_dest`.
 
-**Tried.**  a2.c (verifier; three "=r" outputs passed straight to printf): hit, -O1/-O2/-Os print `99 99 99` for `99 77 5`. a3.c (same without the zero inits): o0, every level wrong. New report asm-outputs-written-back-in-order-clobber-each-other.md.
+**Tried.** Exercised in `out/t3_asm_all_kinds.c`, `out/t4_asm_large_frame_param.c`, `out/t21_movw_and_lda_stl.c`, `out/t27_load_to_reg_cov.c` (`same`, 3/3 lines).
 
-**Open.**  The LLOCAL (through a pointer) output path loads the address into out_reg between stores; not attacked.
+**Open.** Nothing.
 
 ## `tcc_gen_machine_dry_run_set_rehearsal`
 
@@ -3092,3 +3092,149 @@ else one it saves first (STR into the reserved area, or PUSH), noting which in `
 - Weak: the code never ran. The whole function (1623-1732) was read, not exercised. If someone turns `optimization_enabled` on and adds a recorder, conditions 2-5 and 7 need review, mainly alignment and literal-pool padding against the "monotonic convergence" claim.
 - Not reviewed: the real-time backward-branch narrowing and the emitter's branch code (it is outside this function).
 - Dead state: `branch_opt_state.branches` is never allocated, so enabling the flag without a recorder would dereference NULL only if `branch_count` > 0. It is 0 now, so it is not reachable.
+
+## `tcc_gen_mach_load_to_reg`
+
+- hash: 2b7aa79ece
+- status: draft
+- report: asm-input-load-scratch-clobbers-earlier-input.md, asm-vfp-input-scratch-clobbers-earlier-input.md, asm-input-int64-register-value-loses-high-word.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Emits Thumb-2 instructions to materialize `op` into the specific physical register `dest_reg` for inline-asm input loading and `store_mop`'s register-dest fast path.
+
+**Needs.**
+1. Loading `op` into `dest_reg` must not overwrite any other live register without saving and restoring it (in `asm_gen_code`, IR liveness does not track earlier-loaded or pending asm input registers).
+2. A 64-bit value operand must have both 32-bit halves loaded (or be split by callers into lo/hi halves before calling `tcc_gen_mach_load_to_reg`).
+3. A `MACH_OP_SPILL` operand must read at `op->btype`/`op->is_unsigned` for `VAR` homes (or dereference the slot pointer first for `needs_deref` / `VT_LLOCAL`), and as a 32-bit word for `TEMP`/`PARAM` slots.
+4. A `MACH_OP_SYMBOL` operand must validate `sym` via `validate_sym_for_reloc`, negate negative addends without signed overflow, and dereference `[base + addend]` when `op->needs_deref` is set.
+5. A `MACH_OP_PARAM_STACK` operand must include `offset_to_args` and `scratch_push_sp_bias()` (including `asm_save_sp_bias`) when FP is omitted.
+6. `MACH_OP_IMM` with `needs_deref` must load the immediate address and dereference it; `MACH_OP_REG` without `needs_deref` must emit `MOV` only when `r0 != dest_reg`.
+
+**Checked by.**
+1. NOTHING for `MACH_OP_SYMBOL` (`needs_deref`, line 931 calls `get_scratch_reg_for_sym_addr(sym, 0, 1u << dest_reg)`), `MACH_OP_CHAIN_REL` (`chain_depth > 1`, line 956 calls `resolve_chain_base`), `load_from_base` offsets > 4095 (lines 904, 911, 934, 947, 960 -> `arm-thumb-emit.c:2645` `th_offset_to_reg_ex`), and `default:` (`MACH_OP_VFP_REG`, line 970 `mach_ensure_in_reg`; covered by `asm-vfp-input-scratch-clobbers-earlier-input.md`).
+2. `arm-thumb-mem.c: tcc_gen_machine_store_mop` (handles `is_64bit` before line 568); NOTHING for `arm-thumb-asm.c: asm_gen_code` (line 580 splits only `op->reg_pair` 64-bit constants; covered by `asm-input-int64-register-value-loses-high-word.md`).
+3. `arm-thumb-gen.c: mach_load_slot` (lines 507-516) and lines 900-905.
+4. Line 920 (`validate_sym_for_reloc`), lines 921-937; NOTHING for `addend == INT32_MIN` (`-addend` signed overflow at line 935).
+5. Line 943 (`param_frame_offset`) and `arm-thumb-gen.c: scratch_push_sp_bias` (lines 1030-1039).
+6. Lines 909-911 (`op->needs_deref`) and line 884 (`op->u.reg.r0 != dest_reg`).
+
+**Tried.**
+- Condition 1 failed in `out/t1_asm_sym_clobber.c` (`o0`, `MACH_OP_SYMBOL` deref clobbered earlier `"r"` input), `out/t2_asm_chain_clobber.c` (`o0`, `MACH_OP_CHAIN_REL` depth 2 clobbered earlier `"r"` input), and `out/t26_asm_large_frame_clobber.c` (`o0`, `MACH_OP_PARAM_STACK` > 4095 via `load_from_base` clobbered `p0` in `r0`); filed `asm-input-load-scratch-clobbers-earlier-input.md`.
+- `out/t3_asm_all_kinds.c`, `out/t4_asm_large_frame_param.c`, and `out/t27_load_to_reg_cov.c` ran `MACH_OP_REG`, `MACH_OP_IMM`, `MACH_OP_FRAME_ADDR`, `MACH_OP_SPILL`, and `MACH_OP_PARAM_STACK` (`same`).
+- Condition 4 (`addend == INT32_MIN`): not reachable for valid C objects.
+
+**Open.** Nothing.
+
+## `restore_scratch_reg`
+
+- hash: e595679075
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Releases a scratch register allocation, restoring its previous value from the stack (`PUSH`/`POP` when `saved == 1`, or FP-omitted scratch save slot when `saved == 2`) in LIFO order and clearing `scratch_global_exclude` and `imm_cache`.
+
+**Needs.**
+1. `alloc` must be non-null, with `alloc->reg` in `0..15` whenever `alloc->saved != 0`.
+2. In `DRY_RUN_MODELLING`, `scratch_push_count` and `scratch_global_exclude` updates must mirror real-run tracking so dry/real code sizes agree.
+3. Any saved restore (`saved != 0`) must invalidate `imm_cache` for `alloc->reg` before returning.
+4. `saved == 1` (`POP`) must pop strictly in LIFO order matching `scratch_push_stack[scratch_push_count - 1]`, or defer to `restore_all_pushed_scratch_regs` without corrupting SP.
+5. `saved == 2` (scratch-area `LDR`) must restore strictly in LIFO order so `scratch_save_slot` matches the slot written by `get_scratch_reg_with_save`, and `sp_offset` must include `scratch_push_sp_bias()` for any active `saved == 1` pushes.
+6. `scratch_global_exclude` must be cleared for `alloc->reg` on release (unless deferred).
+
+**Checked by.**
+1. NOTHING for `alloc != NULL` (all callers pass `&local_var`); `get_scratch_reg_with_save` ensures `reg` in `0..14`.
+2. Lines 2250-2267 (`DRY_RUN_MODELLING` branch).
+3. Lines 2247-2248 (`imm_cache_invalidate_reg(alloc->reg)`), plus `ot()` invalidation in `th_pop` / `load_word_from_base`.
+4. Lines 2292-2312 (checks top of `scratch_push_stack`, defers otherwise).
+5. Lines 2275-2276 (`scratch_push_sp_bias()` included in `sp_offset`); NOTHING checks `scratch_push_stack[scratch_push_count - 1] == alloc->reg` before decrementing `scratch_save_slot` on `saved == 2` (all current callers restore in LIFO order).
+6. Lines 2264, 2282, 2297, 2318.
+
+**Tried.**
+- `out/t13_restore_scratch_no_fp_pic.c` and `out/t18_restore_scratch_large_no_fp.c` exercised `saved == 2` under `-fomit-frame-pointer` and high register pressure (`same`, 22/33 lines).
+- `out/t20_restore_scratch_pop_saved1.c` exercised `saved == 1` (`PUSH`/`POP`) with VLA (`need_frame_pointer == 1`) and 64-bit register pressure (`same`, 17/33 lines).
+
+**Open.** Nothing.
+
+## `decode_str_ldr_imm`
+
+- hash: ec193bf4f3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Decodes 16-bit T1/T2 and 32-bit T3/T4 immediate-offset and indexed `STR`/`LDR` Thumb opcodes for `ot()`'s register-equivalence, immediate, and redundant-load/store caches, excluding PC-relative literal loads.
+
+**Needs.**
+1. It must return 0 for non-immediate/non-STR/LDR opcodes, undefined `ss == 3` / `P=0,W=0` encodings, `PLI`/`PLD` (`Rt == 0xF` / `0xF90x`), and PC-relative literal forms (`rn == 0xF` or 16-bit `0x4800`), and must not match `LDRD`/`STRD`/`LDREX`/`STREX` (`0xE8xx`).
+2. `*is_str_out`, `*rt_out`, `*rn_out`, `*imm_out`, `*puw_out`, and `*width_out` must match ARM Thumb-2 semantics (including word/halfword/byte scaling in T1/T2 and `width = 1 << ss` in T3/T4).
+3. Writeback instructions (`puw & 1`) must set `*puw_out` with bit 0 set and `!= 6` so `ot()` (`arm-thumb-emit.c:331-341`) resets `strldr_cache` and invalidates `Rn` in `mov_equiv`/`imm_cache`.
+4. Pair with `ot()` / `thumb_decode_dest_reg`: `LDRSB.W`/`LDRSH.W` imm12 (`0xF99x`/`0xF9Bx`) skipped by `decode_str_ldr_imm` must still have their destination register invalidated by `thumb_decode_dest_reg`.
+
+**Checked by.**
+1. Lines 3090-3135 (exact 16-bit T1/T2 masks), lines 3148/3172 (`rn == 0xF` -> `return 0`), line 3168 (`(hi & 0xFE80) == 0xF800 && (lo & 0x0800)`); NOTHING rejects `ss == 3`, `lo[11:8] == 0x8`/`0xA`, or `Rt == 0xF` (`PLD`/`PLI`), though TCC codegen never emits those opcodes through `ot()`.
+2. Lines 3092-3133, 3146-3155, 3170-3179.
+3. Line 3178 (`*puw_out = (lo >> 8) & 0x7`), paired with `arm-thumb-emit.c:331-341` (`if (sl_puw & 1)`).
+4. `arm-thumb-gen.c: thumb_decode_dest_reg` (lines 4080-4085 match `(hi & 0xFE00) == 0xF800` and `L=1`, covering `0xF99x`/`0xF9Bx`).
+
+**Tried.**
+- `out/t6_postinc_widths.c`, `out/t14_decode_ldrsb_ldrsh_cache.c`, `out/t16_postinc_32_and_255.c`, `out/t20_restore_scratch_pop_saved1.c` exercised T1, T2 (SP-relative), T3 (imm12), T4 (postinc and negative-offset, plus `LDRSB`/`LDRSH` forms) (`same`, 64/67 lines; only `rn == 0xF` and final `return 0` unreachable via `th_ldr_imm` paths).
+
+**Open.** Nothing.
+
+## `arm_init`
+
+- hash: c958149401
+- status: draft
+- report: pragma-float-abi-soft-after-hard-fpu-ops-become-unmodelled-calls.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Initializes the ARMv8-M backend target tables, floating-point types, integer and VFP allocator register masks, caller-saved set, literal pool, and call-site table from `TCCState`.
+
+**Needs.**
+1. Reserved registers (`R7` FP, `R13` SP, `R15` PC, and `R9` when `pic || text_and_data_separation`) must stay excluded from `s->registers_map_for_allocator`, and `R9` must be in `caller_saved_registers` when `text_and_data_separation` is set.
+2. When `float_abi == ARM_HARD_FLOAT`, `s->float_registers_map_for_allocator` must hold `reg_count` VFP registers minus `VFP_SCRATCH0`/`VFP_SCRATCH1` (`s14`/`s15`), with `reg_count < 64` to avoid UB in `1ull << reg_count`; when soft float, both float fields must be 0.
+3. `architecture_config.fpu` and `float_abi` must stay consistent throughout compilation of the unit.
+4. `s->fpu_type` must be a known `ARM_FPU_*` enum, and symbol tables must be initialized before `sym_push`.
+
+**Checked by.**
+1. Lines 3484-3486, 3494-3495, 3515-3518.
+2. Lines 3499-3513 (`fpv5-*` and `rp2350` configs all set `reg_count = 16`).
+3. NOTHING if `#pragma comment(option, "-mfloat-abi=soft")` (or `-mfpu=`) changes `s->float_abi` mid-file after `arm_init` ran (known bug: `pragma-float-abi-soft-after-hard-fpu-ops-become-unmodelled-calls.md`).
+4. `arm-thumb-gen.c: arm_determine_fpu_config` (lines 3359-3412) and `tcc_new` initialization.
+
+**Tried.**
+- `out/t11_arm_init_hardfp_inline_none.c` and `out/t12_arm_init_hardfp_cfi.c` (`// float-abi: hard`, `same`, 30/32 lines), `out/t13_restore_scratch_no_fp_pic.c` (`-fpic`, `same`, 29/32 lines).
+- Tested `armv8m-tcc -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mfp-inline=none -c` directly on `t11`: sets `float_registers_for_allocator = 0`, saves `s0-s3`/`d0-d2` to GPRs at entry, calls `__aeabi_*`, and moves result back to `s0`.
+
+**Open.** `s->text_and_data_separation` (`R9` in `caller_saved_registers` at line 3495) was not run in `judge` (not in allowed `// flags:`).
+
+## `mach_writeback_dest`
+
+- hash: a82ee5d2cc
+- status: draft
+- report: asm-output-narrow-lvalue-stored-as-word.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Stores the 32-bit result register `reg` back to any destination `MachineOperand` (`VFP_REG`, `REG`, `SPILL`, `FRAME_ADDR`, `PARAM_STACK`, `CHAIN_REL`, `SYMBOL`).
+
+**Needs.**
+1. Stores to narrow lvalues (`char`, `short`, bit-fields) via `MACH_OP_REG` (`needs_deref`), `CHAIN_REL`, or `SYMBOL` use the lvalue's width instead of a 32-bit word store.
+2. `MACH_OP_FRAME_ADDR` stores at the slot's own width (`INT8`/`INT16` vs 32-bit).
+3. Scratch registers allocated for `CHAIN_REL` base, `SYMBOL` address, and large offsets exclude `reg` and base registers and restore cleanly.
+4. `MACH_OP_REG` (`needs_deref`) fallback at 790-794 uses offset 0 if `store_word_to_base` ever fails.
+
+**Checked by.**
+1. NOTHING for `REG` (`needs_deref`), `CHAIN_REL`, `SYMBOL` — covered by `docs/bugs/asm-output-narrow-lvalue-stored-as-word.md` (open).
+2. `arm-thumb-gen.c:803-811` (`mach_store_slot`).
+3. `arm-thumb-gen.c:822, 829, 841-842, 849, 852-854`.
+4. NOTHING initializes `rr.reg` to 0 in unreachable fallback `790-794` (`store_word_to_base(..., 0, 0)` always succeeds for valid `reg`/`base`).
+
+**Tried.**  `out/writeback_kinds.c` (`same`, 42/63 lines ran: `REG`, `SPILL`, `PARAM_STACK`, `CHAIN_REL` with large offset, `SYMBOL` with large addend), `out/aeabi_fp16_bf16.c` (`VFP_REG`).
+
+**Open.**  `MACH_OP_FRAME_ADDR` (803-811) was not reached directly because `_Complex char` lowered via `STORE` rather than `mach_writeback_dest`.

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -186,6 +196,8 @@ OPT_GEN_SSA(reassoc_symref_def, 0) {
                ((q->op == TCCIR_OP_SUB) ? -(int64_t)(int32_t)src2.u.imm32
                                         : (int64_t)(int32_t)src2.u.imm32);
   if (na != (int32_t)na)
+    return 0;
+  if (ssa_opt_symref_defer_to_indexed_deref(ctx, q, sr, na))
     return 0;
   uint32_t nidx = tcc_ir_pool_add_symref(ir, sr->sym, (int32_t)na, sr->flags);
   IROperand nsrc = irop_make_symref(-1, nidx, 0,

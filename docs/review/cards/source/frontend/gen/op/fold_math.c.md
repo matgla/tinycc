@@ -366,3 +366,31 @@
 
 **Open.**
 Weak: only 46-51 of 59 lines ran; the float conj branch (715-717, 738-739 ldouble conj) and the *l variants of conj/creal were light. Found one o0 difference nearby but outside this function (a3 line 1, a4): real-minus-complex-imag-sign-lost.md, a duplicate of docs/bugs/complex-real-operand-add-loses-negative-zero-imag.md. Folding without prototypes (no <complex.h>, implicit declaration) not tried; __builtin_ forms not tried.
+
+## `try_fold_math_call`
+
+- hash: 9c1eddff7c
+- status: draft
+- report: math-fold-ignores-callee-signature.md, get-const-double-ignores-unsigned.md, fnptr-named-like-libc-rewritten.md, folded-call-drops-argument-side-effects.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Constant-folds a call whose name matches `foldable_math_funcs` when `nb_args` matches and all arguments are non-symbolic constants yielding a finite result.
+
+**Needs.**
+1. The callee is a direct call to the library math function (not a function pointer, user-defined TU function, or incompatible signature).
+2. Argument count matches `fmf->num_args`.
+3. Every argument is a non-symbolic `VT_CONST` and converts to `double`/`float` respecting `VT_UNSIGNED`.
+4. Rolling back IR after folding preserves side effects inside argument expressions.
+5. Result is finite (`ieee_finite`) and pushed with `FOLD_TYPE_DOUBLE`/`FLOAT`.
+
+**Checked by.**
+1. NOTHING (`call.c`:1864-1885 only checks `!VT_STATIC` and `!NO_BUILTIN_ALL`; `fold_math.c`:533-549 checks only `func_name`).
+2. `fold_math.c`:553 checks `nb_args != fmf->num_args`.
+3. `fold_math.c`:557-561 (`is_const_for_folding`), but `get_const_double`/`get_const_float` (475-522) ignore `VT_UNSIGNED`.
+4. NOTHING (`call.c`:2519 truncates `next_instruction_index = ir_idx_before_args`).
+5. `fold_math.c`:620-622 checks `ieee_finite(res_d)`.
+
+**Tried.**  `out/fold_math_cov.c` (`same`, 43 of 49 lines ran; remaining lines 554, 576-577, 587-588, 617 are arg-count mismatch and unreachable `else` branches). `out/fold_bad_sig.c` (`o0`, new bug `math-fold-ignores-callee-signature.md`: `int sin(int)` folded to `double sin(double)`). `out/fold_fp_ptr.c` (`o0`, `fnptr-named-like-libc-rewritten.md`) and `out/fold_side_eff.c` (`o0`, `folded-call-drops-argument-side-effects.md`).
+
+**Open.**  Nothing.

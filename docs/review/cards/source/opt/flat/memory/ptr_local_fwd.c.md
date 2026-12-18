@@ -53,3 +53,39 @@
 - Need 10 depends on pass order (no 4-operand ops yet): not tested, as no program can make MLA exist before this pass; if the pass ever runs after fusion, a pointer used only as the MLA accumulator would lose its LEA.
 - Instructions outside every CFG block (unreachable code) could hold defs the walk misses; not tried, and unreachable code is not executed.
 - 64-bit value-copy path (lea64, lines 754-755) only touched by g3.c / i1.c h(); LEA of a 64-bit V through a copy VAR with 32-bit LEAs mixed is not tried.
+
+## `plf_vreg_is_volatile`
+
+- hash: afdf7c813d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if `vr` is negative/invalid or its `IRLiveInterval` has `is_volatile`, and 0 otherwise.
+
+**Needs.**  None beyond the types (`ir != NULL`; `tcc_ir_get_live_interval` returns non-NULL for valid `vr >= 0`).
+
+**Checked by.**  `ptr_local_fwd.c:56-59`.
+
+**Tried.**  Trivial (4/5 lines executed in `out/test_ecc_plf.c`).
+
+**Open.**  Nothing.
+
+## `plf_op_writes_temp_value`
+
+- hash: aec8c77724
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 iff `q` has a destination operand and `dest` is not an lvalue (writing the temp's value rather than storing through it).
+
+**Needs.**  None beyond the types (`q->op` is valid and `dest` is `q`'s dest; `LOAD_POSTINC`/`STORE_POSTINC` are handled by caller `ptr_local_fwd.c:720`).
+
+**Checked by.**  `ptr_local_fwd.c:65-67`, `ptr_local_fwd.c:720-730`.
+
+**Tried.**  Trivial (3/4 lines executed in `out/test_ecc_plf.c`).
+
+**Open.**  Nothing.

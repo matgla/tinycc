@@ -32,3 +32,27 @@
 6. 16 programs in out/ (a1-a4, b1-b4: nested loops, step 2/3/7, down-counting, `!=` and `<=` limits, do-while, narrow short/char counters, limit changed through a global/pointer/in the body, counter live-out, early return/break, struct strides, 2D arrays, volatile, size_t counter, 2*i+1 indexes): all "same", no miscompile.
 
 **Open.**  Weak: the driver is thin and the judge counts only its own lines; the real logic is in iv_strength_reduction_core (flat/loop/iv_strength_reduction.c, 313+ lines), lcs_cand_span and fie_collect_members, which I did not read. Programs did not confirm the core transformed each loop (only that the driver reached line 105 in some). Line ranges not reviewed: all of those helpers. The early-exit programs deliberately avoided the known register-limit wrap.
+
+## `ivsr_try_candidate`
+
+- hash: 7b7bbc2603
+- status: draft
+- report: ivsr-param-limit-addrtaken-skipped.md, ivsr-register-limit-early-exit.md, iv-init-ignores-switch-and-asm-goto-entry.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Builds a single-loop `IRLoop` from `lcs_cand_span` (including `[eff_start..eff_end]` in `body_instrs`) and delegates strength reduction and IV elimination to `iv_strength_reduction_core`.
+
+**Needs.**
+1. `ir`, `cfg`, `member`, `scratch` are valid; `sp.start..sp.end` is a contiguous single-entry loop dominated by `header_b` with no `label_block`.
+2. `sp.preheader + 1` is reached on every entry to `header_b` (`header_b` has a single out-of-loop predecessor, no `SWITCH_TABLE` or `asm goto` bypasses `sp.preheader`, and inserting at `preheader + 1` does not clobber flags between a guard `CMP` and `JUMPIF`).
+3. `find_induction_vars_ex`, `sr_div_value_stays_in_regs`, and `try_eliminate_iv_counter` reject invalid/escaping/early-exit/addrtaken limits and bases.
+
+**Checked by.**
+1. `loop_cand.c: lcs_cand_span` (lines 129–173) and `iv_strength_reduction.c: ssa_opt_iv_strength_reduction` (lines 66–112).
+2. `iv_analysis.c: find_induction_vars_ex` checks `JUMP`/`JUMPIF` bypass (`init_bypassed`, lines 127–140), NOT `SWITCH_TABLE`/`asm goto` (`iv-init-ignores-switch-and-asm-goto-entry.md`); `transform_derived_iv` inserts only `ASSIGN`/`ADD` at `preheader + 1` (lines 414–438).
+3. `flat/loop/iv_strength_reduction.c` (open reports `ivsr-param-limit-addrtaken-skipped.md`, `ivsr-register-limit-early-exit.md`).
+
+**Tried.**  `t05_ivsr_member_before_hdr.c`, `t10_ivsr_before_hdr_preheader.c`, `t15_loop_nest_cmp.c`, `t20_ivsr_init_offset.c` (`same`, 24/24 lines of `ivsr_try_candidate` covered).
+
+**Open.**  Open reports `ivsr-param-limit-addrtaken-skipped.md`, `ivsr-register-limit-early-exit.md`, and `iv-init-ignores-switch-and-asm-goto-entry.md` in callees.

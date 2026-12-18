@@ -1,6 +1,6 @@
 """yasc modules: a constexpr pointer to a typedef'd anonymous type.
 
-docs/yasc_modules.md "The C header".  `constexpr sem_t *?SEM_FAILED =
+docs/yasc/modules.md "The C header".  `constexpr sem_t *?SEM_FAILED =
 nullptr;` casts to sem_t *, and an anonymous struct / union / enum has no
 other name C could read: the macro names the typedef.
 """

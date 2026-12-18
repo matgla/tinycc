@@ -818,3 +818,31 @@ expressions: the hosts disagree (clang/gcc), so not judged. Weak: no bug found, 
 - union cast (a3.c f1,f2): same (known temp-slot report not re-probed).
 
 **Open.**  Lines 342-344, 352-354, 358 (yasc-only branches) never ran: all programs were C. Lines 370-372 (error paths) were not run. Union-cast temp-slot reuse and cleanup-before-value reports not re-probed. Judged with 8 programs only.
+
+## `unary_subscript_end`
+
+- hash: 320e33c8c3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Deciding: finishes `base[index]` by dispatching vector vs scalar subscripting, poisoning `VT_SYM` bases for `possibly_written`, and running `-Warray-bounds`, `-Warray-bounds=2`, `-fsanitize=bounds`, `-Wlifetime`, `-Wunused-but-set-variable`, and `-Waddress-of-packed-member`.
+
+**Needs.**
+1. Vector subscript (`vec[i]`) must go to `gen_vec_subscript()`, not pointer `gen_op('+')` + `indir()`.
+2. Non-const `VT_SYM` array/pointer bases subscripted in evaluated code must set `possibly_written = 1` in both `base[idx]` and `idx[base]` orders.
+3. `-Warray-bounds` and `-Warray-bounds=2` must allow one-past-end `&a[n]` unless followed by `[`, `.`, `->`, `(`, `++`, `--`, and must skip flexible-like arrays (`!flex`) and unevaluated expressions.
+4. `-fsanitize=bounds` must pass whether the subscript is a pure address-of (`&a[n]`) without following dereference/member/call postfix ops.
+5. `-Waddress-of-packed-member` must compute element alignment from `ss->pm_align` and element offset (`pm_idx * esize` or `esize`) without 32-bit truncation overflow.
+
+**Checked by.**
+1. Line 1175 checks `is_vector_type(&vtop[-1].type)` (`i[vec]` is invalid GNU C).
+2. Lines 1189-1198 check `vtop[-1]` only (`NOTHING` for `idx[base]` in `vtop[0]`, though `sym_is_const_object` is already false for non-const arrays/pointers).
+3. Lines 1170, 1201-1203, 1227-1241 (`skip(']')` precedes the postfix-token check on `addr_operand`).
+4. Line 1200 passes raw `addr_operand` to `ubsan_subscript` before `skip(']')` (`NOTHING` checking postfix `[`/`.`/`->`/`(`/`++`/`--`, so `&a[n][0]` passes `addr_ok = 1`).
+5. Lines 1212-1226; `(int)(off & -off)` at line 1217 truncates to `0` if `off` is a positive multiple of `2^32`.
+
+**Tried.**  `out/sub_cov.c`, `out/sub_diag.c`, `out/sub_diag2.c`, `out/sub_pm.c`, `out/sub_ubsan.c`, `out/assign_more.c` all `same` (all reachable non-error/non-warning paths covered; lines 1194-1195 `VT_SYM` pointer `p[i]` and 1218 alignment-narrowing `off` not specifically isolated).
+
+**Open.**  `-fsanitize=bounds` on UB `&a[n][0]` passes `addr_ok = 1` at line 1200 (not tested because tests are UB-free).

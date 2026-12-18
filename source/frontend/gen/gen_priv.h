@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -265,6 +266,8 @@ typedef struct FuncallScratch
   unsigned char **saved_args_cid;
   int *saved_args_cid_size;
   int saved_arg_count;
+  SValue ret;
+  SValue vfp_ret_ptr;
   char func_name_buf[48]; /* the callee's name, for the by-name screens */
   struct FuncallScratch *next;
 } FuncallScratch;

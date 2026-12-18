@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -117,7 +118,7 @@ static const char help2[] = "Tiny C Compiler " TCC_VERSION " - More Options\n"
                             "  -print-search-dirs            print search paths\n"
                             "  -dt                           with -run/-E: auto-define 'test_...' "
                             "macros\n"
-                            "yasc modules (docs/yasc_modules.md):\n"
+                            "yasc modules (docs/yasc/modules.md):\n"
                             "  -fmodule-dir=dir              write module interfaces (.ymi) to dir, "
                             "look for them there first\n"
                             "  -fmodule-deps                 print each file's 'module', 'import' and "
@@ -126,7 +127,7 @@ static const char help2[] = "Tiny C Compiler " TCC_VERSION " - More Options\n"
                             "for module a.b\n"
                             "  -fmodule-header-private=dir   where a `module private NAME;` unit's C header "
                             "goes instead\n"
-                            "Reading yasc in an editor (docs/yasc_editor.md):\n"
+                            "Reading yasc in an editor (docs/yasc/editor.md):\n"
                             "  -fdump-decls                  print where each declared name is, as file:line:col:kind:name\n"
                             "Ignored options:\n"
                             "  -arch -C --param -pedantic -pipe -s -traditional\n"

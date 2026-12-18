@@ -4,53 +4,29 @@
 
 - hash: ec774cb609
 - status: draft
-- report: and64-narrow-wrong-value-in-64bit-mix.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: and64-narrow-shrinks-volatile-64bit-load.md, vrp-and-test-narrowed-64bit-operand-gets-32bit-range.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Retypes a 64-bit `TEMP = src1 AND #imm` (imm high word 0) to a 32-bit AND, with 32-bit dest, src1 and mask, when
-the temp's one use reads only its low word; returns the number rewritten.
+**Says.**  Rewrites a 64-bit `TCCIR_OP_AND` whose `src2` immediate has a zero high 32-bit word and whose non-lval `TEMP` `dest` has a single low-word-only consumer into a 32-bit `IROP_BTYPE_INT32` `AND`.
 
 **Needs.**
-1. The mask's high word is zero.
-2. The dest is a pair-typed temp held in a register, not memory.
-3. The dest has exactly one use, counting every operand slot that can read it.
-4. That use reads only the low word.
-5. The dest vreg has one definition, or every other definition stays right when this one becomes 32-bit.
-6. Reading only the low word of src1 gives the same value (little-endian, also when src1 is an lvalue).
-7. If src1 is a memory access, changing its width is not observable (not volatile).
-8. src2 is a real constant whose value is what `irop_get_imm64_ex` returns (not an address or an lvalue).
-9. The 32-bit mask operand keeps the low 32 bits of the mask.
-10. Retyping src1 does not change the width regalloc and codegen give src1's own vreg.
+1. `q->op == TCCIR_OP_AND`, `dest` is a pair-typed non-lval `TEMP` vreg (`!dest.is_lval`, `TCCIR_VREG_TYPE_TEMP`).
+2. `src2` is an immediate (non-lval, non-sym) whose high 32 bits are zero (`(imm >> 32) == 0`).
+3. `src1` is a pair-typed operand (`irop_needs_pair(src1)`) whose low 32 bits can be read at `IROP_BTYPE_INT32` without dropping a 64-bit `volatile` access or breaking downstream passes (`ssa:vrp`).
+4. `dv` has only one use in the function (at `j != i`, excluding `i`), and that sole consumer `u` reads only the low 32 bits of `dv`.
+5. No other instruction reads `dv` in an untracked slot (e.g. `STORE` dest or `MLA` accum), and any redefinition of `dv` is likewise only read low-only at `u`.
 
 **Checked by.**
-1. and64_narrow.c:97
-2. and64_narrow.c:80, 84, 87
-3. and64_narrow.c:103 (src1, src2, MAC accumulator; a dest slot used as a store address is not counted, but reads only 32 bits)
-4. and64_narrow.c:55-62
-5. NOTHING (open report)
-6. and64_narrow.c:100 (pair-typed); little-endian is the target's
-7. NOTHING
-8. and64_narrow.c:92 (`irop_is_immediate` refuses lvalues and symbol refs)
-9. and64_narrow.c:132
-10. NOTHING in this function
+1. `and64_narrow.c:76,80,84-88`.
+2. `and64_narrow.c:92,96-98` (`irop_is_immediate`, `(imm >> 32) != 0`).
+3. `and64_narrow.c:100` checks `irop_needs_pair(src1)`. **NOTHING** checks `tcc_ir_access_is_volatile(ir, src1)` when `src1.is_lval` (open report `and64-narrow-shrinks-volatile-64bit-load.md`), and **NOTHING** prevents downstream `ssa:vrp` from mistaking the narrowed `src1` operand for a full 64-bit range (open report `vrp-and-test-narrowed-64bit-operand-gets-32bit-range.md`).
+4. `and64_narrow.c:103` (`tcc_ir_vreg_has_single_use(ir, dv, i)`), `and64_narrow.c:106-120` (`a64_use_reads_low_only(ir, u, dv)`).
+5. `vreg_def_use.c:209,232` rejects `MLA` accum; **NOTHING** counts `STORE`/`STORE_INDEXED`/`STORE_POSTINC` `dest` in `tcc_ir_vreg_has_single_use` (safe when `dest` is a 32-bit pointer, reading only low word).
 
-**Tried.**
-- 5: only incidentally, ternaries `c ? (a & m) : b` and the reverse, truncated and not (b.c): same. The open report covers it.
-- 7: v.c (`unsigned t = g & 0xff;`, `extern volatile uint64_t g`), -O1 disassembly: with the pass one `ldr` (4 bytes);
-  with `TCC_DISABLE_PASS=and64_narrow` an `ldrd`. The condition is false: a volatile 64-bit read becomes a 32-bit read.
-  The judge cannot see access width, so it is not judged and no report was written.
-- 10: 64-bit parameters used only in the AND with parameters after them (a.c p1, p2): same.
-- 10: six 64-bit values live in a loop (b.c s): same.
-- 3, 4: narrow, signed, double and widening-multiply consumers, switch, shift count, compare (a.c, b.c, c.c): same.
-- 6: global, array, post-increment and packed-member operands, store between reads (c.c, d.c): same.
+**Tried.**  `out/and64_narrow_attacks.c`, `out/and64_narrow_edges.c`, `out/cn64_direct_temp.c`, `out/pack64_u64x_cov.c` (`same`, up to 44/52 lines covered): tested `TEMP`, `*p` (`is_lval`), global `SYMREF`, `SELECT`, `CMP`, `RETURNVALUE`, `FUNCPARAMVAL`, `STORE`, multi-def ternary, and `0x80000000ULL` non-VRP cases. Did not duplicate the two open reports.
 
-**Open.**
-- Condition 7 is violated (see Tried). It matters for 64-bit memory-mapped registers; whether to file it is for the owner,
-  since no judged program can show it. Likely fix: skip when src1 is a volatile lvalue.
-- Only four judged programs (a.c to d.c), plus v.c by hand; the bail-out lines 81, 85, 93, 98, 101, 104 never ran
-  under the judge. "same" proves none of the conditions.
-- The open report's failing AND is still not identified; h2.c was not rerun or reduced.
+**Open.**  nothing
 
 ## `a64_use_reads_low_only`
 

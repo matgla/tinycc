@@ -219,46 +219,38 @@ lowers to the self-back-edge of probe C; every insertion done while an `IRLoops`
 
 - hash: f769869b08
 - status: draft
-- report: licm-preheader-jump-label-skips-hoist.md, licm-hoist-moves-label.md, insert-orig-index-zero-alias.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: orig-index-still-shared-at-codegen.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Inserts `count` quads before `before_idx` and renumbers jump targets, switch tables, labels and frame scopes, so that every entry to the old `before_idx` lands behind the new code.
+**Says.**  Inserts `count` instructions from `new_q` before `before_idx` in `ir->compact_instructions`, reallocating if needed and shifting `JUMP`/`JUMPIF` targets, `SWITCH_TABLE` targets, `label_pos`, `frame_objs`, and `exec_scopes` at indices `>= before_idx` by `+count`.
 
 **Needs.**
-1. The instruction array has room for `count` more quads.
-2. `0 <= before_idx <= next_instruction_index`, `count >= 0`.
-3. `new_q` does not point into `compact_instructions` (realloc and memmove would move it).
-4. A jump inside `new_q` names its target by its index before the insertion (or a target below `before_idx`).
-5. Every `JUMP`/`JUMPIF` and switch-table target at or after `before_idx` moves by `count`.
-6. Labels (`goto *p`, `asm goto`) move with their instruction.
-7. Each inserted quad has an `orig_index` that is no label's anchor and no other quad's.
-8. Where entries to `before_idx` must run the new code, or must not skip it, the caller handles it, labels included.
-9. Frame and exec scopes move as for `count` single insertions.
-10. Other records held by instruction index (`lt_*`, `ab_*` and the like) are dead or unused by now.
+1. `0 <= before_idx <= ir->next_instruction_index`, `count >= 0`, and `ir->compact_instructions_size > 0` before the doubling reallocation loop.
+2. All `JUMP` and `JUMPIF` destination immediates `>= before_idx` are incremented by `count` (after inserting so shifted instructions are scanned too).
+3. All `SWITCH_TABLE` `default_target` and `targets[j]` `>= before_idx` are incremented by `count`.
+4. All `label_pos`, `frame_objs` scopes, and `exec_scopes` `>= before_idx` are updated by `tcc_ir_frame_scope_insert`, and callers provide distinct `orig_index` values for `new_q` and update any live `IRCFG`/`IRLoops` structures they hold.
 
 **Checked by.**
-1. 347-354
-2. NOTHING (callers)
-3. NOTHING (callers; those read pass local quads)
-4. 361-374 shifts new jumps too; `vectorize.c` passes `exit_to` in old numbering
-5. 361-390
-6. 392-393 (`frame.c: tcc_ir_frame_scope_insert`); `label_resolve` then goes by `orig_index`, see 7
-7. NOTHING (`sret_nrvo.c: nrvo_insert` takes a fresh index; `licm.c` and `global_deref_cse` do not: open reports)
-8. NOTHING here. `licm.c: licm_run` checks jumps only (new report); `sret_nrvo.c` uses `tcc_ir_keep_label_ahead`; `loop_unroll_partial.c` retargets jumps and switch tables itself
-9. 392-393
-10. NOTHING (not traced)
+1. Lines 347-354 (`while (ir->next_instruction_index + count >= ir->compact_instructions_size)`), NOTHING checks `before_idx` bounds or `count >= 0` (caller-ensured).
+2. Lines 361-374.
+3. Lines 377-390.
+4. Lines 392-393 (`tcc_ir_frame_scope_insert(ir, before_idx)` called `count` times); callers leaving `new_q[k].orig_index == 0` hit `orig-index-still-shared-at-codegen.md`.
 
-**Tried.**
-- 2, 3: read only.
-- 7: `out/b.c` (computed goto), `out/c.c` (asm goto), label on a hoisted instruction: hit, known (`licm-hoist-moves-label.md`).
-- 7: `out/g.c`, `memcpy` followed by an `asm goto` label: same, 18 of 30 lines; whether `mem_inline` inserted anything was not checked.
-- 8: `out/e.c`, label on the preheader's jump: hit, new.
-- 7, 8: `out/a.c` (memcpy, computed goto), `out/d.c` (global load loop): missed, the function never ran.
-- 10: not run.
+**Tried.**  `out/p11_fph_restrict_and_writes.c` (`same` on QEMU/hosts), `out/p13_insert_switch_and_labels.c` (`same`), `out/p22_insert_realloc_and_switch.c` (`same`, 18/30 lines), `out/p23_purity_and_unroll_cov.c` (`same`).
 
-**Open.**
-- Weak outside LICM: the other callers were mostly read, not run.
-- `mem_inline.c: mi_emit_at` sets `orig_index = slot`, an instruction index that may duplicate another quad's; no program shows harm.
-- Line coverage seen: 349-353 (growth) and 379-387 (switch tables) did not run in `out/g.c`.
-- `stack_param_promote`, `sl_forward`, `exit_sink`, `frame_dfe` insertions were not attacked.
+**Open.**  Lines 349-353 (buffer reallocation) and 379-387 (`SWITCH_TABLE` target shifting inside `tcc_ir_insert_instructions_before`) did not execute in the judged tests (`dom-LICM` skips functions with `SWITCH_TABLE` at `licm.c:2469`, and `p22` fit in initial capacity).
+
+## `tcc_ir_estimate_hoist_budget`
+
+- hash: 06cbcdf075
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: trivial
+
+**Says.**  Returns a positive heuristic register-pressure budget (`>= 1`) for LICM/hoisting over `[loop_start, loop_end]` using an 8-instruction sliding window of distinct valid vregs.
+
+**Needs.**  None beyond the types (any return `>= 1` is semantically safe for correctness).
+
+**Open.**  None.

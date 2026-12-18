@@ -1589,3 +1589,55 @@ by: MiniMax-M4, 2026-12-04
 - 1, 5, 6, 7 not attacked.
 
 **Open.**  Condition 3 is the likely hole (same family as load-cse-confines-address-difference-to-symbol.md), but I could not get a program that gcc -O2 does not itself miscompile, so no verdict. Alias symbols, asm goto and volatile not attacked beyond the open reports. Lines 357-368 default path only read.
+
+## `fph_note_write`
+
+- hash: 7d1731983f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Kills any candidate hoisted load in `locs[0..nlocs-1]` that instruction `qidx` in `loop` may write, dispatching calls, `STORE`/`STORE_INDEXED`, and hazard-marked writes to `fph_kill_all` or `fph_note_write_placed` while preserving `YfAlias`-exclusive candidates when provably unaliased.
+
+**Needs.**
+1. Any non-`CONST` call kills all candidates unless `ya` proves every writable pointer argument cannot alias an exclusive candidate's root.
+2. Any write op (`STORE`, `STORE_INDEXED`, or any instruction with `IR_HZ_MEM_WRITE | IR_HZ_ASM | IR_HZ_CHAIN | IR_HZ_NONLOCAL`) either passes a valid placed base operand `w` to `fph_note_write_placed` or calls `fph_kill_all`.
+3. Every `YfAlias`-exclusive candidate saved across `fph_note_write_placed` cannot alias `w`'s base `wbase` (`wbase >= 0` and `!tcc_ir_yf_alias_may(ya, ex, wbase)`), and `fph_yf_call_args` collects all writable pointer args up to the matching call's start.
+4. `STORE_INDEXED` passes `variable_off = 1` so `fph_note_write_placed` kills all offsets of matching root.
+
+**Checked by.**
+1. Lines 1450-1472 (`tcc_ir_get_func_purity(ir, callee) >= TCC_FUNC_PURITY_CONST`, `ya` loop, else `kill_all`).
+2. Lines 1473-1494 (`STORE`/`STORE_INDEXED` -> `have_w = 1`; `IR_HZ_MEM_WRITE` with `has_dest && dest_is_lval` -> `have_w = 1`; `STORE_POSTINC` has `dest.is_lval == 0` so falls into `kill_all`; `BLOCK_COPY` has `STACKOFF` dest so `fph_note_write_placed:1551` calls `fph_kill_all`).
+3. Lines 1454-1467, 1502-1522 (`wbase >= 0 && !tcc_ir_yf_alias_may(ya, ex, wbase)`).
+4. Line 1477 (`variable_off = (q->op == TCCIR_OP_STORE_INDEXED)`).
+
+**Tried.**  `out/p11_fph_restrict_and_writes.c` (`same` on QEMU/hosts; `irexec` flagged `test_fph_disjoint` because `irexec` ignores C11 6.5p7/`restrict` aliasing when synthesising random buffers), `out/p12_fph_coverage_and_bugs.c` (`same`, 35/48 lines covering calls, `STORE`, `STORE_INDEXED`, `BLOCK_COPY`, `INLINE_ASM`, `STORE_POSTINC`).
+
+**Open.**  The `ya != NULL` (`-fyasc-facts`) paths (lines 1455-1468, 1506, 1517, 1522) were not exercised by plain C tests.
+
+## `fph_note_write_placed`
+
+- hash: 2c4428f278
+- status: draft
+- report: struct-copy-int-chunks-marked-nonpointer-writes.md, anon-union-designator-store-not-marked-union.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Updates `locs[0..nlocs-1]` for a placed write `w` at `qidx`: kills unmarked candidates, skips non-pointer scalar writes under C11 6.5p7, resolves `w` via `fph_strip_ex`, and kills candidates with a different root, `variable_off`, or overlapping `[off, off + width)`.
+
+**Needs.**
+1. Any candidate without `IROP_AUX_ALIAS_PTR` (`!locs[c].marked`) is killed before type-based disambiguation (`irop_access_alias_ptr(w)`).
+2. `irop_access_alias_ptr(w)` is set ONLY when `w` stores a non-pointer, non-char, non-union-member, non-bitfield scalar object (so it cannot alias a pointer-typed `locs[c]`).
+3. Base resolution (`fph_strip_ex`) succeeds only when `w` is an lval `VREG` (or non-lval `VREG` for `STORE_INDEXED`) whose root is fixed for the loop (`PARAM`, non-addrtaken `VAR`, or loop-invariant vreg), otherwise `fph_kill_all`.
+4. Different-root candidates (`locs[c].root != wr`) are killed; same-root candidates are killed if `variable_off` or if `[locs[c].off, locs[c].off + locs[c].width)` overlaps `[woff, woff + wwidth)` with positive widths.
+
+**Checked by.**
+1. Lines 1531-1536.
+2. Line 1541 checks `irop_access_alias_ptr(w)`, trusting `source/ir/gen/put.c: ir_put_lvalue_writes_nonpointer` (which has open reports `struct-copy-int-chunks-marked-nonpointer-writes.md` and `anon-union-designator-store-not-marked-union.md` where `IROP_AUX_ALIAS_PTR` is set on struct-chunk or anon-union stores).
+3. Lines 1546-1568 (`fph_strip_ex` called with `depth=4`); `licm-field-ptr-hoists-over-pointer-change.md` documents a separate bug in `fph_strip_ex` (`n == 1` conditional def).
+4. Lines 1569-1595; NOTHING guards `wwidth == 0` if `ir_opt_store_btype_size_bytes(irop_get_btype(w))` returns 0 (`IROP_BTYPE_STRUCT`/`NONE`), though `STORE` of scalar `btype` has width 1/2/4/8 and `BLOCK_COPY` is killed at line 1551.
+
+**Tried.**  `out/p11_fph_restrict_and_writes.c` (`same` on QEMU/hosts), `out/p12_fph_coverage_and_bugs.c` (`same`, 18/35 lines; `STORE_INDEXED` and same-root kills exercised).
+
+**Open.**  Lines 1548-1553 (`STORE_INDEXED` through `fph_note_write_placed`) were not reached after an earlier `licm_field_ptr` decline or un-marked kill (`1532` killed unmarked `it->p` or `it->p` was `marked` and `arr[i]` hit `STORE_INDEXED`).

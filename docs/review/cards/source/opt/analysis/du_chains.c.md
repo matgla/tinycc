@@ -133,13 +133,13 @@
 
 ## `ir_opt_du_build_mode`
 
-- hash: 3484254b48
+- hash: 4e4d2ae6a5
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- by: Antigravity, 2026-12-18 (updated from Sonnet 5.5)
 - kind: fact
 
-**Says.**  Builds, for every TEMP (and in FULL mode every VAR and PARAM) vreg, the index of its last defining instruction, a saturating use count (0..2) and a saturating def count (0..2), from one scan of the non-NOP instructions.
+**Says.**  Builds, for every TEMP (and in FULL mode every VAR and PARAM) vreg, the index of its last defining instruction, a saturating use count (0..2) and a saturating def count (0..2), from one scan of the non-NOP instructions. Supports plain `TCCIR_OP_STORE` with `!dest.is_lval` (e.g. non-lval TEMP dest) as a definition while keeping lvalue `STORE`, `STORE_INDEXED`, `STORE_POSTINC`, and other lval-dest ops as address uses.
 
 **Needs.**
 1. The arrays are sized for every vreg position that can occur, and an out-of-range position gives -1, never another vreg's slot.

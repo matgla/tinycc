@@ -12,7 +12,7 @@
   caller's const (C23's QChar).  The C header gets the standard prototype and,
   for C23, a const twin chosen by _Generic.
 
-docs/yasc_modules.md, "Aliases" and "The caller's const".
+docs/yasc/modules.md, "Aliases" and "The caller's const".
 """
 
 import shutil

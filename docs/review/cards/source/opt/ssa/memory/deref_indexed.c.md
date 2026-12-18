@@ -1,71 +1,30 @@
 ## `di_try`
 
-- hash: 6039c9fb32
+- hash: e1663d7b49
 - status: draft
-- report: deref-indexed-load-moves-above-local-write.md, deref-indexed-loop-index-changed-after-add.md, deref-indexed-index-parameter-written-through-pointer.md, deref-indexed-takes-dereferenced-constant-for-offset.md
-- by: claude-sonnet-5-5, 2026-12-03
+- report: deref-indexed-index-parameter-written-through-pointer.md, deref-indexed-load-moves-above-local-write.md, deref-indexed-loop-index-changed-after-add.md, deref-indexed-takes-dereferenced-constant-for-offset.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  A value read through a pointer inside an arithmetic expression may be read where the pointer was computed, in
-one indexed load.
+**Says.**  Folds a single-use `ADD` feeding a dereferenced operand (`src1` or `src2`) of an arithmetic consumer at `i` into a `LOAD_INDEXED` placed at `add_idx`.
 
 **Needs.**
-
-1. Nothing between the ADD and the consumer writes the bytes the load reads, in any way of writing.
-2. No path enters or leaves between the ADD and the consumer.
-3. A volatile access is neither moved across another one nor loses its mark.
-4. The address is the same: the base, index and scale give the value of the ADD, with the index unchanged since the SHL.
-5. The ADD and the SHL carry no hidden operand (barrel shift).
-6. The temp holding the address has no other reader.
-7. The loaded width and extension are those of the dereference.
-8. The offset fits the addressing mode.
-9. An under-aligned access stays one that may be under-aligned.
-10. What was computed before the first rewrite of a run is not wrong for the second.
-11. A constant operand of the ADD or the SHL is a value, not a read of memory at that address.
-12. On a 64-bit target the shift does not wrap at 32 bits where the scaled index does not.
+1. `deref` is a non-complex, non-64-bit, `INT8`/`INT16`/`INT32` `VREG` deref whose `avr` has a single def (`ADD` without barrel shift) in the same block, used only at `i`.
+2. Offset/shift immediate operands (`amt`, `a2`) are plain values (`!is_lval`).
+3. On the scaled-index path, index `idx` is unchanged along every control-flow path from `d` (`SHL`) to `add_idx`, including via writes through `&idx` or calls.
+4. No instruction in `(add_idx, i)` writes memory (including direct assignments to address-taken `VAR`s), branches, joins, or touches volatile memory.
+5. `dest` preserves the loaded width and signedness of `deref` and carries access marks onto `base`.
 
 **Checked by.**
+1. `deref_indexed.c:131-147`.
+2. NOTHING (`amt.is_lval` / `a2.is_lval` unchecked at lines 164, 180 — open report `deref-indexed-takes-dereferenced-constant-for-offset.md`).
+3. NOTHING (`di_holds` / `di_redefined` only scans linearly and ignores pointer/call writes to `&idx` — open reports `deref-indexed-loop-index-changed-after-add.md`, `deref-indexed-index-parameter-written-through-pointer.md`).
+4. `deref_indexed.c:197` (`ir_range_safe`), which misses direct writes to address-taken `VAR`s (`ASSIGN` to `VAR` — open report `deref-indexed-load-moves-above-local-write.md`).
+5. `deref_indexed.c:203-206, 214` (`irop_indexed_load_dest`, `irop_carry_access_marks`).
 
-1. Stores, calls, asm, lvalue and STACKOFF destinations: `ir_range_safe` (193). A direct write to an address-taken VAR:
-   NOTHING (see report).
-2. Same block (142) and `ir_range_safe` (IR_HZ_BRANCH, IR_HZ_JOIN).
-3. `IR_HZ_VOLATILE` in the range (193), `irop_carry_access_marks` (210). The consumer itself is outside the range: NOTHING
-   for its other operand.
-4. Single definition or no direct write in `(d, add_idx)`: `di_holds` (163), `di_redefined`. A write on a path outside that linear
-   range: NOTHING (see second report). A write through a pointer: NOTHING (third report).
-5. Pass order: `tcc_ir_barrel_shift_fusion` runs from `regalloc.c`, `ssa:addr_reassoc` after the main loop (`driver.c`).
-   The consumer is also tested (235).
-6. `di_single_def_single_use` (138).
-7. btype test (134), `irop_indexed_load_dest` (201), `is_unsigned` (200).
-8. -255..4095 (179).
-9. `irop_carry_access_marks` (IROP_AUX_UNDERALIGN). The codegen side was not read.
-10. The new temp has no vinfo until the rebuild (243); `di_single_def` then answers 0, which refuses or scans.
-11. NOTHING: 160 and 176 test the tag only (fourth report).
-12. NOTHING here; see Tried.
+**Tried.**  `out/di_cover.c` (`same`, 62/78 lines); `out/ar_temp_cover.c` (`same`, 57/78 lines). Did not re-test the four known open bugs per instructions.
 
-**Tried.**
-
-- 3: `t = *s; return t + b[i]` and `(t = *s, t + b[i])` with volatile `s`, `b`: order kept. `*s + *q`: `b[i]` is now read
-  before `*s`; C leaves that order open.
-- 4: a local index changed through a pointer between SHL and ADD: right, the pass took the register form with the shifted
-  value (IR read). A parameter: wrong, third report.
-  A parameter index assigned between SHL and ADD: `di_holds` refused the shift form, the register form was taken. Loops whose ADD was
-  hoisted out of the consumer's block: refused (142).
-- 1: a global array element written between address and use; an address-taken parameter written directly; struct
-  assignment through a cast, `memcpy`: right output (IR not read).
-- 7: `long long` consumer, signed and unsigned bytes and halves: right output.
-- 4, 7: a `long long` index (`a + i`, and `s = i << 2` cast to int) is rewritten to a 32-bit index register: right output.
-- 9: `aligned(1)` int through a local pointer: register-offset and immediate `ldr`, which allow it; right on QEMU.
-- 4: `unsigned short`, `unsigned char` and `signed char` offsets made by a shift: a UBFX/SBFX stands between SHL and ADD, so the
-  register form is taken with the narrowed value (IR read).
-- 12: x86_64, `unsigned off = i << 2` with `i = 0x40000001`: right. A copy (`T1 <-- T4`) stands between SHL and ADD, and the pass
-  left the code alone (IR read). Nothing in this pass asks for that copy.
-
-**Open.**  A symbol as the base: the programs run were fused by the flat pipeline or not seen here. x86_64: report 1 reproduces;
-the programs of reports 2 and 3 are right there, IR not read. The ARM emitter's code was not read.
-
-- verified: claude-opus-5-5, 2026-12-03: missing were condition 11 (a dereferenced constant), condition 12, and the program for the
-  pointer write of condition 4; two reports added.
+**Open.**  Four open reports listed above; `di_redefined` (`deref_indexed.c:102-115`) also ignores `LOAD_POSTINC`/`STORE_POSTINC` (not present in SSA) and `STACKOFF` writes.
 
 ## `di_consumer_op`
 
@@ -213,7 +172,7 @@ the programs of reports 2 and 3 are right there, IR not read. The ARM emitter's 
 
 ## `ssa_opt_deref_indexed`
 
-- hash: be76e97b03
+- hash: ca00501dfd
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09

@@ -13,7 +13,7 @@ Two modules and two programs that use them:
 | `c_main.c` | a plain C program using the same modules through generated C headers |
 | `Makefile` | builds it all, in the right order, from what the sources say |
 
-The full reference is `docs/yasc_modules.md` (in the tinycc tree) and
+The full reference is `docs/yasc/modules.md` (in the tinycc tree) and
 `man yasc-modules` on YasOS.
 
 ## Build and run

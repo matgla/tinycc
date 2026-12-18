@@ -57,37 +57,27 @@
 
 - hash: 4197ec8677
 - status: draft
-- report: gbs-store-into-dropped-static.md, global-base-share-base-across-setjmp.md, alias-of-tentative-variable-is-a-new-object.md, global-sl-fwd-ignores-alias-symbol.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: gbs-store-into-dropped-static.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns the pool symref of a STORE whose destination is a whole, plain-width (INT32/INT64/FLOAT32/FLOAT64), non-volatile, non-struct, strong global in a writable allocated section, with the symbol's ELF entry in *out_esym; otherwise NULL.
+**Says.**  Validates a `TCCIR_OP_STORE` whose `dest` is a non-volatile, non-struct, defined, non-weak, writable `SHF_ALLOC` `SYMREF` lvalue with `addend == 0` and matching `INT32`/`INT64`/`FLOAT32`/`FLOAT64` `btype`s, returning its `IRPoolSymref` and `ElfSym`.
 
 **Needs.**
-1. The op is a STORE and its dest is a SYMREF lvalue.
-2. Dest and source btypes are equal and one of the four wide types (no narrowing inside the STORE).
-3. The symref has no addend (the store covers the whole symbol, so st_value is its address).
-4. The symbol is not volatile (also when volatility sits in an array element type or a typedef).
-5. The symbol is not a struct/union (mixed widths).
-6. The symbol has a defined ELF entry in a real, writable, allocated section; not UNDEF, COMMON, ABS or weak. Not TLS.
-7. st_value is final and is the address the store really writes (alias, a later definition, a dropped static).
+1. `q->op == TCCIR_OP_STORE` and `dest` is `IROP_TAG_SYMREF` with `is_lval`.
+2. `dest` and `src1` `btype`s match and are in `{INT32, INT64, FLOAT32, FLOAT64}`.
+3. `sr->sym` is non-NULL, `addend == 0`, not `VT_STRUCT`, and store is not volatile (`sym->type.t & VT_VOLATILE` and `dest.is_volatile`).
+4. `esym` is defined (`!= SHN_UNDEF`, `SHN_COMMON`, `SHN_ABS`, `< nb_sections`), not `STB_WEAK`, in a `SHF_ALLOC | SHF_WRITE` section, and remains allocated at that offset (not dropped by `-fdrop-unused-statics`).
 
 **Checked by.**
-1. 36-40
-2. 42-48
-3. 52-53
-4. 55-56 (sym->type.t only; an array of volatile element is untested by a line)
-5. 58-59
-6. 61-73 (no TLS test: SHF_TLS is not checked; ARM tcc probably has no __thread)
-7. NOTHING
+1. `global_base_share.c:36-40`
+2. `global_base_share.c:42-48`
+3. `global_base_share.c:49-59` (checks `sym->type.t & VT_VOLATILE` at 55; NOTHING for `dest.is_volatile` / `tcc_ir_instr_access_is_volatile`, and caller line 214 drops `is_volatile` on `STORE_INDEXED`)
+4. `global_base_share.c:60-73` (NOTHING for `-fdrop-unused-statics` — `gbs-store-into-dropped-static.md`).
 
-**Tried.**
-- 7: alias to an initialised global (out/c1.c) and to a tentative one (out/b1.c): the wrong results come from global_sl_fwd and from the front end, both known reports. This function takes addresses, so aliases do not hurt it. A static used before its definition (c3.c) and a block-scope extern (b4.c) printed the same at every level.
-- 4: volatile arrays, a volatile typedef and a volatile static (a1.c, b2.c, c2.c): same.
-- 6: __thread (a3.c), custom section names including `.bss.x` and a non-writable-named section (a4.c, c4.c): same.
+**Tried.**  `out/test_gbs_vol_tent.c`, `out/test_gbs_vol_check.c`, `out/test_gbs_docse_cov.c` (`weak`, `COMMON`, `volatile`, `addend != 0`, `int64_t`, `double`, tentative static — 28/38 lines, all `same`).
 
-**Open.**
-Weak: the code hardly ran. The judge reports 24-26 of 38 lines, and the rejection lines (the btype mismatch, the addend, the UNDEF/COMMON/ABS and weak checks) never ran in any program. Narrowing store mismatches, a weak symbol and an extern UNDEF store were not forced onto this path. Not looked at: the callers' cluster logic.
+**Open.**  `dest.is_volatile` is dropped in `global_base_share` by inspection (`out/test_gbs_vol_check.c` ran `same`); `gbs-store-into-dropped-static.md` is open.
 
 ## `gbs_jump_targets`
 

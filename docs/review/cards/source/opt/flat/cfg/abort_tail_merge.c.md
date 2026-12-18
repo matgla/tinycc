@@ -4,83 +4,101 @@
 
 - hash: fa3eaffe81
 - status: draft
-- report: abort-tail-merge-ignores-asm-goto-entry.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  For each noreturn zero-argument callee it keeps one `JUMPIF; call` site as a sink, inverts the other
-sites' JUMPIF to branch to it, and NOPs their calls.
+**Says.**  When multiple guarded zero-arg `noreturn` call sites share a callee, it keeps one site inline as a sink and rewrites the others to jump to the sink on the inverted condition, redirecting any jumps targeting their entries to the sink and NOPing their call sequences.
 
 **Needs.**
-1. The callee never returns.
-2. Calls grouped by `Sym` do the same thing (same target, no arguments).
-3. Nothing but the call is skipped: no other instruction between the JUMPIF and CONT.
-4. Every entry into a removed call is redirected to the sink.
-5. No jump lands inside the removed range past its first instruction.
-6. The inverted condition is the exact complement, including unordered float compares.
-7. The sink still holds its call when all rewrites are done.
-8. The sink is known to later passes and codegen as a jump target.
-9. The call behaves the same from the sink's place (registers, stack, static chain, state seen by the callee).
+
+1. No un-enumerable control flow (`IJUMP`, `SWITCH_TABLE`, `SWITCH_LOAD`) can enter a NOPed call sequence or depend on an entry's `is_jump_target`.
+2. Every merged site targets the exact same `noreturn`, zero-arg `callee` (`cal[t] == callee`), so jumping to `sink` instead of `entry` is equivalent.
+3. `invert_condition(cond)` is the exact logical complement of `cond` on the CPSR flags live at `JUMPIF` (signed, unsigned, and `FCMP`/NaN compares).
+4. Every `JUMP` and `JUMPIF` targeting a redirected site's `entry` (`i + 1`) is redirected to `sink` before `i + 1 .. j` is NOPed, and `entry`'s `is_jump_target` is cleared only when no edge still targets `entry`.
+5. `sink` is preserved intact (never NOPed) and marked `is_jump_target = 1` whenever at least one site redirects to it.
+6. Multiple rewrites in one pass do not interfere: guard intervals `[i, j]` are disjoint, `sink` is fixed per callee, and a redirected `entry` cannot be `CONT` of another guard site.
+7. Flags live at `JUMPIF` remain unchanged for `JUMPIF !cond -> sink` and on fall-through to `CONT` (`j + 1`).
 
 **Checked by.**
-1. line 45 (`dce.c: tcc_ir_callee_is_noreturn`)
-2. lines 47, 113, 142 compare only the `Sym`; the symbol operand's offset and dereference are NOTHING
-3. lines 33, 40, 49
-4. lines 95, 159-173 cover IJUMP, switch tables, JUMP, JUMPIF; `asm goto` is NOTHING (report). Line 159 trusts
-   `is_jump_target`: NOTHING here
-5. lines 52-54
-6. line 154 (`cond_util.c: invert_condition`); that codegen's float conditions complement exactly is NOTHING here
-7. line 151
-8. line 200
-9. NOTHING
+
+1. Line 117 (`ir_opt_fn_features(ir) & (IR_FN_IJUMP | IR_FN_SWITCH_TABLE | IR_FN_SWITCH_LOAD)`); `opt_generation` is 0 outside the flat engine so `ir_opt_fn_features` (`source/opt/util/block_scan.c`:52-59) always rescans.
+2. `ir_abort_guard_site` enforces `noreturn` and `argc == 0`; lines 135, 164 match `cal[t] == callee`; lines 142-143, 169-170 skip callees past `MAX_SINKS` (8).
+3. Lines 176-178 skip if `invert_condition(cond) < 0`. `source/opt/util/cond_util.c`:206-233 computes `cond ^ 1`, which in `mapcc` (`source/backend/arch/arm/thumb/arm-thumb-gen.c`:3239-3274) is the exact bitwise complement of each ARM CPSR condition test.
+4. Lines 181-197 redirect `JUMP`/`JUMPIF` targeting `entry` to `sink` and clear `is_jump_target` when `ir->compact_instructions[entry].is_jump_target` is set; `asm goto` on `entry` is rejected by `ir_abort_guard_site`:75; `IJUMP`/`SWITCH_*` by line 117. Relies on prior passes having `is_jump_target` set on `entry` whenever a `JUMP`/`JUMPIF` targets `entry`: NOTHING checks `is_jump_target == 0` against `JUMP`/`JUMPIF` targets.
+5. Lines 173-174 skip `entry == sink`; lines 218-223 set `ir->compact_instructions[sink].is_jump_target = 1` after the scan when `sink_used[s]` is set.
+6. Disjointness follows from `ir_abort_guard_site` (`JUMPIF` at `i`, `FUNCCALL*` at `j >= i + 1`); a guard site's `CONT` (`j' + 1`) follows `FUNCCALL*`, so it cannot equal `entry` (`i + 1`, which follows `JUMPIF`).
+7. `JUMPIF` (`source/ir/codegen.c`:7086-7133) and `NOP` do not modify flags; `sink` never returns.
 
 **Tried.**
-- 2: noreturn function pointers in an array and a struct (fnptr.c): missed, no site was accepted.
-- 4: non-local goto from a nested function into a removed block (nlgoto.c): same.
-- 6: float, double and long long guards with NaN (fpnan.c): same; the redirect loop did not run.
-- 9, and 4/8 with `||`, switch cases, a loop, longjmp-ing callees (multi.c): same.
 
-**Open.**  Staleness of `is_jump_target` after earlier passes was not audited. VLA/alloca frames, nested-function
-callees (static chain), hard-float flags and out-of-range branches to a far sink were not tried. The MAX_SINKS
-overflow path (lines 121, 148) did not run.
+- 1-7: `out/atm_or_redirect.c` (74/78 lines ran, covering lines 181-196 `is_jump_target` redirect and `MAX_SINKS > 8` skip at 143, 170) and `out/atm_cover_more.c` (74/78 lines ran, covering `n < 3` at 114 and `SWITCH_TABLE` at 118, plus `goto L_abort` redirect when `L_abort` is not the sink), `out/atm_nan_hard.c` (`// float-abi: hard`): all `same`. (76/78 lines covered across the suite; unreached: 110 env var `TCC_NO_ABORT_MERGE`, 178 `invert_condition < 0`.)
+
+**Open.**  Lines 110 (`TCC_NO_ABORT_MERGE`) and 178 (`invert_condition < 0`, e.g. `TOK_Nset`/`TOK_Nclear` if ever emitted on `JUMPIF`) were not reached.
 
 ## `ir_abort_guard_site`
 
-- hash: 7c509a1681
+- hash: f6ccb555c2
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns i+1 (the entry) and fills call index, condition, callee and cbz-eligibility when instruction i is a JUMPIF that skips exactly one argument-less noreturn call (after optional FUNCPARAMVOIDs) to j+1; otherwise -1.
+**Says.**  When it returns `>= 0` (`i + 1`): instructions `[i .. call_idx]` form `JUMPIF cond -> j + 1; FUNCPARAMVOID*; FUNCCALL{VOID,VAL} noreturn (argc == 0)` with no interior jump target (`i + 2 .. j`) and no `asm goto` entering `i + 1 .. j`.
+
+Its caller `tcc_ir_opt_abort_tail_merge` treats a non-negative return as proof that `i` may be inverted to another `callee` sink and `i + 1 .. j` replaced by `NOP`s. Returning `-1` is always safe.
 
 **Needs.**
-1. Instruction i is a conditional JUMPIF whose src1 imm is the condition and whose dest imm is the target index.
-2. Only FUNCPARAMVOID lies between the JUMPIF and the call, and the call has argc 0, so nothing differs per edge.
-3. The callee really never returns (declared noreturn, or the library's abort/exit/_Exit/quick_exit, not a user definition that returns).
-4. The JUMPIF target is exactly j+1, so the guard is a clean diamond.
-5. No jump enters the sequence after the entry (i+2..j).
-6. Nothing other than the known jumps reaches the entry i+1 or the call: no `asm goto` label, no address-taken label (`goto *p`), no setjmp/switch-table re-entry.
-7. The condition read from src1 is a real condition token that the caller can invert exactly.
-8. The zero hint only picks the sink; a wrong hint costs size, not correctness.
+
+1. `i + 1 < n`, `jif` at `i` is `TCCIR_OP_JUMPIF` with `IMM32` target `cont` and condition `cond`.
+2. Any `TCCIR_OP_FUNCPARAMVOID` instructions in `i + 1 .. j - 1` have no runtime effect and need no argument setup.
+3. `call` at `j < n` is a direct `FUNCCALLVOID` or `FUNCCALLVAL` to a `noreturn` function (`callee`) with 0 arguments (no register, stack, `sret`, or static-chain setup before `i + 1`), and any `FUNCCALLVAL` dest is dead.
+4. `cont == j + 1` (the `JUMPIF` skips only `i + 1 .. j` and nothing beyond `j`).
+5. No control-flow edge (`JUMP`, `JUMPIF`, `IJUMP`, `SWITCH_TABLE`, `SWITCH_LOAD`, `asm goto`) enters `i + 2 .. j`, and no un-redirectable edge (`IJUMP`, `SWITCH_TABLE`, `SWITCH_LOAD`, `asm goto`) enters `i + 1`.
+6. `is_zero` only hints sink preference for `cbz`/`cbnz` preservation and cannot affect correctness.
 
 **Checked by.**
-1. line 26 (op test); the condition and target are read at 29-30 with no further check.
-2. lines 33-34, 40-41, 47
-3. lines 45 (tcc_ir_callee_is_noreturn: func_noreturn flag, or an undefined-or-library symbol named abort/exit/_Exit/quick_exit)
-4. line 49
-5. lines 52-54
-6. Tree lines 74-75 (`ir_abort_seq_has_asm_goto_target`, added by 43a9e476d4 on 2026-12-10, after code.md was cut): a site whose i+1..j holds an `asm goto` target is kept inline; abort-tail-merge-ignores-asm-goto-entry.md is fixed and closed. The caller bails on IR_FN_IJUMP, SWITCH_TABLE and SWITCH_LOAD (abort_tail_merge.c:117). Entry i+1 is deliberately allowed to be a jump target, and the caller redirects only JUMP/JUMPIF predecessors. (Line numbers 26-54 above are code.md's; the tree's function starts at line 41.)
-7. NOTHING here. The caller skips the site when invert_condition returns < 0 (abort_tail_merge.c:~160).
-8. not needed for correctness
+
+1. Caller `tcc_ir_opt_abort_tail_merge` loops `i + 1 < n` (129, 157); line 45 checks `jif->op == TCCIR_OP_JUMPIF`; lines 48-49 read `cont`/`cond`.
+2. `source/backend/arch/arm/thumb/arm-thumb-call.c`: `tcc_gen_machine_func_parameter_mop` returns immediately for `TCCIR_OP_FUNCPARAMVOID` (5925-5926) without emitting code or modifying argument state (`irexec.c`:2282 no-op).
+3. Lines 59-60 (`FUNCCALLVOID`/`FUNCCALLVAL`), 63-65 (`tcc_ir_callee_is_noreturn(callee)` in `source/opt/flat/dce/dce.c`:24-39), 66-67 (`TCCIR_DECODE_CALL_ARGC == 0`). An indirect call yields `callee == NULL` (`tcc_ir_callee_is_noreturn` returns 0). Hidden `sret` (`FUNCPARAMVAL`) or static chain (`SET_CHAIN`) sits before `call` at `i + 1 .. j - 1` and fails line 59 (or `argc != 0` at line 66). `FUNCCALLVAL` dest is dead because `callee` never returns.
+4. Line 68-69 (`if (cont != j + 1) return -1;`).
+5. `i + 2 .. j`: lines 71-73 check `is_jump_target`, which relies on prior passes keeping `is_jump_target` set on every target of `JUMP`/`JUMPIF`: NOTHING in this function verifies `is_jump_target` against a scan of `JUMP`/`JUMPIF`. `asm goto` on `i + 1 .. j`: lines 75-76 (`ir_abort_seq_has_asm_goto_target`). `IJUMP`/`SWITCH_TABLE`/`SWITCH_LOAD`: caller `tcc_ir_opt_abort_tail_merge` line 117 (`ir_opt_fn_features`).
+6. Lines 79-91; caller uses `zero_entry` only at line 172 to pick among valid sites.
 
 **Tried.**
-- 6, 3, 7: I wrote four programs (out/a1.c to a4.c). a1 covers float NaN and integer guards with a longjmp noreturn, a2 covers `||`/`&&` guards that jump to the entry, a3 covers a label inside the guard and a loop, and a4 covers a user-defined returning `abort` defined after its use.
-- Verifier re-judge (2026-12-11, claude-opus-5-5): a1, a2, a3 same (33-34 of 41 lines; not run: 55, 65-69, 73, 76, 84); a4 unclean (UBSan: a user `abort` that returns is UB, since <stdlib.h> declares it noreturn), so need 3's user-defined-abort case cannot be judged.
 
-**Open.**
-- Weak: three programs ran the function, all same; the asm-goto guard (74-75) ran only on its negative branch.
-- Not judgeable / not fully tried:
-  - a4: a user-defined `abort` that returns, defined after the guarded function. At that point the symbol is still UNDEF, so line 45 may call it noreturn. purity.c:93-99 says a defined library name still counts as the library's function, which looks deliberate.
-  - a1 (float `<` guard with NaN) was judged same; invert_condition's exactness for every float condition was not read.
-- Condition 6: the asm-goto guard was added after this review; no program here jumps into a site with `asm goto`.
+- 5: `out/atm_basic.c`, `out/atm_or_redirect.c`, `out/atm_edge_cases.c`, `out/atm_asm_goto.c`, `out/atm_asm_goto_inline.c`, `out/atm_cover_more.c` (36/41 lines ran in `atm_edge_cases.c` and `atm_cover_more.c`, plus line 76 in `atm_asm_goto.c`; unreached: 55, 65-69, 73): all `same`.
+- 3, 6: `out/atm_nan_hard.c` (`// float-abi: hard` with `float`/`double` NaN compares), `out/atm_nan_vla_soft.c` (soft-float `double` NaN + `setjmp` + VLA), and `out/atm_cover_more.c` (`asm goto` with `"+r"` output): all `same`.
+
+**Open.**  Lines 67 (`argc != 0` after `FUNCPARAMVOID*`), 69 (`cont != j + 1`), and 73 (`is_jump_target` inside `i + 2 .. j`) were not triggered because C calls with args emit `FUNCPARAMVAL` at `i + 1` and `noreturn` arms have no reachable code before `CONT`.
+
+## `ir_abort_seq_has_asm_goto_target`
+
+- hash: f36b7b2d1a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  When it returns 0: no `INLINE_ASM` in `ir` has an `asm goto` label landing in `[i + 1, j]`.
+
+Its caller `ir_abort_guard_site` relies on 0 to allow `tcc_ir_opt_abort_tail_merge` to NOP `i + 1 .. j`; returning 1 is always safe.
+
+**Needs.**
+
+1. `ir->func_has_asm_goto` is non-zero whenever any `TCCIR_OP_INLINE_ASM` in `ir` has `asm goto` targets.
+2. Every `asm goto` label of an `INLINE_ASM` is enumerated consecutively from `k = 0` without a `-1` gap before a valid label.
+3. `tcc_ir_asm_goto_target(ir, q, k)` resolves each label's current instruction index accurately after prior passes.
+
+**Checked by.**
+
+1. `source/ir/gen/asm.c`: `tcc_ir_asm_add` sets `ir->func_has_asm_goto = 1` when `nb_labels > 0` (57-58). (If an inline function containing `asm goto` is expanded, `inline/analysis.c` / frontend still lowers via `tcc_ir_asm_add`.)
+2. `source/ir/gen/asm.c`: `tcc_ir_asm_goto_target` (122-137) walks `0 .. ia->nb_labels - 1` via `tcc_ir_label_insn`. Relies on every `asm goto` label in `ia` being noted (`tcc_ir_label_note`); an unnoted label `k` would return `-1` and stop the `for` loop at line 32 early: NOTHING in the loop guards against a `-1` hole, though C requires all `asm goto` labels in a function to be defined.
+3. `source/ir/frame.c`: `tcc_ir_label_insn` / `label_resolve` (327-345) resolves by `orig_index == l[2]` or cached `l[1]`, maintained by `tcc_ir_label_sync` (349-353) before compaction.
+
+**Tried.**
+
+- 1, 2, 3: `out/atm_asm_goto.c`, `out/atm_asm_goto_inline.c`, `out/atm_cover_more.c` (with `asm goto` targeting `L1` at `i + 1`, multiple labels `L1, L2`, `asm goto` inside `static inline`, and `asm goto` with `"+r"` output): all `same`, 12/12 lines covered across `atm_basic.c` + `atm_cover_more.c`.
+
+**Open.**  Nothing.

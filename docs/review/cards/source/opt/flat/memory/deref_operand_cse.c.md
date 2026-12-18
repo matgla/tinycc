@@ -49,24 +49,6 @@
 - Non-local goto, `-g` output, volatile bit origin and the on-device `TCC_IR_SMALL_QUAD` build were not looked at.
 - Lines 290, 295 body and 302 are failure paths that did not run.
 
-## `docse_op_reads_values`
-
-- hash: e6e997070c
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Returns 1 for ALU/compare ops whose src operands are value reads.
-
-**Needs.**  none beyond the types
-
-**Checked by.**  none needed: 'no' is always safe; every listed op has no memory write (and docse_clobbers runs first at the call site, line 389).
-
-**Tried.**  nothing needed
-
-**Open.**  nothing
-
 ## `docse_is_temp_deref`
 
 - hash: 09b60d428d
@@ -218,3 +200,31 @@
 **Tried.**  Lines 324-347 never ran in any program (no deref reached recording).
 
 **Open.**  nothing beyond lines 324-347 never running.
+
+## `tcc_ir_opt_deref_operand_cse`
+
+- hash: 000ca0d447
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Materializes repeated non-volatile single-word integer deref reads through a `TEMP` or `PARAM` vreg within straight-line clobber-free regions into a shared `TEMP` `ASSIGN`.
+
+**Needs.**
+1. Bails if `n < 2`, pass disabled, or function contains `IR_FN_IJUMP`.
+2. Builds `entry_map` from `is_jump_target` (including `tcc_ir_asm_mark_targets`), `JUMP`, `JUMPIF`, and `SWITCH_TABLE`, and flushes before `NOP` skip when `i > 0 && entry_map[i]`.
+3. Flushes and skips recording on any memory write, call, asm, setjmp, trap, or `dest_is_lval` (`docse_clobbers`).
+4. Records only non-volatile `INT8`/`INT16`/`INT32` non-complex `TEMP`/`PARAM` derefs in value-read positions (`docse_op_reads_values`), and updates `entry_map` and pending `use_idx` on each insertion.
+5. Flushes after recording on `docse_ends_region` or `docse_defs_tracked_base`.
+
+**Checked by.**
+1. `deref_operand_cse.c:356-361`
+2. `deref_operand_cse.c:363-365, 380-385` (`docse_entry_map` at 193-221; `regalloc_phi.c:962` marks `asm goto` targets)
+3. `deref_operand_cse.c:389-393`
+4. `deref_operand_cse.c:395-401, 318-350`
+5. `deref_operand_cse.c:406-408`
+
+**Tried.**  `out/test_docse_gdcse.c`, `out/test_docse_gdcse2.c` (29/32 lines, `asm goto`, `setjmp`, `signed char`/`unsigned short`, `PARAM` redef), `out/test_gbs_docse_cov.c` (`IJUMP` bail at 361), `out/test_dss_vreg_map3.c` (30/32 lines): all `same`.
+
+**Open.**  Nothing.

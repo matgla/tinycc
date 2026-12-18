@@ -102,3 +102,53 @@
 **Tried.**  For the loop-order gap in 1: p1.c and p3.c (pointer variable reassigned in a loop, then stored through a copy or an index). The judge reports "missed": the pass does not run on them, because the TU analysis (tu_func_summary.c) already leaves such a static with readers. p2.c (plain static array store) is "same", with lines 62, 68 and 79 not run. I found no program where the stale entry is used.
 
 **Open.**  The stale-copy-in-loop case is not shown to be reachable. It depends on tu_no_readers analysis rejecting every pointer-variable use of the static. I did not check the postinc-only paths further.
+
+## `dss_build_vreg_map`
+
+- hash: b434cf8cbe
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Builds a flow-insensitive vreg-to-derived-`Sym *` map over the function, poisoning any vreg whose definitions disagree or disabling lookups on overflow.
+
+**Needs.**
+1. Every instruction updating a vreg (including `LOAD_POSTINC`, `STORE_POSTINC`, and `irop_dest_defines_vreg`) is recorded and poisons on conflicting/NULL `Sym *`.
+2. Address derivation (`ASSIGN`, `ADD`, `SUB`, `MLA`) only propagates `derived_sym` from non-lval sources, and never retains a stale `derived_sym` when an earlier-defined base vreg is later poisoned or overwritten through its address.
+3. Overflow (`DSS_VREG_MAP_OVERFLOW`) disables all lookups.
+
+**Checked by.**
+1. `dead_static_store.c:92-108`
+2. `dead_static_store.c:110-141` (checks `!s1.is_lval` at 113 and `!acc.is_lval` at 119; NOTHING for `!tcc_ir_op_src1_is_lval` at 129; NOTHING for transitive poisoning when `T2 = T1 + off` precedes `T1 = &other` in a loop or when a `VAR` is modified through `&VAR`)
+3. `dead_static_store.c:48-56, 61-80`
+
+**Tried.**  `out/test_dss_resolve_temp.c`, `out/test_dss_struct_arr2.c` (31/41 lines), `out/test_dss_vreg_map3.c`, `out/test_dss_bug.c`: all `same` (`tu_func_summary` clears `tu_no_readers` whenever `dead_arr` is mixed with `live_arr` in a `VAR` or address-taken pointer).
+
+**Open.**  Transitive poisoning across loop back-edges (`T2 = T1 + i` before `T1 = &live`) is unguarded by inspection.
+
+## `dss_resolve_store_dest_sym`
+
+- hash: 1a8bf5fa63
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Resolves a `STORE`, `STORE_INDEXED`, or `STORE_POSTINC` destination to its target `Sym *`, returning `NULL` if unresolvable or multi-defined.
+
+**Needs.**
+1. `SYMREF` dest requires `is_lval` when `op == STORE`, and returns `sr->sym`.
+2. Indirect `TEMP` deref for `STORE` requires a `TEMP` with exactly one `dest` definition (`ADD`/`LEA`/`ASSIGN`) in the function, whose `src1` is a non-lval `SYMREF`, and no `LOAD_POSTINC` mutating it.
+3. `STORE_INDEXED` / `STORE_POSTINC` with a `TEMP` dest uses `dss_vreg_map_lookup`, relying on `dss_build_vreg_map` to poison non-unique bases.
+4. Store elimination only occurs for non-volatile `sym` with `sym->a.tu_no_readers`.
+
+**Checked by.**
+1. `dead_static_store.c:152-158`
+2. `dead_static_store.c:161-199` (NOTHING for `LOAD_POSTINC` mutating `vr` alongside 1 `LEA` def, though `tu_no_readers` rejects `LOAD_POSTINC` readers)
+3. `dead_static_store.c:202-207` (relies on `dss_build_vreg_map`)
+4. Caller `tcc_ir_opt_dead_static_store_elim` (`dead_static_store.c:257-261`)
+
+**Tried.**  `out/test_dss_resolve_temp.c` (29/41 lines, `same`), `out/test_dss_struct_arr2.c` (10/41 lines, `same`).
+
+**Open.**  Relies on `dss_build_vreg_map` for `STORE_INDEXED`/`STORE_POSTINC` flow-insensitivity.

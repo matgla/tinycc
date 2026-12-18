@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -50,39 +60,13 @@ int tcc_ir_opt_noreturn_collapse(TCCIRState *ir)
         q->op == TCCIR_OP_STORE_POSTINC || q->op == TCCIR_OP_BLOCK_COPY)
       has_store = 1;
 
+    if (ir_opt_op_is_call_asm_vla_or_nonlocal(q->op) ||
+        q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID ||
+        q->op == TCCIR_OP_IJUMP)
+      return 0;
+
     switch (q->op)
     {
-    /* Return: function CAN return, so collapse would skip returning-path side effects. */
-    case TCCIR_OP_RETURNVALUE:
-    case TCCIR_OP_RETURNVOID:
-    /* Calls publish state we can't elide (writes through passed pointers, handlers). */
-    case TCCIR_OP_FUNCCALLVAL:
-    case TCCIR_OP_FUNCCALLVOID:
-    case TCCIR_OP_CALLSEQ_BEGIN:
-    case TCCIR_OP_CALLARG_REG:
-    case TCCIR_OP_CALLARG_STACK:
-    case TCCIR_OP_CALLSEQ_END:
-    /* Inline asm could do anything (including exit / sync). */
-    case TCCIR_OP_INLINE_ASM:
-    case TCCIR_OP_ASM_INPUT:
-    case TCCIR_OP_ASM_OUTPUT:
-    /* Non-local control flow can return to the caller through a longjmp. */
-    case TCCIR_OP_SETJMP:
-    case TCCIR_OP_LONGJMP:
-    case TCCIR_OP_NL_SETJMP:
-    case TCCIR_OP_NL_LONGJMP:
-    case TCCIR_OP_BUILTIN_APPLY_ARGS:
-    case TCCIR_OP_BUILTIN_APPLY:
-    case TCCIR_OP_BUILTIN_RETURN:
-    /* Trap may dispatch to a fault/signal handler that observes state. */
-    case TCCIR_OP_TRAP:
-    /* VLA / SP juggling: stack-pointer side effects the prologue tracks. */
-    case TCCIR_OP_VLA_ALLOC:
-    case TCCIR_OP_VLA_SP_SAVE:
-    case TCCIR_OP_VLA_SP_RESTORE:
-    /* Computed goto: unknown-at-compile-time target — defensive bail. */
-    case TCCIR_OP_IJUMP:
-      return 0;
     case TCCIR_OP_JUMP:
     case TCCIR_OP_JUMPIF:
     case TCCIR_OP_SWITCH_TABLE:
@@ -93,42 +77,8 @@ int tcc_ir_opt_noreturn_collapse(TCCIRState *ir)
       break;
     }
 
-    /* A volatile access anywhere keeps the function alive.  The symbol scan below
-     * only catches a symbol that is itself volatile; when just a MEMBER is
-     * (`struct { volatile int a; }`), the symbol's type is not, and only the
-     * access carries the bit. */
-    if (tcc_ir_instr_access_is_volatile(ir, q))
+    if (ir_opt_instr_has_volatile_sym_or_access(ir, q))
       return 0;
-
-    /* A volatile sym on any operand keeps the function alive (observable write). */
-    for (int k = 0; k <= 2; k++)
-    {
-      IROperand op;
-      if (k == 0)
-      {
-        if (!irop_config[q->op].has_dest)
-          continue;
-        op = tcc_ir_op_get_dest(ir, q);
-      }
-      else if (k == 1)
-      {
-        if (!irop_config[q->op].has_src1)
-          continue;
-        op = tcc_ir_op_get_src1(ir, q);
-      }
-      else
-      {
-        if (!irop_config[q->op].has_src2)
-          continue;
-        op = tcc_ir_op_get_src2(ir, q);
-      }
-      if (irop_is_sym(op))
-      {
-        Sym *sym = irop_get_sym_ex(ir, op);
-        if (sym && (sym->type.t & VT_VOLATILE))
-          return 0;
-      }
-    }
   }
 
   /* Need at least one JUMP — otherwise the function falls off the end (implicit return). */

@@ -252,3 +252,53 @@ Other conditions attacked and "same" (all in out/): a3, a4, d1, d2, e1, f1 (stor
 **Tried.**  Hidden entry: a label with address taken inside the chain. Chains consist of TEMPs, which only live inside one expression; a label there needs a statement expression, and jumping into it is invalid in gcc/clang. Dumped a loop program with a computed goto between byte loads (out/a1.c): its operands are VAR vregs, so no chain formed (judge: missed). a2.c (byte-assembly reads): same, 12 of 16 lines.
 
 **Open.**  Whether another pass can turn VARs into TEMPs across a label so that a computed-goto entry becomes reachable.
+
+## `lc_collect`
+
+- hash: 0e40ead291
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Recursively collects shifted byte-load leaves (up to `LC_MAX_TERMS`) feeding a `TEMP` `v` at bit shift `sh`, stopping at `limit` and noting every instruction index in `[c->lo, c->hi]`.
+
+**Needs.**
+1. Recursion depth (`LC_MAX_DEPTH`), term count (`LC_MAX_TERMS`), and bit bounds (`sh < limit`, `sh + 8 <= limit`) are enforced, with `limit` clamped to `sh + bits` on 32-bit operations so narrow shifts cannot retain high bits.
+2. `ASSIGN`/`ZEXT` never turns a signed 32-bit value into a 64-bit value without zero-extension (`!(q->op != ZEXT && bits == 64 && sb == INT32 && !src.is_unsigned)`).
+3. `OR` and `SHL` operands are plain `TEMP`s read as words (`lc_word_read`), `SHL` shift `kv` is an immediate multiple of 8 in `(0, bits)`, and any fused `barrel_shift` is an `LSL` by a nonzero multiple of 8 on `OR` `src2`.
+4. Leaf values are verified by `lc_byte_leaf` to be zero-extended single-byte loads (`any_sign = 0`).
+
+**Checked by.**
+1. `load_combine.c:213-214, 231-233, 271-272`.
+2. `load_combine.c:237-248`.
+3. `load_combine.c:222-229, 249-266`. Note `lc_low_byte_op` (`load_combine.c:85`) checks `(uint32_t)kv == 0xffu` on `AND`, which would ignore upper 32 bits of a 64-bit mask if a 64-bit `AND` ever fed `lc_byte_leaf` without `PACK64` (`out/lc_i64_mask.c` hit `PACK64` and was safely rejected).
+4. `load_combine.c:274` (`lc_byte_leaf(c, v, 0, t, depth + 1)`).
+
+**Tried.**  `out/lc_cover.c` (`same`, 43/54 lines: 16/32/64-bit combines); `out/lc_i64_mask.c` (`same`, 24/54 lines).
+
+**Open.**  `(uint32_t)kv == 0xffu` in `lc_low_byte_op` (`load_combine.c:85`) does not check `(uint64_t)kv == 0xffull`, though `PACK64` on 64-bit sign extensions blocks it in practice.
+
+## `ssa_opt_load_combine`
+
+- hash: d7cb05be7a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Precomputes single-def maps (`def_idx`, `param_def`) and jump-target counts (`jt_in`), scans `OR` roots from back to front via `lc_try_root`, and rebuilds SSA on changes.
+
+**Needs.**
+1. `def_idx` and `param_def` record every instruction definition (and `def_idx` only accepts `TEMP`s with a single total definition including phis).
+2. `jt_in` counts every non-fallthrough jump target (`JUMP`, `JUMPIF`, `SWITCH_TABLE`, `IJUMP`, `asm goto`) so `lc_range_ok` never merges byte loads across a join.
+3. Reverse root scan updates `c.def_idx` when a root becomes a load and skips inner `OR`s whose results were consumed, then rebuilds SSA if `changed > 0`.
+
+**Checked by.**
+1. `load_combine.c:435-446`: counts instruction defs via `irop_dest_defines_vreg`, but NOTHING checks `def_phi_block` for `TEMP`s (so a `TEMP` with 1 phi + 1 instruction def looks single-def in `c.def_idx`, though `cprop` typically renames straight-line copies before `load_combine`).
+2. `load_combine.c:423-434, 447-455`: counts `JUMP`, `JUMPIF`, and `SWITCH_TABLE`, but NOTHING scans `TCCIR_OP_IJUMP` or `TCCIR_OP_INLINE_ASM` (`asm goto`) targets (`out/lc_asm_goto.c`, `out/lc_ijump.c` did not trigger because `ssa.c` left locals as `VAR` in those functions).
+3. `load_combine.c:459-475` (`tcc_ir_ssa_opt_rebuild(ctx)`).
+
+**Tried.**  `out/lc_cover.c` (`same`, 48/68 lines); `out/lc_asm_goto.c`, `out/lc_ijump.c`, `out/lc_phi_base.c` (`same`, 55/68 lines).
+
+**Open.**  `jt_in` omits `IJUMP`/`asm goto` and `def_idx` omits `def_phi_block`; no miscompile reproducer found because `ssa.c` leaves locals unpromoted (`VAR`) in `IJUMP`/`asm goto` functions and `cprop` folds straight-line copies.

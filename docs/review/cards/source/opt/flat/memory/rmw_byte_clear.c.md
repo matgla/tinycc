@@ -146,23 +146,27 @@ one same-block `ADD #imm` away from a base register, the ADD too (the store beco
 
 - hash: c285bce7ad
 - status: draft
-- report: rmw-byte-clear-same-key-base-redefined.md, rmw-byte-clear-folds-add-of-a-load.md, arm-store-add-imm-fusion-base-param-rewritten.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: rmw-byte-clear-addrtaken-base-written-between.md, rmw-byte-clear-same-key-base-redefined.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Finds the same-block `ADD base, #imm` (offset in -255..4095) that defines the store's address so the caller can fold it into an indexed store.
+**Says.**  Checks whether `addr_op`'s vreg is defined in the same block by `ADD base, #imm` with `imm` in `[-255, 4095]` and non-lval `base` having a vreg, returning `def_idx` and `base` to fold into `STORE_INDEXED`.
+
 **Needs.**
-1. addr is an lval vreg, ADD in same block.
-2. ADD base is a register value, not a fused load.
-3. The base is unchanged between the ADD and the store.
-4. Offset fits the STRB immediate.
+1. `addr_op` is an lvalue with `addr_vr >= 0` whose defining instruction `def_idx` before `before_idx` is `TCCIR_OP_ADD` in the same block (not crossing joins/`IJUMP`/`asm goto`).
+2. `add_src1` is `IROP_TAG_VREG` (non-lval, not `STACKOFF`) and `add_src2` is a non-symbol immediate in `[-255, 4095]`.
+3. `add_src1` is not modified between `def_idx` and `before_idx`, neither by a vreg-defining instruction nor via memory/call when `add_src1` is an address-taken `PARAM`/`VAR`.
+4. `defq` has no barrel shift on `src2`.
+
 **Checked by.**
-1. lines 121-132.
-2. line 137 `irop_op_is_lval(add_src1)` is tested here; the open report lists it as missing, so it may have been added since.
-3. NOTHING.
-4. line 141.
-**Tried.**  out/a.c: base reassigned after the ADD: hit, but caused by ssa:target_gens before this pass runs (docs/bugs/arm-store-add-imm-fusion-base-param-rewritten.md), not by this function; condition 3 here stays NOTHING (the fold re-reading the base at the store is named in rmw-byte-clear-same-key-base-redefined.md, from reading). r1.c, r3.c: same, 19-21 of 24 lines (offset out of range in r1 f5).
-**Open.**  Condition 2 is checked in this tree; I did not run the old report's program.
+1. `rmw_byte_clear.c:121-133` (`ir_xform_same_block` uses `IR_LEGACY_GAP` at `xform.c:26-29`)
+2. `rmw_byte_clear.c:137-142` (`irop_has_vreg` is true for `STACKOFF` with `vreg != -1`; NOTHING for `IROP_TAG_VREG` or `!irop_is_sym(add_src2)`)
+3. NOTHING (neither vreg redefinition nor address-taken `PARAM`/`VAR` memory write between `def_idx` and `before_idx` is checked — `rmw-byte-clear-same-key-base-redefined.md` and `rmw-byte-clear-addrtaken-base-written-between.md`)
+4. NOTHING (no `tcc_ir_barrel_shift_at` check).
+
+**Tried.**  `out/test_rmw_runs_redef2.c`, `out/test_rse_rmw.c` (`hit` at `-O1`/`-O2`/`-Os` via sibling `tcc_ir_opt_rmw_byte_clear` lines 429-482: `*pp = q` overwrites address-taken `P0` between `ADD` and `STORE`, `same` with `TCC_DISABLE_PASS=ssa:rmw_byte_clear`). `out/test_rmw_clear_display.c` (19/24 lines of `rmw_byte_clear_find_foldable_add`, `same`).
+
+**Open.**  `rmw-byte-clear-addrtaken-base-written-between.md` filed; `rmw-byte-clear-same-key-base-redefined.md` is open; `IROP_TAG_VREG` / `!irop_is_sym` / `IR_LEGACY_GAP` checks remain by inspection.
 
 ## `rmw_byte_clear_vreg_used_elsewhere`
 

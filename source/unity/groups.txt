@@ -43,7 +43,7 @@ opt_flat_memory_cse: opt/flat/memory/*_cse.c opt/flat/memory/global_base_share.c
 
 # source/opt/flat/scalar
 opt_flat_scalar_const: opt/flat/scalar/const_*.c opt/flat/scalar/addrof_const_fold.c
-    opt/flat/scalar/cmp_expr_fold.c opt/flat/scalar/symref_const_prop.c
+    opt/flat/scalar/symref_const_prop.c
     opt/flat/scalar/global_init_prop.c opt/flat/scalar/stack_addr_fold.c
     opt/flat/scalar/switch_collapse.c
 opt_flat_scalar_known: opt/flat/scalar/known_bits.c opt/flat/scalar/value_tracking.c

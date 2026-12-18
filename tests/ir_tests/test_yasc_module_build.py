@@ -1,6 +1,6 @@
 """yasc modules: the export section, interfaces built on demand, cycles.
 
-docs/yasc_modules.md "The export section" and "Interfaces built on demand".
+docs/yasc/modules.md "The export section" and "Interfaces built on demand".
 A module declares its exports at the top (`export { ... }`, or `module M export
 { ... }`); the interface is complete at the end of that section, so
 -fmodule-interface reads no further, and an import below the section is the

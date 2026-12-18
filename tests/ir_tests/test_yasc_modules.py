@@ -1,6 +1,6 @@
 """yasc modules, step 1: `module NAME;`, `export`, private-by-default linkage.
 
-docs/yasc_modules.md has the design.  A module unit's file-scope declarations
+docs/yasc/modules.md has the design.  A module unit's file-scope declarations
 get internal linkage unless they say `export`; exported names keep their plain
 C symbol names.  `module`, `import` and `export` are keywords only where a
 file-scope declaration starts, so ordinary C uses of the words still compile.
@@ -675,7 +675,7 @@ include $(SRCS:.c=.mdep)
 
 @pytest.mark.skipif(shutil.which("make") is None or shutil.which("awk") is None, reason="needs make and awk")
 def test_module_deps_orders_a_parallel_make(tmp_path):
-    """The recipe in docs/yasc_modules.md: modules build before their importers,
+    """The recipe in docs/yasc/modules.md: modules build before their importers,
     a body edit rebuilds one object, a signature edit its importers too."""
     import os
     import time
@@ -1315,7 +1315,7 @@ def test_namespace_module_deps(tmp_path):
     assert _deps(tmp_path, "a") == "module app\nimport lib.geom\nimport shapes\nimport x\nimport y\n"
 
 
-# `import M: x, y;`: a narrower * (docs/yasc_modules.md, "Namespaces")
+# `import M: x, y;`: a narrower * (docs/yasc/modules.md, "Namespaces")
 
 
 def test_import_only_plain_and_qualified(tmp_path):
@@ -1374,7 +1374,7 @@ def test_import_only_with_a_wider_import(tmp_path):
             "int f(void) { return same(); }\n"))
 
 
-# `module NAME;`: the compiler names its C header (docs/yasc_modules.md,
+# `module NAME;`: the compiler names its C header (docs/yasc/modules.md,
 # "C code calling a module")
 
 
@@ -1433,7 +1433,7 @@ def test_module_header_private_is_the_default(tmp_path):
 
 
 # `export public { ... }` + `export private { ... }`: two C headers, the
-# internal one including the installed one (docs/yasc_modules.md)
+# internal one including the installed one (docs/yasc/modules.md)
 def test_module_two_export_blocks(tmp_path):
     inc = tmp_path / "inc"
     _ok(_cc(tmp_path, "q", "module q.r export public {\n  int qf(void);\n}\n\nint qf(void) { return 1; }\n",

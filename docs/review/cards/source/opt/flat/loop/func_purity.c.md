@@ -199,3 +199,31 @@
 **Tried.**  Program b-series and c1 read globals through folded operands: functions were not treated as CONST.
 
 **Open.**  Operands with llocal set but a pointer slot (read of *slot) count as frame; not tested separately.
+
+## `tcc_ir_get_func_purity`
+
+- hash: c4dd0e7ced
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns `TCC_FUNC_PURITY_{UNKNOWN,IMPURE,PURE,CONST}` for `sym` from its function type, `pure_func_table`, AEABI helper table, `noreturn`/`const`/`pure` attributes, and the TU's inferred-purity cache.
+
+**Needs.**
+1. `sym` is non-NULL and actually a function symbol (`(sym->type.t & VT_BTYPE) == VT_FUNC`), and `func_name` is valid without buffer aliasing.
+2. `pure_func_table` and `tcc_ir_is_pure_aeabi` are consulted only when `sym` truly refers to the library/runtime function (`ir_opt_sym_is_library_helper`), not a user `static`/`inline` function of the same name or an `asm`-labeled alias to an impure symbol.
+3. `noreturn` functions return `IMPURE` even if marked `pure`/`const` or present in a table.
+4. Both `sym->f` and `sym->type.ref->f` are checked for `func_pure`, `func_const`, `func_noreturn`.
+5. Inferred purity cache entries (`func_cache_token(sym)`) do not collide across distinct functions (e.g. GNU nested functions) and accurately reflect side effects (`volatile`, stores, calls, `weak`, `asm`, nonlocal control).
+
+**Checked by.**
+1. Lines 376-385 (`!sym`, `(sym->type.t & VT_BTYPE) != VT_FUNC`, `!func_name`).
+2. Lines 403, 418 (`ir_opt_sym_is_library_helper(sym)` checks `VT_STATIC|VT_INLINE` and `SHN_UNDEF` / non-`__` name); NOTHING checks `sym->asm_label` on a library declaration, and math functions in `pure_func_table` (`sqrt`, `log`, etc.) are marked `CONST` ignoring `errno` writes on domain error.
+3. Line 425 (`if (func_noreturn) return TCC_FUNC_PURITY_IMPURE;`), EXCEPT lines 404-422 return before line 425 if a library/AEABI entry matches.
+4. Lines 388-397.
+5. Line 446 (`func_cache_token(sym)` returns `0` for `nested_func`); `tcc_ir_infer_func_purity` checks `weak`, `IR_HZ_VOLATILE`, non-stack stores/reads, calls, inline asm, chain, setjmp/longjmp, block copy, VLA, return address, `ijump`.
+
+**Tried.**  `out/p06_purity_infer_and_attrs.c` (`same`, 29/33 lines), `out/p23_purity_and_unroll_cov.c` (`same`), `out/p11_fph_restrict_and_writes.c` (`27/33` lines).
+
+**Open.**  Lines 377, 385, 410, 433 did not execute in the judged tests (`abs` was lowered in frontend, `c_fn` inlined or checked via cache); math-`errno` (`sqrt(-1.0)`) could not be tested with `<errno.h>` under `judge` (forbidden header).

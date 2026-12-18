@@ -1,4 +1,4 @@
-/* @src() and yasc default arguments (docs/yasc_default_args.md):
+/* @src() and yasc default arguments (docs/yasc/default_args.md):
  * @src() as a default is the caller's location, made at each call; other
  * defaults are constants fixed where they are written.  A yasc_src is two
  * words (the function's header, the line); the header's names are

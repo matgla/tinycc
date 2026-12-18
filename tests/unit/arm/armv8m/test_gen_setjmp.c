@@ -459,9 +459,10 @@ UT_TEST(test_builtin_apply_args_offset_zero_emits_mov_from_sp)
 
 /* ------------------------------------------------------------------ builtin_apply */
 
-/* builtin_apply(fn, args, dest): args and fn both simple REG operands not
- * in the clobbered set (R0-R3, IP), so no relocation-to-safe-scratch step
- * is needed; fn != R_IP so an explicit MOV IP,fn is required.
+/* builtin_apply(fn, args, dest) under soft/softfp ABI (no VFP arg regs):
+ * args and fn both simple REG operands not in the clobbered set (R0-R3, IP),
+ * so no relocation-to-safe-scratch step is needed; fn != R_IP so an explicit
+ * MOV IP,fn is required.
  * Sequence (fn=R5, args=R6, dest=R2):
  *   MOV   IP, R5                 (fn -> IP)
  *   LDR   R0, [R6, #4]
@@ -474,6 +475,7 @@ UT_TEST(test_builtin_apply_args_offset_zero_emits_mov_from_sp)
 UT_TEST(test_builtin_apply_fn_args_regs_not_clobbered_emits_expected_sequence)
 {
   setup_gen();
+  tcc_state->float_abi = ARM_SOFTFP_FLOAT;
 
   tcc_gen_machine_builtin_apply_mop(mop_reg(R5, IROP_BTYPE_INT32), mop_reg(R6, IROP_BTYPE_INT32),
                                     mop_reg(R2, IROP_BTYPE_INT32));
@@ -496,6 +498,7 @@ UT_TEST(test_builtin_apply_fn_args_regs_not_clobbered_emits_expected_sequence)
 UT_TEST(test_builtin_apply_fn_already_in_ip_skips_extra_mov)
 {
   setup_gen();
+  tcc_state->float_abi = ARM_SOFTFP_FLOAT;
 
   tcc_gen_machine_builtin_apply_mop(mop_reg(R_IP, IROP_BTYPE_INT32), mop_reg(R6, IROP_BTYPE_INT32),
                                     mop_reg(R0, IROP_BTYPE_INT32));
@@ -518,6 +521,7 @@ UT_TEST(test_builtin_apply_fn_already_in_ip_skips_extra_mov)
 UT_TEST(test_builtin_apply_dest_already_r0_skips_extra_mov)
 {
   setup_gen();
+  tcc_state->float_abi = ARM_SOFTFP_FLOAT;
 
   tcc_gen_machine_builtin_apply_mop(mop_reg(R5, IROP_BTYPE_INT32), mop_reg(R6, IROP_BTYPE_INT32),
                                     mop_reg(R0, IROP_BTYPE_INT32));
@@ -551,6 +555,7 @@ UT_TEST(test_builtin_apply_dest_already_r0_skips_extra_mov)
 UT_TEST(test_builtin_apply_args_in_clobbered_reg_relocates_to_safe_scratch)
 {
   setup_gen();
+  tcc_state->float_abi = ARM_SOFTFP_FLOAT;
 
   tcc_gen_machine_builtin_apply_mop(mop_reg(R5, IROP_BTYPE_INT32), mop_reg(R1, IROP_BTYPE_INT32),
                                     mop_reg(R2, IROP_BTYPE_INT32));

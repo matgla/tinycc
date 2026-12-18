@@ -2,7 +2,7 @@
 
 ## `try_unroll_loop_ivs`
 
-- hash: 25b901300b
+- hash: 35cbe44f2b
 - status: draft
 - report: none
 - by: claude-sonnet-5-5, 2026-12-03
@@ -182,3 +182,21 @@
 **Tried.** The judged shift and table programs exercised the successful delegation; `out/preloop_user_guard.c` judged `hit` in the delegated rewrite. Listed open-report reproducers were not rerun.
 
 **Open.** The new pre-loop-guard bug is in the delegated path. The listed final-counter and pointer-write reports also remain open in the callee/IV analysis rather than in this wrapper itself.
+
+## `unroll_residual_insns`
+
+- hash: 5e1b67581b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial cost-model heuristic: estimates how many body instructions remain non-constant once `iv_vr` becomes immediate and sets `*table_loads` to hint post-unroll propagation; overestimating or declining unrolling is always safe.
+
+**Needs.**  None beyond the types (gates only the `UNROLL_MAX_TOTAL_MEM_INSNS` profitability cap and the optional `ssa:unroll_cascade` rerun).
+
+**Checked by.**  `loop_unroll.c`: lines 34-105 (`UNROLL_MAX_FOLD` bounds `fold_vr`/`fold_tab`; `try_unroll_loop_ivs` enforces `UNROLL_MAX_RAW_MEM_INSNS` independently at line 285).
+
+**Tried.**  Not required for trivial heuristic; exercised by `p12_unroll_table_loads.c` and `p28_unroll_table_const.c` (45/48 lines ran, `same`).
+
+**Open.**  Nothing.

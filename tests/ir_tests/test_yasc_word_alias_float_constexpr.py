@@ -10,7 +10,7 @@
   the alias converts the arguments of an undeclared builtin to its parameter
   types, as a call would.  The C header writes the casts.
 
-docs/yasc_modules.md, "Constants" and "Aliases".
+docs/yasc/modules.md, "Constants" and "Aliases".
 """
 
 import shutil

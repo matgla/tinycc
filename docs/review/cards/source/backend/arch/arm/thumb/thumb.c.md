@@ -484,3 +484,27 @@
 - the judge: m1-m3.c in out/ (`#pragma comment(option, "-march=...")`) ran only 14 of 41 lines (lines 124, 151, 156-183 not): "missed" in effect. They prove nothing.
 
 **Open.**  The whole extension loop (156-183) cannot be reached through the judge, so it was only checked by hand with direct armv8m-tcc runs, which show no miscompile, only the v6-M/v8-M.base codegen gaps above (reported) and `+dsp` on t32-less profiles. Weak: the code hardly ran under the judge.
+
+## `thop_emit_error_in`
+
+- hash: f4d276b26e
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Logs diagnostic reasons why `thop_emit_in` found no matching variant and returns `{.size = 0, .opcode = 0}`.
+
+**Needs.**
+1. `table[0..n-1].shape` are valid indices into `shapes` (`< THOP_SHAPE_COUNT`).
+2. `name` is non-NULL if any candidate variant fails the target feature subset check (`has_feat_mismatch`).
+3. Always returns `{.size = 0, .opcode = 0}` so callers see a failed match.
+
+**Checked by.**
+1. `thumb.c:841-843` (`thop_emit_table` stops at `THOP_SHAPE_END`) and `thop_shapes_def.h` table definitions.
+2. NOTHING inside `thop_emit_error_in` (line 291 passes `name` directly to `%s` in `fprintf`, unlike `thop_emit_in` which guards `name ? name : "?unknown?"`; relies on `TH_TABLE` string literals).
+3. `thumb.c:365`.
+
+**Tried.**  `out/vcvt_sp.c` (`same`, 28 of 37 lines ran) and `out/outline_cases.c` (`same`, 28 of 37 lines ran).
+
+**Open.**  Nothing.

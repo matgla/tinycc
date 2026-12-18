@@ -3,7 +3,7 @@
 **Status:** open · **Severity:** correctness (valid program refused) · **Found:** 2026-12-10 (Sonnet review of `yasc_errunion_discarded`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
-`r = v;` with `r` of type `!int` is documented as allowed (docs/plans/yasc_errors.md: "An error union can only be used by try, catch, return, assignment and initialization of the same type"), and `yasc_verify_errors_assign` converts the value. But an expression statement whose top is that assignment keeps the union type, and the statement-end discard check refuses it. Initialization (`!int r = 1;`) works, assignment does not, for locals and globals.
+`r = v;` with `r` of type `!int` is documented as allowed (docs/yasc/errors.md: "An error union can only be used by try, catch, return, assignment and initialization of the same type"), and `yasc_verify_errors_assign` converts the value. But an expression statement whose top is that assignment keeps the union type, and the statement-end discard check refuses it. Initialization (`!int r = 1;`) works, assignment does not, for locals and globals.
 
 ## Reproducer
 out/asg2.c (`#pragma yasc`, expected output `9`):
@@ -20,7 +20,7 @@ int main(void) { printf("%d\n", f(9)); return 0; }
 ```
 | | result |
 |---|---|
-| stated output (docs/plans/yasc_errors.md allows assignment) | `9` |
+| stated output (docs/yasc/errors.md allows assignment) | `9` |
 | tcc -O0, -O1, -O2, -Os | `asg2.c:7: error: an error union is discarded: use try or catch` |
 
 Judge verdict `error` (tcc -O0); the other levels checked with armv8m-tcc -c (same error). Same for a global

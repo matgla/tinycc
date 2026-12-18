@@ -55,44 +55,27 @@ constant string, or a call to a `__tcc_*` helper.
 
 ## `gen_inline_abs_from_vtop`
 
-- hash: c7d9a53b3b
+- hash: 85b58c3b64
 - status: draft
-- report: abs-builtin-argument-not-converted.md, abs-builtin-bitfield-operand-not-extracted.md, abs-builtin-unsigned-constant-loses-long.md, abs-builtin-volatile-operand-read-twice.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: abs-builtin-volatile-operand-read-twice.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.** Replaces the value on top of the stack by its absolute value: folded if constant, a helper call if 64-bit or unsigned, else `(x ^ (x>>31)) - (x>>31)`.
+**Says.**  Replaces `vtop` with its signed or unsigned absolute value (constant-folded for `VT_CONST`, `__tcc_*absu` helper call for 64-bit or unsigned runtime operands, or `(x ^ (x >> 31)) - (x >> 31)` for 32-bit signed runtime operands).
 
 **Needs.**
-1. The operand has the builtin's parameter type (width, signedness, integer class).
-2. `shift_amount` matches that type.
-3. The result type is the builtin's return type, the same on the folded and run-time paths.
-4. An operand passed to a helper is a plain value (bit-field extracted).
-5. The operand is read exactly once (volatile).
-6. A pending compare/jump operand is materialised before it is duplicated or passed.
-7. Folding applies only to a true constant, not a symbol address or lvalue.
-8. Folding wraps at the minimum value.
-9. Values live across the helper call, including address-taken ones, stay correct.
+1. Operand on `vtop` is already converted to the builtin's parameter type (signed when `!is_unsigned`, correct 32/64 width), and is not a pending `VT_CMP`/`VT_JMP` or `VT_BITFIELD` on the 32-bit signed path.
+2. Runtime 32-bit signed operand is not a `volatile` lvalue (else `vdup()` reads it twice).
+3. `VT_CONST` result keeps the builtin's return signedness and `VT_LONG` flag (`VT_UNSIGNED` cleared when `!is_unsigned`).
 
 **Checked by.**
-1. Builtin path: NOTHING. Library path: string.c builtin_abs_decl_matches (declaration only; the conversion of saved args was not read).
-2. primary.c:597 and string.c:423, from the argument's type, so only as good as 1.
-3. NOTHING (lines 302, 338, 380).
-4. NOTHING.
-5. NOTHING (line 399 duplicates the lvalue, so it is loaded twice).
-6. primary.c:595 for VT_CMP; library path not read.
-7. string.c:286.
-8. string.c:293, 298 unsigned negation; 309, 314 negate signed (UB in the compiler itself, worked in practice).
-9. IR call handling; no line here.
+1. `primary.c:634-641` casts to `get_builtin_abs_param_type`; `string.c:368, 416` call `gv(RC_INT)` for `VT_BITFIELD` on the 64-bit and unsigned paths; `try_inline_builtin_call` relies on `gfunc_param_typed` (NOTHING if `FUNC_OLD`).
+2. NOTHING (`string.c:445`: `vdup()` duplicates `vtop` directly — open report `abs-builtin-volatile-operand-read-twice.md`).
+3. `string.c:335` sets `VT_UNSIGNED` when `is_unsigned`; when `!is_unsigned`, `string.c:340-349` leaves `vtop->type.t` unchanged (would retain `VT_UNSIGNED` if fed an unsigned `VT_CONST` via `FUNC_OLD`).
 
-**Tried.**
-- 1: o0 at every level (llabs_int, uabs_narrow, const_float). 4 also misc.c line 3. 3: o0 (const_type). 4: o0 (bf64, bfu).
-- 5: `armv8m-tcc -O1` on `__builtin_labs(*volatile_p)` emits two `ldr` (out/vol.c; the judge rejects it, no main). Real defect, shown by disassembly: report abs-builtin-volatile-operand-read-twice.md.
-- 6: `abs(c > 3)`, `abs(c && *p)`, `__builtin_labs(a && b)`: output matched in misc.c apart from the bit-field line.
-- 8: static initialisers, case labels, `ullabs(LLONG_MIN)`: same (consts.c).
-- 9: address-taken parameters, global changed by a call, nested llabs: same (press.c).
+**Tried.**  `out/t15_abs_uabs_cov.c` (77/80 lines, signed & unsigned 32/64-bit constants including `INT_MIN`/`LLONG_MIN`, runtime, bit-fields, `VT_CMP`/`VT_JMP`, `same`).
 
-**Open.** `__builtin_abs` (primary.c:557, a separate copy) was not run. The nocode_wanted path was only lightly exercised (sizeof, `if (0)`).
+**Open.**  Behavior when reached via `FUNC_OLD` (`int abs();`) with an `unsigned` argument is unjudged due to C23 hosts rejecting `int abs();` with arguments.
 
 ## `is_zero_length_builtin_compare`
 
@@ -282,26 +265,88 @@ constant string, or a call to a `__tcc_*` helper.
 
 - hash: 8b0cb2c94c
 - status: draft
-- report: abs-builtin-argument-not-converted.md, abs-builtin-bitfield-operand-not-extracted.md, abs-builtin-volatile-operand-read-twice.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Pushes an inline abs of args[0] onto the value stack for abs-family builtins; returns 1 if done.
+**Says.**  Checks that `nb_args == 1` and `func_name` is an abs-family name, derives `shift_amount` from `args[0].type`, pushes `args[0]`, and invokes `gen_inline_abs_from_vtop`.
 
 **Needs.**
-1. exactly one argument
-2. the argument is converted to the parameter type
-3. argument without side effects / evaluated once
-4. bit-field operands extracted
-5. width chosen from the argument type (63 for long long)
+1. Caller already verified `builtin_abs_decl_matches(call_func_sym, func_name)` and rolled back `FUNCPARAMVAL` ops.
+2. `args[0]` was already converted to the expected parameter type (so `bt == VT_LLONG` and signedness match the builtin, not just whatever argument type was passed under `FUNC_OLD`).
 
 **Checked by.**
-1. line 416
-2. NOTHING
-3. NOTHING
-4. NOTHING
-5. line 422-423 (uses the unconverted arg type)
+1. `call.c:2293-2297`.
+2. `call.c:2042, 2204` (`gfunc_param_typed`) converts only when prototyped (`func_type != FUNC_OLD`); NOTHING in `try_inline_builtin_call` (`string.c:468-473`) converts `args[0]` to `get_builtin_abs_param_type`.
 
-**Tried.**  2-4: open reports cover them; not reproduced as instructed. Constant labs/llabs/abs in a2.c agree.
+**Tried.**  `out/t03_abs_calls.c` (8/10 lines, `same`) and `out/t15_abs_uabs_cov.c` (8/10 lines, `same`).
 
-**Open.**  Item 5 follows from 2: a differently typed argument picks the width of the argument rather than of the parameter.
+**Open.**  `FUNC_OLD` (`int abs();` with `unsigned int` arg) rejected by C23 host `gcc` (`out/t05_abs_old_unsigned.c`).
+
+## `try_get_constant_string`
+
+- hash: 4451bf5de2
+- status: draft
+- report: string-fold-reads-unrelocated-const-bytes.md, strlen-fold-result-type-int.md, yasc-static-slice-nul-string-length-includes-terminator.md, strcpy-block-copy-unaligned-source-symbol.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Extracts a pointer to a NUL-terminated compile-time constant string in a read-only data section from `sv` and sets `*out_len`, or returns NULL.
+
+**Needs.**
+1. `sv` is a `VT_CONST | VT_SYM` address (and if `VT_LVAL`, must be `VT_ARRAY`, not a pointer object).
+2. `sv->sym` is defined (not tentative, not `SHN_UNDEF`, not `STT_FUNC`), in a non-writable section (`!(sec->sh_flags & SHF_WRITE)`), with `esym->st_size > 0`.
+3. `offset_in_sym = (addr_t)sv->c.i < esym->st_size`, `offset = esym->st_value + sv->c.i < sec->data_offset`, and a `'\0'` exists within `min(esym->st_size - offset_in_sym, sec->data_offset - offset)`.
+4. No relocation (`sec->reloc`) overlaps the read bytes, and the symbol cannot be overridden (`STB_WEAK`) or have `volatile` bytes.
+
+**Checked by.**
+1. `string.c:41-47`.
+2. `string.c:48-68`.
+3. `string.c:70-87`.
+4. NOTHING for `sec->reloc` (open report `string-fold-reads-unrelocated-const-bytes.md`), `STB_WEAK`, or `VT_VOLATILE`.
+
+**Tried.**  `out/t04_str_const.c` (27/38 lines, `strlen`, `strcmp`, `strncmp`, `memcmp`, `memchr`, mutable array, `same`) and `out/t13_str_edge.c` (29/38 lines, `const char *`, `const volatile`, unterminated array, out-of-bounds offset, function pointer, `same`).
+
+**Open.**  `STB_WEAK` cross-TU override cannot be tested in single-file judge mode; `sec->reloc` gap is covered by `string-fold-reads-unrelocated-const-bytes.md`.
+
+## `get_builtin_abs_param_type`
+
+- hash: e957de1724
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial: maps an abs-family builtin token (`TOK_builtin_{u,}{,l,ll,imax,umax}abs`) to its declared parameter `CType` (`VT_INT`, `BUILTIN_ABS_LONG`, `VT_LLONG`, `BUILTIN_ABS_INTMAX`), returning 0 for other tokens.
+
+**Needs.**  none beyond the types.
+
+**Checked by.**  `string.c:211-235` (pure switch; `BUILTIN_ABS_LONG` and `BUILTIN_ABS_INTMAX` at `string.c:203, 205` match ILP32/LP64).
+
+**Tried.**  `out/t15_abs_uabs_cov.c` (12/17 lines via `__builtin_abs`, `__builtin_labs`, `__builtin_llabs`, `same`).
+
+**Open.**  nothing.
+
+## `builtin_abs_decl_matches`
+
+- hash: 6477e9b976
+- status: draft
+- report: builtin-abs-decl-matches-ignores-complex-bitint.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if a call to `func_sym` named `func_name` matches one of the 8 abs-family library signatures and may be inlined.
+
+**Needs.**
+1. `func_sym`, `func_sym->type.ref`, and `func_name` are valid (returning 1 when NULL is only safe if callers guard).
+2. The function is neither `static` nor `inline`, and has no conflicting `asm_label`.
+3. Return type and single parameter type match the exact plain integer type (not `_Complex`, `VT_VECTOR`, `_BitInt`, or `enum`), and unprototyped `FUNC_OLD` is not accepted without argument conversion.
+
+**Checked by.**
+1. `string.c:245-246` returns 1 when NULL; `call.c:2293` only calls when `func_name != NULL`, though `call_func_sym` could theoretically be NULL if `call_name_tok` came elsewhere.
+2. `string.c:248-249` checks `VT_STATIC | VT_INLINE`; NOTHING checks `func_sym->asm_label`.
+3. `string.c:296, 306` mask only `(VT_BTYPE | VT_LONG | VT_UNSIGNED)`, ignoring `VT_COMPLEX`, `VT_VECTOR`, `VT_BITINT`, `VT_ENUM` (new bug `builtin-abs-decl-matches-ignores-complex-bitint.md`). `string.c:299-300` unconditionally returns 1 for `FUNC_OLD`.
+
+**Tried.**  `out/t07a_uabs_complex_ret.c` (`o0`: `705` vs `5`), `out/t07b_uabs_complex_param.c` (`o0`: `7` vs `2149584840`), `out/t12_uabs_bitint.c` (`o0`: `40095` vs `40005`), `out/t12b_uabs_bitint_param.c` (`o0`: `40` vs `10`); `out/t06_abs_asmlabel.c` and `out/t07d_uabs_asmlabel.c` (`unclean`: hosts disagreed between clang and gcc); `out/t05_abs_old_unsigned.c` (`rejected` by gcc in C23 mode).
+
+**Open.**  `FUNC_OLD` (`int abs();` with `unsigned int` arg) and `asm_label` on `abs`/`uabs` could not be judged cleanly because GCC 15 defaults to C23 (`int abs()` means `(void)`) and folds `abs`/`uabs` despite `__asm__`.

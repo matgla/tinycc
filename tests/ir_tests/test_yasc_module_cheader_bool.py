@@ -1,6 +1,6 @@
 """yasc modules: `bool` in a module's C header.
 
-docs/yasc_modules.md "The C header".  yasc has `bool`, `true` and `false`
+docs/yasc/modules.md "The C header".  yasc has `bool`, `true` and `false`
 as words; C before C23 has them from <stdbool.h>.  A C header that uses them
 includes <stdbool.h> itself, once, so it compiles alone as C11.
 """

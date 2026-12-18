@@ -604,3 +604,53 @@
 **Tried.**  Read; trivial dispatch. Early `return -1` on typesig/taint errors skips bench accounting only.
 
 **Open.**  nothing
+
+## `tcc_output_elf`
+
+- hash: e2a4cca906
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Writes the ELF header (including entry point and ARM EABI float flags), program headers, section headers, and section data (spilled, lazy-streamed, or in-memory) with alignment padding to `f`, returning 0 on success or -1 on error.
+
+**Needs.**
+1. For non-`TCC_OUTPUT_OBJ`, `e_entry` resolves `elf_entryname` or `_start` (erroring if missing in `TCC_OUTPUT_EXE`), and `s1->nb_errors` from earlier passes (such as `relocate_sections`) aborts with `-1`.
+2. `s1->symtab` is sorted (`STB_LOCAL` before globals) prior to writing, and `.shstrtab` sits at section index `shnum - 1`.
+3. Non-`SHT_NOBITS` sections are padded to `s->sh_offset` and write `s->sh_size` bytes via spill file, lazy streaming, or `s->data` (`s->sh_size <= s->data_allocated`).
+4. ARM `e_flags` encodes `EF_ARM_EABI_VER5` and `EF_ARM_VFP_FLOAT` vs `EF_ARM_SOFT_FLOAT` matching `s1->float_abi`.
+
+**Checked by.**
+1. `source/obj/tccelf_output.c:67-85`.
+2. `source/obj/tccelf_output.c:87, 95` (and `sort_sections` in `source/obj/tccelf_layout.c:448-453`).
+3. `source/obj/tccelf_output.c:131-166`.
+4. `source/obj/tccelf_output.c:57-59`.
+
+**Tried.** `out/hello.c` (`same`), `out/test_debug.c` (`// flags: -g`, `same`, 73 of 80 lines including `section_write_streaming`), `out/test_attrs_ctors.c` (`// float-abi: hard`, `same`).
+
+**Open.** `TCC_OUTPUT_DYN` (74), `elf_entryname` (78), `e_shoff` header padding (104-105), and `section_spill_write < 0` (148) not reached under `judge`.
+
+## `create_arm_attribute_section`
+
+- hash: 102b74fa18
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Creates the `.ARM.attributes` (`SHT_ARM_ATTRIBUTES`) section encoding ARMv8-M CPU, ISA, FPU, hard-FP, VFP-args, and ABI attributes from `arm_get_eabi_attrs`.
+
+**Needs.**
+1. `a.cpu_name` and all attribute pairs fit within `body[96]`, and all attribute tags and integer values are `< 128` (single-byte ULEB128).
+2. `sub_len` (`1 + 4 + n`) and `vendor_len` (`4 + 6 + sub_len`) match the `1 + vendor_len` bytes allocated and written to `.ARM.attributes`.
+3. `Tag_FP_arch`, `Tag_ABI_HardFP_use`, and `Tag_ABI_VFP_args` are emitted iff nonzero.
+
+**Checked by.**
+1. `source/backend/arch/arm/thumb/arm-thumb-gen.c:3421-3464` and `source/obj/tccelf_output.c:310-357`.
+2. `source/obj/tccelf_output.c:359-374`.
+3. `source/obj/tccelf_output.c:324-328, 344-353`.
+
+**Tried.** `out/hello.c` (50 of 56 lines, soft float) and `out/test_attrs_ctors.c` (`// float-abi: hard`, 56 of 56 lines) — both `same`.
+
+**Open.** Nothing.

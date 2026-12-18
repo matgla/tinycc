@@ -3015,16 +3015,16 @@ def test_regpair_static_return_alias_keeps_aapcs(opt):
     assert any(m.startswith("str") for m, _ in body), body
 
 
-def _compile_regpair_src(src, opt, disable=None):
+def _compile_regpair_src(src, opt, disable=None, extra=()):
     """Compile the C text SRC (soft float); returns (returncode, stderr, obj)."""
     import os
 
-    tag = hashlib.sha1(f"{opt}|{disable}|{src}".encode()).hexdigest()[:8]
+    tag = hashlib.sha1(f"{opt}|{disable}|{extra}|{src}".encode()).hexdigest()[:8]
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     c = BUILD_DIR / f"regpair_src.{tag}.c"
     obj = BUILD_DIR / f"regpair_src.{tag}.o"
     c.write_text(src)
-    cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-c", str(c), "-o", str(obj)]
+    cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", *extra, "-c", str(c), "-o", str(obj)]
     env = dict(os.environ)
     env.pop("TCC_DISABLE_PASS", None)
     if disable:
@@ -3363,7 +3363,9 @@ def test_alwinl_body_only_for_decayed_designators(opt):
            "static inline __attribute__((always_inline)) int decayed(int x) { return x + 5; }\n"
            "int use(int v) { return only_called(v); }\n"
            "int (*get(void))(int) { return decayed; }\n")
-    rc, err, obj = _compile_regpair_src(src, opt)
+    rc, err, obj = _compile_regpair_src(
+        src, opt, extra=("-fno-pic", "-mno-sb-relative-got", "-fno-module-local-calls")
+    )
     assert rc == 0, err
     syms = _elf_funcs(obj)
     assert "decayed" in syms, syms
@@ -3411,3 +3413,24 @@ def test_slot_fold_survives_param_read(opt):
     funcs = _disassemble(_compile("slot_fold_param_read", [opt]))
     text = " | ".join(f"{m} {a}" for m, a in funcs["pick"])
     assert not _count_mnem_regex(funcs["pick"], r"^strb"), text
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_vector_stores_fold_to_direct_sp(opt):
+    """Vector element stores into an anonymous TEMP_LOCAL buffer run in
+    ssa:stack_deref_fold (SM_BOTH even when the function has no promotable
+    scalar VARs) and fold into direct `[sp, #imm]` stores without `add r, sp`."""
+    ones = ", ".join(["1"] * 32)
+    src = (f"typedef int v32 __attribute__((vector_size(128)));\n"
+           f"void vec_not_and(v32 *p) {{\n"
+           f"  *p = (~*p) & ((v32){{ {ones} }});\n"
+           f"}}\n")
+    rc, err, obj = _compile_regpair_src(
+        src, opt, extra=("-fno-pic", "-mno-sb-relative-got", "-fno-module-local-calls")
+    )
+    assert rc == 0, err
+    fn = _disassemble(obj)["vec_not_and"]
+    sp_stores = [o for m, o in fn if m.startswith("str") and "[sp" in o]
+    sp_adds = [o for m, o in fn if m.startswith("add") and ", sp," in o]
+    assert len(sp_stores) == 32, fn
+    assert not sp_adds, f"{opt}: un-folded SP base add remains: {sp_adds}"

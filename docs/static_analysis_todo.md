@@ -60,7 +60,7 @@ Rules for every item:
   it with `#pragma tcc c_begin` / `c_end`).  Tests: test_yasc_include_path.py,
   test_yasc_c_macros.py.
 - [x] A pointer declared in regular C is `unchecked` from yasc code
-  (`YASC_UNCHECKED`, docs/yasc_modules.md "Legacy C"): it converts to and from
+  (`YASC_UNCHECKED`, docs/yasc/modules.md "Legacy C"): it converts to and from
   owned and view pointers silently.  GCC attributes refine it (`malloc`,
   `malloc(dealloc, n)`, `nonnull`, `returns_nonnull`).  The "Next" section
   below replaces the silent conversion with `unsafe`.

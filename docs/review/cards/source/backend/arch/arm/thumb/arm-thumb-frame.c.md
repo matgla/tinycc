@@ -533,3 +533,29 @@
 - Register-pair allocation for condition 3 was not attacked with high register pressure.
 - Condition 9 was not tried.
 - Hard-float `_Complex double` with `src.is_complex` and a non-lowered caller was not found.
+
+## `tcc_gen_machine_lea_mop`
+
+- hash: 163976611f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Computes the effective address of `src` (`PARAM_STACK`, `CHAIN_REL`, `FRAME_ADDR`, `SYMBOL`, or fallback) into `dest`.
+
+**Needs.**
+1. Direct `dest_reg` optimization only triggers when `dest` is a non-deref `REG` and does not collide with `CHAIN_REL` `base`.
+2. `CHAIN_REL` handles `off == 0`, small `add`/`sub` immediates, and large offsets without clobbering `r` or `base`, and restores `chain_scratch`.
+3. `dest` is never `MACH_OP_REG` with `needs_deref` (else `excl = 0` at lines 1086/1137/1145 could clobber `dest`'s base register before `mach_writeback_dest`).
+4. `src` is never `MACH_OP_SYMBOL` or `REG` with `needs_deref == true` (else `mach_ensure_in_reg` dereferences instead of returning the address).
+
+**Checked by.**
+1. `arm-thumb-frame.c:1077-1079, 1098-1101`.
+2. `arm-thumb-frame.c:1093-1133`.
+3. NOTHING in `tcc_gen_machine_lea_mop` (relies on `TCCIR_OP_LEA` dest never being an lvalue).
+4. NOTHING in `tcc_gen_machine_lea_mop` (relies on `TCCIR_OP_LEA` src1 never having `is_lval == 1`).
+
+**Tried.**  `out/nested_tramp_chain.c` (35/53 lines), `out/lea_writeback_pld.c`, `out/writeback_kinds.c` (`same`).
+
+**Open.**  `CHAIN_REL` `off == 0` (1106) and `SYMBOL` `!needs_deref` when `dest` is spilled or non-reg (`1145-1152`) were not hit at `-O2`.

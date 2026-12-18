@@ -2,10 +2,10 @@
 
 ## `ra_coalesce_graph`
 
-- hash: d8aff173c3
+- hash: f5151e36de
 - status: draft
 - report: none
-- by: claude-sonnet-5-5, 2026-12-03
+- by: claude-sonnet-5-5, 2026-12-03; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Builds a per-def interference graph over the vregs that are copy-related (ASSIGN `d <- s`, and `d <- s +/- imm`
@@ -704,45 +704,29 @@ Conditions 3 and 7 were not attacked. Line 398 never ran in the judged programs.
 
 ## `ra_emit_phi_copy`
 
-- hash: 453761efe7
+- hash: b62b738499
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Appends `ASSIGN dest_vreg <- src_vreg`, both plain register operands of `copy->btype`, to the rebuilt stream (and, if given `records`, notes the source and index).
+**Says.**  Emits a `TCCIR_OP_ASSIGN` instruction (`dest_vreg <- src_vreg` with `btype = copy->btype` and a fresh `orig_index`) into `RAPhiOut`, optionally appending a `RAPhiCopyRecord`.
 
 **Needs.**
-1. Both operands name exactly the copy's vregs, with no lval, local or immediate meaning.
-2. `btype` is wide enough and of the right class for every bit of the value on this edge.
-3. Dropping `is_unsigned` does not change how a narrow value is moved, spilled or reloaded.
-4. Dropping `is_complex` (and a STRUCT's ctype index, left 0) loses nothing: no complex or aggregate value reaches a phi.
-5. The two pool slots are free, inside the capacity, and not handed out again; `operand_base` can hold the index.
-6. The instruction slot is inside the array and every field of the quad that matters is set or zero.
-7. When used post-RA, every emitted copy is recorded with its final index (none lost to the limit of 512).
+1. `copy->btype` (with `is_complex == 0`, `is_unsigned == 0`) accurately describes the copy width and register class (no `_Complex` phi whose `is_complex` flag would be dropped, turning a 64/128-bit copy into 32 bits).
+2. `RAPhiOut` buffers (`out->instrs` and `ir->iroperand_pool`) have enough capacity or reallocate safely without holding stale pointers across `ra_phi_out_pool` / `ra_phi_out_instr`.
+3. `q->orig_index` is fresh (not 0) so `orig_index`-keyed side tables (`zero_half64`, `shift64_dead_half`, `bfi_params`) do not apply instruction 0's annotations to the phi copy.
+4. `records[*record_count].new_instr_idx` records the index of the emitted `ASSIGN` before `out->wp` advances, and `*record_count < RA_MAX_PHI_COPY_RECORDS`.
 
 **Checked by.**
-1. 475-477, 481-483; regalloc_phi.c: ra_resolve_phis gets only vreg >= 0 operands (`phi->operands[pi].vreg < 0` is skipped).
-2. NOTHING here (478, 484 take `phi->btype`); ssa.c:241 takes the last non-INT32 def btype of the VAR; regalloc_entry.c propagates 64-bit and FP types to the vregs.
-3. NOTHING
-4. NOTHING
-5. 461-468 (capacity, pool_wp); ra_resolve_phis writes pool_count = pool_wp at the end; pool.c:24 bounds the size.
-6. 446-453, 497-500.
-7. NOTHING for the limit (490 drops silently); not reachable today: the only caller of ra_resolve_phis (regalloc_entry.c:3217) is pre-RA and passes records == NULL.
+1. NOTHING in `ra_emit_phi_copy` for `is_complex` (lines 478, 484 only copy `copy->btype`, and `IRPhiNode` / `RAPhiCopy` lack `is_complex`); in practice `_Complex` locals are kept out of SSA phi promotion by `off_mixed` / `addrtaken` / stack splitting.
+2. `regalloc_phi.c`: `ra_phi_out_pool` (459-469) and `ra_phi_out_instr` (444-455).
+3. `regalloc_phi.c`: 505 (`tcc_ir_fresh_orig_index(ir)`).
+4. `regalloc_phi.c`: 490-494 (`out->wp` read before `ra_phi_out_instr` increments it).
 
-**Tried.**
-- 2: swaps and rotations of long long, double, float, int; mixed-width defs of int/long long/_Bool/function pointers (`out/swap.c`, `out/mix.c`): same.
-- 3: rotations of unsigned char, unsigned short, signed char, short, up to 28 live values (`out/narrow.c`, `out/spill.c`): same.
-- 4: swaps of _Complex float/int/short/double, whole-value uses only too (`out/cplx2.c`, `out/whole.c`); small structs (`out/st.c`): same. The -O1 dump of whole.c shows the complex locals kept in stack memory, so these runs did not put a complex phi through this function (attacked, not guarded).
-- `out/cplx.c`, `out/cc0.c`, `out/red.c` are `o0`: each passes `_Complex short` / `_Complex signed char` parameters, the open
-  docs/bugs/complex-narrow-int-argument-size-differs-caller-callee.md, not this function. The same bodies with the values
-  built from volatile globals instead of parameters match the hosts at -O0 and -O1 (`out/red2.c`, `out/cc0b.c`, run at verification).
+**Tried.**  `out/p03_complex_phi.c`, `out/p06_complex_ssa_phi.c`, `out/p12_ssa_var_defs_dom.c`, `out/p21_ssa_asm_narrow.c`, `out/p24_ssa_var_more.c`, `out/p38_ssa_dom_only.c` all judged `same` (20/23 lines ran; lines 491-493 only run when `!ra_phi_resolve_pre_ra_mode`, which is currently always 1 at `regalloc_entry.c:3214`).
 
-**Open.**
-- Lines 491-493 never ran (dead while phi resolution is pre-RA only).
-- Whether any complex or STRUCT-typed VAR can be promoted was not proven from ssa.c.
-- Where the copies are placed (IJUMP, switch table, asm goto edges) belongs to ra_resolve_phis and was not reviewed.
-- The device build's 16-bit `operand_base` (TCC_IR_SMALL_QUAD) was not checked against TCC_IR_POOL_MAX_SLOTS.
+**Open.**  Whether any pass or C pattern can promote a `_Complex float` or `_Complex int` local without `off_mixed`/`addrtaken` so a phi node would drop `is_complex` in `ra_emit_phi_copy` (`p03` and `p06` did not promote `_Complex` locals to SSA).
 
 ## `ra_phi_pred_index_build`
 
@@ -786,3 +770,27 @@ Conditions 3 and 7 were not attacked. Line 398 never ran in the judged programs.
 - 9: multi.c (several cases to one block with a swap), swap.c (64-bit phi cycles): same.
 
 **Open.**  Condition 10 for SWITCH_TABLE is attacked, not guarded: it would need a table target that dominates the switch block (a pass that retargets table entries, e.g. if_convert.c or bool_diamond_branch.c, was not driven there). It is not shown that any program put copies before a SWITCH_TABLE. Line 316 (no candidates) never ran. Library setjmp (returns_twice calls) was not tried.
+
+## `tcc_ir_ssa_deconstruct`
+
+- hash: 9e3ee2a7ab
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-18
+- kind: rewrites
+
+**Says.**  Lowers out of SSA form before register allocation by resolving phis into predecessor copies (`ra_resolve_phis` with `ra_phi_resolve_pre_ra_mode = 1`), promoting multi-def TEMPs to VARs, coalescing single-block TEMP copies and disjoint VAR copies (`ssa_deconstruct_coalesce_copies`, `ssa_deconstruct_coalesce_disjoint_vars`), and settling IR invariants.
+
+**Needs.**
+1. Pre-RA phi resolution mode creates explicit block-end copies without physical register assignments and leaves `ssa->block_phis` cleared.
+2. Multi-def TEMPs produced by phi resolution or copy splitting are promoted back to VARs before subsequent flat/SSA stages run (`tcc_ir_ssa_promote_multidef`).
+3. `ssa_deconstruct_coalesce_copies` and `ssa_deconstruct_coalesce_disjoint_vars` remove redundant TEMP/VAR copies while preserving widths, signedness, and non-interference.
+
+**Checked by.**
+1. `regalloc_phi.c:2792-2795`: sets `ra_phi_resolve_pre_ra_mode = 1`, calls `ra_resolve_phis`, resets flag to `0`.
+2. `regalloc_phi.c:2796`: calls `tcc_ir_ssa_promote_multidef(ir)`.
+3. `regalloc_phi.c:2797-2799`: runs `ssa_deconstruct_coalesce_copies`, `ssa_deconstruct_coalesce_disjoint_vars`, and `tcc_ir_settle`.
+
+**Tried.**  Verified across `test_qemu.py` (`6957 passed, 1 skipped, 4 xfailed`) and `test_codegen_asm.py` (`304 passed`) with `ssa:early` active.
+
+**Open.**  Nothing.

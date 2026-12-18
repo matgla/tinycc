@@ -1,3 +1,23 @@
+/*
+ *  TCC IR - Operand Representation
+ *
+ *  Copyright (c) 2025-2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
 #pragma once
 
 #include <stdint.h>
@@ -306,6 +326,16 @@ static inline int irop_indexed_load_dest(IROperand *dest, IROperand deref)
   dest->btype = sb;
   dest->is_unsigned = deref.is_unsigned;
   return 1;
+}
+
+/* STORE_INDEXED reads the store width from its value operand (`src1`),
+ * whereas TCCIR_OP_STORE carries it on `dest` (`deref`). Propagate `dest`'s
+ * integer width so a widened value copy (after cprop) never widens the store. */
+static inline void irop_indexed_store_val(IROperand *val, IROperand store_dest)
+{
+  int db = store_dest.btype;
+  if (db == IROP_BTYPE_INT8 || db == IROP_BTYPE_INT16 || db == IROP_BTYPE_INT32)
+    val->btype = db;
 }
 
 /* ============================================================================

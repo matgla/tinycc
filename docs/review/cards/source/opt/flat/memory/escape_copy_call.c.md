@@ -85,3 +85,27 @@
 - I did not check that the rewrite actually fired in the programs; the judge gives no line counts for the caller.
 - A base address below d0 (&s with the copied chunk at s+8) is not seen, so the rewrite is skipped. This is safe but pessimistic.
 - Operands of inline asm or switch tables that live outside the pool slots counted by nops were not examined.
+
+## `ecc_vreg_has_other_use`
+
+- hash: 212f5c3ce8
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if vreg `vr` appears in any operand slot (including `IROP_A_SLOT3`) of any non-NOP instruction outside `[skip_from, skip_to)`.
+
+**Needs.**
+1. Visits every non-NOP instruction outside `[skip_from, skip_to)`.
+2. Scans all operand slots (`has_dest + has_src1 + has_src2 + IROP_A_SLOT3`).
+3. Matches `irop_get_vreg(op) == vr && irop_has_vreg(op)`.
+
+**Checked by.**
+1. `escape_copy_call.c:77-83`
+2. `escape_copy_call.c:84-86`
+3. `escape_copy_call.c:87-92`
+
+**Tried.**  `out/test_ecc_plf.c` (13/16 lines, `same`), `out/test_gbs_docse_cov.c` (`s.a` used alongside `&local` escape, `same`).
+
+**Open.**  Line 91 (`return 1`) did not execute in `out/test_gbs_docse_cov.c` (no orphan carrier hit in that test).

@@ -99,3 +99,45 @@
 - Condition 8: dead_local_slot, frame_colour/frame_lifetimes and the memory passes were not read, only run on small programs. Those known bugs (stack-addr-cse-ignores-control-flow.md, dls-vreg-slot-offset-below-seed.md) are in other functions.
 - Not looked at: ARM codegen of `ASSIGN T <- Addr[StackLoc]` when the offset exceeds 4095, and register allocation of a TEMP live over the whole function with many calls beyond v1.c and w1.c.
 - 39 of the 40 generated programs are used. No new bug and no NAME.md.
+
+## `sac_mark_ptr`
+
+- hash: 0abebd5ac5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Marks `vr` as 64-bit via `tcc_ir_vreg_type_set_64bit` when `PTR_SIZE == 8` and `vr >= 0` (a no-op on 32-bit ARM).
+
+**Needs.**  none beyond the types
+
+**Checked by.**  `stackoff_addr_cse.c:23-27` (trivial LP64 pointer-width setter).
+
+**Tried.**  none (trivial; compile-time no-op on ARM `PTR_SIZE == 4`).
+
+**Open.**  none
+
+## `sib_find_prologue_addr_temp`
+
+- hash: 085b4c0eb2
+- status: draft
+- report: stackoff-indexed-base-cse-counts-no-store-def.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans `[0, prologue_end)` for an `ASSIGN` loading raw `Addr[StackLoc[off]]` into a `TEMP` `vr` with `defs == 1` across the function, returning `vr` and setting `*def_idx`.
+
+**Needs.**
+1. `q` in `[0, prologue_end)` is `TCCIR_OP_ASSIGN` with `src1` a non-lval, non-llocal `IROP_TAG_STACKOFF` matching `off` (non-`STRUCT` split encoding), and `dest` a non-lval `TEMP` vreg.
+2. `vr` has exactly one defining instruction in the entire function (`[0, n)`), counting `STORE`s whose dest defines `vr` (`irop_dest_defines_vreg`) while skipping memory stores through `vr`.
+3. `prologue_end` covers straight-line entry code dominating all uses after `*def_idx`.
+
+**Checked by.**
+1. `stackoff_addr_cse.c:194-206`.
+2. `stackoff_addr_cse.c:207-225`. **NOTHING** counts `TCCIR_OP_STORE` when `irop_dest_defines_vreg(dest)` is true (`stackoff_addr_cse.c:217-219` skips all `STORE` ops unconditionally — open report `stackoff-indexed-base-cse-counts-no-store-def.md`).
+3. `stackoff_addr_cse.c:264-274` (`tcc_ir_opt_stackoff_indexed_base_cse` stops `prologue_end` at branches and jump targets, and line 349 skips uses at `i < existing_def`).
+
+**Tried.**  `out/sib_and_pack64_cov.c`, `out/sib_store_interm.c`, `out/s64_and_sib_extra.c` (`same`, up to 26/30 lines ran, covering reuse, multiple arrays, `dest_is_lval`, and mismatching offsets). Did not duplicate open report `stackoff-indexed-base-cse-counts-no-store-def.md`.
+
+**Open.**  none

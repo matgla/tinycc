@@ -376,3 +376,29 @@
 - b2.c: a computed goto into the loop and a switch fallthrough into the guard: same. The computed-goto case is the known report, and the pass didn't misbehave here.
 
 **Open.**  Weak: the unmatched lines 355-357, 361, 371, 397, 403, 408-410 and 414 mostly never ran (the 64-bit, barrel-shift and non-VAR/TEMP rejects, and the rotated-shape rejects). seq_stretch_private, seq_region_closed and seq_region_step were not reviewed, and they carry the soundness. I found no new bug in 9 programs.
+
+## `seq_region_step`
+
+- hash: beaae205a6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Determines whether `iv` has a unique, constant positive step (`0 < step <= 0x10000000`) executed once per trip inside `[rs, re]`, writing `*out_step` and returning 1 on success or 0 on failure.
+
+**Needs.**
+1. Every instruction in `[rs, re]` that writes `iv` (directly or through a pointer/alias/side-effect) is visited; at most one def exists, directly writing `iv` via `ADD`/`SUB` without barrel shift, 64-bit operands, or non-immediate `src2`.
+2. If `src1` is a copy `T <- iv` (`src != iv`), `T` has exactly one definition (`ASSIGN`, `j < step_idx`) and no other defs or aliasing pointer writes in `[rs, re]`, and `T <- iv` itself executes on every trip before `step_idx` without being skipped by any forward branch.
+3. `step` fits in `(0, 0x10000000]` and `iv` arithmetic matches 32-bit non-wrapping semantics used by `compute_trip_count`.
+4. `step_idx` executes once per trip: no forward branch in `[rs, re]` jumps over `step_idx`, at most one backward branch (`JUMP`/`JUMPIF`) spans `step_idx`, and no `asm goto` / `IJUMP` / `SWITCH_TABLE` inside `[rs, re]` skips or repeats `step_idx`.
+
+**Checked by.**
+1. `seq_guard_elim.c`: lines 198-218 (`seq_dest_is_direct`, `step_idx >= 0`, `ADD`/`SUB`, `!tcc_ir_barrel_shift_at`, `!irop_is_64bit`, `irop_is_immediate(s2)`).
+2. `seq_guard_elim.c`: lines 219-240 check `copy_defs == 1 && other_defs == 0` for `ASSIGN` `j < i`; **NOTHING** checks that `T` is non-escaping (`seq_vreg_escapes` only runs on `lp.iv`) or that a forward branch does not skip `j` (`lines 264-267` check only `step_idx`, not `j`).
+3. `seq_guard_elim.c`: lines 241-246 (`step <= 0 || step > 0x10000000`); narrow `uint8_t`/`int8_t`/`uint16_t`/`int16_t` IV updates emit `UBFX`/`SBFX` into `iv` and are rejected at line 211.
+4. `seq_guard_elim.c`: lines 258-271 (forward/backward `seq_branch_target` checks) plus caller `seq_region_closed` (`seq_guard_elim.c:278-303`); **NOTHING** for `asm goto` inside `[rs, re]` (covered by `docs/bugs/loop-guard-elim-ignores-computed-goto-into-loop.md` missing condition on `asm goto` into loop region).
+
+**Tried.**  `p03_seq_step_cond_copy.c`, `p04_seq_step_addrtaken_copy.c`, `p05_seq_step_u8_wrap.c`, `p12_unroll_table_loads.c`, `p27_seq_step_sub_and_edges.c`, `p31_seq_step_sub_cond.c` (49/59 lines ran, all `same`; user C copies `t = i;` emit `LOAD` rather than `ASSIGN`, so `copy_defs` in condition 2 only matched compiler `i++` `TEMP` copies placed adjacent to `step_idx`).
+
+**Open.**  Condition 2 (`copy_idx` skipped by a branch or aliasing write to `T`) remains latent for `TEMP`s if an upstream pass ever splits `T <- iv` across a branch before `ssa:loop_guard_elim`.

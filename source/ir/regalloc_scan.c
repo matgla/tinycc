@@ -1910,11 +1910,15 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
        * 7 instructions to 3, matching GCC.  Same !crosses_call requirement: a
        * call in between would clobber r0:r1. */
       int wants_return_pair = 0;
-      if (!cur->crosses_call && 1 < tcc_state->registers_for_allocator) {
-        if ((int)cur->start < ir->next_instruction_index &&
-            ir->compact_instructions[cur->start].op == TCCIR_OP_FUNCCALLVAL) {
-          wants_return_pair = 1; /* incoming: this pair IS a call's result */
-        } else if ((int)cur->end < ir->next_instruction_index) {
+      if (!cur->crosses_call && !cur->is_param && 1 < tcc_state->registers_for_allocator) {
+        if ((int)cur->start < ir->next_instruction_index) {
+          IRQuadCompact *sq = &ir->compact_instructions[cur->start];
+          if (sq->op == TCCIR_OP_FUNCCALLVAL &&
+              !tcc_ir_op_dest_is_lval(ir, sq) &&
+              tcc_ir_op_dest_vreg(ir, sq) == cur->vreg)
+            wants_return_pair = 1; /* incoming: this pair IS a call's result */
+        }
+        if (!wants_return_pair && (int)cur->end < ir->next_instruction_index) {
           IRQuadCompact *eq = &ir->compact_instructions[cur->end];
           if (eq->op == TCCIR_OP_RETURNVALUE &&
               tcc_ir_op_src1_vreg(ir, eq) == cur->vreg)
@@ -1960,8 +1964,11 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
        * only when this instruction is its last use (end == cur->start), and
        * only on the terms the pair boundary reuse below sets for donors. */
       if (r0 < 0 && cur->reg_type == LS_REG_TYPE_LLONG && !cur->co_member &&
-          TCC_OPT(tcc_state, optimize) >= 1 && max_vreg_pos > 0 &&
-          (int)cur->start < ir->next_instruction_index) {
+          !cur->is_param && TCC_OPT(tcc_state, optimize) >= 1 && max_vreg_pos > 0 &&
+          (int)cur->start < ir->next_instruction_index &&
+          irop_config[ir->compact_instructions[cur->start].op].has_dest &&
+          !tcc_ir_op_dest_is_lval(ir, &ir->compact_instructions[cur->start]) &&
+          tcc_ir_op_dest_vreg(ir, &ir->compact_instructions[cur->start]) == cur->vreg) {
         IRQuadCompact *dq = &ir->compact_instructions[cur->start];
         SSAInterval *don[2] = {NULL, NULL};
         /* Registers the pair searches below could take for cur. */
@@ -2233,8 +2240,12 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
          * result lands in fixed registers.  This is the pair analogue of the
          * single-INT phi-hint boundary case further below, whose comment
          * blanket-excluded pairs; the shift emitter turned out to be safe. */
-        int def_op = (cur->start < ir->next_instruction_index)
-                         ? ir->compact_instructions[cur->start].op : -1;
+        IRQuadCompact *dq = (cur->start < ir->next_instruction_index)
+                                ? &ir->compact_instructions[cur->start] : NULL;
+        int def_op = (dq && !cur->is_param && irop_config[dq->op].has_dest &&
+                      !tcc_ir_op_dest_is_lval(ir, dq) &&
+                      tcc_ir_op_dest_vreg(ir, dq) == cur->vreg)
+                         ? dq->op : -1;
         int op_ok = (def_op == TCCIR_OP_ADD || def_op == TCCIR_OP_SUB || def_op == TCCIR_OP_AND ||
                      def_op == TCCIR_OP_OR || def_op == TCCIR_OP_XOR || def_op == TCCIR_OP_SHL ||
                      def_op == TCCIR_OP_SHR || def_op == TCCIR_OP_SAR || def_op == TCCIR_OP_ASSIGN);
@@ -2482,7 +2493,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
             partner->stack_location == 0) {
           int hr = partner->r0;
           int hr_free = (int_free & (1ull << hr)) != 0;
-          int boundary = !hr_free && partner->end == cur->start &&
+          int boundary = !hr_free && !cur->is_param && partner->end == cur->start &&
                          cur->reg_type == LS_REG_TYPE_INT &&
                          partner->reg_type == LS_REG_TYPE_INT;
           /* Partner expiring at cur->start does NOT free hr while an
@@ -2600,7 +2611,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
         if (ok) {
           if (hr_free) {
             reg = hr;
-          } else {
+          } else if (!cur->is_param) {
             /* Boundary: an active INT interval ending at cur->start in hr. */
             for (int k = 0; k < active_count; k++) {
               SSAInterval *a = active[k];
@@ -2714,7 +2725,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
      * call it crosses (the nested-call save area). */
     int cs_take = 0;
     if (reg < 0 && cur->crosses_call && cur->cs_ok && cur->precolored < 0 && caller_save_on &&
-        2u * (uint32_t)cur->cs_cost <= ra_spill_cost(cur)) {
+        2u * (uint32_t)cur->cs_cost < (uint32_t)cur->use_count) {
       /* ...and cheaper than the eviction the spill path would make: a cold
        * victim's reloads can cost less than these saves. */
       uint32_t best_victim = UINT32_MAX;

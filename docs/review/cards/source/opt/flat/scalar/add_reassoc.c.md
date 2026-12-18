@@ -2,7 +2,7 @@
 
 ## `tcc_ir_opt_add_reassoc`
 
-- hash: 963ef20784
+- hash: aff9e5358f
 - status: draft
 - report: none
 - by: claude-sonnet-5-5, 2026-12-03
@@ -40,3 +40,29 @@ conditions are weakly attacked. Two other bugs found in passing in `ssa:reassoc`
 (out/b1.c: want `17 116`, tcc -O1 `17 215`; disabling add_reassoc does not change it) and the same store-through-&x program (b2.c) with add_reassoc off. Neither is in docs/bugs; the owner of ssa:reassoc should review them.
 
 **Fix reviewed** (Claude Opus 5.5, 2026-12-04; a7203a65ad): `ir_reassoc_var_addr_taken` accepts PARAM as well as VAR. Correct for the reported shape. Residual, unverified: address-taken is still detected only as a LEA src1, while ssa:gvn's fix uses the vreg's addrtaken flag (which also covers nested-function captures); if an address can reach a callee in another operand form, this check would miss it.
+
+## `ir_reassoc_var_addr_taken`
+
+- hash: dedab507c2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if `vreg` is a `VAR` or `PARAM` that appears as `src1` of any `TCCIR_OP_LEA` instruction in `ir`, and 0 otherwise.
+
+**Needs.**
+1. `ir` is non-NULL and `ir->next_instruction_index` bounds `ir->compact_instructions`.
+2. Any `VAR` or `PARAM` whose address can be taken or aliased across a memory-clobbering op in `[def_idx+1, i)` has a `TCCIR_OP_LEA` with `src1_vreg == vreg` in `ir`.
+3. Every `VAR`/`PARAM` without a `LEA` (including `volatile` ones or those with non-`LEA` stack aliases) is safe to reassociate across memory-clobbering ops when not redefined by a direct dest.
+
+**Checked by.**
+1. `add_reassoc.c:45` (`tcc_ir_opt_add_reassoc` checks `n < 2 || n > 4000` on `ir->next_instruction_index`; `ir != NULL` guaranteed by pipeline caller).
+2. `add_reassoc.c:27-35` (scans all `0..n-1` for `q->op == TCCIR_OP_LEA && tcc_ir_op_src1_vreg(ir, q) == vreg`).
+3. NOTHING for `is_volatile` or nested-function static-chain capture if a `LEA` were absent; in practice `tccgen` emits `LEA` for captured/frame-aliased locals and `is_lval` loads volatile vars into a `TEMP` first (`add_reassoc.c:160` rejects non-local `is_lval`).
+
+**Tried.**
+- `out/t20_reassoc.c` (same; 12/14 lines ran, testing `PARAM` and `VAR` with `&a`/`&v` across `clobber_mem` calls) and `out/t30_cov.c` (same; `TEMP` across call, 11/14 lines).
+
+**Open.**
+- Lines 23 (`vreg < 0`) and 26 (`ty != VAR && ty != PARAM`) only partially exercised (`t20`/`t30` hit line 26 via `TEMP`; `vreg < 0` is already filtered by `add_reassoc.c:92,205`).

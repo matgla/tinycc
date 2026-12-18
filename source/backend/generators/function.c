@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "tcc.h"
@@ -1561,6 +1571,11 @@ static void gen_function_body(Sym *sym)
        * eval-only (constant arguments). */
       if (ir_body_is_acyclic_leaf(ir) && !tcc_ir_opt_pass_disabled("inline:trivial_leaf"))
         sym->type.ref->f.func_small_leaf = 1;
+      else if (wrappers_on && inline_ops <= wrapper_inline_ops && ir_body_is_acyclic_wrapper(ir, 1))
+      {
+        sym->type.ref->f.func_small_leaf = 1;
+        sym->type.ref->f.func_inl_wrapper = 1;
+      }
     }
     else if (inline_ops <= SMALL_LEAF_INLINE_OPS && ir_body_is_acyclic_leaf(ir))
     {
@@ -1621,7 +1636,7 @@ static void gen_function_body(Sym *sym)
   if (ir && sym && sym->type.ref->f.func_auto_inline &&
       !sym->a.nested_func &&
       !sym->type.ref->f.func_alwinl &&
-      slots > 12)
+      slots >= 12)
   {
     int call_ops = 0;
     int has_aggr_copy = 0;
@@ -1736,7 +1751,7 @@ static void gen_function_body(Sym *sym)
    * compiler's memory.  The call-site logic budget-limits how many times a
    * call-heavy callee is expanded before falling back to a normal call. */
   if (ir && sym && sym->type.ref->f.func_auto_inline &&
-      slots > 8)
+      (slots > 8 || sym->type.ref->f.func_inl_wrapper))
   {
     for (int ii = 0; ii < ir->next_instruction_index; ii++)
     {

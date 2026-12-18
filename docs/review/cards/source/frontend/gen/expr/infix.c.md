@@ -581,3 +581,29 @@
 **Tried.**  p1.c: 12 of 26 lines ran; message texts matched.
 
 **Open.**  Lines 208-211,218-221,224-229 not run (diagnostic text only).
+
+## `expr_eq_assign`
+
+- hash: 32d3b258ff
+- status: draft
+- report: yasc-errunion-assignment-statement-rejected-as-discard.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Deciding: lowers `=` and compound assignments (`op=`), tagging yasc indirect pointer stores, updating `-Wunused-but-set-variable` and `objsize` RHS state, and hinting NRVO for direct `sret` calls (`dest = f(...)`).
+
+**Needs.**
+1. LHS must be an lvalue (`test_lvalue()`), and yasc `a[i] = v`/`*p = v` shape must be captured before `next()` advances `tok`/`fe_lval_*`.
+2. Compound assignments (`op=`) must evaluate LHS once (`vdup`) and track RHS for `-Wconversion`/`-Wsign-conversion`.
+3. NRVO hint (`dest = f(...)`) is sound only if `dest` is a non-volatile composite (`lhs_is_local` or `lhs_is_reg_deref`), `nrvo_rhs_is_direct_call()`, `dest` meets the callee's `sret` alignment (`!vtop->underaligned`), no byte-swapped `sso_reversed` applies, and saved `nrvo_target_*` state is restored around `expr_eq()`.
+4. `expr_eq_objsize_rhs()` runs only for local non-array pointer LHS when evaluated.
+
+**Checked by.**
+1. Lines 638-640 (`yasc_store_flow_wanted`, `test_lvalue`).
+2. Lines 706-711 (`vdup`, `fe_compound_pending`, `gen_op_checked`).
+3. Lines 658-702 check `tcc_state->ir`, `!nocode_wanted`, composite `!VT_VECTOR`, `!VT_VOLATILE`, `lhs_is_local || lhs_is_reg_deref`, `nrvo_rhs_is_direct_call()`, and save/restore `nrvo_target_*`. NOTHING checks `!vtop->underaligned` (packed member) or `!vtop->sso_reversed` (`sso_reversed` is only set for scalar sizes, not structs/complex), and lines 687-690 leave `nrvo_target_loc`/`nrvo_target_vreg` unreset (safe because `call.c:1692` checks `nrvo_target_ptr_vreg >= 0` first).
+4. Line 693.
+
+**Tried.**  `out/nrvo_local.c`, `out/nrvo_packed.c`, `out/nrvo_packed2.c`, `out/nrvo_packed_cd.c`, `out/nrvo_packed_vfp.c`, `out/assign_more.c`, `out/yasc_err2.c` all `same` (55 of 55 lines covered across the suite). Packed-member NRVO passed on Cortex-M33 QEMU because `make_inner` stores did not emit unaligned-faulting `STM`/`VSTR` on `sret`.
+
+**Open.**  Packed-member NRVO (`!vtop->underaligned` missing at line 674) could still fault if an `sret` callee emits `LDM`/`STM`/`STRD`/`VSTR` directly on a 1-byte-aligned `p->s = f()` destination.

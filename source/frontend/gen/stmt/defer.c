@@ -16,7 +16,7 @@
  * same list as __attribute__((cleanup)) variables (cleanup.c).  The body is
  * saved as tokens when the defer is met and compiled again at every exit
  * (try_call_scope_cleanup), the way Zig expands defers, so it has no run-time
- * cost beyond its own code.  docs/plans/yasc_errors.md has the design.
+ * cost beyond its own code.  docs/yasc/errors.md has the design.
  *
  * Replaying tokens at another place has three traps, handled here:
  *  - names must bind where the defer was written, not to a local declared

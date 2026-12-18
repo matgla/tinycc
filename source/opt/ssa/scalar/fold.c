@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -73,11 +83,15 @@ static IRQuadCompact *fold_single_dom_def(IRSSAOptCtx *ctx, IROperand op, int us
   return &ctx->ir->compact_instructions[vi->def_instr];
 }
 
-/* Resolve a vreg to its constant `ASSIGN #imm` single dominating def. */
+/* Resolve a vreg to its constant `ASSIGN #imm` (or non-lval `LOAD #imm`)
+ * single dominating def. */
 static int try_resolve_const_vreg(IRSSAOptCtx *ctx, IROperand op, int use_idx, int32_t *out_val)
 {
   IRQuadCompact *dq = fold_single_dom_def(ctx, op, use_idx);
-  if (!dq || dq->op != TCCIR_OP_ASSIGN)
+  if (!dq)
+    return 0;
+  if (dq->op != TCCIR_OP_ASSIGN &&
+      !(dq->op == TCCIR_OP_LOAD && !tcc_ir_op_src1_is_lval(ctx->ir, dq)))
     return 0;
   return fold_read_imm32(ctx->ir, tcc_ir_op_get_src1(ctx->ir, dq), out_val);
 }
@@ -107,99 +121,187 @@ static void fold_materialize_consts(IRSSAOptCtx *ctx, int idx)
   }
 }
 
-/* Apply a barrel-shift annotation ((stype<<5)|amount) to a maybe-set-bits mask. */
-static uint32_t fold_apply_barrel(uint32_t m, uint8_t bs)
+typedef struct {
+  uint32_t kz;
+  uint32_t ko;
+} FoldKB32;
+
+#define FOLD_KB32_NONE ((FoldKB32){0u, 0u})
+
+/* Apply a barrel-shift annotation ((stype<<5)|amount) to 32-bit known bits. */
+static FoldKB32 fold_apply_barrel_kb(FoldKB32 kb, uint8_t bs)
 {
+  int stype = bs >> 5;
   int amount = bs & 0x1F;
-  switch (bs >> 5) {
-  case 1: return m << amount;
-  case 2: return m >> amount;
-  case 3: return (m >> amount) |
-                 (((m & 0x80000000u) && amount) ? ~(0xFFFFFFFFu >> amount) : 0u);
-  case 4: return amount ? ((m >> amount) | (m << (32 - amount))) : m;
-  default: return m;
+  uint32_t hi_fill;
+  if (stype == 0)
+    return kb;
+  if (amount == 0)
+    return (stype == 1) ? kb : FOLD_KB32_NONE;
+  switch (stype) {
+  case 1:
+    return (FoldKB32){(kb.kz << amount) | ((1u << amount) - 1u), kb.ko << amount};
+  case 2:
+    return (FoldKB32){(kb.kz >> amount) | ~(0xFFFFFFFFu >> amount), kb.ko >> amount};
+  case 3:
+    hi_fill = ~(0xFFFFFFFFu >> amount);
+    return (FoldKB32){(kb.kz >> amount) | ((kb.kz & 0x80000000u) ? hi_fill : 0u),
+                      (kb.ko >> amount) | ((kb.ko & 0x80000000u) ? hi_fill : 0u)};
+  case 4:
+    return (FoldKB32){(kb.kz >> amount) | (kb.kz << (32 - amount)),
+                      (kb.ko >> amount) | (kb.ko << (32 - amount))};
+  default:
+    return kb;
   }
 }
 
-/* Upper bound on the possibly-set bits of a 32-bit value, walking single-dom-def
- * AND/OR/XOR/SHL/SHR/SAR/ASSIGN chains (barrel-annotation-aware, runs
- * post-fusion); anything unmodeled is all-ones; *budget caps node visits. */
-static uint32_t fold_maybe_set_bits(IRSSAOptCtx *ctx, IROperand op, int at_idx,
-                                    int depth, int *budget)
+/* Apply a barrel-shift annotation ((stype<<5)|amount) to a maybe-set-bits mask. */
+static uint32_t fold_apply_barrel(uint32_t m, uint8_t bs)
+{
+  return ~fold_apply_barrel_kb((FoldKB32){~m, 0u}, bs).kz;
+}
+
+/* Backward known-zero (kz) and known-one (ko) bits for a 32-bit value, walking
+ * single-dom-def chains (barrel-annotation-aware, runs post-fusion); *budget
+ * caps node visits. */
+static FoldKB32 fold_known_bits(IRSSAOptCtx *ctx, IROperand op, int at_idx,
+                                int depth, int *budget)
 {
   TCCIRState *ir = ctx->ir;
   int32_t v;
-  if (fold_read_imm32(ir, op, &v))
-    return (uint32_t)v;
+  IRQuadCompact *dq;
+  int d_idx;
+  IROperand dd, s1, s2;
+  uint8_t bs;
+  FoldKB32 a, b;
+
+  if (fold_read_imm32(ir, op, &v)) {
+    uint32_t u = (uint32_t)v;
+    return (FoldKB32){~u, u};
+  }
   if (depth <= 0 || --*budget <= 0 || irop_is_64bit(op))
-    return 0xFFFFFFFFu;
-  IRQuadCompact *dq = fold_single_dom_def(ctx, op, at_idx);
+    return FOLD_KB32_NONE;
+  dq = fold_single_dom_def(ctx, op, at_idx);
   if (!dq)
-    return 0xFFFFFFFFu;
-  int d_idx = (int)(dq - ir->compact_instructions);
-  IROperand dd = tcc_ir_op_get_dest(ir, dq);
+    return FOLD_KB32_NONE;
+  d_idx = (int)(dq - ir->compact_instructions);
+  dd = tcc_ir_op_get_dest(ir, dq);
   if (irop_is_64bit(dd) || dd.is_lval)
-    return 0xFFFFFFFFu;
-  uint8_t bs = tcc_ir_barrel_shift_at(ir, dq);
-  IROperand s1 = irop_config[dq->op].has_src1 ? tcc_ir_op_get_src1(ir, dq) : IROP_NONE;
-  IROperand s2 = irop_config[dq->op].has_src2 ? tcc_ir_op_get_src2(ir, dq) : IROP_NONE;
+    return FOLD_KB32_NONE;
+  bs = tcc_ir_barrel_shift_at(ir, dq);
+  s1 = irop_config[dq->op].has_src1 ? tcc_ir_op_get_src1(ir, dq) : IROP_NONE;
+  s2 = irop_config[dq->op].has_src2 ? tcc_ir_op_get_src2(ir, dq) : IROP_NONE;
+
   switch (dq->op) {
   case TCCIR_OP_AND:
-    return fold_maybe_set_bits(ctx, s1, d_idx, depth - 1, budget) &
-           fold_apply_barrel(fold_maybe_set_bits(ctx, s2, d_idx, depth - 1, budget), bs);
+    a = fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
+    b = fold_apply_barrel_kb(fold_known_bits(ctx, s2, d_idx, depth - 1, budget), bs);
+    return (FoldKB32){a.kz | b.kz, a.ko & b.ko};
   case TCCIR_OP_OR:
+    a = fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
+    b = fold_apply_barrel_kb(fold_known_bits(ctx, s2, d_idx, depth - 1, budget), bs);
+    return (FoldKB32){a.kz & b.kz, a.ko | b.ko};
   case TCCIR_OP_XOR:
-    return fold_maybe_set_bits(ctx, s1, d_idx, depth - 1, budget) |
-           fold_apply_barrel(fold_maybe_set_bits(ctx, s2, d_idx, depth - 1, budget), bs);
+    a = fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
+    b = fold_apply_barrel_kb(fold_known_bits(ctx, s2, d_idx, depth - 1, budget), bs);
+    return (FoldKB32){(a.kz & b.kz) | (a.ko & b.ko),
+                      (a.kz & b.ko) | (a.ko & b.kz)};
   case TCCIR_OP_SHL:
   case TCCIR_OP_SHR:
   case TCCIR_OP_SAR: {
-    if (bs)
-      return 0xFFFFFFFFu;
     int32_t sh;
-    if (!fold_read_imm32(ir, s2, &sh) || sh < 0 || sh >= 32)
-      return 0xFFFFFFFFu;
-    uint32_t m = fold_maybe_set_bits(ctx, s1, d_idx, depth - 1, budget);
-    if (dq->op == TCCIR_OP_SHL)
-      return m << sh;
-    if (dq->op == TCCIR_OP_SHR)
-      return m >> sh;
-    return (m >> sh) | ((m & 0x80000000u) && sh ? ~(0xFFFFFFFFu >> sh) : 0u);
+    uint32_t hi;
+    if (bs || !fold_read_imm32(ir, s2, &sh) || sh < 0 || sh >= 32)
+      return FOLD_KB32_NONE;
+    a = fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
+    if (dq->op == TCCIR_OP_SHL) {
+      uint32_t lo_z = sh ? ((1u << sh) - 1u) : 0u;
+      return (FoldKB32){(a.kz << sh) | lo_z, a.ko << sh};
+    }
+    if (dq->op == TCCIR_OP_SHR) {
+      uint32_t hi_z = sh ? ~(0xFFFFFFFFu >> sh) : 0u;
+      return (FoldKB32){(a.kz >> sh) | hi_z, a.ko >> sh};
+    }
+    hi = sh ? ~(0xFFFFFFFFu >> sh) : 0u;
+    return (FoldKB32){(a.kz >> sh) | ((a.kz & 0x80000000u) ? hi : 0u),
+                      (a.ko >> sh) | ((a.ko & 0x80000000u) ? hi : 0u)};
   }
   case TCCIR_OP_ASSIGN:
     if (irop_get_btype(dd) == IROP_BTYPE_INT32 && !s1.is_lval)
-      return fold_maybe_set_bits(ctx, s1, d_idx, depth - 1, budget);
-    return 0xFFFFFFFFu;
+      return fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
+    return FOLD_KB32_NONE;
   case TCCIR_OP_SETIF:
     /* Materialises its condition as 0 or 1. */
-    return 1u;
+    return (FoldKB32){0xFFFFFFFEu, 0u};
   case TCCIR_OP_LOAD:
+    /* Non-lval LOAD of an immediate (created by const forwarding) moves that
+     * immediate directly into dest; non-lval 32-bit LOAD copies src1. */
+    if (!s1.is_lval && (fold_read_imm32(ir, s1, &v) ||
+                        (irop_get_btype(dd) == IROP_BTYPE_INT32 && irop_get_btype(s1) == IROP_BTYPE_INT32)))
+      return fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
     /* The emitter picks LDRB/LDRH from the source's type and signedness: an
      * unsigned narrow load zero-extends. */
     if (s1.is_lval && s1.is_unsigned) {
       if (irop_get_btype(s1) == IROP_BTYPE_INT8)
-        return 0xFFu;
+        return (FoldKB32){~0xFFu, 0u};
       if (irop_get_btype(s1) == IROP_BTYPE_INT16)
-        return 0xFFFFu;
+        return (FoldKB32){~0xFFFFu, 0u};
     }
-    return 0xFFFFFFFFu;
-  case TCCIR_OP_UBFX: {
+    return FOLD_KB32_NONE;
+  case TCCIR_OP_UBFX:
+  case TCCIR_OP_SBFX: {
     int32_t f;
+    int lsb, width;
+    uint32_t mask, fkz, fko;
     if (bs || !fold_read_imm32(ir, s2, &f) || (f & UBFX_HI_HALF))
-      return 0xFFFFFFFFu;
-    int width = (f >> 5) & 0x1F;
-    return (width > 0 && width < 32) ? (1u << width) - 1u : 0xFFFFFFFFu;
+      return FOLD_KB32_NONE;
+    lsb = f & 0x1F;
+    width = (f >> 5) & 0x1F;
+    if (width == 0)
+      width = 8;
+    mask = (width >= 32) ? 0xFFFFFFFFu : ((1u << width) - 1u);
+    a = fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
+    fkz = (a.kz >> lsb) & mask;
+    fko = (a.ko >> lsb) & mask;
+    if (dq->op == TCCIR_OP_UBFX)
+      return (FoldKB32){fkz | ~mask, fko};
+    if (width < 32) {
+      uint32_t sbit = 1u << (width - 1);
+      return (FoldKB32){fkz | ((fkz & sbit) ? ~mask : 0u),
+                        fko | ((fko & sbit) ? ~mask : 0u)};
+    }
+    return (FoldKB32){fkz, fko};
+  }
+  case TCCIR_OP_BFI: {
+    uint16_t params = tcc_ir_bfi_params_at(ir, dq);
+    int lsb = params & 0xFF;
+    int width = params >> 8;
+    uint32_t mask;
+    if (bs || lsb < 0 || width <= 0 || lsb + width > 32)
+      return FOLD_KB32_NONE;
+    mask = (width >= 32) ? 0xFFFFFFFFu : (((1u << width) - 1u) << lsb);
+    a = fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
+    b = fold_known_bits(ctx, s2, d_idx, depth - 1, budget);
+    return (FoldKB32){(a.kz & ~mask) | ((b.kz << lsb) & mask),
+                      (a.ko & ~mask) | ((b.ko << lsb) & mask)};
   }
   case TCCIR_OP_STORE:
     /* A non-lval STORE into a TEMP is a register copy of the source (MOV, or
      * a word store of the extended value when spilled): the same bits. */
     if (TCCIR_DECODE_VREG_TYPE(irop_get_vreg(dd)) == TCCIR_VREG_TYPE_TEMP && !irop_is_local(dd) &&
         !s1.is_lval && !irop_is_64bit(s1))
-      return fold_maybe_set_bits(ctx, s1, d_idx, depth - 1, budget);
-    return 0xFFFFFFFFu;
+      return fold_known_bits(ctx, s1, d_idx, depth - 1, budget);
+    return FOLD_KB32_NONE;
   default:
-    return 0xFFFFFFFFu;
+    return FOLD_KB32_NONE;
   }
+}
+
+/* Upper bound on the possibly-set bits of a 32-bit value. */
+static uint32_t fold_maybe_set_bits(IRSSAOptCtx *ctx, IROperand op, int at_idx,
+                                    int depth, int *budget)
+{
+  return ~fold_known_bits(ctx, op, at_idx, depth, budget).kz;
 }
 
 /* `X AND M` / `UBFX X,#0,#w` is a copy of X when X cannot have a bit outside
@@ -302,8 +404,10 @@ OPT_GEN_SSA(fold_symref_addend, -1) {
   IRPoolSymref *sr = irop_get_symref_ex(ir, src1);
   if (!sr || !sr->sym)
     return 0;
-  int32_t na = (q->op == TCCIR_OP_ADD) ? sr->addend + off : sr->addend - off;
-  uint32_t nidx = tcc_ir_pool_add_symref(ir, sr->sym, na, sr->flags);
+  int64_t na = (q->op == TCCIR_OP_ADD) ? (int64_t)sr->addend + off : (int64_t)sr->addend - off;
+  if (na != (int32_t)na || ssa_opt_symref_defer_to_indexed_deref(ctx, q, sr, na))
+    return 0;
+  uint32_t nidx = tcc_ir_pool_add_symref(ir, sr->sym, (int32_t)na, sr->flags);
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1(irop_make_symref(0, nidx, 0, irop_get_btype(src1))));
 }
 
@@ -909,10 +1013,12 @@ OPT_GEN_SSA(fold_and_masked, TCCIR_OP_AND) {
     and(fold_read_imm32(ir, src2, &M)));
   if (src1.tag == IROP_TAG_VREG && !src1.is_lval) {
     int budget = 4096;
-    uint32_t maybe = fold_maybe_set_bits(ctx, src1, i, 24, &budget);
-    if ((maybe & (uint32_t)M) == 0) {
+    FoldKB32 kb = fold_known_bits(ctx, src1, i, 24, &budget);
+    uint32_t um = (uint32_t)M;
+    uint32_t maybe = ~kb.kz;
+    if (((kb.kz | kb.ko) & um) == um) {
       opt_dsl_drop_use(ctx, &src1, i);
-      REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(0, irop_get_btype(dest)));
+      REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm((int32_t)(kb.ko & um), irop_get_btype(dest)));
     }
     /* Mirror image: the mask covers every bit X can have set, so `X & M` is a
      * copy.  Stripping it is what lets setif_branch_fuse see through the `& 1u`
@@ -1015,7 +1121,8 @@ int ssa_opt_flags_test_zero_only(TCCIRState *ir, int c, int unsigned_ok)
 {
   int n = ir->next_instruction_index;
   int seen = 0;
-  for (int k = c + 1; k < n && k < c + 64; k++) {
+  int k;
+  for (k = c + 1; k < n && k < c + 64; k++) {
     const IRQuadCompact *q = &ir->compact_instructions[k];
     if (q->op == TCCIR_OP_NOP)
       continue;
@@ -1028,14 +1135,15 @@ int ssa_opt_flags_test_zero_only(TCCIRState *ir, int c, int unsigned_ok)
       seen = 1;
       continue;
     }
-    if (ir_op_has(q->op, IR_HZ_FLAGS_SET) || q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
+    if (ir_op_has(q->op, IR_HZ_FLAGS_SET | IR_HZ_CALL) ||
+        q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
       return seen;
     if (q->op == TCCIR_OP_JUMP)
       return seen && fbt_target_flag_free(ir, q);
-    if (ir_op_has(q->op, IROP_ENDS_BLOCK) || ir_op_has(q->op, IR_HZ_CALL | IR_HZ_ASM))
+    if (ir_op_has(q->op, IROP_ENDS_BLOCK) || ir_op_has(q->op, IR_HZ_ASM))
       return 0;
   }
-  return 0;
+  return (k == n) ? seen : 0;
 }
 
 void ssa_opt_flags_invert_zero_test(TCCIRState *ir, int c)
@@ -1053,7 +1161,8 @@ void ssa_opt_flags_invert_zero_test(TCCIRState *ir, int c)
         tcc_ir_set_src1(ir, k, inv);
       continue;
     }
-    if (ir_op_has(q->op, IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ) || ir_op_has(q->op, IROP_ENDS_BLOCK) ||
+    if (ir_op_has(q->op, IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ | IR_HZ_CALL) ||
+        ir_op_has(q->op, IROP_ENDS_BLOCK) ||
         q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
       return;
   }
@@ -1255,22 +1364,36 @@ static int fold_bfx_value(IRSSAOptCtx *ctx, int i, int is_signed, int32_t *out)
   IROperand dest = tcc_ir_op_get_dest(ir, q);
   IROperand src1 = tcc_ir_op_get_src1(ir, q);
   IROperand src2 = tcc_ir_op_get_src2(ir, q);
+  int32_t val1 = 0;
+  int lsb, width;
+  uint32_t mask, field;
   if (!is_temp_vreg(dest))
     return 0;
   if (irop_is_64bit(dest) || irop_is_64bit(src1) || !is_imm32(src2))
     return 0;
-  int32_t val1 = 0;
-  if (!fold_read_imm32(ir, src1, &val1)) {
-    if (!try_resolve_const_vreg(ctx, src1, i, &val1))
-      return 0;
-    opt_dsl_drop_use(ctx, &src1, i);
-  }
-  int lsb = src2.u.imm32 & 0x1F;
-  int width = (src2.u.imm32 >> 5) & 0x1F;
+  if (tcc_ir_barrel_shift_at(ir, q) || ((int32_t)src2.u.imm32 & UBFX_HI_HALF))
+    return 0;
+  lsb = src2.u.imm32 & 0x1F;
+  width = (src2.u.imm32 >> 5) & 0x1F;
   if (width == 0)
     width = 8;
-  uint32_t mask = (width >= 32) ? 0xFFFFFFFFu : ((1u << width) - 1u);
-  uint32_t field = ((uint32_t)val1 >> lsb) & mask;
+  mask = (width >= 32) ? 0xFFFFFFFFu : ((1u << width) - 1u);
+  if (fold_read_imm32(ir, src1, &val1)) {
+    field = ((uint32_t)val1 >> lsb) & mask;
+  } else if (try_resolve_const_vreg(ctx, src1, i, &val1)) {
+    opt_dsl_drop_use(ctx, &src1, i);
+    field = ((uint32_t)val1 >> lsb) & mask;
+  } else {
+    int budget = 4096;
+    FoldKB32 kb;
+    if (src1.is_lval)
+      return 0;
+    kb = fold_known_bits(ctx, src1, i, 24, &budget);
+    if ((((kb.kz | kb.ko) >> lsb) & mask) != mask)
+      return 0;
+    opt_dsl_drop_use(ctx, &src1, i);
+    field = (kb.ko >> lsb) & mask;
+  }
   *out = (is_signed && width < 32 && (field & (1u << (width - 1))))
              ? (int32_t)(field | ~mask)
              : (int32_t)field;
@@ -1297,6 +1420,18 @@ OPT_GEN_SSA(fold_ubfx, TCCIR_OP_UBFX) {
   }
   GUARD(when(fold_bfx_value(ctx, i, 0, &result)));
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(result, irop_get_btype(dest)));
+}
+
+OPT_GEN_SSA(fold_load_nonlval_imm, TCCIR_OP_LOAD) {
+  int32_t v = 0;
+  MATCH();
+  BIND(dest);
+  BIND(src1);
+  GUARD(
+    when(is_value_dest(dest) && !irop_is_64bit(dest) && !src1.is_lval);
+    and_not(tcc_ir_barrel_shift_at(ir, q));
+    and(fold_read_imm32(ir, src1, &v)));
+  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(v, irop_get_btype(dest)));
 }
 
 OPT_GEN_SSA(fold_sbfx, TCCIR_OP_SBFX) {
@@ -1763,6 +1898,7 @@ int ssa_opt_fold(IRSSAOptCtx *ctx)
       _comb_changes += c ? c : opt_dsl_dispatch_fold_select_equal_vreg(ctx, i);
       break;
     }
+    case TCCIR_OP_LOAD:   _comb_changes += opt_dsl_dispatch_fold_load_nonlval_imm(ctx, i); break;
     case TCCIR_OP_ASSIGN: _comb_changes += fold_assign_lo_word(ctx, i); break;
     case TCCIR_OP_PACK64: _comb_changes += fold_pack64_of_halves(ctx, i); break;
     case TCCIR_OP_AND: {

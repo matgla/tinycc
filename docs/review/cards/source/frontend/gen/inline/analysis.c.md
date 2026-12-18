@@ -615,23 +615,31 @@
 
 - hash: cb6d328978
 - status: draft
-- report: inline-writes-ident-misses-asm-output.md, inline-body-writes-ident-misses-parenthesised-write.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: inline-body-writes-ident-misses-parenthesised-write.md, inline-body-writes-ident-ignores-linenum.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns 1 when a token scan sees the parameter assigned, incremented or address-taken, so its constant argument is not substituted into inline-asm operands.
+**Says.**  Returns 1 if the token stream writes to or takes the address of parameter `ident_tok`, gating `always_inline` constant-argument substitution into inline-asm input operands (`call.c:3001`, `tccasm.c:2981`).
 
 **Needs.**
-1. Every write to the parameter appears as `x op=`, `x++`, `++x` or `&x` with x adjacent.
-2. func_str is the whole body.
+1. Returns 0 safely if `func_str` is NULL or `ident_tok < TOK_UIDENT`.
+2. Direct assignments (`=`, `op=`), pre/post `++`/`--`, and address-of (`&`) on `ident_tok` return 1.
+3. Parenthesised writes/address-of (`(x) = e`, `++(x)`, `&(x)`) and inline-asm output/in-out operands (`"=r"(x)`, `"+r"(x)`) return 1.
+4. `TOK_LINENUM` (and other pseudo-tokens) between the operator and `ident_tok` (`x
+= e`, `++
+x`, `x
+++`, `&
+x`) are skipped before testing adjacent tokens.
 
 **Checked by.**
-1. NOTHING (`(x) = 7` known report; asm output operand `"=r"(x)` new report).
-2. caller call.c: inline_fn->func_str.
+1. `analysis.c:1434-1435`.
+2. `analysis.c:1455-1465`.
+3. NOTHING -> `inline-body-writes-ident-misses-parenthesised-write.md`.
+4. NOTHING (`analysis.c:1452` and `1467` do not skip `TOK_LINENUM`) -> `inline-body-writes-ident-ignores-linenum.md`.
 
-**Tried.**  out/asm_out.c: asm output/in-out operand writes x, later asm reads constant: hit at O1/O2/Os.
+**Tried.**  `out/linenum_write.c` -> `hit` (`1 8 10 2 5` at `-O1/-O2/-Os`, hosts and `-O0` print `7 9 11 33 5`); control `out/linenum_ctrl.c` (same code without newlines) -> `same` (`7 9 11 33 5` at all levels). Verified closed `inline-writes-ident-misses-asm-output.md` is absent from `docs/bugs/` and superseded by `inline-body-writes-ident-misses-parenthesised-write.md`.
 
-**Open.**  Struct/nested-function writes (constant-like args are scalars).
+**Open.**  `TOK_PACK_REPLAY` inserted by `_Pragma("pack(...)")` inside a saved body between an operator and `ident_tok` was not tested.
 
 ## `inline_scan_body_features`
 
@@ -1129,3 +1137,85 @@
 - Weak: the checks all held; no new bug. Never reached by any program: 2023 (param rejection), 2040, 2046, 2058, 2062, 2068, 2074, 2077-2079, 2084, 2087, 2090, 2097, 2118, 2121 (the rejection paths), so the NULL returns of the scanner are untested by my programs; only the accepting path ran.
 - Whether the pointee-volatile pointer param with an exact volatile double read is exposed was not tested (not observable on the judge).
 - Not traced: how call.c refuses a head with `&&label`; yasc `TOK_PACK_REPLAY` handling at 2037.
+
+## `auto_inline_sig_ok`
+
+- hash: 35479c2540
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Reports whether a function's return and parameter types are safe for token-replay auto-inlining (1, or 2 for `void` returning with a 64-bit integer parameter, else 0).
+
+**Needs.**
+1. `func_sym->type.ref` is non-NULL and the symbol is not weak.
+2. Return type is a supported scalar, pointer, or struct (not `_Complex`, `double` on ARM, `long double`, `_Float16`, or `__bf16`).
+3. Vector return types (`VT_VECTOR` with `VT_STRUCT`) are either rejected or handled by the inline return path.
+4. `_BitInt(N)` return and parameter types are either rejected or handled by inline parameter/return binding.
+5. Parameters are named (`p->v != 0`) and have supported scalar, pointer, or struct types (`VT_COMPLEX`, `double` on ARM, `long double`, `_Float16`, `__bf16`, and `VT_VECTOR` params rejected).
+6. VLA parameters (`VT_VLA`) are not auto-inlined without evaluating bounds.
+7. Non-static struct parameters are <= 16 bytes and free of pointer members; static struct parameters > 16 bytes or with pointer members are safely copied on entry.
+8. `void` return with a `long long` parameter returns `2` so callers apply the stricter body-length cap.
+9. K&R (`FUNC_OLD`) parameter conversions and `volatile` qualifiers are preserved if allowed.
+
+**Checked by.**
+1. `analysis.c:86`, `92`.
+2. `analysis.c:98-105` via `auto_inline_type_ok` (`analysis.c:54-78`).
+3. NOTHING (`ref->type.t & VT_VECTOR` is unchecked; `call.c:3129` + `block.c:479` handle `VT_STRUCT | VT_VECTOR` returns via `vstore`/slot redirect).
+4. NOTHING (`VT_BITINT` masks down to `VT_BYTE`/`VT_SHORT`/`VT_INT`/`VT_LLONG` in `auto_inline_type_ok`).
+5. `analysis.c:110-128`, `141`.
+6. NOTHING in `auto_inline_sig_ok` (`decl.c:1184`, `1292` check `func_has_vla_param_exprs` and `call.c:2771` checks `auto_inline_param_count`; `decl.c:2760` nested and `cleanup.c:91` do not check `func_has_vla_param_exprs`).
+7. `analysis.c:134-137` (`!(func_sym->type.t & VT_STATIC)` exempts static functions; `call.c:3033-3042` copies via `vstore()`).
+8. `analysis.c:143-147`.
+9. NOTHING in `auto_inline_sig_ok` (`call.c:2987` converts `FUNC_OLD` args; `volatile` parameter drop is `call.c:2944`, open `inline-expansion-drops-volatile-parameter.md`).
+
+**Tried.**  `out/vec_ret.c` (16/8/4/2-byte vectors), `out/bitint_sig.c` (`_BitInt(5/12/24/48)`), `out/struct_alias.c` (static > 16B and pointer-aliasing struct params), `out/sig_edge.c` (alias reread, K&R `signed char`/`short`/`float`, `weak`, `_Complex`, `double`, vector param, unnamed param, non-static big/ptr struct), `out/sig_struct_ret.c` (packed/aligned/two-return structs, `struct { long long }` void cap), `out/sig_nonstatic.c` (non-static `(void)`, `double`, `_Complex`, unnamed param, struct return) — all `same`.
+
+**Open.**  `analysis.c:87` (`!ref` unreachable for valid `FUNC` syms) and `VT_VLA` on `cleanup.c:91` / `decl.c:2760` (nested) were not tested.
+
+## `inline_body_has_large_local_array`
+
+- hash: 951576dd63
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial heuristic predicate returning 1 if the token stream declares a local array of at least `limit` bytes, used only by `called_once_body_ok` (`emit.c:810`) to avoid growing a caller's frame (returning 0 is always semantically safe).
+
+**Needs.**
+1. None beyond the types.
+
+**Checked by.**
+1. `analysis.c:1024-1093`.
+
+**Tried.**  -
+
+**Open.**  nothing
+
+## `inline_body_asm_is_machine`
+
+- hash: 07981bd032
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if every `asm` statement in `func_str` is accepted by `asm_machine_call_name` (system instructions with at most one `"=r"`/`"r"` operand, no register clobber, no `asm goto`), allowing auto-inlining at `-O1+`.
+
+**Needs.**
+1. On non-ARM or without `CONFIG_TCC_ASM`, returns 0.
+2. Rejects malformed `asm` syntax, templates >= 256 bytes, `asm goto` (`section > 3`), > 2 operands, constraints > `sizeof(op->constraint)`, non-`memory`/`cc`/`flags` clobbers, and non-machine templates/constraints.
+3. Rejects or safely skips `TOK_LINENUM` / split string literals inside an `asm` statement.
+4. Any `asm` statement accepted here whose operand C type (`vt`) is later rejected by `tccasm.c:3227` (`long long`, `float`/`double`, `regvar`) stays valid when emitted as `INLINE_ASM` in the caller.
+
+**Checked by.**
+1. `analysis.c:1530, 1614-1617`.
+2. `analysis.c:1545-1612` and `arm-thumb-asm.c:1323-1413` (`asm_machine_call_name`).
+3. `analysis.c:1545, 1591, 1595, 1611` (any `TOK_LINENUM` in those positions causes `return 0`).
+4. NOTHING in `inline_body_asm_is_machine` (`ops[i].vt == NULL` here; `tccasm.c:3227` re-checks `asm_machine_call_name` with real `vt` and falls back to `INLINE_ASM`).
+
+**Tried.**  `out/asm_machine.c` (`nop`/`yield`/`sev`/`isb`/`dsb`/`dmb`, `mrs [ret], control`, non-machine `add`, `regvar` operand `"r"(r)`) and `out/asm_machine2.c` (`mrs`/`msr` `primask`, `"memory"`/`"cc"`/`"flags"`, `r4` clobber, `asm goto`) — both `same`. `out/always_bitfield_asm.c` hit `o0` (`0` vs `21`) due to known open `asm-output-narrow-lvalue-stored-as-word.md` in `tccasm.c` at `-O0`, not `inline_body_asm_is_machine`.
+
+**Open.**  `extern int x __asm__("nop");` local declaration inside an auto-inlined body was not tested (harmlessly returns 1).

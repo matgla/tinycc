@@ -899,3 +899,132 @@
 **Tried.**  Many programs; large sections (300 sections) grew .symtab and ran lines 244-251; the data_bias window (235-241) was not reached.
 
 **Open.**  Window case when new_size < b would wrap; only text_window_spill reaches it.
+
+## `version_add`
+
+- hash: b112b7c96f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Emits `.gnu.version` (`SHT_GNU_versym`) and `.gnu.version_r` (`SHT_GNU_verneed`) for dynamic symbols matching versioned shared-library imports and marks their libraries `DT_NEEDED`.
+
+**Needs.**
+1. `s1->dynsym` and `s1->dynsym->link` are non-NULL whenever `nb_sym_versions > 0`.
+2. Every `verndx = sym_to_version[dllindex]` is in `[-1, nb_sym_versions - 1]`.
+3. Only `SHN_UNDEF` symbols (or symbols in `TCC_OUTPUT_EXE`) receive a `Verneed` index (`>= 2`), unversioned symbols get `1` (`VER_NDX_GLOBAL`), and null symbol `0` stays `0` (`VER_NDX_LOCAL`).
+4. Every `sv->prev_same_lib` chain in `sym_versions` is strictly decreasing (`prev < i`) with valid `sv->lib` and `sv->version` strings.
+5. At least one `sv->out_index > 0` runs in each `do { ... } while` chain entered from the outer loop so `vna` is non-NULL at `vna->vna_next = 0`.
+6. The `vn` pointer into `verneed_section->data` is recomputed after `section_ptr_add` calls that may reallocate the buffer.
+7. `.gnu.version_r` is emitted and `dt_verneednum` set only when at least one `Verneed` entry was created (`nb_versions > 2`), and `DT_VERSYM` is not emitted without `DT_VERNEED`.
+8. `version_add` runs before `DT_NEEDED` emission, `dynstr` size finalization, and `update_gnu_hash`.
+
+**Checked by.**
+1. NOTHING: line 696 checks only `if (0 == nb_sym_versions) return;` and never checks `if (!s1->dynsym) return;`. Verified via CLI (`armv8m-tcc ... libv.so -static main.c`) -> segfault (`rc=139`) at line 704 because `tcc_load_dll` set `nb_sym_versions > 0` while `-static` skipped creating `s1->dynsym`.
+2. `source/obj/tccelf_ld.c:set_sym_version` (62-73) only records indices created by `set_ver_to_ver` (`< nb_sym_versions`); line 712 guards `dllindex < nb_sym_to_version`.
+3. Lines 713-727; `sym_index` starts at `1`, leaving `versym[0] == 0` from `section_ptr_add` zero-init (`|| (s1->output_type & TCC_OUTPUT_EXE)` at line 718 is intentional per comment 714-717).
+4. `source/obj/tccelf_ld.c:set_ver_to_ver` (39-55) appends entries with `prev_same_lib < v` and `tcc_strdup` strings.
+5. Outer loop iterates downward `i = nb_sym_versions; i-- > 0;` (737), skips `sv->out_index < 1` (743), so the first iteration always hits `sv->out_index > 0` (761), and line 767 sets `sv->out_index = -2` to prevent re-emitting earlier entries.
+6. Line 778 recomputes `vn` from `verneed_section->data + vnofs` after the `section_ptr_add` loop.
+7. Line 733 guards `nb_versions > 2`; `source/obj/tccelf_layout.c:1071` guards `if (versym_section && verneed_section)` (when `nb_sym_versions > 0` and `nb_versions == 2`, an unused `SHF_ALLOC` `.gnu.version` section is still created at line 698).
+8. `source/obj/tccelf_output.c:1463` runs `version_add` before `DT_NEEDED` (1470), `dynstr->sh_size` (1503), and `update_gnu_hash` (1606).
+
+**Tried.**
+- `out/t_base.c` (`DIR/judge`, `same`, 5 of 60 lines ran): `mps2-an505` links statically against newlib `.a` archives (`nb_sym_versions == 0`), so `version_add` returns at line 696.
+
+**Open.**
+- Single-file `DIR/judge` cannot link versioned `.so` inputs, leaving lines 698-787 unreached under `judge`.
+- Verified via CLI in `/tmp/` with an `arm-none-eabi-ld -shared --version-script` `libv.so` + `armv8m-tcc`: dynamic exe and `-shared` links emit valid `.gnu.version` / `.gnu.version_r` (`readelf -V`), whereas `libv.so -static main.c` segfaults (`rc=139`) in `version_add` at line 704 (Condition 1).
+
+## `set_elf_sym`
+
+- hash: 9ce646601a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Inserts a symbol into ELF symbol table `s` or resolves a conflicting non-local symbol by binding, visibility, and section precedence, diagnosing invalid redefinitions as `'name' defined twice`.
+
+**Needs.**
+1. `s`, `s->s1`, `s->link`, and `bss_section` are non-NULL, and `name` is non-NULL for every non-local symbol (`sym_bind != STB_LOCAL`).
+2. Identical redefinitions (same value, size, info, other, shndx) return the existing symbol index without error or duplication.
+3. Patching an existing `SHN_UNDEF` symbol preserves the stronger binding (`STB_GLOBAL` over `STB_WEAK`) and the most constraining visibility (`STV_INTERNAL` < `STV_HIDDEN` < `STV_PROTECTED` < `STV_DEFAULT`).
+4. Merging two `SHN_COMMON` symbols keeps the maximum `st_size` and maximum `st_value` (alignment).
+5. Strong definitions in `bss_section->sh_num` are not treated as `SHN_COMMON`: two strong `.bss` or `.bss` + `.data` definitions must diagnose `'name' defined twice`.
+6. A second strong definition with `STV_HIDDEN` or `STV_INTERNAL` must diagnose `'name' defined twice` (outside `SHF_DYNSYM` and `ST_ASM_SET`), not be silently ignored.
+7. `STB_GLOBAL` overrides `STB_WEAK`, `STB_WEAK` yields to `STB_GLOBAL`/`STB_WEAK`, `SHN_UNDEF` yields to defined symbols, and `ST_ASM_SET` may be overridden.
+8. A genuinely new non-local `SHN_UNDEF` in `s1->symtab` sets `s1->new_undef_sym = 1` for `--start-group` rescanning.
+
+**Checked by.**
+1. `new_symtab` sets `s->link` and `tccelf_new` creates `bss_section`; non-local callers pass non-NULL `name` (`tccelf_reloc.c:634` uses `STB_LOCAL` when `name == NULL`).
+2. Lines 811-813 return `sym_index` when all 5 fields match.
+3. NOTHING: line 814 branches on `if (esym->st_shndx != SHN_UNDEF)`, so when `esym` is `SHN_UNDEF` execution enters lines 880-892 and unconditionally writes `esym->st_other = other` and `esym->st_info = ELFW(ST_INFO)(sym_bind, sym_type)`. Verified via CLI (`armv8m-tcc`): (a) linking `u1.o` (strong `extern int undef_fn(void);`) + `u2.o` (`__attribute__((weak)) extern int undef_fn(void);`) downgrades `undef_fn` to `STB_WEAK` and links `rc=0` instead of failing like GNU ld; (b) linking `h1.o` (`__attribute__((visibility("hidden"))) extern int hvar;`) + `h2.o` (`int hvar = 42;`) with `-shared` drops `STV_HIDDEN` and exports `hvar` as `DEFAULT` in `.dynsym` (unlike GCC).
+4. NOTHING: line 861 (`else if (shndx == SHN_COMMON || shndx == bss_section->sh_num)`) has an empty body and never updates `esym->st_size` or `esym->st_value`. Verified via CLI (`armv8m-tcc -ccompat -fcommon`): linking `c1.o` (`int arr[1];`) + `c2.o` (`int arr[16];`) keeps `arr` at size `4` instead of GNU ld's `64`.
+5. NOTHING: lines 855-864 treat `bss_section->sh_num` identically to `SHN_COMMON`. Verified via CLI (`armv8m-tcc -ccompat -fno-common`): linking `b1.o` (`int x;` in `.bss`) + `b2.o` (`int x = 1;` in `.data`) links with `rc=0` in both orders instead of diagnosing `'x' defined twice` like GCC/GNU ld.
+6. NOTHING: line 851 (`else if (sym_vis == STV_HIDDEN || sym_vis == STV_INTERNAL)`) has an empty body and silently ignores the second strong definition. Verified via CLI: linking `d1.o` (`int dvar = 1;`) + `d2.o` (`__attribute__((visibility("hidden"))) int dvar = 2;`) links with `rc=0` instead of diagnosing `'dvar' defined twice` like GCC/GNU ld.
+7. Lines 833-850 (`SHN_UNDEF`, `STB_GLOBAL` vs `STB_WEAK`), lines 865-874 (`SHF_DYNSYM`, `ST_ASM_SET`), and line 881 (`tcc_error_noabort`).
+8. Lines 897-902 set `s1->new_undef_sym = 1` on `do_def` (upgrading an existing `STB_WEAK` `SHN_UNDEF` to `STB_GLOBAL` via `do_patch` does not set `new_undef_sym`).
+
+**Tried.**
+- `out/t_base.c` (`DIR/judge`, `same`, 33 of 47 lines ran): exercises `boot.o` and newlib/libtcc1 archive symbol loading via `set_elf_sym`.
+
+**Open.**
+- Single-file `DIR/judge` cannot link multiple `.o` files or `-shared` outputs, so lines `830, 838, 841-843, 847, 851, 855-856, 859-861, 865, 869, 873, 881` were not reached under `judge`.
+- Conditions 3, 4, 5, and 6 were all confirmed broken via multi-file `.o` CLI tests (`armv8m-tcc` vs `arm-none-eabi-ld` / `gcc`) in `/tmp/`.
+
+## `update_gnu_hash`
+
+- hash: 3b64d50fe2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Reorders `s1->dynsym` with `SHN_UNDEF` symbols first and defined symbols bucket-sorted by `.gnu.hash`, fills `.gnu.hash` (bloom filter, buckets, chains), and updates dynamic relocations, `.gnu.version`, and `.hash`.
+
+**Needs.**
+1. `s1->dynsym`, `s1->dynsym->link`, `s1->dynsym->hash`, and `gnu_hash` are non-NULL with `nb_syms >= 1` (`sym[0]` is `SHN_UNDEF`).
+2. `gnu_hash` header (`nbuckets >= 1`, `bloom_size >= 1` power of two, `bloom_shift < 32`) and allocation match the current defined-symbol count in `s1->dynsym`; on mismatch, the function must stop before writing `bloom`/`buckets`/`chain`.
+3. Every symbol `0..nb_syms-1` receives a unique `old_to_new_syms[i]` mapping (`SHN_UNDEF` before all defined symbols).
+4. Dynamic relocations (`sr->link == s1->dynsym`), `versym_section` (if non-NULL), and `dynsym->hash` are updated to match the reordered `s1->dynsym`.
+5. `s1->dynsym` contains no `STB_LOCAL` defined symbols (so `dynsym->sh_info == 1` remains valid).
+
+**Checked by.**
+1. `source/obj/tccelf_output.c:1414,1449,1605` creates `s1->dynsym` (with `.dynstr`, `.hash`) and `gnu_hash` when `!s1->static_link`; `new_symtab` inserts null symbol `0` (`SHN_UNDEF`).
+2. `create_gnu_hash` (`tccelf_sym.c:1067-1099`) sets `nbuckets >= 1`, `bloom_size >= 1` power of two, `bloom_shift` 5 or 6. On size mismatch, lines 1157-1158 call `tcc_error_noabort("gnu_hash size incorrect")` and NOTHING returns early, so execution continues and can write past `chain`. (`ld_apply_symbols` runs at `tccelf_output.c:1294` before `create_gnu_hash` at `1449`, so defined counts normally match.)
+3. Lines 1137-1146 copy all `SHN_UNDEF` symbols (`sym[0]` at `0`); lines 1164-1201 bucket and emit all `st_shndx != SHN_UNDEF` symbols, set chain terminator bit `|= 1`, and populate `bloom`.
+4. Line 1209 calls `update_relocs(s1, dynsym, old_to_new_syms, 0)`; lines 1212-1225 permute `versym_section->data`; lines 1230-1231 call `rebuild_hash(dynsym, ptr[0])`.
+5. All `s1->dynsym` callers (`tccelf_layout.c:150,162,172,218,248`, `tccelf_reloc.c:444`) add only `STB_GLOBAL`/`STB_WEAK` entries after symbol `0`; `tccelf_output.c:1416` sets `sh_info = 1`.
+
+**Tried.**
+- `out/t_base.c` (`DIR/judge`, `same`, 60 of 67 lines ran): exercises the `versym_section == NULL`, `ndef == 0` path.
+
+**Open.**
+- Lines `1158` (`gnu_hash size incorrect`) and `1215, 1219-1223` (`versym_section != NULL`) do not run under single-file `DIR/judge` (`mps2-an505` has no versioned `.so`).
+- Verified via CLI in `/tmp/` (`armv8m-tcc -rdynamic` and `-shared` against `libv.so`): defined `.dynsym` symbols (`ndef > 0`) with `versym_section != NULL` emit valid `.gnu.hash` and `.gnu.version` (`readelf -I -V --dyn-syms`).
+
+## `put_elf_sym`
+
+- hash: 76c44fd562
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Appends a symbol to `s`, interns valid printable/UTF-8 names in `s->link`, updates `s->hash` and `hash_val_cache` (rebuilding when > `2 * nbuckets`), and appends non-local `SHN_UNDEF` symtab indices to `undef_sym_list`.
+
+**Needs.**
+1. Invalid leading name bytes (`< 0x20`, `0x7f..0xc1`, `> 0xf4`) are clamped to `NULL`, and empty/NULL names use `name_offset = 0`.
+2. For `s->hash`, `base = (int *)hs->data` is loaded after `section_ptr_add(hs, sizeof(int))`, non-local symbols link into `base[2 + h]` and either call `rebuild_hash(s, 2 * nbuckets)` or grow and zero-pad `hash_val_cache`.
+3. Non-local `SHN_UNDEF` symbols in `ts->symtab` are appended to `ts->undef_sym_list` with doubling growth.
+
+**Checked by.**
+1. `source/obj/tccelf_sym.c:482-495`.
+2. `source/obj/tccelf_sym.c:503-545`.
+3. `source/obj/tccelf_sym.c:548-560`.
+
+**Tried.** `out/hello.c` (`same`, 44 of 46 lines) and `out/test_many_syms.c` (`same`, 1200+ global symbols triggering `rebuild_hash` at line 524, 45 of 46 lines).
+
+**Open.** Defensive invalid-leading-byte guard (line 487) is unreachable from valid C/asm symbol names.

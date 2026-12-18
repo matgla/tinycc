@@ -50,7 +50,7 @@ def plan(bw, running=()):
     dirs, works = [], []
     for b in done:
         name = os.path.basename(b)
-        dirs += [b + "/" + d for d in ("base/template", "merged/template", "judge-tree", "judge-asan", "check-run",
+        dirs += [b + "/" + d for d in ("base/template", "base/asan", "merged/template", "judge-tree", "judge-asan", "check-run",
                                        "check-tmp", "check-asan")]
         dirs += glob.glob(b + "/fallback*/*/work")
         for t in {t.split("@")[0] for t in _json(b + "/batch.json").get("tasks", [])} - busy:

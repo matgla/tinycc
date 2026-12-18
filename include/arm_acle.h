@@ -1,3 +1,43 @@
+/*
+ * arm_acle.h -- ARM C Language Extensions: the DSP, SIMD32 and saturation
+ * intrinsics of an ARMv7E-M / ARMv8-M Mainline core with the DSP extension
+ * (Cortex-M4/M7/M33/M55), for TinyCC.
+ *
+ * Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ *
+ * The names, argument and result types are ACLE's (section 9, "Data-processing
+ * intrinsics"), as gcc's and clang's arm_acle.h give them and CMSIS-DSP calls
+ * them.  Each one is a single instruction, written as inline asm in an
+ * always_inline function: the asm reads and writes registers only (no memory,
+ * no flags but Q), so it is neither volatile nor a memory clobber.  The
+ * packed types -- int16x2_t, uint8x4_t and kin -- are 32-bit integers, as
+ * ACLE defines them.  tcc inlines them from -O1 up; at -O0 each is a call to
+ * a local copy of the function.
+ *
+ * __ssat, __usat, __ssat16 and __usat16 take their saturation position as an
+ * integer constant expression, like gcc's builtins; they are macros so the
+ * constant reaches the instruction at every optimisation level.
+ *
+ * Available when tcc predefines the feature macro: __ARM_FEATURE_SAT for
+ * __ssat/__usat, __ARM_FEATURE_DSP for the Q arithmetic and halfword
+ * multiplies, __ARM_FEATURE_SIMD32 for the packed 8/16-bit operations (all
+ * three on -march=armv7e-m, armv8-m.main and armv8.1-m.main, tcc's default).
+ */
+
 /* C header of yasc module arm_acle (arm_acle.yc), written by tcc -fmodule-header.
    Do not edit: it is written again when the module's interface changes. */
 #ifndef YASC_MODULE_ARM_ACLE_H

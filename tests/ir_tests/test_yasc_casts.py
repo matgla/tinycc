@@ -1,5 +1,5 @@
 """yasc casts: cast<...>(x) and unsafe_cast<...>(x) (frontend/gen/type/yasc_cast.c,
-docs/yasc_casts.md).
+docs/yasc/casts.md).
 
 yasc_cast_cases.c takes the case to run as argv[1]: it reaches its "ok" line
 with the value, or traps on a cast's check (`udf #254`, a HardFault on the

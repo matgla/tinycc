@@ -943,3 +943,105 @@
 **Tried.**  Did not run guards 1597/1602 in my programs; asm goto/label guards are covered by regression tests bug_asm_goto_select_join.c, bug_ra_branch_thread_asm_goto_label.c.
 
 **Open.**  LONGJMP/NL_LONGJMP are not in the skip list (bt_is_uncond treats them as terminators); BT_STATS atexit not examined. Open report ra-branch-thread-stale-frame-scope-end.md concerns the file's insertions (bt_apply_inserts), not these functions.
+
+## `bt_parse_join`
+
+- hash: 2e53f81e9c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Parses a join block starting at `start` into a `BTJoin` (zero or more register-to-register scalar `TEMP` copies, a `TEST_ZERO`/`CMP` test, and a `JUMPIF` or threadable `SELECT`) and traces the tested operand back through `J`'s copies to `J`'s entry.
+
+**Needs.**
+1. No jump or switch target lands inside `J` after `start` (including on `J`'s final `JUMPIF`/`SELECT`).
+2. Every instruction in `J` before the test is an unannotated register-to-register `ASSIGN` between 8/16/32-bit `TEMP`s, within `BT_MAX_COPIES`.
+3. The test is an unannotated `TEST_ZERO x` or `CMP x, #imm` or `CMP x, y` where `x` (and `y` if present) is a scalar 8/16/32-bit `TEMP`.
+4. The branch `ji` immediately following the test is a `JUMPIF` with in-bounds `taken` target or a `bt_select_threadable` `SELECT`.
+5. `j->twin_ok` is true only if none of `J`'s copies defines `j->x` or `j->y`.
+6. Backward tracing of `j->tested` through `J`'s copies updates `j->tested`, `j->minbits`, and `j->uniform` accurately for every copy defining `j->tested`.
+7. `j->taken` and `j->fall` identify the actual next-real successor instructions (not a `NOP` immediately preceding `j->start`) so `bt_run` cannot treat a self-loop through a leading `NOP` as an external target.
+8. Signedness (`is_unsigned`) differences across `J`'s copies or `SELECT` operands do not change the test outcome.
+9. No untracked entry (`IJUMP`, `&&label`, `asm goto`, `setjmp`) or uncounted `SWITCH_TABLE` target enters `J`.
+
+**Checked by.**
+1. `284` (`i != start && st->refs[i]`) and `329` (`st->refs[ji]`).
+2. `290-305` (`j->ncopies >= BT_MAX_COPIES || !bt_copy(ir, q, &d, &s, &k, &c) || c`, where `bt_copy` at `199-217` checks `!bt_annotated` and `bt_scalar_temp`).
+3. `306-310` (`TEST_ZERO`/`CMP`, `bt_scalar_temp(x)`), `314-321` (if `CMP` non-imm `src2`, `bt_scalar_temp(y) && !bt_annotated(ir, q)`). **NOTHING** checks `bt_annotated(ir, q)` when `q` is `TEST_ZERO x` or `CMP x, #imm` (`308-321`).
+4. `328-349` (`bt_select_threadable` at `261-270`, or `jq->op == TCCIR_OP_JUMPIF` and `0 <= j->taken <= st->n`).
+5. `351-357` (`bt_defines(ir, cq, j->x) || (j->y >= 0 && bt_defines(ir, cq, j->y))`).
+6. `359-371` (`bt_defines(ir, q, j->tested)`, `bt_width_add` on dest and src1, `j->tested = src1`).
+7. **NOTHING** (`339, 346-347` store raw `ji + 1` and `tcc_ir_op_dest_imm(ir, jq)` without normalizing via `st->next_real[]`).
+8. **NOTHING** (`bt_width_add` at `181-188` and `bt_select_threadable` at `261-270` do not track `is_unsigned`).
+9. `ra_thread_known_branches` (`1595-1603`: rejects `func_has_label_addr`, `func_has_asm_goto`, `tcc_ir_calls_returns_twice`, `IJUMP`, `NL_SETJMP`, `SETJMP`) and `bt_run` (`1310-1325`: counts `SWITCH_TABLE` targets into `st->refs[]`).
+
+**Tried.**
+- `p1_bt_join_select.c`, `p5_bt_temps_twin.c`, `p6_bt_setif_uncond.c`, `p9_bt_selfloop_nop.c`, `p10_bt_narrow_signed.c`, `p13_bt_coverage_1.c`, `p18_loop_nop_select.c`, `p19_nop_loop_exit_sink.c`, `p20_bt_writes_mismatch.c` (all `same`): exercised joins with 0..4 copies, `>4` copy rejection, `CMP x, #imm`, `CMP x, y`, `TEST_ZERO`, `JUMPIF`, `SELECT`, non-threadable 64-bit/double `SELECT`, `SETIF` after `CMP`, narrow `int8_t`/`uint8_t` with spill pressure, and loop-header joins with non-idempotent copies; no miscompile observed (backend does not annotate `TEST_ZERO` or `CMP x, #imm`, and C casts between `uint8_t`/`int8_t` emit `SBFX`/`ZEXT` rather than `ASSIGN`).
+
+**Open.**
+Open report in the same file (`ra-branch-thread-stale-frame-scope-end.md`) is in `bt_apply_inserts` (frame scope indices), not `bt_parse_join`. Uncovered lines `296-299` (`bt_debug_on()`), `319` (annotated/non-temp `y` rejection), `330` (`st->refs[ji]`), `350` (out-of-range `taken`).
+
+## `bt_twin_fact`
+
+- hash: 582349f9d6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Determines whether `J`'s compare outcome on an incoming edge ending at `end` is fixed (`1` taken / `SELECT` `src1`, `0` not taken / `SELECT` `src2`, `-1` unknown) by walking backward to a dominating `JUMPIF` whose preceding compare reads the same operands without intervening writes.
+
+**Needs.**
+1. `J`'s own copies do not overwrite `j->x` or `j->y` (`j->twin_ok`).
+2. The backward walk stays within a bounded step count and never crosses an untracked entry, multi-predecessor join, or unconditional non-`JUMP` instruction.
+3. No instruction along the walked path modifies `j->x` or `j->y` (directly via `dest`, via `bt_writes_operands`, via `INLINE_ASM`/`ASM_OUTPUT`/`SETJMP`/`SWITCH_LOAD`, or indirectly via pointers/calls/aliases).
+4. The matching branch `br` has no jump target landing between its `setter` compare and `br` (`!st->refs[br]`), and `setter` is an unannotated `CMP`/`TEST_ZERO` reading the exact same `btype` and constant/register operands as `j->test_idx`.
+5. `j->tok` and `cc` use the same condition-token polarity for both `JUMPIF` and `SELECT` (`1` = `j->tok` true, `0` = `invert_cond_token(j->tok)` true).
+6. In-place mutations made by earlier joins in the same `bt_run` round do not invalidate `bt_twin_fact`'s view of `setter` or `br`'s condition token.
+
+**Checked by.**
+1. `588` (`if (!j->twin_ok) return -1;`).
+2. `602` (`BT_MAX_WALK`), `609-610`, `613-626` (`walked > 0 && st->refs[at]` requires `prev_uncond && st->refs[at] == 1`), `636-637`, `641-644` (`bt_is_uncond`, `SWITCH_LOAD`, `SETJMP`, `NL_SETJMP`, `INLINE_ASM`, `ASM_INPUT`, `ASM_OUTPUT`), and `ra_thread_known_branches` (`1595-1603`: no `IJUMP`/`&&label`/`asm goto`/`returns_twice`/`SETJMP`).
+3. `645-648` (`bt_defines`, `bt_writes_operands && bt_names`) plus `bt_parse_join` (`309, 318`: `j->x` and `j->y` are non-lval, non-local, non-llocal scalar `TEMP`s, which cannot have their address taken or be modified by calls/stores). **NOTHING** checks `is_unsigned` differences between `setter` and `j->test_idx` in `bt_same_compare` (`461` checks `btype` only).
+4. `bt_twin_branch` (`564-576`: `!st->refs[br]`, `setter = st->prev_real[br - 1]`, `bt_same_compare` at `452-472` checks `!bt_annotated` on both, `btype`, and equal imm or `TEMP` vreg).
+5. `655-659` (`j->tok == cc` -> `1`, `j->tok == invert_cond_token(cc)` -> `0`) and `bt_thread_select` (`1238`: `side ? 1 : 2` selects `src1` on `1`, `src2` on `0`).
+6. **NOTHING** (`bt_run` at `1525, 1529` mutates jump targets and NOPs dead `SETIF` chains in-place, leaving `setter` compares and `JUMPIF` condition tokens intact).
+
+**Tried.**
+- `p5_bt_temps_twin.c`, `p7_bt_writes_ops.c`, `p13_bt_coverage_1.c`, `p15_bt_pcc_extra.c`, `p20_bt_writes_mismatch.c`, `p21_extra_edges.c` (all `same`): covered `CMP x, y`, inverted condition tokens, non-matching tokens (`<=` vs `==`), `!j->twin_ok`, multi-predecessor mid-walk joins, and inline asm; no miscompile observed.
+
+**Open.**
+Uncovered defensive/unreachable lines `610` (`at <= 0`), `623` (`prev_uncond` on non-ref), `637` (`JUMP` with `!taken`), `644` (`INLINE_ASM` etc.), `648` (`bt_writes_operands` naming `x`/`y`), `654` (`cc < 0`).
+
+## `bt_edge_fact`
+
+- hash: 1b44996a67
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Walks backward from edge `end` along straight-line code (and across at most one unconditional jump into a single-`JUMPIF`-entered block) to determine whether `vr` is a constant (`BT_CONST`), equal/not-equal to a constant (`BT_EQ`/`BT_NE`), or a fresh `SETIF` result (`BT_SETIF`), tracking operand widths in `w` and `fitbits`.
+
+**Needs.**
+1. The walk does not cross untracked control flow, joins with `>= 2` predecessors, `SWITCH_LOAD`, `SETJMP`/`NL_SETJMP`, or `BT_MAX_WALK` steps.
+2. Any instruction defining `vr` along the walk is an unannotated `bt_copy` (constant or scalar `TEMP` copy), and no non-defining instruction modifies `vr` via `bt_writes_operands`.
+3. Every width along the `vr` copy chain is accumulated into `w` so `bt_decide` never folds a narrow/non-uniform comparison unsafely, and `is_unsigned` differences on equal-width narrow copies do not alter register/spill values.
+4. For `BT_SETIF`, no instruction between the `SETIF` and `end` modifies CPU flags or has a jump target on the `SETIF`, `setter` immediately precedes `SETIF` as a `CMP`/`TEST_ZERO`, and the caller ensures `SETIF` (and `chain[]`) results are dead past `J` before NOPing them.
+5. Crossing `bt_is_uncond` requires `first = st->next_real[i + 1] <= end` with `st->refs[first] == 1` from a `JUMPIF` (`from`), and delegates soundly to `bt_branch_fact`.
+6. When `vr` is traced back to `JUMPIF`, `bt_branch_fact` (and `bt_copied_before` / `bt_setif_twin_fact` / `bt_value_bits`) returns a sound fact and `fitbits`.
+
+**Checked by.**
+1. `672, 706-707, 737, 741-742, 745`, `ra_thread_known_branches` (`1595-1603`), and `bt_run` (`1310-1325`).
+2. `708-725` (`bt_defines`, `bt_copy`), `734-735` (`bt_writes_operands && bt_names`).
+3. `718, 724` (`bt_width_add` on `dest` and `src1`). **NOTHING** checks `is_unsigned` mismatches (`bt_decide` at `783` accepts `w->uniform && fact == BT_EQ` for narrow widths).
+4. `680-692` (`*nchain >= 0` cleared at `733` on any non-defining instruction, `!st->refs[i]`, `!bt_annotated`, `setter = st->prev_real[i - 1]` is `CMP`/`TEST_ZERO`, `invert_cond_token(*c) >= 0`, `bt_scalar_temp(dest)`), and caller `bt_run` (`1460-1474`).
+5. `693-702` (`first > end || st->refs[first] != 1`, `ir->compact_instructions[from].op != TCCIR_OP_JUMPIF`, `bt_branch_fact`).
+6. `702, 705` (`bt_branch_fact` at `525-559`).
+
+**Tried.**
+- `p6_bt_setif_uncond.c`, `p10_bt_narrow_signed.c`, `p13_bt_coverage_1.c`, `p14_bt_coverage_2.c`, `p16_bt_narrow_edge.c`, `p17_calls_empty_multi.c`, `p20_bt_writes_mismatch.c` (all `same`): covered `BT_CONST`, `BT_EQ`, `BT_NE` with `AND #255` (`fitbits`), `BT_SETIF` with 0..4 and `>4` copies, `bt_is_uncond` single-pred and multi-pred rejection, `SWITCH_LOAD` rejection, `BT_MAX_WALK` cap, and `st->refs[i]` join stop; no miscompile observed.
+
+**Open.**
+Uncovered defensive/edge lines `673` (`end == 0`), `701` (`ref_from` not `JUMPIF`), `715` (`bt_stats_on()`), `735` (`bt_writes_operands` naming `vr`), `738` (`i == 0`).

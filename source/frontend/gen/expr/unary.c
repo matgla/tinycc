@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -1250,6 +1251,24 @@ static __attribute__((noinline)) void unary_subscript_end(const SubscriptState *
   uv_last = UV_VALUE;
 }
 
+static __attribute__((noinline)) int unary_subscript_yasc(const SubscriptState *ss)
+{
+  ObjRec os_saved = objsize_rec;
+  const int os_ctx = objsize_ctx;
+  objsize_ctx = 0;
+  const int done = yasc_subscript();
+  objsize_ctx = os_ctx;
+  objsize_rec = os_saved;
+  if (done)
+  {
+    lt_sub_end(-1, 0);
+    fe_lval_tok = ss->lval_tok;
+    if (ss->uu_base)
+      unused_part_end(ss->uu_base, ss->uu_nr, 1);
+  }
+  return done;
+}
+
 /* The postfix '[' of unary(): base[index].  FLEX: the base is a
    flexible-like array member; ADDR_OPERAND: the operand of '&'.  Its frame
    is on the recursive path of an index expression: what the rest needs
@@ -1284,20 +1303,8 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
      pointer __builtin_object_size follows (subscript_index_objsize) */
   if (tcc_state->yasc)
   {
-    ObjRec os_saved = objsize_rec;
-    const int os_ctx = objsize_ctx;
-    objsize_ctx = 0;
-    const int done = yasc_subscript();
-    objsize_ctx = os_ctx;
-    objsize_rec = os_saved;
-    if (done)
-    {
-      lt_sub_end(-1, 0);
-      fe_lval_tok = ss.lval_tok;
-      if (ss.uu_base)
-        unused_part_end(ss.uu_base, ss.uu_nr, 1);
+    if (unary_subscript_yasc(&ss))
       return;
-    }
   }
   else if (objsize_ctx)
     subscript_index_objsize();

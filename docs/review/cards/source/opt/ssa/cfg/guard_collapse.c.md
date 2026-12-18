@@ -44,3 +44,21 @@ backward JUMP, retargets jumps over NOPs, removes fall-through jumps and runs gl
 
 **Open.**  Line 40 (a second round of the fold loop) was not reported as run by any "same" program: the loop is barely exercised.
 Whether IJUMP / asm goto functions can ever hold phis was not established from the code.  Conditions 6 and 8 unattacked.
+
+## `tcc_ir_ssa_opt_guard_collapse`
+
+- hash: 41a9051aba
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial wrapper forwarding directly to `tcc_ir_ssa_opt_guard_collapse_ex(ctx, 0, 0)`.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  `guard_collapse.c:24` (`return tcc_ir_ssa_opt_guard_collapse_ex(ctx, 0, 0);`).
+
+**Tried.**  Ran in all 19 judged programs (2/2 lines).
+
+**Open.**  Nothing in this wrapper (`guard-collapse-cleanup-under-switch-table.md` applies to `tcc_ir_ssa_opt_guard_collapse_ex`).

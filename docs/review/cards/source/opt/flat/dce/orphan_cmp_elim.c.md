@@ -91,3 +91,21 @@ same; 16 and 13 of 31 lines ran.
 
 **Open.**  No program ran the JUMP-follow case (50-60), the NOP skip (40-41) or a cycle (32). Inline asm reading the
 flags of a C compare is not modelled (not a C guarantee).
+
+## `tcc_ir_opt_orphan_cmp_elim`
+
+- hash: 2c48b3436f
+- status: draft
+- report: orphan-cmp-elim-drops-volatile-flag-compare-argument.md
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Trivial forwarding wrapper: invokes `tcc_ir_opt_orphan_cmp_elim_ex(ir, NULL, NULL)` to eliminate orphan flag-setting `CMP`/`TEST_ZERO`/flag-compare calls.
+
+**Needs.**  None beyond the types (delegates all preconditions to `tcc_ir_opt_orphan_cmp_elim_ex`, which carries open report `orphan-cmp-elim-drops-volatile-flag-compare-argument.md`).
+
+**Checked by.**  `orphan_cmp_elim.c:137`.
+
+**Tried.**  `out/p01_rcmp_cgoto.c` (2/2 lines covered).
+
+**Open.**  See `orphan-cmp-elim-drops-volatile-flag-compare-argument.md` on `tcc_ir_opt_orphan_cmp_elim_ex`.

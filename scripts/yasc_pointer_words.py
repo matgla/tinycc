@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite yasc pointer words to the glued form (docs/yasc_cheatsheet.md).
+"""Rewrite yasc pointer words to the glued form (docs/yasc/cheatsheet.md).
 
     char * owned maybe p        ->  char *?owned p
     char * maybe p              ->  char *?p

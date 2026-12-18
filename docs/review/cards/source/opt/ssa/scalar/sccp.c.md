@@ -1304,3 +1304,31 @@ search the front end for one. The nonlocal goto case needs a gcc-only comparison
 - 12: k.c (memset, memcpy, *(&x) on an address-taken int), vp1.c-vp6.c (stores through pointer variables): same.
 
 **Open.**  out/sh/s1.c-s6.c are unclean (obj read and written in one argument list): they prove nothing. No program ran the mem-dep re-evaluation loop (2186-2192), the entry block with trailing NOPs (2132) or the edge-matrix exit (2095). Condition 11 was not reached by a direct VAR store of another width. sccp_visit_instr, sccp_resolve_var and the stack-load walkers were read only where the driver depends on them. Not checked: whether a post-increment's in-place update of a TEMP can exist when this pass runs; the 100000 edge-matrix limit (only skips). While probing, a separate bug in ptr_local_fwd was found (out/d.c, ptr-local-fwd-takes-deref-as-slot-template.md).
+
+## `sccp_esc_flood`
+
+- hash: f7659f3fa9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Propagates the frame-object escape extent `[lo, hi)` from a `TEMP` vreg `vr` along all value uses (`SSA_USE_INSTR` and `SSA_USE_PHI`), adding `[lo, hi)` to `s->esc` or setting `s->esc_all = 1` when tracking stops or cannot prove safety.
+
+**Needs.**
+1. Depth overflow (`depth > 128`), non-`TEMP` vreg (`VAR`/`PARAM`/invalid), or missing `vinfo` sets `s->esc_all = 1`.
+2. Cycles in the SSA def-use graph terminate via `visited[pos]` (in-bounds for `vinfo_cap` when `vi != NULL`).
+3. Phi uses (`SSA_USE_PHI`) conservatively mark `[lo, hi)` as escaped via `sccp_esc_add`.
+4. Every instruction operand slot where `vr` can appear as a value (`src1`, `src2`, `MLA` `accum`, `FMA`/`FMS`/`FNMS` `accum`, `STORE*` `dest`) is classified via `sccp_esc_classify`: calls/returns/memory stores/indexed stores/unknown destless ops escape `[lo, hi)`, `ESC_FLOOD` ops with `has_dest` recurse on `dest`, and deref-only reads/compares/store-bases are `ESC_SAFE`.
+5. Any `ESC_FLOOD` op where `vr` escapes directly (e.g., `FUNCCALLVAL` calling `vr` as a function pointer, `BUILTIN_APPLY` passing `vr` as args block, or `dest.is_lval` on a non-`STORE` op) must mark `[lo, hi)` escaped rather than flooding `dest`.
+
+**Checked by.**
+1. `depth > 128` at `sccp.c:344`; `vr < 0 || TYPE != TEMP` at `348`; `!vi` at `354`.
+2. `visited[pos]` at `358-359` (`sccp_slot_addr_escapes:477` allocates `vinfo_cap` bytes; `ssa_opt_vinfo` bounds `pos < vinfo_cap`).
+3. `vi->uses[u].kind != SSA_USE_INSTR` -> `sccp_esc_add` at `362-364`.
+4. `src1`/`src2`/`MLA`/`STORE*` slots scanned at `374-393`; `sccp_esc_classify` at `395`; `ESC_ESCAPE` / `!has_dest` / `ESC_FLOOD` at `396-404`. `FMA`/`FMS`/`FNMS` `accum`: NOTHING.
+5. `FUNCCALLVAL` (`src1` = `vr`) and `BUILTIN_APPLY` (`src2` = `vr`) hit `default: ESC_FLOOD` on `dest` rather than `ESC_ESCAPE`: NOTHING.
+
+**Tried.**  `out/t14_sccp_esc_cov2.c`, `out/t18_sccp_esc_cov3.c` (`same`, reaching 38/52 lines in `t18`: dynamic `a + idx`, diamond `PHI`, loop cycle `p = p + 1`, `STORE` and `clobber_ptr` escape checking `a[0]` after call).
+
+**Open.**  Lines `345-346, 349-350, 355-356, 359, 369, 382, 385-387, 400-401` (recursion depth cap, non-TEMP flood, `MLA` accum, destless `ESC_FLOOD`); whether `TCCIR_OP_BUILTIN_APPLY` with a local array can fail to mark the array escaped in `sccp`.

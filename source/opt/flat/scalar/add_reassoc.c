@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -37,6 +47,57 @@ static int ir_reassoc_var_addr_taken(TCCIRState *ir, int32_t vreg)
 }
 
 /* Collapse constant ADD/SUB chains — ADD(ADD(base,c1),c2) -> ADD(base,c1+c2) — so downstream CMP identity folding sees two "base + N" values as identical. */
+/* Keep `sym(S,+0) ± imm` un-folded on 32-bit ARM when every downstream use of
+ * `q`'s temp is a dereference fitting `[base, #imm]` (-255..4095). */
+static int add_reassoc_defer_to_indexed_deref(TCCIRState *ir, int i, const IRQuadCompact *q, int n,
+                                               const IRPoolSymref *sref, int64_t new_addend)
+{
+  if (PTR_SIZE != 4 || !sref || sref->addend != 0 || new_addend < -255 || new_addend > 4095)
+    return 0;
+  int32_t qvr = tcc_ir_op_dest_vreg(ir, q);
+  if (qvr < 0 || TCCIR_DECODE_VREG_TYPE(qvr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  int seen_lval = 0, bad_use = 0;
+  for (int k = i + 1; k < n && !bad_use; k++)
+  {
+    IRQuadCompact *uq = &ir->compact_instructions[k];
+    if (uq->op == TCCIR_OP_NOP)
+      continue;
+    if (irop_config[uq->op].has_src1)
+    {
+      IROperand u1 = tcc_ir_op_get_src1(ir, uq);
+      if (irop_get_vreg(u1) == qvr)
+      {
+        if (!u1.is_lval || irop_is_local(u1)) bad_use = 1;
+        else seen_lval = 1;
+      }
+    }
+    if (!bad_use && irop_config[uq->op].has_src2)
+    {
+      IROperand u2 = tcc_ir_op_get_src2(ir, uq);
+      if (irop_get_vreg(u2) == qvr)
+      {
+        if (!u2.is_lval || irop_is_local(u2)) bad_use = 1;
+        else seen_lval = 1;
+      }
+    }
+    if (!bad_use && irop_config[uq->op].has_dest)
+    {
+      IROperand ud = tcc_ir_op_get_dest(ir, uq);
+      if (irop_get_vreg(ud) == qvr)
+      {
+        if (uq->op == TCCIR_OP_STORE && ud.is_lval && !irop_is_local(ud))
+          seen_lval = 1;
+        else if (irop_dest_defines_vreg(ud))
+          break;
+        else
+          bad_use = 1;
+      }
+    }
+  }
+  return seen_lval && !bad_use;
+}
+
 int tcc_ir_opt_add_reassoc(TCCIRState *ir)
 {
   int n = ir->next_instruction_index;
@@ -74,6 +135,8 @@ int tcc_ir_opt_add_reassoc(TCCIRState *ir)
       int64_t eff_c2_d = (q->op == TCCIR_OP_SUB) ? -c2_d : c2_d;
       int64_t new_addend_d = (int64_t)sref->addend + eff_c2_d;
       if (new_addend_d != (int32_t)new_addend_d)
+        continue;
+      if (add_reassoc_defer_to_indexed_deref(ir, i, q, n, sref, new_addend_d))
         continue;
       Sym *target_sym = sref->sym;
       uint32_t sref_flags = sref->flags;
@@ -226,6 +289,8 @@ int tcc_ir_opt_add_reassoc(TCCIRState *ir)
         continue;
       int64_t new_addend = (int64_t)sref->addend + combined;
       if (new_addend != (int32_t)new_addend)
+        continue;
+      if (add_reassoc_defer_to_indexed_deref(ir, i, q, n, sref, new_addend))
         continue;
       uint32_t pool_idx = tcc_ir_pool_add_symref(ir, sref->sym, (int32_t)new_addend, sref->flags);
       IROperand new_src = irop_make_symref(-1, pool_idx, 0,

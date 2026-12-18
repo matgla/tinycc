@@ -1734,5 +1734,28 @@ UT_TEST(test_cmp_load_not_reused_after_aliasing_store_or_call)
   return 0;
 }
 
+UT_TEST(test_load_cse_skips_subword_funcparamval)
+{
+  setup_tcc_state();
+  ssa_ctx c = ssa_ctx_new(1, 4);
+  IROperand p0 = utb_temp(0, I8);
+  IROperand src_deref = utb_lval(utb_temp(2, I32));
+  src_deref.btype = I8;
+  ssa_add_instr(&c, TCCIR_OP_FUNCPARAMVAL, p0, utb_imm(0, I32));
+  ssa_add_instr(&c, TCCIR_OP_STORE, utb_lval(utb_temp(2, I32)), utb_temp(0, I8));
+  int ld = ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(1, I8), src_deref);
+
+  ssa_ctx_build_cfg(&c);
+  ssa_ctx_build_ssa_plain(&c);
+  ssa_ctx_rebuild(&c);
+
+  UT_ASSERT_EQ(ssa_opt_load_cse(c.ctx), 0);
+  UT_ASSERT_EQ(utb_op(c.ir, ld), TCCIR_OP_LOAD);
+
+  ssa_ctx_free(&c);
+  teardown_tcc_state();
+  return 0;
+}
+
 UT_COVERS("ssa:cmp_loads");
 UT_COVERS("ssa:load_cse");

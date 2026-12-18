@@ -646,21 +646,30 @@ was not run. The rejection in 10 is reported (range-designator-followed-by-desig
 
 ## `ovr_find_field`
 
-- hash: 8d7e72b615
+- hash: 79e6d0d2fb
 - status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: anon-union-designator-store-not-marked-union.md, ovr-find-field-anonymous-member-override-init.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  find_field plus recording the step via ovr_field.
+**Says.** Looks up designated field `v` in struct/union `type`, outputs its byte offset in `*cumofs`, and records the field step in `p->ovr` for `-Woverride-init` union-member tracking.
 
-**Needs.**  none beyond the types
+**Needs.**
+1. `find_field` reports whether the path from `type` crossed an anonymous union (`via_anon_union`) so the caller can mark the designated-initializer store `union_member`.
+2. `ovr_field` receives the enclosing union `Sym` (at that union's byte offset) whenever the designator steps into or through a union, even when `*cumofs != 0` via an anonymous struct inside a union or an anonymous union inside a struct.
+3. `ovr_field` does not treat two offset-0 fields of the same anonymous struct inside a union (`*cumofs == 0`) as different union members switching.
+4. When `p->ovr` is NULL, `ovr_field` is not called.
 
-**Checked by.**  -
+**Checked by.**
+1. NOTHING: `initializer.c:732` passes `NULL` as `via_anon_union` to `find_field` (`anon-union-designator-store-not-marked-union.md`).
+2. NOTHING: `initializer.c:734` passes `*cumofs ? NULL : type` to `ovr_field`, dropping the union whenever `*cumofs != 0` or `type` is an outer struct wrapping an anonymous union (`ovr-find-field-anonymous-member-override-init.md`).
+3. NOTHING: `initializer.c:734` passes `type` (the union) and `f` (the inner struct's field) whenever `*cumofs == 0` (`ovr-find-field-anonymous-member-override-init.md`).
+4. `initializer.c:733` (`if (p->ovr)`).
 
-**Tried.**  -
+**Tried.**
+- 4 and baseline behavior: `out/ovr_cov.c` (5 of 5 lines ran, `same`). All `NOTHING` conditions match the filed reports (`out/ovr_anon_union.c` and `out/ovr_edge.c`).
 
-**Open.**  nothing
+**Open.** Nothing.
 
 ## `ovr_index`
 

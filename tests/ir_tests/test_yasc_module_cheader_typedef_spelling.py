@@ -1,6 +1,6 @@
 """yasc modules: a typedef of a compiler's type macro keeps the macro.
 
-docs/yasc_modules.md "The C header".  `typedef __SIZE_TYPE__ size_t;` is
+docs/yasc/modules.md "The C header".  `typedef __SIZE_TYPE__ size_t;` is
 size_t on every target only as written: `unsigned int` on ARM is wrong on
 x86_64.  The C header keeps a predefined `__X__` macro's name; any other
 type is written as the module's compile reads it.

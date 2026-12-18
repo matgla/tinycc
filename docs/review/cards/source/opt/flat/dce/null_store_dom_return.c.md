@@ -33,3 +33,21 @@
 4. out/a2.c: same (code ran 65/132 lines, address-taken part not reached); not attacked further.
 
 **Open.**  Condition 4 (address-taken var, only via local non-lval operand or LEA) and 7 not attacked with programs; a2.c did not trigger the pass. Dominance check of cfg-leaf blocks with asm goto / label-address entries not tried.
+
+## `nsdr_operand_by_slot`
+
+- hash: 6e08bf67e6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial getter: fetches `dest` (`k=0`), `src1` (`k=1`), or `src2` (`k!=0,1`) of `q` into `*out` if `irop_config[q->op]` enables that slot, returning 1 or 0.
+
+**Needs.**  None beyond the types (`k in {0,1,2}` for 3-operand slots; 4th `accum` operands are outside its contract).
+
+**Checked by.**  `null_store_dom_return.c:26-44` and caller `tcc_ir_opt_null_store_dom_return` (`:81, 111`, looping `k = 0..2`).
+
+**Tried.**  `out/p01_rcmp_cgoto.c` (13/13 lines covered, `same`).
+
+**Open.**  Nothing.

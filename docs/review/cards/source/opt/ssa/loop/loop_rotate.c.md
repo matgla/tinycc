@@ -35,3 +35,21 @@
 - d1.c p / e1.c gave a hit, but the loop_rotate passes made no change there; the fault is in ra:redundant_cmp (see report).
 
 **Open.**  Weak on the rewrite itself: try_rotate_loop (about 800 lines, shape heuristics, body_scan_limit of 100) and try_relayout_loop were only exercised by the programs above; line 153 (a rotation succeeding) did not run in several of them, so the "same" verdicts say little about rotation. Lines 46, 54-55, 71 (impossible/empty paths) never ran. Stale-candidate case (two candidates with the same header being both rotated in one pass) not shown to be reachable. Not looked at: the 4-pass repeat when pass 2 re-finds a loop rotated in pass 1.
+
+## `loop_nest_cmp`
+
+- hash: 8ebbda4f00
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial `tcc_qsort` comparator ordering `IRLoop` candidates deeper-first (`lb->depth - la->depth`) and then by ascending `header_idx`.
+
+**Needs.**  None beyond the types (non-null `const IRLoop *` arguments with non-overflowing `depth` and `header_idx`, guaranteed by `ssa_opt_loop_rotate`).
+
+**Checked by.**  `loop_rotate.c: ssa_opt_loop_rotate` (lines 77, 127–145).
+
+**Tried.**  `t15_loop_nest_cmp.c` (`same`, 6/6 lines covered).
+
+**Open.**  Nothing.

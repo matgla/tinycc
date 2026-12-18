@@ -324,3 +324,73 @@
 - 2: h in a3 (int vs short store at same shifted address): same.
 
 **Open.**  Only 4 and 5 are weakly covered: the pass ran dsf_decompose lines 229-236 in a4 only, 214-224 never hit the matching-success path with a multiply-defined address vreg. Not looked at: the consumers beyond the callers' conditions.
+
+## `dsf_expr_equal`
+
+- hash: 10f4a1ccb9
+- status: draft
+- report: dsf-expr-equal-ignores-barrel-shift.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Checks whether two base-address operands `a` (at `a_use`) and `b` (at `b_use`) compute structurally equal expressions across single-definition arithmetic chains.
+
+**Needs.**
+1. Immediates have equal values; lvalues (`is_lval`) are rejected.
+2. Defining instructions are found along dominating control flow (not crossing sibling diamond arms or skipping non-lval `STORE` definitions to `VAR`s/`PARAM`s, and accounting for SSA phis).
+3. When `a_def != b_def`, both `qa` and `qb` have equal opcodes, equal side-table barrel shifts (`tcc_ir_barrel_shift_at`), and commutativity is used only when no barrel shift is present.
+
+**Checked by.**
+1. `diamond_store_fwd.c:77-82`.
+2. `diamond_store_fwd.c:89-96` (`dsf_find_def` and `dsf_vreg_single_real_def`), which walk textually backward across arms, skip `TCCIR_OP_STORE` even when `!dest.is_lval`, and ignore `def_phi_block` (though `dsf_find_branch_store` rejects non-imm stores in arms).
+3. `diamond_store_fwd.c:98-132`: checks `qa->op != qb->op`, but NOTHING checks `tcc_ir_barrel_shift_at(ir, qa) == tcc_ir_barrel_shift_at(ir, qb)` or disables `commutative` when shifted (`out/dsf_barrel.c` -> `hit`, reported in `dsf-expr-equal-ignores-barrel-shift.md`).
+
+**Tried.**  `out/dsf_barrel.c` (`hit`, -O1/-O2/-Os print `11`, hosts/`-O0` `0`, `irexec` `ssa:diamond_store_fwd`); `out/dsf_store_def.c` (`same`).
+
+**Open.**  `dsf-expr-equal-ignores-barrel-shift.md`; `dsf_find_def` textual backward scan / `TCCIR_OP_STORE` skip (`dsf_store_def.c` was rejected by `dsf_find_branch_store` because `STORE` of `P2` was not an immediate).
+
+## `ssa_opt_diamond_store_fwd_core`
+
+- hash: aaa7c3bd38
+- status: draft
+- report: dsf-foreign-edge-ignores-asm-goto.md, diamond-store-fwd-index-vreg-redefined.md, dsf-indexed-store-width-from-pointer.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Finds `if/else` diamonds whose arms both store constants to the same address and folds a matching merge-point `LOAD_INDEXED` to `ASSIGN` when both folded constants agree.
+
+**Needs.**
+1. `then` and `else` arms contain only constant stores to the same address with no intervening side effects or foreign control flow.
+2. No foreign control-flow edge (`JUMP`, `JUMPIF`, `SWITCH_TABLE`, `IJUMP`, or `asm goto`) enters `(then_start, load_idx]` other than `else_target` and the diamond's own merge jumps.
+3. Stored access width matches `load_idx` width (from `src1` on `STORE_INDEXED`, not `dest`).
+4. Index and base vregs are not redefined between the stores and `load_idx`.
+5. Neither store nor load is volatile, and the forwarded constant is truncated/sign-extended to `ldest`'s type.
+
+**Checked by.**
+1. `diamond_store_fwd.c:414-437` (`dsf_cond_chain_end`, `dsf_find_branch_store`).
+2. `diamond_store_fwd.c:463-465` (`dsf_foreign_edge_into`), which checks `IJUMP`, `SWITCH_TABLE`, `JUMP`, `JUMPIF`, but NOTHING checks `TCCIR_OP_INLINE_ASM` (`asm goto`) targets (`out/dsf_asm_goto.c` -> `hit`, reported in `dsf-foreign-edge-ignores-asm-goto.md`).
+3. `diamond_store_fwd.c:446-451`: `dsf_decompose_store_addr` reads `btype` from `dest` on `STORE_INDEXED` (open report `dsf-indexed-store-width-from-pointer.md`).
+4. `diamond_store_fwd.c:449-454`: `dsf_index_same` does not check index redefinition between stores and load (open report `diamond-store-fwd-index-vreg-redefined.md`); `dsf_expr_equal` checks base.
+5. `diamond_store_fwd.c:441-443, 460-461, 467-476` (`dsf_fold_value`, `dsf_make_const`).
+
+**Tried.**  `out/dsf_asm_goto.c` (`hit`, -O1/-O2/-Os print `42`, hosts/`-O0` `7`); `out/dsf_barrel.c` (`hit` via `dsf_expr_equal`).
+
+**Open.**  `dsf-foreign-edge-ignores-asm-goto.md` (new), plus open reports `diamond-store-fwd-index-vreg-redefined.md` and `dsf-indexed-store-width-from-pointer.md`.
+
+## `ssa_opt_diamond_store_fwd`
+
+- hash: c54eaadf3b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial pass wrapper: returns 0 if `ssa:diamond_store_fwd` is disabled, otherwise runs `ssa_opt_diamond_store_fwd_core(ctx->ir)` and rebuilds SSA info if changes were made.
+
+**Needs.**  none beyond the types
+
+**Checked by.**  none needed (`diamond_store_fwd.c:490-495`)
+
+**Tried.**  none (trivial)
+
+**Open.**  nothing

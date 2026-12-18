@@ -56,3 +56,22 @@
 - No program ran (counted runs): the unary-minus operand pick (76), the real-operand reads (93, 98), complex `+` `-` `==` `!=` (102-109, 121-132), the whole scalar constant fold (192-306, including arithmetic, comparisons and TOK_NEG), `gen_negf` (318) and the commutative swap (331).
 - Lines 204-205 and 310 (long double other than double) appear unreachable on ARM.
 
+## `gen_negf`
+
+- hash: edbafd3981
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Emits `TCCIR_OP_FNEG` via `tcc_ir_gen_f(tcc_state->ir, 'n')` to flip the IEEE 754 sign bit of a scalar floating operand.
+
+**Needs.**
+1. `vtop` is a non-constant scalar floating value (`float`, `double`, or `long double`).
+
+**Checked by.**
+1. `float.c`:1116-1119 (`gen_opif`) dispatches `TOK_NEG` only when not folded (`!(c1 && c2)`), and `unary.c`:1402 / `complex.c`:915,953 pass real scalar floating types.
+
+**Tried.**  `out/cplx_parts_cov.c` (soft-float, `same`, 3 of 3 lines ran) and `out/gen_negf_hard.c` (`// float-abi: hard`, `same`, 3 of 3 lines ran): `+0.0`, `-0.0`, `NaN`, and `long double` negations match hosts.
+
+**Open.**  Nothing.

@@ -45,13 +45,13 @@
 
 ## `try_resolve_const_vreg`
 
-- hash: be922fc4a8
+- hash: 5cf37823d0
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; updated by Antigravity, 2026-12-18
 - kind: fact
 
-**Says.**  Returns 1 with `*out_val` when `op`'s single dominating def is `ASSIGN` of a constant; 0 otherwise.
+**Says.**  Returns 1 with `*out_val` when `op`'s single dominating def is `ASSIGN` or non-lval `LOAD` of an immediate constant; 0 otherwise.
 
 **Needs.**  none beyond the types.
 
@@ -103,13 +103,13 @@
 
 ## `fold_apply_barrel`
 
-- hash: 62081ce73a
+- hash: a7a579189e
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: Antigravity, 2026-12-17
 - kind: fact
 
-**Says.**  Returns the mask of possibly-set bits `m` after the barrel shift encoded in `bs` (type 1 LSL, 2 LSR, 3 ASR, 4 ROR, amount 0-31); `m` unchanged for type 0.
+**Says.**  Returns the mask of possibly-set bits `m` after the barrel shift encoded in `bs` by delegating to `fold_apply_barrel_kb`.
 
 **Needs.**  none beyond the types.
 
@@ -500,13 +500,13 @@
 
 ## `fold_bfx_value`
 
-- hash: 8ab53d950b
+- hash: 9cd79249ed
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: Antigravity, 2026-12-17
 - kind: fact
 
-/**Says.**  Returns 1 with `*out` = the constant result of a UBFX/SBFX whose src1 is a constant (inline or single-def `ASSIGN #k`): bits `[lsb..lsb+width-1]` of the low word, sign-extended for SBFX; width 0 means 8.
+/**Says.**  Returns 1 with `*out` = the constant result of a non-barrel, low-word UBFX/SBFX when `src1` is constant or every bit in the extracted `[lsb..lsb+width-1]` field is known via `fold_known_bits`.
 
 **Needs.**
 1. dest is a TEMP — line 1311.
@@ -956,10 +956,10 @@
 
 ## `ssa_opt_fold`
 
-- hash: 45f4e2c289
+- hash: 0b33d5e460
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09; updated by Antigravity, 2026-12-18
 - kind: fact
 
 **Says.**  Runs the switch-dispatched fold rules (`OPT_SSA_SWITCH_WALK`) over all instructions, including `SELECT`, `AND`, and `OR` chains directly inside the switch arms.
@@ -974,13 +974,13 @@
 
 ## `fold_maybe_set_bits`
 
-- hash: 5c5ba33280
+- hash: 06025b615d
 - status: draft
 - report: none
-- by: Antigravity, 2026-12-16
+- by: Antigravity, 2026-12-17
 - kind: fact
 
-**Says.**  Computes a conservative 32-bit bitmask of bits that may be 1 in `op` at `at_idx` by walking single-dominating-def chains of bitwise/shift/copy/load/extract instructions within `depth` and `*budget`.
+**Says.**  Returns `~fold_known_bits(...).kz`, a conservative 32-bit bitmask of bits that may be 1 in `op` at `at_idx`.
 
 **Needs.**
 1. Any unmodeled op, 64-bit operand/dest, lval dest, exhausted `depth`/`*budget`, or non-dominating/multi-def source returns `0xFFFFFFFFu`.
@@ -999,3 +999,25 @@
 **Tried.**  `out/t03_fold_bits_phi.c`, `out/t12_fold_bits_cov.c`, `out/t24_fold_bits_cov2.c` (`same` across `AND`/`OR`/`XOR`/`SHL`/`SHR`/`SAR`, `SETIF`, `u8`/`u16` `LOAD`, `s8` cast, `UBFX`, deep budget exhaustion; 40/59 lines in `t12`).
 
 **Open.**  Lines `157, 171, 195-198` (`STORE` into `TEMP`, barrel-shifted `SHL`/`SHR`/`SAR`); whether any pass leaves `def_phi_block >= 0 && def_count == 1` with `use_idx < def_instr` in the same block or emits sign-extending `ASSIGN`/`STORE` without `SBFX`.
+
+## `fold_load_nonlval_imm`
+
+- hash: 2317d55bd7
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-18
+- kind: rewrites
+
+**Says.**  Rewrites a non-lval `LOAD` of an immediate constant (`!s1.is_lval && !d.is_lval && !irop_is_float(d) && !tcc_ir_access_is_volatile`) to `ASSIGN #imm`.
+
+**Needs.**
+1. Non-lval `LOAD #imm` is semantics-equivalent to `ASSIGN #imm` (direct materialization of the constant).
+2. Excludes volatile loads, floats, and actual dereference/lval loads (`s1.is_lval`).
+
+**Checked by.**
+1. `arm-thumb-mem.c:tcc_gen_machine_load_mop` emits constant materialization identical to `ASSIGN`.
+2. Guards `!s1.is_lval && !d.is_lval`, `!irop_is_float(d)`, and `!tcc_ir_access_is_volatile` in `fold_load_nonlval_imm`.
+
+**Tried.**  `test_fold_nonlval_load_imm_folds_and_resolves` in `test_ssa_opt_fold.c`, `test-golden-ir`, and `test_qemu.py`.
+
+**Open.**  Nothing.

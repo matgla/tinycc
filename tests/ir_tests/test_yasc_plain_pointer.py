@@ -389,7 +389,7 @@ def test_yasc_header_is_checked(tmp_path):
 
 
 def test_regular_c_pointer_is_unchecked(tmp_path):
-    """-Wlifetime: a pointer from regular C is unchecked (docs/yasc_modules.md,
+    """-Wlifetime: a pointer from regular C is unchecked (docs/yasc/modules.md,
     "Legacy C"; this replaced the earlier "reads as `?view`" rule): a
     regular-C function's pointer result and a variable typed through a
     regular-C typedef are neither maybe nor null.  A header that says more --

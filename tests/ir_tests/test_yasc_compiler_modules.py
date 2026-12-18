@@ -1,6 +1,6 @@
 """yasc modules shipped next to headers: tcc's own <stddef.h> and kin.
 
-docs/yasc_modules.md "Interfaces built on demand".  A module's source in an
+docs/yasc/modules.md "Interfaces built on demand".  A module's source in an
 include directory (`-I`, `-isystem`, the system ones) is a source like one in
 the module root: a missing or out-of-date interface is built from it.  tcc's
 include/ has its headers as modules (stddef.yc writes stddef.h), so yasc

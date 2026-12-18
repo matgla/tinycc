@@ -220,3 +220,29 @@ none beyond the types
 - Need 4, "no other definition of the temp": at this point of the pipeline pointers to locals sit in VARs, so a shared temp was never produced; not attacked successfully.
 - The third loop (dead address of a never-read local) ran only in a handful of shapes; a weak point is the write-only test trusting the use list of a temp with several LEA definitions.
 
+## `var_addr_is_write_only`
+
+- hash: 2b81c1a35b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns `1` iff every live instruction use of TEMP `vreg` (and no `SSA_USE_PHI` use) is as the destination operand of a `TCCIR_OP_STORE` or `TCCIR_OP_STORE_INDEXED`.
+
+**Needs.**
+1. `ctx->vinfo` for `vreg` is non-NULL, up-to-date, and includes all instruction and phi uses.
+2. `vreg` has no `SSA_USE_PHI` uses.
+3. In every live non-NOP instruction use, `vreg` appears only as the destination pointer being written through (`STORE` with `dest.is_lval`, or `STORE_INDEXED` base), and does not escape as `src1`/`src2` or non-lval `dest`.
+4. Paired caller `dce_dead_var_stores` only calls `var_addr_is_write_only(ctx, dvr)` when `dvr` receives the address `s`.
+
+**Checked by.**
+1. Calls `ssa_opt_vinfo(ctx, vreg)`.
+2. Returns `0` on `SSA_USE_PHI`.
+3. Checks `STORE || STORE_INDEXED` and `tcc_ir_op_dest_vreg(ir, q) == vreg`.
+
+**Tried.**
+`t03`, `t12`, `t15`, `t16`, `t21`, `t24_fixed`: all `same`.
+
+**Open.**  Defensive `vi == NULL` / `q->op == NOP` checks remain open.
+

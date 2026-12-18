@@ -72,3 +72,33 @@ Called as __tcc_strcmp directly, because a plain strcmp in a test is not always 
 - out/a.c (all 4 alignments, lengths 0-40, filler bytes 0x01/0x80/0x81/0x7f/0xff next to the NUL): judged by the verifier 2026-12-11: `missed` (0 of 39 lines) only because the judge's coverage is gcov of the compiler, which never sees a runtime `.S` routine. The program does run this function: `L()` compiles to `b.w __tcc_strlen` at -O0 and -O1 (objdump of a.o; lib/arm_string.S is the only ARM definition, lib/builtin.c's C one is for other targets), and every level prints `sum=14500`, the expected value (3280 + 11220), with no BAD line. Conditions 1-5 and 7 are therefore exercised on QEMU for every alignment and every NUL position within a word.
 
 **Open.**  The judge cannot report coverage for this routine (see Tried); it ran through out/a.c. Not examined: the other callers' handling of the returned value (const folding in const_string_eval.c and vrp.c's kind-2 strlen reasoning), and whether the unrolled loop's reads across a region end can fault when the string ends exactly at the end of a region (they cannot for aligned words; not run at a region end).
+
+## `__tcc_strcpy`
+
+- hash: f3e05b3025
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Thumb-2 word-at-a-time string copy (`lib/arm_string.S`, deciding) that copies NUL-terminated `src` (`r1`) to `dst` (`r0`) and returns original `dst`.
+
+**Needs.**
+1. Return value in `r0` equals original `dst`, and callee-saved `{r4, r5, r6, lr}` are restored on every exit path.
+2. 4-byte word loads/stores (`.Lstrcpy_word_loop`) execute only when both `dst` and `src` are 4-byte aligned, so aligned reads past NUL never cross a 4-byte boundary.
+3. Alignment pre-loop (`.Lstrcpy_align`) stops immediately if a NUL byte is copied before reaching 4-byte alignment.
+4. Bit-hack `(w - 0x01010101) & ~w & 0x80808080` detects every NUL byte in both unrolled words before storing the word, never writing past the NUL terminator.
+5. On NUL detection in either unrolled word, `r1` backs up by 4 bytes to the word containing NUL (`r0` not yet advanced) and `.Lstrcpy_byte_loop` copies remaining bytes up to and including NUL.
+6. When `(dst ^ src) & 3 != 0`, copies byte-by-byte until and including NUL; `dst` and `src` must not overlap.
+
+**Checked by.**
+1. `lib/arm_string.S:30-31,81-82` (`push {r4, r5, r6, lr}`, `mov r6, r0`, `mov r0, r6`, `pop {r4, r5, r6, pc}`).
+2. `lib/arm_string.S:34-41` (`eor r2, r0, r1; tst r2, #3; bne .Lstrcpy_byte_loop`; `.Lstrcpy_align` loops until `tst r0, #3` is 0).
+3. `lib/arm_string.S:42-46` (`cmp r2, #0; beq .Lstrcpy_done`).
+4. `lib/arm_string.S:50-67` (magic constants `0x01010101`/`0x80808080`, `sub`/`bic`/`tst` before `str r2, [r0], #4` for both words).
+5. `lib/arm_string.S:71-78` (`sub r1, r1, #4` then `.Lstrcpy_byte_loop`).
+6. `lib/arm_string.S:34-36,74-78` handles unequal alignment; NOTHING checks `dst`/`src` overlap (caller C UB contract).
+
+**Tried.**  `t02_strcpy_all.c`, `t06_strcpy_bithack.c`, `t10_bounds_ubsan.c`, `t11_alloca_ubsan_ssp.c`, `t14_ssp_omit_fp.c`, `t16_builtin_side_effect.c`, `t17_nobuiltin.c` — all `same` across all 16 `(src & 3, dst & 3)` pairs, lengths `0..32`, `0x01`/`0x7f`/`0x80`/`0xff` carry/borrow stress words, and NUL in both unrolled words.
+
+**Open.**  No line counts reported for `lib/*.S` by `judge`.

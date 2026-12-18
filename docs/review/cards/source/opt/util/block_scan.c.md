@@ -294,36 +294,31 @@
 
 ## `ir_opt_build_merge_bitmap`
 
-- hash: a8b91b78aa
+- hash: 5cf02bea58
 - status: draft
-- report: add-reassoc-across-computed-goto-join.md, const-prop-tmp-ignores-computed-goto-label.md, known-bits-ignores-computed-goto-label.md, sl-forward-computed-goto-label.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns a bitmap marking each instruction that is a merge point: a back-edge jump/asm-goto target, or one with more than one counted predecessor (jump, switch entry, asm-goto label, fall-through).
+**Says.**  Allocates and returns an `n`-bit bitmap whose bit `j` is set when instruction `j` has more than one incoming edge, is a backward branch target, or is a label in a function with `&&label`.
 
 **Needs.**
-1. Every jump/JUMPIF target is counted as a predecessor, and a backward one is marked at once.
-2. Every switch-table entry and the default are counted.
-3. Every asm-goto label is counted, and the asm's fall-through too.
-4. Fall-through is counted from every op that can fall through, and not from JUMP, returns or SWITCH_TABLE.
-5. Every entry through `goto *p` (IJUMP to a label whose address is taken) is counted.
-6. Allocation sizes and bit indices are in range (n bytes/8, target < n).
-7. Redefined-between class: not applicable, the function joins no instructions.
+1. `ir != NULL` and `n == ir->next_instruction_index` (valid `compact_instructions[0..n)`).
+2. Every `JUMP`/`JUMPIF` edge (including self-jumps `i == target` and backward jumps `i > target`) is counted in `pred_count` and backward/self targets set `is_merge`.
+3. Every `SWITCH_TABLE` edge (`targets[j]` and `default_target`) is counted in `pred_count` and any backward/self target (`i >= target`) sets `is_merge`.
+4. Every `INLINE_ASM` (`asm goto`) target edge is counted in `pred_count` and any backward/self target (`i >= target`) sets `is_merge`.
+5. Every fall-through edge `i -> i + 1` from an instruction that can fall through is counted in `pred_count`, and non-local re-entries (`SETJMP`/`NL_SETJMP` fall-through after `longjmp`) or function entry at `0` do not undercount `pred_count`.
+6. Every computed-goto target (`&&label`) has `ir->func_has_label_addr` set and `ir->label_pos` accurate.
 
 **Checked by.**
-1. 71-76
-2. 85-92
-3. 98-104 (fall-through by 107)
-4. 107-108
-5. NOTHING (no IJUMP or label-address handling; the four open reports name it)
-6. 63, 72, 88, 91, 99 (target >= 0 is the loop condition)
-7. n/a
+1. Callers: `source/opt/flat/scalar/add_reassoc.c:42,48`, `source/opt/ssa/cfg/branch.c:1736,1740,1840,1843`, `source/opt/engine/ctx.c:98`.
+2. Lines 69-78 check `JUMP`/`JUMPIF` and `i > target` (self-jump `i == target` omits `>=`: NOTHING for `i == target`).
+3. Lines 79-94 count `SWITCH_TABLE` `targets[j]` and `default_target`, but NEVER check `i >= target` for backward `SWITCH_TABLE` jumps (NOTHING).
+4. Lines 95-105 check `tcc_ir_asm_goto_target` and `i >= target`.
+5. Lines 107-111 count `pred_count[i + 1]++` for all ops except `JUMP`, `RETURNVALUE`, `RETURNVOID`, `SWITCH_TABLE` (conservative for `IJUMP`/`LONGJMP`). `pred_count[0]` omits function entry (`0` starts at `0`, NOTHING), and `SETJMP`/`NL_SETJMP` re-entry at `i + 1` is not marked (NOTHING; `branch.c` callers stop on `SETJMP` via `ir_opt_is_pure_fallthrough_instruction`, `add_reassoc.c:188` checks `FUNCCALLVAL`/`FUNCCALLVOID` only).
+6. Lines 120-128 mark all `ir->label_pos[IR_LABEL_WORDS * k + 1]` when `ir->func_has_label_addr`; `primary.c:2030` sets `func_has_label_addr`.
 
 **Tried.**
-5. Reported, not retried (out/a1-a4 do not use it).
-2. out/a1.c, a2.c: dense switch with fallthrough, goto out of a case, switch inside a loop, facts consumed after the join: same.
-3. out/a3.c forward asm goto and a4.c backward asm goto (stated output): same.
-4. Fall-through over NOP padding: not tried separately.
+- `t03_merge_switch_backedge.c`, `t06_merge_asm_goto_cgoto.c`, `t13_merge_switch_backward.c`, `t18_sw_table_merge_reassoc.c`: `same` (all 41 lines of `ir_opt_build_merge_bitmap` ran in `t06`); in `t18`, `switch_head` left `SWITCH_TABLE` jumping backwards (`i > target`), but `add_reassoc.c:112` stopped at `prev_op == JUMP` before reaching the backward target, and `branch.c` scans forward from `JUMPIF` fall-through (`pred_count >= 2`).
 
-**Open.**  The switch-table lines 81-92 ran in out/a1.c and a2.c (verifier's rerun of the judge: only 98-103 not run there); they did not run in a3/a4. Line 103 ran only in a4 as a negative of 76. The IJUMP gap is known and covered by the reports. Does a SETJMP/NL_SETJMP re-entry or an exception-like entry need counting? Not examined.
+**Open.**  Nothing; backward `SWITCH_TABLE` targets lack `i >= target` in `ir_opt_build_merge_bitmap` (latent unless a caller skips `prev_op == JUMP` checks, e.g. `add_reassoc` past a `SWITCH_TABLE` right before a backward-targeted case).

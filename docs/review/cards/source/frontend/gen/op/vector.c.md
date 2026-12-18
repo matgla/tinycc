@@ -486,3 +486,23 @@
 **Tried.**  p1.c, p2.c subscripts.
 
 **Open.**  nothing
+
+## `vec_ir_op_is_pure`
+
+- hash: 1b8c722c78
+- status: draft
+- report: vec-ir-op-is-pure-allows-cmp-clobbering-flags.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if IR instruction `q` defines at most a fresh `TEMP` vreg (not lval) and has an opcode in the pure/side-effect-free whitelist.
+
+**Needs.**
+1. Returning `0` is always safe; returning `1` requires `q` to neither write memory/non-temp state, transfer control, call, nor clobber implicit state (CPU flags `NZCV` or `LOAD_POSTINC` base register) observed by any `VecRecipe` operand or fused loop.
+
+**Checked by.**
+1. `vector.c`:324-330 rejects `dest` that is `is_lval` or not `TCCIR_VREG_TYPE_TEMP`; `vector.c`:354-356, 373 however whitelist `TCCIR_OP_CMP`, `TCCIR_OP_TEST_ZERO`, and `TCCIR_OP_FCMP`, and `vector.c`:360 whitelists `TCCIR_OP_LOAD_POSTINC` (which mutates `src1`).
+
+**Tried.**  `out/vec_cov.c`, `out/vec_fcmp_hard.c`, and `out/vec_cov2.c` (`same`, all 11 of 11 lines covered across `vec_cov.c` + `vec_cov2.c`). `out/vec_cmp_fuse.c` (`o0`, new bug `vec-ir-op-is-pure-allows-cmp-clobbering-flags.md`: `(a + (p < q)) + (b + (x < y))` fuses across `TCCIR_OP_CMP` and reads `x < y`'s overwritten flags for `p < q`).
+
+**Open.**  `TCCIR_OP_LOAD_POSTINC` (line 360) and volatile `TCCIR_OP_LOAD` (line 358) are also whitelisted without checking base mutation / volatility.

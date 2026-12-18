@@ -2,44 +2,35 @@
 
 ## `inc`
 
-- hash: 2a588e3eb4
+- hash: ab1e84af4b
 - status: draft
-- report: narrow-param-assign-not-truncated.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: complex-float-postincrement-value-as-address.md, inc-captured-preinc-narrow-value-untruncated.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Rewrites `++`/`--` (pre or post) on an lvalue into dup, add of 1 in the operand's type, store, and leaves the old (post) or new (pre) value on the vstack.
+**Says.**  Lowers prefix and postfix `++`/`--` on the lvalue at `vtop`, storing the updated value and leaving either the old value (postfix) or new value (prefix) on `vtop`.
 
 **Needs.**
-1. The operand is an lvalue (and a modifiable one), evaluated once.
-2. The constant has the operand's type, so pointers scale, floats add 1.0 and bit-precise ints keep their width.
-3. Post: the saved copy is the value before the add and is not changed by the store.
-4. Pre: the value left is the stored (converted/truncated to the object's type) value, and dereferencing it (`*++p`) is a read of the pointer's new value, not of the slot.
-5. The store truncates to the object's type (char, short, _Bool, bitfield).
-6. Captured variables of nested functions (vr == -1): the saved new value replaces the destination lvalue.
-7. The reload's stack offset is the variable's own, not the c.i left on vtop by a sanitized add.
-8. Volatile operands are read and written once each.
+1. Operand on `vtop` is a modifiable lvalue.
+2. Postfix `gv_dup()` preserves the full operand representation (including multi-word / `_Complex` lvalue semantics) without corrupting it into a scalar register.
+3. With `-fsanitize=undefined` and `ubsan_gen_op('+')`, the destination offset `dest_lval.c.i` is preserved across the arithmetic check and `vstore()`.
+4. When `captured_preinc` saves `*vtop` before `vstore()` and restores it afterward, the restored value must already be converted/truncated to the destination's type (narrow integers, `_Bool`, bit-fields).
+5. Prefix reload on `TCCIR_VREG_TYPE_VAR` emits `TCCIR_OP_LOAD` using the variable's frame offset (`dest_lval.c.i`) only for `VAR` vregs, not `TEMP` vregs, and without re-reading a `volatile` object twice.
 
 **Checked by.**
-1. predicates.c: test_lvalue (only "is an lvalue"; const is not checked here, not tried).
-2. attribute.c:39 vpushi_of, gen_op('+').
-3. attribute.c:33-35, 64.
-4. attribute.c:88-106 (reload into a fresh temp, only for VAR vregs).
-5. vstore (other function; narrow locals, globals, bitfields right; a narrow PARAMETER is not: open report).
-6. attribute.c:49-53, 65-70.
-7. attribute.c:58, 96.
-8. NOTHING in this function (left to vstore/gv_dup).
+1. `attribute.c:29` (`test_lvalue()`).
+2. NOTHING — `gv_dup()` loads only the real scalar word; open report `complex-float-postincrement-value-as-address.md`.
+3. `attribute.c:62,100` (`dest_lval = vtop[-1]`, `dest_lval.vr == sv->vr ? dest_lval.c.i : sv->c.i`).
+4. NOTHING — `saved_new_value = *vtop` is taken before `vstore()` casts/truncates it (`o0` in `t01b_inc_local_agg.c`, `t13_inc_captured_nested.c`, `t22_inc_local_narrow_all.c`).
+5. `attribute.c:93-106` checks `TCCIR_VREG_TYPE_VAR` and uses `dest_lval.c.i`; NOTHING guards against reloading a `volatile` `VAR` if one ever got a `VAR` vreg (though `volatile` locals normally stay `vr == -1` / `VT_LOCAL`).
 
 **Tried.**
-- 5: char/short/_Bool/bitfield (3, 5, 7, 40 bits) locals, globals and via pointers, ++/-- pre and post: a1.c, c2.c, c3.c right at every level except narrow parameters (known report).
-- 3, 4: `*++p`, `*p++`, `(++q)->v`, `*++pp` with local/global/struct-member pointers, `++*p++`, `++*--p`: c1.c, d1.c same.
-- 2: pointers (int, char), long long, float, double, uint64: a1.c, c2.c, d1.c same. _BitInt(5), (7): d2.c same.
-- 6: nested-function captured int, array element, long long, pre and post, with the nested function also incrementing: c4.c same (stated output).
-- 7: -fsanitize=undefined with pre/post on int, unsigned, pointee, signed char local: c3.c same.
-- 8: volatile int/uchar pre and post through pointers: d1.c p3 same.
-- VLA element, pointer-to-pointer, address-taken local increment next to a read through the pointer: d1.c same.
+- `t02_inc_types.c` (`same`, 35/39 lines): scalars, `char`/`short`, `volatile` local, `*++p`, `*p++`, VLA pointer, `double`, `_BitInt(5)`.
+- `t14_inc_addrof_struct.c` (`same`, 20/39 lines): address-taken local struct fields.
+- `t17_inc_ubsan.c` (`same`, 35/39 lines): `-fsanitize=undefined` pre/post inc/dec on `int` and `*++p`.
+- `t01b_inc_local_agg.c`, `t22_inc_local_narrow_all.c`, `t13_inc_captured_nested.c` (`o0`): confirmed #4 (`++arr[0]`, `--sc[0]`, `++us[0]`, `++bb[0]`, captured `++cap_uc` / `++cap_b` return untruncated `int` values).
 
-**Open.**  Line 69 (the `vpop` after the `else if` is not the one at 69; the line ran in no program) and 51-52 in the plain judge's coverage report of non-nested programs. Not tried: `++` on a const-qualified lvalue (the diagnostic is outside this function), complex `++` (known report complex-float-postincrement-value-as-address.md), _BitInt wider than 64 (rejected by design: width 1 to 64), x86_64 build. Weak-ish: 12 programs, all same apart from the known narrow-parameter bug.
+**Open.**  Check whether `volatile` scalar locals ever get `TCCIR_VREG_TYPE_VAR` (which would cause line 106 to emit a second `LOAD` on pre-increment); `objsize_ab_inc` on line 43 was not triggered (`objsize_ab_watch` path).
 
 ## `parse_attribute`
 
@@ -437,3 +428,52 @@ The requalify (972) ran only in out/g1.c, through `#pragma tcc c_begin`. Typedef
 - r1.c-r5.c: attribute after an array `]` / function `)` declarator: `error` at every level, gcc/clang accept (c23-attribute-after-array-function-declarator-rejected.md).
 
 **Open.**  Lines 507, 516 (`::` prefix followed by a non-identifier error), 535 prefixed gnu::unused only partly, 548-554 (EOF inside an argument list) never ran. Whether `[[noreturn]]` and `[[gnu::noreturn]]` take effect was not checked (the output has no observable difference). Judge runs were made with a coverage compiler build that failed twice before succeeding (shared builds).
+
+## `tcc_attribute_supported`
+
+- hash: 3fe3c49cb9
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial lookup predicate returning `1` when `__has_attribute(t)` corresponds to an attribute implemented by `parse_attribute` / `parse_checked_attribute`, else `0` (conservative "no" is safe).
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  Table in `attribute.c:573-632`; tested via `t24_has_attr_defer.c` (`same`, 14/15 lines).
+
+**Tried.**  `t24_has_attr_defer.c` (`__has_attribute(cleanup)`, `__has_attribute(noreturn)`, unknown attribute).
+
+**Open.**  Returns `0` for `alloc_size`, `access`, `null_terminated_string_arg`, and `leaf` even though `parse_checked_attribute` / `parse_attribute` accept them (conservative false negative); `__naked__` spelling gap is in `naked-attribute-underscore-spelling-ignored.md`.
+
+## `attr_apply_decl_facts_at`
+
+- hash: ee1c4de2f2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Merges checked declaration attributes (`yasc_c_api`, `yasc_discard`, `stack_protect`/`no_stack_protector`, `tcc_ir`, `alloc_size`/`malloc`, `deprecated`, `yasc_unsafe`, `yasc_unimplemented`, `warn_unused_result`/`nodiscard`, `format`, `format_arg`, `tainted_*`, `access`, `null_terminated_string_arg`) onto `Sym *s`'s `SymLocalFacts`.
+
+**Needs.**
+1. `s` is non-NULL before dereferencing or calling `sym_facts(s)`.
+2. Function-only facts (`attr_ssp`, `attr_ir_body`, `attr_alloc_a`/`attr_malloc`, `attr_discardable`, `attr_cstr_args`/`attr_access_n`) only apply when `(s->type.t & VT_BTYPE) == VT_FUNC`.
+3. `no_stack_protector` overrides `stack_protect` regardless of declaration order.
+4. Merging repeated declarations preserves the first declaration's `deprecated_file`/`deprecated_line` while keeping the highest `unused_result` level (`NODISCARD > WUR`).
+5. `Sym *` keys in `facts_map` (`sym_facts`) are not reused after local `Sym` deallocation (`sym_free`).
+
+**Checked by.**
+1. `attribute.c:1070,1073,1077`.
+2. `attribute.c:1084,1093,1096,1124,1132` (plus `yasc_discardable_check` line 1045); `fmt_kind`/`fmt_arg`/`tainted_*` do not check `VT_FUNC`.
+3. `attribute.c:1084-1091` clears `SYMF_STACK_PROTECT` whenever both bits are set.
+4. `attribute.c:1100,1108,1116,1122-1123`; note `*_msg` fields are overwritten by later declarations that supply a message.
+5. Not checked locally (depends on `symtab.c` / `decl.c` only calling for persistent file-scope or tag `Sym`s, or `sym_facts` cleanup).
+
+**Tried.**
+- `t12_attr_facts_merge.c` (`same`, 39/54 lines): `-fstack-protector-strong` with `stack_protect` + `no_stack_protector` in both orders, `malloc(free, 1)`, `alloc_size(1)`, `null_terminated_string_arg`, `access`.
+- `t16_attr_diag.c` (`same`, 35/54 lines): `-Wdeprecated-declarations`, `-Wunused-result`, `-Wformat` across redeclarations.
+- `t18_attr_yasc_diag.c` (`same`, 39/54 lines): `yasc_unsafe`, `@unimplemented`, `@discard`, `tainted_result`, `tainted_arg`.
+
+**Open.**  Verify `symtab.c` / `facts_map` lifetime if a block-scope function declaration receives `attr_facts`; `attr_ir_body` (`tcc_ir`) path in `t20_attr_tcc_ir.c` was rejected by `tir` test harness on syntax.

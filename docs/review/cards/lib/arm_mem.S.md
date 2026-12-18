@@ -117,3 +117,33 @@
 - Verifier (Opus): the 0 lines came from the guard: the runtime coverage build is arm-none-eabi-gcc (not __TINYC__), so a.c/b.c called newlib memcpy there. out/a2.c and out/b2.c are the same programs with `#if defined(__TINYC__) || defined(__arm__)`: a2.c same, 81 of 81 lines ran (all offsets 0..3 x n 0..40, small and both aligned/unaligned src paths); b2.c same, 67 of 81 (n 47..200).
 
 **Open.**  Conditions 9 and 10 (overlap, Device memory / UNALIGN_TRP) are not testable here. The memmove part of the file (line 145 on) not reviewed.
+
+## `__aeabi_memmove`
+
+- hash: 7b114a8e8a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  ARM EABI memory move (`__aeabi_memmove`, `__aeabi_memmove4`, `__aeabi_memmove8`, deciding) that copies `n` (`r2`) bytes from `src` (`r1`) to `dest` (`r0`) safely across overlapping ranges and returns `dest` in `r0`.
+
+**Needs.**
+1. Return value in `r0` is always original `dest`, including when `n == 0` or `dest == src`.
+2. `n == 0` copies zero bytes without touching memory; `dest == src` preserves memory without redundant copying.
+3. Backward top-down copy is taken iff `0 < (uintptr_t)(dest - src) < n`; forward copy (`.Lcpy`) handles `dest < src` (including overlap) and disjoint ranges.
+4. Forward path peels at most 3 alignment bytes only when `n >= 8` and loads each piece before storing so `dest < src` overlaps do not clobber unread `src`.
+5. Backward path for `n < 8` (`.Lmov_small`) loads before storing top-down and refreshes flags after clobbering `r3`; for `n >= 8`, aligns `dest + n` down by `(dest + n) & 3` (leaving `n >= 5`), then either uses aligned `ldmdb`/`stmdb` 16-byte loop + `.Lmov_tail` (8/4/2/1) or unaligned-source `ldr`s + `stmdb` (`.Lmov_usrc`) with flags refreshed before `.Lmov_u4` bit-2 test.
+6. Callee-saved `{r4, r5, r6, r7}` are preserved on every path; `ldm`/`stm`/`ldmdb`/`stmdb` are executed only on 4-byte aligned pointers; unaligned `ldr`/`ldrh`/`str`/`strh` do not trap (`CCR.UNALIGN_TRP == 0`).
+
+**Checked by.**
+1. `lib/arm_mem.S:163-164,166,206,241,258-260` (and `.Lcpy` lines 46,87,123,140).
+2. `lib/arm_mem.S:160-164` (`bhs .Lcpy` when `n == 0` into `.Lcpy_small`; `beq .Lmov_ret` when `dest == src` and `n > 0`).
+3. `lib/arm_mem.S:160-162` (`subs r3, r0, r1; cmp r3, r2; bhs .Lcpy`).
+4. `lib/arm_mem.S:47-141` (`cmp r2, #8`, `ldmia`/`ldr` before `stmia`/`str`).
+5. `lib/arm_mem.S:169-258` (`.Lmov_small` line 250 `lsls r3, r2, #30` refreshes flags; `.Lmov_al` lines 172-179; `.Lmov_dst_al` line 181 `tst r1, #3`; `.Lmov_usrc` line 229 `lsls r3, r2, #29` refreshes flags after `subs r1, r1, #8`).
+6. `lib/arm_mem.S:171,205,240` (`push`/`pop {r4-r7}`), `172-182` (alignment guards before `ldmdb`/`stmdb`). NOTHING in code checks hardware `CCR.UNALIGN_TRP` (target Normal-memory contract).
+
+**Tried.**  `t01_memmove_basic.c`, `t05_memmove_structs.c`, `t09_memmove_const_overlap.c`, `t10_bounds_ubsan.c`, `t11_alloca_ubsan_ssp.c`, `t14_ssp_omit_fp.c`, `t15_omit_fp_alloca.c`, `t16_builtin_side_effect.c`, `t17_nobuiltin.c`, `t18_memmove_edge_sizes.c` — all `same` across all alignments, overlaps, struct copies, `-fsanitize=bounds`, `-fsanitize=undefined`, `-fstack-protector-strong`, and `-fno-builtin`.
+
+**Open.**  Hardware `CCR.UNALIGN_TRP == 0` assumption on Normal memory (not testable via QEMU user/AN505 with TRP=0); no line counts reported for `lib/*.S` by `judge`.

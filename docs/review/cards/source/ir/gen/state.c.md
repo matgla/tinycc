@@ -98,3 +98,25 @@ was not tried. The pointer-field comparison was by grep, so a field with an unus
 **Tried.**  nothing
 
 **Open.**  If it is ever called expecting a reset, it silently leaves the state untouched. No program can run it: it has no caller (st1.c: "did not run: tcc_ir_reset").
+
+## `tcc_ir_alloc`
+
+- hash: 6cbad3ffe5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Allocates and initializes a zeroed `TCCIRState` with initial instruction, live-interval, operand-pool, linear-scan, and stack-layout buffers.
+
+**Needs.**
+1. Allocation failures (`block` or `compact_instructions`) must not return a partially initialized `TCCIRState`.
+2. Non-zero initial state invariants (`leaffunc = 1`, `basic_block_start = 1`, `INTERVAL_NOT_STARTED`, `incoming_reg* = -1`, `PREG_NONE`) must hold at function entry.
+
+**Checked by.**
+1. `state.c:92-96, 130-134` (`exit(1)` on NULL); `tcc_mallocz` zeroes all remaining fields (`state.c:91`).
+2. `state.c:110, 112, 122` (`tcc_ir_clear_live_intervals` -> `tcc_ir_init_interval_starts` at `state.c:38-49`), `state.c:125, 136` (`tcc_ir_pools_init`, `tcc_ls_initialize`).
+
+**Tried.**  Covered by every judged program (40 of 44 lines ran; unreached lines `94-95, 132-133` are OOM `exit(1)` handlers).
+
+**Open.**  none

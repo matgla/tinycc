@@ -33,3 +33,29 @@
   rmw_byte_clear): same, 3 of 3 lines ran.  out/c3.c (`v += p[i]` style in-place arith in a loop): missed.
 
 **Open.**  The function ran in out/c1.c and out/c2.c (which caller, not shown); a program aimed at store_inplace_arith (c3) missed. The callers' own conditions (2, 3, 5) were not reviewed: the function is trivial, any fault would be there.
+
+## `ir_xform_operand_reads_memory`
+
+- hash: 390e0eb315
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns non-zero iff `op` is a fused memory-reading operand (`op.is_lval || irop_is_llocal(op)`), and 0 when evaluating `op` does not dereference memory.
+
+**Needs.**
+1. Every `IROperand` whose evaluation reads mutable memory carries `is_lval != 0` or `irop_is_llocal(op) != 0` (conservative 1 on `IROP_NONE` via `irop_is_llocal` or on vreg spill/home encodings is safe for all callers).
+2. Callers check instruction-level memory-reading opcodes (`LOAD_INDEXED`, `LOAD_POSTINC`, `BLOCK_COPY`, `SWITCH_LOAD`, `RETURN_ADDRESS`) whose base operands have `is_lval == 0`.
+3. Register-valued `IROP_TAG_VREG` operands with `is_lval == 0` have not yet been spilled to stack slots.
+
+**Checked by.**
+1. `opt_xform.h:29` (`op.is_lval || irop_is_llocal(op)`).
+2. Caller-side (`gens_fusion.c:189`, `loop_exit_analysis.c:313-314`).
+3. Pre-RA callers (`gens_fusion.c`, `ssa_opt_arm.c`, `loop_exit_analysis.c`, `loop_unroll_partial.c`) and `fma_fusion.c` (`regalloc_entry.c:3429`) all run before `tccls` spilling.
+
+**Tried.**
+- `out/test_xform_reads_mem.c` (2/2 lines ran, `same`).
+
+**Open.**
+- Nothing.

@@ -1230,3 +1230,59 @@
 - Verifier (claude-opus-5-5): `repro_x86_64_strcmp.c` (pack root, not out/: the judge is ARM-only for lib/builtin.c) run with `review_pipeline.tcc_run_x86` at -O0 and -O1: SIGSEGV in the word load at line 726 (gdb), gcc host 0. The same function copied out and compiled by gcc also faults. out/a1.c and out/a2.c run the same way on x86_64-tcc -O0/-O1 agree with gcc (`14720 0`; `1 1 0 1 1 1 0 1`), so conditions 1, 4, 5, 6 held on those inputs (the x86_64 line counts were not read).
 
 **Open.**  Confirmed by the verifier (report above): on an LP64 host (x86_64-tcc) the loop aligns to 4 but loads 8-byte words, so a string whose NUL sits in the last 4 bytes before an unmapped page, at address = 4 mod 8, faults (and the load is misaligned UB). The judge could not run it; the verifier did by hand. ARM equivalent lib/arm_string.S not reviewed.
+
+## `BUILTIN`
+
+- hash: 138b078faa
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Defines `__builtin_{ffs,clz,ctz,clrsb}{,l,ll}` (deciding) in `lib/builtin.c` using De Bruijn bit-isolate (`FFSI`/`FFSL`/`CTZI`/`CTZL`), bit-smear (`CLZI`/`CLZL`) lookup tables, and `long`-to-`int` aliases on ILP32.
+
+**Needs.**
+1. `FFSI(x)`/`FFSL(x)` isolate lowest set bit `x & -x`, index `table_1_{32,64}` via De Bruijn constants, and add `(x != 0)` so `0 -> 0` and `1..N` for bits `0..N-1` (including `INT_MIN`/`LLONG_MIN`).
+2. `CTZI(x)`/`CTZL(x)` and `CLZI(x)`/`CLZL(x)` return exact 0-based trailing/leading zero counts for all nonzero 32/64-bit inputs (zero input is UB per contract).
+3. `BUILTIN(clrsb)` and `BUILTIN(clrsbll)` invert negative inputs (`x = ~x`), shift left by 1 (`x <<= 1`), and pass to `CLZI`/`CLZL` so `0` and `-1` return `31`/`63` (`table_2_{32,64}[0]`), `0x40000000` / `1LL << 62` and `INT_MIN` / `LLONG_MIN` smear to all-ones (`0`), and all intermediate bit positions match GCC/Clang.
+4. `ffsl`/`clzl`/`ctzl`/`clrsbl` aliases match `sizeof(long)` (`__SIZEOF_LONG__ == 4` on ARMv8-M aliases to 32-bit variants).
+5. `CLZI`/`CLZL` right-shift smearing on `signed int`/`signed long long` in `clrsb`/`clrsbll` does not miscompile when `x <<= 1` sets the sign bit (e.g., `0x40000000` -> `0x80000000`).
+
+**Checked by.**
+1. `lib/builtin.c:52-53,84-96` (`x & -x`, unsigned multiply + shift, `+ (x != 0)`; verified for all 32/64 bit positions + `0` + `INT_MIN`/`LLONG_MIN`).
+2. `lib/builtin.c:39-70,100-129` (`table_1_{32,64}`, `table_2_{32,64}`, bit-smear in `CLZI`/`CLZL`; Python-verified across all 32/64 bit positions).
+3. `lib/builtin.c:134-152` (`if (x < 0) x = ~x; x <<= 1; CLZI/CLZL(x)`).
+4. `lib/builtin.c:92-96,108-112,125-129,148-152` (`#if __SIZEOF_LONG__ == 4`).
+5. `lib/builtin.c:56-70,138-139,145-146` (arithmetic right shift on `0x80000000` smears to `-1`, matching unsigned all-ones before unsigned multiply in `table_2_{32,64}`). NOTHING prevents signed shift UB in strict C for `x <<= 1` when `x >= (1 << 30)` (`libtcc1.a` is compiled without `-fsanitize=undefined`).
+
+**Tried.**  `t03_builtin_bits.c`, `t07_builtin_clrsb_edge.c`, `t10_bounds_ubsan.c`, `t11_alloca_ubsan_ssp.c`, `t12_direct_builtin_syms.c`, `t14_ssp_omit_fp.c`, `t15_omit_fp_alloca.c`, `t16_builtin_side_effect.c`, `t17_nobuiltin.c`, `t19_builtin_clrsb_exhaustive.c` — all `same` (including direct `__asm__` calls to `__builtin_{ffs,clz,ctz}{,l,ll}` symbols in `armv8m-libtcc1.a`, all `clrsb`/`clrsbl`/`clrsbll` edge values, and constant vs runtime evaluation).
+
+**Open.**  No line counts reported for `lib/builtin.c` by `judge`.
+
+## `__tcc_strcpy`
+
+- hash: 553991a2f7
+- status: draft
+- report: x86-64-tcc-strcmp-word-loop-reads-past-nul-across-page.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Copies the NUL-terminated string `s` into `d` (using a 2x-unrolled `unsigned long` word loop when `(d & 3) == (s & 3)`) and returns `d`.
+
+**Needs.**
+1. `d` and `s` point to valid, non-overlapping buffers and `s` is NUL-terminated.
+2. When entering the `unsigned long` word loop (`ws[0]`, `ws[1]`, `wd[0]`, `wd[1]`), both `s` and `d` are aligned to `sizeof(unsigned long)` so word loads neither commit alignment UB nor cross a page boundary past NUL.
+3. `unsigned long` has the width of a pointer (`(unsigned long)d`, `(unsigned long)s`).
+4. `__TCC_HAS_NULL_BYTE(w)` returns non-zero iff `w` contains at least one zero byte, using constants sized to `sizeof(unsigned long)`.
+5. Lookahead read `w1 = ws[1]` only executes after `!__TCC_HAS_NULL_BYTE(w0)`, so at least one byte at or after `ws[1]` belongs to `s`.
+
+**Checked by.**
+1. Caller (`strcpy` contract).
+2. NOTHING on LP64: `lib/builtin.c:981,984` mask only `& 3` (4-byte alignment) while loading 8-byte `unsigned long` words at lines 1002-1013 (already filed as `x86-64-tcc-strcmp-word-loop-reads-past-nul-across-page.md`).
+3. ABI (`lib/builtin.c:981,984`, valid for ILP32/LP64; not LLP64).
+4. `lib/builtin.c:22-24` (`__TCC_WORD_ONES`, `__TCC_WORD_HIGHS`).
+5. `lib/builtin.c:1002-1005` (`if (__TCC_HAS_NULL_BYTE(w0)) break;`).
+
+**Tried.**  `out/p01_strcpy.c`, `out/p08_strcpy_edges.c` (verdict `same` under `DIR/judge`, which runs `armv8m-tcc` where `lib/builtin.c:__tcc_strcpy` is `#if !defined(__arm__)` and `lib/arm_string.S` provides `__tcc_strcpy`).
+
+**Open.**  `DIR/judge` evaluates this mixed-file group on `armv8m-tcc`, where `lib/builtin.c:__tcc_strcpy` is compiled out (`#if !defined(__arm__)`); `x86-64-tcc-strcmp-word-loop-reads-past-nul-across-page.md` already records the LP64 `& 3` page-boundary crash in `__tcc_strcpy`.

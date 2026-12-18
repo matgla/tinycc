@@ -2,7 +2,7 @@
 
 ## `ssa_gen_arm_fuse_shl_add_to_store_indexed`
 
-- hash: 2df803b81e
+- hash: 1749b832bc
 - status: draft
 - report: none
 - by: claude-sonnet-5-5, 2026-12-03
@@ -455,56 +455,41 @@ Attacked, no rewrite reached: `out/s1_phidef.c` (9), `out/q4_baseparam.c` and `o
 
 ## `ssa_gen_arm_fuse_load_through_add_imm`
 
-- hash: 29e82b1b3f
+- hash: c6975e618e
 - status: draft
-- report: arm-load-add-imm-fusion-base-param-rewritten.md, arm-store-add-imm-fusion-base-param-rewritten.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: arm-extract-add-imm-base-ignores-barrel-shift.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Rewrites `LOAD(*t)`, where `t = base ± #imm`, into `LOAD_INDEXED(base, #imm, 0)` and returns 1; otherwise returns 0.
+**Says.**  Rewrites `t_lea = ADD/SUB(base, #imm); t_val = LOAD(*t_lea)` into `t_val = LOAD_INDEXED(base, #imm, 0)` and updates SSA use lists.
 
 **Needs.**
-1. The instruction is a LOAD through the plain value of a temp.
-2. The access is not 64-bit (LDRD would fault on an unaligned address).
-3. The temp has exactly one definition, on every path.
-4. That definition is `base + imm` or `base - imm`, with no shift applied to an operand.
-5. `base` is a value, not a memory read or a symbol.
-6. `base` holds the same value at the LOAD as at the ADD/SUB.
-7. The indexed load has the same width and signedness as the original.
-8. Volatile and alignment marks of the dereference survive.
-9. The offset can be encoded or is materialised by the backend.
-10. Complex and struct accesses keep their full size.
-11. Use lists stay correct.
+1. Instruction is `TCCIR_OP_LOAD` whose `load_src` is a non-local, non-llocal `IROP_TAG_VREG` with `is_lval == 1`.
+2. Not a 64-bit (`INT64`/`FLOAT64`) or complex (`_Complex float`/`short`/`char`) load whose lowering emits `LDRD` (faults if unaligned) or mis-sizes the pair.
+3. `arm_extract_add_imm_base` succeeds (`base` holds at `instr_idx`, `dq` has no barrel shift, offset is in range).
+4. `LOAD_INDEXED` destination width/signedness matches `load_src` deref width (`irop_indexed_load_dest` succeeds).
+5. Access marks (`IROP_AUX_UNDERALIGN`, `ALIGN4_OK`, `NONVOLATILE`, `ALIAS_PTR`) move from `load_src` onto `base_clean`, pool space holds 4 operands, and `lea_vr`/`base_vr` use-def chains stay consistent.
 
 **Checked by.**
-1. 756, 769-774
-2. 764-766
-3. 672 (`def_count` only; whether it counts phi definitions was not read)
-4. 711, 719-725; shift: 728 for SUB only, NOTHING for ADD
-5. 733, 738
-6. NOTHING (broken: see report)
-7. 785
-8. 801
-9. 743, 728
-10. NOTHING in this function (764 excludes only 64-bit btypes)
-11. 815-822 (temps only)
+1. `ssa_opt_arm.c:797,810-815`.
+2. `ssa_opt_arm.c:805-807` checks `INT64`/`FLOAT64` on `load_dest_chk`; **NOTHING** checks `is_complex` (though `_Complex` loads split or use `memcpy` before SSA in tested shapes).
+3. `ssa_opt_arm.c:821` (`arm_extract_add_imm_base`; fails for `ADD` with barrel shift, `out/p10b_add_imm_barrel_shift4.c`, filed in `arm-extract-add-imm-base-ignores-barrel-shift.md`).
+4. `ssa_opt_arm.c:826` (`irop_indexed_load_dest`).
+5. `ssa_opt_arm.c:830-863` (`tcc_ir_pool_add`, `irop_carry_access_marks`, `ssa_opt_remove_use_instr`, `ssa_opt_add_use_instr`).
 
-**Tried.**
-- 4, shift on ADD: no program aimed at it.
-- 10: `_Complex float`, `_Complex signed char`, `_Complex short`, 2- and 3-byte structs through `p + k` (`out/b1.c`): same. It was not confirmed that each of these loads reached the rewrite.
-- 3 (not NOTHING, but doubtful): ternary and conditional reassignment of the address (`out/c1.c`): same; only 15 of 48 lines ran.
+**Tried.**  `out/p7_complex_float_packed.c` tested unaligned `_Complex float`/`short`/`signed char` in a packed struct (`same`; 42/48 lines ran, complex ops lowered/split before reaching `LOAD` with `is_complex`). `out/p8_imm_limits_and_sub.c`, `out/p12_param_and_load_paths.c`, `out/p15_coverage_fill.c`, and `out/p17_more_lines.c` covered 44/48 lines (`same`).
 
-**Open.**  Condition 3's handling of phi definitions. Narrowing of a non-temp destination at 785. `out/a3.c` (base advanced in a loop) never reached the function. The `_reg` load sibling was not reviewed.
+**Open.**  Lines `798`, `811-815`, `827`, `836` (defensive type/OOM checks; `827` requires a narrow `INT8`/`INT16` dest loading a 32-bit deref) did not run.
 
 ## `ssa_gen_arm_fuse_load_through_add_reg`
 
-- hash: dffa79da9a
+- hash: 7d47d80d9d
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; refreshed 2026-12-18
 - kind: rewrites
 
-**Says.** Rewrites `dest = *t` (LOAD), where `t = a + b` of two registers, into `dest = LOAD_INDEXED a, b, #0`.
+**Says.** Rewrites `dest = *t` (LOAD), where `t = a + b` of two registers, into `dest = LOAD_INDEXED a, b, #0` (when `arm_addreg_value_ok(src)`, `!src.is_complex`, non-struct deref, and `irop_indexed_load_dest(&dest, src)` agrees on width/signedness).
 
 **Needs.**
 1. The access is not 64-bit or floating point.
@@ -548,47 +533,31 @@ Attacked, no rewrite reached: `out/s1_phidef.c` (9), `out/q4_baseparam.c` and `o
 
 ## `ssa_gen_arm_fuse_store_through_add_imm`
 
-- hash: eb5e911a0f
+- hash: 314e7ea25a
 - status: draft
-- report: arm-store-add-imm-fusion-base-param-rewritten.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: arm-extract-add-imm-base-ignores-barrel-shift.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Rewrites `STORE *t <- v`, where `t = base +/- #imm`, into `STORE_INDEXED(base, v, #imm, 0)` and returns 1.
+**Says.**  Rewrites `t_lea = ADD/SUB(base, #imm); STORE(*t_lea, val)` into `STORE_INDEXED(base, val, #imm, 0)` and updates SSA use lists.
 
 **Needs.**
-1. The STORE's destination is a dereference of `t`, not a write to `t` or to a local slot.
-2. `t` has exactly one definition, an ADD or SUB of a plain vreg and an immediate, and the offset encodes.
-3. `base` holds the same value at the store as at the ADD.
-4. The ADD/SUB carries no barrel shift that the rewrite would drop.
-5. The access width is unchanged: STORE_INDEXED takes it from the value's btype, STORE from the destination's.
-6. No 64-bit, struct or complex store becomes a narrower or STRD access.
-7. Volatile, under-alignment and alias marks of the dereference survive.
-8. `t` is not also used as a value (including as this store's source).
-9. The new pool operands and the use lists stay consistent.
+1. Instruction is `TCCIR_OP_STORE` whose `store_dest` is a non-local, non-llocal `IROP_TAG_VREG` with `is_lval == 1`.
+2. Neither `store_src` nor `store_dest` is 64-bit (`INT64`/`FLOAT64`) or complex (`_Complex`), avoiding `STRD` on packed/unaligned addresses or mis-sized complex stores.
+3. `arm_extract_add_imm_base` succeeds (`base` holds at `instr_idx`, `dq` has no barrel shift, offset is in range).
+4. `STORE_INDEXED` takes store width from `store_src.btype` (unlike `STORE`, which takes it from `store_dest.btype`), so narrow `INT8`/`INT16` stores must preserve narrow `btype` on `store_src`.
+5. Access marks move from `store_dest` onto `base_clean`, pool space holds 4 operands, and `lea_vr`/`base_vr` use-def chains stay consistent.
 
 **Checked by.**
-1. 1014 rejects locals, 1016 non-vregs; `is_lval` itself: NOTHING.
-2. 672 (`def_count` only), 711, 719-725, 733, 738, 743.
-3. NOTHING (open report).
-4. 728 for SUB. ADD: no line; backend/generators/regalloc.c:571 runs barrel fusion after register allocation, later than this generator.
-5. NOTHING (relies on producers typing the STORE source like its destination).
-6. 1009-1010 for a 64-bit source; 64-bit destination with a narrower source, struct and complex: NOTHING.
-7. 1038 (irop_carry_access_marks).
-8. 686-706.
-9. 1026-1030 (1031 cannot fail after four pool_adds), 1047-1054.
+1. `ssa_opt_arm.c:1045,1055-1058` checks `!local`, `!llocal`, `TAG_VREG`; **NOTHING** checks `store_dest.is_lval` explicitly (relies on `use_def.c:90` not adding `!d.is_lval` to `vi->uses` so `arm_extract_add_imm_base` rejects `use_count` mismatch).
+2. `ssa_opt_arm.c:1050-1052` checks `INT64`/`FLOAT64` on `store_src`; **NOTHING** checks `is_complex` or `store_dest.btype`.
+3. `ssa_opt_arm.c:1064` (`arm_extract_add_imm_base`; fails for `ADD` with barrel shift, `out/p14_store_add_imm_barrel_shift4.c`, filed in `arm-extract-add-imm-base-ignores-barrel-shift.md`).
+4. NOTHING in `ssa_gen_arm_fuse_store_through_add_imm` copies `store_dest.btype` onto `store_src` (relies on frontend / `cprop` / `sccp` keeping `store_src.btype` narrow on `STORE`).
+5. `ssa_opt_arm.c:1067-1095`.
 
-**Tried.**
-- 1: no program produced a non-lvalue STORE through an ADD temp.
-- 3: n_known.c `p += 20` hit at O1/O2/Os in ssa:target_gens (the open report's class; not re-filed).
-- 4: ADD(#8, x << 2) via loop or array constants (b*.c, c*.c): same, helper rejected or shift not yet annotated.
-- 5: t.c narrow/wide sources from globals, loads, signed char, select, 64-bit, union pun, loop, double: same (38/43 lines).
-- 6: s.c struct and complex copies: same, but the rewrite never ran (14/43 lines), so unproved.
-- 6: m.c f5 and t.c b1, int value into long long: same.
-- 7: n.c packed fields and volatile int: same (37/43 lines).
-- 2: n.c offsets -300, -4092, 4092, 4096: same.
+**Tried.**  `out/p2_store_narrow_src32.c`, `out/p6_store_narrow_cprop.c`, `out/p9_store_narrow_wide_src.c` tested storing 32-bit `int` variables and constants into `uint8_t`/`uint16_t` pointers (`same`; frontend/`cprop` kept `store_src.btype` narrow on the `STORE`, emitting `strb`/`strh`). `out/p7_complex_float_packed.c` and `out/p8_imm_limits_and_sub.c` covered 39/43 lines (`same`).
 
-**Open.**  Phi definitions of `t` beside `def_count` (672) were not probed. k.c was invalid (misaligned store) and was not redone, so SUB offsets -255/-256 are untested. 5 and 6 are attacked, not guarded.
+**Open.**  Whether any pass (`load_cse` / `gvn` / `cprop`) can substitute a `INT32` `store_src` onto a `INT8`/`INT16` `STORE` without preserving `store_src.btype` (condition 4). Defensive lines `1046`, `1052`, `1056-1058`, `1073`, `1095` did not all trigger in one run.
 
 ## `ssa_gen_arm_fuse_store_through_add_reg`
 
@@ -711,29 +680,27 @@ not attacked.
 
 ## `arm_indexed_operands_hold`
 
-- hash: a5baaaab17
+- hash: b1bf10b68d
 - status: draft
-- report: shl-add-load-indexed-moves-index-read.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: arm-param-never-written-ignores-lval.md, shl-add-load-indexed-moves-index-read.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  1 if idx and base may be read at mem_idx instead of at the SHL/ADD: both single-def, or same block, no def in between, and no memory write in between if address-taken.
+**Says.**  Returns 1 only when both `idx` and `base` keep the values they had at `shl_idx` through `mem_idx`.
 
 **Needs.**
-1. single-def operand, or same block with shl_idx<mem_idx (L292)
-2. no redefinition between (L303-307)
-3. address-taken: no memory write/call/join between (L300)
-4. idx/base read as plain values (not lval): left to callers (arm_addreg_base L890; shl-load caller has an open report)
+1. Neither `idx` nor `base` reads memory (`!is_lval`), or else no store/call/asm can overwrite the addressed location in between.
+2. If not checked in-block, each operand is either a single-def non-addrtaken `TEMP` (`arm_operand_single_def`), a non-vreg constant/symbol, or a never-written non-addrtaken `PARAM` (`arm_param_never_written`).
+3. If `idx` or `base` can be redefined (or is a `VAR` or addrtaken), they hold within the same basic block (`arm_indexed_operands_hold_in_block`).
 
 **Checked by.**
-1. L289, L292
-2. L305
-3. L300
-4. arm_addreg_base: L890 (shl path: open report)
+1. NOTHING (`arm_operand_single_def` returns 1 for `vr < 0` and ignores `is_lval` on `TEMP`s; `arm_param_never_written` ignores `is_lval` on `PARAM`s; covered by `shl-add-load-indexed-moves-index-read.md` and `arm-param-never-written-ignores-lval.md`).
+2. `ssa_opt_arm.c:339,343-344` (`arm_operand_single_def`, `arm_param_never_written`).
+3. `ssa_opt_arm.c:341` (`arm_indexed_operands_hold_in_block`).
 
-**Tried.**  p1,p3: multi-def and address-taken operands across a store/branch in the addreg path; hold returned 0 or correct code.
+**Tried.**  `out/p8_imm_limits_and_sub.c` ran all 7 lines (`338-344`); `out/p4_param_tests.c`, `out/p5_nested_param.c`, `out/p12_param_and_load_paths.c`, and `out/p17_more_lines.c` tested single-def temps, never-written params, addrtaken params, and local `VAR` bases (`same`).
 
-**Open.**  Operands with is_lval on the SHL paths (open report); single-def vreg defined after the ADD in a loop.
+**Open.**  Nothing.
 
 ## `ssa_gen_arm_reduce_mul_to_shift`
 
@@ -863,21 +830,19 @@ not attacked.
 
 - hash: ffea7813ab
 - status: draft
-- report: arm-store-add-imm-fusion-base-param-rewritten.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Dispatcher: store dest-side add-imm fusion, else src-side, else add-reg store fusion.
+**Says.**  Trivial: dispatches `TCCIR_OP_STORE` instructions in `ssa:target_gens` to `ssa_gen_arm_fuse_store_through_add_imm`, then `ssa_gen_arm_fuse_store_src_through_add_imm`, then `ssa_gen_arm_fuse_store_through_add_reg`.
 
-**Needs.**
-1. each callee checks its own conditions; the dispatcher adds none
+**Needs.**  None beyond the types (pure 3-way dispatcher returning the first positive rewrite result).
 
-**Checked by.**
-1. callees
+**Checked by.**  `ssa_opt_arm.c:1433-1442` and `ssa_opt_arm.c:1622`.
 
-**Tried.**  p3 st(): store through t=p+i with i redefined; correct.
+**Tried.**  Nothing; 7 of 8 lines ran (`out/p2_store_narrow_src32.c` and others; `1440` triggers when `fuse_store_src_through_add_imm` succeeds).
 
-**Open.**  Base-param-rewritten case is the open report.
+**Open.**  Nothing.
 
 ## `arm_indexed_disp_ok`
 
@@ -966,3 +931,83 @@ not attacked.
 a2.c (asm goto): re-judged 2026-12-11: missed (0 lines of mla_source_holds ran).
 
 **Open.**  Lines 45, 49, 53, 58-59, 63 never ran (no PARAM-without-vinfo with no CFG, no addrtaken case, no MUL-after-ADD-in-block). Hidden-entry condition 3 is unproven either way: I did not get a program where a computed-goto/asm-goto edge reaches the ADD block with the MUL result as a temp. Weak: the code hardly ran on the interesting paths.
+
+## `arm_param_never_written`
+
+- hash: 99dfb1472d
+- status: draft
+- report: arm-param-never-written-ignores-lval.md, shl-add-load-indexed-moves-index-read.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 only when `op` is a `PARAM` vreg whose value is guaranteed to equal its function-entry value at every read in the function.
+
+**Needs.**
+1. `op` is a `TCCIR_VREG_TYPE_PARAM` vreg (`vr >= 0`).
+2. `op` is a plain value read (`!op.is_lval`), not a memory dereference through the parameter pointer.
+3. No pointer can alias `vr` (neither `&param` nor nested-function capture).
+4. No instruction in the function writes `vr` directly, via inline asm outputs, or via post-increment base update (`STORE_POSTINC`/`LOAD_POSTINC`).
+
+**Checked by.**
+1. `ssa_opt_arm.c:290` (`vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM`).
+2. NOTHING (`op.is_lval` is never checked; `out/p16_param_lval_shl.c` miscompiles at `-O1`/`-O2`/`-Os`, filed as `arm-param-never-written-ignores-lval.md`).
+3. `ssa_opt_arm.c:290` (`arm_operand_addrtaken(ir, op)`).
+4. `ssa_opt_arm.c:295-301` (`ssa_op_is_asm_operand` returns 0; `arm_instr_defines_vreg` checks `!d.is_lval && irop_get_vreg(d) == vr`). Note line 297 skips `STORE_POSTINC` (which updates its base `dest`), though `POSTINC` ops are only created post-RA in `regalloc_post.c`.
+
+**Tried.**  `out/p4_param_tests.c`, `out/p5_nested_param.c`, `out/p12_param_and_load_paths.c`, and `out/p17_more_lines.c` tested `&param`, nested-function capture, inline asm `+r`, same-block/cross-block/loop reassignments, and 5th stack parameter (`same`).
+
+**Open.**  Line 296 (`ssa_op_is_asm_operand` early return 0) was not hit by `p12` because `p12` already bailed at line 290 or 301 first.
+
+## `arm_indexed_operands_hold_in_block`
+
+- hash: cd75a47b6f
+- status: draft
+- report: shl-add-load-indexed-moves-index-read.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 only when `idx` and `base` have the same values at `mem_idx` as they had at `shl_idx` within a single basic block.
+
+**Needs.**
+1. `shl_idx < mem_idx`, `ctx->cfg` is valid/current, and both instructions lie in the same basic block (no branches or jump targets—including `goto *p`, `asm goto`, or switch entries—between them).
+2. Neither `idx` nor `base` is an lvalue memory read (`!is_lval`) whose target memory can be modified in `(shl_idx, mem_idx)`.
+3. If `idx` or `base` is address-taken (or captured), no memory write, call, asm, nonlocal transfer (`setjmp`), volatile access, or join (`IR_HZ_JOIN_END`) occurs in `[shl_idx, mem_idx]`.
+4. No instruction in `(shl_idx, mem_idx)` redefines `idx`'s or `base`'s vreg directly.
+
+**Checked by.**
+1. `ssa_opt_arm.c:312` (`!ctx->cfg || shl_idx >= mem_idx || ctx->cfg->instr_to_block[shl_idx] != ctx->cfg->instr_to_block[mem_idx]`).
+2. NOTHING (`op.is_lval` is not checked here; when callers pass `shl_src1` with `is_lval == 1`, `arm_operand_addrtaken` is 0 and line 325 ignores memory stores, reproducing `shl-add-load-indexed-moves-index-read.md`).
+3. `ssa_opt_arm.c:315,320` (`ir_xform_range_preserves_memory(ir, shl_idx, mem_idx)`).
+4. `ssa_opt_arm.c:323-327` (`arm_instr_defines_vreg`).
+
+**Tried.**  `out/p4_param_tests.c`, `out/p8_imm_limits_and_sub.c`, `out/p12_param_and_load_paths.c`, and `out/p17_more_lines.c` covered all 12 lines (`312-328`), testing same-block/cross-block `addrtaken` call clobbers and same-block `VAR`/`PARAM` redefinitions (`same`).
+
+**Open.**  Nothing (non-lval `setjmp` in same block with a modified non-volatile variable is UB in C).
+
+## `arm_extract_add_imm_base`
+
+- hash: 7a86796d34
+- status: draft
+- report: arm-extract-add-imm-base-ignores-barrel-shift.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Extracts `(base, imm, def_instr)` when `lea_vr` is a single-def `TEMP` used solely as the address of `LOAD`/`STORE` ops and defined as `base + imm` (with `|imm| <= 4095`) or `base - imm` (with `0 <= imm <= 255`) whose `base` holds at `mem_idx`.
+
+**Needs.**
+1. `lea_vr` is a `TCCIR_VREG_TYPE_TEMP` with exactly one total definition (`vi->def_instr >= 0` and no phi def `vi->def_phi_block < 0`).
+2. Every use of `lea_vr` is an instruction address deref in `LOAD` (`s.is_lval && vreg == lea_vr`) or `STORE` (`d.is_lval && vreg == lea_vr` and `sv` is not `lea_vr`), so rewriting all uses leaves `dq` dead.
+3. `dq` is `TCCIR_OP_ADD` or `TCCIR_OP_SUB` with no barrel-shift side-table entry (`tcc_ir_barrel_shift_at(ir, dq) == 0`).
+4. One operand is `IROP_TAG_IMM32` and the other (`base_op`) is a plain register `IROP_TAG_VREG` with `!base_op.is_lval` (for `SUB`, `imm` is `src2` and `0 <= imm <= 255`; for `ADD`, `|imm| <= 4095` without `INT32_MIN` negation overflow).
+5. `base_op` holds its value from `vi->def_instr` to `mem_idx`.
+
+**Checked by.**
+1. `ssa_opt_arm.c:702-709` checks `TEMP`, `vi->def_count == 1`, `vi->def_instr >= 0`, but does **NOT** check `vi->def_phi_block < 0` (`ssa_opt_def_total(vi) == 1`).
+2. `ssa_opt_arm.c:722-743` checks `SSA_USE_INSTR`, `LOAD` `s.is_lval`, and `STORE` `irop_get_vreg(d) == lea_vr && irop_get_vreg(sv) != lea_vr` (missing `!d.is_lval`, though `use_def.c:90` does not record `!d.is_lval` as a use).
+3. `ssa_opt_arm.c:746-748,764`: `is_sub` checks `tcc_ir_barrel_shift_at(ir, dq)`, **NOTHING** checks it for `ADD` (`out/p10b_add_imm_barrel_shift4.c` and `out/p14_store_add_imm_barrel_shift4.c` HardFault at `-O1`/`-O2`/`-Os`, filed as `arm-extract-add-imm-base-ignores-barrel-shift.md`).
+4. `ssa_opt_arm.c:755-780`: checks `IMM32` + `VREG`, `!base_op.is_lval`, `0 <= imm <= 255` for `SUB`, `abs_imm <= 4095` for `ADD`; **NOTHING** guards `-imm` overflow for `imm == INT32_MIN` (`-2147483648`).
+5. `ssa_opt_arm.c:784` (`arm_indexed_operands_hold(ctx, vi->def_instr, mem_idx, IROP_NONE, base_op)`).
+
+**Tried.**  `out/p13_phi_def_add_imm.c` tried creating a local pointer phi with an `ADD` def (`same`; `ssa.c` places `ADD` in a separate temp before `ASSIGN` to the phi variable). `out/p8_imm_limits_and_sub.c`, `out/p11_extract_paths.c`, `out/p15_coverage_fill.c`, and `out/p17_more_lines.c` exercised `+/-` boundary offsets (`4095`, `4096`, `-255`, `-256`, `-1000`, `4 + base`), `SYMREF` base, 64-bit skip, redef base, and value uses (`same`).
+
+**Open.**  Whether a combination of passes can produce `def_phi_block >= 0 && def_count == 1` with `def_instr` an `ADD` (condition 1), and whether 32-bit `uintptr_t` arithmetic can construct `ADD(base, #INT32_MIN)` on valid ARM32 pointers (condition 4; cannot be tested portably under 64-bit host `judge`). Also `703` (`lea_vr < 0`), `709` (`!vi`), `770` (`base_op.is_lval`) are defensive guards not hit individually.

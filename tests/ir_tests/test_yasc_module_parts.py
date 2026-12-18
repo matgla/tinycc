@@ -17,7 +17,7 @@ interface carries for that.
   parameter's pointee writable, attributes other compilers may not know go into
   `__yasc_attr(...)`.
 
-docs/yasc_modules.md, "Umbrella modules" and "Porting a C header".
+docs/yasc/modules.md, "Umbrella modules" and "Porting a C header".
 """
 
 import shutil

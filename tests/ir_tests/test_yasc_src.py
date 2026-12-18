@@ -1,4 +1,4 @@
-"""@src() and yasc default arguments (docs/yasc_default_args.md).
+"""@src() and yasc default arguments (docs/yasc/default_args.md).
 
 @src() is a struct __yasc_src value of two words: the function's header (a
 const struct __yasc_src_fn in .rodata, one per function, whose names are

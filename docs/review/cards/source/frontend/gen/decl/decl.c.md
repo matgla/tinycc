@@ -920,3 +920,64 @@ c1.c: `__auto_type` of short sum, unsigned char, (char), const volatile, int: sa
 1/3/4. q1.c (verifier, claude-opus-5-5): `int fn();` (old-style in tcc, `(void)` in C23, so the hosts take it) with zero-argument calls `fn()`, `(fn)()`, `(*fn)()` and a member `s.fn` before them, defined later as `int fn(void)`: same, 17 of 41 lines (line 1782 ran; 1758-1773, 1785-1798 did not).
 
 **Open.**  The hosts reject every unprototyped call (gcc: `()` means `(void)`; clang: implicit declarations are an error), so the judge can run only zero-argument calls of an `int fn();` declaration (q1.c), never an implicit declaration or an argument-carrying old-style call. The code hardly ran in a comparable way: weak. A miss (needs 3 and 4) only changes behaviour for a program whose later prototype disagrees with the call, which is invalid. The yasc branch (cast<...>) was not exercised. regalloc.c:1298 is the second guard for the same property and was not reviewed.
+
+## `save_function_body`
+
+- hash: 652bd95426
+- status: draft
+- report: deferred-body-ignores-option-pragma.md, pragma-pack-push-in-saved-body-not-deferred.md, regpair-asm-name-split-across-strings.md, tccpp-pack-capture-leaks-after-pop.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Captures a function body's tokens (`*str`) and `#pragma pack` snapshot (`*pack`) for deferred/inline/reopt compilation, preserving dialect, asm symbol names, and error-recovery state, or adopting the already-spilled buffer when replaying a deferred body.
+
+**Needs.**
+1. Lexer/parser state (`save_body_jmp`, `parse_flags`, `pp_subst_depth`, `pp_expr`, `vtop`, `macro_stack`/`macro_ptr`, `pp_pragma_capture`) is restored on `setjmp` cut.
+2. The `yasc` dialect and `body_file` are captured before `skip_or_save_block` (since reading past `}` may enter another file) and prepended if they differ from the file's dialect.
+3. `#pragma pack` and `#pragma comment(option, ...)` state active at the definition are preserved across deferred replay without leaking into enclosing file-scope state.
+4. Inline-asm symbol names in the body are noted before r0/r1 regpair return decisions (`gfunc_regpair_note_asm_names`).
+5. Deferred-body adoption (`compiled_now && src && !deferred_adopted`) reuses `src` only when token streams match exactly.
+
+**Checked by.**
+1. `decl.c:1038-1061`.
+2. `decl.c:1065-1078`.
+3. `decl.c:1045,1085-1089` for pack; NOTHING for `#pragma comment(option)` (open `deferred-body-ignores-option-pragma.md`), and open pack bugs `pragma-pack-push-in-saved-body-not-deferred.md`, `tccpp-pack-capture-leaks-after-pop.md`.
+4. `decl.c:1084` (open `regpair-asm-name-split-across-strings.md` for split string literals).
+5. `decl.c:1094-1102`.
+
+**Tried.**
+- `t09_save_body_c_begin.c` (`same`, 34/46 lines): `#pragma tcc c_begin` in a yasc file with `static inline` and deferred `static` C functions, triggering `tok_str_lead_yasc` (line 1078).
+- `t02_inc_types.c`, `t07_export_strip.c`, `t11_yasc_default_alias.c` (`same`, 33/46 lines).
+
+**Open.**  Lines 1049-1060 (`setjmp` error cut) and 1087-1088 (`pp_apply_pack_replays`) were not exercised in valid-code tests (covered by existing pack bug reports).
+
+## `defer_static_data`
+
+- hash: 044ea81aa1
+- status: draft
+- report: defer-static-data-drops-pragma-pack.md, defer-static-data-drops-yasc-dialect.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  When `-fdrop-unused-statics` is enabled, saves a file-scope `static` object's initializer tokens for end-of-TU pruning/emission, completes unsized array types from the saved initializer, and pushes/patches a tentative (`VT_EXTERN`) symbol.
+
+**Needs.**
+1. Skips non-`static`, `extern`, `-b` bounds-checked, attributed (`section`, `used`, `alias`, `asm`, `cleanup`), flexible-array-struct, already-defined, or non-braced aggregate initializers.
+2. Unsized array types (`static int a[] = ...`) are sized immediately via `size_array_from_saved_init` so `sizeof(a)` works before the end of the TU.
+3. The `#pragma pack` stack active at the declaration is saved and restored when the initializer is replayed at the end of the TU.
+4. The active `yasc` dialect (`tcc_state->yasc`, e.g. inside `#pragma tcc c_begin`) is preserved when replaying the initializer at the end of the TU.
+5. `skip_save_stop_semicolon` only terminates malformed braced initializers at `level == 1`, not nested `struct`/`union` semicolons.
+
+**Checked by.**
+1. `decl.c:1943-1973,1984-1986`.
+2. `decl.c:1978-1983`.
+3. NOTHING — `DeferredData` neither snapshots `pp_pack` nor restores it in `define_deferred_data` (`hit` in `t04_defer_pack.c`, report `defer-static-data-drops-pragma-pack.md`).
+4. NOTHING — `defer_static_data` does not record `tcc_state->yasc` (`tok_str_lead_yasc`), so `define_deferred_data` replays `#pragma tcc c_begin` initializers under yasc rules (`hit` in `t15_c_begin_defer_static.c`, report `defer-static-data-drops-yasc-dialect.md`).
+5. `initializer.c:61-72` (`level == 1`).
+
+**Tried.**
+- `t24_has_attr_defer.c` (`same`, 45/51 lines): unsized arrays, redeclared tentative array, flexible-array struct.
+- `t04_defer_pack.c` (`hit` at `-O1`/`-O2`/`-Os`): `#pragma pack(push, 1)` around `static int sz = sizeof(struct { int a; char b; });` outputs `8` instead of `5`.
+- `t15_c_begin_defer_static.c` (`hit` at `-O1`/`-O2`/`-Os`): `static int *c_ptr = (int *)0x1000;` inside `#pragma tcc c_begin` fails to compile at `-O1`+.
+
+**Open.**  Lines 1948, 1951 (`-b`), 1966 (already defined), 1972-1973 (error aggregate init without braces), 1982 (unknown type size) are error/`-b` paths not tested here.

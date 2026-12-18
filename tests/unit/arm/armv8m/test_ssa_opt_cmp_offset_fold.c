@@ -227,4 +227,157 @@ UT_TEST(test_ssa_cmp_offset_setif_lt_folds_to_zero)
   return 0;
 }
 
+/* (t0 ^ t1) == t1 -> CMP t0, #0 when all flag consumers test EQ/NE only. */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_eq_folds)
+{
+  ssa_ctx c = ssa_ctx_new(3, 4);
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(2, I32), utb_temp(1, I32));
+  ssa_add_instr(&c, TCCIR_OP_JUMPIF, utb_jdest(4), utb_cond(TOK_EQ));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE);
+  ssa_add_instr(&c, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE);
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 1);
+  UT_ASSERT_EQ(utb_op(c.ir, icmp), TCCIR_OP_CMP);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 0);
+  UT_ASSERT(irop_is_immediate(utb_src2(c.ir, icmp)));
+  UT_ASSERT_EQ((int)irop_get_imm64_ex(c.ir, utb_src2(c.ir, icmp)), 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+/* Duplicate identical LOAD_INDEXED feeds `(t0 ^ t1) != t3` -> CMP t0, #0. */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_same_load_ne_folds)
+{
+  ssa_ctx c = ssa_ctx_new(1, 6);
+  ssa_add_instr3(&c, TCCIR_OP_LOAD_INDEXED, utb_temp(0, I32), utb_param(0, I32), utb_imm(4, I32));
+  ssa_add_instr3(&c, TCCIR_OP_LOAD_INDEXED, utb_temp(1, I32), utb_param(1, I32), utb_imm(4, I32));
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  ssa_add_instr3(&c, TCCIR_OP_LOAD_INDEXED, utb_temp(3, I32), utb_param(1, I32), utb_imm(4, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(3, I32), utb_temp(2, I32));
+  ssa_add_instr(&c, TCCIR_OP_SETIF, utb_temp(4, I32), utb_cond(TOK_NE));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(4, I32));
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 1);
+  UT_ASSERT_EQ(utb_op(c.ir, icmp), TCCIR_OP_CMP);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 0);
+  UT_ASSERT(irop_is_immediate(utb_src2(c.ir, icmp)));
+  UT_ASSERT_EQ((int)irop_get_imm64_ex(c.ir, utb_src2(c.ir, icmp)), 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+/* Negative guard: ordered comparison `<` must NOT rewrite `(x ^ y) < y`. */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_lt_no_fold)
+{
+  ssa_ctx c = ssa_ctx_new(3, 4);
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(2, I32), utb_temp(1, I32));
+  ssa_add_instr(&c, TCCIR_OP_JUMPIF, utb_jdest(4), utb_cond(TOK_LT));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE);
+  ssa_add_instr(&c, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE);
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 0);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 2);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src2(c.ir, icmp)), 1);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+/* Negative guard: an intervening STORE blocks co_same_load XOR cancel. */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_store_blocks_same_load)
+{
+  ssa_ctx c = ssa_ctx_new(1, 6);
+  ssa_add_instr3(&c, TCCIR_OP_LOAD_INDEXED, utb_temp(0, I32), utb_param(0, I32), utb_imm(4, I32));
+  ssa_add_instr3(&c, TCCIR_OP_LOAD_INDEXED, utb_temp(1, I32), utb_param(1, I32), utb_imm(4, I32));
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  ssa_add_instr3(&c, TCCIR_OP_STORE_INDEXED, utb_param(1, I32), utb_imm(0, I32), utb_imm(4, I32));
+  ssa_add_instr3(&c, TCCIR_OP_LOAD_INDEXED, utb_temp(3, I32), utb_param(1, I32), utb_imm(4, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(2, I32), utb_temp(3, I32));
+  ssa_add_instr(&c, TCCIR_OP_SETIF, utb_temp(4, I32), utb_cond(TOK_EQ));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(4, I32));
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 0);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 2);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src2(c.ir, icmp)), 3);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+/* Param deref as XOR kept operand works even when STORE_INDEXED uses param later. */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_lval_param_with_later_store_indexed)
+{
+  ssa_ctx c = ssa_ctx_new(1, 4);
+  IROperand deref_p0 = utb_param(0, I32);
+  deref_p0.is_lval = 1;
+  IROperand deref_p1 = utb_param(1, I32);
+  deref_p1.is_lval = 1;
+  ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(0, I32), deref_p1);
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(1, I32), deref_p0, utb_temp(0, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(1, I32), utb_temp(0, I32));
+  ssa_add_instr(&c, TCCIR_OP_SETIF, utb_temp(2, I32), utb_cond(TOK_EQ));
+  ssa_add_instr3(&c, TCCIR_OP_STORE_INDEXED, utb_param(0, I32), utb_temp(2, I32), utb_imm(4, I32));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(2, I32));
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 1);
+  UT_ASSERT(utb_src1(c.ir, icmp).is_lval);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 0);
+  UT_ASSERT(irop_is_immediate(utb_src2(c.ir, icmp)));
+  UT_ASSERT_EQ((int)irop_get_imm64_ex(c.ir, utb_src2(c.ir, icmp)), 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+/* Flag-lifetime check reaches end of IR (no trailing RETURNVOID) -> still safe. */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_eof_no_returnvoid)
+{
+  ssa_ctx c = ssa_ctx_new(2, 5);
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(2, I32), utb_temp(1, I32));
+  ssa_add_instr(&c, TCCIR_OP_SETIF, utb_temp(3, I32), utb_cond(TOK_EQ));
+  for (int i = 0; i < 40; i++)
+    ssa_add_instr3(&c, TCCIR_OP_STORE_INDEXED, utb_param(0, I32), utb_temp(3, I32), utb_imm(i * 4, I32));
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 1);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 0);
+  UT_ASSERT(irop_is_immediate(utb_src2(c.ir, icmp)));
+  UT_ASSERT_EQ((int)irop_get_imm64_ex(c.ir, utb_src2(c.ir, icmp)), 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+/* Flag-lifetime check stops safely at FUNCCALL after PARAM + SELECT (clobbers flags). */
+UT_TEST(test_ssa_cmp_offset_xor_cancel_followed_by_call)
+{
+  Sym callee = {0};
+  ssa_ctx c = ssa_ctx_new(2, 5);
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  int icmp = ssa_add_instr3(&c, TCCIR_OP_CMP, UTB_NONE, utb_temp(2, I32), utb_temp(1, I32));
+  ssa_add_instr(&c, TCCIR_OP_SETIF, utb_temp(3, I32), utb_cond(TOK_EQ));
+  ssa_add_instr(&c, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_temp(3, I32));
+  ssa_add_instr(&c, TCCIR_OP_FUNCCALLVOID, UTB_NONE, utb_symref(c.ir, &callee, 0, 0, 0, I32));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE);
+
+  build(&c);
+  int ch = ssa_opt_cmp_offset_fold(c.ctx);
+  UT_ASSERT_EQ(ch, 1);
+  UT_ASSERT_EQ(utb_vreg_pos(utb_src1(c.ir, icmp)), 0);
+  UT_ASSERT(irop_is_immediate(utb_src2(c.ir, icmp)));
+  UT_ASSERT_EQ((int)irop_get_imm64_ex(c.ir, utb_src2(c.ir, icmp)), 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
 UT_COVERS("ssa:cmp_offset_fold");

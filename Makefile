@@ -34,7 +34,7 @@ ifeq (-$(GCC_MAJOR)-$(findstring $(GCC_MINOR),56789)-,-4--)
  CFLAGS += -D_FORTIFY_SOURCE=0
 endif
 
-ENABLE_GC_SECTIONS ?= no
+ENABLE_GC_SECTIONS ?= yes
 ENABLE_LTO ?= no
 RELEASE ?= no
 
@@ -255,7 +255,7 @@ cross: $(LIBTCC1_CROSS) $(PROGS_CROSS) $(FP_LIBS_CROSS)
 cross-%: %-tcc$(EXESUF) %-libtcc1.a ;
 
 # tcc's headers are yasc modules: include/X.yc writes include/X.h, which is
-# committed (`make headers` after editing one; docs/yasc_modules.md).  The
+# committed (`make headers` after editing one; docs/yasc/modules.md).  The
 # interfaces of those that need no libc header are built here, beside them,
 # by the first cross; a target that cannot read those (another ABI), and the
 # modules that include <stdint.h>, <errno.h> or <math.h>, have theirs built

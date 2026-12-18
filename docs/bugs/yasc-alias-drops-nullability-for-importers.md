@@ -43,7 +43,7 @@ Control: a second prototype `void *owned(release) find(int k);` after the `?owne
 ## Root cause
 `source/frontend/gen/decl/module.c:yasc_alias_decl`, lines 2874, 2883 and 2891: only C type compatibility is
 tested. The yasc contract comparison that a redeclaration gets is not run. The documentation
-(`docs/yasc_modules.md`, "Aliases") says both types must agree "as a redeclaration's must".
+(`docs/yasc/modules.md`, "Aliases") says both types must agree "as a redeclaration's must".
 
 Missing condition: the alias's yasc contract (`?` on result and parameters) must agree with the target's.
 

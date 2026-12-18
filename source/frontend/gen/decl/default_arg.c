@@ -9,7 +9,7 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
-/* default_arg.c -- yasc default arguments (docs/yasc_default_args.md).
+/* default_arg.c -- yasc default arguments (docs/yasc/default_args.md).
  *
  *   void log_warn(in char [:0] *msg, yasc_src at = @src());
  *   int parse(in char [:0] *s, int base = 10);

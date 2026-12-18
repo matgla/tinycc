@@ -17,6 +17,7 @@
  *  Copyright (c) 2012 Thomas Preud'homme
  *
  *  Based on i386-gen.c by Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -2895,18 +2896,18 @@ ST_FUNC void tcc_gen_machine_mla_mop(MachineOperand src1, MachineOperand src2, M
  *
  * Note: th_umull(rdlo, rdhi, rn, rm) → {rdhi:rdlo} = rn * rm (unsigned)
  */
-ST_FUNC void tcc_gen_machine_umull_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest)
+/* Emit UMULL or SMULL: {dest_hi:dest_lo} = src1 * src2 (64-bit result). */
+static void thumb_emit_mull_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest, int is_signed)
 {
   MachineCodegenContext ctx = {0};
 
-  /* UMULL takes 32-bit inputs — drop any 64-bit flag the src may carry. */
+  /* UMULL/SMULL take 32-bit inputs — drop any 64-bit flag the src may carry. */
   MachineOperand s1 = src1;
   s1.is_64bit = false;
   MachineOperand s2 = src2;
   s2.is_64bit = false;
 
-  /* Pre-exclude the pre-allocated dest pair: a saved-scratch (push/pop) on a
-   * dest register would have its restoring pop clobber the result. */
+  /* Pre-exclude the pre-allocated dest pair so a scratch save cannot clobber it. */
   uint32_t dest_excl = 0;
   if (dest.kind == MACH_OP_REG && !dest.needs_deref)
   {
@@ -2923,7 +2924,6 @@ ST_FUNC void tcc_gen_machine_umull_mop(MachineOperand src1, MachineOperand src2,
   if (thumb_is_hw_reg(rm))
     excl |= (1u << (uint32_t)rm);
 
-  /* Split 64-bit destination into lo (bits [31:0]) and hi (bits [63:32]). */
   MachineOperand dst_lo = mach_make_lo_half(&dest);
   MachineOperand dst_hi = mach_make_hi_half(&dest);
   dst_lo.btype = IROP_BTYPE_INT32;
@@ -2934,59 +2934,24 @@ ST_FUNC void tcc_gen_machine_umull_mop(MachineOperand src1, MachineOperand src2,
     excl |= (1u << (uint32_t)rd_lo);
   int rd_hi = mach_get_dest_reg(&ctx, &dst_hi, excl);
 
-  /* th_umull(rdlo, rdhi, rn, rm): {rdhi:rdlo} = rn * rm */
-  ot_check(th_umull((uint32_t)rd_lo, (uint32_t)rd_hi, (uint32_t)rn, (uint32_t)rm));
+  if (is_signed)
+    ot_check(th_smull((uint32_t)rd_lo, (uint32_t)rd_hi, (uint32_t)rn, (uint32_t)rm));
+  else
+    ot_check(th_umull((uint32_t)rd_lo, (uint32_t)rd_hi, (uint32_t)rn, (uint32_t)rm));
 
   mach_writeback_dest(&dst_lo, rd_lo);
   mach_writeback_dest(&dst_hi, rd_hi);
   mach_release_all(&ctx);
 }
 
-/* tcc_gen_machine_smull_mop: MachineOperand-based entry point for SMULL.
- * {dest_hi:dest_lo} = (int32_t)src1 * (int32_t)src2  (64-bit signed result).
- * Mirrors umull_mop but emits th_smull. */
+ST_FUNC void tcc_gen_machine_umull_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest)
+{
+  thumb_emit_mull_mop(src1, src2, dest, 0);
+}
+
 ST_FUNC void tcc_gen_machine_smull_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest)
 {
-  MachineCodegenContext ctx = {0};
-
-  MachineOperand s1 = src1;
-  s1.is_64bit = false;
-  MachineOperand s2 = src2;
-  s2.is_64bit = false;
-
-  /* Pre-exclude the pre-allocated dest pair (see umull_mop). */
-  uint32_t dest_excl = 0;
-  if (dest.kind == MACH_OP_REG && !dest.needs_deref)
-  {
-    if (dest.u.reg.r0 != (int)PREG_REG_NONE)
-      dest_excl |= (1u << (uint32_t)dest.u.reg.r0);
-    if (dest.is_64bit && dest.u.reg.r1 >= 0 && dest.u.reg.r1 != (int)PREG_REG_NONE)
-      dest_excl |= (1u << (uint32_t)dest.u.reg.r1);
-  }
-
-  int rn = mach_ensure_in_reg(&ctx, &s1, dest_excl);
-  uint32_t excl = dest_excl | (thumb_is_hw_reg(rn) ? (1u << (uint32_t)rn) : 0u);
-
-  int rm = mach_ensure_in_reg(&ctx, &s2, excl);
-  if (thumb_is_hw_reg(rm))
-    excl |= (1u << (uint32_t)rm);
-
-  MachineOperand dst_lo = mach_make_lo_half(&dest);
-  MachineOperand dst_hi = mach_make_hi_half(&dest);
-  dst_lo.btype = IROP_BTYPE_INT32;
-  dst_hi.btype = IROP_BTYPE_INT32;
-
-  int rd_lo = mach_get_dest_reg(&ctx, &dst_lo, excl);
-  if (thumb_is_hw_reg(rd_lo))
-    excl |= (1u << (uint32_t)rd_lo);
-  int rd_hi = mach_get_dest_reg(&ctx, &dst_hi, excl);
-
-  /* th_smull(rdlo, rdhi, rn, rm): {rdhi:rdlo} = (signed)rn * (signed)rm */
-  ot_check(th_smull((uint32_t)rd_lo, (uint32_t)rd_hi, (uint32_t)rn, (uint32_t)rm));
-
-  mach_writeback_dest(&dst_lo, rd_lo);
-  mach_writeback_dest(&dst_hi, rd_hi);
-  mach_release_all(&ctx);
+  thumb_emit_mull_mop(src1, src2, dest, 1);
 }
 
 /* tcc_gen_machine_mlal_accum_mop: emit SMLAL/UMLAL for

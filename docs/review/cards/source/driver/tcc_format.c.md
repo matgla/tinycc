@@ -1678,3 +1678,131 @@ Lines not reached in any run: 931-933 in some, 957-959 in some; line 933 ran in 
 - ColumnLimit, Allman, ShortCase, tcc-format off, macros, GNU statement expression, switch/case, goto labels: a3, b1-b4, d3, e2, e3: same.
 
 **Open.**  Mostly C programs; the yasc paths ran little or not at all (1785 `}` after PENDING, 1861-1862 import, 1890-1895 `error {`, 1962-1970 `[` frames, 2035-2045 label colon with short_case, 1973-1976 angle casts, 2061 not reached). Line 1842 (as-written gap after a comment) ran only in e1.c (verification re-judge; 18 programs). The 40-program budget was not used (18 programs).
+
+## `ft_space`
+
+- hash: 3297c22a7d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Decides whether a single space is emitted between two adjacent significant tokens `p` and `t` on the same output line.
+
+**Needs.**
+1. Adjacent tokens whose concatenation would re-lex as one token (two words, number + `.`/`+`/`-`, punct + `.num`, merged punctuators, `/*`, `//`) are separated.
+2. Yasc pointer qualifiers/nullability (`const?`, `*?owned`, `*view`, `*@(const, view)`, `?out`, `int ?owned(close)`, `[]const`, `[?:0]`) and C qualifiers after `*` get yasc/C spacing without misformatting regular C identifiers (`view`, `owned`, `out`, `drop`) or ternary `? :` into invalid tokens or non-idempotent output.
+3. Spacing around `<iso646.h>` words, operators, brackets, delimiters, colons (`:`, `::`), casts, attributes, `cast<...>`, `catch |e|`, and `(...)` is identical across repeated `tcc -format` runs, including when falling back to `st->toks[t].gap > 0`.
+4. `R_UNARY *` followed by a pointer qualifier (`int (* view cmp)(...)` at 1401) agrees with the preceding pointer rules and caller `ft_sig`.
+
+**Checked by.**
+1. Lines 1457, 1399, 1450, plus caller `ft_sig` line 1845 (`if (!sp && ft_glue(st, st->prev_any, i)) sp = 1;`).
+2. Lines 1352-1361, 1425-1434, 1441-1449, 1467-1471, with `ft_ptr_maybe` (705-722), `ft_ptr_group` (725-733), `ft_kw` (603-642).
+3. Lines 1365-1474 (`ft_sig` only joins across `t->nl > 0` for `{`, `else`, `while`, `if`, none of which reach the `gap > 0` fallbacks at 1454 and 1474).
+4. NOTHING (line 1401 `if (pr == R_UNARY && ft_is_punct(st, p, "*") && ft_ptrqual_here(st, t)) return 1;` is unreachable because `ft_ptrqual_here` requires `ft_kw(st, t) & KW_PTRQUAL`, which already returns `0` at line 1360; formatting emits `(*view fp)` rather than `(* view fp)`, which matches yasc syntax).
+
+**Tried.**
+- `out/p6_iso646_syntax.c`: `<iso646.h>` words, enums, `...`, `?:`, `{}`, `.`, `->`, `for (;;)`, `**`, `(int)x` (`same`, 84/110 lines of `ft_space`).
+- `out/p7_yasc_space.c`: `#pragma yasc` with `const?`, `?out`, `*?owned`, `*@(const, view)`, `(*view fp)`, `[]const`, `[0:1]`, `catch |e|`, `cast<as(int)>` (`same`, 92/110 lines of `ft_space`).
+- `out/p10_misc_cov.c`: macro expanding to `return` before `!x` hitting line 1454 `gap > 0`, `R_ARG_CLOSE`, `*const` (`same`, 68/110 lines of `ft_space`).
+- `out/p12_space_edge.c`: `int *const (*)(int)` (line 1428), `int *__attribute__((unused)) (*)(int)` (line 1434), `} else {}` (`same`, 72/110 lines of `ft_space`).
+
+**Open.**
+Line 1378 (`alias __THROW = ;`), line 1471 (`)` with `R_TYPEBR_OPEN`), and line 1474 (`gap > 0` fallback for `R_NONE` punctuation) were not triggered in a standalone compiled program. `ft_ptr_maybe` (line 718) matches `cond ?owned` and `drop ? owned` in regular C, suppressing `f->ternary` indentation on a continued `:`, though `tcc -format` remains idempotent on them.
+
+## `fw_scan`
+
+- hash: e79632cb14
+- status: draft
+- report: format-wrap-utf8-codepoint-vs-byte-col.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans a formatted line slice `s[a, b)` to update the open-bracket stack `k`, detect comments (`*cmt`, `*bcom`), and select a break position `*cut` and continuation column `*cut_col` when width exceeds `lim`.
+
+**Needs.**
+1. String/char literals are skipped without treating embedded quotes, comments, commas, operators, or brackets as syntax, and `//` or `/* ... */` comments mark `*cmt` (and unclosed `/*` marks `*bcom`).
+2. `*cmt` and `*bcom` are zeroed before scanning so stale caller values cannot persist.
+3. Column widths (`col`, `o->col`) computed by `fw_scan` match the column metric used by `ft_sig` / `ft_write_tok` so wrapped continuation lines stay at the same indent on a second format run.
+4. A break candidate at depth `d` is valid only when no inner bracket opened after it stays open at line end (`minafter == endd`), except for a trailing block `{` (`endd--`), and never inside `(`/`[` of an atomic group, `cast<...>`, designated initializer ` = `, or an unclosed `? :` (`q == 0`).
+5. Continuation column `*cut_col` matches `ft_line_indent` on the next run (after `,`, `=`, `&&`, `||`, `(`, or `import` `name_col`), and `cand` capacity (`64`) and stack depth (`FW_DEPTH`) do not overflow.
+
+**Checked by.**
+1. Lines 2316-2338 (`ft_skip_quoted`, `//`, `/* ... */`).
+2. Caller `ft_wrap_long_lines` (lines 2464, 2532, 2541); `fw_scan` itself only sets `*cmt = 1` / `*bcom = 1` (not cleared inside `fw_scan`).
+3. NOTHING — `fw_scan` counts UTF-8 codepoints (`col += (c & 0xC0) != 0x80` at lines 2336, 2405), whereas `ft_write_tok` (line 968) advances `st->col` by raw byte count `n` (and `fw_scan` line 2329 uses byte count for `/* ... */`). Filed `format-wrap-utf8-codepoint-vs-byte-col.md`.
+4. Lines 2344, 2360-2376, 2383-2388, 2397-2400, 2408-2420, 2426-2428, `fw_atomic_paren` (2204-2222), `fw_cast_word` (2225-2233), `fw_designator` (2237-2265), `fw_closed_by` (2268-2283). Note: line 2418 excludes `s[e - 3] != '('` while comment 2416 says `){`, though `(T){` has no space before `{` from `ft_space` (1439) so `s[e - 2] != ' '`.
+5. Lines 2351-2354, 2385-2391, 2397-2403, `nc < 64`, `k->n < FW_DEPTH` / `d <= FW_DEPTH`.
+
+**Tried.**
+- `out/p5_utf8_col.c`: `hit` (`not idempotent`) — UTF-8 string before `foo(1,` causes `ft_wrap_long_lines` to wrap to codepoint column 37 and run 2 (`ft_sig`) to re-indent to byte column 49.
+- `out/p8_wrap_features.c`: `&&`, `?:`, `if (...) {`, `(` break, multi-line `/* ... */`, `#define` with `\` (`same`, 97/107 lines of `fw_scan`).
+- `out/p11_wrap_designator.c`: designated initializer `.field =` > 80 cols, long-identifier `(` break (`same`, 88/107 lines of `fw_scan`).
+
+**Open.**
+Lines 2399-2400 (`import M: a, b;` wrapping) and line 2415 (trailing space stripping before `{` at line end) were not reached because standalone judged files have no external yasc module `M` and `ft_trim` already strips trailing spaces before `ft_wrap_long_lines`.
+
+## `ft_wrap_long_lines`
+
+- hash: 761e290196
+- status: draft
+- report: format-wrap-bcom-close-resets-col.md, format-wrap-opener-with-comment-wrong-col.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Rewrites `st->out` to break non-verbatim, non-directive, comment-free lines longer than `ColumnLimit` using `fw_scan` while tracking open brackets and block comments across lines.
+
+**Needs.**
+1. Returns immediately when `ColumnLimit <= 0`, output is empty, or every line is within `lim`.
+2. Leaves `st->vlines` (`#if 0`, `tcc-format off`), preprocessor directives and `\` continuations, lines starting in an open block comment, and lines with comments unbroken, while keeping `k` and `in_bcom` accurate across them.
+3. After a mid-line `*/` closing a multi-line block comment, `fw_scan` receives the column at `j + 2` (relative to `ls`), not `0`.
+4. When the last significant token on a line is an unclosed `(` or `[`, `k.o[k.n - 1].col` is updated to `indent + st->style.cont` even if a trailing comment follows on that line, matching `ft_sig`/`ft_line_indent`.
+5. Each `while (cut >= 0)` iteration strictly advances `a = cut`, preserves all non-blank tokens and trailing newline, updates `k` via `cut_open` when breaking after `(`, and tracks/clears `import_col` on `import` statements.
+
+**Checked by.**
+1. Lines 2449-2460.
+2. Lines 2467-2516, 2536, 2560. Note: on `verb == 1` lines (`tcc-format off` / `#if 0`), line 2475 uses `scratch = k`, so `k` is not updated for `(`/`[` opened inside a `tcc-format off` block; additionally, `st->vlines` can be shifted by `ft_format` (see `format-off-junk-inflates-out-line-vlines.md`).
+3. NOTHING — line 2509 (and sibling line 2483) passes `0` for `col` to `fw_scan(s, ls, j + 2, le, 0, ...)`. Filed `format-wrap-bcom-close-resets-col.md`.
+4. NOTHING — line 2563 checks `!cmt && (s[le - 1] == '(' || s[le - 1] == '[')`, skipping the update whenever a trailing comment follows `(` or `[`. Filed `format-wrap-opener-with-comment-wrong-col.md`.
+5. Lines 2540-2566 (`fw_scan` enforces `cc < endcol` and `fw_more`).
+
+**Tried.**
+- `out/p1_bcom_col.c`: `hit` (`not idempotent`) — `*/ foo(1,` after multi-line block comment sets `k.o[0].col` relative to `j + 2`, mis-indenting the wrapped argument line on run 1.
+- `out/p3_opener_cmt.c`: `hit` (`not idempotent`) — `very_long_func_name( // comment` keeps `k.o[0].col` after `(` instead of `indent + cont`, mis-indenting the wrapped argument line on run 1.
+- `out/p4_off_vlines.c`: `hit` (`not idempotent`) — interacts with `ft_format`'s corrupted `st->vlines`, causing `verb` to skip `k` update on `r = foo(`.
+- `out/p8_wrap_features.c`, `out/p11_wrap_designator.c`: `pp_cont`, multi-line `/* ... */` inside `#define`, `cut_open` (`same`, 87/107 and 79/107 lines of `ft_wrap_long_lines`).
+
+**Open.**
+Lines 2521-2527 and 2566 (`import M: a, b;` continuation tracking) were not executed in a judged run; also a `tcc-format off` block containing an unclosed `(` or `[` leaves `k` out of sync with `ft_sig` (`scratch` at line 2475).
+
+## `ft_format`
+
+- hash: a379eb5757
+- status: draft
+- report: format-off-region-closed-on-same-line-duplicates-comment.md, format-off-junk-inflates-out-line-vlines.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Formats `st->src` into `st->out` (preserving CRLF, `#if 0`, and `tcc-format off` regions, aligning trailing comments, wrapping long lines, and verifying token equivalence) or returns `-1` leaving the input untouched.
+
+**Needs.**
+1. Normalizes `\r\n` to `\n` before lexing/formatting, restores `\n` to `\r\n` only on success (`!i && crlf`), and frees `norm` and `snaps` on all paths.
+2. Aborts and returns `-1` if `ft_lex` fails; builds `line_off`, `role`, `iso646`, typedefs, and verbatim marks before the layout loop.
+3. Copies `#if 0` (`verbatim == 1`) and `tcc-format off` (`verbatim == 2`) line ranges verbatim without duplicating/dropping tokens or leaving `st->sink` on `&st->junk`.
+4. `st->out_line` (recorded in `st->vlines` and `st->aligns`) counts only lines written to `&st->out`, not lines formatted into `&st->junk` during `verbatim == 2`.
+5. Trims trailing whitespace, ensures a final `\n` when non-empty, runs `ft_align_comments`, `ft_wrap_long_lines`, and `ft_verify` so no token changes are emitted.
+
+**Checked by.**
+1. Lines 2824-2841, 2901-2916.
+2. Lines 2838-2854.
+3. Lines 2863-2892; known open bug `format-off-region-closed-on-same-line-duplicates-comment.md` when `tcc-format on` shares a line with the last `verbatim == 2` token.
+4. NOTHING — `ft_format` (lines 2876-2890) formats `verbatim == 2` tokens into `&st->junk`, and `ft_newline` (lines 886, 890) and `ft_write_tok` (lines 919, 959) still increment `st->out_line++`, corrupting `st->vlines` for any subsequent `#if 0` or `tcc-format off` block. Filed `format-off-junk-inflates-out-line-vlines.md`.
+5. Lines 2893-2900.
+
+**Tried.**
+- `out/p4_off_vlines.c`: `hit` (`not idempotent`) — `tcc-format off` with multiple statements on one line inflates `st->out_line` via `&st->junk`, shifting a later `#if 0`'s `st->vlines` onto `r = foo(` so `ft_wrap_long_lines` skips pushing `(` and mis-indents the next line.
+- `out/p9_crlf_if0.c`: CRLF preservation with `#if 0` verbatim region (`same`, 74/82 lines of `ft_format`).
+- `out/p8_wrap_features.c`: `#if 1` / `#else` / `#endif` snapshot handling (`same`).
+
+**Open.**
+Lines 2839-2840 (`ft_lex < 0` error refusal path, e.g. unterminated comment or non-directive line splice) were not judged because those inputs are rejected by design.

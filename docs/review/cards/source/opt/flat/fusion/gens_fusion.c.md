@@ -2,10 +2,10 @@
 
 ## `ir_gen_deref_indexed_fusion`
 
-- hash: 3b544b5e5e
+- hash: 318b72608f
 - status: draft
 - report: flat-deref-indexed-load-before-store.md, flat-deref-indexed-scaled-load-drops-unsigned.md
-- by: GLM-5.4 (low), 2026-12-03
+- by: Antigravity, 2026-12-18 (updated from GLM-5.4)
 - kind: rewrites
 
 **Says.**  For an instruction (not LOAD/STORE/jump/call/return) with an operand that is a dereference of an address held in a temp whose only definition is an ADD, turns that ADD into a LOAD_INDEXED (base + index << scale when one ADD input is a SHL #1..3, or base + #imm in -255..4095) and replaces the operand by the loaded value; the SHL becomes a NOP. Returns the number of rewrites.
@@ -62,10 +62,10 @@
 
 ## `ir_gen_indexed_memory_fusion`
 
-- hash: c92fa682d8
+- hash: 6b4d379678
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-04
+- by: Antigravity, 2026-12-18 (updated from GLM-5.4)
 - kind: rewrites
 
 **Says.** Returns 0, or rewrites a `LOAD`/`STORE` whose address is `base + (index << s)` (SHL, ADD; s in 1..3) or `base + index`

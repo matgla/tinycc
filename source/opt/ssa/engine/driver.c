@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -219,9 +229,10 @@ typedef struct SsaPass
 } SsaPass;
 
 enum {
-  SM_MAIN = 1u << 0,
-  SM_FB   = 1u << 1,
-  SM_BOTH = SM_MAIN | SM_FB
+  SM_MAIN  = 1u << 0,
+  SM_FB    = 1u << 1,
+  SM_BOTH  = SM_MAIN | SM_FB,
+  SM_EARLY = 1u << 2
 };
 
 /* The rerun tracker: a pass that changed nothing cannot change anything until
@@ -253,11 +264,12 @@ static int ssa_run_one(IRSSAOptCtx *ctx, SsaRun *r, const SsaPass *p)
   return c;
 }
 
-static int ssa_run_list(IRSSAOptCtx *ctx, SsaRun *r, const SsaPass *list, int n, uint8_t mode)
+static int ssa_run_list(IRSSAOptCtx *ctx, SsaRun *r, const SsaPass *list, int n,
+                        uint8_t mode, uint8_t req)
 {
   int changes = 0;
   for (int i = 0; i < n; i++)
-    if (list[i].modes & mode)
+    if ((list[i].modes & mode) && (list[i].modes & req) == req)
       changes += ssa_run_one(ctx, r, &list[i]);
   return changes;
 }
@@ -279,36 +291,36 @@ static int ssa_run_target_gens(IRSSAOptCtx *ctx)
  * variables address-taken), substituting ssa:var_forward and omitting
  * phi/loop-only passes. */
 static const SsaPass ssa_passes[] = {
-  P(var_forward, SG_ALWAYS, SM_FB, "ssa:var_forward", ssa_opt_var_forward),
-  P(sccp, SG_ALWAYS, SM_BOTH, "ssa:sccp", ssa_opt_sccp),
-  P(cprop, SG_ALWAYS, SM_MAIN, "ssa:cprop", ssa_opt_cprop),
-  P(var_to_param_forward, SG_ALWAYS, SM_MAIN, "ssa:var_to_param_forward", ssa_opt_var_to_param_forward),
-  P(tmp_block_const, SG_CONST_PROP, SM_MAIN, "ssa:tmp_block_const", ssa_opt_tmp_block_const),
-  P(fold, SG_ALWAYS, SM_MAIN, "ssa:fold", ssa_opt_fold),
-  P(cprop, SG_ALWAYS, SM_MAIN, "ssa:cprop", ssa_opt_cprop),
-  P(const_prop_tmp, SG_ALWAYS, SM_MAIN, "ssa:const_prop_tmp", ssa_opt_const_prop_tmp),
-  P(load_cse, SG_ALWAYS, SM_BOTH, "ssa:load_cse", ssa_opt_load_cse),
-  P(diamond_store_fwd, SG_ALWAYS, SM_BOTH, "ssa:diamond_store_fwd", ssa_opt_diamond_store_fwd),
-  P(const_string_fold, SG_ALWAYS, SM_BOTH, "ssa:const_string_fold", tcc_ir_ssa_opt_const_string_fold),
-  P(bitop_const_fold, SG_ALWAYS, SM_BOTH, "ssa:bitop_const_fold", tcc_ir_ssa_opt_bitop_const_fold),
-  P(ptr_store_dse, SG_ALWAYS, SM_BOTH, "ssa:ptr_store_dse", tcc_ir_ssa_opt_ptr_store_dse),
-  P(ptr_silent_store, SG_ALWAYS, SM_BOTH, "ssa:ptr_silent_store", tcc_ir_ssa_opt_ptr_silent_store),
-  P(cprop, SG_ALWAYS, SM_FB, "ssa:cprop", ssa_opt_cprop),
-  P(fold, SG_ALWAYS, SM_FB, "ssa:fold", ssa_opt_fold),
-  P(const_prop_tmp, SG_ALWAYS, SM_FB, "ssa:const_prop_tmp", ssa_opt_const_prop_tmp),
-  P(branch, SG_ALWAYS, SM_BOTH, "ssa:branch", ssa_opt_branch),
-  P(switch_fold, SG_ALWAYS, SM_MAIN, "ssa:switch_fold", ssa_opt_switch_fold),
-  P(cmp_eq_prop, SG_ALWAYS, SM_MAIN, "ssa:cmp_eq_prop", ssa_opt_cmp_eq_prop),
-  P(vrp, SG_VRP, SM_BOTH, "ssa:vrp", ssa_opt_vrp),
-  P(setif_mask_fold, SG_CONST_PROP, SM_BOTH, "ssa:setif_mask_fold", ssa_opt_setif_mask_fold),
-  P(cmp_offset_fold, SG_CONST_PROP, SM_BOTH, "ssa:cmp_offset_fold", ssa_opt_cmp_offset_fold),
-  P(reassoc, SG_ALWAYS, SM_BOTH, "ssa:reassoc", ssa_opt_reassoc),
-  P(strength, SG_ALWAYS, SM_BOTH, "ssa:strength", ssa_opt_strength),
-  P(narrow, SG_ALWAYS, SM_BOTH, "ssa:narrow", ssa_opt_narrow),
-  P(gvn, SG_ALWAYS, SM_BOTH, "ssa:gvn", ssa_opt_gvn),
-  P(dup_diamond, SG_ALWAYS, SM_BOTH, "ssa:dup_diamond", ssa_opt_dup_diamond),
-  P(pure_call_cse, SG_ALWAYS, SM_MAIN, "ssa:pure_call_cse", ssa_opt_pure_call_cse),
-  P(phi_simplify, SG_ALWAYS, SM_BOTH, "ssa:phi_simplify", ssa_opt_phi_simplify),
+  P(var_forward, SG_ALWAYS, SM_FB | SM_EARLY, "ssa:var_forward", ssa_opt_var_forward),
+  P(sccp, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:sccp", ssa_opt_sccp),
+  P(cprop, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:cprop", ssa_opt_cprop),
+  P(var_to_param_forward, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:var_to_param_forward", ssa_opt_var_to_param_forward),
+  P(tmp_block_const, SG_CONST_PROP, SM_MAIN | SM_EARLY, "ssa:tmp_block_const", ssa_opt_tmp_block_const),
+  P(fold, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:fold", ssa_opt_fold),
+  P(cprop, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:cprop", ssa_opt_cprop),
+  P(const_prop_tmp, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:const_prop_tmp", ssa_opt_const_prop_tmp),
+  P(load_cse, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:load_cse", ssa_opt_load_cse),
+  P(diamond_store_fwd, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:diamond_store_fwd", ssa_opt_diamond_store_fwd),
+  P(const_string_fold, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:const_string_fold", tcc_ir_ssa_opt_const_string_fold),
+  P(bitop_const_fold, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:bitop_const_fold", tcc_ir_ssa_opt_bitop_const_fold),
+  P(ptr_store_dse, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:ptr_store_dse", tcc_ir_ssa_opt_ptr_store_dse),
+  P(ptr_silent_store, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:ptr_silent_store", tcc_ir_ssa_opt_ptr_silent_store),
+  P(cprop, SG_ALWAYS, SM_FB | SM_EARLY, "ssa:cprop", ssa_opt_cprop),
+  P(fold, SG_ALWAYS, SM_FB | SM_EARLY, "ssa:fold", ssa_opt_fold),
+  P(const_prop_tmp, SG_ALWAYS, SM_FB | SM_EARLY, "ssa:const_prop_tmp", ssa_opt_const_prop_tmp),
+  P(branch, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:branch", ssa_opt_branch),
+  P(switch_fold, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:switch_fold", ssa_opt_switch_fold),
+  P(cmp_eq_prop, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:cmp_eq_prop", ssa_opt_cmp_eq_prop),
+  P(vrp, SG_VRP, SM_BOTH | SM_EARLY, "ssa:vrp", ssa_opt_vrp),
+  P(setif_mask_fold, SG_CONST_PROP, SM_BOTH | SM_EARLY, "ssa:setif_mask_fold", ssa_opt_setif_mask_fold),
+  P(cmp_offset_fold, SG_CONST_PROP, SM_BOTH | SM_EARLY, "ssa:cmp_offset_fold", ssa_opt_cmp_offset_fold),
+  P(reassoc, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:reassoc", ssa_opt_reassoc),
+  P(strength, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:strength", ssa_opt_strength),
+  P(narrow, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:narrow", ssa_opt_narrow),
+  P(gvn, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:gvn", ssa_opt_gvn),
+  P(dup_diamond, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:dup_diamond", ssa_opt_dup_diamond),
+  P(pure_call_cse, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:pure_call_cse", ssa_opt_pure_call_cse),
+  P(phi_simplify, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:phi_simplify", ssa_opt_phi_simplify),
   /* -O2, not -O1: gcc deletes a pure counting loop only at -O2 -- its -O1
    * folds the body to a constant but still runs the trip count.  Gating this
    * at -O1 made our -O1 strictly stronger than its gcc peer, to the point
@@ -317,13 +329,13 @@ static const SsaPass ssa_passes[] = {
    * belongs to the heavy tier alongside unrolling/LICM/IV-strength-red. */
   P(dead_loop, SG_O2, SM_MAIN, "ssa:dead_loop", ssa_opt_dead_loop),
   P(decrement_to_zero, SG_O1, SM_MAIN, "ssa:decrement_to_zero", ssa_opt_decrement_to_zero_ssa),
-  P(stack_deref_fold, SG_O1, SM_MAIN, "ssa:stack_deref_fold", ssa_opt_stack_deref_fold),
+  P(stack_deref_fold, SG_O1, SM_BOTH, "ssa:stack_deref_fold", ssa_opt_stack_deref_fold),
   /* After stack_deref_fold: a field read through `t1 = &t0` is a StackLoc only now. */
   P(copy_fwd, SG_O1_SLFWD, SM_BOTH, "ssa:copy_fwd", ssa_opt_copy_fwd),
   P(load_combine, SG_O2, SM_BOTH, "ssa:load_combine", ssa_opt_load_combine),
   P(deref_indexed, SG_O1, SM_BOTH, "ssa:deref_indexed", ssa_opt_deref_indexed),
-  P(orphan_cmp, SG_ALWAYS, SM_MAIN, "ssa:orphan_cmp", ssa_run_orphan_cmp),
-  P(dce, SG_ALWAYS, SM_BOTH, "ssa:dce", ssa_opt_dce),
+  P(orphan_cmp, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:orphan_cmp", ssa_run_orphan_cmp),
+  P(dce, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:dce", ssa_opt_dce),
 };
 static const SsaPass ssa_target_pass = P(target_gens, SG_ALWAYS, SM_MAIN, "ssa:target_gens", ssa_run_target_gens);
 static const SsaPass ssa_addr_reassoc_pass = P(addr_reassoc, SG_O1, SM_BOTH, "ssa:addr_reassoc", ssa_opt_addr_reassoc);
@@ -364,15 +376,15 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
 {
   int total = 0;
   int iteration = 0;
-  const int max_iterations = 5;
+  const int max_iterations = 7;
   const int has_promotable = (ctx->ssa && ctx->ssa->is_promotable != NULL);
   int changes;
   SsaRun r = {1, {0}};
 
   if (!has_promotable) {
     for (int iter = 0; iter < max_iterations; iter++) {
-      changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_FB);
-      changes += tcc_ir_ssa_opt_guard_collapse(ctx);
+      changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_FB, 0);
+      changes += tcc_ir_ssa_opt_guard_collapse_ex(ctx, 1, 0);
       r.generation++;
       total += changes;
       if (!changes)
@@ -386,7 +398,7 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
 
   do {
     iteration++;
-    changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_MAIN);
+    changes = ssa_run_list(ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), SM_MAIN, 0);
     if (target_gens && target_gen_count > 0)
       changes += ssa_run_one(ctx, &r, &ssa_target_pass);
     total += changes;
@@ -424,6 +436,24 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
   }
 
   return total;
+}
+
+void tcc_ir_opt_run_ssa_early(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
+{
+  IRSSAOptCtx ssa_opt_ctx;
+  const int has_promotable = (ssa && ssa->is_promotable != NULL);
+  const uint8_t mode = has_promotable ? SM_MAIN : SM_FB;
+  SsaRun r = {1, {0}};
+  int iteration = 0, changes;
+
+  if (!ir || !cfg || !ssa || (tcc_state && TCC_OPT(tcc_state, optimize) < 1))
+    return;
+  tcc_ir_ssa_opt_init(&ssa_opt_ctx, ir, ssa, cfg);
+  do {
+    iteration++;
+    changes = ssa_run_list(&ssa_opt_ctx, &r, ssa_passes, SSA_COUNTOF(ssa_passes), mode, SM_EARLY);
+  } while (changes > 0 && iteration < 3);
+  tcc_ir_ssa_opt_free(&ssa_opt_ctx);
 }
 
 int tcc_ir_ssa_opt_run_target(IRSSAOptCtx *ctx)

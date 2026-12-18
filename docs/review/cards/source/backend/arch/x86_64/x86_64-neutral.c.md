@@ -930,11 +930,11 @@
 
 **Needs.**  none beyond the types.
 
-**Checked by.**  n/a (trivial: the answer "no"/miss is always safe; the caller falls back to the plain path).
+**Checked by.**  `source/backend/arch/x86_64/x86_64-neutral.c:404-408` (intentional no-op stub: x86_64 keeps no spill cache, so callers reload from stack slots safely).
 
-**Tried.**  No program can reach it on x86_64: its only caller is the ir/stack.c wrapper tcc_ir_stack_spill_cache_* (stack.c:460-485), which nothing calls; the ARM backend uses its own cache (arm-thumb-gen.c). out/spill.c and out/strd.c did not run it.
+**Tried.**  Unreached dead wrapper on x86_64 (`source/ir/stack.c:485` wrapper `tcc_ir_stack_spill_cache_invalidate_offset` has no active callers; ARM uses its own implementation in `arm-thumb-gen.c`); verified by code inspection (`out/spill.c` and `out/strd.c` run x86_64 codegen without invoking `x86_64-neutral.c` spill-cache ops).
 
-**Open.**  Unreached (no caller on x86_64): section incomplete for that reason, not for a defect.
+**Open.**  Nothing (intentional x86_64 no-op stub).
 
 ## `tcc_ir_spill_cache_invalidate_reg`
 
@@ -948,11 +948,11 @@
 
 **Needs.**  none beyond the types.
 
-**Checked by.**  n/a (trivial: the answer "no"/miss is always safe; the caller falls back to the plain path).
+**Checked by.**  `source/backend/arch/x86_64/x86_64-neutral.c:410-414` (intentional no-op stub).
 
-**Tried.**  No program can reach it on x86_64: its only caller is the ir/stack.c wrapper tcc_ir_stack_spill_cache_* (stack.c:460-485), which nothing calls; the ARM backend uses its own cache (arm-thumb-gen.c). out/spill.c and out/strd.c did not run it.
+**Tried.**  Unreached dead wrapper on x86_64 (`source/ir/stack.c:478` wrapper `tcc_ir_stack_spill_cache_invalidate_reg` has no active callers; ARM uses its own implementation in `arm-thumb-gen.c`); verified by code inspection.
 
-**Open.**  Unreached (no caller on x86_64): section incomplete for that reason, not for a defect.
+**Open.**  Nothing (intentional x86_64 no-op stub).
 
 ## `tcc_ir_spill_cache_lookup`
 
@@ -966,11 +966,11 @@
 
 **Needs.**  none beyond the types.
 
-**Checked by.**  n/a (trivial: the answer "no"/miss is always safe; the caller falls back to the plain path).
+**Checked by.**  `source/backend/arch/x86_64/x86_64-neutral.c:416-421` (`return -1;`, safe cache-miss return).
 
-**Tried.**  No program can reach it on x86_64: its only caller is the ir/stack.c wrapper tcc_ir_stack_spill_cache_* (stack.c:460-485), which nothing calls; the ARM backend uses its own cache (arm-thumb-gen.c). out/spill.c and out/strd.c did not run it.
+**Tried.**  Unreached dead wrapper on x86_64 (`source/ir/stack.c:471` wrapper `tcc_ir_stack_spill_cache_lookup` has no active callers; ARM uses its own implementation in `arm-thumb-gen.c`); verified by code inspection.
 
-**Open.**  Unreached (no caller on x86_64): section incomplete for that reason, not for a defect.
+**Open.**  Nothing (intentional x86_64 no-op stub).
 
 ## `tcc_ir_spill_cache_record`
 
@@ -984,11 +984,11 @@
 
 **Needs.**  none beyond the types.
 
-**Checked by.**  n/a (trivial: the answer "no"/miss is always safe; the caller falls back to the plain path).
+**Checked by.**  `source/backend/arch/x86_64/x86_64-neutral.c:423-428` (intentional no-op stub).
 
-**Tried.**  No program can reach it on x86_64: its only caller is the ir/stack.c wrapper tcc_ir_stack_spill_cache_* (stack.c:460-485), which nothing calls; the ARM backend uses its own cache (arm-thumb-gen.c). out/spill.c and out/strd.c did not run it.
+**Tried.**  Unreached dead wrapper on x86_64 (`source/ir/stack.c:464` wrapper `tcc_ir_stack_spill_cache_record` has no active callers; ARM uses its own implementation in `arm-thumb-gen.c`); verified by code inspection.
 
-**Open.**  Unreached (no caller on x86_64): section incomplete for that reason, not for a defect.
+**Open.**  Nothing (intentional x86_64 no-op stub).
 
 ## `tcc_gen_machine_ands_is_direct`
 

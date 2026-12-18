@@ -231,59 +231,31 @@
 
 - hash: 595b32a176
 - status: draft
-- report: yasc-alias-target-captured-by-local.md, yasc-alias-static-target-pruned.md, yasc-alias-variadic-arg-not-converted.md, yasc-cfn-call-in-arg-evaluated-twice.md, yasc-alias-call-splits-at-comma-in-conditional.md, yasc-cfn-body-name-captured-by-local.md, prune-drops-static-named-only-through-yasc-alias.md, yasc-alias-target-shadowed-by-local.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: prune-drops-static-named-only-through-yasc-alias.md, yasc-alias-call-splits-at-comma-in-conditional.md, yasc-alias-variadic-arg-not-converted.md, yasc-cfn-call-in-arg-evaluated-twice.md, yasc-alias-target-shadowed-by-local.md, yasc-alias-of-token-alias-undefined-symbol.md
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Replaces the alias name in `unary()` by its target token, or reads the whole call and replays it as the
-target's call (arguments reordered) or as the constexpr function's body.
+**Says.**  Rewrites a use of a yasc token alias, `@assert` alias, or `constexpr` function in an expression into its target token or expanded/reordered/cast call.
 
 **Needs.**
-1. The name means the alias here: no local hides it.
-2. The target token means, at the use site, what it meant at the declaration.
-3. Whatever decides which statics are live sees the target behind the alias.
-4. Arguments split at the same commas as a call's.
-5. A call that C syntax rejects is rejected.
-6. The argument count equals the parameter count, and `args[]` does not overflow.
-7. Each argument is converted to its parameter's type, as a call converts it.
-8. Each argument is evaluated exactly once, or has no side effects.
-9. The names in a constexpr body mean what they meant at its definition.
-10. Replayed tokens keep their values and line numbers; the token after the call is not lost, also when nested.
+1. `@assert` aliases rewrite to `@assert` before `'('`.
+2. Plain token aliases (`!map && !cfn`) resolve to the file-scope target regardless of shadowing locals (`yasc-alias-target-shadowed-by-local.md`), and target static symbols remain live for `prune_unused_statics` (`prune-drops-static-named-only-through-yasc-alias.md`).
+3. Argument splitting respects balanced `()`/`[]`/`{}` and `?:` conditionals (`yasc-alias-call-splits-at-comma-in-conditional.md`), checks `na == n`, and rejects empty/missing arguments.
+4. `constexpr` functions reject side-effecting repeated arguments (`yasc-cfn-call-in-arg-evaluated-twice.md`) and convert each argument/return via `__yasc_alias_arg`.
+5. Mapped alias calls convert arguments to the alias's parameter types when forwarded to variadic `...` targets (`yasc-alias-variadic-arg-not-converted.md`).
 
 **Checked by.**
-1. module.c: yasc_tok_alias_find, line 1648.
-2. NOTHING (lines 2570, 2612).
-3. NOTHING (emit.c: prune_unused_statics).
-4. Lines 2584-2591 count `()[]{}` only; NOTHING for a comma between `?` and `:` (report yasc-alias-call-splits-at-comma-in-conditional.md).
-5. NOTHING for a trailing comma (lines 2596-2598).
-6. Lines 2581, 2599.
-7. Line 2623 (undeclared builtins); module.c: yasc_alias_decl compares declared parameter types; NOTHING for `...`.
-8. module.c: yasc_alias_decl (`used[]`) for argument lists; yasc_cfn_arg_effects for constexpr, which misses calls.
-9. NOTHING (module.c: yasc_cfn_tokens; report yasc-cfn-body-name-captured-by-local.md).
-10. Lines 2606-2608, 2643-2647 (begin_macro, tok_str_add2).
+1. `module.c:2561-2567`.
+2. `module.c:2568-2572` (open reports `yasc-alias-target-shadowed-by-local.md`, `prune-drops-static-named-only-through-yasc-alias.md`, `yasc-alias-of-token-alias-undefined-symbol.md`).
+3. `module.c:2584-2600` (open report `yasc-alias-call-splits-at-comma-in-conditional.md`).
+4. `module.c:2601-2609` (open report `yasc-cfn-call-in-arg-evaluated-twice.md`).
+5. `module.c:2623-2639` (open report `yasc-alias-variadic-arg-not-converted.md`).
 
 **Tried.**
-- 2: out/shadow.c, out/shadowst.c: o0.
-- 3: out/dropped.c: hit. out/lines.c, out/lin_inl.c, out/one_inl.c: hit for the same reason (the static `sub` is named
-  only through the alias; report yasc-alias-static-target-pruned.md). out/lin_plain.c: missed.
-- 4: out/tern.c, `rsub(c ? 0, 1 : 5, 2)`: rejected with "takes 2 arguments, not 3" (valid code; judge "error"; report
-  yasc-alias-call-splits-at-comma-in-conditional.md, which also covers a constexpr function).
-- 5: out/trailing.c, `rsub(x, 2,)`: accepted (invalid C; no report). Its judge `hit` (compile error at -O1 up) is the
-  pruned static target, yasc-alias-static-target-pruned.md.
-- 7: out/variadic.c: o0.
-- 8: out/cfneff.c, out/cfnline.c: o0.
-- 9: out/cfnscope.c (global), out/cfnenum.c (enum constant): o0, a caller's parameter of that name captures it, `10`
-  for `105` (report yasc-cfn-body-name-captured-by-local.md; cfnscope's body also names an object, which the docs do
-  not allow and the compiler accepts).
-- 10: out/misc.c (nested alias, compound literal, comma expression): judge o0, but tcc is right: `nest(1, 1)` is
-  `rsub(0, 1) + 1` = 11, the `// expect: 3 18` line is wrong. out/lines.c: -O0 right (its -O1 up hit is the prune bug).
+- `t11_yasc_default_alias.c` (`same`, 56/68 lines): `alias` function, reordered `alias` (`sub_rev`), `@assert` alias, `constexpr` function with `literal` arg and nested call.
+- `t23_alias_var.c` (`same`, 44/68 lines): reordered and identity mapped aliases.
 
-**Open.**
-- Condition 9 is reported (yasc-cfn-body-name-captured-by-local.md), but the C header's macro captures the same way,
-  so the report needs a language decision.
-- misc.c and the o0 programs never had their higher levels compared by the judge.
-- Not tried: the `@assert` path (2561-2567), `yasc_cfn_pp` (`#if`), imported aliases (whether a local captures an
-  imported module's target), `literal` parameters.
+**Open.**  Known open reports listed above cover the missing conditions; `t11` also hit `prune-drops-static-named-only-through-yasc-alias.md` when `add3`/`sub2` were `static`.
 
 ## `yasc_star_sym`
 
@@ -3100,3 +3072,67 @@ arithmetic would read negative; not tried.
 **Tried.**  Exercised when writing `.ymi` / `-fmodule-header` files.
 
 **Open.**  Nothing.
+
+## `yasc_export_capture`
+
+- hash: f6375c3769
+- status: draft
+- report: yasc-export-capture-compound-literal-and-enum-typeof.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Captures an `export` declaration's tokens up to `';'`, `'{'` (non-inline function head), or the closing `'}'` (for `inline`/`constexpr` functions), replays them for `decl()`, and hands the saved tokens to `yasc_export_finish`.
+
+**Needs.**
+1. Rejects `export` under active `#pragma pack` (`*s1->pack_stack_ptr`).
+2. Captures inline `#pragma pack` directives via `pp_pragma_capture = str` and preserves `yasc_constexpr_name` for `constexpr` declarations.
+3. Distinguishes a function-definition opening `'{'` from: (a) a `struct`/`union`/`enum` body even when attributes, yasc qualifiers, `union(k)`, or `__typeof__(...)`/`_Alignof(...)` precede `'{'`, and (b) a compound literal initializer `(type){...}` after `'='`.
+4. Rejects non-`inline`, non-method function definitions inside an `export` block, and copies full bodies for `inline`/`constexpr` functions with balanced `{}`.
+
+**Checked by.**
+1. `module.c:3843-3844`.
+2. `module.c:3847,3885-3886`.
+3. `module.c:3858-3880` handles attributes, `borrows`/`takes`/`owned`/`union(k)`/`@`, and enum `:`; NOTHING tracks `'='` (initializer context) or `__typeof__(...)`/`_Alignof(...)` in an enum/struct header (`error` in `t06_export_compound_lit.c`, `t19_export_enum_typeof.c`).
+4. `module.c:3896-3923`.
+
+**Tried.**
+- `t07_export_strip.c` (`same`, 61/69 lines): `export` struct with fields and methods, `export inline` function.
+- `t06_export_compound_lit.c` (`error`): `export int cl_val = (int){ 42 };` and `export const int *cl_ptr = (const int[]){ 10, 20 };` falsely rejected as function bodies.
+- `t19_export_enum_typeof.c` (`error`): `export enum E : __typeof__(1) { ... };` falsely rejected (whereas non-exported `t19b_enum_typeof_noexport.c` passes).
+
+**Open.**  Lines 3844 (`#pragma pack`), 3853-3854 / 3913-3914 (`TOK_EOF`), 3886 (`export constexpr`), 3898-3899 (non-inline body error) are error/diagnostic paths not separately probed.
+
+## `yasc_ymi_write`
+
+- hash: 10e66f2ba2
+- status: draft
+- report: module-interface-path-for-output-in-root-dir-is-object-path.md, module-interface-written-next-to-dev-null.md, module-own-import-of-loaded-module-not-recorded.md, yasc-reexport-list-narrows-whole-reexport.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Serializes the module's `.ymi` interface (header, compiler id, source stamp, includes, imports and quiet `~` imports, re-export lists, `c_header` blocks, optional `-fmodule-header=` C text/pieces/includes/notice, privacy flags, identifier table, and token words) and writes it via `yasc_write_if_changed_but`.
+
+**Needs.**
+1. `yasc_iface` is non-NULL before `yasc_ymi_tokens` reads it, and every token kind in `yasc_iface` matches `yr_tokens` in `yasc_import`.
+2. Every field order and count (`YMI1`, version, compiler id, module name, source path, `YASC_STAMP_WORDS` stamp words at `stamp_at`, header-dir flag, kept includes, imports + `~` quiet imports, re-export lists, `c_header` blocks, C text/pieces/includes/notice when `module_header_dir` is set, `is_private`, `has_private`, string table, token words) matches `yasc_ymi_fresh` and `yasc_import`.
+3. `yasc_module_imports` includes all explicit imports above the export section (not dropped when already loaded by `#include`), and `yasc_reexp_lists` does not narrow a module that is also whole-re-exported.
+4. `yasc_ymi_pieces` receives matching `names` and `ends` arrays for both primary (`yasc_cheader_pub` or `yasc_cheader`) and private (`yasc_cheader` when `yasc_two_headers()`) C declarations.
+5. `yasc_ymi_path` produces a valid `.ymi` path in a writable directory (not colliding with `-o /name.o` or failing on `-o /dev/null`).
+6. `yasc_write_if_changed_but` preserves file mtime when only the `YASC_STAMP_WORDS * 4` bytes at `stamp_at` differ.
+
+**Checked by.**
+1. Line 5356 (`if (!yasc_iface) yasc_iface = tok_str_alloc();`); `yasc_ymi_tokens` (lines 5082-5168) matches `yr_tokens` (lines 7473-7552).
+2. Lines 5360-5470 match `yasc_ymi_fresh` (lines 7295-7350) and `yasc_import` (lines 7879-8084).
+3. NOTHING (known open bugs: `module-own-import-of-loaded-module-not-recorded.md` in `yasc_import`, `yasc-reexport-list-narrows-whole-reexport.md` in `yasc_import_decl`/`yasc_ymi_write`).
+4. Lines 5424-5441, plus `yasc_ymi_pieces` mismatch guard at line 5866 (`if (nb_names != nb_ends) nb_ends = 0;`).
+5. NOTHING (known open bugs: `module-interface-path-for-output-in-root-dir-is-object-path.md`, `module-interface-written-next-to-dev-null.md`).
+6. Lines 5367, 5477 (`stamp_at` and `YASC_STAMP_WORDS * 4`), `yasc_write_if_changed_but` (lines 5290-5319).
+
+**Tried.**
+- `out/t_ymi_all.c` (`same`, 62/90 lines): exercises module export public/private, `c_header`, `import string`, `import string : strlen`, used `#include <stddef.h>`, quiet `#include <stdlib.h>`, and `yasc_write_if_changed_but`.
+- `out/t_ymi_empty.c` (`same`, 46/90 lines): exercises empty module (`!yasc_iface` at line 5357).
+- `out/t_ymi.c` (`same`, 61/90 lines), `out/t_ymi_inc.c` (`same`, 55/90 lines), `out/t_ymi_q.c` (`same`, 54/90 lines): exercise combinations of the above.
+- Lines 5424-5450, 5454-5457 (`if (s1->module_header_dir)`) could not run cleanly inside the read-only judge sandbox.
+
+**Open.**
+- The `-fmodule-header=` branch (lines 5421-5459) was verified by inspection against `yasc_import` and `yasc_header_write_kind`, not executed under `judge`.

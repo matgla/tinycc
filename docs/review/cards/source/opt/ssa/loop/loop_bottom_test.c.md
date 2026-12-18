@@ -2,10 +2,10 @@
 
 ## `lhd_try_backedge`
 
-- hash: c31c394487
+- hash: 5409ae1f2b
 - status: draft
 - report: lhd-asm-goto-label-on-backedge.md
-- by: claude-sonnet-5-5 and claude-opus-5-5 (second reading), 2026-12-03
+- by: claude-sonnet-5-5 and claude-opus-5-5 (second reading), 2026-12-03; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  For a loop `H: prefix; CMP; JUMPIF exit; body; JUMP H`, copies prefix+CMP before the back-edge JUMP and turns the JUMP into the inverted JUMPIF to the body (bottom test); returns 1 if it rewrote.

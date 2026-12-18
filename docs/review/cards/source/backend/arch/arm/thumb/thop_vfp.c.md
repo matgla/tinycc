@@ -565,3 +565,47 @@ NOTHING here; every caller passes constants 64..72 from SP (arm-thumb-fp.c lines
 **Tried.**  n/a
 
 **Open.**  DP paths never ran: target is fpv5-sp-d16 (doubles are soft), so DP encoders are unreachable by the judge.
+
+## `th_vcvt_fp_int`
+
+- hash: c0c98eef81
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial two-way wrapper dispatching `is_double == 0` to `TH_VCVT_FP_INT_SP` and non-zero `is_double` to `TH_VCVT_FP_INT_DP`.
+
+**Needs.**  None beyond the types (and `opc` width 4 checked by `THOP_SHAPE_VCVT_FP_INT_SP`/`DP`).
+
+**Checked by.**  `thop_vfp.c:450-452` and `thumb.c:652,746` (`thop_emit_in` checks target `vfp_sp`/`vfp_dp` and 4-bit `opc`).
+
+**Tried.**  `out/vcvt_sp.c` (`same`, 3 of 4 lines ran; line 452 verified via `armv8m-tcc -c` disassembly on `out/vcvt_dp_reg.c`).
+
+**Open.**  Nothing.
+
+## `th_vcvt_convert`
+
+- hash: e5820a26e1
+- status: draft
+- report: asm-vcvt-half-fixed-forms-rejected.md, asm-vcvt-dp-register-halved.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Selects and emits the VFP `VCVT` opcode for register numbers `vd`, `vm` and type strings `dest_type`, `src_type`, returning `{size = 0}` if unsupported.
+
+**Needs.**
+1. All FPv5-SP conversion type pairs (`f16` half-precision and fixed-point forms) are handled or properly dispatched.
+2. Double-precision register arguments `vd` (in `f64 <- f32`) and `vm` (in `f32 <- f64`) are passed unchanged as `0..15` D-register indices matching `asm_parse_vfp_regvar(t, 1)` and `vcvt_fd_emit`/`vcvt_df_emit`.
+3. `dest_type` and `src_type` register widths match the caller's parsed operand register classes (`OP_VREG32` vs `OP_VREG64`).
+4. `f64 <-> {s32,u32}` conversions pass `0..15` D-register index unchanged to `th_vcvt_fp_int`.
+
+**Checked by.**
+1. NOTHING (`asm-vcvt-half-fixed-forms-rejected.md`: `f16` and fixed-point forms are not recognized).
+2. NOTHING (`thop_vfp.c:476,480` divide `vd / 2` and `vm / 2`, halving any D-register `>= d1`; filed as `asm-vcvt-dp-register-halved.md`).
+3. NOTHING (neither `th_vcvt_convert` nor `arm-thumb-asm.c:thumb_vcvt_opcode` checks `ops[0].type`/`ops[1].type` against `s32`/`u32`/`f32`/`f64`).
+4. `thop_vfp.c:462-473` (passes `vd`, `vm` unchanged; `vcvt_fp_int_emit` at lines 204-217 uses `vfp_pack_dp`).
+
+**Tried.**  `out/vcvt_sp.c` (`same`, 10 of 17 lines ran for SP paths); `out/vcvt_dp_reg.c` (`o0`, disassembled with `armv8m-tcc -c` vs `arm-none-eabi-gcc` confirming `vcvt.f64.f32 d2, s0` -> `d1` and `vcvt.f32.f64 s0, d2` -> `d1`, while `s32.f64`/`u32.f64`/`f64.s32`/`f64.u32` encode `d9` correctly).
+
+**Open.**  Condition 3 (`ops[i].type` not checked for mismatched S/D/GPR registers in inline asm `vcvt`); QEMU execution of DP paths (blocked because `mps2-an505` lacks DP FPU hardware).

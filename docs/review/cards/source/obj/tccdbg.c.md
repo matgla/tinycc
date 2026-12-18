@@ -942,3 +942,111 @@
 - Struct/union/enum/bitfield/anon/self-referential/function-pointer-returning-pointer-to-array/K&R/variadic/empty struct under -g (a1.c, a2.c): same, 203 of 208 lines ran.
 
 **Open.**  Lines 2712, 2735, 2764 (STRUCT_NODEBUG members), 2820 (unknown base type), 2913 never ran. DWARF content was not decoded, only that the build does not crash and the program output matches. Found on the way (not in this function): b1-b4.c (`o0`, `int (*pv)[n] = &vla; (*pv)[i]`, with and without -g) are the open docs/bugs/vla-address-of-gives-slot-address.md (verification 2026-12-11: `sizeof *pv` is right, 16; b4's 32 is 16 + a wrong `(*pv)[1]`).
+
+## `tcc_eh_frame_start`
+
+- hash: 32c7e7efd5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Emits the DWARF `.eh_frame` CIE (version 1, `"zR"` augmentation, `FDE_ENCODING`) into a new `eh_frame_section` at `s1->eh_start` when `s1->unwind_tables` is enabled.
+
+**Needs.**
+1. `s1->unwind_tables` is cleared for non-ELF output formats before creating `.eh_frame`.
+2. `eh_frame_section` is created once per `TCCState` and `s1->eh_start` stays the CIE reference base for FDE `CIE Pointer` offsets.
+3. The x86_64 CIE header (`"zR"`, length 1, `FDE_ENCODING`), alignment factors (`1`, `-8`), return column (`16`), and initial CFA rule (`rsp+8`, `rip` at `cfa-8`) match `x86_64_fde` and `tcc_eh_frame_hdr`.
+4. The CIE record is padded to 4-byte alignment with `DW_CFA_nop` and its length excludes the 4-byte length field.
+
+**Checked by.**
+1. `source/obj/tccelf.c:71-72` clears `s->unwind_tables` for non-ELF output; `tcc_eh_frame_start:1037` returns early when `!s1->unwind_tables`.
+2. `source/obj/tccelf.c:73` calls `tcc_eh_frame_start` once in `tccelf_new`; `tcc_eh_frame_start:1058` saves `s1->eh_start`.
+3. `tcc_eh_frame_start:1061-1086`, matching `source/obj/tccdbg.c:1136-1163` (`x86_64_fde`) and `tcc_eh_frame_hdr:1451-1458`.
+4. `tcc_eh_frame_start:1127-1130`.
+
+**Tried.**  `out/eh4_nounwind.c` (`-fno-asynchronous-unwind-tables`) and `out/dyn1.c`..`out/dyn4_empty_data.c` (`24 of 24` lines ran) all judged `same`.
+
+**Open.**  Multi-file `tcc a.c b.c` invocations call `tcc_eh_frame_end` per TU, emitting extra `0` terminators and re-scanning `symtab_section` in `x86_64_fdes` (sibling function).
+
+## `tcc_eh_frame_hdr`
+
+- hash: f27b82c6e4
+- status: draft
+- report: x86-64-backtrace-segfaults-duplicate-crt-fde.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Builds and sorts the `.eh_frame_hdr` binary-search table from `.eh_frame` FDEs using `DW_EH_PE_sdata4 | DW_EH_PE_datarel` offsets (first to reserve section size before layout, then to fill final relocated addresses).
+
+**Needs.**
+1. Non-empty `eh_frame_section` exists; `eh_frame_hdr_section` exists on `final != 0` and has the same entry count as `final == 0`.
+2. Every FDE's referenced CIE is validated directly (not assumed compatible from a prior FDE with the same relative `cie_offset`) and `return_address_register` fits in 1 byte.
+3. `.eh_frame` contains no duplicate or conflicting FDEs for the same PC range.
+4. `sort_eh_table` orders `DW_EH_PE_sdata4 | DW_EH_PE_datarel` `pc_offset` entries by signed 32-bit comparison (or all code lies on the same side of `.eh_frame_hdr`).
+5. `eh_frame_section` has been relocated before `tcc_eh_frame_hdr(s1, 1)` runs.
+
+**Checked by.**
+1. `tcc_eh_frame_hdr:1412-1417`.
+2. `tcc_eh_frame_hdr:1445-1466` caches relative `cie_offset != last_cie_offset` instead of CIE pointer and uses `dwarf_read_1` at `1457`: NOTHING guards distinct CIEs at equal distance or multi-byte return column.
+3. NOTHING: `tcc_eh_frame_hdr` indexes duplicate FDEs (`x86_64_fdes` emits bogus `rbp`-frame FDEs for `crt1.o`'s `_start` alongside `crt1.o`'s `DW_CFA_undefined: rip` FDE, crashing `backtrace()` in `out/eh3_bt.c`).
+4. `source/obj/tccdbg.c:1397-1403` (`sort_eh_table`) compares `uint32_t` (unsigned): NOTHING enforces signed ordering if code spans both sides of `.eh_frame_hdr` (`source/obj/tccelf_layout.c:468-532` places `SHF_EXECINSTR` before `.eh_frame_hdr`).
+5. `source/obj/tccelf_output.c:1589,1611` runs `relocate_sections` before `tcc_eh_frame_hdr(s1, 1)`.
+
+**Tried.**  `out/eh3_bt.c` judged `o0` (SIGSEGV rc=139 at `-O0`/`-O1`/`-O2`/`-Os` and `-no-pie` vs hosts `16`); `out/eh4_nounwind.c` and `out/dyn1.c`..`out/dyn4_empty_data.c` (`42 of 45` lines ran) judged `same`.
+
+**Open.**  Equal-`cie_offset` collision across distinct CIEs and `sort_eh_table` signedness under custom `-T` section ordering were not tested.
+
+## `tcc_tcov_block_begin`
+
+- hash: 1b66c160e3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Closes any open `.tcov` line block, records the current file name and function name in `.tcov` when either changes, and opens a new line block entry when `ind` or `file->line_num` advances.
+
+**Needs.**
+1. `s1->test_coverage == 0` is checked before reading `s1->dState` or `tcov_section` (allocated by `tcc_tcov_start`).
+2. `nocode_wanted` suppresses emission outside functions and in dead code (`funcname` non-NULL).
+3. When `file->true_filename` changes, preceding function/file lists are NUL-terminated and `tcov_data.last_file_name` indexes the `file->true_filename` suffix for later `strcmp` checks.
+4. When `funcname` changes, the preceding block list is NUL-terminated, `funcname\0` is written, `.tcov` is 8-byte aligned, and the 64-bit starting `file->line_num` is written.
+5. Distinct basic blocks (on the same line or across a function boundary on the same line) receive distinct block entries and counter increments.
+6. The counter symbol `label` passed to `put_extern_sym` and counter emission has a valid token (`sym->v != 0`) and a working backend/runtime increment path.
+7. `tcov_data.line << 8` does not overflow signed `int` for large line numbers (`>= 1 << 23`).
+
+**Checked by.**
+1. `source/obj/tccdbg.c:3703-3704` (`tcc_tcov_block_end` also checks `s1->test_coverage == 0` at `tccdbg.c:3782`).
+2. `source/obj/tccdbg.c:3704`; `source/frontend/gen/core/state.c:210, 228`.
+3. `source/obj/tccdbg.c:3707-3735` (relies on `section_realloc` zeroing newly reserved bytes at `3714, 3716` instead of writing `'\0'` explicitly; `getcwd` return value at `3726` is unchecked).
+4. `source/obj/tccdbg.c:3737-3751` (relies on `section_realloc` zeroing at `3743, 3748`).
+5. NOTHING (`tccdbg.c:3752` tests `ind == tcov_data.ind && tcov_data.line == file->line_num`, and in the IR front end `ind` stays `0`, so two blocks on one line or a new function starting on the previous block's line merge/skip).
+6. NOTHING (`tccdbg.c:3756, 3762` passes `label.v == 0`, which `source/frontend/gen/sym/elfsym.c:114` skips; on ARM `source/backend/arch/arm/thumb/arm-thumb-emit.c:2667` `gen_increment_tcov` is an empty stub, and `lib/tcov.c` is not in `lib/Makefile:82` `OBJ-armv8m`).
+7. NOTHING (`tccdbg.c:3761` shifts signed `int tcov_data.line << 8`).
+
+**Tried.**  `out/t01_tcov.c` (`// flags: -ftest-coverage` without runtime stub) failed to link (`error`: `undefined symbol '__store_test_coverage'`). With a no-op `__store_test_coverage` stub, `out/t02_tcov_stub.c`, `out/t04_tcov_rich.c` (using `<stdio.h>`'s `_putchar_unlocked` to switch `true_filename`, same-line `if/else`, and `goto` label), `out/t07_tcov_all.c`, and `out/t08_tcov_line.c` (`#line 16777216`) all judged `same`, covering 48 of 48 lines of `tcc_tcov_block_begin`.
+
+**Open.**  `.tcov` runtime counter values cannot be verified through `DIR/judge` because `lib/tcov.c` is not built for ARMv8-M, `gen_increment_tcov` is a stub, and host compilers do not emit `.tcov`.
+
+## `tcc_tcov_reset_ind`
+
+- hash: 024bf4b616
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Resets `tcov_data.ind` to `0` at a label so the next statement starts a new coverage block.
+
+**Needs.**
+1. `s1->dState` is non-NULL when called.
+2. Resetting `tcov_data.ind` to `0` makes `ind != tcov_data.ind` in `tcc_tcov_block_begin`.
+
+**Checked by.**
+1. `source/frontend/gen/stmt/block.c:1562-1563` (`if (debug_modes)` guarantees `tcc_debug_new` or `tcc_tcov_start` allocated `s1->dState`; the function itself does not check `s1->test_coverage == 0`).
+2. NOTHING (in the IR front end `ind` is `0`, so `tcov_data.ind = 0` is a no-op).
+
+**Tried.**  `out/t04_tcov_rich.c` and `out/t07_tcov_all.c` (`goto`/label under `-ftest-coverage`): `same`, covering 3 of 3 lines.
+
+**Open.**  Nothing beyond `tcc_tcov_block_begin`.

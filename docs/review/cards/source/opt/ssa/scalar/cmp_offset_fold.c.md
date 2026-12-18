@@ -2,13 +2,13 @@
 
 ## `ssa_opt_cmp_offset_fold`
 
-- hash: 11e61a06bf
+- hash: 75ed8209cf
 - status: draft
 - report: cmp-offset-fold-ignores-barrel-shift.md, cmp-offset-fold-keeps-unreachable-phi-operands.md, cmp-offset-fold-param-written-by-nested-function.md
-- by: Antigravity, 2026-12-16
+- by: Antigravity, 2026-12-17
 - kind: rewrites
 
-**Says.**  Folds `CMP vr1, vr2` followed by `JUMPIF`/`SELECT`/`SETIF` to an unconditional branch/NOP/constant/copy when `vr1 - vr2 == delta` is a known non-zero constant from single-def signed `ADD`/`SUB` offset chains.
+**Says.**  Folds `CMP vr1, vr2` followed by `JUMPIF`/`SELECT`/`SETIF` when `vr1 - vr2 == delta` is a known non-zero constant, and rewrites equality `CMP (x ^ y), y` / `CMP y, (x ^ y)` to `CMP x, #0` via `co_try_xor_cancel`.
 
 **Needs.**
 1. `q` (`CMP`) has no barrel-shift annotation on `src2`, and `dq` (`ADD`/`SUB` in `co_resolve_base`) has none either.
@@ -98,3 +98,23 @@
 **Tried.**  Ordinary signed offsets, 64-bit `a+4 > a`, offsets 2147483647 and -2147483647 (delta out of range, rejected) (n2.c): all matched. Loops where the base is redefined (p2.c) matched.
 
 **Open.**  Nothing new.
+
+## `co_vreg_defined_between`
+
+- hash: c624517f8d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-18
+- kind: fact
+
+**Says.**  Returns 1 if any non-NOP instruction in `[lo, hi]` writes register `vr`, ignoring `STORE`/`STORE_INDEXED`/`STORE_POSTINC` whose `dest` is a dereferenced base pointer.
+
+**Needs.**
+1. `STORE*` dest operands with `dest.is_lval` (and `STORE_INDEXED` base pointer reads) are reads, not register definitions of `vr`.
+
+**Checked by.**
+1. `cmp_offset_fold.c`: skips `STORE`, `STORE_INDEXED`, `STORE_POSTINC` memory writes when checking register definitions of `vr`.
+
+**Tried.**  `test_ssa_cmp_offset_xor_cancel_lval_param_with_later_store_indexed` in `test_ssa_opt_cmp_offset_fold.c`.
+
+**Open.**  Nothing.

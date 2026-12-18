@@ -697,3 +697,35 @@
 **Tried.**  nothing.
 
 **Open.**  nothing
+
+## `pp_report`
+
+- hash: c92ec2983a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Reports the postponed yasc plain-pointer ownership error and fix-it (or emits/drops its deferred inner-nullability diagnostic) for entry `pp[i]` and silences downstream flow checks on errored local pointers.
+
+**Needs.**
+1. `PPS_ALIAS` entries emit only any deferred warning and never emit a plain-pointer error.
+2. A local pointer (`PPS_BODY && is_local && ptr_local && name`) not owned by the body (`!(f & PP_OWN)`) defaults to `view`, emits any deferred warning via `pp_report_deferred(i, 1)`, and emits no error.
+3. Errored `PPS_BODY && is_local` entries silence `lifetime.c` via `tcc_ir_lt_silence(tcc_state->ir, pp[i].local_vr)` and drop any deferred message (`pp_report_deferred(i, 0)`).
+4. Note formatting in `pp_note` selects the right `own_what` / `maybe_why` / `via` / line / `const` / `kws[k]` without overflowing `pp_note` when `name` or `via` is long, and passes valid fix-it strings to `pp_fixits`.
+5. `pp[i].tok` is resolved via `get_tok_str` only when nonzero, falling back to `pp_unnamed_error(i)` when NULL.
+
+**Checked by.**
+1. Lines 188-192.
+2. Lines 196-200.
+3. Lines 202-205.
+4. Lines 215-258; every append to `pp_note` checks `n < (int)sizeof pp_note` before indexing `pp_note + n`.
+5. Lines 186, 208, 260-265.
+
+**Tried.**
+- `out/t_pp_clean.c` (`same`, 42/52 lines): exercises `pp_report_deferred(i, 1)` on a view local (`loc_def`), `PPS_ALIAS` (`al`), `PP_OWNPARAM` + `own_via` + `PP_NULLTEST` + `maybe_via` (`loc_via`), `PP_FREED` (`loc_fr`), `PP_STORED` (`loc_st`), `PP_RETURNED` + `PP_MAYBEARG` (`loc_ret`), and `tcc_ir_lt_silence`.
+- `out/t_pp_local.c` and `out/t_pp_only.c` (`o0` due to co-emitted `assign_check` errors on the same line): observed line 240-244 (`PP_OWNSRC` + `PP_MAYBESRC` on `loc_mb` / `loc`) and `loc_nn` (`PP_OWNSRC` + `PP_NULLTEST` on separate lines).
+- Lines 210, 236-239, 262-265 (`PPS_HELD`, `!ptr_local`, `!name`) are unreachable since `declarator.c:1631,1699` marks parameters and local pointer array elements as `YASC_VIEW` before `yasc_plain_error`.
+
+**Open.**
+- Nothing.

@@ -916,3 +916,89 @@
 - Verifier: a4, b1, b2, c1 first judged o0 only through wrong expect marks (a4 line 9 is a valid format, gcc and tcc silent; b1 23/27, b2 22/23, c1 23 are warned by gcc and tcc alike but carried no mark); marks corrected, all four judge same.
 
 **Open.**  Strftime and `%[^]...]` paths and the 'I' flag barely run. scanf "used more than once" (`%1$d %1$d`) is not warned (gcc does): format-scanf-dollar-operand-used-twice-not-warned.md (verifier, out/d1.c, o0). The `%hhu` message names `unsigned int` where gcc says `int`.  Weak on the strfmon branch.
+
+## `attr_checks_reset`
+
+- hash: ac838826d0
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial: resets all per-TU attribute, deprecated, unused-result, and `-Wformat` capture/conditional state and frees pending heap buffers at unit start and end.
+
+**Needs.**  none beyond the types
+
+**Checked by.**  Lines 1338-1353 reset `dep_pending_nb`, `dep_btype_depth`, `attr_deprecated_suppress`, `dep_call.s`, `fe_conv_quiet`, `unused_res.fsym`, `fmt_cap.*`, `fmt_cond_reset()`, `fmt_calls`, `fmt_arms_free(&fmt_cap.res)`, and `fmt_cap.str`.
+
+**Tried.**  17 of 18 lines ran in every test (`state.c:230,455`); line 1350 (`fmt_call_free` loop) runs only after an unrecovered error mid-call.
+
+**Open.**  none
+
+## `fmt_type_ok`
+
+- hash: cea136f25d
+- status: draft
+- report: format-printf-n-argument-type-unchecked.md, format-wide-string-argument-unchecked.md, format-scanf-m-flag-ignored.md, format-complex-char-ptr-accepted.md, format-bitint-argument-accepted.md, format-scanf-const-pointer-unchecked.md, format-scanf-p-accepts-array-pointer.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if an argument of type `type` satisfies the current `printf`, `scanf`, or `strfmon` conversion (including `*` width/precision), or 0 to trigger a `-Wformat` type-mismatch diagnostic.
+
+**Needs.**
+1. Scalar `strfmon` conversions reject vector/complex arguments, promote `float` to `double`, and require `long double` for `L` or `double` otherwise.
+2. `printf` applies default argument promotions (`char`, `short`, `_Bool` to `int`; `float` to `double`) only for standard non-vector, non-complex, non-`_BitInt` types.
+3. `*` width/precision accepts only `int` (or `unsigned int`) after promotion, rejecting `_BitInt`, vectors, and complex types.
+4. `printf` integer conversions (`%d`, `%u`, etc.) match the promoted rank of `lm` and reject `_BitInt`, vectors, and complex types; `%n` requires a non-`const` integer pointer matching `lm`.
+5. `printf` `%c`/`%lc`/`%C` accept `int` (or `wint_t` rank); `%s` requires a pointer to scalar `char` (`VT_BYTE`, not complex/vector/`_BitInt`), and `%ls`/`%S` require `wchar_t *`.
+6. `printf` `%p` accepts object or function pointers; `%f`... requires `long double` for `L` or `double` otherwise (rejecting `_Float16`, vectors, complex).
+7. `scanf` integer conversions and `%n` require a non-`const` pointer to the scalar integer type named by `lm` (not complex/vector/`_BitInt`).
+8. `scanf` `%s`/`%c`/`%[` require a non-`const` pointer to `char` (or `char **` when `m` is set, rejecting `m` elsewhere), and `%ls`/`%S`/`%C` require `wchar_t *`.
+9. `scanf` `%p` requires a non-`const`-target `T **` (`void **`), rejecting `const` pointees (`void * const *`) and pointers to arrays (`int (*)[4]`).
+10. `scanf` `%f`... requires a non-`const` pointer to scalar `long double` (`L`), `double` (`l`), or `float` (otherwise).
+
+**Checked by.**
+1. `attr_checks.c:1067-1074`.
+2. `attr_checks.c:1075-1082` (promotions for `VT_BYTE`/`VT_SHORT`/`VT_BOOL`/`VT_FLOAT`); NOTHING for `!IS_BITINT(t)` (promotions strip `VT_BITINT` from `_BitInt(8)`/`_BitInt(16)`).
+3. `attr_checks.c:1083-1084` (`fmt_int_match(t, VT_INT)`); NOTHING for `_BitInt` in `fmt_int_match` (`attr_checks.c:1053-1058`).
+4. `attr_checks.c:1088-1092`; NOTHING for `%n` (`case 'n'` missing from `printf` switch, `cur_conv == 'n'` at 1090 is unreachable under `case 'd'/'u'`; `format-printf-n-argument-type-unchecked.md`); NOTHING for `_BitInt` (`format-bitint-argument-accepted.md`).
+5. `attr_checks.c:1093-1098`; NOTHING for `wchar_t *` check on `%ls`/`%S` (`return is_ptr` at 1097; `format-wide-string-argument-unchecked.md`); NOTHING for `!(pt->t & (VT_VECTOR | VT_COMPLEX))` or `!IS_BITINT(pt->t)` at 1098 (`format-complex-char-ptr-accepted.md`, `format-bitint-argument-accepted.md`).
+6. `attr_checks.c:1099-1104`.
+7. `attr_checks.c:1109-1116`; NOTHING for `!(pt->t & (VT_VECTOR | VT_COMPLEX))` at 1115 (`format-complex-char-ptr-accepted.md`), NOTHING for `!IS_BITINT(pt->t)` at 1115-1116 (`format-bitint-argument-accepted.md`), NOTHING for `!(pt->t & VT_CONSTANT)` (`format-scanf-const-pointer-unchecked.md`).
+8. `attr_checks.c:1117-1120`; NOTHING for `m` flag vs plain `%s` (`format-scanf-m-flag-ignored.md`), NOTHING for `wchar_t *` on `%ls`/`%S`/`%C` (`format-wide-string-argument-unchecked.md`), NOTHING for `!(pt->t & (VT_VECTOR | VT_COMPLEX))` or `!(pt->t & VT_CONSTANT)` at 1120 (`format-complex-char-ptr-accepted.md`, `format-scanf-const-pointer-unchecked.md`).
+9. `attr_checks.c:1121-1122`; NOTHING for `!(pt->t & VT_ARRAY)` (`format-scanf-p-accepts-array-pointer.md`) or `!(pt->t & VT_CONSTANT)` (`format-scanf-const-pointer-unchecked.md`).
+10. `attr_checks.c:1123-1129`; NOTHING for `!(pt->t & VT_CONSTANT)` (`format-scanf-const-pointer-unchecked.md`).
+
+**Tried.**  `out/fmt_type_ok_cov.c` (`same`, 51/55 lines ran; untested lines are 1091 dead code, 1097/1119/1130 known bugs), `out/fmt_type_ok_bf.c` (`same`, confirms `long long : 4` bit-field is promoted before `fmt_type_ok`), `out/fmt_type_ok_v8c.c` (`same`, `vector_size` on `char` uses `VT_STRUCT` in TCC so `%s`/`%hhd` already warn).
+
+**Open.**  Validity of printf/scanf length modifiers, flags, and precision (`format-printf-length-flag-precision-validity-unchecked.md` in `fmt_directive`); `printf` `%lc`/`%C` when `wint_t` differs in signedness under `-Wformat-signedness` (not supported by TCC).
+
+## `attr_format_end`
+
+- hash: 3ac34e8ff4
+- status: draft
+- report: format-sret-call-arguments-off-by-one.md, format-security-misses-nonadjacent-first-arg.md, format-arg-conditional-arms-dropped.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Finalizes `-Wformat` / `-Wformat-security` / `format_arg` state at the end of a call, checking every captured literal format arm and reporting non-literal-without-args, extra-args, and unused-`$`-args warnings.
+
+**Needs.**
+1. When the call has `fa_idx`, transfers `fc->fa_str` to `fmt_cap.fa_pending` so `attr_call_result` propagates the literal (and any conditional arms) to an enclosing format call.
+2. When `fc->state == 1` (format argument never reached due to too few arguments), restores `fmt_cap.armed` and `fmt_cap.seen`.
+3. Emits `-Wformat-security` when `fc->nonliteral && fc->first` and zero format arguments were passed (`nb_args < fc->first`, excluding any hidden `sret` pointer).
+4. Runs `fmt_run` on every captured literal arm in `fc->fmts`, passing `fc->args` only when `fc->state == 2` (`fc->first != 0`, not `va_list`), and frees each arm.
+5. Emits `"too many arguments for format"` or `"unused arguments in '$'-style format"` only when every arm had leftovers (`!other`) and no arm was non-literal (`!fc->nonliteral`).
+6. Frees `fc` and pops `fmt_calls` stack if `fc` is at top.
+
+**Checked by.**
+1. `attr_checks.c:1281-1287`; NOTHING for conditional arms passed through `format_arg` (`attr_format_arg:1227-1234` checks only `fmt_vtop_literal()` and drops `fmt_vtop_cond()`, leaving `fmt_cap.seen == 1` so neither `-Wformat` nor `-Wformat-security` fires; `format-arg-conditional-arms-dropped.md`).
+2. `attr_checks.c:1288-1293`.
+3. `attr_checks.c:1294-1296`; NOTHING for `first > idx + 1` (`1294` tests `nb_args <= fc->idx` instead of `nb_args < fc->first`; `format-security-misses-nonadjacent-first-arg.md`); NOTHING for hidden `sret` argument counted in `nb_args` (`call.c:2012,2038,2180`; `format-sret-call-arguments-off-by-one.md`).
+4. `attr_checks.c:1298-1318` (and `attr_format_cond_arm` drops arms past `FMT_ARMS_MAX` = 8: `format-cond-arms-beyond-eight-unchecked.md`).
+5. `attr_checks.c:1320-1326`.
+6. `attr_checks.c:1327-1330`.
+
+**Tried.**  `out/attr_format_end_cov.c` (`same`, 38/40 lines ran; only 1291-1292 error-recovery lines for too-few-arguments did not run, because `call.c:2178` errors out before `call_arg_checks_end` on prototype calls).
+
+**Open.**  Mixed-arm conditional where one arm is non-`$` with extra args and another arm is `$`-style with unused args (`myp(c ? "%1$d" : "b", 1, 2)`) emits both `"too many arguments"` and `"unused arguments in '$'-style format"` (matching GCC; Clang emits one warning).

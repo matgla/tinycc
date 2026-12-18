@@ -4677,22 +4677,27 @@ q2.c c (ternary of two addresses) gets "'x' may be used uninitialized" as an err
 
 - hash: fb61e26a10
 - status: draft
-- report: borrows-two-owners-result-not-followed.md, lifetime-borrows-two-owners-result-not-followed.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: lifetime-inline-borrow-over-4-params-dropped.md, lifetime-inline-owned-discarded-not-reported.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  For an inlined call's pointer result, creates a silent maybe-var when the result may be null and a lt_pres record of the parameter vars it borrows from.
+**Says.**  Records nullability (`LTV_MAYBE | LTV_RESULT`) and `borrows(...)` owner bindings (`ir->lt_pres`) on the outermost inlined call's result variable `vreg` so `-Wlifetime` diagnostics match non-inlined calls across `-O` levels.
 
-**Needs.**  1. a result borrowing from more than one owner is not silently read as borrowing from none.
-2. at most 4 borrowed parameters stored (n == -1 marks more).
-3. lt_ip_var[k] was set by this call.
-4. the maybe/null rule matches the non-inlined call's.
+**Needs.**
+1. Ignores non-pointer, `YASC_UNCHECKED`, invalid `vreg`, or inactive `lt_on`.
+2. Marks `maybe` or unannotated pointer results with `LTV_MAYBE | LTV_RESULT` and adds `LT_EV_RESULT`.
+3. Marks `owned` results (without `maybe`) so discarding the inlined result is reported like a non-inlined `owned` call.
+4. Records all `borrows(...)` parameter bindings in `ir->lt_pres` regardless of how many parameters are named.
 
-**Checked by.**  1: NOTHING here nor in the readers (lt_pres_owner returns -1 for several; lt_instr line 4426 -2 for the real call): see borrows-two-owners-result-not-followed.md. 2: line 386. 3: line 313 sets only for outermost calls, line 391 reads. 4: lines 370-373.
+**Checked by.**
+1. `lifetime.c:365-369`.
+2. `lifetime.c:370-374`.
+3. NOTHING — `lifetime.c:370-377` skips `YASC_OWNED` without `YASC_MAYBE` (`l1b_inline_owned.c` -> `hit` at `-O2`/`-Os`).
+4. NOTHING — `lifetime.c:383-393` aborts with `n = -1` when `borrows(...)` names 5+ parameters (`l1a_inline_borrow5.c` -> `hit` at `-O1`/`-O2`/`-Os`).
 
-**Tried.**  1: out/a3.c: borrows(a, b) with two owned arguments, free(p); *q: silent at -O0 and the inlined levels (judge: o0).  out/a4.c: single borrows(b) and default-view results report identically at all levels (same).
+**Tried.**  `l1c_inline_ok.c` (`same`, 19/25 lines) verified inlined `maybe`+`borrows` clean path; `l1a_inline_borrow5.c` (`hit`) broke (4); `l1b_inline_owned.c` (`hit`) broke (3).
 
-**Open.**  borrows from three/four parameters at -O1 not tried; the n==4 cut: with more than four borrowed parameters r[1] = -1 gives no owner.
+**Open.**  Also see `lt_takes_return` (`lifetime-takes-return-inlined-takes-false-error.md`) for inlined `takes(p)` return forwarding.
 
 ## `tcc_ir_lt_note_call`
 
@@ -7731,3 +7736,149 @@ cast address (7652-7663 counts them as a full set); asm goto edges in yasc; `tcc
 **Tried.**  `probe.yc` (`review_pipeline.py eval` same): did not run under default probe flags.
 
 **Open.**  Not reached at runtime by `probe.yc` because `probe.yc` has no leaks.
+
+## `lt_free_records`
+
+- hash: 4e59e9cc0d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial cleanup helper: frees all heap-allocated `lt_*` arrays on `ir` and resets their pointers and counts to zero.
+
+**Needs.**  None beyond the types (all `lt_*` arrays in `TCCIRState` are owned by `ir` and no longer read after freeing).
+
+**Checked by.**  `lifetime.c`: 1464-1553; callers `tcc_ir_lt_free` (1581) and early-exit at 6403; `tccir.h`: 1025-1144.
+
+**Tried.**  Ran 89/89 lines in all 36 `same`-judged programs.
+
+**Open.**  Nothing.
+
+## `lt_takes_return`
+
+- hash: 1adb40868f
+- status: draft
+- report: lifetime-takes-return-inlined-takes-false-error.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Checks and updates `LTV_TAKEN` (`takes(p)`) parameter ownership states across `!T` error returns, `takes(p, ok: ...)` status returns, and nullable-pointer returns (including multi-context collection `take_mode 1`/`2`), emitting diagnostics when a failure/null return leaves a moved/freed parameter.
+
+**Needs.**
+1. On `!T` error returns (`ret_err`), failure leaves `p` unowned by caller (`LT_UNINIT`) and warns if `p` was moved/freed; normal return keeps `p` owned to catch leaks.
+2. On `takes(p, ok: ...)` (`ret_status`), forwards `takes` calls with matching `ret_status`, clears on failure (`cls == 0`) with warning if moved, and warns on unknown status (`cls < 0`).
+3. On pointer returns, recognizes both direct `takes` call results and forwarded variables (`taken_by`), as well as inlined `takes(p)` callee results.
+4. Multi-context returns (`take_mode == 1/2`) join `take_exit` and `take_bad` across contexts before updating `c->cur` and reporting.
+
+**Checked by.**
+1. `lifetime.c:5583-5616`.
+2. `lifetime.c:5617-5645` and `lt_status_class` (`lifetime.c:5519-5571`).
+3. Partial: `lifetime.c:5646-5681` handles `rcall` and `rvar`, but NOTHING links an inlined `takes(p)` callee's result (`l2_takes_return.c` -> `hit` at `-O1`/`-O2`/`-Os`).
+4. `lifetime.c:5682-5701` and `lifetime.c:7235-7256`.
+
+**Tried.**  `l2b_takes_ok.c` (`same`, 70/93 lines) exercised `!T`, `ok: 0`, and pointer `takes(p)` return paths; `l2_takes_return.c` (`hit`) broke (3).
+
+**Open.**  Nothing beyond `lifetime-takes-return-inlined-takes-false-error.md`.
+
+## `un_addr_insn`
+
+- hash: 9ca1200518
+- status: draft
+- report: lifetime-un-addr-undefined-pointer-deref-silent.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Handles instructions in yasc uninitialized-variable checking that take a tracked variable's address into a temp, store through `*t`, or pass `&v` to an `in`/`inout`/`?out`/`out` parameter (real or inlined).
+
+**Needs.**
+1. Taking `&v` into a temp (`t = &v`) defers checking if `t` only feeds `out`/`?out`/`*t = val` (or yasc parameters for `= undefined`), and reports an error if `v` (even when `= undefined`) escapes to a pointer variable, dereference load, or untracked use (`tuse & 2`).
+2. Store through `*t` (`*t = val`) checks `src1` first and then marks `v` initialized.
+3. Passing `&v` to `in`/`inout` warns for `= undefined` (`un_report_param`) or checks `un_addr` otherwise; passing `&v` to `?out` sets `s` without clearing `u`; passing `&v` to `out` clears `u` and sets `s`.
+4. Inlined `in`/`inout` parameter bindings must also be checked like `FUNCPARAMVAL` (`yasc-undefined-address-to-inlined-in-param-not-reported.md`).
+
+**Checked by.**
+1. Partial: `lifetime.c:7638-7650` calls `un_addr`, but NOTHING in `un_addr` (`lifetime.c:7500-7505`) reports when `var->yundef` is set and it clears `c->u &= ~bit` (`l3_un_addr.c` -> `o0`).
+2. `lifetime.c:7652-7664`.
+3. `lifetime.c:7666-7701`.
+4. Open report `yasc-undefined-address-to-inlined-in-param-not-reported.md`.
+
+**Tried.**  `l3c_un_addr_ok.c` (`same`, 34/42 lines) and `l3b_un_addr_c_call.c` (`o0` only on missing prototype/const warning; `c_read(&x)` and `__builtin_add_overflow(..., &res)` worked); `l3_un_addr.c` (`o0`) broke (1).
+
+**Open.**  See also `docs/bugs/yasc-undefined-address-to-inlined-in-param-not-reported.md`.
+
+## `un_agg_check`
+
+- hash: c750ec3c45
+- status: draft
+- report: lifetime-un-agg-inlined-in-param-not-reported.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Runs a forward bitvector dataflow over the CFG (32 aggregates per pass) to diagnose `= undefined` arrays, structs, and unions read or passed to `in`/`inout` parameters before any write.
+
+**Needs.**
+1. Disables overlapping sibling-scope aggregates sharing stack slots so reads/writes do not alias across objects.
+2. Maps each single-definition address temp (and `+`/`-` offset temp) to its aggregate index in `c.tagg`, clearing `c.tagg[t]` if `t` has multiple definitions.
+3. Propagates `in_u`/`in_s` to fixpoint (including back-edge re-declarations) and reports definite uninitialized reads (`u & !s`) and `in`/`inout` arguments (both real calls and inlined callee parameter bindings).
+4. Frees `c.tagg` and resets `ir->un_aggs` / `ir->un_nb_aggs`.
+
+**Checked by.**
+1. Partial: `lifetime.c:8146-8150` zeroes `size` in place inside the nested loop, which can miss a 3rd overlapping object if the first two already zeroed each other.
+2. Partial: `lifetime.c:8161-8184` sets `c.tagg[t] = a` in `pass 0` when `ndef[t] == 1` and never clears it when `ndef[t]` becomes `2`.
+3. Partial: `ua_block` (`lifetime.c:8109-8126`) checks `FUNCPARAMVAL`, but NOTHING checks bindings to inlined `in`/`inout` parameters (`l4b_agg_more.c` -> `hit` at `-O1`/`-O2`/`-Os`). Also back-edge re-declaration is open report `ua-decl-not-reapplied-on-loop-back-edge.md`.
+4. `lifetime.c:8247-8250`.
+
+**Tried.**  `l4c_agg_siblings.c` (`same`, 81/90 lines) and `l4_un_agg.c` (`(struct S){1, 2}` literal assign ok); `l4b_agg_more.c` (`hit`) broke (3).
+
+**Open.**  See `docs/bugs/ua-decl-not-reapplied-on-loop-back-edge.md` and `docs/bugs/yasc-undefined-address-to-inlined-in-param-not-reported.md`.
+
+## `lt_return_local_check`
+
+- hash: 76e6bde057
+- status: draft
+- report: lifetime-return-local-ternary-right-arm-silent.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Scans the raw IR linearly to track frame addresses (direct, offset, alloca, or returned through a borrowing call) in temporary vregs and warns on `RETURNVALUE` under `-Wreturn-local-addr`.
+
+**Needs.**
+1. Recognizes local addresses (`lt_is_addr`, `lt_lea_of_local`, `lt_alloca_load`) and tracks them through `ASSIGN`, `LEA`, `LOAD` (alloca), `ADD`/`SUB` (pointer + offset), and `borrows(...)` call results.
+2. Preserves frame-address tracking when a temporary is defined on multiple CFG arms (e.g. `k ? NULL : &x`).
+3. Emits `-Wreturn-local-addr` on `RETURNVALUE` with callee attribution when `f1 >= 2`.
+
+**Checked by.**
+1. `lifetime.c:8288-8323`.
+2. NOTHING — `lifetime.c:8322` overwrites `frame[dest]` linearly in instruction order, so `k ? NULL : &x` clears `frame[T2]` to `0` at the merge `T2 <-- T1` (`l5_return_local.c` -> `o0`).
+3. `lifetime.c:8298-8307`.
+
+**Tried.**  `l5b_ret_local_borrow.c` (`same`, 45/49 lines) verified borrowed-call attribution; `l5_return_local.c` (`o0`) broke (2).
+
+**Open.**  In `ADD`/`SUB` (`lifetime.c:8318`), `SUB` of two frame addresses `f1` and `f2` keeps `f1` instead of treating pointer difference as an integer.
+
+## `tcc_ir_null_deref_check`
+
+- hash: 95098062d6
+- status: draft
+- report: lifetime-null-deref-folded-offset-missed-opt.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Walks each basic block of the optimized IR to track intrablock `NULL + offset` values (`< 4096`) in non-address-taken vregs and emits `-Wnull-dereference` (at most once per line across the last 16 lines) when dereferenced, while ignoring non-zero literal MMIO addresses.
+
+**Needs.**
+1. Excludes address-taken variables/temps (`taken[slot]`) so external modifications cannot leave stale null facts.
+2. Recognizes both literal `0` dereferences and `NULL + offset` (`< 4096`), even after constant propagation folds `0 + offset` into `#offset`.
+3. Skips non-zero literal MMIO addresses (`*(volatile T *)0x40`).
+4. Deduplicates warnings per source line and skips unreachable blocks.
+
+**Checked by.**
+1. `lifetime.c:14879-14903`.
+2. Partial: `lifetime.c:14933-14938` and `14955-14967` track `ASSIGN 0` + `ADD off` at `-O0`, but NOTHING preserves `NULL + off` once `cprop` folds `0 + 4` to `#4` at `-O1`+ (`l6a_null_deref.c` -> `hit`).
+3. `lifetime.c:14935` (`known = addr == 0`).
+4. `lifetime.c:14939-14945` (16-line ring deduplication).
+
+**Tried.**  `l4c_agg_siblings.c` (`same`, 70/86 lines) and `l1c_inline_ok.c` (`same`, 70/86 lines); `l6a_null_deref.c` (`hit`) broke (2); `l6b_null_dead.c` (`o0`) confirmed `-O0` visits unpropagated `if (x)` with `x = 0` (`-O2` clean).
+
+**Open.**  Line 14936 requires `irop_get_tag(op) == IROP_TAG_VREG`, so a direct dereference encoded as `IROP_TAG_STACKOFF` with `vreg >= 0` would be missed; `LOAD` from a null-tracked `VAR` (as opposed to `ASSIGN`) is also not propagated at line 14955.

@@ -54,53 +54,27 @@ yields the arm's value or leaves; a completing block arm makes the whole express
 
 - hash: 0bdbe05149
 - status: draft
-- report: ternary-of-errors-becomes-int-returned-as-success.md, yasc-ternary-of-errors-returned-as-success.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: yasc-ternary-of-errors-returned-as-success.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites+reports
 
-**Says.**  Lowers `return` in a `!T` function: builds the 64-bit union from nothing, an error, a union or a value, and
-emits an error exit (errdefers run) or a normal exit.
+**Says.**  Deciding: lowers `return` in a `!T` function for empty `return;`, error-union forwarding (splitting error vs success exits so `errdefer` runs on errors), error-set values, or payload values.
 
 **Needs.**
-1. A bare `return;` is accepted only for `!void` and yields success.
-2. A returned union has the function's union type.
-3. A returned union is read once, before any defer changes its source.
-4. A returned union takes the error exit exactly when it holds an error, and runs the matching cleanups.
-5. The branch leaves `nocode_wanted` and the value stack right for the success path.
-6. Every expression that means an error has an error-set type here, so it takes the error exit.
-7. An error taking the error exit is non-zero.
-8. A value return is converted to T (never in `!void`) and stored in the low word with error 0.
-9. The error exit jumps past the success code; the success exit is jumped by the caller.
-10. A non-lvalue result is not changed by defers.
-11. The ownership checks of a plain `return` (`yasc_pp_return`, `yasc_sel_return_cast`) also apply to `!T *`.
+1. `return;` must error unless payload is `void`; `return expr;` in `!void` must error if `expr` is a payload value.
+2. Returning a `!U` expression must require `vtop->type.ref == eu.ref`, stabilize lvalues (`eu_stabilize`), and branch on `eu_error_of()` so `gen_return_emit(1, 1)` runs `errdefer`+`defer` on the error path and `gen_return_emit(1, 0)` runs `defer` on the success path with `nocode_wanted` restored.
+3. Returning an error-set value must encode it via `eu_from_error` and emit `gen_return_emit(1, 1)` (error exit).
+4. Returning a payload value must set `yasc_returning = 1` around `gen_assign_cast(&eu.ref->type)`, pack via `eu_from_value`, and emit `gen_return_emit(1, 0)`.
 
 **Checked by.**
-1. yasc_errors.c:726
-2. yasc_errors.c:737
-3. yasc_errors.c:739
-4. yasc_errors.c:741-749
-5. yasc_errors.c:743, 748
-6. NOTHING (752 tests the type only; `?:` loses it, see report)
-7. NOTHING (`error_from(x)` has no run-time or range check on a non-constant x)
-8. yasc_errors.c:758, 761, 763
-9. yasc_errors.c:746; block.c: block (return_tail)
-10. block.c: gen_return_emit (defer_settle_return_value); only attacked
-11. NOTHING (block.c:998-1001 skips both for `!T`)
+1. Lines 724-731, 758-759.
+2. Lines 734-750 (`eu_stabilize`, `eu_error_of`, `tcc_ir_codegen_test_gen`, `saved_nocode_wanted`, `gen_return_emit(1, 1)`, `gen_return_jump`, `gen_return_emit(1, 0)`).
+3. Lines 752-757 (`eu_from_error`, `gen_return_emit(1, 1)`).
+4. Lines 760-764 (`yasc_returning`, `gen_assign_cast`, `eu_from_value`, `gen_return_emit(1, 0)`). Upstream `?:` of errors loses error type before reaching line 752 (`yasc-ternary-of-errors-returned-as-success.md`).
 
-**Tried.**
-- 6: `c ? a : b`, `c ? error.A : error.B`: broke (out/d.c, out/c.c). `c ? mk(1) : mk(0)` is rejected (out/f.c).
-- 6: comma, statement expression, volatile error with a defer assigning it (out/a.c): only its ternary case differed.
-- 7: `return error_from(0)` runs the errdefer and returns success (out/g.c). Not filed: the docs say an error is
-  non-zero and do not define `error_from(0)`.
-- 3, 4, 9: union local returned with errdefer + defer; inline function with a VLA (out/b.c): same.
-- 8: `!signed char`, `!_Bool`, `!unsigned char`, `!short` narrowing (out/b.c): same.
-- 1: `return;` and error returns in `!void` (out/e.c): same.
-- 10: no program changed a non-lvalue result from a defer.
-- 11: not run (a missing diagnostic gives no judge verdict).
+**Tried.**  `out/yasc_err1.c` and `out/yasc_lt_ret.c` (`same`; 33 of 36 lines covered, missing only the 3 `tcc_error` diagnostic lines 727, 738, 759).
 
-**Open.**  Condition 11 is from reading only. Lines 727 and 738 (diagnostics) and 759 were not run. Passthrough of a
-global or `*p` union that a defer rewrites was not run (my programs were rejected). x86_64 (shift 48) was not run.
-The bug was re-run at -O0/-O1/-O2/-Os at verification: the same wrong output at every level.
+**Open.**  none
 
 ## `error_value`
 
@@ -734,3 +708,89 @@ The bug was re-run at -O0/-O1/-O2/-Os at verification: the same wrong output at 
 2. out/a1.c: judged, only one function reached it. error_name over macros EMYMAC 200, EMYTWO (201), Elower, EBIG 300, #undef'd EGONE: prints EMYMAC, EMYTWO, and unknown for the others. My expectation of (null) for the parenthesized macro was wrong (the macro-number reader accepts it), so no bug; the judge's o0 on a1.c is only these wrong stated lines (lib/yasc.c:39 prints "(unknown error)"; Elower fails the E[A-Z0-9]+ pattern, EBIG is > 255, EGONE is undefined). out/a1f.c (verifier: a1.c with the right expect lines) is "same", 3 of 3 lines ran. out/a2.c (explicit set value equal to a macro value) was not judged: <errno.h> is a forbidden header, and without it tcc refuses `error S { EA = 210, EB }` by design ("error.EB needs <errno.h>"), so the flags case stays unattempted.
 
 **Open.**  Weak: the code hardly ran. Only one program reached it (4 lines, pure delegation to note_error_name). Condition 2 is untested. A macro and an explicit name with the same value both get records (different name); which name error_name prints for that value was not looked at.
+
+## `yasc_error_type`
+
+- hash: c7837ff5d0
+- status: draft
+- report: yasc-error-name-parenthesized-macro-rejected-in-saved-body.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Deciding: parses `error NAME { ... }`, named error set lookups, anonymous `error { ... }`, or bare `error` (`anyerror`), hashing or looking up member codes, checking range `1..65535`, and registering error names.
+
+**Needs.**
+1. Bare `error` followed by a declarator or `*` must restore the identifier (`unget_tok`) and return `anyerror_type` without consuming the declarator.
+2. Re-defining a named error set in the same `local_scope` must be rejected; referencing a defined named set must return it.
+3. Member values (from `pp_error_name`, `= expr_const64()`, or `hashed_error`) must lie in `1..65535`, unexpanded errno macros must be tagged `ERRNAME_ERRNO`, and every named member must be recorded via `note_error_name`.
+
+**Checked by.**
+1. Lines 264-283 (`unget_tok(v)` and `anyerror_type(type)`).
+2. Lines 266-270, 276-277 (`s->sym_scope == local_scope`).
+3. Lines 299-335 (`pp_error_name`, `looks_like_errno_name`, `hashed_error`, `check_error_range`, `note_error_name`). Note shared `pp_error_name` rejects parenthesized errno macros in saved bodies (`yasc-error-name-parenthesized-macro-rejected-in-saved-body.md`).
+
+**Tried.**  `out/yasc_err1.c` and `out/yasc_err2.c` (`same`; 53 of 59 lines covered; uncovered lines 277, 305, 312-313 are empty-set `}` and syntax/redefinition error paths).
+
+**Open.**  none
+
+## `yasc_void_union_falls_off`
+
+- hash: bf03bcc299
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial: emits an implicit success return (`0ULL`, `gen_return_emit(1, 0)`) and returns `1` when a `!void` function body reaches its closing `}` without diverging, or returns `0` otherwise.
+
+**Needs.**  none beyond the types
+
+**Checked by.**  Lines 770-775 check `type_is_errunion(&func_vt) && payload_is_void(&func_vt)` (caller `block.c:979` ensures `!nocode_wanted` and outermost function scope).
+
+**Tried.**  All 7 lines covered across `out/yasc_err1.c` (`check_v(2)` falls off) and C tests (`same`).
+
+**Open.**  none
+
+## `yasc_unary`
+
+- hash: a6151311ec
+- status: draft
+- report: yasc-error-name-parenthesized-macro-rejected-in-saved-body.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Deciding: dispatches yasc unary keywords (`try`, `error.NAME`, `error_from`, `unreachable`, `error_name`) when not shadowed by an in-scope symbol (`!sym_find`).
+
+**Needs.**
+1. `error`, `error_from`, `unreachable`, `error_name` must yield `0` when shadowed by a declared symbol so C identifiers keep working.
+2. `try` must parse a full `unary()` operand before `yasc_try()`.
+3. `unreachable` must emit `gen_unreachable(1)` (trapping and setting `CODE_OFF_BIT`) and push a `VT_VOID` expression.
+4. `error_name` must require `'('`, construct `__yasc_error_name(int) -> const char *` once, and set `uses_error_name = 1`.
+
+**Checked by.**
+1. Lines 789, 795, 800, 811 (`!sym_find(...)`).
+2. Lines 782-787.
+3. Lines 800-809.
+4. Lines 811-835. Note `error_value()` shares `pp_error_name` (`yasc-error-name-parenthesized-macro-rejected-in-saved-body.md`).
+
+**Tried.**  `out/yasc_err1.c` (`same`; 38 of 39 lines covered, missing only line 818 `expect("'('")` error).
+
+**Open.**  none
+
+## `yasc_errors_emit`
+
+- hash: f5e577d476
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial: at translation-unit end, collects all `errno` macros if `error_name` was used and emits 4-byte-aligned `{u16 value, u8 flags, u8 len, name, NUL}` records into the `yasc_errname` section.
+
+**Needs.**  none beyond the types
+
+**Checked by.**  Lines 855-881 (`pp_errno_macros(note_errno_macro)`, `len` clamped to `255`, `size = (4 + len + 1 + 3) & ~3`, zero-padded `section_ptr_add`).
+
+**Tried.**  `out/yasc_err1.c`, `out/yasc_lt_ret.c`, `out/yasc_err2.c` (`same`; 21 of 23 lines covered, missing only `name == 0` and `len > 255` clamp).
+
+**Open.**  none

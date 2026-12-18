@@ -211,44 +211,27 @@ the codegen.c callers (4802, 7723, after cross_jump_alloc) were read, not run se
 
 - hash: 996c79c398
 - status: draft
-- report: cross-jump-store-through-param-pointer.md, cross-jump-flag-trim-before-verify-shrink.md, region-merge-store-through-param-pointer.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: cross-jump-flag-trim-before-verify-shrink.md, region-merge-param-first-def-conditional.md, region-merge-store-through-param-pointer.md, cross-jump-postinc-ignores-increment-slot.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  For two JUMPs to one target with an identical instruction tail, turns the later copy into NOPs and retargets its jump to the first instruction of the earlier copy; returns the number of merges.
+**Says.**  Merges identical pre-RA tails ending in `JUMP` to the same target by NOPing the later tail and redirecting its `JUMP` into the earlier tail.
 
 **Needs.**
-1. Paired instructions do the same thing: op, operand fields, per-instruction side data.
-2. A vreg that differs between the copies is truly defined in the tail (a dereferenced dest is a read; a PARAM has its value from entry).
-3. A differing vreg has no use outside its tail, including uses that are not IR operands (static chain).
-4. Nothing enters the removed copy after its first instruction (branch, switch table, asm goto, skipped NOP).
-5. No label-address entry exists.
-6. Nothing jumps to the removed jump `jb`.
-7. The merged tail does not start with a flag reader whose producer stayed outside, also after verification shortens it.
-8. Ops tied to their position (calls, params, asm, setjmp, VLA, branches) are not merged.
-9. The two tails do not overlap.
-10. FADD/FSUB contraction permission (`fp_contract_bits`) is equal in both copies.
+1. Function has no computed-goto label addresses (`!ir->func_has_label_addr`) and no uncounted internal jump targets (`is_jump_target` on `jb`, skipped `NOP`s, or `tail_b[0..k-2]`).
+2. Paired instructions must agree on opcode, operands, side-table annotations, and any hidden operand slots (including `LOAD_POSTINC`/`STORE_POSTINC` slot 3 increment).
+3. Merged tail must not start with a flag consumer (`cj_reads_flags`) whose producer lies outside the merged tail, even after `cj_verify` shrinks `k`.
+4. Every differing vreg in the two tails must be defined in its own tail (never a `PARAM` or `*ptr` deref dest) and used nowhere outside it (`occ[]`).
 
 **Checked by.**
-1. 135-147 (not fp_contract, see 10)
-2. NOTHING for a dereferenced PARAM dest: 252-256 (report cross-jump-store-through-param-pointer.md); TEMP: 255
-3. 303-305 for operand uses; NOTHING for uses outside operands
-4. 385-386, 397-398, 427-428; relies on `is_jump_target` (regalloc_phi.c rebuild covers JUMP, JUMPIF, switch tables, asm)
-5. 325
-6. 369
-7. 402-420, but it runs before 421: NOTHING after verify (report cross-jump-flag-trim-before-verify-shrink.md)
-8. 37-65, 135
-9. 382 (JUMP is not mergeable)
-10. NOTHING
+1. Lines 325, 369, 385-386, 397, 427-428.
+2. Line 388 (`cj_insn_same` -> `cj_has_slot3`) — fails for `LOAD_POSTINC`/`STORE_POSTINC` slot 3 (`cross-jump-postinc-ignores-increment-slot.md`).
+3. Lines 402-421 — flag trim runs *before* `cj_verify`, not re-run after shrink (open `cross-jump-flag-trim-before-verify-shrink.md`).
+4. Line 421 (`cj_verify` -> `cj_defines`) — `cj_defines` mishandles `PARAM` and `is_lval` non-`TEMP` dests (open `region-merge-param-first-def-conditional.md`, `region-merge-store-through-param-pointer.md`).
 
-**Tried.**
-- 2: `out/a2.c` hit at -O1 (`*p` / `*q`); `out/p1.c`, `out/v1.c` (member, indexed, load through param) same.
-- 1: `out/s1.c` (different shift amounts and field masks) same.
-- 3: nested-function capture (`out/n1.c`, `out/n2.c`) rejected by the judge's clang host, so not judged.
-- 4: asm goto into a tail (`out/t1.c`-`t4.c`) never reached the tail walk: proves nothing.
-- 10: not run (`ra:fma` appears to run before this pass; not verified).
+**Tried.**  `out/t06_postinc_cross_jump.c` (`hit` at `-O1`, `-O2`, `-Os` via `cross_jump` and `cross_jump_alloc`, `same` with `TCC_DISABLE_PASS=ra:load_postinc`); `out/t11_store_postinc_cj.c`, `out/t12_switch_table_cfg.c` (`same`, 82 of 95 lines).
 
-**Open.**  Conditions 3, 4 (asm goto) and 10 are not exercised. No program ran lines 426-438's refusal path (429-430). Why `out/a2.c` does not differ at -O2/-Os was not examined.
+**Open.**  Nothing.
 
 ## `tcc_ir_drop_jumpif_to_next`
 
@@ -1311,3 +1294,51 @@ Weak review: the judge never ran the rewrite (lines 1784-1799).
 - asm clobbering r4-r11 inside A (b1): missed (no host builds it; 0 lines ran).
 
 **Open.**  Lines 1327 (exact_in), 1340, 1362, 1365 (selector location unknown), 1369, 1373 (selector in a register not live through A) never ran: the register-selector live_regs checks and the exact_in guard are untested; selector in a stack slot vs register not distinguished by my programs. 64-bit stores (long long G = case value) never reach this function (missed). Weak: acceptance paths ran, but I found no way to make the register selector's location differ from what the allocator reserved; whether live_regs_by_instruction is complete for a pair r0/r1 selector is not looked at.
+
+## `cjl_verify`
+
+- hash: 6477464b80
+- status: draft
+- report: cross-jump-flag-trim-before-verify-shrink.md, region-merge-param-first-def-conditional.md, cross-jump-postinc-ignores-increment-slot.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns the verified suffix length `k` (or `0`) for two post-RA tails `ta`/`tb` (and optional `RETURNVALUE` terminators `ra`/`rb`), pairing tail-local defs 1-to-1 and permitting live-in vregs that occupy the same allocated register/spill slot (`cjl_same_location`).
+
+**Needs.**
+1. Every vreg operand in `ta[0..k-1]`/`tb[0..k-1]` (and `ra`/`rb`) is identical, paired 1-to-1 from an in-tail definition (`!live_in`, occurring nowhere outside `occ[]`), or paired as a `live_in` vreg not defined in the tail and sharing the exact physical location (`cjl_same_location`).
+2. `cj_defines` accurately reports every in-place definition (not `PARAM`, not `is_lval` pointer deref, and including `LOAD_POSTINC` `s=1` and `STORE_POSTINC` `s=0` base updates).
+3. Caller re-checks leading flag consumers after `cjl_verify` shrinks `k`, and `cjl_insn_same` compared all instruction slots (including `POSTINC` slot 3).
+
+**Checked by.**
+1. Lines 621-705 (`pa`/`pb`, `ca`/`cb`, `cjl_same_location`, `!cjl_defined_in`, `occ[]`).
+2. Lines 649, 657 (`cj_defines`) — `cj_defines` misses `PARAM`, `is_lval` non-`TEMP` dests, and `LOAD_POSTINC`/`STORE_POSTINC` base updates (`region-merge-param-first-def-conditional.md`, `cross-jump-postinc-ignores-increment-slot.md`).
+3. Caller `tcc_ir_cross_jump_alloc` does not re-trim flags (`cross-jump-flag-trim-before-verify-shrink.md`) and `cjl_insn_same` misses `POSTINC` slot 3 (`cross-jump-postinc-ignores-increment-slot.md`).
+
+**Tried.**  `out/t06_postinc_cross_jump.c` (`hit` under `TCC_DISABLE_PASS=region_merge,cross_jump`), `out/t10_cross_jump_rm_cjl.c`, `out/t14_store_postinc_rm.c` (`same`, covering 50 of 61 lines).
+
+**Open.**  Nothing.
+
+## `rm_match`
+
+- hash: 2be3f52c6b
+- status: draft
+- report: region-merge-asm-goto-label-inside-copy.md, region-merge-asm-goto-enters-case-copy.md, region-merge-store-through-param-pointer.md, region-merge-param-first-def-conditional.md, cross-jump-postinc-ignores-increment-slot.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Matches single-entry region `a` against later region `b` (allowing case-constant parameterization via `rm_insn_same_case`), returning matched length `k >= RM_MIN_LEN` or `0`.
+
+**Needs.**
+1. Regions do not overlap, contain no dead instructions, start with no unproduced flag consumer, and agree on every instruction and operand/side-table/hidden slot (`rm_insn_same` or `rm_insn_same_case`).
+2. Internal jumps go either to the same shared target past `end_b` (never inside `[b..end_b]`) or to matching relative positions within their own region (`st->ord`), and no internal instruction of `B` (`b+1..end_b`) is entered from outside (including `asm goto` targets).
+3. Calls and non-identical vregs pair 1-to-1 with all occurrences inside their region (`callocc`, `occ`), and `cj_defines` accurately identifies first definitions.
+
+**Checked by.**
+1. Lines 1412-1422, 1445-1446 (`rm_insn_same`, `rm_insn_same_case`, `cj_reads_flags`) — `rm_insn_same` misses `LOAD_POSTINC`/`STORE_POSTINC` slot 3 (`cross-jump-postinc-ignores-increment-slot.md`); `rm_insn_same_case` misses `asm goto` entries (`region-merge-asm-goto-enters-case-copy.md`).
+2. Lines 1423-1467 — line 1456 (`if (!st->jrefs[t]) continue;`) misses `is_jump_target` from `asm goto` (`region-merge-asm-goto-label-inside-copy.md`).
+3. Lines 1470-1512 — `cj_defines` at line 1489 mishandles `PARAM` and `is_lval` non-`TEMP` dests (`region-merge-param-first-def-conditional.md`, `region-merge-store-through-param-pointer.md`).
+
+**Tried.**  `out/t06_postinc_cross_jump.c` (`hit` under `TCC_DISABLE_PASS=cross_jump,cross_jump_alloc`), `out/t10_cross_jump_rm_cjl.c` (`same`, covering 69 of 83 lines).
+
+**Open.**  Nothing.

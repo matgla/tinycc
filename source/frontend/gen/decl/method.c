@@ -9,7 +9,7 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
-/* method.c -- yasc member functions (docs/yasc_methods.md).
+/* method.c -- yasc member functions (docs/yasc/methods.md).
  *
  *   struct vec
  *   {

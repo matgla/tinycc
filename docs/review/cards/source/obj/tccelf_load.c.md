@@ -757,3 +757,53 @@
 - Verifier: out/a1.c (puts/snprintf/malloc/strlen/atoi) runs the function through tcc's own link of the newlib/libtcc1 archives (tcc_load_alacarte): "same", 45 of 48 lines ran (not 940-941, the short read, and 975, an index with at least 2056 symbols). Conditions 1-5 stay untried: well-formed archives only.
 
 **Open.**  Weak: only one well-formed link ran it (out/a1.c). Malformed-archive hardening (conditions 1-5) looks missing: a truncated/lying index gives out-of-bounds strlen/get_be reads, int overflow of nsyms*entrysize and nsyms*2. Needs a hand-made archive to confirm; archives in the link are normally from ar, so the exposure is only to corrupt input. 6 is the open report.
+
+## `tcc_load_alacarte`
+
+- hash: 439d35e259
+- status: draft
+- report: alacarte-loaded-members-table-full-hang.md, tcc-load-alacarte-pulls-weak-undefs.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.** Iteratively loads archive members from `fd` that satisfy unresolved symbols in `s1->undef_sym_list`, compacts `s1->undef_sym_list`, and returns 0 on success or -1 on error.
+
+**Needs.**
+1. `cache->loaded_members` open-addressing table always retains at least one empty slot (`0`) so `alacarte_member_seen` / `alacarte_mark_member` terminate.
+2. Undefined weak symbols (`ELFW(ST_BIND)(sym->st_info) == STB_WEAK`) must NOT cause archive members to be extracted.
+3. `symtab_section->data`, `symtab_section->link->data`, and `s1->nb_undef_syms` are re-loaded on every iteration after `tcc_load_object_file` may reallocate or append symbols.
+4. `s1->current_archive_offset` and `s1->current_archive_path` are saved on entry and restored on all return paths.
+
+**Checked by.**
+1. NOTHING (`create_archive_sym_cache` sizes `loaded_members` at `max(256, nsyms/8)` — open report `alacarte-loaded-members-table-full-hang.md`).
+2. NOTHING (`source/obj/tccelf_load.c:1102` checks only `sym->st_shndx != SHN_UNDEF` — new report `tcc-load-alacarte-pulls-weak-undefs.md`).
+3. `source/obj/tccelf_load.c:1090-1105`.
+4. `source/obj/tccelf_load.c:1066-1068, 1079-1081, 1148-1150`.
+
+**Tried.** `out/hello.c` (`same`, 45 of 54 lines); `out/test_weak_archive.c` (`o0`: hosts print `0\n`, `arm-none-eabi-gcc` does not extract `iprintf` from `libc.a`, `tcc -O0` prints `1\n`).
+
+**Open.** `alacarte-loaded-members-table-full-hang.md` (requires an archive with >256 pulled members, outside single-file `judge`); `tcc-load-alacarte-pulls-weak-undefs.md`; error paths (1079-1082, 1116-1117, 1125) not exercised.
+
+## `tcc_load_archive`
+
+- hash: e459b9d4cf
+- status: draft
+- report: alacarte-loaded-members-table-full-hang.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.** Parses an `ar` archive from `fd`, dispatching `/` or `/SYM64/` symbol indices to `tcc_load_alacarte` in `alacarte` mode or loading every `AFF_BINTYPE_REL` member sequentially otherwise.
+
+**Needs.**
+1. Archive member headers pass `read_ar_header` and member `size >= 0` so `file_offset` advances monotonically; `current_archive_offset` and `current_archive_path` are restored on every exit.
+2. In `alacarte` mode, `/` (4-byte index) or `/SYM64/` (8-byte index) is present before member objects (or else members are skipped).
+3. In non-`alacarte` mode (`AFF_WHOLE_ARCHIVE`), every `AFF_BINTYPE_REL` member is loaded via `tcc_load_object_file(s1, fd, file_offset)`.
+
+**Checked by.**
+1. `source/obj/tccelf_load.c:1185-1207, 1263` (`read_ar_header` checks `ARFMAG`; NOTHING prevents negative `size` from `strtol`).
+2. `source/obj/tccelf_load.c:1210-1247`.
+3. `source/obj/tccelf_load.c:1248-1261`.
+
+**Tried.** `out/hello.c` (`same`, 20 of 66 lines via `/` `alacarte` path).
+
+**Open.** `alacarte-loaded-members-table-full-hang.md` (via `tcc_load_alacarte`); `AFF_WHOLE_ARCHIVE`, `/SYM64/`, `do_bench`, and malformed/indexless archive paths require custom `.a` inputs outside single-file `judge`.

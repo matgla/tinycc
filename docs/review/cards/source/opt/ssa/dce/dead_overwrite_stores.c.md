@@ -82,3 +82,30 @@
 - out/p5.c, p6.c: loads through `int *p=a+1`, `p[i]` with constant and loop indices, char/short/int/long long/double. Missed (0 and 10 of 46). In the IR the LOAD_INDEXED base was a StackLoc address (tag STACKOFF), not a TEMP, so it exits at INT_MIN before line 106.
 
 **Open.**  Weak: the code hardly ran. Lines 106-113 (a resolved LOAD_INDEXED: base a TEMP LEA, immediate index, scale 0) were never reached by any of 6 programs, so conditions 2 and 3 are unexercised. The postinc gap (4) is latent only if a later change runs SSA DCE after regalloc_post, or a TIR file feeds LOAD_POSTINC in. Not tried.
+
+## `sl_resolve_store_offset`
+
+- hash: ac63d87d9a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Resolves a `TCCIR_OP_STORE` or `TCCIR_OP_STORE_INDEXED` instruction's destination to a canonical `(out_base, out_off, out_width)` stack location, returning `1` when resolved and `0` (setting `*out_unknown = 1` for unknown store targets) otherwise.
+
+**Needs.**
+1. Only `TCCIR_OP_STORE` and `TCCIR_OP_STORE_INDEXED` are resolved (`1`), and for `STORE` the destination must be a memory write (`dest.is_lval`) and not an `llocal` spill slot.
+2. Distinct underlying stack objects (`StackLoc` vs `&VAR` vs `&PARAM` vs another `PARAM`) must never be assigned the same `(out_base, out_off)` pair.
+3. `*out_width` must equal the exact number of bytes written by the instruction (`sl_store_byte_width` must account for `is_complex` and `STRUCT`, and take width from `src1` for `STORE_INDEXED` and `dest` for `STORE`), and must match `sl_resolve_load_offset` / `dce_dead_overwrite_stores`'s read-overlap checks.
+4. For `STORE_INDEXED` and `*T` (`IROP_TAG_VREG` `TEMP`), `ssa_opt_indirect_stack_offset_ex` / `ssa_opt_resolve_lea_stackloc_ex` must resolve a single-def constant-offset frame address and return the same `(bv, eff)` convention.
+
+**Checked by.**
+1. Lines 30 (`STORE_INDEXED`), 50 (`q->op != TCCIR_OP_STORE`), 53 (`dest.is_lval && ... && !irop_is_llocal`), 67 (`dest.is_lval`).
+2. Lines 44, 78 set `*out_base = bv` from `ssa_opt_*_ex`; `VAR` in `STACKOFF` is excluded at line 55 (`!= TCCIR_VREG_TYPE_VAR`). NOTHING excludes `TCCIR_VREG_TYPE_PARAM` at line 55 or sets `*out_base = dv` when `dest` is `IROP_TAG_STACKOFF` for a `PARAM` (leaves `*out_base = -1` with `irop_get_stack_offset(dest)`), nor stops `ssa_opt_resolve_lea_stackloc_ex` (`stack_resolve.c:39`) from reading `u.s.aux_data` when `LEA` takes an `IROP_BTYPE_STRUCT` `VREG`.
+3. Line 39 uses `src1` `btype` for `STORE_INDEXED`, lines 56 and 73 use `dest` `btype` for `STORE`, and `w == 0` sets `*out_unknown = 1` and returns `0`. NOTHING checks `is_complex` in `sl_resolve_store_offset` or `sl_store_byte_width` (`dce_common.c:44-55`), which would report half the byte width for a `_Complex` store if one reached `ssa:dce`.
+4. `stack_resolve.c:22-98,173-229` checks `vi->def_instr >= 0 && vi->def_count <= 1`, `scale == 0`, immediate index.
+
+**Tried.**
+`t01`, `t05`, `t09` (`_Complex float/int/double` overwrites; note `t05` hit `o0` on `f_cshort` due to known open bug `complex-narrow-int-argument-size-differs-caller-callee.md`), `t02`, `t06`, `t10`, `t24_fixed` (register/stack/struct `PARAM` writes), `t12`, `t18`, `t21` (`STORE_INDEXED` with `StackLoc`, `&VAR`, and runtime index), `t30` (`struct` width 0): 32/51 lines covered (`t21`) plus 88-89 (`t12`), all `same` except the known `f_cshort` ABI bug. Frontend/SRA scalarized `_Complex` stores before `ssa:dce` and promoted/typed `PARAM` stores as `IROP_TAG_VREG` rather than `IROP_TAG_STACKOFF`.
+
+**Open.**  Latent `is_complex` half-width and `PARAM`-`STACKOFF` base-`-1` collision paths could not be triggered in `ssa:dce` from C; lines 34-35 (`STORE_INDEXED` unknown `eff` from `ssa_opt_indirect_stack_offset_ex` when `T` is not `STACKOFF`, actually covered in `t18` via `idx_runtime`), 41-42 (`STORE_INDEXED` `w == 0`), 51 (caller only passes `STORE`/`STORE_INDEXED`), and 58-59 (`STACKOFF` `w == 0`) were not hit together in one run.

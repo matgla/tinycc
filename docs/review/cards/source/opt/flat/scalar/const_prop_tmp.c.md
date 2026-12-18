@@ -435,10 +435,10 @@
 
 ## `cpt_track_tmp_def`
 
-- hash: f390c91ebf
+- hash: b32b6d5c92
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Antigravity, 2026-12-18 (updated from Sonnet 5.5)
 - kind: fact
 
 **Says.**  Records or invalidates the constant of a TEMP defined at instruction i.
@@ -448,10 +448,7 @@
 3. recorded value survives the dest width.
 4. FTOF conversions convert bits.
 
-**Checked by.**  1. line 539.
-2. lines 499-501.
-3. line 508.
-4. lines 514-534.
+**Checked by.**  1. `const_prop_tmp.c`: redefinition invalidation; 2. `!dest.is_lval` check (non-lval `STORE` to a `TEMP` dest defines it, `STORE` with `dest.is_lval` is excluded); 3. `cpt_const_survives_operand`; 4. `TCCIR_OP_CVT_FTOF` branch.
 
 **Tried.**  a2.c g8 float/double agreed.
 
@@ -525,3 +522,25 @@
 - out/b1.c identity folds (x|0, x+0, x>>0 narrow, 64-bit, short), div/mod/shift consts, float<->double CVT_FTOF: same.
 
 **Open.**  Weak: the code ran (53-55 of 59 lines) but only ~7 programs. Not tried: LOAD/STORE_POSTINC updating a tracked pointer VAR (IR_HZ_UPDATES_SRC is excluded from boundaries), VARs escaping other than via LEA (nested functions, setjmp), ir_opt_const_binop internals, SSA entry (ssa:const_prop_tmp). Computed-goto path left to the open report.
+
+## `tcc_ir_opt_const_prop_tmp`
+
+- hash: 32fc1a41a1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Pass entry wrapper that returns 0 if `"const_prop_tmp"` is disabled and otherwise runs `tcc_ir_opt_const_prop_tmp_core(ir)` under `TCC_PASS_TIMED`.
+
+**Needs.**
+1. None beyond the types (`ir` non-NULL when not disabled).
+
+**Checked by.**
+1. `tcc_ir_opt_const_prop_tmp:660-663` (trivial pass-gating and timing wrapper; callers in `pipeline_table.c` pass non-NULL `ir`; note `const-prop-tmp-ignores-computed-goto-label.md` is on `tcc_ir_opt_const_prop_tmp_core` / helpers).
+
+**Tried.**
+- Trivial (4/4 lines covered in all runs, e.g. `out/t01_vt_store.c`).
+
+**Open.**
+- Nothing.

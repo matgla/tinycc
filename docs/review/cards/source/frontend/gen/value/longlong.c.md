@@ -319,3 +319,36 @@ not guarded. `ssa:fold` path seen only with sccp and known_bits disabled.
 - out/c1.c: static initialisers, dead branches, sizeof, register const divisor, switch/loop/array contexts: same (line 559, d==0, unreachable on valid code).
 
 **Open.**  -Os path (line 553) not run (judge has no -Os level). Line 559 (d == 0) not reachable with a valid program. 64-bit divisors with the signed type go through other functions; not reviewed. No bug found: weak only on what random divisors can't prove (reciprocal correctness rests on reading against libdivide plus ~210 divisors).
+
+## `detect_ll_ext_provenance`
+
+- hash: 6291f2f6c5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns `1` if `vr` is a single-definition `TEMP` produced directly by a 32->64 `TCCIR_OP_ZEXT`, `2` if produced directly by `OR(SHL(SAR(low, 31), 32), low)` on a 32-bit `low`, or `0` otherwise, writing the 32-bit source vreg to `*out_low_vr`.
+
+**Needs.**
+1. `vr` must be a valid single-definition `TEMP` vreg so its single textual def reaches `try_emit_widening_mul64` along all paths.
+2. In the `ZEXT` path, `s1` must be a 32-bit value in a vreg (not 64-bit, not `is_lval`/memory dereference, not a `VAR`/`PARAM` modified before `*`).
+3. In the `OR` path, `or_s1`, `or_s2`, `shl_s1`, and `sar_s1` must be 32-bit (for `low`/`sar_s1`) vreg values (not `is_lval`/memory dereferences), and `shifted_vr`, `high_vr`, and `low_vr` must keep their values from `sar_def` through `def` to `*` (`single_def` `TEMP` or provably unmodified).
+4. `SHL` must shift by literal `32` and `SAR` by literal `31` of the exact `low_vr` operand.
+5. Group agreement with caller `try_emit_widening_mul64` (`longlong.c:440-494`): replacing `(p1, p2)` with `UMULL`/`SMULL` on `(low1, low2)` must preserve both the 64-bit product bits and the C expression's signedness `t`.
+
+**Checked by.**
+1. `longlong.c:350-354` checks `ir`, `vr >= 0`, `TCCIR_VREG_TYPE_TEMP`, and `tcc_ir_vreg_has_single_def(ir, vr)`.
+2. `longlong.c:370-374` checks `!irop_is_64bit(s1)` and `s_vr >= 0`; NOTHING checks `!s1.is_lval` or that `s_vr` is not a `VAR`/`PARAM` modified before `*` (protected in practice because `gen_cast` calls `gv(RC_INT)` first and `*` operands are unsequenced in valid C).
+3. `longlong.c:383-427` checks `vreg >= 0`, `!irop_is_64bit`, `sar_src_vr == low_vr`; NOTHING checks `!is_lval` on `or_s1`/`or_s2`/`sar_s1` or `single_def`/`TEMP` on `shifted_vr`/`high_vr`/`low_vr`.
+4. `longlong.c:398-402, 413-417` check immediate `32` and `31`, and `sar_src_vr == low_vr` (`line 423`).
+5. `try_emit_widening_mul64` (`longlong.c:473-492`) sets `vtop->type.t = dest_t` (`VT_LLONG | VT_UNSIGNED` for `ZEXT`, `VT_LLONG` for `OR`) and ignores `t` (`(void)t;`), which disagrees with `t` on `(int64_t)(uint64_t)a * (int64_t)(uint64_t)b`; however, caller `op.c:1363` immediately overwrites `vtop->type.t = t`.
+
+**Tried.**
+- `out/p01_mul64_sign.c` (`(int64_t)(uint64_t)a * (int64_t)(uint64_t)b > -1LL` / `/ -2LL`, `(uint64_t)(int64_t)a * (uint64_t)(int64_t)b > 100ULL` / `>> 1`): `same`.
+- `out/p02_mul64_cov.c` (`32x32`, `16x8`, mixed `u*s`, `?:` phi, `*p * *q`): `same`.
+- `out/p07_mul64_edges.c` (signed `int8_t`/`int16_t` widened to `uint64_t`, bitfields, `_BitInt(5)`, `(x = a+3) * (y = b+4)`): `same` (`55/70` lines covered).
+- `out/p13_mul64_or_mismatch.c` (non-matching `SHL`/`SAR` `OR` patterns): `same`.
+
+**Open.**
+Nothing open; `irop_is_64bit(s1)` in `ZEXT` and `irop_is_64bit` / `sar_src_vr` mismatches are defensive guards not triggered by valid C `gen_cast` sequences.

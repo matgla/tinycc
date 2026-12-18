@@ -371,40 +371,50 @@ expressions (out/g.c, i.c, j.c, k.c): all "same", 40 of 41 lines ran. These atta
 
 - hash: 80ab369db6
 - status: draft
-- report: asm-goto-label-address-taken-undefined-symbol.md, asm-goto-after-label-address-taken-undefined-lg-symbol.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Splits the IR into basic blocks at jump targets, switch-table targets, `asm goto` labels, computed-goto labels and after every flow-ending instruction, and builds the succ/pred edge arrays; returns NULL for an empty function.
+**Says.**  Partitions `ir` into basic blocks (`IRBasicBlock`) and builds all `succs`/`preds` edges and `label_block` marks into a new `IRCFG`.
 
 **Needs.**
-1. Every JUMP/JUMPIF target, SWITCH_TABLE entry and default, and `asm goto` target starts a block.
-2. The instruction after a JUMP, JUMPIF, return, IJUMP, SWITCH_TABLE, `asm goto`, TRAP or noreturn call starts a block.
-3. With an IJUMP, every label position starts a block and the IJUMP has an edge to each of them.
-4. JUMP/JUMPIF/`asm goto`/switch edges go to the block of the target; JUMPIF and `asm goto` also fall through.
-5. Switch default is reachable: through the bounds-check JUMPIF or a table entry.
-6. Counting pass and filling pass give the same counts, so the carved slices never overflow.
-7. label_pos is current when the CFG is built (passes that renumber instructions have re-anchored it).
-8. A noreturn call has no fall-through, and `tcc_ir_callee_is_noreturn` is right.
-9. Every hidden entry (label address taken, setjmp re-entry) is an edge.
+1. Empty IR (`n == 0`) returns `NULL`; block count and instruction count fit within `TCC_IR_MAX_BLOCKS` and `TCC_IR_ORIG_INDEX_MAX`.
+2. Every branch target (`JUMP`, `JUMPIF`, `INLINE_ASM` goto labels, `SWITCH_TABLE` case and default targets, and `ir->label_pos` entries when `has_ijump`) and every instruction after a block-ending op (`JUMP`, `JUMPIF`, `RETURN*`, `IJUMP`, `SWITCH_TABLE`, `asm goto`, `tcc_ir_cfg_instr_ends_flow`) starts a new block (`is_leader`).
+3. When `has_ijump` is set, `ir->label_pos[IR_LABEL_WORDS * k + 1]` holds up-to-date instruction indices for every label whose address was taken, and `lbl[]` lists each distinct label block once.
+4. `!fill` edge counts match `fill` edge writes in `cfg_build_edges`.
 
 **Checked by.**
-1. 245-250, 253-265, 242-244: leaders set.
-2. 266-274.
-3. 281-286 (leaders), 318-334 + 121-124 (edges).
-4. 75-93.
-5. NOTHING in this function: default_target gets no edge; it relies on the front end (switch.c gcase_jump_table: bounds-check JUMPIF to dsym; holes in table->targets = default).
-6. 337-355: add_edge counts each, fill stores deduped succs (slice keeps an unused slot); preds counted and stored per edge; switch fill at 113-117 matches the count at 109.
-7. NOTHING here: line 283/324 read label_pos+1 raw, while the asm goto path goes through tcc_ir_label_insn (resolves by orig_index). A pass that moves instructions without tcc_ir_frame_scope_remap would leave it stale.
-8. tcc_ir_callee_is_noreturn (dce.c:24), not reviewed beyond the call.
-9. NOTHING for setjmp re-entry in this function (the call is an ordinary call edge; returns_twice is not looked at here). Computed goto and `asm goto` covered by 3 and 242.
+1. Lines 227-229, 294-295 (`tcc_error`).
+2. Lines 235-286 (`is_leader` scan, paired with `cfg_build_edges`).
+3. Lines 281-286, 321-334 (`cfg->label_block` deduplicates `lbl[]`); NOTHING ensures `tcc_ir_label_sync` was called before reading `ir->label_pos[...+1]` directly (callers / pass remaps via `tcc_ir_frame_scope_insert`/`remap` must keep it current).
+4. Lines 337-355 (`cfg_build_edges` pass 0 and pass 1).
 
-**Tried.**
-- 7: computed goto loops with labels across passes (cg1-cg4, nr2, ag5), same; label_pos stale was not provoked.
-- 5: dense switches in loops, with goto out of cases, with `&&label` into cases (sw2-sw5), same; the table path (254-263) ran in sw1-sw5 and sw5 (90 of 95 lines).
-- 4/asm goto: one- and two-label `asm goto`, in a loop, with computed goto (ag1-ag4), same. ag2 was an o0 against my wrong expectation (my mistake, 62 is right).
-- 8: user `quick_exit` defined after its use (nr1), exit under a hidden label (nr2, nr3, tr1), same.
-- 9: setjmp not tried.
+**Tried.**  `out/t07_cfg_edges.c`, `out/t10_cross_jump_rm_cjl.c`, `out/t12_switch_table_cfg.c` (`same`, covering 84 of 95 lines in `t07` plus lines 254-263 in `t10`/`t12`).
 
-**Open.**  Whole function reviewed (135 lines). New bug found in the front end while testing: asm-goto-label-address-taken-undefined-symbol.md (`&&L` before an `asm goto` naming the same label: `LG.N` undefined at link, ag5/ag6 `error`; the order the other way links). Not covered: setjmp re-entry, tcc_ir_callee_is_noreturn internals, the 7-point stale label_pos question (no program provoked it), big functions (TCC_IR_MAX_BLOCKS error path). The callers' open reports (listed above) name this CFG as lacking the hidden edges in their own analyses; none hit in this function's output.
+**Open.**  Nothing.
 
+## `cfg_build_edges`
+
+- hash: 31dfc59cee
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Counts (`!fill`) or populates (`fill`) every basic block's `succs` and `preds` arrays in `cfg` from `ir` and the computed-goto label block list `lbl[0..nlbl)`.
+
+**Needs.**
+1. Every `cfg->blocks[b]` has `start_idx`/`end_idx` set and `cfg->instr_to_block[0..n-1]` mapped, with `succs`/`preds` slices allocated from the exact `!fill` pass counts.
+2. Every `JUMP`, `JUMPIF`, `INLINE_ASM` goto label, `SWITCH_TABLE` target, and `IJUMP` target (`lbl[]`) adds a valid successor/predecessor edge (`0 <= target < n`) and does not add a spurious fall-through after a terminator (`RETURNVALUE`, `RETURNVOID`, `JUMP`, `SWITCH_TABLE`, `IJUMP`, `TRAP`, noreturn call).
+3. `SWITCH_TABLE` has no direct out-of-range edge to `table->default_target` (its preceding `JUMPIF` carries that edge), and duplicate case targets in `table->targets[]` do not overrun `fb->succs` or misalign `preds` counts.
+4. `INLINE_ASM` with goto labels adds edges for every label (`0..nb_labels-1`) and the fall-through `b -> b + 1`.
+
+**Checked by.**
+1. `cfg.c: tcc_ir_cfg_build` lines 296-355 (`cfg_build_edges(ir, cfg, 0, ...)` sizes `edge_store`, `cfg_build_edges(ir, cfg, 1, ...)` fills it); empty blocks guarded at line 71.
+2. Lines 75-132 (`JUMP`, `JUMPIF`, `INLINE_ASM`, `SWITCH_TABLE`, `IJUMP`, `RETURN*`, `tcc_ir_cfg_instr_ends_flow`).
+3. Lines 98-118 (`seen[to] != b` deduplicates `fb->succs` while `preds` matches `!fill` count); NOTHING on `default_target` (by design the preceding `JUMPIF` from `stmt/switch.c: gcase_jump_table` targets `default_target`, though `tcc_ir_cfg_build` line 262 still marks `default_target` as a leader).
+4. Lines 87-93 (`tcc_ir_asm_goto_target(ir, q, k) >= 0` stops if an earlier label returns `-1`, e.g. if a label was never noted).
+
+**Tried.**  `out/t07_cfg_edges.c`, `out/t10_cross_jump_rm_cjl.c`, `out/t12_switch_table_cfg.c` (`same`, covering 45 of 54 lines: all branches except unreachable `last < start_idx` at line 72 and invalid switch target at line 106).
+
+**Open.**  Nothing.

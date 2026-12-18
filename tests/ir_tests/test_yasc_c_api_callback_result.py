@@ -1,4 +1,4 @@
-"""`c_api(T)` on a function pointer's result (docs/yasc_c_api.md).
+"""`c_api(T)` on a function pointer's result (docs/yasc/c_api.md).
 
     int create(const void *?@(view, c_api(void *)) (*start)(inout void *?arg), inout void *?arg);
 

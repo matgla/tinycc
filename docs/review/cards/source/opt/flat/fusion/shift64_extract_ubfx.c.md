@@ -75,3 +75,21 @@
 **Tried.**  Nothing is NOTHING. Ran out/a.c (masks 0x7FFFFFFF, 0xFFFFFFFF, 0x1, 0xFF, 0x80000000, 0x5, 0x7FF, 0xFFFFFFFE, 0x3FFFFFFF, 0xFFFFF with shifts 32..63): judge "same", 4 of 4 lines ran.
 
 **Open.**  Weak: a 6-line pure function with no state. Whether the caller's rewrite (lines after 140) is sound was not reviewed.
+
+## `u64x_ubfx_params`
+
+- hash: f843549da3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Decodes `(lsb, width)` from a `UBFX` immediate parameter word when `UBFX_HI_HALF` is clear and `width > 0`, returning 0 otherwise.
+
+**Needs.**  none beyond the types (`param` encodes `lsb | (width << 5)`; returning 0 safely skips `shift64_extract_ubfx`).
+
+**Checked by.**  `shift64_extract_ubfx.c:55-62` (trivial bitfield-param getter).
+
+**Tried.**  none (trivial).
+
+**Open.**  none

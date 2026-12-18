@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -20,6 +30,9 @@
 #define UNROLL_MAX_TOTAL_INSNS 128
 /* A body that loads or stores is capped by what survives constant folding of
  * the unrolled copies (unroll_residual_insns), and by a raw ceiling. */
+/* Loops whose unrolled copies do not fold away (residual > 0 without const
+ * table reads) are capped tighter once early SSA shrinks raw bodies. */
+#define UNROLL_MAX_RESIDUAL_INSNS 48
 #define UNROLL_MAX_TOTAL_MEM_INSNS 96
 #define UNROLL_MAX_RAW_MEM_INSNS 256
 /* A loop nested in another (IRLoop.depth > 1) unrolls only when this small. */

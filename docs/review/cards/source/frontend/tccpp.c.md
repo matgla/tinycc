@@ -2314,23 +2314,23 @@ none
 
 - hash: 12a331cf47
 - status: draft
-- report: predef-dsp-ignores-mcpu.md, predef-arm-feature-dsp-ignores-mcpu.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: predef-arm-feature-dsp-ignores-mcpu.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns 1 if the -march string (or NULL) gives the DSP extension, for the __ARM_FEATURE_DSP/SIMD32 predefines.
+**Says.** Returns 1 if `march` is NULL, contains a `+dsp` extension, or starts with `armv7e-m`, `armv8-m.main`, or `armv8.1-m.main`, and 0 otherwise.
 
-**Needs.**  1. march NULL means the default armv8-m.main (DSP) — only true if -mcpu is also absent.
-2. `+dsp` token scanned as a whole extension name, as the backend does.
-3. Base arch names agree with thop_feats_from_march (prefix vs exact).
+**Needs.**
+1. When `-march` is NULL and `-mcpu` is given, `-mcpu`'s resolved architecture must decide DSP support rather than returning 1 unconditionally.
+2. When `march` is non-NULL, `+dsp` and the Mainline base profiles return 1, matching `thumb.c:thop_feats_from_march`.
 
-**Checked by.**  1. NOTHING: `if (!march) return 1` ignores s1->mcpu_str; arm_target_init derives the arch from -mcpu when -march is absent.
-2. line 9280 (`p[4]` is read only after "dsp" matched, so in bounds; end or '+').
-3. line 9282-9283 prefix match is looser than the backend's exact match, but the backend rejects unknown names (tcc_error), so no visible difference.
+**Checked by.**
+1. NOTHING — already reported in `docs/bugs/predef-arm-feature-dsp-ignores-mcpu.md` (`tcc_predefs_base` passes `s1->march_str` without consulting `s1->mcpu_str`).
+2. Checked at `tccpp.c:9301-9305` (mirrors `thumb.c:thop_feats_from_march`, which has no `+nodsp` extension either).
 
-**Tried.**  -mcpu=cortex-m3 with #pragma comment(option): out/mcpu_dsp.c, verdict o0 (tcc prints 1 1, hosts 0 0). Reported as predef-dsp-ignores-mcpu.md. Verifier: out/pp1.c ran it with no -march (lines 9279-9283 not run); the bug was confirmed with `armv8m-tcc -mcpu=cortex-m3 -dM -E` against arm-none-eabi-gcc (the x86 hosts of the judge never define the ARM macros).
+**Tried.** `out/march_dsp.c` and `out/march_nodsp.c` (`same`, 3/8 lines ran; `#pragma comment(option, "-march=...")` runs after `tcc_predefs_base`, and `DIR/judge` does not pass `-march` on the CLI).
 
-**Open.**  -mcpu=cortex-m4+... / -march conflict warning case (march wins) not run; `+nodsp` is ignored by both.
+**Open.** Nothing beyond `predef-arm-feature-dsp-ignores-mcpu.md`.
 
 ## `preprocess_start`
 
@@ -5135,3 +5135,383 @@ none beyond the types
 - Not tried: the option-pragma case in 8; a predefined name that is also a builtin keyword (kw path skips tcc_predef_try_materialize); MACRO_SYS decided by the file where the name is first interned.
 
 **Open.**  Weak: the function is small and fully covered (24 of 24 lines), but the programs mostly exercise the plain paths. The second-order cases listed under Tried (option change after interning, builtin-keyword-named predefines, MACRO_SYS by first-interning file) are not reviewed. The #if 0 asm block (1408-1434) is dead.
+
+## `parse_comment`
+
+- hash: 05fa1d7d8d
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans from the `*` of `/*` to the matching `*/`, updating `file->line_num` on newlines and line splices, and returns the pointer past `/`, or diagnoses an unterminated comment at EOF.
+
+**Needs.**
+1. Entry `p` points to the `*` immediately following `/` in `file`'s buffer, with `file->buf_end` sentinel `CH_EOB` (`'\\'`).
+2. Every `'\n'` inside the comment (and every `\\\n` / `\\\r\n` splice) increments `file->line_num` exactly once.
+3. A `/* ... */` comment spanning an I/O buffer boundary (`file->buf_end`), including `*` at `buf_end - 1` followed by `/` or `*` in the next buffer, refills via `handle_eob()` without skipping characters or falsely closing.
+4. Stray `\` characters inside the comment (not followed by `\n`, `\r\n`, or `CH_EOF`) do not trigger errors or lose a subsequent `*/`.
+5. Reaching `CH_EOF` inside the comment stops via `lex_error_stuck` rather than reading past `buf_end` or returning normally.
+
+**Checked by.**
+1. `tccpp.c:2188-2190` (`preprocess_skip`) and `tccpp.c:7036-7040` (`next_nomacro_raw`) only call `parse_comment(p)` when `*p == '*'`; `libtcc.c:2361` and `tccpp.c:1681` plant `CH_EOB` at `*buf_end`.
+2. `tccpp.c:1862-1865`, `1872-1875`, `1894-1897` increment `file->line_num` on `'\n'`; `1869, 1889` call `handle_bs(&p)` (`1754-1761`) -> `ninp()` (`1722-1749`) which increments `file->line_num` on `\\\n` and `\\\r\n`.
+3. `tccpp.c:1856-1860` sets `p = file->buf_end; c = '\\';` when `p + 1 >= file->buf_end`, entering `1869` `handle_bs(&p)` -> `handle_eob()`; `1886-1889` reads `CH_EOB` (`'\\'`) at `*++p` after `*` and likewise calls `handle_bs(&p)`, looping to `star:` at `1898-1900` if the next byte is `'*'`.
+4. `tccpp.c:1751, 1758` (`ninp()`) calls `handle_stray_noerror(0)` (`err = 0`), pushing back `'\\'` at `1745` so the next iteration (`1829`) steps past `'\\'` and `1888-1901` treats `'\\'` as non-`'/'`.
+5. `tccpp.c:1870-1871`, `1892-1893` call `lex_error_stuck("unexpected end of file in comment", 0)` on `CH_EOF`.
+
+**Tried.**
+- `out/t01_comment_skip.c` and `out/t26_pp_cov_extra.c` (42 of 46 lines of `parse_comment` ran, including `1874, 1878, 1889, 1900` for `\\\n\n`, `\\\n*`, `*\\`, and `*\\\n*`; `same` against hosts). Lines `1858-1859` (exact `/*` at `buf_end`) and `1871, 1893` (unterminated-comment abort) did not run.
+
+**Open.**
+- Lone `'\r'` (Mac CR without `'\n'`) inside a block comment does not increment `file->line_num` (`lone-cr-not-a-line-break.md`).
+
+## `preprocess_skip`
+
+- hash: 8c2c13b968
+- status: draft
+- report: pp-skip-slash-backslash-keeps-sol.md, pp-skipped-error-line-comment-not-lexed.md, pp-elifdef-elifndef-ignored.md, lone-cr-not-a-line-break.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Skips tokens in an untaken `#if`/`#elif`/`#else` branch up to its matching `#else`, `#elif`, or `#endif` (setting `file->buf_ptr` past the directive token and `tok` to that directive), updating `file->line_num` and respecting nested conditionals, comments, and string/char literals.
+
+**Needs.**
+1. Any non-whitespace preprocessing token before `#` on a logical line clears `start_of_line` so `#else`/`#elif`/`#endif`/`#if` later on that line is not treated as a directive.
+2. Comments (`/* ... */`, `// ...`) and string/character literals inside the skipped group are lexed before directive recognition so `#else`/`#endif` inside them do not end or nest the group, even after `#error`/`#warning`.
+3. Nested `#if`/`#ifdef`/`#ifndef` increment depth `a` and `#endif` decrements `a`; all matching `#else`/`#elif`/`#elifdef`/`#elifndef`/`#endif` at `a == 0` end skipping.
+4. Line splices (`\\\n`, `\\\r\n`) and lone `\r` update `file->line_num` and preserve `start_of_line` only when splicing at start-of-line.
+5. Reaching `CH_EOF` inside the skipped block reports an unterminated `#if` error (`#endif` expected).
+
+**Checked by.**
+1. NOTHING for `case '\\':` (`2167-2173`, stray `\` returns `'\\'` and `continue`s) and `case '/':` (`2183-2196`, `/` not followed by `*` or `/` `continue`s); both leave `start_of_line == 1` (`pp-skip-slash-backslash-keeps-sol.md`). Other tokens go through `break;` to `2229` (`start_of_line = 0`).
+2. NOTHING for `case '/':` when `in_warn_or_error` is set (`2184-2185` jumps to `_default`, `pp-skipped-error-line-comment-not-lexed.md`); normal lines call `parse_pp_string` (`2180`), `parse_comment` (`2190`), `parse_line_comment` (`2194`).
+3. `tccpp.c:2204-2209` handles `TOK_ELSE`/`TOK_ELIF`/`TOK_ENDIF`/`TOK_IF`/`TOK_IFDEF`/`TOK_IFNDEF`; NOTHING for C23 `#elifdef`/`#elifndef` (`pp-elifdef-elifndef-ignored.md`).
+4. `tccpp.c:2163-2165` (`'\n'`) and `2168` (`handle_bs`) count `\n` and `\\\n`; NOTHING for lone `'\r'` (`2160-2162` skips `'\r'`, `lone-cr-not-a-line-break.md`).
+5. `tccpp.c:2169-2170` calls `expect("#endif")` on `CH_EOF` (and `parse_comment`/`parse_pp_string` report EOF inside unclosed comments/strings).
+
+**Tried.**
+- `out/t03_preprocess_skip_slash.c` (`/ #else` in `#if 0`) and `out/t25_preprocess_skip_bs.c` (`\ #else` in `#if 0`) both judged `o0` (`host`: `1`, `tcc -O0`: `2`).
+- `out/t01_comment_skip.c` and `out/t02_preprocess_skip_sol.c` ran 60 of 65 lines of `preprocess_skip` (`same` on nested `#if`, strings, `/* \n */ #else`, and `int y = 0; /* \n */ #else`).
+
+**Open.**
+- Error recovery / abort lines `2170`, `2178` (`in_warn_or_error` quote), and ASM mode `2214-2215` were not run under `judge`.
+
+## `tok_get`
+
+- hash: 122df48991
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Decodes one token and its `CValue` payload (if any) from the `int` token stream `*pp` into `*t` and `cv`, advancing `*pp` past the token.
+
+**Needs.**
+1. Every `TOK_HAS_VALUE(t)` kind (`TOK_CCHAR` `0xc0` through `TOK_CUBITINT` `0xd6`) reads the exact number of `int` words written by `tok_str_add2` (`tccpp.c:2968-3131`).
+2. Unsigned 32-bit integer tokens (`TOK_CUINT`, and `TOK_CULONG` when `LONG_SIZE == 4`) zero-extend `(unsigned)*p++` into `cv->i`, while signed 32-bit tokens sign-extend `*p++`.
+3. String/number-spelling tokens (`TOK_STR`, `TOK_LSTR`, `TOK_PPNUM`, `TOK_PPSTR`) set `cv->str.size = *p++`, point `cv->str.data` into the stream, and advance `p` by `(size + sizeof(int) - 1) / sizeof(int)` words; callers must not retain `cv->str.data` past the stream's lifetime.
+4. `TOK_CLDOUBLE` and `TOK_CLDOUBLE_I` decode 2, 3, or 4 words matching `LDOUBLE_SIZE` (and widen `double -> long double` when `sizeof(long double) > LDOUBLE_SIZE`).
+
+**Checked by.**
+1. `tccpp.c:3179-3251` covers every enum in `tcc.h:3629-3656` (`TOK_CCHAR..TOK_CUBITINT`), matching `tok_str_add2` (`tccpp.c:2988-3129`) word for word (`TOK_LINENUM`, `TOK_PACK_REPLAY`, `TOK_CFLOAT_I`, `TOK_CDOUBLE_I`, `TOK_CLDOUBLE_I`, `TOK_CINT_I`, `TOK_CBITINT`, `TOK_CUBITINT` all present).
+2. `tccpp.c:3192-3197` casts `(unsigned)*p++` for `TOK_CUINT` and 32-bit `TOK_CULONG`; `3181-3191` assigns `*p++` for `TOK_CINT`/`TOK_CLONG`/`TOK_CCHAR`/`TOK_LCHAR`/`TOK_CINT_I`/`TOK_LINENUM`/`TOK_PACK_REPLAY`.
+3. `tccpp.c:3202-3209` matches `tccpp.c:3060-3074`; callers needing persistence copy `cv->str` (`handle_pragma_operator` at `8259-8260`).
+4. `tccpp.c:3222-3261` matches `tccpp.c:3089-3126` (`LDOUBLE_SIZE` 8, 12, 16 and cross-widening at `3230-3233`).
+
+**Tried.**
+- `out/t04_tok_get_types.c` ran all 33 of 33 lines of `tok_get` (int, uint, long, ulong, llong, ullong, char, wchar, float, double, ldouble, string, wide string in macro and inline-replay streams) with verdict `same`.
+
+**Open.**
+- `TOK_CINT_I` stores 1 word (`int`), matching `tok_str_add2`; truncation of wide imaginary integer literals (`5000000000LLi`) originates in `parse_number` (`imaginary-integer-constant-truncated-to-int.md`).
+
+## `parse_include`
+
+- hash: 6f0bfad01e
+- status: draft
+- report: pp-include-abspath-searches-incdirs.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Resolves and opens (or tests for `__has_include`/`__has_include_next`) a `#include`/`#include_next` header name, honoring include-guard/`#pragma once` caching and pushing the opened `BufferedFile` onto `include_stack` when `test == 0`.
+
+**Needs.**
+1. An absolute header name (`IS_ABSPATH(name)`) must be checked only directly at `i == 0` and must not fall back to searching the file's directory or `-I` / system include directories if opening `name` fails.
+2. `#include_next` / `__has_include_next` (`do_next != 0`) must start searching strictly after `file->include_next_index`, never revisiting earlier directories.
+3. The directory hash filter (`inc_dir_may_hold`) must retry all directories unfiltered (`filter = 0`) before reporting not-found when any directory was skipped.
+4. Cached includes (`search_cached_include`) skip re-opening only when `e->once` is set or `define_find(e->ifndef_macro)` is currently defined.
+5. For `test == 0`, opening a file must skip trailing directive tokens (`skip_to_eol(1)`), bound `include_stack` (`INCLUDE_STACK_SIZE`), propagate `file->sys` and `file->yasc_dir`, and record `target_deps` / debug `BINCL`.
+
+**Checked by.**
+1. NOTHING: `tccpp.c:3765-3771` tries `i == 0` for `IS_ABSPATH(name)`, and on `tcc_open < 0` the `for (;;)` loop advances to `i == 1` and `i >= 2`, concatenating `dir + "/" + name` (`pp-include-abspath-searches-incdirs.md`).
+2. `tccpp.c:3759-3764` starts `i` at `file->include_next_index` and increments before checking.
+3. `tccpp.c:3787-3793`, `3802-3806` sets `skipped = 1` when filtering and resets `filter = 0; i = first;` on reaching the end.
+4. `tccpp.c:3811-3822` checks `e && (define_find(e->ifndef_macro) || e->once)`.
+5. `tccpp.c:3756-3757`, `3835-3865` check `INCLUDE_STACK_SIZE`, set `include_next_index`, `file->sys`, `file->yasc_dir`, `target_deps`, `tcc_debug_bincl`.
+
+**Tried.**
+- `out/t05_include_abspath.c` (`__has_include("/stdio.h")`) judged `o0` (`host`: `0`, `tcc -O0`: `1`).
+- `out/t22_expr_has_cov.c` and `out/t26_pp_cov_extra.c` ran 52 of 68 lines of `parse_include` (`same`), covering `<...>`, `include_next`, not-found `__has_include` with `inc_dir_may_hold` fallback (`3787, 3791-3795`), and nonexistent abspath (`3770` via `t26`).
+
+**Open.**
+- `yasc_header_module` (`3798`), `pp_in_yasc_dir` (`3845-3849`), `pp_note_main_include` (`3820, 3827`), and `gen_deps` (`3854-3862`) did not run under `judge` (needs `-iyasc` / `-MD` / multi-file module).
+- When `test == 1` (`__has_include`) is reached from a macro expansion (`#define HI __has_include(<stdio.h>)`), `pp_header_name` (`3676`) reads `skip_spaces()` from `file->buf_ptr`, falling into the computed-name loop (`3694-3703`) where tokens inside `<...>` may be macro-expanded.
+
+## `embed_params`
+
+- hash: 4a194de6ba
+- status: draft
+- report: pp-has-embed-macro-params-use-next-nomacro.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Parses `#embed` (`end == TOK_LINEFEED`) or `__has_embed` (`end == ')'`) parameters into `ep` (`limit`, `prefix`, `suffix`, `if_empty`, `unsupported`), returning at `tok == end`.
+
+**Needs.**
+1. Parameter names, `::`, and the token following each parameter must be read from the active token stream (`macro_ptr` when `__has_embed` is produced by macro expansion, otherwise `file`).
+2. Standard parameter names (`limit`, `prefix`, `suffix`, `if_empty`, and `__name__` forms) require `'('` and balanced parentheses; `limit(...)` is evaluated via `expr_preprocess(s1, 1)` and must be `>= 0`.
+3. Unknown or `vendor::name` parameters reject `#embed` (`end == TOK_LINEFEED`) and mark `ep->unsupported = 1` for `__has_embed`, skipping an optional `(...)` balanced token sequence.
+4. Unexpected `TOK_LINEFEED` or `TOK_EOF` before `end` or inside `(...)` diagnoses missing `')'`.
+
+**Checked by.**
+1. NOTHING: `tccpp.c:3923, 3927, 3930, 3935, 3956, 3980` unconditionally call `next_nomacro()`, bypassing `macro_ptr` (`pp-has-embed-macro-params-use-next-nomacro.md`).
+2. `tccpp.c:3886-3905` (`embed_param_slot`), `3945-3955` (`expr_preprocess(s1, 1)` and `ep->limit < 0` check), `3960-3979` (balanced `(...)`).
+3. `tccpp.c:3924-3949` parses `vendor::name`, errors when `end == TOK_LINEFEED`, sets `ep->unsupported = 1` otherwise, and `continue`s if `tok != '('`.
+4. `tccpp.c:3918-3919`, `3965-3966` check `TOK_LINEFEED || TOK_EOF`.
+
+**Tried.**
+- `out/t14_embed_macro_file.c` (`#define M __has_embed(__FILE__ limit(1))`) judged `error` (`tcc -O0`: `'(' expected after #embed parameter 'limit'`, while `clang`/`gcc -std=c23 -pedantic` compile cleanly and print `1`).
+- `out/t15_embed_params_dup.c` ran 44 of 54 lines of `embed_params` (`limit`, `__limit__`, `prefix`, `suffix`, `if_empty`, nested `(...)`, `vendor::opt`, verdict `same`).
+- `out/t10_embed_params_cov.c` (`__has_embed(<stdio.h> ...)`): judged `o0` (`host`: `24`, `tcc -O0`: `31`) only because `embed_open` (`tccpp.c:3994`) intentionally searches `sysinclude_paths` for `<stdio.h>` whereas GCC/Clang do not search `/usr/include` for `#embed`; C23 leaves `#embed <...>` search paths implementation-defined.
+
+**Open.**
+- `#embed` directive (`end == TOK_LINEFEED`, line `3942`) is forbidden by `judge` (`rejected: forbidden: #embed` on `out/t06_embed_macro_param.c`).
+- Duplicate standard parameters (e.g. `prefix(1) prefix(2)`) overwrite `*slot` (`3976-3978`) without an error (C23 constraint violation; `t19_embed_dup_param.c` was `rejected` by clang ASan).
+
+## `expr_preprocess`
+
+- hash: f3c6aedefb
+- status: draft
+- report: pp-assertion-treated-as-macro.md, pp-hex-octal-constant-over-int-max-unsigned.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Macro-expands and evaluates a `#if`/`#elif` expression (returning `0`/`1`) or `#embed limit(...)` expression up to its matching `')'` (returning its `int64_t` value).
+
+**Needs.**
+1. `pp_expr` is set to `1` during token collection, saved/restored around nested `limit(...)` (`close_paren != 0`), and cleared on normal return (and `tok` restored to the terminating `TOK_LINEFEED`/`TOK_EOF`/`')'`).
+2. `defined`, `__has_attribute`, `__has_include`, `__has_include_next`, and `__has_embed` evaluate to `0` or `1`/`2` without macro-expanding the operand of `defined` or `__has_attribute`.
+3. Remaining undefined identifiers become `TOK_CINT` `0` (except yasc constexpr calls via `yasc_cfn_pp`), and string/float constants are rejected.
+4. Balanced `(` / `)` are tracked when `close_paren != 0` so nested parentheses inside `limit(...)` do not terminate early.
+5. Empty expressions are rejected (`str->len == 0`), and `expr_const64()` evaluates the collected token stream up to `TOK_EOF` with C preprocessor integer semantics (64-bit, `intmax_t` / `uintmax_t` only for `u` suffix or values `>= 2^63`).
+
+**Checked by.**
+1. `tccpp.c:4201, 4205, 4305, 4313, 4315` save/set/restore `pp_expr` and `tok`.
+2. `tccpp.c:4229-4291` handles `defined` (calling `next_nomacro()` at `4231`), `__has_attribute` (`pp_next_nosubst()` at `4258`), `__has_include`/`__has_include_next` (`parse_include`), `__has_embed` (`has_embed`); `macro_subst:8192` suppresses expansion after `TOK_DEFINED`/`TOK___HAS_ATTRIBUTE` (`t07_expr_defined_macro.c` shows `4231` `next_nomacro()` would fail on macro-generated `defined`, which is UB in C11 6.10.1p4).
+3. `tccpp.c:4226-4227` rejects `TOK_STR..TOK_CLDOUBLE`; `4292-4299` handles `yasc_cfn_pp` and replaces remaining idents with `0`.
+4. `tccpp.c:4222-4225` tracks `depth` when `close_paren != 0`.
+5. `tccpp.c:4302-4312` checks `str->len == 0` and `tok != TOK_EOF`; NOTHING for `#if #cpu(...)` ignoring user macros (`pp-assertion-treated-as-macro.md`), and NOTHING for `expr_const64()` treating un-suffixed hex/octal constants above `INT_MAX` as unsigned (`pp-hex-octal-constant-over-int-max-unsigned.md`).
+
+**Tried.**
+- `out/t22_expr_has_cov.c` and `out/t24_yasc_pp_cov.c` ran 73+ of 88 lines of `expr_preprocess` (`same`), covering `defined`, `__has_attribute` (direct and via macro), `__has_include`, `__has_include_next`, `__has_embed` with nested `limit((1 + 1))`, undefined idents, and yasc `yasc_cfn_pp`. Unhit lines are error exits (`4219, 4227, 4236, 4247, 4260, 4263, 4267, 4276, 4279, 4287, 4303, 4312`), `-run-test` (`4237-4238`), and `#cpu` assertion (`4212`).
+
+**Open.**
+- C23 `#if true` / `#if false` (`out/t08_expr_c23_true.c` was rejected by `judge` because `-std=c23` is not in allowed `// flags:`).
+- `#if 1.0fi` (`TOK_CFLOAT_I` = `0xcd > TOK_CLDOUBLE` = `0xcc`) bypasses `4226` and relies on `expr_const64()` rejecting it.
+
+## `parse_define`
+
+- hash: c89616036b
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Parses a `#define` macro definition (name, optional function-like parameter list with varargs, replacement tokens with whitespace and `TOK_PPJOIN` markers) and installs it via `define_push`, restoring `parse_flags` and `.`-identifier mode.
+
+**Needs.**
+1. Rejects invalid macro names (`v < TOK_IDENT || v == TOK_DEFINED`) and restores `parse_flags` on normal return.
+2. Recognizes `MACRO_FUNC` iff `'('` immediately follows the macro name without intervening space (`PARSE_FLAG_SPACES` on the first `next_nomacro()`), and parses parameters with `'.'` temporarily not an identifier char (`set_idnum('.', 0)`), supporting C99 `...` (`TOK___VA_ARGS__`) and GNU `name...`.
+3. Restores `'.'` identifier mode for the replacement body, preserves inter-token whitespace via `str.need_spc |= 1` / `tok_str_add2_spc`, and accepts stray `'\'` in the body.
+4. Converts `TOK_TWOSHARPS` to `TOK_PPJOIN` (setting `MACRO_JOIN`) and rejects `##` at either end of the replacement list (`t0 == 0` or `t0 == TOK_PPJOIN`).
+
+**Checked by.**
+1. `tccpp.c:4372-4373` checks macro name; `4452` restores `saved_parse_flags`.
+2. `tccpp.c:4380-4383` enables `PARSE_FLAG_SPACES` around `next_nomacro()` to distinguish `tok == '('`; `4387-4421` clears/restores `set_idnum('.', dotid)`, handles `TOK_DOTS` and `tok == TOK_DOTS && gnu_ext`, and checks `varg < TOK_IDENT`, `tok != ',' || is_vaargs`.
+3. `tccpp.c:4421, 4429-4449` restores `set_idnum`, sets `PARSE_FLAG_ACCEPT_STRAYS | PARSE_FLAG_SPACES | PARSE_FLAG_LINEFEED`, coalesces `is_space(tok)` into `str.need_spc |= 1`.
+4. `tccpp.c:4440-4446`, `4455-4457` converts `TOK_TWOSHARPS` -> `TOK_PPJOIN`, sets `t |= MACRO_JOIN`, and jumps to `bad_twosharp` if `t0 == 0` or `t0 == TOK_PPJOIN`.
+
+**Tried.**
+- `out/t20_parse_define_twosharp.c` ran 55 of 62 lines of `parse_define` (`same`), covering `MACRO_OBJ`, `MACRO_FUNC`, C99 `...`, GNU `rest...`, spaces, and `TOK_PPJOIN`; only the 7 `tcc_error` lines (`4373, 4407-4408, 4415, 4443, 4456-4457`) did not run.
+
+**Open.**
+- Line `4419` calls `next_nomacro()` for the first body token before `4421` restores `set_idnum('.', dotid)` (in ASM mode, a leading `.` on the first body token is not lexed as part of an identifier).
+- Redefinition checks in callee `define_push` do not compare macro kind or parameter lists (`macro-redef-kind-params-not-compared.md`).
+
+## `macro_twosharps`
+
+- hash: 2875d2d7ec
+- status: draft
+- report: pp-paste-to-line-comment-never-ends.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Evaluates all `TOK_PPJOIN` (`##`) token pastes in a substituted macro body `ptr0`, re-lexing concatenated spellings into tokens and returning a heap token array plus updated `PPSys` origin marks `*out`.
+
+**Needs.**
+1. Consecutive `##` operators across non-empty or empty (`TOK_PLCHLDR`) operands concatenate their spellings left-to-right (skipping spaces adjacent to `TOK_PPJOIN` and dropping empty placemarkers), preserving non-pasted tokens unchanged.
+2. Concatenated text in `:paste:` is re-lexed solely as preprocessing tokens (never as `//` or `/*` comments) and terminates when the `:paste:` buffer is exhausted or no progress is made.
+3. Multi-token invalid pastes emit a warning (`tcc_warning`) and separate the tokens with `' '`.
+4. `PPSys` origin marks `*out` are propagated for both pasted tokens (taking the LHS origin `sys`) and unpasted tokens.
+
+**Checked by.**
+1. `tccpp.c:7606-7625`, `7649-7654` skips `' '` around `TOK_PPJOIN`, skips `TOK_PLCHLDR`, appends `get_tok_str` to `tokcstr`, and emits unpasted `t1 != TOK_PLCHLDR` directly.
+2. `tccpp.c:7629-7646` re-lexes via `next_nomacro()` until `*file->buf_ptr == 0`; NOTHING prevents `//` or `/*` from being lexed as a comment (`pp-paste-to-line-comment-never-ends.md`).
+3. `tccpp.c:7638-7644` loops, adds `' '`, and warns when `*file->buf_ptr != 0`.
+4. `tccpp.c:7602`, `7635-7636`, `7651-7652`, `7658` records `sys` via `xs_mark`.
+
+**Tried.**
+- `out/t20_parse_define_twosharp.c` and `out/t23_paste_warn_sys.c` ran 42 of 48 lines of `macro_twosharps` (`same`), covering `a ## b`, `a ## b ## c`, empty LHS/middle/RHS `TOK_PLCHLDR`, and `##` with `<limits.h>` macro names. Unhit lines: `7636, 7652` (`xs_mark` on system-header-defined `##` macro) and `7640-7644` (invalid-paste warning).
+
+**Open.**
+- When a `##` macro is defined in a system header, lines `7636, 7652` (`xs_mark`) were not run under `judge`.
+
+## `macro_subst`
+
+- hash: 9c3be1480b
+- status: draft
+- report: crashes-on-gcc-dg.md, pragma-operator-in-macro-acts-after-whole-list-expanded.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Rescans `macro_str` for macro invocations, expanding unblocked macros via `macro_subst_tok` into `tok_str` while enforcing recursion suppression (`nested_list`/`SYM_FIELD`), `nosubst` for `defined`/`__has_attribute`, yasc `M.NAME` guarding, and `PPSys` origin marks.
+
+**Needs.**
+1. Any macro whose name is currently in `*nested_list` must not be expanded again and is marked `SYM_FIELD` so subsequent rescans also skip it.
+2. When a nested function-like macro invocation consumes the remainder of `macro_view` while scanning arguments, `macro_subst` must detect `macro_stack != &macro_view` and exit instead of popping another frame or continuing past `macro_view`.
+3. Under `pp_expr`, the operand identifier of `defined` or `__has_attribute` (including inside `(...)`) must have `nosubst = 1` so it is not macro-expanded, and `nosubst` is returned to the caller if the replacement list ends right after the operator/`(`.
+4. In yasc mode with `yasc_ns_active`, `M.NAME` where `NAME` is `MACRO_CONSTEXPR` is left unexpanded (`after == 2`).
+5. `_Pragma` produced inside a replacement list must execute before following tokens in the same list are rescanned, and `pragma_parse`-triggered `macro_subst` must not crash (`crashes-on-gcc-dg.md`).
+
+**Checked by.**
+1. `tccpp.c:8152-8157` finds `t` in `*nested_list` and sets `t |= SYM_FIELD`.
+2. `tccpp.c:8166-8170` breaks when `macro_stack != &macro_view`; otherwise `8171-8172` advances `macro_str = macro_ptr` and pops `macro_view`.
+3. `tccpp.c:8144, 8187-8193, 8201` skips `define_find` result when `nosubst`, keeps `nosubst` across `'('`, sets `nosubst = 1` on `TOK_DEFINED`/`TOK___HAS_ATTRIBUTE` with `pp_expr`, and returns `nosubst`.
+4. `tccpp.c:8148-8150`, `8186` tracks `after` and skips expansion when `after == 2 && (s->type.t & MACRO_CONSTEXPR) && yasc_ns_active && tcc_state->yasc`.
+5. NOTHING: `macro_subst` treats `TOK__Pragma` as a normal token and keeps rescanning following tokens (`pragma-operator-in-macro-acts-after-whole-list-expanded.md`), and `gcc.dg/cpp/_Pragma6.c` crashes (`crashes-on-gcc-dg.md`).
+
+**Tried.**
+- `out/t20_parse_define_twosharp.c`, `out/t22_expr_has_cov.c`, and `out/t26_pp_cov_extra.c` ran 42 of 47 lines total across runs (`same`), covering `macro_stack != &macro_view` (`C()`), `sym_find2` recursion suppression (`REC_A`/`REC_B` in `t26`), and `nosubst` across `__has_attribute(HA_ARG)` (`8188, 8193` in `t22`).
+
+**Open.**
+- Lines `8139-8140, 8184` (`in != NULL` toggle tracking for system-header macro bodies) and `8149-8150` (yasc `M.NAME`) did not run under `judge`.
+
+## `handle_pragma_operator`
+
+- hash: dab3c4334a
+- status: draft
+- report: pragma-pack-push-in-saved-body-not-deferred.md, pragma-operator-in-macro-acts-after-whole-list-expanded.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Parses `_Pragma("...")`, destringizes the string literal, and either emits `#pragma <text>` on its own line under `-E` or runs `pragma_parse` on `<text>\n` in an isolated `:pragma:` buffer with `macro_ptr`/`macro_stack` saved and restored.
+
+**Needs.**
+1. Parses `( string-literal )` via `next()` (consuming macro-produced tokens too) and diagnoses any other operand form.
+2. Destringizing follows C11 6.10.9 (decoding `\"` and `\\` without turning `\n` etc. into control characters) and copies `text` out of shared token buffers before reading `')'`.
+3. Under `-E` (`TCC_OUTPUT_PREPROCESS`), preserves `tcc c_begin`/`c_end` markers or injects `\n#pragma <text>\n` via `pp_lex_into` + `begin_macro(inj, 1)`.
+4. In real compile, isolates `macro_ptr`/`macro_stack` during `pragma_parse`, preserves `s1->yasc` across `:pragma:` open/close unless `pp_yasc_pragma` changed it, and acts on the enclosing file (not `:pragma:`) for file-keyed pragmas (`once`, `GCC system_header`).
+5. Inside a saved/replayed function body (`pp_pragma_capture`), state-changing `_Pragma` actions (`pack`, `FP_CONTRACT`) must be deferred like `#pragma`, and inside a macro list `_Pragma` must run before subsequent tokens rescan.
+
+**Checked by.**
+1. `tccpp.c:8251-8268, 8328-8330` enforces `'('`, `TOK_STR`, `')'` under `PARSE_FLAG_PREPROCESS | PARSE_FLAG_TOK_STR | PARSE_FLAG_TOK_NUM`.
+2. `tccpp.c:8259-8262` copies `tokc.str` before reading `')'`; NOTHING restricts unescaping to `\"`/`\\` (`PARSE_FLAG_TOK_STR` runs `parse_string`, which also decodes `\n` etc.).
+3. `tccpp.c:8271-8296` handles `tcc c_begin`/`c_end` and injects `#pragma` tokens via `pp_lex_into` + `begin_macro(inj, 1)`.
+4. `tccpp.c:8302-8323` saves/NULLs/restores `macro_ptr`/`macro_stack`/`parse_flags`/`yasc`; NOTHING fixes `file->true_filename` for `:pragma:` (`tccpp.c:8313` + `libtcc.c:2362-2363`), so `pragma_parse` (`4932`) marks `":pragma:"` for `_Pragma("once")` instead of the enclosing file (untested in single-file `judge` because clang ignores `#pragma once` in the main file on `#include __FILE__` while gcc honors it).
+5. NOTHING: deferred capture (`pragma-pack-push-in-saved-body-not-deferred.md`) and macro-list ordering (`pragma-operator-in-macro-acts-after-whole-list-expanded.md`) are open bugs.
+
+**Tried.**
+- `out/t11_pragma_once_op.c` and `out/t12_pragma_op_cov.c` ran 36 of 58 lines of `handle_pragma_operator` (`same`), covering direct `_Pragma("pack(push, 1)")`, macro `DO_PRAGMA(pack(pop))`, and `_Pragma("push_macro(\"VAL\")")` / `_Pragma("pop_macro(\"VAL\")")` with `\"` escapes.
+
+**Open.**
+- `-E` paths (`8274-8277`, `8285-8295`) and error paths (`8254, 8257, 8266-8267, 8328-8330`) did not run under `judge`.
+- Single-file `judge` cannot verify `_Pragma("once")` in an included header (see Checked by 4; `out/t17_pragma_once_exec.c` gave `unclean` because hosts disagree on `#pragma once` in the main file).
+
+## `yasc_const_define_c`
+
+- hash: e6815d65c7
+- status: draft
+- report: yasc-const-define-c-splits-float-literal.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Tokenizes `c_text` (when `c_text != spelling`) or builds a `TOK_PPNUM` (with optional unary `'-'`) from `spelling`, and defines the `constexpr` macro via `yasc_const_define_body`.
+
+**Needs.**
+1. When `c_text != spelling`, whitespace (`' '`, `'\t'`) between tokens must collapse to a single `' '` token (`parse_define` parity for `macro_is_equal`).
+2. Character constants `'...'` (with `\` escapes) must become a single `TOK_PPSTR` token.
+3. Numeric preprocessing tokens (`pp-number`) must consume `'.'`, `'+'`/`'-'` after `'e'`/`'E'`/`'p'`/`'P'`, and start at `'.'` followed by a digit.
+4. Identifiers and two-character operators (`<<`, `>>`, `&&`, `||`, `<=`, `>=`, `==`, `!=`) must be tokenized into their matching token IDs.
+5. When `c_text == spelling`, `spelling` is a decimal constant (with optional leading `'-'`), or `yasc_cif_skip` discards the token string immediately in `yasc_const_define_body`.
+
+**Checked by.**
+1. Checked at `tccpp.c:8676-8685`.
+2. Checked at `tccpp.c:8686-8703`.
+3. NOTHING (`tccpp.c:8704-8719` only reads `isnum(*q) || isid(*q)` and misses `'.'` and exponent signs, breaking float literals in `decl.c:yasc_const_aggr_decl`).
+4. Checked at `tccpp.c:8720-8739`.
+5. Checked at `tccpp.c:8744-8754`; callers `decl.c:yasc_const_decl` (lines 861, 944) and `decl.c:yasc_const_aggr_decl` (line 668).
+
+**Tried.**
+- `out/yasc_const_ok2.c` (`same`, 66/66 lines ran): integer `constexpr` constants with spaces, `'A'`, `0x10`, `<<`, `>>`, `<=`, `>=`, `==`, `!=`, `&&`, `||`, identifier references, struct initializer with `.a = 3`, and split-line `-7`/`9` all match `#define`s and run cleanly.
+- `out/yasc_aggr_fp.c` (`error` at `-O0`, `-O1` also fails) and `out/yasc_aggr_fp_dot.c` (`error` at `-O0`): `{ 1.5, 2.5e-1 }` and `{ .5 }` in `constexpr struct S` fail to compile (`error: lvalue expected`, `error: exponent digits expected`, `error: field name expected`); filed `yasc-const-define-c-splits-float-literal.md`.
+
+**Open.** Nothing beyond `yasc-const-define-c-splits-float-literal.md` (`decl.c:yasc_const_aggr_decl` does not allow string/char literals or find `=` when an array declarator has `[N]` between the name and `=`, which is in `decl.c`, not `yasc_const_define_c`).
+
+## `predef_materialize`
+
+- hash: d8b31475e3
+- status: draft
+- report: predef-materialize-parses-numbers-instead-of-ppnum.md, predef-materialize-drops-whitespace-between-tokens.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Replays one `TCCPredefMacro` entry's parameter list and pre-tokenized body from `tcc_predef_macros[]` / `tcc_predef_toks[]` and defines it with `define_push`.
+
+**Needs.**
+1. `tok`, `tokc`, and `pp_expr` must be saved and restored around materialization, and `pp_expr` cleared so `#if`-context `intmax_t` promotion does not leak.
+2. Function-like parameter names inside `e->name`'s `(...)` must be interned cleanly without stray spaces and pushed in order onto `define_stack` with `SYM_FIELD`.
+3. `PDT_NUM` tokens must keep their raw `TOK_PPNUM` spelling (not `parse_number()`'s typed `TOK_C*` token) so `#` stringification, `##` pasting, `-dM`, and `macro_is_equal` match `parse_define`.
+4. Whitespace `' '` tokens separating tokens in `tccdefs.h` must be preserved in `str` (`parse_define` parity).
+5. The token string must be 0-terminated and fitted before `define_push`.
+
+**Checked by.**
+1. Checked at `tccpp.c:9196-9197, 9209-9210, 9261-9263`.
+2. Checked at `tccpp.c:9214-9233` (`gen_predef_table.c` strips spaces in `tccdefs_table_.h` param lists on this target, though `predef_materialize` does not skip spaces if any were present).
+3. NOTHING (`tccpp.c:9244-9247` calls `parse_number()` and stores `TOK_CFLOAT`/`TOK_CDOUBLE`/`TOK_CINT`/etc.).
+4. NOTHING (`gen_predef_table.c:165-169` skips whitespace and `tccpp.c:9236-9252` emits no `' '` tokens).
+5. Checked at `tccpp.c:9256-9259`.
+
+**Tried.**
+- `out/predef_num_str.c` (`o0`, hosts `1`, tcc -O0 `0`): `XSTR(__FLT_MAX__)` stringifies to `"<float>"`; filed `predef-materialize-parses-numbers-instead-of-ppnum.md`.
+- `out/predef_spc_str.c` (`o0`, hosts `1`, tcc -O0 `0`) and `out/predef_redef.c` (`o0`, hosts clean, tcc `-Wall` warns `warning: __INT8_TYPE__ redefined`): `XSTR(__INT8_TYPE__)` stringifies to `"signedchar"` and `#define __INT8_TYPE__ signed char` warns redefined; filed `predef-materialize-drops-whitespace-between-tokens.md`.
+
+**Open.** Function-like predef parameter parsing (`tccpp.c:9220-9231`) does not skip whitespace around commas if `tccdefs_table_.h` ever carries spaces in a parameter list; currently `armv8m-gen/tccdefs_table_.h` has no spaces there.
+
+## `tccpp_delete`
+
+- hash: 8acb3b1cbe
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Frees all preprocessor state (`cached_includes`, `toksym_*` arenas and `name_tmp`, `define_map`, `table_ident`, `token_lookup_cache`, `tokcstr`, `cstr_buf`, `tokstr_buf`, `xs_pool`, `sys_tab`, `unget_buf`, and `tokstr_alloc`).
+
+**Needs.**
+1. All arenas, hash tables, cached includes, and static token/string buffers allocated by `tccpp_new` or during preprocessing must be freed and their static pointers/counts reset before any subsequent `tccpp_new`.
+
+**Checked by.** Checked at `tccpp.c:9661-9720`; `tccpp_new` (`tccpp.c:9593-9655`) re-initializes `tokcstr`, `cstr_buf`, `tokstr_buf`, `unget_buf`, `table_ident`, `hash_ident`, and `token_lookup_cache` (`tccpp_delete` is only called from `preprocess_end` at line 9583).
+
+**Tried.** Every judged C/yasc file ran `27 of 34` lines (`9692-9694`, `9698-9701`, `9708` are error-leftover `sys_tab` entries, `xs_pool` cleanup, and oversized `unget_buf` cleanup) with ASan clean.
+
+**Open.** Lines `9692-9694`, `9698-9701`, `9708` (error-path `sys_tab` / `xs_pool` / heap `unget_buf` cleanup) were not triggered by the valid test programs.

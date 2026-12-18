@@ -121,38 +121,51 @@
 
 - hash: bfc15606c4
 - status: draft
-- report: anon-union-member-not-marked-union.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: union-array-subscript-drops-union-mark.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  True when an lvalue reads exactly a pointer object outside any union member (strict-aliasing marking).
+**Says.**  Returns 1 when `sv` is a strict-aliasing-enabled, non-union-member lvalue read of a non-bitfield, non-array pointer object, allowing `ir_put_alias_mark_src` to attach `IROP_AUX_ALIAS_PTR` for `ssa:licm_field_ptr` and `ssa:load_cse`.
 
-**Needs.**  1. union_member set for every access through a union, including anonymous
+**Needs.**
+1. Strict aliasing must be enabled (`-fno-strict-aliasing` disables marking).
+2. `sv` must be a memory lvalue (`VT_LVAL`) of a pointer scalar (`VT_PTR`, not `VT_ARRAY`, not `VT_BITFIELD`).
+3. Any lvalue whose access chain crossed a union member (named or anonymous union, nested struct inside a union, or array member inside a union) must have `sv->union_member == 1` so it is never marked.
+4. Address-taking ops (`TCCIR_OP_LEA`) must not be marked as pointer reads.
 
-**Checked by.**  1. NOTHING for anonymous unions (known report); named nested and array-in-union cases set it.
+**Checked by.**
+1. `put.c:113` (`!tcc_state->no_strict_aliasing`).
+2. `put.c:113-114` (`(sv->r & VT_LVAL) && (sv->type.t & VT_BTYPE) == VT_PTR && !(sv->type.t & (VT_BITFIELD | VT_ARRAY))`).
+3. `put.c:113` checks `!sv->union_member`, relying on the frontend to keep `union_member == 1`. Verified `unary_member` (`source/frontend/gen/expr/unary.c:909, 996`) preserves it for named/anonymous union scalar/struct members (closed `anon-union-member-not-marked-union.md` fix holds). MISSING in `unary_subscript` (`source/frontend/gen/expr/unary.c:1258, 1303`): `ss.via_union` is gated on `tcc_state->yasc`, so in plain C `u->ptrs[1]` loses `union_member` in `tcc_ir_gen_i` (`source/ir/gen/arith.c:120`) -> `union-array-subscript-drops-union-mark.md`.
+4. `put.c:130` (`ir_put_alias_mark_src`: `op != TCCIR_OP_LEA`).
 
-**Tried.**  un1.c: nested struct in union, array in union, union inside struct, with loops: same.
+**Tried.**  `out/anon_union_check.c`, `out/union_nested_struct.c` (`same`, 3 of 3 lines ran); `out/union_arr_sub_cse.c` (`hit`, `"irexec": "ssa:load_cse"`).
 
-**Open.**  nothing
+**Open.**  none
 
 ## `ir_put_lvalue_writes_nonpointer`
 
 - hash: 9fb69ddb89
 - status: draft
-- report: anon-union-member-not-marked-union.md, struct-copy-int-chunks-marked-nonpointer-writes.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: anon-union-designator-store-not-marked-union.md, union-array-subscript-drops-union-mark.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  True when a store writes a non-pointer, non-char, non-bitfield scalar outside a union.
+**Says.**  Returns 1 when `sv` is a strict-aliasing-enabled, non-union-member lvalue write of a non-bitfield, non-char, non-pointer scalar object, allowing `ir_put_alias_mark_dest` to attach `IROP_AUX_ALIAS_PTR` for `ssa:licm_field_ptr` and `ssa:load_cse`.
 
-**Needs.**  1. union_member set when accessed via union
-2. the stored object is a real scalar, not a chunk of an aggregate copy
+**Needs.**
+1. Strict aliasing must be enabled (`-fno-strict-aliasing` disables marking).
+2. `sv` must be a memory lvalue (`VT_LVAL`) of a non-bitfield scalar type that cannot alias a pointer under C11 6.5p7 (excluding `VT_PTR`, `VT_BYTE`/`char`, `VT_STRUCT`).
+3. Any store whose access chain crossed a union member (direct member, anonymous union member, nested struct/array member in a union, or designated initializer of a union member) must have `sv->union_member == 1` so it is never marked.
 
-**Checked by.**  1. NOTHING for anonymous unions (known). 2. NOTHING for chunked struct copy (known).
+**Checked by.**
+1. `put.c:119` (`tcc_state->no_strict_aliasing`).
+2. `put.c:119, 121-124` (`(sv->r & VT_LVAL)`, `(sv->type.t & VT_BITFIELD) == 0`, explicit `bt` whitelist excluding `VT_PTR`, `VT_BYTE`, `VT_STRUCT`).
+3. `put.c:119` checks `sv->union_member`, relying on the frontend. Verified `unary_member` (`source/frontend/gen/expr/unary.c:909, 996`) preserves it for named/anonymous union scalar/struct members (closed `anon-union-member-not-marked-union.md` fix holds). Open `anon-union-designator-store-not-marked-union.md` covers designated-initializer stores `{ .u = ... }`. MISSING in `unary_subscript` (`source/frontend/gen/expr/unary.c:1258, 1303`): `ss.via_union` is gated on `tcc_state->yasc`, so in plain C `u->vals[1] = 0` loses `union_member` in `tcc_ir_gen_i` (`source/ir/gen/arith.c:120`) -> `union-array-subscript-drops-union-mark.md`.
 
-**Tried.**  un1.c union cases: same.
+**Tried.**  `out/anon_union_check.c`, `out/union_nested_struct.c` (`same`, 7 of 7 lines ran); `out/union_arr_sub_cse.c` (`hit`, `"irexec": "ssa:load_cse"`).
 
-**Open.**  nothing new
+**Open.**  none
 
 ## `ir_put_alias_mark_src`
 

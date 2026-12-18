@@ -1,6 +1,6 @@
 """yasc modules: what diagnostics say about where an import came from.
 
-docs/yasc_modules.md "Interfaces built on demand".  The note "(its C header
+docs/yasc/modules.md "Interfaces built on demand".  The note "(its C header
 'H' was #included, which imports it)" belongs to an import that a C header's
 `#pragma yasc import` made, and to nothing after it.  Sources found from a
 module root name the files as a person would write them: a directory and its

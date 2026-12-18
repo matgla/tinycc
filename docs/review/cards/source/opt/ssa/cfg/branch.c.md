@@ -291,31 +291,51 @@ longer reachable, and keeps the SSA use lists of the operands in step.
 
 ## `ssa_no_write_between`
 
-- hash: ca37d0a9ff
+- hash: 4a49a68703
 - status: draft
-- report: asm-write-between-bitfield-reloads.md
-- by: GLM-5.4 (low), 2026-12-05
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.** 1 when p1 and p2 are in one block and no STORE, STORE_INDEXED, STORE_POSTINC or call lies strictly between them.
-**Needs.** 1. both positions in the same known block. 2. the list of ops that may write memory is complete.
-**Checked by.** 1. lines 547-548. 2. lines 554-559; NOTHING for inline asm (open report), `BUILTIN_APPLY` (a call).
-**Tried.** p6, p16, p17: 3 of 10 lines (same-vref path returns before); the symref path with a load in between was not reached.
-**Open.** 2.
+**Says.**  Returns 1 if `p1` and `p2` lie in the same basic block and no instruction strictly between them can write memory or perform non-local control flow.
+
+**Needs.**
+1. `cfg` is non-NULL and `p1`, `p2` are valid instruction indices in the same basic block with no hidden entry (`asm goto`, `&&label`, switch target) in `(lo, hi]`.
+2. Every non-NOP instruction strictly between `lo` and `hi` is checked for memory writes (`STORE`, `STORE_INDEXED`, `STORE_POSTINC`, `BLOCK_COPY`, `CALLARG_STACK`, `INIT_CHAIN_SLOT`), calls (`FUNCCALLVOID`, `FUNCCALLVAL`), inline asm (`IR_HZ_ASM`), VLA ops (`IR_HZ_VLA`), and non-local ops (`SETJMP`, `LONGJMP`, `IR_HZ_NONLOCAL`).
+3. No non-store op in `(lo, hi)` writes memory via an lvalue/stackoff destination (`IR_HZ_DEST_LVAL`, `IR_HZ_DEST_STACKOFF`), and `lo == hi` is only true for valid instructions.
+
+**Checked by.**
+1. `branch.c:543` (`!cfg`), `branch.c:548-550` (`ssa_block_for_instr` matching `b >= 0`; `cfg.c` splits blocks at `asm goto`, `&&label`, and switch targets).
+2. `branch.c:559-561` (`ir_op_has(op, IR_HZ_MEM_WRITE | IR_HZ_ASM | IR_HZ_NONLOCAL | IR_HZ_VLA) || op == TCCIR_OP_FUNCCALLVOID || op == TCCIR_OP_FUNCCALLVAL`).
+3. NOTHING (`branch.c:546` returns 1 for `lo == hi` before checking bounds, though callers pass valid `def_instr`; `IR_HZ_DEST_LVAL`/`IR_HZ_DEST_STACKOFF` on non-store ops is not checked).
+
+**Tried.**  `out/t17_nowrite_and_indexed.c` (14/17 lines ran: `same` across store, call, block boundary, `STORE_INDEXED`).
+
+**Open.**  Whether non-store instructions in SSA IR can carry `dest.is_lval` or `STACKOFF` dests (`IR_HZ_DEST_LVAL`/`IR_HZ_DEST_STACKOFF`).
 
 ## `ssa_cmp_values_bitfield`
 
-- hash: d13610d59b
+- hash: 044f68e64c
 - status: draft
-- report: bf-extract-param-base-redefined.md
-- by: GLM-5.4 (low), 2026-12-05
+- report: branch-bitfield-no-base-def-ignores-addrtaken-write.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.** 1 when both CMP operands extract the same (lsb, width, sign) field of one value: the same base vreg, or two clean reloads of one global with no write between.
-**Needs.** 1. both operands decode and lsb, width and sign extension agree. 2. the same base vreg has one value at both extracts. 3. symref base: same symbol, addend, flags and type, non-volatile, no write between the loads.
-**Checked by.** 1. lines 680-682. 2. NOTHING at lines 684-685: the base is any VREG-tagged operand's vreg; a PARAM/VAR or an in-place redefined TEMP changes between the two extracts. 3. lines 687-689 (`ssa_cmp_extract_desc` 606, 623 for volatile).
-**Tried.** p6 and p17 HIT: `a = (x >> 8) & 15; x = y - x; b = (x >> 8) & 15; a == b` folds to 1 (bf-extract-param-base-redefined.md). p16 with plain `& 15` stays an AND, not folded.
-**Open.** the fix; a TEMP base with several defs is the same gap.
+**Says.**  Returns 1 if both operands of `CMP` at `cmp_idx` extract the exact same bitfield `(lsb, width, sext)` from the same unmodified base value or non-volatile global load.
+
+**Needs.**
+1. Both `slot 0` and `slot 1` decode via `ssa_cmp_extract_desc` with identical `lsb`, `width`, `sext`.
+2. If sharing `base.vreg >= 0`, either `base.vreg` is a single-def SSA `TEMP` (`ssa_opt_def_total == 1`), or `ssa_no_base_def_between` proves `base.vreg` cannot change (including via its taken address) between the two extracts.
+3. If using two symref reloads (`b1.sym == b2.sym`), `addend`, `flags`, `btype`, and `is_unsigned` match, the access is non-volatile, and `ssa_no_write_between` proves no memory write occurs between `b1.load_pos` and `b2.load_pos`.
+
+**Checked by.**
+1. `branch.c:729-732`.
+2. `branch.c:733-744` (`ssa_opt_def_total(bvi) == 1` for `TEMP`, else `ssa_no_base_def_between` — which misses address-taken `PARAM`/`VAR` writes, hit in `out/t03_bitfield_base_def.c` and `out/t16_boolnorm_stack_and_ptr.c`).
+3. `branch.c:747-749` (checks `sym`, `addend`, `flags`, `btype`, `ssa_no_write_between`; NOTHING checks `is_unsigned` or member `is_volatile`).
+
+**Tried.**  `out/t07_bitfield_coverage.c` (11/14 lines ran: `same`), `out/t03_bitfield_base_def.c` (hit), `out/t16_boolnorm_stack_and_ptr.c` (hit).
+
+**Open.**  Lines 747-749 (two separate non-volatile global reloads reaching `ssa:branch`) did not trigger because `ssa:load_cse` merges non-volatile same-block reloads beforehand.
 
 ## `ssa_resolve_stack_addr`
 
@@ -545,39 +565,27 @@ longer reachable, and keeps the SSA use lists of the operands in step.
 
 - hash: 90f5a58617
 - status: draft
-- report: asm-write-between-bitfield-reloads.md, select-diamond-var-addr-reentry-misfold.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Replaces a CMP whose result is decidable (constant operands, reflexive/equal expressions, same-object or non-null stack addresses) and its following JUMPIF/SETIF/SELECT by a JUMP/NOP, an ASSIGN of 0/1 or the winning arm; also turns `CMP boolean,#0; SETIF NE` into a copy.
+**Says.**  Normalizes `CMP X,#0; SETIF NE` for bool `{0,1}` or folds a decidable `CMP` (const with optional barrel, reflexive, bitfield, expr-equal, or stack-addr) and rewrites its flag consumer (`JUMPIF`, `SETIF`, or `SELECT`), removing the `CMP`.
 
 **Needs.**
-1. Flag consumer j is the only reader of this CMP's flags (nothing else after j reads them; the CMP is NOPed).
-2. No jump/switch/&&label entry lands between the CMP and j (the flags are the CMP's on every path).
-3. Constant operands hold those values at the CMP on every path (VAR slot def reaches, nothing writes the slot).
-4. Constant comparison uses the operand width and the barrel shift of src2; 64-bit is not mixed in.
-5. Reflexive/expr-equal/bitfield proofs: both sides are one value at the CMP (no redefinition, no store, call or asm between the two reads; volatile excluded).
-6. Stack-address proofs: relational only for distinct/same-object where order is UB or defined; EQ/NE only where aggregates may overlap.
-7. ssa_bool_norm: X is {0,1} at the CMP and is not redefined; the SETIF is the only consumer.
-8. The use lists stay consistent after the rewrite.
+1. `ssa_bool_norm` or one of the five value-proof helpers (`const`, `reflexive`, `bitfield`, `expr_equal`, `stack_addr`) holds for `cmp_idx` (and barrel shift is handled or rejected, `eqne_only` respected, and volatile reads in `CMP` are not deleted).
+2. The `CMP` barrel-shift entry `ir->barrel_shifts[cmp_q->orig_index]` is cleared only if the fold actually commits.
+3. The first non-NOP after `cmp_idx` is a `JUMPIF`/`SETIF`/`SELECT` whose token is valid (`eval_cond >= 0`), and no subsequent instruction also reads the `CMP`'s flags (`SETIF`, `SELECT`, `JUMPIF`) before they are overwritten.
+4. `cmp_q` uses are removed, `cmp_q` is NOPped, and `ssa_rewrite_flag_consumer` updates uses/phi edges properly.
 
 **Checked by.**
-1. 1117-1119 for SELECT only (ssa_flag_consumer_tok 276-282); JUMPIF/SETIF: NOTHING
-2. NOTHING (ir_skip_nops_forward at 1113 skips NOPs but nobody asks whether a jump targets a skipped slot)
-3. ssa_operand_const 457-477 (TEMP single-def ASSIGN; VAR via ssa_var_block_def_src, not shown, same block only)
-4. 489-492, 1081-1094
-5. 1098-1100 partly: 745 and 751 check redefinition/writes; asm between reloads is a known open report
-6. 842-880 and 1120
-7. 363 (def_count==1 plus def kind); the single-consumer part: NOTHING
-8. 1126, 377-381
+1. `branch.c:1058-1104` (checks `cmp_bs` for non-const paths and applies shift for 32-bit `const`; `eqne_only` checked at line 1118; NOTHING checks `tcc_ir_instr_access_is_volatile(ir, cmp_q)` before `ssa_cmp_values_reflexive`, and `ssa_operand_const` for `VAR` at line 470 does not verify `op.is_lval`/`op.tag`).
+2. NOTHING (`branch.c:1107-1109` clears `ir->barrel_shifts[cmp_q->orig_index] = 0` *before* checking `j >= n`, `tok < 0`, `eqne_only`, `result < 0`).
+3. `branch.c:1111-1122` (`ssa_flag_consumer_tok` checks trailing flag readers for `SELECT` at lines 276-282, but NOTHING checks trailing flag readers when `j` is `SETIF` or `JUMPIF`).
+4. `branch.c:1124-1126` (`ssa_remove_cmp_uses`, `cmp_q->op = TCCIR_OP_NOP`, `ssa_rewrite_flag_consumer`).
 
-**Tried.**
-- 1: not tried to build (a jump into a NOP slot or a second flag reader needs IR-level control; C front end gave no such shape in a1/a2 reflexive and compare-chain programs, which only ran 18-19 of 53 lines).
-- 3: c2.c (VAR constant over loop back edge, switch/goto entry, store through volatile pointer to the slot): same, fold lines 1109-1129 were reached only for some; no miscompile.
-- 5: c1.c (global/array reload with a call or store between, also with +4): same, but the fold lines did not run (earlier pass or proof refused), so this proves little; b2.c bitfield reloads: same, fold not reached.
-- 4/6: b1.c, d1.c, c2.c t4 (stack addresses ==/</non-null, constants with shifts/rotate, char/64-bit operands): same, 27-34 of 53 lines ran.
+**Tried.**  `out/t20_const_barrel_and_r4.c` (35/53 lines ran: `same`), `out/t12_cmp_barrel_and_multi.c` (`same`), `out/t16_boolnorm_stack_and_ptr.c` (hit via `ssa_cmp_values_bitfield`), `out/t03_bitfield_base_def.c` (hit via `ssa_cmp_values_bitfield`).
 
-**Open.**  Weak: the fold itself ran in only a few programs (b1, c2, d1). Conditions 1, 2 and the single-consumer part of 7 stay NOTHING and unattacked: C programs did not produce a second flag reader or a jump into a NOP between CMP and consumer. ssa_var_block_def_src, ssa_resolve_stack_addr, ssa_operand_symref_id, ssa_deref_sym_foldable were not read. 6 programs of 40 used; no new bug.
+**Open.**  Barrel-shifted constant `CMP` followed by an unfoldable `SELECT` (lines 1107-1109 clearing `barrel_shifts` early) and `CMP; SETIF; JUMPIF` sharing flags were not triggered in `out/` tests (`cprop` / `fold` folded constant `CMP` before `barrel_shift_fusion`).
 
 ## `ssa_fold_test_zero`
 
@@ -620,41 +628,25 @@ All ten judged programs: "same" or "missed", no hit. a2, c2 and d2 were weak or 
 
 - hash: 7ea0a5a207
 - status: draft
-- report: add-reassoc-across-computed-goto-join.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  After a branch on a float compare (or `__aeabi_[fd]cmpun`), turns later branches on a compare of the same pair into JUMP or NOP along the straight fall-through run, and NOPs the compare.
+**Says.**  Tracks the remaining FP relation outcomes (`<`, `=`, `>`, unordered) along a fall-through chain of `__aeabi_c[df]cmple` / `__aeabi_[fd]cmpun` (or x86_64 `FCMP`) + `JUMPIF` branches on the same pair (possibly swapped) and folds any decided `JUMPIF`.
 
 **Needs.**
-1. The facts come from the first compare's fall-through only: no other edge (jump, switch, `goto *p`, asm goto, setjmp return) enters the run up to the decided branch.
-2. The two compares read the same values: operands unchanged between them (also memory-read operands).
-3. Instructions in between do not change flags or operands (pure fall-through only).
-4. Token to outcome mapping (LT/EQ/GT/UN) matches the helper's flags; swapped operands mirror LT/GT only.
-5. Same float width at both compares.
-6. The flag consumers after the decided JUMPIF are kept (`more`): compare not removed while SETIF/JUMPIF/SELECT reads it.
-7. The decided branch's jump to the dead edge drops phi operands.
-8. The cmpun result tested is the call's own result with the jump token EQ/NE only.
+1. The initial compare (`fp_cmp_at` or `__aeabi_[fd]cmpun` + `ssa_match_zero_test` + `JUMPIF EQ/NE`) accurately constrains `known` on its fall-through path, and `a.btype == b.btype`.
+2. Every instruction along the fall-through chain has no merge entry (`!is_merge`) and non-compare instructions are pure (`ir_opt_is_pure_fallthrough_instruction`).
+3. Each subsequent compare (`fp_cmp_at`) compares the same pair (`fp_cmp_pair` via `ir_opt_pure_expr_equal`, non-volatile, same `btype`), mirrors `s2` when operands are swapped (keeping `XF_UN` unchanged), and only NOPs `scan` if no following `SETIF`/`JUMPIF`/`SELECT` reads its flags.
 
 **Checked by.**
-1. 1887 for jump/switch/asm goto merges (block_scan.c: ir_opt_build_merge_bitmap); an IJUMP label: NOTHING
-2. 1903 via ir_opt_pure_expr_equal (asm write between loads is the open report asm-write-between-bitfield-reloads.md)
-3. 1895 ir_opt_is_pure_fallthrough_instruction
-4. 1905, 1910-1911 (fcmp_tok_outcomes, fcmp_outcomes_mirror)
-5. 1903 btype compare
-6. 1919-1925
-7. 1923 ssa_rewrite_jumpif
-8. 1870-1871, 1877-1882
-Merge at jump2_idx itself (between compare and its JUMPIF) is not tested at 1887; not reachable from C I tried.
+1. `branch.c:1852-1882` (handles `fcmp_tok_outcomes` and `fcmpun` `TOK_NE`/`TOK_EQ`; note `ssa_match_zero_test` at line 1868 lacks a barrel-shift check, and `a.btype == b.btype` is assumed from helper arg types).
+2. `branch.c:1885-1895` (`is_merge` and `ir_opt_is_pure_fallthrough_instruction`).
+3. `branch.c:1901-1925` (checks `a2.btype == a.btype && b2.btype == a.btype`, `fp_cmp_pair`, `fcmp_outcomes_mirror`, and `more` before `ssa_opt_nop_instr(ctx, scan)`).
 
-**Tried.**
-1. out/f1.c: label address taken inside the run, `goto *p` enters: miscompile (second way of add-reassoc-across-computed-goto-join.md: ir_opt_build_merge_bitmap misses address-taken labels; fixed by disabling ssa:branch+ssa:guard_collapse). out/c2.c hit is add_reassoc (known, add-reassoc-across-computed-goto-join.md; TCC_DISABLE_PASS=add_reassoc fixes it). out/e2.c: unclean (the hosts disagree).
-2. out/f2.c: operand reassigned (x = z) between compares, swapped pairs, NaN: same.
-3. out/a2.c, out/f2.c: x==y&&x!=y, x<y&&x>y, isunordered||..., NaN inputs: same.
-4. out/a2.c, e-series with nested ifs: same.
-Switch entry (out/c3.c) and double compares never reached the scan: on ARM only floats lower to cfcmple calls before ssa:branch; doubles stay FCMP (fp_cmp_at is x86-only for FCMP), so the chain is barely reached for doubles.
+**Tried.**  `out/t10_fp_cmp_chains2.c` (66/74 lines ran: `same`), `out/t14_fp_cmp_chains3.c` (66/74 lines ran: `same`), `out/t15_fp_unord_and_redundant.c` (63/74 lines ran, covering `TOK_EQ` on `fcmpun`: `same`).
 
-**Open.**  The cmpun->(cfcmple) path (1866-1882) and the x86_64 FCMP path were run only lightly; setjmp re-entry, asm goto and 64-bit/double chains on ARM not attempted. The token mapping for signed tokens (">=S") with unordered inputs was only checked by floats in f2.c/a2.c.
+**Open.**  Nothing beyond `ssa_match_zero_test`'s missing barrel-shift check (covered in `branch-match-zero-test-ignores-barrel-shift.md`) and `ir_opt_pure_expr_equal`'s handling of non-vreg volatile struct members.
 
 ## `ssa_bool_norm`
 
@@ -747,48 +739,27 @@ empty blocks with the same operand in every phi there; returns 1, else 0.
 
 - hash: f257db5b2d
 - status: draft
-- report: computed-goto-entry-skips-second-zero-test.md, add-reassoc-across-computed-goto-join.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: branch-match-zero-test-ignores-barrel-shift.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Where a zero test's EQ/NE branch falls through to a second EQ/NE zero test of an equal value, it NOPs the
-second test and turns its JUMPIF into a JUMP or a NOP.
+**Says.**  Along a straight fall-through run after a `TEST_ZERO`/`CMP #0` + `JUMPIF EQ/NE`, folds a second `TEST_ZERO`/`CMP #0` + `JUMPIF EQ/NE` of a pure-equal expression to taken/not-taken and NOPs the second compare.
 
 **Needs.**
-1. The only way to the second test is the fall-through of the first branch (jumps, switch, asm goto).
-2. The same, for hidden entries: computed goto.
-3. The first branch reads the flags of the first test: nothing jumps to it or to a NOP between them.
-4. The second JUMPIF is reached only from the second test (no entry between them).
-5. Nothing but the second JUMPIF reads the second test's flags.
-6. Nothing between the tests writes the value (VAR/PARAM redefinition, memory, asm, call).
-7. The two operands have equal value at equal width.
-8. Volatile reads are not removed.
-9. The known fact matches the condition of the first branch.
-10. Phi operands of the dead edge are dropped.
+1. Both `i` and `t2` genuinely test their matched expression against zero (not a barrel-shifted operand such as `CMP #0, x LSR #n`), and neither is a volatile access (including volatile struct members).
+2. Every instruction from `jump1_idx + 1` through `t2` has no merge entry (`!is_merge`, including `asm goto`, `&&label`, switch targets, backward jumps), and instructions strictly between `jump1_idx` and `t2` are pure fall-through ops (`ir_opt_is_pure_fallthrough_instruction`).
+3. `expr1` at `i` and `expr2` at `t2` evaluate to the same value (`ir_opt_pure_expr_equal`).
+4. `jump2_idx` is `JUMPIF EQ/NE` and no later instruction (`SETIF`, `JUMPIF`, `SELECT`) reads the flags of the NOPped `t2`.
 
 **Checked by.**
-1. 1703, `block_scan.c: ir_opt_build_merge_bitmap`
-2. NOTHING (bug, see report)
-3. NOTHING (the scan starts at jump1_idx + 1, line 1702)
-4. NOTHING (merge bits are not read for t2+1 .. jump2_idx)
-5. NOTHING
-6. 1709 (whitelist), 1716 `expr_equal.c: ir_opt_pure_expr_equal`; a write to an address-taken VAR by ASSIGN/AND/OR/XOR
-   is not seen as a memory write by `ir_opt_pure_def_memory_stable`
-7. 1716, only partly: the equal-def-index return does not compare btypes
-8. 1716 `expr_equal.c` (volatile tests)
-9. 1695-1699, 1719, 1723
-10. 1721/1725 `ssa_rewrite_jumpif`
+1. `branch.c:1748, 1768` (`ssa_match_zero_test`); NOTHING checks `tcc_ir_barrel_shift_at(ir, q) == 0` in `ssa_match_zero_test` (`out/t09_branch_redundant_barrel.c` hits in `ssa:branch`; `out/t05_redundant_flag_cmps.c` also hit in `ssa:cmp_eq_prop`), and NOTHING checks `irop_access_is_volatile` for non-vreg volatile struct members (`s.v`).
+2. `branch.c:1740, 1763-1770` (`ir_opt_build_merge_bitmap`, `is_merge` check before NOP skip, `ir_opt_is_pure_fallthrough_instruction`; NOTHING checks `is_merge` on `(t2, jump2_idx]`).
+3. `branch.c:1776` (`ir_opt_pure_expr_equal`).
+4. `branch.c:1774, 1778-1787`; NOTHING checks for a second flag consumer after `jump2_idx` before NOPping `t2` (contrast `ssa_fold_fp_cmp_chains:1917-1923`).
 
-**Tried.**
-- 3, 4: no program built with an entry at either JUMPIF (out/g.c `h` enters at the second test, which is guarded).
-- 5: sparse switch and case ranges after `if (x == 0)` (out/i.c): same, the fold lines did not run.
-- 6: write through `v = b & 2` with `*p` tests (out/f.c): same, but the second LOAD stopped the scan, so not attacked
-  at the fold. Plain `v = b`, `*p = b` (out/b.c, b2.c, e.c): same.
-- 7: `(int)x` then `x`, `(signed char)x` then `x`, `*(signed char *)p` then `*p` (out/c.c, c2.c): same.
-- 8: two `*(volatile int *)` tests (out/g.c `g`): same.
+**Tried.**  `out/t15_fp_unord_and_redundant.c` (37/44 lines ran: `same`), `out/t09_branch_redundant_barrel.c` (hit in `ssa:branch`), `out/t05_redundant_flag_cmps.c` (hit in `ssa:cmp_eq_prop`).
 
-**Open.**  Weak on 3-7: of the "same" programs only out/g.c ran any of the fold lines 1718-1728. 5 and 6 need an IR
-shape (shared flags, or a test with a direct memory operand after an aliasing ALU write) that was not produced.
+**Open.**  Whether a second flag consumer (`SETIF`/`SELECT`) can follow `jump2_idx` in practice.
 
 ## `ssa_fold_nonneg_fcmp`
 
@@ -979,77 +950,53 @@ shape (shared flags, or a test with a direct memory operand after an aliasing AL
 
 - hash: 134456fbf6
 - status: draft
-- report: asm-write-between-bitfield-reloads.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Decodes one CMP operand (src1 or src2) into (base value, lsb, width, sign) when it is a UBFX, a bare SHR/SAR by an immediate, or an SHL completed by the CMP's own LSR/ASR barrel on src2; returns 0 otherwise.
+**Says.**  Decodes a `CMP` operand (`slot` 0 or 1) defined by `UBFX`, `SHR`, `SAR`, or `SHL` (+ `CMP` `src2` barrel `LSR`/`ASR`) into its base (`vreg` or symref load), `lsb`, `width`, and sign-extension flag.
 
 **Needs.**
-1. The operand is a plain (non-lval) TEMP vreg with exactly one definition, and that definition is the instruction found (def_instr).
-2. The defining instruction has no barrel shift of its own and a 32-bit dest, so the operation is the bare op the switch reads.
-3. The base is a non-volatile symref load or a plain vreg, and its identity (sym, addend, flags, btype / vreg) is recorded exactly.
-4. UBFX/SHR/SAR/SHL amounts are immediates in range, and the (lsb, width, sign) computed equals the value the instruction produces: SHR zero-extends, SAR sign-extends, UBFX packs lsb|width<<5.
-5. The CMP barrel is read for src2 only, with type 2 = LSR, 3 = ASR (as barrel_shift.c stores it), and only the SHL case may have one; (V<<a)>>b = field (b-a, 32-b) with b >= a.
-6. The base vreg of an extract is not redefined between the base's value and the extract (the caller must prove this; here it is only recorded).
-7. A base load recorded for symref identity really is the one definition of the base vreg (load_pos is that load).
+1. `s` is a non-lval `TEMP` with a unique definition (`ssa_opt_def_total(vi) == 1`, no phi def), 32-bit (`!irop_is_64bit`), and `dq` has no barrel shift.
+2. When `d1` is a `VREG` (`!d1.is_lval`), `base.vreg` is recorded; if chasing `base.vreg` to a `LOAD` of a `SYMREF`, `bvi` must have `ssa_opt_def_total(bvi) == 1`, no barrel shift, and non-volatile access.
+3. When `d1` or `ls` is a `SYMREF` load, it must not be volatile (neither symbol `VT_VOLATILE` nor `irop_access_is_volatile`, e.g. volatile struct member), and access width/signedness (`btype`, `is_unsigned`) must be captured accurately.
+4. Shift/extract immediate ranges (`lsb` 0..31, `width` 1..32) and `SHL #a` + `CMP` `LSR/ASR #b` composition (`slot == 1`, `b >= a`, `b <= 31`) are valid, with no extra barrel on non-`SHL` `dq`.
 
 **Checked by.**
-1. 627 (not lval, VREG tag), 630 (TEMP), 641 (def_instr >= 0, def_count <= 1). Weak: def_count counts instruction defs only; ssa_opt_def_total (phi + in-place redef, ssa_opt.h) is not asked for the extract vreg. Not shown to fail: no program reached it.
-2. 644 (barrel), 646 (64-bit dest).
-3. 653-659 (volatile symref), 660-664 (vreg), 668-678 (volatile, def_count == 1 for the base reload; same def_count weakness).
-4. 688-689, 693-696, 699-701, 717; the decode matches the tccir.h UBFX comment. Branches 698-703, 710-714 never ran.
-5. 635-637, 710-712, 713-714; the encoding was checked against source/opt/flat/fusion/barrel_shift.c:148-151,237. Never ran, so the SHL path is unobserved.
-6. NOTHING here (caller ssa_cmp_values_bitfield: def_total test and ssa_no_base_def_between).
-7. 668-676 (def_count == 1); the caller checks writes between load_pos values with ssa_no_write_between, which ignores BLOCK_COPY, inline asm and atomics (open report asm-write-between-bitfield-reloads.md is the known case of this).
+1. `branch.c:625-629, 639, 642-645` (checks `!is_lval`, `TEMP`, `def_instr >= 0`, `tcc_ir_barrel_shift_at(ir, dq) == 0`, `!irop_is_64bit(dest)` — but line 639 checks `vi->def_count > 1` instead of `ssa_opt_def_total(vi) > 1`, missing a `def_phi_block >= 0` phi+instruction def).
+2. `branch.c:658-678` (line 666 checks `bvi->def_count == 1` instead of `ssa_opt_def_total(bvi) == 1`; line 668 checks `LOAD` and no barrel).
+3. NOTHING for `irop_access_is_volatile` and `is_unsigned`: lines 653 and 672 check only `sr->sym->type.t & VT_VOLATILE`, missing volatile struct members (`g_vs.v` in `out/t03_bitfield_base_def.c` / `out/t13_symref_pun_and_vol.c`), and `SsaCmpBase` omits `is_unsigned`.
+4. `branch.c:685-716` (checks `irop_is_immediate`, shift/extract ranges, `slot == 1`, `btype == 2 || btype == 3`, `bamt >= def_shl && bamt <= 31`, and `slot == 1 && btype` for non-`SHL`).
 
-**Tried.**
-- 1: no program built an extract whose vreg is phi-defined plus redefined in place; the shape did not come out of C.
-- 3/7: struct copy, memset, atomic store/exchange, volatile and different-symbol reloads (out/a1-a4.c, b1-b2.c): "same". Verifier correction: the judge shows line 628 never ran in a1-a4 (41 of 77 lines each); the function decoded SHR/SAR extracts of a plain vreg base (660-669, 689-697) and returned 1, but the base was never one symref reload (671-676 did not run), so no symref identity was recorded and the caller's write-between check on load positions was not exercised.
-- 4: bitfield compares unsigned and signed, UBFX against SHR forms, loops (out/b1.c, b2.c, c1.c): same; 45-52 of 77 lines ran.
-- 5: SHL+barrel shapes (out/c1.c t1-t8): lines 698-703 and 710-714 did not run, since the barrel is fused by the flat pass after the ssa branch pass.
+**Tried.**  `out/t07_bitfield_coverage.c` (53/77 lines ran: `same`), `out/t17_nowrite_and_indexed.c` (lines 652-657), `out/t19_shl_barrel_and_phi.c` (lines 634-635).
 
-**Open.**  The SHL+LSR/ASR path (698-714) was never executed, so 5 is read, not tested. Condition 1's def_count versus def_total was not attacked. Local variables become VARs, so the extracts only reach this function as TEMPs inside one expression, where the order of evaluation is unspecified; the write-between cases could not be built validly. Weak: the code hardly ran.
+**Open.**  Lines 696-701 and 708-712 (`SHL` + `CMP` barrel) were not reached in `same` tests because `bitfield.c` converts `(x << a) >> b` to `UBFX` before `barrel_shift_fusion`; `def_phi_block >= 0 && def_count == 1` and volatile struct member `is_volatile` in `ssa_cmp_extract_desc` are unfixed gaps without a standalone runtime `hit`.
 
 ## `ssa_cmp_values_expr_equal`
 
 - hash: 37d6e8de44
 - status: draft
-- report: asm-write-between-bitfield-reloads.md, select-diamond-var-addr-reentry-misfold.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns 1 when the two CMP operands are proven to hold the same value (same symref address, same non-volatile integer global deref, same non-lval vreg, or two ADD/SUB-by-equal-immediate temps over equal bases), so the caller folds the compare as reflexive; 0 otherwise.
+**Says.**  Returns 1 if `src1` and `src2` denote the same non-floating value: matching symref address or foldable global deref, identical non-lval vreg, or `ADD`/`SUB` of an equal immediate over equal bases.
 
 **Needs.**
-1. Neither operand is a float, and the CMP does not read volatile memory.
-2. R1-R3: the (sym, addend, deref) triples are equal AND the two operands read the same width and signedness (same btype/is_unsigned), not only the same symbol.
-3. A resolved VAR/TEMP symref value (address) is the value at the CMP on every path: the def reaches the use, and nothing rewrites the slot between.
-4. A deref'd global read in both operands sees the same memory: no write of any kind between the two reads (stores, calls, asm, atomics, block copy).
-5. Same-vreg case: the vreg holds one value at both uses (not redefined between), same btype and signedness.
-6. R4: both ADD/SUB defs have the same op, the same immediate, and the same ADD width/btype (32-bit vs 64-bit, narrow dest).
-7. R4: the bases are the same value at both defs (reflexive temps, or the same symref identity at width and signedness equal).
-8. R4 deref bases: the memory is unwritten between the two defs on every path (same block, no store, call, asm, atomic or block copy).
+1. Excludes float operands and volatile accesses (at `cmp_idx` AND inside R4 `d1q`/`d2q`, including volatile struct members).
+2. For R1/R2/R3 (`ssa_operand_symref_id`): matching `(sym, addend, is_deref)`; if `is_deref`, symbol is non-volatile integer (`ssa_deref_sym_foldable`) AND `btype`/`is_unsigned` match.
+3. For flat `rv1 == rv2`: non-lval `VREG`s with matching `btype` and `is_unsigned`.
+4. For R4 (`T1 = b1 +/- K`, `T2 = b2 +/- K`): `vi1`, `vi2` have unique definitions (`ssa_opt_def_total <= 1`), `d1q`/`d2q` are matching `ADD`/`SUB` without barrel shifts over matching immediates (non-sym), and bases `b1`, `b2` are proven equal (if `b1` is an lval `VREG` deref via `ssa_cmp_values_reflexive`, it would need `ssa_no_write_between`, non-volatility, and matching `btype`/`is_unsigned`; if `b1` is a `SYMREF` deref, `ssa_deref_sym_foldable`, member non-volatility, `btype`/`is_unsigned`, and `ssa_no_write_between`).
 
 **Checked by.**
-1. 964-966 (float btype), 972-974 (volatile access of the CMP); the ADD loads of R4 are not checked for volatile: NOTHING for that part (the loads are separate instructions).
-2. NOTHING (986 compares sym/addend/deref only; btype and is_unsigned are not compared on this path).
-3. 931-936 / ssa_var_block_def_src 400-440 scans the same block back from the use (bails on calls, indexed stores, asm, aliasing stores); the cmp's block start bounds it. The VAR single-def branch at 917-929 calls ssa_opt_vinfo, which returns NULL for non-TEMP vregs (use_def.c:17), so it never fires.
-4. 984-987 needs both operands to be inline lval symrefs in the same CMP, so no instruction lies between. Not reached by any program tried.
-5. 996-999 checks tag, lval, btype, is_unsigned; single def is not checked (rv1 >= 0 only). NOTHING for redefinition between uses of a multi-def VAR/PARAM.
-6. 1013 (op), 1016-1017 (immediate value). NOTHING for width/btype of the ADD.
-7. 1022 (reflexive: single-def TEMP chains, is_lval equal), 1033 (symref triple). Width/signedness of the bases: NOTHING.
-8. 1038 ssa_no_write_between: same block, no STORE/STORE_INDEXED/STORE_POSTINC/FUNCCALL. Asm, atomics, block copy are not counted (open report asm-write-between-bitfield-reloads.md).
+1. `branch.c:962-964, 970-972` (excludes `FLOAT32`/`FLOAT64` and `cmp_idx` volatile accesses; NOTHING checks `d1q`/`d2q` volatile struct members in R4 — confirmed in IR dump of `out/t13_symref_pun_and_vol.c:volatile_struct_r4` where `g_vs.v + 3 == g_vs.v + 3` folded in `ssa:branch`).
+2. `branch.c:982-985` (checks `xs1 == xs2 && xa1 == xa2 && xd1 == xd2` and `!xd1 || ssa_deref_sym_foldable(xs1)`; NOTHING checks `btype` or `is_unsigned` when `xd1 == 1`).
+3. `branch.c:993-998`.
+4. `branch.c:1005-1037` (line 1007 checks `def_count > 1` instead of `ssa_opt_def_total > 1`; line 1020 calls `ssa_cmp_values_reflexive(ctx, b1, b2)` without checking `ssa_no_write_between`, `volatile`, `btype`, or `is_unsigned` if `b1.is_lval`; lines 1035-1036 check `ssa_deref_sym_foldable` and `ssa_no_write_between` for `SYMREF` deref bases, omitting member `is_volatile` and `btype`/`is_unsigned`).
 
-**Tried.**
-2. a1.c, a2.c, b1.c, b2.c: `*(signed char*)&g == *(unsigned char*)&g`, `*(short*)&g == g` and ADD forms of them: loads become separate TEMP LOAD instructions, line 985 and the symref path are never reached, so no verdict (a2 missed).
-3. e1.c, e2.c, f1.c: VAR pointers to `&a[1]` reassigned in branches, loops, goto *p and switch fall-through: same (the block-start bound keeps them correct); line 985 ran only in e1.c (src1 resolved to a symref, src2 did not), 986-987 never ran.
-4. a4.c, b3.c/b4.c (unclean, UB): atomic add / store between two loads: loads are separate TEMPs, the R4 symref-deref branch (1030-1038) never ran.
-5. e3.c, f2.c: R4 with reg bases, 64-bit immediates, narrow params: same; 1022 ran, 1033 did not.
-6. f2.c: 64-bit ADD immediates: same.
-7. 8. Not exercised: all programs went to 1022 or earlier; ADD src1 is never an inline deref in the IR at ssa:branch (dumps of b1.c at -O1/-O2).
+**Tried.**  `out/t06_expr_equal_and_cmp_fold.c` (39/53 lines ran: `same`), `out/t17_nowrite_and_indexed.c` (36/53 lines ran: `same`), `out/t18_barrel_and_symref.c` (lines 983-985: `same`), `out/t01_expr_r4_ptr_store.c` (`same` — `LOAD` was split out of `ADD` before SSA), `out/t02_expr_r4_ptr_sign.c` (hit in `cmp_expr_fold`, matches open report `cse-eq-deref-ignores-access-width-sign.md`).
 
-**Open.**  Weak: the code hardly ran. Lines 966, 974, 986-987, 997-1000, 1030-1038 never ran (985 only in e1.c) under any of ~14 programs, because the IR at ssa:branch has loads as separate LOAD temps rather than inline lval symref operands, so the deref half (R2/R3) and the deref R4 branch look unreachable by C source alone. Width/signedness mismatch on those paths (needs 2, 6, 7) is a suspected gap by reading only, not confirmed. Whole function reviewed.
+**Open.**  Whether an `ADD`/`SUB` with an inline `VREG` deref (`b1.is_lval == 1`) can reach `ssa:branch` without being split into `LOAD` + `ADD` first, and `volatile_struct_r4` folding in IR without a runtime MMIO reproducer.
 
 ## `ssa_opt_compute_reachable_blocks`
 
@@ -1084,3 +1031,49 @@ shape (shared flags, or a test with a direct memory operand after an aliasing AL
 - JUMP/JUMPIF/return paths ran in every program; no break seen.
 
 **Open.**  Lines 123-124 (bad entry mapping), 149-150 (all-NOP block), 170-171 (IJUMP/SWITCH_TABLE successors) never ran in my programs; switch-table and computed-goto paths not tried. Other consumers of the array (branch.c prune_unreachable_phis) are not reached with asm goto since SSA is disabled then.
+
+## `ssa_defines_vreg`
+
+- hash: 98504065b8
+- status: draft
+- report: branch-bitfield-no-base-def-ignores-addrtaken-write.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if instruction `q` directly defines virtual register `vr` as a non-lvalue register value.
+
+**Needs.**
+1. `vr >= 0` and `q` actually writes a register destination (`has_dest`, excluding `STORE_INDEXED`, `STORE_POSTINC`, `FUNCPARAMVAL`, `FUNCPARAMVOID`, and lvalue memory `STORE`).
+2. A slot `STORE` to `vr`'s own local/param slot (`d.is_lval && irop_is_local(d)`) or an op that updates a source vreg (`LOAD_POSTINC`) or `ASM_OUTPUT` is counted if `vr` can be modified by it.
+
+**Checked by.**
+1. `branch.c:573-585` (rejects `vr < 0`, `!has_dest`, indexed/post-inc stores, call params, and `d.is_lval`).
+2. NOTHING (does not treat `LOAD_POSTINC` source updates or `d.is_lval` slot stores to `vr` as defining `vr`; paired with `ssa_no_base_def_between`, which also misses alias/call writes when `&vr` is taken).
+
+**Tried.**  `out/t11_bitfield_phi_and_expr.c` (7/10 lines ran: `same`), `out/t17_nowrite_and_indexed.c` (5/10 lines ran: `same` on `STORE_INDEXED` and `FUNCPARAMVAL`).
+
+**Open.**  Whether `LOAD_POSTINC` or `STORE` with `d.is_lval && irop_is_local(d)` can occur between two bitfield extracts in `ssa:branch`.
+
+## `ssa_no_base_def_between`
+
+- hash: ceb15ded5c
+- status: draft
+- report: branch-bitfield-no-base-def-ignores-addrtaken-write.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if `p1` and `p2` are in the same basic block and no instruction strictly between them redefines base vreg `vr` as a value.
+
+**Needs.**
+1. `cfg` is non-NULL, `vr >= 0`, and `p1`, `p2` are in the same basic block (`lo`, `hi`) with no hidden control-flow entry.
+2. No instruction strictly in `(lo, hi)` directly defines `vr` (`ssa_defines_vreg`).
+3. If `vr` is a `PARAM` or `VAR` whose address is taken (`addrtaken`) or captured by a nested function, no instruction in `(lo, hi)` may write memory (calls, pointer stores, asm, nonlocal/setjmp, VLA, block copy) or store to `vr`'s slot.
+
+**Checked by.**
+1. `branch.c:596, 601-603` (`!cfg || vr < 0`, `ssa_block_for_instr`).
+2. `branch.c:608` (`ssa_defines_vreg(ir, q, vr)`).
+3. NOTHING (neither `addrtaken` nor memory-write hazards nor `d.is_lval` slot stores are checked; `out/t03_bitfield_base_def.c` (`bf_param_addrtaken`) and `out/t16_boolnorm_stack_and_ptr.c` (`bf_param_ptr_write_no_call`) hit in `ssa:branch`).
+
+**Tried.**  `out/t11_bitfield_phi_and_expr.c` (11/16 lines ran: `same`), `out/t03_bitfield_base_def.c` (hit), `out/t16_boolnorm_stack_and_ptr.c` (hit).
+
+**Open.**  Nested-function capture of `PARAM`/`VAR` (`setjmp` / `INLINE_ASM` output) also needs the memory-write check.

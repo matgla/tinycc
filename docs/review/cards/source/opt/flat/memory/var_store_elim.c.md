@@ -49,10 +49,10 @@
 
 ## `tcc_ir_opt_dead_var_store_elim`
 
-- hash: 52258368af
+- hash: debc714f67
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Antigravity, 2026-12-18 (updated from Sonnet 5.5)
 - kind: rewrites
 
 **Says.**  NOPs every "pure" instruction whose destination is a VAR that no operand scanned here reads, and returns how many.
@@ -71,7 +71,7 @@
 **Checked by.**
 1. var_store_elim.c:162-173.
 2. var_store_elim.c:175 for MLA only. NOTHING for UMAAL, SMLAxy, FMA/FMS/FNMS (`tcc_ir_op_is_mac`); their fusions live in opt/ra and are assumed to run after this pass (not verified in the pipeline).
-3. var_store_elim.c:182 for STORE_INDEXED/POSTINC. NOTHING for the other dest forms.
+3. `var_store_elim.c:181-193`: `STORE_INDEXED`, `STORE_POSTINC`, deref stores `(dst.is_lval && !irop_is_local(dst))`, and `irop_is_llocal(dst)` count as reads of the pointer VAR.
 4. var_store_elim.c:209-210 (a LEA also counts as a read at 162-167, so the `var_has_lea` half adds nothing).
 5. var_store_elim.c:51, 148-150.
 6. var_store_elim.c:54-103 for the listed ops. NOTHING for BUILTIN_APPLY and NL_SETJMP, which have a dest and fall to `default: return 1` (line 104).
@@ -149,3 +149,34 @@
 **Tried.**  a1.c (asm outputs/inputs), b1.c (struct copy through pointer VAR: emitted as memcpy call, no BLOCK_COPY), c1.c (strcpy of pointer VAR: the fold needs a stack-offset dest, never a VAR; copy-prop removes the VAR so the pass returns at max_var==0), d1.c (switch fall-through, computed goto). All "same".
 
 **Open.**  BLOCK_COPY has dest as a pointer read, which the pass would treat as a def; every producer found (block_copy_init.c, str_strcpy.c) uses a stack-offset dest so it is unreachable today. Not reproduced: LOAD_POSTINC (pointer write side effect) and the accumulator ops, if a future pass creates them before this pass.
+
+## `ir_op_pure_for_dead_var_dest`
+
+- hash: 9861dd2863
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 iff `q` has no observable side effect other than defining its `dest` (safe for `tcc_ir_opt_dead_var_store_elim` to NOP when `dest` is an unread non-volatile `VAR`).
+
+**Needs.**
+1. Any volatile memory access returns 0.
+2. Every IR opcode with side effects (branches, returns, stores to non-local memory, impure calls, inline asm, VLA ops, traps, `SETJMP`/`NL_SETJMP`, `LONGJMP`/`NL_LONGJMP`, `BUILTIN_APPLY`, `BUILTIN_RETURN`, `CMP`, `CALLSEQ_*`, `POSTINC` pointer updates) returns 0.
+3. `LOAD` returns 1 only for pure sources (immediates, symbols, fixed regs, non-volatile local frame slots — not pointer dereferences that might fault/alias MMIO).
+4. `STORE` returns 1 only when writing to a local slot (not dereferencing a pointer).
+5. `FUNCCALLVAL`/`FUNCCALLVOID` returns 1 only for pure `__aeabi_*` helpers.
+
+**Checked by.**
+1. Lines 51-52 (`tcc_ir_instr_access_is_volatile`).
+2. Lines 54-84, 104-105 (`default: return 1;`) — NOTHING excludes `TCCIR_OP_BUILTIN_APPLY` or `TCCIR_OP_NL_SETJMP` (both have `has_dest == 1` in `config.c` and hit `default: return 1;`).
+3. Lines 85-92 (`LOAD`: `irop_is_immediate`, `irop_is_sym`, `v in [-9..-2]`, `STACKOFF && irop_is_local(s)` — NOTHING checks `!irop_is_llocal(s)`).
+4. Lines 93-96 (`STORE`: `tcc_ir_op_dest_is_local(ir, q)` — NOTHING checks `!tcc_ir_op_dest_is_llocal(ir, q)` if `dest` is `*local_p`).
+5. Lines 98-103 (`tcc_ir_is_pure_aeabi`).
+
+**Tried.**
+- `out/t04`, `out/t08`, `out/t09`, `out/t10`, `out/t12`, `out/t14`, `out/t15`, `out/t17`, `out/t18`, `out/t21`, `out/t23`, `out/t25`, `out/t32`, `out/t33`: `same`, covering 21/21 lines across the suite (`t33` hit line 52; `t04`..`t32` hit lines 93-102).
+- `out/t16_var_store_apply.c` and `out/t20_nrvo_nl_setjmp.c`: `same` (`__builtin_apply` and `NL_SETJMP` wrote their results to `TEMP`s rather than directly to a `VAR`, so `dead_var_store` skipped them).
+
+**Open.**
+Missing `TCCIR_OP_BUILTIN_APPLY` and `TCCIR_OP_NL_SETJMP` cases in the switch (hitting `default: return 1;`), and missing `!irop_is_llocal` in `LOAD`/`STORE`, are latent on IR where `dest` is a `VAR`.

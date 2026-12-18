@@ -91,27 +91,27 @@
 
 - hash: 94cc2ecbbc
 - status: draft
-- report: float-truth-test-negative-zero.md, float-const-truth-test-negative-zero.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: const-complex-bool-cast-and-condition-3way.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns 0/1 when vtop is a foldable constant in a condition (after a cast to bool), else -1 (and loads a non-const-folded `x*0` value into a register).
+**Says.**  Deciding: classifies `vtop` for `&&`, `||`, and `?:` as statically false (`0`), statically true (`1`), or runtime (`-1`), materializing non-constant-folded IR constants first.
 
 **Needs.**
-1. A constant with a symbol is not a weak symbol (address may be null).
-2. A VT_CONST|VT_NONCONST value is materialised, not folded (integer types only).
-3. The bool cast of a float/double/long long constant is true exactly when the value != 0 (-0.0 is false, NaN true, 64-bit high word counts).
-4. vtop is not an lvalue/register/cmp/jump value when folded.
+1. `VT_NONCONST` constants (from `const_eval` or optimizer folds) must be materialized so raw-IR checks see both arms and `condition_3way` returns `-1`.
+2. Only true compile-time constants (`VT_CONST`, non-lvalue) may fold, and symbol addresses (`VT_SYM`) only when non-weak.
+3. Constant conversion via `gen_cast_s(VT_BOOL)` must test the full C truth value (including `-0.0` as `0`, NaN as `1`, and `_Complex` as `re != 0 || im != 0`) and leave strictly `0` or `1` as an integer in `vtop->c.i`.
+4. Value stack depth must remain unchanged (`vdup` + `vpop`).
 
 **Checked by.**
-1. line 34 (`!vtop->sym->a.weak`).
-2. tcc_ir_codegen_cond_nonconst (codegen.c 1017-1019), tested at line 32 first.
-3. gen_cast_s(VT_BOOL) at line 37 (cast.c); program a.c/b.c: `-0.0 ? :`, `-0.0f`, 0x100000000LL, NaN, underflowing float const all fold correctly.
-4. line 34 mask of VT_VALMASK|VT_LVAL.
+1. Line 32 (`tcc_ir_codegen_cond_nonconst()`) checks integer/pointer non-bitfield types; NOTHING for `VT_NONCONST` float/complex/bitfield constants.
+2. Line 34 checks `(vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && (!(vtop->r & VT_SYM) || !vtop->sym->a.weak)`.
+3. NOTHING: `gen_cast_s(VT_BOOL)` (`cast.c:823-832, 913-925`) ignores `_Complex` imaginary part, writes `vtop->c.ld` (IEEE double bits) for floating `_Complex` so `1.0 + 0.0i` reads as `0`, and leaves integer `_Complex` real part un-normalized (so `2 + 0i` returns `2`, breaking `expr_landor` and evaluating both arms of `?:`).
+4. Lines 36-39 (`vdup`, `gen_cast_s`, `vpop`).
 
-**Tried.**  out/a.c, b.c: constant -0.0, -0.0f, 64-bit constant, nan, (float)1e-50, long double -0.0 in `?:`, `!` and `&&`/`||`: the ternary and `!` agree with the hosts. out/c.c: weak/alias/extern address as condition, nested cmp arms: same. `if (-0.0)` is wrong at every level (a.c, b.c: o0): `if` calls tcc_ir_codegen_test_gen directly, whose constant branch (codegen.c:1108) tests the raw bits; reported as float-const-truth-test-negative-zero.md (second way of float-truth-test-negative-zero.md), not in this function.
+**Tried.**  `out/c3w_repro.c`, `out/c3w_complex.c`, `out/c3w_complex2.c` hit `o0` (see `const-complex-bool-cast-and-condition-3way.md`). `out/gfp_va_more.c` covered 10 of 10 lines (`same`).
 
-**Open.**  Weak-ness of an alias to a weak symbol, and VT_NONCONST floats (excluded from line 32 by the type list so they fold, hiding the arm from lifetime checks) were not tried.
+**Open.**  `tcc_ir_codegen_cond_nonconst()` with `VT_NONCONST` floating/bitfield constants (if reachable from `const_eval`); also `weakref` / `expr-landor-neg-zero-float-read-as-truthy.md` in `expr_landor`.
 
 ## `is_cond_bool`
 

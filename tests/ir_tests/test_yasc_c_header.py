@@ -1,4 +1,4 @@
-"""tcc -yasc-c-header: a regular C header written from a yasc one (docs/yasc_c_headers.md).
+"""tcc -yasc-c-header: a regular C header written from a yasc one (docs/yasc/c_headers.md).
 
 The yasc header is the one source: a yasc unit reads it through the C header's
 `#ifdef __YASC__` include, everything else reads the C declarations written from it.

@@ -672,10 +672,18 @@ UT_TEST(test_main_obj_with_libraries_returns_error)
   char *argv[] = {"tcc", "-c", "test.c", NULL};
   struct captured_stdout cap = {0};
   struct main_args args = {3, argv};
+  struct filespec *f;
+  size_t fsize;
+
+  fsize = sizeof(struct filespec) + strlen("test.c");
+  f = (struct filespec *)tcc_mallocz(fsize + 1);
+  f->type = 0;
+  memcpy(f->name, "test.c", strlen("test.c") + 1);
 
   main_stub_parse_args_ret = 0;
   main_stub_allocated_state_setup = 1;
   main_stub_allocated_state_nb_files = 1;
+  main_stub_allocated_state_filespec = f;
   main_stub_allocated_state_nb_libraries = 1;
   main_stub_allocated_state_nb_errors = 1;
   main_stub_allocated_state_output_type = TCC_OUTPUT_OBJ;
@@ -685,8 +693,10 @@ UT_TEST(test_main_obj_with_libraries_returns_error)
 
   free_captured_stdout(&cap);
   main_stub_allocated_state_setup = 0;
+  main_stub_allocated_state_filespec = NULL;
   main_stub_allocated_state_nb_libraries = 0;
   main_stub_allocated_state_nb_errors = 0;
+  tcc_free(f);
   return 0;
 }
 

@@ -1361,23 +1361,27 @@ A user definition of `fmin`/`fminf` next to `@min` is untested. Hardware-FPU con
 
 ## `tcc_gen_machine_flush_chain`
 
-- hash: 85d9e0fab1
+- hash: d9176fa62f
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Writes the pending chain into R10 just before the call branch and clears it.
+**Says.**  Materializes any pending nested-function static chain into `R_IP` right before the call branch and clears `pending_chain_level`.
 
-**Needs.**  1. It runs after the argument registers are set and before the branch.
-2. emit_chain_level does not clobber argument registers r0-r3.
+**Needs.**
+1. `pending_chain_level` is read and reset to `-1` so later unrelated calls do not receive a stale chain.
+2. `R_IP` is not needed for the call target or clobbered between `tcc_gen_machine_flush_chain()` and the branch.
+3. `R_FP` (`R7`) is valid for `level == 0` (`emit_frame_top`), and `R10` (`static_chain_reg`) holds the incoming chain for `level > 0`.
 
-**Checked by.**  1. arm-thumb-call.c:3505 caller.
-2. NOTHING here; when reg == R10 only R10 and the walk loads are emitted.
+**Checked by.**
+1. `arm-thumb-call.c:4069-4070` (and `tcc_gen_machine_chain_reset` at `arm-thumb-call.c:4040`).
+2. `arm-thumb-call.c:3506-3510` (calls with `SET_CHAIN` are direct `MACH_OP_SYMBOL` calls emitted via `BL`).
+3. `source/backend/generators/regalloc.c:1192-1202` sets `need_frame_pointer = 1` when `SET_CHAIN` is present; `source/ir/codegen.c:4376` sets it for `has_static_chain`; `source/ir/regalloc_scan.c:1164` reserves `R10`.
 
-**Tried.**  a2.c (same; no chain pending there, 4069 not run). a5.c (verifier-added, direct nested calls): 4069 ran, same.
+**Tried.**  `out/nested_tramp_chain.c`, `out/fp_complex_kinds.c`, `out/writeback_kinds.c` (`same`, 6/6 lines ran).
 
-**Open.**  Walk loads use R10 itself as base: no argument register involved.
+**Open.**  Nothing.
 
 ## `tcc_gen_machine_restore_chain`
 
@@ -1401,27 +1405,31 @@ A user definition of `fmin`/`fminf` next to `@min` is untested. Hardware-FPU con
 
 ## `tcc_gen_machine_init_trampoline_mop`
 
-- hash: a31cfe3e63
+- hash: b76d573f72
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
+- by: Antigravity, 2026-12-16
+- kind: reports
 
-**Says.**  Writes a 16-byte trampoline (ldr r10; ldr pc; chain; target) into a frame block and returns block|1.
+**Says.**  Writes a per-activation 16-byte stack trampoline (`ldr.w ip, [pc, #4]; ldr.w pc, [pc, #4]; .word chain; .word target`), emits `DSB`/`ISB`, and writes `block | 1` to `dest`.
 
-**Needs.**  1. The block is 16 bytes, 4-aligned in the frame.
-2. The scratch word.reg is not the block register.
-3. emit_chain_level with word.reg does not clobber block.
-4. DSB/ISB complete before use.
+**Needs.**
+1. `target` resolves to a valid `Sym *` with the Thumb bit set in its symbol address.
+2. `frame_offset` is 4-byte aligned (for `ldr.w [pc, #4]`) and `packed` unpacks `frame_offset` and `level` cleanly for negative offsets.
+3. `need_frame_pointer == 1` so `tcc_machine_addr_of_stack_slot` and `emit_chain_level` agree on the frame base.
+4. Scratch `word` does not collide with `block` and is restored before `mach_writeback_dest`.
+5. `DSB` and `ISB` precede use of the returned Thumb address (`block | 1`).
 
-**Checked by.**  1. IR frame-slot allocation (not read).
-2. Line 4115 excludes block.
-3. emit_chain_level only writes reg.
-4. Lines 4126-4127.
+**Checked by.**
+1. `arm-thumb-call.c:4105-4107`; `source/backend/generators/regalloc.c:1205` (`TCC_FUNC_ADDR_BIAS`).
+2. `source/frontend/gen/nested/nested.c:119, 132` (`(loc - 16) & -4`, `loc * 256 + level`), `arm-thumb-call.c:4108-4109`.
+3. `source/backend/generators/regalloc.c:1192-1202` (`chain_needs_fp` forces `need_frame_pointer = 1`).
+4. `arm-thumb-call.c:4118` (`1u << block`), `4128` (`restore_scratch_reg`).
+5. `arm-thumb-call.c:4129-4131`.
 
-**Tried.**  a2.c and a4.c (trampoline called through a pointer, same).
+**Tried.**  `out/nested_tramp_chain.c` (`same`, 28/29 lines ran; line 4107 is the internal error guard).
 
-**Open.**  Alignment of the block unchecked (needs 4 only for ldr [pc]); known reports unrelated.
+**Open.**  Nothing.
 
 ## `tcc_gen_machine_end_instruction`
 

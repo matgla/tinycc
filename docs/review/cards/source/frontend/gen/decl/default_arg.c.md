@@ -44,22 +44,28 @@
 
 - hash: ebf7e7bbe4
 - status: draft
-- report: default-arg-static-target-pruned.md, yasc-default-arg-static-target-pruned.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: yasc-default-arg-static-target-pruned.md
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Parses `= EXPR` of parameter IDX as a constant (or @src()), converts it to the parameter type and stores it.
+**Says.**  Parses and type-converts a yasc file-scope parameter default (`= expr` or `= @src()`) under `DATA_ONLY_WANTED | CONST_WANTED_BIT` and stores it in `*pd`.
 
-**Needs.**  1. yasc mode only, file scope.
-2. The value is a constant, or an address of a static object, or the marker itself.
-3. Whatever static symbol the value names stays alive until a call pushes it.
-4. Stored value is of the parameter's type.
+**Needs.**
+1. Only permitted in active yasc mode (`tcc_state->yasc && !pp_in_c()`) and at file scope (`!local_stack`).
+2. Expression is converted to parameter type `pt` (`gen_assign_cast(pt)`) and validated as either `@src()` itself (`marker`) or a non-lvalue constant (`(VT_VALMASK | VT_LVAL | VT_NONCONST) == VT_CONST`).
+3. Any static object or function referenced by a stored default argument is kept alive by `prune_unused_statics` at `-O1`+.
+4. `marker_on` and `nocode_wanted` are restored after parsing (even across errors via `yasc_default_bind` / `yasc_default_marker`).
 
-**Checked by.**  1. lines 88-91. 2. lines 103-107. 3. NOTHING (known by the new bug: default-arg-static-target-pruned.md). 4. line 101 gen_assign_cast.
+**Checked by.**
+1. `default_arg.c:88-91`.
+2. `default_arg.c:99-107`.
+3. NOTHING in `default_arg.c` / `emit.c` — open report `yasc-default-arg-static-target-pruned.md` (reproduced when `g_val` was `static` in `t11`).
+4. `default_arg.c:100,102,182`.
 
-**Tried.**  3: p3.c (static function), p4.c (static array and string): both hit, undefined symbol at -O1/-O2/-Os. p1.c, p2.c constants, strings, narrowing conversions, repeated declarations: right at -O0.
+**Tried.**
+- `t11_yasc_default_alias.c` (`same`, 23/26 lines with non-static `g_val`): `int`, `double`, pointer to global, `@src()`, and struct method default argument.
 
-**Open.**  Defaults naming extern or alias symbols; `nullptr` default for a non-nullable pointer is only rejected at the call, not at the declaration (not judged a bug).
+**Open.**  Error paths (lines 89-91, 107) not directly tested; `yasc-default-arg-rejected-on-fn-returning-fnptr.md` is in `declarator.c`.
 
 ## `yasc_default_attach`
 

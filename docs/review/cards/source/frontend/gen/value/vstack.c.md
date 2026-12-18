@@ -24,27 +24,27 @@
 
 ## `vsetc`
 
-- hash: 9c1fddaf5d
+- hash: 89f068542f
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Pushes a fresh SValue of the given type, register class and constant, after materialising a pending compare and resetting every per-value field.
+**Says.**  (trivial) Pushes a new `SValue` initialized from `(type, r, vc)` onto `vstack` after checking for stack overflow and materializing any pending `VT_CMP`/`VT_JMP` via `vcheck_cmp()`.
 
-**Needs.**  1. Room on the stack.
-2. A pending VT_CMP on vtop is converted before the push.
-3. Every field of the reused slot is reset (vr, pr0/pr1, spilled, underaligned, volatile_access, sso_reversed, packed_addr, sym).
-4. cmp_op/jtrue/jfalse (union with c) are only read when r == VT_CMP.
+**Needs.**
+None beyond the types (and `r != VT_CMP` since `jtrue`/`jfalse` share a union with `c`, plus `type`/`vc` must not alias a slot popped by `vcheck_cmp()`).
 
-**Checked by.**  1. line 60.
-2. line 63.
-3. lines 69-80.
-4. NOTHING (comment line 81: callers that set r = VT_CMP set the fields themselves).
+**Checked by.**
+- `vstack.c:60-61` checks `vtop >= vstack + (VSTACK_SIZE - 1)`.
+- `vstack.c:63` calls `vcheck_cmp()`.
+- `vstack.c:66-81` initializes every `SValue` field (`jtrue`/`jfalse` excluded by documented `r != VT_CMP` contract).
 
-**Tried.**  p1-p3: same. Reuse of slots after discards of volatile, compare and bit-int values, no stale flag seen.
+**Tried.**
+- Covered (`19/20` lines, all except overflow `tcc_error` at line 61) across all judged runs (`p01`–`p18`).
 
-**Open.**  Fields added to SValue elsewhere that are not reset here were not enumerated against the struct.
+**Open.**
+Nothing.
 
 ## `vswap`
 

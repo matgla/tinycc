@@ -11,7 +11,7 @@ runs them all (`tests/ir_tests/test_qemu.py::test_yasc_tutorial`, at every
 their `.expect` file. Chapter 3's diagnostics are tested too
 (`test_yasc_examples.py`).
 
-The whole dialect on one page: [`docs/yasc_cheatsheet.md`](../../docs/yasc_cheatsheet.md).
+The whole dialect on one page: [`docs/yasc/cheatsheet.md`](../../docs/yasc/cheatsheet.md).
 
 For the checks that work on plain C as well (formats, buffer overflows,
 stack budgets, sanitizers, ...), see the guide
@@ -545,7 +545,7 @@ export block serves the function bodies only, so two modules' bodies may
 import each other.
 `-fmodule-header=DIR` writes a C header of the module for C callers.
 `../yasc_modules/` has the full example and its walkthrough. The
-reference is `man yasc-modules` and `docs/yasc_modules.md`.
+reference is `man yasc-modules` and `docs/yasc/modules.md`.
 
 Exporting a struct exports its methods with it: importers call them as
 methods, and the C header lists them as plain functions (`stack__push`).
@@ -877,5 +877,5 @@ tcc -ccompat         compile regular C
 
 More: `docs/checks.md` (every check, how to turn it on and off),
 `docs/static_analysis_todo.md` (what the checks cover, and their limits),
-`docs/plans/yasc_errors.md` (error unions), `docs/yasc_methods.md`
-(methods), `docs/yasc_modules.md` (modules and legacy C).
+`docs/yasc/errors.md` (error unions), `docs/yasc/methods.md`
+(methods), `docs/yasc/modules.md` (modules and legacy C).

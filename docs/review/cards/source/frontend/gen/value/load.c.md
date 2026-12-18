@@ -2,48 +2,39 @@
 
 ## `gaddrof`
 
-- hash: 78ec864996
+- hash: 419f7631ba
 - status: draft
-- report: const-init-buffer-survives-interior-address-escape.md, const-init-buffer-survives-array-decay-escape.md, vla-address-of-gives-slot-address.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: const-init-buffer-survives-self-initializer-addrof.md, vla-ternary-takes-slot-address.md, const-init-buffer-survives-interior-address-escape.md, vla-address-of-gives-slot-address.md, cleanup-of-vla-gets-slot-address.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Turns the lvalue in vtop into its address value (emitting LEA or LOAD for frame and parameter cases) and drops
-the const_init buffer of a local that starts at that frame offset.
+**Says.**  Converts the lvalue on `vtop` into its address rvalue (clearing `VT_LVAL` and `member_align`), invalidating matching `const_init` tracking and emitting `LOAD` for `VT_LLOCAL` or `LEA` for `VT_LOCAL`/`VT_PARAM`.
 
 **Needs.**
-1. The result is the address of the same object, offset included.
-2. For a VLA, the result is the base pointer, not the slot that holds it.
-3. Taking the address of ANY byte of a const_init-tracked local invalidates its buffer.
-4. Every other way that address can escape also invalidates it.
-5. A variable whose address is produced lives in memory (its vreg is marked addrtaken).
-6. A VT_LLOCAL operand yields the pointer stored in the slot, with a pointer type.
-7. A register-passed parameter gets a stack slot before its address is taken.
-8. Under nocode_wanted no IR is emitted and the value stays usable for compile-time analysis.
-9. A register-held lvalue is already an address once VT_LVAL is cleared (no pending offset in c.i).
+1. `vtop` represents an addressable lvalue (or local array/function designator) rather than a non-symbol `VT_CONST` rvalue or already computed `r == 0` value.
+2. Any tracked `const_init` local overlapping the taken address `[s->c, s->c + const_init_size)` — including interior offsets, overlapping syms, and user `&` inside the object's own initializer — must have `const_init_valid` cleared.
+3. For a `VT_VLA` (or `struct_has_vla_member` local), the address of the object is the base pointer loaded from its frame slot, not `LEA` of the slot itself.
+4. `nocode_wanted` suppresses `LOAD`/`LEA` emission only when code generation is truly suppressed (not reachable via a label).
+5. For `VT_LLOCAL`, `vtop->type` must be a pointer type so `pointed_type(&vtop->type)` is valid and `tcc_state->ir` is non-NULL.
+6. For `VT_PARAM` with `(r & VT_VALMASK) < VT_CONST`, `vtop->vr` must be marked `addrtaken` and `src.c.i` (if nonzero) handled by `LEA`.
+7. `vtop->member_align` (and `sso_reversed` if carried into pointer arithmetic) must not leak member alignment/storage-order attributes onto the resulting pointer.
 
 **Checked by.**
-1. load.c:137, 190-204, 218-233
-2. NOTHING (report vla-address-of-gives-slot-address.md)
-3. NOTHING: load.c:130 tests `s->c == off`, the object's start only (report const-init-buffer-survives-interior-address-escape.md). vstore.c:294 tests range overlap for the same buffer.
-4. NOTHING (report const-init-buffer-survives-array-decay-escape.md)
-5. unary.c: unary_take_address (lines 164-165 of that function's block); other callers not checked
-6. load.c:144-171; no front-end assignment of VT_LLOCAL found by grep, so the branch may be dead
-7. load.c:206-233; allocation relies on the LEA and on addrtaken set by the caller
-8. load.c:141, 178, 208
-9. NOTHING
+1. Callers (`expr/unary.c: unary_take_address` calls `test_lvalue()`; `expr/cond.c` checks `VT_LVAL` / `VT_ARRAY`).
+2. `load.c:119-136` checks `(VT_LOCAL | VT_LVAL)`, skips `const_init_in_progress` (line 128 — NOTHING for user `&` in own initializer), tests exact `(int)s->c == off` (line 130) and `break`s (line 133 — NOTHING for interior/overlapping syms).
+3. `expr/unary.c:172` and `expr/primary.c:297` guard `struct_has_vla_member` only; NOTHING for `VT_VLA` in `gaddrof`, `expr/unary.c:176`, `stmt/cleanup.c:138,313`, or `load.c:571-575` (`gv` via `cond.c`).
+4. `load.c:144,181,211` check `nocode_wanted`.
+5. `load.c:142-175` — NOTHING checks `tcc_state->ir != NULL` or `vtop->type.ref != NULL` before `pointed_type`; in IR mode `VT_LLOCAL` is never produced by the frontend (legacy path).
+6. `load.c:209-237` converts `src.r = VT_LOCAL | VT_PARAM`, and `ir/gen/put.c:371` sets `addrtaken` on `LEA` `src1->vr`.
+7. `load.c:140` clears `vtop->member_align`; `expr/unary.c:149` blocks non-const `sso_reversed` `&`; NOTHING clears `sso_reversed` on `VT_CONST` `&((BE *)0)->m` or array members.
 
-**Tried.**  Judge verdicts (fsec/r1.verdicts):
-- 3: out/e.c, `int a[4]={1,2,3,4}; w(&a[1], 50); *(v4*)a + *(v4*)a`, print element 1: o0 (hosts 100, tcc -O0 4; the
-  control `ctl` with `&a[0]` prints 100). out/a.c (same case, complete program): o0 (hosts `2 100`, tcc `2 4`). Wrong at
-  -O0, -O1, -O2, -Os: report const-init-buffer-survives-interior-address-escape.md.
-- 3: out/b.c (interior of `v4 arr[2]`), c.c (whole vector): same (26 of 55 lines ran).
-- out/d.c (addresses of complex parts, long long half, compound literal; conditions 1, 5): same (22 lines ran).
-- 9: nothing run.
+**Tried.**
+- `out/p11_const_init_self_addr.c` (and `out/p06_gaddrof_params.c`): `o0` — `&a[0]` in `a`'s initializer leaves `const_init_valid == 1` (`20` vs hosts `118`); `out/p09_gaddrof_cov.c` (`test_const_init_whole`) passes (`same`).
+- `out/p18_vla_ternary.c` (and `out/p05_vla_decay.c`): `o0` — `c ? a : b` on VLAs goes via `gv()` (`load.c:573`) -> `gaddrof()` and returns slot addresses (`-2130706496 -2130706512` vs hosts `10 20`); `out/p12_vla_gv.c` (`(int *)a`, `a == b`, `c ? a : ext`) and `out/p10_vla_const_cond.c` (`0 ? a : b`) pass (`same`).
+- `out/p09_gaddrof_cov.c` (`&p0`, `&p1`, `&p2`, `&p3`, `&p4`, far local, `sizeof`/`_Alignof` on `&x`) and `out/p17_nocode_goto.c` (`goto` into `if (0)` taking `&l`/`&p`) pass (`same`); 40/56 lines of `gaddrof` covered (unexecuted `144-174` is legacy `VT_LLOCAL`).
 
 **Open.**
-- Lines 141-142, 146-171 (VT_LLOCAL), 179, 206-209, 218-233 (parameter slot) ran in no program.
-- gaddrof's other callers (cleanup, cond, struct copy, vector, bcheck) and the deferred_addrtaken path were not reviewed.
+`VT_LLOCAL` branch (`load.c:142-175`) appears unreachable in IR mode (no frontend caller creates `VT_LLOCAL`). Interior `const_init` escape (`const-init-buffer-survives-interior-address-escape.md`) and `&a`/`cleanup` VLA (`vla-address-of-gives-slot-address.md`, `cleanup-of-vla-gets-slot-address.md`) remain open in `docs/bugs/`.
 
 ## `gv`
 
@@ -103,47 +94,35 @@ checked. bc.c's crash is the pragma -b compiler segfault (not gv). The coverage 
 
 - hash: f616304805
 - status: draft
-- report: complex-int-postincrement-value-as-address.md, complex-float-postincrement-value-as-address.md, lexpand-coalesce-destroys-shared-vreg.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- report: complex-float-postincrement-value-as-address.md, lexpand-coalesce-destroys-shared-vreg.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Replaces vtop by a copy of its value held in a new temp (a vector: in a temp slot) and pushes a second
-reference to it; a `long long` is split, each half duplicated, and both rebuilt.
+**Says.**  Materializes `vtop` into a duplicate-safe value (or temp stack slot for `VT_VECTOR`, split pair via `lexpand`/`lbuild` for 32-bit `VT_LLONG`, extracted value for `VT_BITFIELD`, or `ASSIGN` into a fresh `VT_INT` temp) and duplicates it on the vstack.
 
 **Needs.**
-1. The value fits in what one vreg holds (not `_Complex`, struct or other multi-part value), apart from the branches for vectors and `long long`.
-2. A byte-reversed (big-endian storage order) lvalue is swapped when copied.
-3. A bitfield is extracted before it is copied.
-4. The temp, typed `VT_INT` at line 787, still gets the right width and float kind for float, double and pointer.
-5. A compare or jump chain (VT_CMP/VT_JMP) is materialised before the copy.
-6. The ASSIGN at 791, if coalesced into the instruction that defines the source, leaves no other reader of the source vreg.
-7. A volatile or unaligned source is read exactly once, with a safe access.
-8. `long long`: the halves are duplicated and reassembled in the right order, sharing no vreg that lexpand destroys.
-9. Vector: the temp slot stays reserved while either copy is on the vstack.
-10. Vector: the copy preserves the whole object, including a volatile or byte-reversed source.
+1. `vtop` is not a `_Complex` value (`VT_COMPLEX`), because `ASSIGN` with `sv.type.t = VT_INT` copies only the real part into a scalar temp while leaving `VT_COMPLEX` on `vtop`.
+2. For `float`/`double` (`is_float`), the `ASSIGN` destination temp `sv` must receive the full floating width and FP vreg metadata (`is_float`/`is_double`) rather than staying a 32-bit `VT_INT`.
+3. `ASSIGN` (`load.c:794`) and `lexpand`'s `ASSIGN` (`longlong.c:137`) must not coalesce away a vreg definition still referenced by another vstack entry.
+4. `sv`'s uninitialized fields (`type.ref`, `pr0_reg`, `sym`, etc.) must not be read by `tcc_ir_put`.
+5. `VT_LLONG` bitfields and 32-bit bitfields must be extracted before splitting/copying; `VT_VECTOR` must allocate a non-aliasing temp local slot.
+6. Volatile lvalues must be read once and the duplicated rvalues must have `VT_LVAL` cleared so callers do not re-read memory.
 
 **Checked by.**
-1. NOTHING (broken for `_Complex`: new report for integer, open report for floating).
-2. ir/gen/put.c: ir_put_sso_load (line 80), reached from the ASSIGN at load.c line 791.
-3. 761-765, 782-786.
-4. NOTHING in gv_dup (line 787 says VT_INT; presumably tcc_ir_put takes the type from the source, not read).
-5. gen/expr/cond.c: line 193 (cmp_jmp_set before gv_dup); other callers not proved.
-6. NOTHING.
-7. NOTHING.
-8. 766-778; the shared-vreg case is the open lexpand report.
-9. gen/value/load.c: get_temp_local_var, lines 65-78 (vr marks the slot; with vr -1 the slot is never reused).
-10. NOTHING (749 relies on vstore).
+1. NOTHING in `gv_dup` or `attribute.c:inc` (`complex-float-postincrement-value-as-address.md`).
+2. `load.c:790` sets `sv.type.t = VT_INT`, and `ir/gen/put.c:291-292` overrides `dest->type = src1->type` and calls `tcc_ir_vreg_type_set_fp` (`put.c:309`) when `src1` is float/double.
+3. NOTHING prevents `put.c:383` from coalescing `ASSIGN` when another vstack entry shares the source `TEMP` (`lexpand-coalesce-destroys-shared-vreg.md`, including its `cast.c:1223` -> `gv_dup` Second way).
+4. `load.c:790-793` leaves `sv.type.ref` and metadata uninitialized (NOTHING initializes `sv`); `put.c:291` copies `src1->type` for floats, and `svalue_to_iroperand` ignores `type.ref` for `VT_INT`.
+5. `load.c:764-768, 785-789` extract bitfields via `gv(RC_INT)`; `load.c:734-759` copies vectors via `get_temp_local_var` + `vstore`.
+6. `load.c:794-796` reads `vtop` once into `sv` and sets `vtop->r = 0`; for `VT_LLONG`, `lexpand` loads `full` once.
 
 **Tried.**
-- 4: out/fl.c (double, float, volatile double, _Bool), out/tern.c (`?:` on double, float): same.
-- 6: out/tern.c, out/bf.c (`?:` then widening), out/pk.c, out/pk2.c (packed bitfield store, gv_dup from store_packed_bf): same.
-- 7: out/fl.c (volatile, packed members): same output; the number of accesses was not checked.
-- 10: out/vec.c rejected (clang does not allow `++` on a vector in C); not attacked.
-- 2, 3, 8: out/sso.c, out/bf.c: same.
-- 1: out/cxi.c, out/cxs.c, out/cx.c: o0. out/bi.c (`_BitInt(100)`): tcc rejects widths over 64. out/cxpre.c: missed.
+- `out/p03_gv_dup.c` (`int`, `unsigned`, `signed char`, `unsigned char`, `short`, `float`, `double`, `long long`, `unsigned long long`, `BF`, packed `PBF`, big-endian `BE` scalar/double/bitfield, Elvis `a ? : b`): `same`.
+- `out/p08_gv_dup_bitint.c` (`_BitInt(5)`, `unsigned _BitInt(5)`, `_BitInt(12)`, `_BitInt(40)`, `unsigned _BitInt(40)`, `_Bool`, `volatile` `int`/`long long`/`double`): `same`.
+- `out/p14_gv_dup_hardfloat.c` (`// float-abi: hard`, `float`/`double` `++` and `?:`, pointer `BF64` `->x++`/`->y++`): `same`; 32/47 lines covered (`737-758` `VT_VECTOR` unreached because clang rejects `v++` on vectors).
 
-**Open.**  The vector branch (731-756) never ran. The coalescing code in ir/gen/put.c was not read, so condition 6 is
-attacked, not guarded. -O1/-O2/-Os of the complex programs were not run.
+**Open.**
+`VT_VECTOR` branch (`load.c:734-759`) was not executed under `judge` (clang rejects `v++` on vector types, and `?:` does not accept vectors). Uninitialized `sv.type.ref` at `load.c:790` relies on `svalue_to_iroperand` not reading `type.ref` for `VT_INT`.
 
 ## `pin_call_arg_temp_slot`
 

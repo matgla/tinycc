@@ -1065,6 +1065,32 @@ UT_TEST(test_reassoc_symref_def_lval_no_fire)
   return 0;
 }
 
+/* `&sym(+0) + 4` where every use is an lval deref must stay un-folded so
+ * deref_indexed lowers `[base, #4]` without materializing `&sym + 4`. */
+UT_TEST(test_reassoc_symref_add_zero_defers_when_all_uses_are_derefs)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
+  static Sym g;
+  g.v = 100;
+  g.type.t = VT_INT;
+  ssa_add_instr(&c, TCCIR_OP_ASSIGN, utb_temp(0, I32),
+                reassoc_symref_addend(c.ir, &g, 0));
+  int i_add = reassoc_emit_imm(&c, TCCIR_OP_ADD, 1, 0, 4);
+  ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(2, I32), utb_lval(utb_temp(1, I32)));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(2, I32));
+
+  ssa_ctx_build_cfg(&c);
+  ssa_ctx_build_ssa_plain(&c);
+  ssa_ctx_rebuild(&c);
+
+  int changed = ssa_opt_reassoc(c.ctx);
+  UT_ASSERT_EQ(changed, 0);
+  UT_ASSERT_EQ(utb_op(c.ir, i_add), TCCIR_OP_ADD);
+
+  ssa_ctx_free(&c);
+  return 0;
+}
+
 /* ========================================================================
  * Suite registration
  * ======================================================================== */

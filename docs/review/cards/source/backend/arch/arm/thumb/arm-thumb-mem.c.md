@@ -188,3 +188,68 @@
 - "missed", proving nothing: complex loads (c.c), unaligned memcpy (d.c), pressure variants (h.c, i.c), inlined local indexing (l.c).
 
 **Open.**  Weak on three paths that never ran: the frame-address path (773-784), the 64-bit immediate LDRD path (820-859; `long long` constant-offset reads in m.c stayed plain LOAD in the dump lines seen), and non-register 64-bit dests (842-846, 883-887, 910-912). Line 904 (underaligned pair) did not run either.
+
+## `tcc_gen_machine_load_postinc_mop`
+
+- hash: 94393cec50
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Emits a post-increment load (`LDR/LDRB/LDRSB/LDRH/LDRSH [ptr], #offset`, or 64-bit `LDRD`/split load) and writes back `dest` if spilled.
+
+**Needs.**
+1. `offset` must be an immediate in `0..255` (and multiple of 4 for `LDRD`).
+2. `ptr` must reside in a physical GPR (`MACH_OP_REG`, `!needs_deref`) because post-index writeback updates `ptr_reg` in place and nothing writes `ptr` back to a spill slot.
+3. When `dest` is `MACH_OP_SPILL` (or non-register), the scratch register allocated for `dest_reg` (and `dest_lo`/`dest_hi` in 64-bit) must exclude `ptr`'s register (`mach_reg_excl(&ptr)`); otherwise `get_scratch_reg_with_save(0)` under full register pressure can pick and save `ptr`'s register, making `LDR r0, [r0], #off` unpredictable and restoring old `ptr` on `mach_release_all`.
+4. When `dest` is `MACH_OP_REG`, `dest_reg` must not equal `ptr_reg` (`Rt == Rn` with writeback is UNPREDICTABLE on ARM).
+5. `dest.btype` and `dest.is_unsigned` must match the C memory access width/signedness, and `dest` must not be `MACH_OP_VFP_REG` (unless widened/supported).
+6. For 64-bit (`dest.is_64bit`), `ot()` must invalidate `ptr_reg` on `LDRD` writeback (`W=1`), and the unaligned fallback must not overwrite `dest_lo`/`dest_hi` when incrementing `ptr_reg`.
+
+**Checked by.**
+1. Lines 1121-1127 (`0..255` check -> `tcc_ice`) and `regalloc_post.c: ra_load_postinc_fuse` (line 1674).
+2. `regalloc_post.c: ra_load_postinc_fuse` (lines 1636-1640 require `pli->allocation.offset == 0`, not unset/spilled).
+3. NOTHING at line 1151 (`mach_get_dest_reg(&ctx, &dest, 0)` passes `0` instead of `mach_reg_excl(&ptr)`; same at lines 1133 & 1135 in the 64-bit branch).
+4. `regalloc_post.c: ra_load_postinc_fuse` (line 1628 `pv != dv`) + liveness interference across `[i, add_idx]`.
+5. `regalloc_post.c: ra_load_postinc_fuse` (lines 1619-1623 require `vbt == pbt`, `vbt` in `INT32/INT16/INT8`, `value.is_unsigned == ptr.is_unsigned`).
+6. Currently unreachable because `ra_load_postinc_fuse` excludes 64-bit (line 1622); `arm-thumb-emit.c:361-374` has NOTHING to invalidate `Rn` on `LDRD` `W=1`.
+
+**Tried.**
+- Condition 3: `out/t5_postinc_load_spill_pressure.c`, `out/t15_postinc_load_spill_regpressure.c`, `out/t19_postinc_load_spill_trigger.c`, `out/t23_postinc_load_spill_live.c`, `out/t24_postinc_load_spill_full.c`, `out/t25_postinc_load_spill_pic.c` (`same`; `regalloc` kept a free scratch register at `LOAD_POSTINC` in those shapes, so `get_scratch_reg_with_save` did not save `ptr`'s register).
+- Condition 4 (unused volatile dest): `out/t10_postinc_unused_dest.c` (`same`, `dest_reg != ptr_reg`).
+- Widths/signedness/255 boundary: `out/t6_postinc_widths.c`, `out/t14_decode_ldrsb_ldrsh_cache.c`, `out/t16_postinc_32_and_255.c` (`same`, 21/38 lines; all non-64-bit non-ICE lines ran).
+
+**Open.** Nothing.
+
+## `tcc_gen_machine_store_postinc_mop`
+
+- hash: 3ba9bab4a3
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Emits a post-increment store (`STR/STRB/STRH [ptr], #offset`, or 64-bit `STRD`/split store) from `value` through `ptr`.
+
+**Needs.**
+1. `offset` must be an immediate in `0..255` (and multiple of 4 for `STRD`).
+2. `ptr` must reside in a physical GPR (`MACH_OP_REG`, `!needs_deref`).
+3. `value_reg` (if materialized into a scratch) must not collide with `ptr_reg` (`mach_reg_excl(&ptr)`).
+4. If `value` is already `MACH_OP_REG`, `value.u.reg.r0` must not equal `ptr_reg` (`STR Rt, [Rt], #imm` is UNPREDICTABLE on ARM).
+5. `value.btype` must match the C store width (`INT8`/`INT16`/`INT32`).
+6. For 64-bit (`value.is_64bit`), `ot()` / `decode_strd_ldrd_imm` must handle `STRD` `W=1` without recording a bogus `[ptr + offset]` cache entry or keeping stale `ptr_reg`.
+
+**Checked by.**
+1. Lines 1189-1195 and `regalloc_post.c: ra_load_postinc_fuse` (line 1674).
+2. `regalloc_post.c: ra_load_postinc_fuse` (lines 1636-1640).
+3. Line 1226 (`mach_ensure_in_reg(&ctx, &value, mach_reg_excl(&ptr))`) and lines 1205-1208.
+4. `regalloc_post.c: ra_load_postinc_fuse` checks `pv != dv` (line 1628), NOT `pli->allocation.r0 != vli->allocation.r0` — NOTHING guards coalesced `q = (uintptr_t)p; *p = q; p += 1` if `q` and `p` share a physical register.
+5. `regalloc_post.c: ra_load_postinc_fuse` (lines 1619-1623).
+6. Currently unreachable because `ra_load_postinc_fuse` excludes 64-bit (line 1622); `decode_strd_ldrd_imm` has NOTHING checking `P=1` or `W=0`.
+
+**Tried.**
+- Condition 4: `out/t8_postinc_store_same_reg.c`, `out/t17_postinc_store_same_reg2.c`, `out/t22_postinc_store_same_reg_live.c` (`same`; coalescer kept `q` and `p` in separate registers `r3` and `r0`).
+- Widths & spill: `out/t6_postinc_widths.c`, `out/t9_postinc_store_spill.c` (`same`, 16/37 lines; all non-64-bit non-ICE lines ran).
+
+**Open.** Nothing.

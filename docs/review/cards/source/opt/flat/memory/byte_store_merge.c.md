@@ -98,45 +98,33 @@ combined little-endian constant and turns the others into NOPs.
 
 - hash: 3ce40a2650
 - status: draft
-- report: alias-of-tentative-variable-is-a-new-object.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  For a non-volatile STORE / STORE_INDEXED, returns 1 with a (sym, byte offset) key when the destination is a global symref, a bare frame slot, or a single-def TEMP that walks back to `&sym+c` / `&slot+c`; the byte-store merge groups stores by that key.
+**Says.**  Resolves a non-volatile `STORE` or `STORE_INDEXED` destination to a `(sym, byte_off)` pair (`sym == NULL` for anonymous frame offsets), returning 1 on success.
 
 **Needs.**
-1. The op is a plain store and not volatile (a merge would change the bus accesses).
-2. The key names the bytes actually written: same (sym, off) means the same memory, and the offset includes the STORE_INDEXED index and scale.
-3. The width used for the bounds check is the width stored.
-4. A STORE_INDEXED base that is a symref is the address of the symbol, not the value of a pointer variable held in it (is_lval is not checked on that path).
-5. A direct frame slot's offset is real (no VAR-backed slot, no llocal).
-6. A TEMP base is single-def and its def chain (ADD #imm / LEA / ASSIGN, 4 hops) is a pure address; the def map is the one built for this pass.
-7. An access reaching outside a known-size symbol is rejected, so two objects never share a key.
-8. Two Sym* for one object only lose a merge, never wrongly fuse.
+1. Instruction is `TCCIR_OP_STORE` or `TCCIR_OP_STORE_INDEXED`.
+2. Access is not volatile (neither the operand's `is_volatile` mark nor the target `sym` is volatile).
+3. For `STORE_INDEXED`, `src2` is a non-symbol immediate and `scale` is an immediate in `[0, 63]`.
+4. For `SYMREF` dest, `STORE` requires `is_lval`, `sr->sym` is non-NULL, and `[off, off + store_width)` does not escape `sym`.
+5. For anonymous `STACKOFF` dest, `dest.is_lval`, `!irop_is_llocal(dest)`, and `irop_get_vreg(dest) < 0` (not a `VAR`/`PARAM`).
+6. For `TEMP` dest, `STORE` has `is_lval`, `STORE_INDEXED` has `!is_lval`, the `TEMP` has a single def in `rse_def_map` (including no `LOAD_POSTINC` update), resolves within 4 hops via `ir_opt_addr_walk`, and `[off, off + store_width)` does not escape `sym`.
+7. When caller `tcc_ir_opt_byte_store_merge` merges 4 bytes at `(sym, aligned_base)`, `sym` itself is 4-byte aligned (if required by the target).
 
 **Checked by.**
-1. line 140 (op), 144 (tcc_ir_instr_access_is_volatile; disp_fusion carries the marks, disp.c).
-2. line 157, 172, 188, 200 (offset sums); walk alias.c:156,165,177 (acc). Weak: sym identity is the Sym*.
-3. line 160-162.
-4. NOTHING on the symref path (line 165-167 only tests is_lval for STORE, 195 only for the TEMP form). Not reached: STORE_INDEXED never ran here, see Open.
-5. line 184-185 (!llocal, tag STACKOFF, vreg<0); walk alias.c:172-174.
-6. rse_build_def_map byte_store_merge.c:53-95 (multi-def -> RSE_DEF_MULTI -> walk returns 0, alias.c:145); alias.c:149.
-7. line 173, 201 via rse_addr_escapes_sym (size<=0 means unknown, accepted). The stack key (NULL sym) has no bounds check; harmless, since the merge only fuses stores that exist.
-8. caller compares Sym* only (byte_store_merge.c:407); a miss loses the merge.
+1. `byte_store_merge.c:140-141`
+2. `byte_store_merge.c:144` (`tcc_ir_instr_access_is_volatile` checks operand `is_volatile`; NOTHING for `sr->sym->type.t & VT_VOLATILE` if an operand mark were absent)
+3. `byte_store_merge.c:150-157` (NOTHING for `!irop_is_sym(idx)` or non-immediate `sc` defaulting `scale = 0`)
+4. `byte_store_merge.c:165-177` (`rse_addr_escapes_sym` at 173)
+5. `byte_store_merge.c:184-190`
+6. `byte_store_merge.c:193-202` (`rse_build_def_map` at 84 skips `STORE_INDEXED`/`STORE_POSTINC`; NOTHING for `LOAD_POSTINC`, though `byte_store_merge` runs before postinc creation)
+7. `byte_store_merge.c:404-408` checks `cur_off & 3`; NOTHING for `sym` base alignment.
 
-**Tried.**
-- b1, e1, e2: global/stack byte and halfword groups, direct and via `+ const` TEMPs, negative-offset temps (e2), merge itself correct: same.
-- b2, a1, a2: global pointer variable stores `g[0..3]` (is_lval sym path): same; the store went through a loaded TEMP, never the symref STORE_INDEXED.
-- b3, c1, f1: volatile arrays, volatile members, volatile casts on single stores in a group, on stack, global and TEMP paths: same, volatile store breaks the group.
-- c2: store of `(uchar)&x` / `(ushort)&x` into a group: not an immediate here, same.
-- f3, f4: alias(gb) with group stores through both names: same (no merge across Sym*, correct).
-- f2: o0 with `unsigned char gb[8];` plus alias, that is the open tentative-alias report, not this function.
+**Tried.**  `out/test_rse_csf_cov.c` (34/47 lines, `STORE_INDEXED` with `TEMP` and `SYMREF`), `out/test_rse_coverage.c` (26/47 lines, negative index and packed unaligned `struct Unaligned` on M33), `out/test_rse_rmw.c` (volatile `vbytes`): all `same`.
 
-**Open.**
-- Lines 150-157, 161, 168 (STORE_INDEXED with immediate index) never ran in any program: disp_fusion probably makes STORE_INDEXED after this pass or only with a TEMP base and variable index, so condition 4 is unverified, attacked, not guarded.
-- Line 202 (escape reject on the TEMP path) and 193-196 not reached by a valid program (reaching needs an out-of-bounds pointer).
-- Stack-slot keys (sym NULL) of frontend temporaries with a negative vreg: offset trusted, no program made one.
-- Weak: the code hardly ran beyond the global and local array cases; 16 programs.
+**Open.**  Alignment of `sym` when merging packed/byte-aligned globals on Cortex-M23 (`-mcpu=cortex-m23`); `byte-store-merge-ignores-label-address.md` is open in caller `tcc_ir_opt_byte_store_merge`.
 
 ## `irop_btype_byte_width`
 

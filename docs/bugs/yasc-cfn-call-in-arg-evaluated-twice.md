@@ -26,7 +26,7 @@ __attribute__((noinline)) int run(void)
 int main(void) { int r = run(); printf("%d %d\n", r, n); return 0; }
 ```
 
-Expected a compile error (docs/yasc_modules.md, "Each argument once, or no side effects") or `1 1`; tcc -O0 prints
+Expected a compile error (docs/yasc/modules.md, "Each argument once, or no side effects") or `1 1`; tcc -O0 prints
 `2 2`, for both programs (judge: `o0`); -O1 and -O2 also print `2 2`. Control: `sq(bump())` on one line is
 rejected with "argument 1 of 'sq' is evaluated 2 times".
 

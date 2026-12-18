@@ -154,21 +154,25 @@
 
 - hash: 31b070c114
 - status: draft
-- report: alias-of-tentative-variable-is-a-new-object.md, global-init-ignores-alias-symbol.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: tu-is-static-global-candidate-accepts-alias.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Says whether sym is a plain file-local, non-const, non-volatile, non-weak, non-used data object whose stores may be dead.
+**Says.**  Returns `1` iff `sym` is a non-function, non-weak, non-dllimport, non-`used`, `VT_STATIC`, non-`const`, non-`volatile` symbol eligible for dead-static-store elimination.
 
-**Needs.**  1. no other symbol names the same object (alias)
-2. no code outside the TU's IR can read it (asm, used, section tricks)
-3. it is data, not a function
+**Needs.**
+1. `sym` is non-null, not a function (`VT_FUNC`), and defines internal TU storage (`VT_STATIC`, not `weak` or `dllimport`).
+2. `sym` is not `__attribute__((used))`, not `const`, and neither `sym` nor any array element / struct member of `sym` is `volatile`.
+3. `sym` is not an `__attribute__((alias(...)))` of another object and does not share its storage with any alias symbol.
 
-**Checked by.**  1. NOTHING: no line checks a.alias on the target. 2. line 98 (used), 95 (weak). 3. line 93.
+**Checked by.**
+1. Lines 91-96 (`!sym`, `VT_FUNC`, `weak`, `dllimport`), lines 101-102 (`!(sym->type.t & VT_STATIC)`).
+2. Lines 98-99 (`sym->a.used`), lines 104-105 (`VT_CONSTANT`), lines 107-108 (`sym->type.t & VT_VOLATILE`); NOTHING checks element `VT_VOLATILE` on arrays or volatile struct members (`parse_btype_qualify` pushes qualifiers down onto `type.ref`).
+3. NOTHING — `alias` is not checked (`tu-is-static-global-candidate-accepts-alias.md`, `out/a5_alias_static_of_extern.c`, `out/a10_alias_static_of_static.c`).
 
-**Tried.**  Alias programs: b1.c, b4.c (o0, tentative target: known report alias-of-tentative-variable-is-a-new-object.md); c2.c (write through alias `h` of an initialised static, read of g gives the initialiser at O1+: hit, known as global-init-ignores-alias-symbol.md); c1.c (write g, read through alias h): same, nothing removed.
+**Tried.**  `out/a15_dead_statics_cover.c` (`const`, `volatile`, `used`, `weak` globals, `same`; 12 of 16 lines covered).
 
-**Open.**  Whether a static written only and read only through an alias is ever dropped by tu_dead_statics: c1.c did not show it.
+**Open.**  Deleting a write to a `static volatile int arr[4]` or a `volatile` member of a `static` struct is not checked in `tu_is_static_global_candidate` (or `dead_static_store.c:260`), though not directly observable by stdout in `judge` without MMIO.
 
 ## `tu_vreg_map_lookup`
 
@@ -320,3 +324,55 @@
 **Tried.**  Did not run in Sonnet's programs. Verifier: out/e1.c (struct copy of a global, then a call that writes another global / a call whose callee writes the global's field, then a read of the copy; reached through copy_source_load_fwd's tcc_ir_call_may_write): `same`, 23 of 33 lines ran (the transitive walk included).
 
 **Open.**  Only global_writes is consulted for MEMLOC_GLOBAL; other kinds rely on writes_unknown. Not exercised.
+
+## `tcc_ir_collect_tu_static_reads_preopt`
+
+- hash: 398cf1a507
+- status: draft
+- report: static-read-through-poisoned-vreg.md, tu-static-reads-linear-order-misses-backward-use.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans pre-optimization IR to add any static global candidate read, dereferenced, or escaping through an address other than pure address derivation or a void block-copy destination argument into `tu_source_reads`.
+
+**Needs.**
+1. Every read, non-derivation address use, and non-`FUNCCALLVOID`-block-copy-dest-param escape of a static candidate is inspected in `rops[]`.
+2. Pointer vregs derived from a static (`ASSIGN`, `ADD`, `SUB`, `LEA`, `MLA` accum) remain mapped to every static they may hold even across multiple definitions (no silent clearing on poison).
+3. Pointer uses/escapes at lower IR indices than their `&g` definitions (reached via `goto` or backward loop edges) see those definitions.
+4. Map overflow (`TU_VREG_MAP_OVERFLOW`) and `POSTINC` base updates conservatively record every static address use.
+
+**Checked by.**
+1. Lines 186-214 and 262-270 inspect `src1`, `src2`, and `MLA` accum; `tu_block_copy_call_ids` (lines 209-211) restricts dest-param skipping to `TCCIR_OP_FUNCCALLVOID`.
+2. NOTHING — `tu_vreg_map_def` (line 144-145) poisons `map[i].sym` to `NULL` on a second different definition (known bug `static-read-through-poisoned-vreg.md`).
+3. NOTHING — lines 231-298 build and query `map` in a single `0..n-1` pass (`tu-static-reads-linear-order-misses-backward-use.md`, `out/a9c_goto_escape_before_def.c`, `out/a9d_goto_indexed_before_def.c`).
+4. Lines 216 (`tu_note_postinc_def`) and 301-326 (overflow fallback scan).
+
+**Tried.**  `out/a14_preopt_overflow_and_postinc.c` (>128 vregs triggering `TU_VREG_MAP_OVERFLOW`, `memcpy` dest vs src, `LOAD_POSTINC`, `same`; 63 of 73 lines covered). `out/a9b_loop_read_before_def.c` (`same` because post-opt LICM hoisted `&g`, though `tu_source_reads` missed it).
+
+**Open.**  Nothing beyond the two reports (`static-read-through-poisoned-vreg.md` and `tu-static-reads-linear-order-misses-backward-use.md`).
+
+## `tcc_ir_call_may_write`
+
+- hash: 6b6ccc6cfb
+- status: draft
+- report: csfwd-ignores-alias-write-in-call.md, call-may-write-treats-user-block-copy-name-as-helper.md, call-may-write-memref-resolves-only-last-temp-def.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns `1` if call instruction `call_idx` may write `MemLoc L`, resolving direct block-copy/fill library helpers at the call site via `memloc_of_pointer` and falling back to `tu_modref_walk(callee, L)` otherwise.
+
+**Needs.**
+1. Non-call indices, unknown `L.kind`, indirect calls (`!callee`), weak callees, missing summaries, and `writes_unknown` return `1`.
+2. A callee is only treated as a library block-copy/fill helper (`tu_is_block_copy_helper`) when it is actually an external library helper (`ir_opt_helper_table_name`), not a user function of the same name.
+3. For a block-copy helper, `memloc_of_pointer(ir, dst, call_idx)` soundly resolves `dst` (or returns `MEMLOC_UNKNOWN` if multi-defined/ambiguous) and uses the right length parameter index (`1` for `__aeabi_memset`/`__aeabi_memclr`, `2` otherwise) with conservative fallback `1 << 30`.
+4. `mem_may_alias(D, L)` and `tu_modref_walk(callee, L)` account for symbol aliases sharing the same storage as `L.sym`.
+
+**Checked by.**
+1. Lines 412-422 (`call_idx`, `L.kind`, `!callee`), and `tu_modref_walk` lines 379-395 (`weak`, `!s`, `writes_unknown`).
+2. NOTHING — line 430 calls `get_tok_str(callee->v, NULL)` instead of `ir_opt_helper_table_name(callee)` (`call-may-write-treats-user-block-copy-name-as-helper.md`, `out/a7b_user_memset_may_write.c`).
+3. Line 441 selects `len_idx`; lines 442-448 guard immediate length `(0, 1<<30)`. NOTHING in `memloc_of_pointer` / `memref_resolve_ptr` (`memref.c:31`) rejects a multi-def `TEMP` (`call-may-write-memref-resolves-only-last-temp-def.md`, `out/a8e_call_may_write_diamond.c`).
+4. NOTHING — `mem_may_alias` and `tu_modref_walk` compare `Sym *` pointers without alias resolution (known bug `csfwd-ignores-alias-write-in-call.md`).
+
+**Tried.**  `out/a16_tcc_ir_call_may_write_cover.c` (helper call + indirect call, `same`), `out/a8c_call_may_write_diamond.c` (`same` when `&G` load was last), `out/a8d_call_may_write_diamond.c` (`same`).
+
+**Open.**  Nothing beyond the three reports above.

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -439,8 +449,13 @@ static int cprop_copy_redef_scan(TCCIRState *ir, int idx, int max_use_idx,
     IRQuadCompact *kq = &ir->compact_instructions[k];
     if (kq->op == TCCIR_OP_NOP)
       continue;
-    if (ssa_op_is_call_barrier(kq->op) || ssa_op_is_asm_operand(kq->op))
+    if (ssa_op_is_asm_operand(kq->op))
       return 0;
+    if (ssa_op_is_call_barrier(kq->op)) {
+      int plain_call = (kq->op == TCCIR_OP_FUNCCALLVAL || kq->op == TCCIR_OP_FUNCCALLVOID);
+      if (!plain_call || src_addrtaken)
+        return 0;
+    }
     /* A deref/indexed store may alias an address-taken src (no alias analysis);
      * a plain slot store (is_lval=0) cannot clobber a different src. */
     if (src_addrtaken &&
@@ -840,12 +855,15 @@ static int ssa_opt_symref_operand_cse_rewrite_one(TCCIRState *ir, IRSSAOptCtx *c
       continue;
 
     /* Rewrite the operand: change tag to VREG, point at pd_vr, keep
-     * is_lval=1 (so codegen still emits the deref). Other flags clear. */
-    uint8_t saved_btype = opnd_io->btype;
+     * is_lval=1 (so codegen still emits the deref) and preserve access flags. */
+    IROperand orig = *opnd_io;
     *opnd_io = (IROperand){0};
     opnd_io->tag = IROP_TAG_VREG;
     opnd_io->is_lval = 1;
-    opnd_io->btype = saved_btype;
+    opnd_io->btype = orig.btype;
+    opnd_io->is_unsigned = orig.is_unsigned;
+    opnd_io->is_complex = orig.is_complex;
+    irop_carry_access_marks(opnd_io, orig);
     irop_set_vreg(opnd_io, pd_vr);
 
     /* Record the new use of pd_vr by this instruction. */

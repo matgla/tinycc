@@ -2,38 +2,29 @@
 
 ## `tcc_ir_opt_alloca_load_fwd`
 
-- hash: 699c3e5283
+- hash: e1e6afa152
 - status: draft
-- report: alloca-load-fwd-computed-goto-entry.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- report: alloca-load-fwd-nop-jump-target.md
+- by: Antigravity, 2026-12-16
 - kind: rewrites
 
-**Says.**  Rewrites `VLA_SP_SAVE slot; LOAD vreg <- slot` (NOPs between allowed) into one `VLA_SP_SAVE vreg` and NOPs the LOAD, when nothing else touches the slot.
+**Says.**  Rewrites a `VLA_SP_SAVE` into an isolated local stack slot immediately followed (across non-target `NOP`s) by a 32-bit non-lvalue `LOAD` from that slot into a vreg, redirecting `VLA_SP_SAVE` straight to the vreg and NOPing the `LOAD`.
 
 **Needs.**
-1. No control flow enters between the SP_SAVE and the LOAD (jump target, computed goto, asm goto, setjmp).
-2. The LOAD reads exactly the slot the SAVE wrote (same offset, local, non-llocal, not a vreg).
-3. The LOAD dest is a plain 32-bit vreg, non-lval, no pair, so `mov reg, sp` is the whole effect.
-4. No other instruction reads or writes the slot (VLA_SP_RESTORE, other SAVE, LEA/address-taken, LOAD, STORE).
-5. Nothing between SAVE and LOAD besides NOPs changes SP or the slot.
-6. The vreg gets the same SP value (plus outgoing reserve) as the slot would have.
+1. No control-flow entry (normal jump, `switch`, `asm goto`, or computed goto `goto *p`) may land in `(i, j]`, which would skip the rewritten `VLA_SP_SAVE` and read an uninitialized vreg.
+2. `save_dest` and `ld_src` must name the exact same local non-`llocal` anonymous (`vreg == -1`) stack slot, and `ld_dest` must be a non-pair 32-bit non-lval `VREG` (`vr >= 0`).
+3. No other live instruction `k != i, j` may read, write, or take the address of `slot`.
+4. `VLA_SP_SAVE` with a `VREG` dest (both register-allocated and spilled) must be handled identically to `LOAD` into `ld_dest` by downstream passes and codegen.
 
 **Checked by.**
-1. 485-486 and 494 for jump-target NOPs/LOAD only. Computed-goto/asm-goto hidden entries: NOTHING (known report).
-2. 500-504.
-3. 506-516.
-4. 519-558, but only lval reads (operand_reads_slot, 38) and dests count. A non-lval use of the slot (address taken) is NOTHING.
-5. 485-487: only NOPs are skipped, anything else ends the search at 492.
-6. arm-thumb-call.c: VLA_SP_SAVE adds the same reserve on both paths.
+1. `dead_vla.c:497-498, 506` check `is_jump_target` (for `JUMP`/`JUMPIF`/`SWITCH_TABLE`, and `tcc_ir_asm_mark_targets` marks `asm goto` after `compact_nops`); `:476-478, 512-522` sync `ir->label_pos` and reject `p > i && p <= j` when `IR_FN_IJUMP` is set (covering `alloca-load-fwd-nop-jump-target.md`).
+2. `dead_vla.c:488-491, 527-543` (`save_dest` lacks `!irop_is_llocal`, checked on `ld_src` at `:530` which would otherwise fail to match `VLA_SP_SAVE` slots).
+3. `dead_vla.c:546-583` checks `has_dest` and `operand_reads_slot` (`has_src1`/`has_src2`); `operand_reads_slot` (`:38`) requires `op.is_lval`, so a non-lval address take (`LEA` of `slot`) or 4th `accum` operand would not be seen (`NOTHING` — `VLA_SP_SAVE` slots are anonymous compiler slots whose address is not taken in valid IR).
+4. `source/backend/arch/arm/thumb/arm-thumb-call.c:4264-4292` (handles both `MACH_OP_REG` and spilled dest via `mach_writeback_dest`).
 
-**Tried.**
-- 4 (non-lval use): front end only emits lval restore and lval reads of the slot, so I found no way to make one. Not reproduced.
-- Loops with alloca in a conditional arm, re-alloca of the same pointer, nested allocas, VLA pointer-to-array, switch arms, asm goto, volatile access, address of the pointer variable: out/a1.c b1.c b2.c c1.c c2.c, all "same".
+**Tried.**  `out/p04_alloca_fwd.c`, `out/p07_alloca_nop_cgoto.c`, `out/p12_alloca_asmgoto.c` (61/81 lines covered; all `same`).
 
-**Open.**
-- The fold path ran in every program, but 486-489, 495 and 502-516 never ran (the early rejections). Those guards are untested here.
-- No program reached the rejecting branches at 534-558, so the isolation scan is only weakly tested.
-- Condition 4 (non-lval references to the slot from other passes) is not checked.
+**Open.**  `alloca-load-fwd-nop-jump-target.md` remains in `docs/bugs/` as unconfirmed/open although `:476-478, 512-522` already cover `(i, j]`; `operand_reads_slot` assuming `VLA_SP_SAVE` slots never have `LEA` taken.
 
 ## `analyze_dead_vla`
 

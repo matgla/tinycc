@@ -2,10 +2,10 @@
 
 ## `ra_build_intervals`
 
-- hash: bd629ff944
+- hash: d1fdd99cd1
 - status: draft
 - report: none
-- by: claude-sonnet-5-5, 2026-12-03
+- by: claude-sonnet-5-5, 2026-12-03; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Builds one linear live interval [start,end] per used VAR/TEMP/PARAM vreg (plus use weight, call/switch/asm crossing flags, caller-save eligibility, precolor and hint) for the linear-scan allocator.
@@ -452,3 +452,21 @@
 - out/t1.c: int (add/sub/mul/shift/xor/or/and), double (fadd/fsub/fmul/fdiv), long long and bit-field extracts in noinline functions, judged on x86_64: same, 38 of 41 lines (not 1578, 1581, 1594).
 
 **Open.**  Weak: one program (written in verification; the Sonnet session never started: spend limit). The scan's use of hint_vreg (6) and the interval numbering (5) were not read. Two-address hint quality (a perf matter) not measured.
+
+## `ra_build_assign_hints`
+
+- hash: b8fb24a644
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Advisory coalescing hint builder: scans `TCCIR_OP_ASSIGN` instructions between same-class, non-lval, equal-width vregs and sets `hint_vreg` on intervals whose hint is unset.
+
+**Needs.**  None beyond the types for soundness (callers in `regalloc_scan.c` verify register availability, boundary/phi safety, `crosses_call`, and `reg_type` before honoring `hint_vreg`), while lines 1377, 1385, and 1393 filter out deref `ASSIGN`s, i32/i64 width-mismatched `ASSIGN`s, and cross-class `ASSIGN`s.
+
+**Checked by.**  `regalloc.c`: 1342-1402; `regalloc_scan.c`: 1800-1836, 2477-2583.
+
+**Tried.**  Ran 34/34 lines in `out/p02_alive_exit_phi.c`, `out/p04_exit_phi_param.c`, `out/p07_ke_ops.c`, and 22 other `same`-judged programs.
+
+**Open.**  Nothing.

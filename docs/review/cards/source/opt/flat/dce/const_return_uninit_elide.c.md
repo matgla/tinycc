@@ -37,3 +37,21 @@ stack slot or a never-written, non-address-taken VAR before any observable op, t
 
 **Open.**  Weak: the pass fires almost only on invalid programs; I did not get any valid program past line 316.
 Conditions 3 and 5 stay unguarded in the source (exact-offset match; speculated reads), but I found no reachable shape: it needs a memory-resident (not SRA'd, not SSA-promoted) slot whose speculated/narrow read sits before any branch and whose write has a different start offset or comes later; the double-union shape (j3, i1) has the branch first. Not reviewed: the SSA/pre-RA ordering that decides whether VARs survive to this point (the pass runs in run_post_alloc_passes, after tcc_ir_ssa_regalloc); hitting needs a non-promoted VAR (store-only global, see ssa_var_promotable) read speculatively, not tried beyond n-series.
+
+## `crue_offset_present`
+
+- hash: 133245d2e1
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial helper: returns 1 if `off` appears in `offs[0..n-1]`, else 0.
+
+**Needs.**  None beyond the types (`n >= 0` and `offs` holds at least `n` elements).
+
+**Checked by.**  Caller `tcc_ir_opt_const_return_uninit_elide` (`const_return_uninit_elide.c:51-52, 136-140`) bounds `0 <= n_store_offsets <= CRUE_MAX_STORE_OFFSETS` (512).
+
+**Tried.**  `out/p07_alloca_nop_cgoto.c` (4/5 lines covered, `same`).
+
+**Open.**  Nothing.

@@ -72,3 +72,53 @@
 5. Not tried: dest-lval SHL, a def after the use via back edge; orig_index range on skip_lo.
 
 **Open.**  Weak: ran 56-59 of 68 lines but only ~12 programs' worth of shapes, all "same"; lines 187, 191-193, 213, 244, 255, 261, 269 never ran (270-271 ran in a3.c only). Not read: machine_op.c / thumb_emit_shift64_mop (the real consumer of the bits), has_single_use body.
+
+## `s64_use_reads_low_only`
+
+- hash: 3a32e8b35f
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 iff instruction `u` references `vreg` in `src1`/`src2` and either `u` is a narrowing `ASSIGN` (`!dest_needs_pair`) or every slot of `u` naming `vreg` has `!irop_needs_pair`.
+
+**Needs.**
+1. `u` names `vreg` in `src1` or `src2`.
+2. If `u` is `TCCIR_OP_ASSIGN` with `m1 && !m2` and `!tcc_ir_op_dest_needs_pair(ir, u)`, codegen (`tcc_gen_machine_assign_mop_ex`) reads only the low half of `src1`.
+3. Otherwise every slot (`s1`, `s2`) naming `vreg` has `!irop_needs_pair` so codegen (`machine_op.c:108`) sets `is_64bit = false` and never reads the high register/spill half.
+
+**Checked by.**
+1. `shift64_dead_half.c:48-53`.
+2. `shift64_dead_half.c:61-63`; verified against `arm-thumb-alu.c:3415-3422` (`src.is_64bit && !dest.is_64bit` calls `mach_make_lo_half(&src)`).
+3. `shift64_dead_half.c:65-69`; verified against `machine_op.c:108` (`m.is_64bit = (bool)irop_needs_pair(*op)`).
+
+**Tried.**  `out/and64_narrow_attacks.c`, `out/and64_narrow_edges.c`, `out/s64_and_sib_extra.c`, `out/cn64_direct_temp.c`, `out/pack64_u64x_cov.c` (`same`, 11/15 lines ran covering both `ASSIGN` truncation and non-pair `AND`/`ADD`/`STORE` uses).
+
+**Open.**  none
+
+## `s64_mark_dead_hi`
+
+- hash: e296e5dc59
+- status: draft
+- report: orig-index-still-shared-at-codegen.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Sets bit 1 (`skip_hi`) of `ir->shift64_dead_half[q->orig_index]` on 64-bit `SHR`/`SAR` by `>= 32` into a non-lval, non-coalesced single-use `TEMP` whose sole consumer passes `s64_use_reads_low_only`.
+
+**Needs.**
+1. `q->op` is `TCCIR_OP_SHR` or `TCCIR_OP_SAR`, `src2` is immediate `>= 32`, `dest` is pair-typed, `!dest.is_lval`, and `dv` is a `TEMP` vreg.
+2. `dv` has a single use (`j != i`) and is not coalesced (`!tcc_ir_vreg_coalesced(ir, dv)`), and no untracked slot (such as `STORE` dest, `INLINE_ASM` input) reads `dv`'s high word.
+3. The unique consumer `j` passes `s64_use_reads_low_only`, and codegen's `skip_hi` paths (`sh >= 32`) never read `dst_hi` or rely on `dst_hi` being written.
+4. `q->orig_index` is in `[0, max_orig_index]` and not shared with another shift whose high half is live.
+
+**Checked by.**
+1. `shift64_dead_half.c:124-139`.
+2. `shift64_dead_half.c:146-167` (`tcc_ir_vreg_has_single_use` rejects `MLA` accum, `tcc_ir_vreg_coalesced` rejects coalesced intervals, `s64_first_uses` locates `j`). `STORE` dest only reads a 32-bit pointer; inline asm inputs are passed via `VAR`s.
+3. `shift64_dead_half.c:167`; verified against `arm-thumb-alu.c:1280-1340` (`sh == 32`, `sh < 64` including `dst_lo == src_hi` aliasing at lines 1317-1325).
+4. `shift64_dead_half.c:140-141`; **NOTHING** guards shared `orig_index` (open report `orig-index-still-shared-at-codegen.md`).
+
+**Tried.**  `out/and64_narrow_attacks.c`, `out/and64_narrow_edges.c`, `out/s64_and_sib_extra.c`, `out/cn64_direct_temp.c` (`same`, up to 32/42 lines ran, covering both `SHR` and `SAR` at shifts 32, 40, 45).
+
+**Open.**  none

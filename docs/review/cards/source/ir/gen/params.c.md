@@ -281,3 +281,31 @@
 **Tried.**  No program can reach it: the tree has no caller (only the declaration in source/ir/core.h:62); dead code.
 
 **Open.**  Whether it should be deleted.
+
+## `tcc_ir_param_abi_desc`
+
+- hash: 4de7d87810
+- status: draft
+- report: complex-narrow-int-argument-size-differs-caller-callee.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Builds the `TCCAbiArgDesc` (kind, byte size, alignment, scalar float flag, and HFA count/base) describing how the ABI passes a parameter of `type`.
+
+**Needs.**
+1. `desc->alignment` must be at least 1 and must not wrap modulo 256 when stored in `uint8_t` (e.g. `_Alignas(256)` on a composite).
+2. Composite natural alignment for ARM AAPCS must match member types (not outer struct `aligned` attribute) and agree with the call site (`arm-thumb-callsite.c: irop_aapcs_alignment`).
+3. Complex types (`_Complex`) must agree in size and alignment between callee (`tcc_ir_param_abi_desc`) and call site (`arm-thumb-callsite.c`).
+4. `_Complex` and `VT_STRUCT` must keep `is_float == 0` so they are classified via `hfa_count`/`hfa_base` rather than as scalar floats, while HFA structs and `_Complex float`/`_Complex double` populate `hfa_count`/`hfa_base` via `gfunc_hfa`.
+5. 64-bit scalars (`long long`, `double`, ARM `long double`, `_BitInt(33..64)`) must select `TCC_ABI_ARG_SCALAR64` with `size = 8`, and 32-bit/narrower scalars `TCC_ABI_ARG_SCALAR32` with `size = 4`.
+
+**Checked by.**
+1. `params.c:192-193` (`if (align < 1) align = 1`), `params.c:213-214` (clamps `arg_align > 8` to `8` for `VT_STRUCT` on ARM); NOTHING for `VT_COMPLEX` / scalar branches (`params.c:231, 237, 243`) and `VT_STRUCT` on x86_64 (`params.c:205`), though `type_size` only returns alignments `<= 16` for non-structs.
+2. `params.c:207-208` (`ctype_aapcs_alignment`, matching `irop_aapcs_alignment`); note open `aapcs-member-alignment-ignores-nested-type-align-and-bitfield.md` in `ctype_aapcs_alignment`.
+3. NOTHING (`params.c:229-231` uses `type_size` = 2/4 for `_Complex char`/`_Complex short`, whereas `arm-thumb-callsite.c:270-274` forces `elem_size = 4`, `size = 8`: open `complex-narrow-int-argument-size-differs-caller-callee.md`).
+4. `params.c:248-255` (`!(type->t & VT_COMPLEX) && (type->t & VT_BTYPE) != VT_STRUCT`, then `gfunc_hfa`).
+5. `params.c:233-244` (`tcc_ir_type_is_64bit(type->t)`, which checks `VT_LLONG`/`VT_DOUBLE`/`VT_LDOUBLE`; `_BitInt(33..64)` uses container `VT_LLONG`).
+
+**Tried.**  `out/param_bitint.c`, `out/param_vector.c`, `out/param_hfa_complex.c`, `out/param_align16_sret.c`, `out/param_cx_ll_clean.c` (all `same`; combined coverage 30 of 31 lines of `tcc_ir_param_abi_desc`, all except fallback `193`). `out/param_complex_variants.c` hit `o0` due to open `complex-llong-const-op-const-lowered-as-scalar.md` in `main`; `out/param_cx_ll_clean.c` passed.
+
+**Open.**  x86_64 branches (`params.c:202-206, 218-224, 256-271`) were not executed under the ARMv8-M judge.

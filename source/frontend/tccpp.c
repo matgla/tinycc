@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -4798,7 +4799,7 @@ static void pp_yasc_c_header(TCCState *s1)
 }
 
 /* #pragma yasc import NAME (tok is `import`): the module's C header says it
-   for yasc code (-fmodule-header=, docs/yasc_modules.md): an #include of the
+   for yasc code (-fmodule-header=, docs/yasc/modules.md): an #include of the
    header imports the module, as `import NAME *;` -- its declarations with
    their yasc qualifiers, by their plain names.  The parser does the import at
    file scope: the pragma hands it TOK___yasc_pragma_import "NAME" ';', read
@@ -7265,7 +7266,7 @@ keep_tok_flags:
 
 /* yasc: a pointer's words go against their '*', one per '*' -- `*owned`,
    `*?borrows(s)`, `*@(const, owned)` -- and `?` is what `maybe` was
-   (docs/yasc_cheatsheet.md).  Read here, as the file is lexed, so the parser
+   (docs/yasc/cheatsheet.md).  Read here, as the file is lexed, so the parser
    and everything that keeps tokens (saved bodies, macros, interfaces) sees
    the words as before: `?` after a '*' or a '[', or against an int handle's
    owned / view (`int ?owned(close) fd`), is TOK_maybe (spelled "?");

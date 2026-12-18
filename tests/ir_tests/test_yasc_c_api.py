@@ -1,5 +1,5 @@
 """yasc `c_api(T)`: the type C callers see in place of a yasc one
-(docs/yasc_c_api.md).
+(docs/yasc/c_api.md).
 
     const char *?@(borrows(static), c_api(char *)) dlerror(void);
 

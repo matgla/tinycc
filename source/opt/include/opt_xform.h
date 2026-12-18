@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -31,3 +41,8 @@ static inline int ir_xform_operand_reads_memory(IROperand op)
 
 /* 1 if (lo,hi) is straight-line and writes no memory, so a memory read may move across it. */
 int ir_xform_range_preserves_memory(TCCIRState *ir, int lo, int hi);
+
+/* 1 if straight-line (from_idx, to_idx) keeps vr1/vr2 unchanged (direct defs
+ * and, when addrtaken, intervening memory writes/calls/inline-asm). */
+int ir_xform_indexed_operands_hold(TCCIRState *ir, int from_idx, int to_idx,
+                                   int32_t vr1, int32_t vr2);

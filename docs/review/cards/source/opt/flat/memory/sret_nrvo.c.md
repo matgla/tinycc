@@ -1173,3 +1173,121 @@ caller needs E > B (merge guarantees non-empty S)
 - The programs mostly refused the merge; accepted merges are few (g1 in e1.c, which is unclean, and f1.c h2), so the accept path is lightly attacked.
 
 **Open.**  nrvo_uses (escape and ind/ref sets) not reviewed; the granule path (span > NRVO_SPAN_MAX, g > 1) not run; switch tables with more than 64 entries and IJUMP (-1 successor) not run; lines 2015, 2037, 2051, 2059, 2104, 2113 never ran. Weak: few merges were actually accepted, so the code hardly ran on its success side.
+
+## `nrvo_arg_kind`
+
+- hash: 28ac72b0b6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Classifies call argument `o` at instruction `at` as a fixed frame address (`1`, setting `*off`), symbol address (`2`), `p0` or a copy of `p0` (`3`), or unknown (`0`).
+
+**Needs.**
+1. Returning `1` requires `o` to evaluate to `&frame + *off` on every path reaching `at`, not a dereference (`*var`) or `&var` (`TCCIR_OP_LEA` of a `VAR`) or an address-taken/redefined `VAR`.
+2. Returning `2` requires `o` to be a non-lvalue symbol address (`SYMREF`, `!is_lval`), or a single-def `TEMP` `ASSIGN`/`LEA` of one.
+3. Returning `3` requires `o` to evaluate to `p0` (not `p0 + k` via `ADD`, not `&p0` via `TCCIR_OP_LEA`, not modified via `ASM_OUTPUT` or pointer store).
+4. `nrvo_temp_def` only returns a `TEMP` defined once in the function and before `at`.
+5. `ADD` chains only follow single-def `TEMP`s with plain non-symbol `IMM32` offsets.
+
+**Checked by.**
+1. Lines 253, 271-285, 289, 299; `nrvo_var_frame_addr_scan` (`sret_nrvo.c:204-249`) — NOTHING checks `!(tag == IROP_TAG_VREG && o.is_lval)` at lines 261/299, NOTHING distinguishes `q->op == TCCIR_OP_LEA` from `ASSIGN` at line 324 when `s` is a `VAR`, and `nrvo_var_frame_addr_scan` does not reject an address-taken `VAR` (`addrtaken`).
+2. Lines 258, 294.
+3. Lines 265, 297, 303-319 — NOTHING checks `q->op == TCCIR_OP_ASSIGN` at line 324 before matching `sv == p0` (`LEA T, P0` gives `&P0`), and lines 346-354 do not check `vq->op == TCCIR_OP_ASSIGN || vq->op == TCCIR_OP_STORE` (an `ADD sv, p0, #4` has `has_dest && has_src1` and `src1 == p0`) or ops without `has_src1` (`ASM_OUTPUT`).
+4. `nrvo_temp_def` (`sret_nrvo.c:147-170`).
+5. Lines 276, 314.
+
+**Tried.**
+- `out/t06_nrvo_arg_kind.c`, `out/t07_nrvo_lower_fills.c` (33/57 lines), `out/t31_nrvo_fills_fields.c`, `out/t33_nrvo_fills_96.c`: `same` at all levels; C pointer locals (`struct Big *p`) were loaded via `TEMP`s or emitted `addrtaken` / escaped in `tcc_ir_opt_sret_nrvo` before `nrvo_arg_kind` could misclassify them, and user C cannot directly construct `ADD sv, p0, #4` on hidden `P0`.
+
+**Open.**
+`nrvo_arg_kind`'s missing `LEA`-vs-`ASSIGN` check on `VAR`/`P0` (line 324), `*VAR` `is_lval` check (lines 261, 299), and `vq->op` check in lines 346-354 are latent bugs if an optimization pass leaves `ADD sv, p0, #4`, `LEA T, V_var`, or `IROP_TAG_VREG` `is_lval` `VAR` operands in `FUNCPARAMVAL`.
+
+## `nrvo_lower_fills`
+
+- hash: e3fc4c97da
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Replaces a zero `memset`/`__aeabi_memset` of a non-escaping NRVO object in `obj[0..nobj)` with word `STORE #0`s at the fill's first `FUNCPARAMVAL` for every 4-byte word not overwritten by the straight run of `STORE`s and copies immediately following it.
+
+**Needs.**
+1. The fill writes constant byte 0 (`val == 0`), `off` and `n` are multiples of 4 with `0 < n <= 256`, and `[off, off + n)` lies inside a single `obj[ob]`.
+2. Every instruction in `[i + 1, break)` runs unconditionally whenever the fill runs (no branch/join skips part of the run), and writes to `cov[]` do not read from `[off, off + n)` beforehand.
+3. Uncovered words `[off + w, off + w + 4)` are zeroed before `i` (`pfirst`), without interfering with instructions between `pfirst` and `i` or jumping past the inserted stores.
+4. `nrvo_drop_memop` preserves any used return value of `memset` (`q = memset(a[0], ...)` becomes `q <- a[0]`).
+5. `i` and `site` stay synchronized when multiple stores (`ins > 1`) are inserted at `pfirst`.
+
+**Checked by.**
+1. Lines 485-502 (`sz` and `val == 0` are `IMM32`, `nrvo_arg_kind == 1`, `ob >= 0`, `!(off & 3)`, `!(n & 3)`, `n <= 256`, `off + n <= obj[ob].lo + obj[ob].size`).
+2. Lines 505-547 break on anything except `NOP`, `FUNCPARAM*`, address `ASSIGN`/`LEA` to `TEMP`, `STORE` to frame slot with `!v.is_lval`, or `memcpy`/`memmove` from a symbol or frame object outside `obj`.
+3. Lines 549-567 insert `STORE #0` using `nrvo_insert_landing` — NOTHING updates `i` inside the `w` loop (`ir_opt_get_call_param_index(ir, i, k)` at line 560 returns `-1` for `ins >= 1`, inserting later stores at `i` instead of `pfirst`, though still before `call`), and NOTHING checks that no store to `obj` sits between `pfirst` and `i` (e.g., side effects in later arguments of `memset`).
+4. `nrvo_drop_memop` (`sret_nrvo.c:426-443`).
+5. Lines 568-571 (`call = i + ins`, `shift += ins`, `site += ins`).
+
+**Tried.**
+- `out/t07_nrvo_lower_fills.c` (52/78 lines, including `p = memset(&r, (r.a[0] = 99, 0), sizeof(r))` and 32-byte multi-word fill), `out/t31_nrvo_fills_fields.c`, `out/t33_nrvo_fills_96.c`: `same`; TCC's frontend evaluates `arg 1` before emitting `FUNCPARAMVAL 0`, so `r.a[0] = 99` landed before `pfirst`.
+
+**Open.**
+Lines 520-544 (`cov[]` marking from `STORE` and `memcpy`) were not reached because `mem_inline` or `STORE_INDEXED` preceded or broke the run; the stale `i` in `ir_opt_get_call_param_index(ir, i, k)` for `ins >= 1` is harmless as long as `pfirst..i` contains only `FUNCPARAMVAL`s.
+
+## `tcc_ir_sret_dealias`
+
+- hash: 4006008602
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Reroutes every struct-returning call onto a fresh stack temporary via `nrvo_reroute` unless its `PARAM 0` resolves to a word-aligned local frame object `[lo, hi)` whose address does not escape along any path reaching the call (in a function without hidden frame accesses or `returns_twice` calls).
+
+**Needs.**
+1. Empty-struct `sret` calls (`sret_calls_empty[c]`) are skipped so no out-of-bounds copy is emitted.
+2. Buffer kept in place only if `o` resolves to a word-aligned fixed frame object `[lo, hi)` (`!(off & 3)`).
+3. No hidden frame access (inline asm, nested function/static chain, bounds checking) or `returns_twice` call exists in the function (`all == 1` reroutes all).
+4. If any address into `[lo, hi)` escapes at instruction `j` (stored to memory, passed to a non-memop call, or returned), and `j` can reach `call` via CFG edges (`nrvo_reach_bits`), the call must be rerouted.
+5. `nrvo_reroute` preserves the original destination address across the call (recomputing frame-slot `LEA` or saving non-stable addresses before `p0i`) and copies the temp result only on the call's fall-through path.
+
+**Checked by.**
+1. Lines 1336-1337.
+2. Line 1346 (`nrvo_buffer_frame_off`, `!(off & 3)`, `tcc_ir_frame_object_at`).
+3. Line 1374 (`nrvo_frame_hidden_ex(ir, 1) || tcc_ir_calls_returns_twice(ir)` — inherits `returns-twice-attribute-ignored-name-list.md` for custom `returns_twice` names, and `nrvo-overaligned-local-loses-alignment.md` is on callee `tcc_ir_opt_sret_nrvo`).
+4. Lines 1375-1391 (`nrvo_uses` with `u.borrow_calls = 0` + `nrvo_reach_bits`; `u.bad` reroutes).
+5. `nrvo_reroute` (`sret_nrvo.c:1200-1300`).
+
+**Tried.**
+- `out/t22_dealias_reroute.c` (67/76 lines), `out/t29_sret_dealias_loop.c` (66/76 lines), `out/t04_sra_expand_whole.c`, `out/t21_sra_whole_all.c`: `same` at all levels; covered in-place retention, aliasing-call rerouting (`a = make_s3_from_ptr()`, `b = make_s3_self(&b)`), ternary non-stable `*p = make_s3_self(p)`, unaligned packed destination, `setjmp`/`longjmp`, loop back-edge escape after call, and by-value self-argument `s = make_s3_byval(s)`.
+
+**Open.**
+Nothing beyond the existing open reports (`returns-twice-attribute-ignored-name-list.md` on `tcc_ir_calls_returns_twice` and `nrvo-overaligned-local-loses-alignment.md` on callee NRVO).
+
+## `nrvo_p0_only_copies`
+
+- hash: 4b64ce3ba5
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 iff `p0`, its home slot `func_vc`, and any `TEMP`/`VAR` carriers copied from them are read only as the destination (`PARAM 0`) of the return-copy calls `sites[0..nsites-1]`.
+
+**Needs.**
+1. Carrier propagation marks all `TEMP`s/`VAR`s receiving `p0`, `home`, or a carrier via `ASSIGN`/`LOAD`/`STORE` (`round < 16`, unpropagated chains fail the check loop).
+2. Every operand of every non-NOP instruction touching `p0`, `home`, or a carrier is verified: `k == 0` is only the `home` store of `p0` or a value definition of a marked carrier (`!is_lval`/`!llocal`).
+3. Every read (`k >= 1`) of `p0`, `home`, or a carrier is either `site_param[s]` (`k == 1`) or an `ASSIGN`/`LOAD`/`STORE` into a marked carrier (or `home` store of `p0`).
+4. Dereferencing a `VAR` carrier (`IROP_TAG_VREG` with `is_lval == 1`) must NOT count as reading `p0`'s value or defining a `VAR` carrier.
+
+**Checked by.**
+1. Lines 1485-1500 (`round < 16`), verified by lines 1502-1560.
+2. Lines 1521-1534 (`home` store check at 1524-1527; carrier def check at 1530-1532 — NOTHING checks `!o.is_lval` when `o` is `IROP_TAG_VREG` of `TCCIR_VREG_TYPE_VAR` at line 1532).
+3. Lines 1535-1559 (`is_site_param` at 1537, carrier-to-carrier/home at 1539-1554, else `ok = 0`).
+4. `nrvo_p0_value` (`sret_nrvo.c:1460-1472`) — NOTHING checks `!o.is_lval` when `irop_get_tag(o) == IROP_TAG_VREG` for `TCCIR_VREG_TYPE_VAR` (only `!irop_is_llocal(o)`).
+
+**Tried.**
+- `out/t07_nrvo_lower_fills.c` (63/67 lines), `out/t27_nrvo_p0_copies_edge.c`, `out/t31_nrvo_fills_fields.c`, `out/t33_nrvo_fills_96.c`: `same` at all levels; frontend represents `VAR` pointer dereferences using `llocal` or loads through a `TEMP`, so `IROP_TAG_VREG` with `is_lval && !llocal` was not produced on `P0` carriers.
+
+**Open.**
+Missing `!o.is_lval` for `IROP_TAG_VREG` `VAR` operands in `nrvo_p0_value` (`sret_nrvo.c:1470`) and line 1532 is latent on raw IR.

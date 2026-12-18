@@ -22,7 +22,7 @@
  * 16 bits instead and a pointer payload the low 48 (EU_ERR_SHIFT).  Its type is unsigned long long
  * with type.ref an interned node (YASC_ERRUNION) whose type is T.  try,
  * catch and the returns of a `!T` function are lowered here into branches:
- * nothing after the frontend knows about them.  docs/plans/yasc_errors.md. */
+ * nothing after the frontend knows about them.  docs/yasc/errors.md. */
 
 #include "gen_priv.h"
 

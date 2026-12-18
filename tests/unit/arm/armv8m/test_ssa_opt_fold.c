@@ -1271,6 +1271,84 @@ UT_TEST(test_fold_non_temp_dest_no_fold)
   return 0;
 }
 
+UT_TEST(test_fold_known_bits_sbfx_ubfx_and_fold)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/8);
+  fold_emit_opaque(&c, 0);
+  ssa_add_instr3(&c, TCCIR_OP_OR, utb_temp(1, I32), utb_temp(0, I32), utb_imm(1, I32));
+  ssa_add_instr3(&c, TCCIR_OP_AND, utb_temp(2, I32), utb_temp(1, I32), utb_imm(-3, I32));
+  int i_sbfx1 = ssa_add_instr3(&c, TCCIR_OP_SBFX, utb_temp(3, I32), utb_temp(2, I32), utb_imm(32, I32));
+  int i_sbfx0 = ssa_add_instr3(&c, TCCIR_OP_SBFX, utb_temp(4, I32), utb_temp(2, I32), utb_imm(33, I32));
+  int i_ubfx1 = ssa_add_instr3(&c, TCCIR_OP_UBFX, utb_temp(5, I32), utb_temp(2, I32), utb_imm(32, I32));
+  int i_and1 = ssa_add_instr3(&c, TCCIR_OP_AND, utb_temp(6, I32), utb_temp(2, I32), utb_imm(1, I32));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(3, I32));
+  fold_build_rebuild(&c);
+  UT_ASSERT(ssa_opt_fold(c.ctx) >= 4);
+  UT_ASSERT_EQ(utb_op(c.ir, i_sbfx1), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ((int32_t)utb_src1(c.ir, i_sbfx1).u.imm32, -1);
+  UT_ASSERT_EQ(utb_op(c.ir, i_sbfx0), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ((int32_t)utb_src1(c.ir, i_sbfx0).u.imm32, 0);
+  UT_ASSERT_EQ(utb_op(c.ir, i_ubfx1), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ((int32_t)utb_src1(c.ir, i_ubfx1).u.imm32, 1);
+  UT_ASSERT_EQ(utb_op(c.ir, i_and1), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ((int32_t)utb_src1(c.ir, i_and1).u.imm32, 1);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+UT_TEST(test_fold_known_bits_xor_and_unknown_bit_guard)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/6);
+  fold_emit_opaque(&c, 0);
+  ssa_add_instr3(&c, TCCIR_OP_AND, utb_temp(1, I32), utb_temp(0, I32), utb_imm(-2, I32));
+  ssa_add_instr3(&c, TCCIR_OP_XOR, utb_temp(2, I32), utb_temp(1, I32), utb_imm(1, I32));
+  int i_known = ssa_add_instr3(&c, TCCIR_OP_UBFX, utb_temp(3, I32), utb_temp(2, I32), utb_imm(32, I32));
+  /* width=2 lsb=0 (64): bit 0 is known 1, bit 1 is unknown -> must NOT fold. */
+  int i_unknown = ssa_add_instr3(&c, TCCIR_OP_SBFX, utb_temp(4, I32), utb_temp(2, I32), utb_imm(64, I32));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(4, I32));
+  fold_build_rebuild(&c);
+  UT_ASSERT_EQ(ssa_opt_fold(c.ctx), 1);
+  UT_ASSERT_EQ(utb_op(c.ir, i_known), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ((int32_t)utb_src1(c.ir, i_known).u.imm32, 1);
+  UT_ASSERT_EQ(utb_op(c.ir, i_unknown), TCCIR_OP_SBFX);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+UT_TEST(test_fold_nonlval_load_imm_folds_and_resolves)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
+  int i_load = ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(0, I32), utb_imm(64, I32));
+  int i_and = ssa_add_instr3(&c, TCCIR_OP_AND, utb_temp(1, I32), utb_temp(0, I32), utb_imm(128, I32));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(1, I32));
+  fold_build_rebuild(&c);
+  UT_ASSERT(ssa_opt_fold(c.ctx) >= 2);
+  UT_ASSERT_EQ(utb_op(c.ir, i_load), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ(utb_op(c.ir, i_and), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ((int32_t)utb_src1(c.ir, i_and).u.imm32, 0);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+UT_TEST(test_fold_symref_add_zero_defers_when_all_uses_are_derefs)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
+  static Sym g;
+  g.v = 100;
+  g.type.t = VT_INT;
+  uint32_t sidx = tcc_ir_pool_add_symref(c.ir, &g, 0, 0);
+  IROperand sr = irop_make_symref(0, sidx, 0, I32);
+  int i_add = ssa_add_instr3(&c, TCCIR_OP_ADD, utb_temp(0, I32), sr, utb_imm(4, I32));
+  ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(1, I32), utb_lval(utb_temp(0, I32)));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(1, I32));
+  fold_build_rebuild(&c);
+
+  UT_ASSERT_EQ(ssa_opt_fold(c.ctx), 0);
+  UT_ASSERT_EQ(utb_op(c.ir, i_add), TCCIR_OP_ADD);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
 /* ========================================================================
  * Suite registration
  * ======================================================================== */

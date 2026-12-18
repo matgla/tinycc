@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -99,9 +109,6 @@ int tcc_ir_opt_stack_bool_diamond(struct TCCIRState *ir);
 /* Single-BB VAR -> TMP promotion for a non-address-taken VAR with one def and in-BB lval-ASSIGN reads only. */
 int tcc_ir_opt_var_to_tmp(struct TCCIRState *ir);
 
-/* Drops the redundant per-parameter local an inline expansion creates (Vpar = Vsrc copy). */
-int tcc_ir_opt_inline_param_copy_elim(struct TCCIRState *ir);
-
 int tcc_ir_opt_add_reassoc(struct TCCIRState *ir);
 
 /* Folds `CMP V, Addr[StackLoc[Y]]` (and its JUMPIF/SELECT) when V is provably Addr[StackLoc[X]] + N, X+N == Y. */
@@ -109,8 +116,6 @@ int tcc_ir_opt_cmp_stack_addr_fold(struct TCCIRState *ir);
 
 /* Rewrites derefs through known stack-address temps to direct StackLoc accesses; folds stack-address differences. */
 int tcc_ir_opt_stack_addr_simplify(struct TCCIRState *ir);
-
-int tcc_ir_opt_cmp_expr_fold(struct TCCIRState *ir);
 
 /* ZEXT + SHL #32 + ZEXT + OR -> PACK64. */
 int tcc_ir_opt_pack64(struct TCCIRState *ir);

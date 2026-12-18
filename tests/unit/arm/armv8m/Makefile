@@ -225,7 +225,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/loop/vectorize.c \
 	$(TOP)/source/opt/flat/loop/reroll.c \
 	$(TOP)/source/opt/flat/scalar/bitfield.c \
-	$(TOP)/source/opt/flat/scalar/cmp_expr_fold.c \
 	$(TOP)/source/opt/flat/scalar/const_aggregate.c \
 	$(TOP)/source/opt/flat/ipa/pure_via_sret.c \
 	$(TOP)/source/opt/flat/ipa/func_write_summary.c \
@@ -278,7 +277,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/scalar/narrow_store.c \
 	$(TOP)/source/opt/flat/scalar/self_copy.c \
 	$(TOP)/source/opt/flat/scalar/var_tmp_fwd.c \
-	$(TOP)/source/opt/flat/scalar/inline_param_copy.c \
 	$(TOP)/source/opt/flat/scalar/switch_collapse.c \
 	$(TOP)/source/opt/flat/scalar/add_reassoc.c \
 	$(TOP)/source/opt/flat/fusion/indexed_chain.c \
@@ -1510,6 +1508,7 @@ UT11_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/memory/global_store_dse.c \
 	$(TOP)/source/opt/ssa/memory/ptr_store_dse.c \
 	$(TOP)/source/opt/ssa/memory/copy_fwd.c \
+	$(TOP)/source/opt/ssa/memory/deref_indexed.c \
 	$(TOP)/source/opt/ssa/cfg/guard_collapse.c \
 	$(TOP)/source/opt/ssa/cfg/branch.c \
 	$(TOP)/source/opt/ssa/cfg/cmp_eq.c \
@@ -1551,6 +1550,7 @@ UT11_LOCAL_SRCS := \
 	test_ssa_opt_vrp.c \
 	test_ssa_opt_cmp_offset_fold.c \
 	test_ssa_opt_load_cse.c \
+	test_ssa_opt_deref_indexed.c \
 	test_opt_volatile.c \
 	test_opt_ssa_domwalk.c \
 	test_opt_dsl_pair.c \

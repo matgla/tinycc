@@ -274,7 +274,7 @@ NOTES
        dialect is set per file, "the module" is the main file: declarations
        from an #include keep C linkage.
 
-       The design and the interface format: docs/yasc_modules.md in the
+       The design and the interface format: docs/yasc/modules.md in the
        tinycc tree.
 
 SEE ALSO

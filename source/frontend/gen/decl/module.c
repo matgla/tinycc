@@ -11,7 +11,7 @@
 
 /* module.c -- yasc modules: `module NAME;`, `export DECL` and `import NAME;`.
  *
- * docs/yasc_modules.md has the design.  A file that starts with
+ * docs/yasc/modules.md has the design.  A file that starts with
  * `module NAME;` is a module unit: its file-scope declarations are private
  * (internal linkage, as if static) unless they say `export`.  Exported names
  * keep their plain C symbol names.
@@ -1059,7 +1059,7 @@ void yasc_export_tag(Sym *s)
 
 /* ------------------------------------------------------------------------- */
 /* yasc file-scope `constexpr if (COND) { ... } else if (COND) { ... } else
-   { ... }` (docs/yasc_modules.md "Constants for each target")
+   { ... }` (docs/yasc/modules.md "Constants for each target")
 
    A constant whose value depends on the target: the condition is a constant
    expression, read here (this target's arm is compiled) and kept as written
@@ -1533,7 +1533,7 @@ static void yasc_cif_reset(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* yasc `alias T NAME(PARAMS) = TARGET;` (docs/yasc_modules.md "Aliases")
+/* yasc `alias T NAME(PARAMS) = TARGET;` (docs/yasc/modules.md "Aliases")
 
    NAME is another name of TARGET, with the type the alias declares:
    - TARGET a function: NAME is declared as written, its symbol TARGET's (an
@@ -4286,7 +4286,7 @@ static void yasc_c_api_list_error(void)
    the pointer parameters yasc says are never null - a view or owned pointer
    without `?`.  `?` is where null is allowed (getline's lineptr: EINVAL), so
    the yasc declaration says it once and C callers get it from here
-   (docs/yasc_c_headers.md "nonnull: derived from `?`") */
+   (docs/yasc/c_headers.md "nonnull: derived from `?`") */
 static void yasc_c_nonnull(TokenString *str, int v)
 {
   Sym *s = sym_find(v), *pa;
@@ -4350,7 +4350,7 @@ static void yasc_export_piece(void)
   /* and the size of a parameter's array that names something (`out char
      dst[?sz]`: sz comes after it, which C cannot say): its [] depth */
   int c_brack = 0;
-  /* c_api(T) replaces what is left of it in its declarator (docs/yasc_c_api.md):
+  /* c_api(T) replaces what is left of it in its declarator (docs/yasc/c_api.md):
      the C text's size where the current declarator slot starts (past its
      storage classes and attributes), still open to them, its level, a
      declarator list (where c_api has no C form), and no `in` const for the
@@ -5802,11 +5802,11 @@ static void yasc_c_text(CString *cs, TokenString *str)
   yasc_c_text_ends(cs, str, NULL, NULL);
 }
 
-/* The copyright notice of source PATH into OUT: the comments above its first
- * line of code, those paragraphs (split at blank lines) that say
- * "Copyright".  A C header written from the module carries it, so the
- * notice a licence asks to keep stays with the declarations (an umbrella's
- * header carries its parts' too). */
+/* The copyright/license notice of source PATH into OUT: the comments above its
+ * first line of code, those paragraphs (split at blank lines) that carry a
+ * copyright, SPDX, or license notice.  A C header written from the module
+ * carries it, so the notice a licence asks to keep stays with the declarations
+ * (an umbrella's header carries its parts' too). */
 static void yasc_source_notice(const char *path, CString *out)
 {
   FILE *f;
@@ -5834,7 +5834,10 @@ static void yasc_source_notice(const char *path, CString *out)
     if (blank || !comment)
     {
       cstr_ccat(&para, 0);
-      keep = para.size > 1 && (strstr(para.data, "Copyright") || strstr(para.data, "COPYRIGHT"));
+      keep = para.size > 1 &&
+             (strstr(para.data, "Copyright") || strstr(para.data, "COPYRIGHT") ||
+              strstr(para.data, "SPDX-License-Identifier") || strstr(para.data, "Apache License") ||
+              strstr(para.data, "GNU Lesser General Public"));
       if (keep)
       {
         if (out->size)
@@ -6704,7 +6707,7 @@ static void yasc_header_write_kind(TCCState *s1, int kind)
      -fmodule-header=DIR) and is named __NAME.h, so an importer that writes it
      says <private/__NAME.h> and the one -I DIR reaches it like the public
      ones.  With -fmodule-header-private= alone, away from DIR: the build -I's
-     that directory and the name stays plain (docs/yasc_modules.md). */
+     that directory and the name stays plain (docs/yasc/modules.md). */
   priv_file = kind == YASC_HDR_PRIVATE || (kind == YASC_HDR_ONLY && s1->yasc_module_private);
   if (priv_file && (base = yasc_header_private_dir(s1)))
   {

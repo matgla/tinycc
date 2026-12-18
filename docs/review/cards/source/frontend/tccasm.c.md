@@ -336,61 +336,54 @@
 
 ## `asm_skip_conditional`
 
-- hash: f68e4d7f9e
+- hash: 358f0ab32e
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: reports
+- by: Antigravity, 2026-12-16
+- kind: fact
 
-**Says.**  Skips a not-taken branch to its `.endif` (or to a matching `.else`), counting nested .if/.ifdef/.ifndef.
-
-**Needs.**  1. Every conditional opener that the directive parser knows is counted.
-2. EOF is an error.
-
-**Checked by.**  1. lines 644-651; the parser handles only if/ifdef/ifndef (lines 1283-1285), so complete.
-2. line 642.
-
-**Tried.**  Nested if/else in taken and untaken branches: out/p3.c `same`.
-
-**Open.**  Line 643 (EOF error) not run.
+**Says.**  Skips a false `.ifXX` branch and steps across any `.elseif` continuations via `asm_skip_branch(1)` and `asm_cond_condition` until a taken `.elseif`, `.else`/`.elsec`, or `.endif` is reached, leaving `tok` at end-of-line.
+**Needs.**
+1. `asm_skip_branch(1)` returns on `TOK_ASMDIR_endif` or `TOK_ASMDIR_ELSE_FIRST..ELSE_LAST`, and `next()` advances onto the directive's argument or end-of-line.
+2. `.else`/`.elsec`/`.endif` terminate the loop with `tok` on `;`/`TOK_LINEFEED`; `.elseif` tests `asm_cond_condition` and stops if true or loops if false.
+**Checked by.**
+1. `tccasm.c:1020-1021` paired with `asm_skip_branch`.
+2. `tccasm.c:1022-1025`.
+**Tried.**  `out/t10_asm_cond_all.c` (`same`, 8/8 lines).
+**Open.**  none.
 
 ## `tcc_assemble`
 
-- hash: 1a80123367
+- hash: 1522b12ec2
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Assembles the current file with text as default section and flushes the section offset at the end.
-
-**Needs.**  1. The section offset is stored at the end.
-
-**Checked by.**  1. line 1627.
-
-**Tried.**  nothing
-
-**Open.**  nothing
+**Says.**  (trivial) Top-level driver for assembling `.s`/`.S` input files: initializes ARM/debug state and `cur_text_section`, runs `tcc_assemble_internal`, flushes `data_offset`, calls `asm_resolve_pending_sets(0)`, and ends debug info.
+**Needs.**  none beyond the types (only directly entered for `.s`/`.S` inputs via `libtcc.c:2556`).
+**Checked by.**  `tccasm.c:2559-2571`.
+**Open.**  none.
 
 ## `tcc_assemble_inline`
 
-- hash: 2a06acd430
+- hash: 30e0b8a7c6
 - status: draft
 - report: asm-inline-text-error-reported-at-function-end.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, card reworked 2026-12-10
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Assembles an inline asm string by opening a buffer, running the assembler and restoring lexer state.
-
-**Needs.**  1. Lexer idnum and macro state restored on every exit.
-2. Error path restores via asm_inline_recover.
-
-**Checked by.**  1. lines 1662-1666.
-2. asm_inline_recover.
-
-**Tried.**  Rework 2026-12-10: out/rw_asmerr.c (diag mode, an unknown mnemonic) ran its error exit: 13 of 19 lines, the normal tail 1659-1667 not; asm_inline_recover then put the state back, `same`. out/rw_asmline.c: `o0`, the text error is reported at the function's closing brace (assembly runs at codegen, codegen.c:1373, with the lexer line at the end of the body): asm-inline-text-error-reported-at-function-end.md.
-
-**Open.**  nothing
+**Says.**  Temporarily adjusts identifier character tables (`'.'`, `'$'`), clears `macro_ptr`, opens `:asm:` buffer for `str[0..len)`, assembles it via `tcc_assemble_internal(s1, 0, global)`, resolves non-final pending sets, and restores lexer state.
+**Needs.**
+1. `str != NULL` and `len >= 0`.
+2. Saved `macro_ptr`, `'.'`, `'$'`, and `s1->asm_inline` are restored on both normal exit and error (`asm_inline_recover`), and `cur_text_section` is valid.
+3. Diagnostic line/file position matches the inline asm statement (open report `asm-inline-text-error-reported-at-function-end.md`).
+**Checked by.**
+1. Callers (`tcc_asm_emit_inline:2884`, `asm_branch_to:2827`, `asm_instr`, `asm_global_instr`).
+2. `tccasm.c:2586-2609` and `asm_inline_recover` (`tccasm.c:2615-2630`).
+3. Open report `asm-inline-text-error-reported-at-function-end.md`.
+**Tried.**  `out/t03_asm_expr_binary_lit.c`, `out/t16_asm_text_reaches_and_section.c` (`same`, 20/20 lines).
+**Open.**  none.
 
 ## `asm_inline_recover`
 
@@ -764,23 +757,25 @@
 
 ## `tcc_asm_emit_inline`
 
-- hash: 667d797ec2
+- hash: 5a771402e6
 - status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: asm-goto-stubs-zero-sp-bias.md, asm-inline-text-error-reported-at-function-end.md
+- by: Antigravity, 2026-12-16
 - kind: reports
 
-**Says.**  Loads inputs, substitutes operands in the text, assembles it and stores outputs; a section change in the text is undone with a warning.
-
-**Needs.**  1. Operands and string are non-NULL.
-2. The section after the assembly is the one before.
-3. The text's own register/stack effects are accounted for by the caller.
-
-**Checked by.**  1. lines 1840-1843. 2. lines 1866-1872. 3. caller (IR codegen).
-
-**Tried.**  out/g3.c (verifier) ran 19 of 23 lines, output correct.
-
-**Open.**  Output stores of narrow lvalues are the open report asm-output-narrow-lvalue-stored-as-word.md (in asm_gen_code, not here).
+**Says.**  Lowers a parsed GCC inline asm block by solving constraints, emitting operand loads, substituting `%` operands if `must_subst`, assembling the text, restoring `cur_text_section` if changed, emitting `asm_out_edge_stubs` if `out_join`, and emitting fall-through output stores.
+**Needs.**
+1. `operands != NULL`, `asm_str != NULL`, `asm_len >= 0`.
+2. `cur_text_section` is restored with a warning if inline asm switches sections.
+3. If `out_join && nb_labels > 0 && nb_outputs > 0`, `asm_out_edge_stubs` runs and leaves `asm_save_sp_bias` intact for line 2923's fall-through `asm_gen_code`.
+4. Diagnostic source line/file reflects the inline asm statement (`asm-inline-text-error-reported-at-function-end.md`).
+**Checked by.**
+1. `tccasm.c:2882-2885`.
+2. `tccasm.c:2908-2914`.
+3. `tccasm.c:2919-2923` — NOTHING preserves `asm_save_sp_bias` across `asm_out_edge_stubs` (`asm-goto-stubs-zero-sp-bias.md`).
+4. Open report `asm-inline-text-error-reported-at-function-end.md`.
+**Tried.**  `out/t16_asm_text_reaches_and_section.c` (section restore), `out/t17_asm_goto_unused_label.c` (`same`, 22/25 lines combined); `out/t01_asm_goto_stub_sp_bias.c` (`o0` -> `asm-goto-stubs-zero-sp-bias.md`).
+**Open.**  none.
 
 ## `maybe_substitute_inline_const_arg`
 
@@ -1000,3 +995,221 @@
 **Tried.**  `out/probe.c` (`"x-\a-\b"`, `"\a:\b"`); `armv8m-tcc -c` on `"x\a_y\b"` and `"\\a"`.
 
 **Open.**  nothing beyond the open macro escape reports (`\@`, `\()`, bad-escape diagnostic location).
+
+## `asm_resolve_pending_sets`
+
+- hash: eae3543416
+- status: draft
+- report: asm-pending-set-thumb-func-off-by-one.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Iteratively resolves deferred `.set` / `=` assignments whose target was undefined at assignment time, and at `final` assigns remaining unresolved aliases `te->st_shndx` (if external `ElfSym`) or `SHN_ABS` before freeing `pending_sets`.
+**Needs.**
+1. Real definitions of `alias` and newer `.set` assignments override earlier `PendingSet` entries.
+2. Chains of deferred assignments (`a = b + 4; b = c + 8; c:`) converge and cycles terminate without looping.
+3. `alias` and `target` lookups via `sym_find` resolve the intended file-scope/asm symbol without local-scope shadowing.
+4. Adding `p->addend` to a Thumb `STT_FUNC` target excludes the Thumb bit (`asm_sym_offset(te)`), while `.thumb_set` / `STT_FUNC` aliases keep bit 0 when resolved.
+5. Undefined external targets (`te->st_shndx == SHN_UNDEF`) at `final` preserve any non-zero `p->addend` or diagnose it.
+6. Only `final == 1` finalizes unresolved entries and frees `pending_sets`.
+**Checked by.**
+1. `tccasm.c:150` (`!(alias->type.t & VT_EXTERN)`) and `pending_sets_cancel` at `tccasm.c:98,892` (re-assigning an already-defined `.set` is open in `asm-set-reassign-keeps-earlier-references-at-old-value.md`).
+2. `tccasm.c:138-164` (`while (progress)` with `p->done = 1`).
+3. NOTHING — `tccasm.c:148,155,176,180` call raw `sym_find` rather than `asm_label_find`.
+4. NOTHING — `tccasm.c:160` writes `ae->st_value = p->addend + te->st_value` (off-by-one bug `asm-pending-set-thumb-func-off-by-one.md`; also `.thumb_set` to an untyped later label loses bit 0 while keeping `STT_FUNC`).
+5. NOTHING — `tccasm.c:186-187` sets `SHN_UNDEF` with `st_value = p->addend`.
+6. `tccasm.c:166-167,196` (`if (!final) return; ... pending_sets_free();`).
+**Tried.**  `out/t06_pending_sets_chain_shadow.c` (chains, override by real label, C global target, `SHN_ABS` fallback: `same`, 34/37 lines); `out/t18_asm_expr_local_prev_and_undef.c` (weak undefined target: `same`); `out/t05b_pending_set_later_thumb_func_off_by_one.c` (`o0`, 5 1 vs 4 0 -> `asm-pending-set-thumb-func-off-by-one.md`).
+**Open.**  #3 (local-scope `sym_find` shadowing during non-final inline assembly) and #5 (`SHN_UNDEF` with nonzero addend at `final == 1`).
+
+## `asm_expr_unary`
+
+- hash: b1d9251945
+- status: draft
+- report: asm-expr-shn-abs-zero-extended.md, asm-expr-unary-logical-not-rejected.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Parses one unary assembler expression (integer/char literals, local `Nb`/`Nf`, `=`, `+`, `-`, `~`, `(expr)`, `.`, symbol or `SHN_ABS` identifier) into `ExprValue *pe`.
+**Needs.**
+1. `TOK_PPNUM` parses decimal/octal/hex/binary constants and strictly matches `<digits>[bf]\0` for local labels.
+2. `Nb` skips an unsatisfied forward-ref `Sym` (`prev_tok`) to find the latest defined `N:`; `Nf` pushes a fresh `Sym` when `N:` is already defined.
+3. Unary `-`, `~`, and `!` reject symbol-bearing expressions and compute 64-bit `-pe->v`, `~pe->v`, and `!pe->v`.
+4. `SHN_ABS` symbols yield their full signed/64-bit constant value (`pe->sym = NULL`), not zero-extended 32-bit `Elf32_Addr`.
+5. `.` returns current section symbol with offset `ind`.
+**Checked by.**
+1. `tccasm.c:464-499` — `strtoull(..., 0)` handles `0b...` on modern libc, but `tccasm.c:465` does not check `p[1] == '\0'` after `'b'`/`'f'`.
+2. `tccasm.c:473-485`.
+3. `tccasm.c:513-524` handles `'-'`/`'~'` with `if (pe->sym) tcc_error(...)`; NOTHING for `'!'` (`asm-expr-unary-logical-not-rejected.md`).
+4. NOTHING — `tccasm.c:553` assigns `pe->v = esym->st_value;` unsigned (`asm-expr-shn-abs-zero-extended.md`).
+5. `tccasm.c:537-542`.
+**Tried.**  `out/t03_asm_expr_binary_lit.c`, `out/t12_asm_expr_edges.c`, `out/t18_asm_expr_local_prev_and_undef.c` (`same`, 65/75 lines combined); `out/t04_asm_expr_neg_set.c` (`o0`, negative `.set` -> `asm-expr-shn-abs-zero-extended.md`); `out/t19_asm_expr_logical_not.c` (`error` -> `asm-expr-unary-logical-not-rejected.md`).
+**Open.**  Trailing garbage after `Nb`/`Nf` (`p[1] == '\0'`).
+
+## `asm_skip_branch`
+
+- hash: 54b6de369a
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Advances tokens through a skipped conditional-assembly branch while maintaining nesting depth across `TOK_ASMDIR_IF_FIRST..IF_LAST` and `.endif`, stopping with `tok` on the matching `.endif` or (if `to_else`) `TOK_ASMDIR_ELSE_FIRST..ELSE_LAST`.
+**Needs.**
+1. `TOK_ASMDIR_IF_FIRST..IF_LAST` and `TOK_ASMDIR_ELSE_FIRST..ELSE_LAST` cover all `.ifXX` and `.elseXX` directive tokens, excluding `.endif`.
+2. Nested `.ifXX`..`.endif` blocks do not trigger early exit on inner `.elseXX` or `.endif`.
+3. `CH_EOF` inside a conditional errors cleanly instead of looping.
+**Checked by.**
+1. `source/frontend/tcctok.h:697-700,752-762`.
+2. `tccasm.c:949-964` (`depth++` / `depth-- == 0` / `depth == 0 && to_else`).
+3. `tccasm.c:953-954` (`if (tok == CH_EOF) tcc_error(...)`).
+**Tried.**  `out/t10_asm_cond_all.c` (`same`, 12/13 lines; nested `.if`/`.elseif`/`.else`/`.elsec`/`.endif`).
+**Open.**  none (only `954` EOF error path not run in a passing test).
+
+## `asm_cond_condition`
+
+- hash: 05f0f7d911
+- status: draft
+- report: asm-ifc-ifnc-string-comparison-not-evaluated.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Evaluates an `.if`/`.ifeq`/`.ifne`/`.elseif` 64-bit constant expression or `.ifdef`/`.ifndef` symbol-definition test, returning non-zero iff the branch should be assembled.
+**Needs.**
+1. `.if`/`.ifeq`/`.ifne`/`.elseif` evaluate 64-bit `asm_expr` without symbol operands.
+2. `.ifdef`/`.ifndef` verify a valid identifier/symbol token is present before calling `asm_label_find` and `next()`, and test `esym && esym->st_shndx != SHN_UNDEF`.
+3. `.ifc`/`.ifnc` evaluate string/text comparison (known open bug).
+**Checked by.**
+1. `tccasm.c:975-989` (subject to `asm_expr_unary` sign-extension on `SHN_ABS` constants, `asm-expr-shn-abs-zero-extended.md`).
+2. NOTHING for missing argument on `.ifdef`/`.ifndef` (`tccasm.c:994-997` calls `asm_label_find(tok)` and `next()` even if `tok == TOK_LINEFEED`); definition check at `tccasm.c:994-996`.
+3. Open report `asm-ifc-ifnc-string-comparison-not-evaluated.md` (`tccasm.c:1006`).
+**Tried.**  `out/t10_asm_cond_all.c` (`same`, 12/15 lines).
+**Open.**  Missing-operand check on `.ifdef`/`.ifndef` (`.ifdef` followed directly by newline/semicolon).
+
+## `asm_skip_cond_rest`
+
+- hash: a31a1b31df
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  (trivial) Skips all remaining branches of a conditional after a taken branch hits `.else`/`.elsec`/`.elseif`, calling `asm_skip_branch(0)` to the matching `.endif` and `next()`.
+**Needs.**  none beyond `asm_skip_branch(0)` leaving `tok` on `TOK_ASMDIR_endif`.
+**Checked by.**  `tccasm.c:1036-1037`.
+**Open.**  none.
+
+## `asm_float_value`
+
+- hash: 3812c747b8
+- status: draft
+- report: asm-float-inf-nan-rejected.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Parses one `.float`/`.single` operand (optional `+`/`-` sign followed by a numeric literal via `strtof`, or fallback integer expression converted to `float`) and returns the IEEE-754 `float` value.
+**Needs.**
+1. Optional leading `+`/`-` sets `sign` and advances `tok`.
+2. Numeric tokens (`TOK_PPNUM`) and special FP identifiers (`inf`, `infinity`, `nan`) are converted via `strtof` when the full token parses.
+3. Fallback integer expressions convert `(float)(int64_t)e.v` with `sign` applied, and `asm_expr_unary` preserves signed values of `SHN_ABS` symbols.
+**Checked by.**
+1. `tccasm.c:1049-1053`.
+2. `tccasm.c:1054-1063` checks `TOK_PPNUM` only; NOTHING for `inf`/`nan` identifiers (`asm-float-inf-nan-rejected.md`).
+3. `tccasm.c:1067-1074`; fails on negative `SHN_ABS` symbols via `asm_expr_unary:553` (`asm-expr-shn-abs-zero-extended.md`).
+**Tried.**  `out/t09_asm_float.c` (`same`, 16/17 lines); `out/t11a_asm_float_inf_nan.c` (`error` -> `asm-float-inf-nan-rejected.md`); `out/t11b_asm_float_neg_set.c` (`o0` -> `asm-expr-shn-abs-zero-extended.md`).
+**Open.**  none.
+
+## `asm_text_reaches_label`
+
+- hash: d53d6a6d70
+- status: draft
+- report: asm-goto-label-number-ignores-plus-operand-hidden-input.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Scans an inline-asm template string for `%` operand references matching `idx`, returning `1` iff the asm text can reference label operand `idx` (matching `asm_check_operands` and `subst_asm_operands`).
+**Needs.**
+1. `%%` escapes are skipped without treating the second `%` as an operand introducer.
+2. Single-letter modifiers (`c,n,b,w,h,k,q,l,P`) are skipped identically to `subst_asm_operands`.
+3. Positional `%lN` label indexing matches GCC numbering when `+` read-write outputs exist.
+**Checked by.**
+1. `tccasm.c:2783-2787`.
+2. `tccasm.c:2789-2795`.
+3. Open report `asm-goto-label-number-ignores-plus-operand-hidden-input.md`.
+**Tried.**  `out/t16_asm_text_reaches_and_section.c` (`@ %%` escape, `%l[L1]`), `out/t17_asm_goto_unused_label.c` (unused `L2` returns `0`), `same`, 16/16 lines combined.
+**Open.**  none.
+
+## `asm_def_label_here`
+
+- hash: c83de3d126
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Defines an already-created internal asm label symbol `name` in place at the current `cur_text_section` offset `ind + TCC_FUNC_ADDR_BIAS`, preserving its ELF symbol index.
+**Needs.**
+1. `name` exists in the asm symbol table and has an `ElfSym` (`sym->c > 0`), without duplicating its symbol entry.
+2. `name` is defined at most once (not duplicated by IR pass cloning).
+**Checked by.**
+1. `tccasm.c:2809-2817` (`if (!sym) return; if (!sym->c) put_extern_sym2(...); if (!esym) return;`) and `tccasm.c:2818-2819`.
+2. Checked callers in `source/opt/`: optimizer passes check `TCCIR_OP_INLINE_ASM` / `ir->func_has_asm_goto` / `ir->inline_asm_count` before duplicating blocks.
+**Tried.**  `out/t16_asm_text_reaches_and_section.c`, `out/t17_asm_goto_unused_label.c` (`same`, 8/11 non-error lines).
+**Open.**  none.
+
+## `asm_branch_to`
+
+- hash: 54e12282b4
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  (trivial) Formats `"b <name>\n"` into a 64-byte stack buffer and assembles it at the current position via `tcc_assemble_inline`.
+**Needs.**  none beyond the types (all callers pass internal `LGj.<n>` / `LGt.<n>` label names well under 64 bytes).
+**Checked by.**  `tccasm.c:2826-2828`; callers `asm_out_edge_stubs:2851,2864`.
+**Open.**  none.
+
+## `asm_out_edge_stubs`
+
+- hash: ef7debab47
+- status: draft
+- report: asm-goto-stubs-zero-sp-bias.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Emits a branch over the stubs to `out_join`, a per-reachable-label output-store stub (`LGo` -> `asm_gen_code(..., 1)` -> `b LGt`) for each label with `label_goto != 0`, and defines `out_join` before the fall-through stores.
+**Needs.**
+1. Unreachable labels (`!op->label_goto`) emit no stub.
+2. Backend `mov_equiv` and `strldr` caches are reset at every stub and at `out_join`.
+3. `asm_save_sp_bias` stays equal to `4 * popcount(saved_regset)` for every stub and for the trailing fall-through `asm_gen_code(..., 1)` in `tcc_asm_emit_inline`.
+**Checked by.**
+1. `tccasm.c:2855-2856`.
+2. `tccasm.c:2861-2862,2867-2868` and `arm-thumb-asm.c:629-631`.
+3. NOTHING — `arm-thumb-asm.c:842` clears `asm_save_sp_bias = 0` inside the first stub, breaking SP-relative output stores on later stubs and the fall-through edge (`asm-goto-stubs-zero-sp-bias.md`).
+**Tried.**  `out/t17_asm_goto_unused_label.c` (`same`, 15/15 lines when `saved_regset == 0`); `out/t01_asm_goto_stub_sp_bias.c` & `out/t02_asm_goto_two_labels.c` (`o0` when `saved_regset != 0` and output is SP-relative -> `asm-goto-stubs-zero-sp-bias.md`).
+**Open.**  none.
+
+## `parse_asm_operands`
+
+- hash: 1a3a1791d5
+- status: draft
+- report: asm-output-sso-big-endian-internal-error.md, asm-regvar-live-conflict-rejected.md, asm-empty-output-list-string-constant-expected.md, asm-m-input-inline-constant-param-becomes-immediate.md, asm-input-bitfield-lvalue-read-as-raw-word.md, asm-output-narrow-lvalue-stored-as-word.md, asm-memory-constraints-q-and-o.md
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Parses an inline-asm output or input operand list (`[id] "constraint" (expr)`), evaluates operand expressions, substitutes inlined constant args on inputs, records `regvar`, enforces output lvalues, materializes `VT_LLOCAL`/mem-reg/`VT_CMP`/`VT_JMP`/`VT_JMPI` inputs, and binds `op->vt = vtop`.
+**Needs.**
+1. Empty operand list stops cleanly before `:` or `)`.
+2. Input inline constant substitution skips memory constraints (`m`, `Q`, `o`, `V`).
+3. Local `register T x asm("rN")` recorded in `op->regvar` is honored by IR regalloc so `rN` is not assigned to another live variable across the asm.
+4. Outputs must be lvalues (unless array), and bit-field / narrow / `sso_reversed` (`scalar_storage_order("big-endian")`) operands must be converted/swapped rather than passed raw to IR/asm.
+5. `VT_LLOCAL`, `< VT_CONST` lvalues (without `'m'`), and pending `VT_CMP`/`VT_JMP`/`VT_JMPI` flags/chains are materialized via `gv(RC_INT)` before `op->vt = vtop`.
+**Checked by.**
+1. `tccasm.c:2951` checks `tok != ':'` only (`asm-empty-output-list-string-constant-expected.md`).
+2. `tccasm.c:2980-2981` (`asm-m-input-inline-constant-param-becomes-immediate.md`).
+3. `tccasm.c:2991-2994`; NOTHING keeps IR regalloc from assigning `rN` to another live variable (`asm-regvar-live-conflict-rejected.md`).
+4. `tccasm.c:2995-2999`; NOTHING handles `sso_reversed` outputs (`asm-output-sso-big-endian-internal-error.md`) or narrow/bit-field outputs/inputs (`asm-output-narrow-lvalue-stored-as-word.md`, `asm-input-bitfield-lvalue-read-as-raw-word.md`).
+5. `tccasm.c:3006-3019` (also `asm-memory-constraints-q-and-o.md`).
+**Tried.**  `out/t14_parse_asm_operands_cov.c` (`same`, 41/44 lines); `out/t07_parse_asm_sso.c` (`"r"(s.x)` input: `same`); `out/t08_parse_asm_sso_out.c` (`"=r"(s.x)` output -> `asm-output-sso-big-endian-internal-error.md`); `out/t15_parse_asm_regvar_live.c` (`regvar` live conflict -> `asm-regvar-live-conflict-rejected.md`).
+**Open.**  none.

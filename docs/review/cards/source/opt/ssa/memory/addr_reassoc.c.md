@@ -58,27 +58,29 @@
 
 ## `ar_stable`
 
-- hash: 73f0d05656
+- hash: cba0064537
 - status: draft
-- report: addr-reassoc-address-taken-param.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  true when vr reads one value everywhere visible: a TEMP with exactly one def (phi counted) or a PARAM with no def in the function.
+**Says.**  Returns 1 iff `vr` holds the same value at every instruction in the function where it is visible (specifically at the first member of an `addr_reassoc` group and at all later members).
 
-**Needs.**  1. TEMP has exactly one definition, phi included.
-2. PARAM is never written by an instruction.
-3. PARAM is not written through its address (call/pointer store).
-4. Any other vreg type (VAR) is rejected.
+**Needs.**
+1. `vr` is a valid `TEMP` or `PARAM` vreg (`vr >= 0`, `p < nparam` for `PARAM`).
+2. If `vr` is a `TEMP`, it has exactly one total definition (instruction or phi) so its single def dominates all uses in the group.
+3. If `vr` is a `PARAM`, no instruction in the function writes `vr` (via dest, post-increment pointer update, or stack home) and `vr` is not address-taken or captured by a nested function.
+4. No `VAR` (mutable local) is accepted.
 
-**Checked by.**  1. line 93 (ssa_opt_def_total counts phi).
-2. line 96, param_def[] built in ssa_opt_addr_reassoc (STORE_INDEXED dest excluded, LOAD_POSTINC src1 included).
-3. NOTHING (known open report).
-4. line 97 returns 0.
+**Checked by.**
+1. `addr_reassoc.c:100` checks `p >= 0 && p < nparam`; caller `ar_member` checks `ar_plain_vreg` (`irop_has_vreg` implies `vr >= 0`).
+2. `addr_reassoc.c:92-95` checks `ssa_opt_vinfo(ctx, vr)` and `ssa_opt_def_total(vi) == 1`.
+3. `addr_reassoc.c:100` checks `!param_def[p] && !tcc_ir_vreg_flag_addrtaken_get(ctx->ir, vr)`. Partial gap in caller `ssa_opt_addr_reassoc` (`addr_reassoc.c:257`): `dd.is_lval && q->op != TCCIR_OP_STORE_POSTINC` skips `IROP_TAG_STACKOFF` parameter slot writes, though stack-passed scalar params are still assigned via `ASSIGN` to `PARAM` vreg.
+4. `addr_reassoc.c:101` returns 0 for all other vreg types (`VAR`).
 
-**Tried.**  3: known report addr-reassoc-address-taken-param.md, not reproduced. Program out/a1.c (loops redefining x, conditionally negated x, short/unsigned char offsets) at -O1.. judged same, ar_stable lines 92-93,97 partly not reached.
+**Tried.**  `out/ar_cover.c` (`same`, 5/8 lines), `out/ar_temp_cover.c` (`same`, 7/8 lines: `TEMP`, `PARAM` unchanged, `PARAM` addrtaken), `out/ar_5th_param.c` (`same`, 5th stack param written via `ASSIGN` to `P4`).
 
-**Open.**  TEMP dominance of the single def over the first member relies on the caller (index use). Lines 92-93 and 97 were not exercised by my one program.
+**Open.**  Caller `ssa_opt_addr_reassoc` (`addr_reassoc.c:257`) ignores `dd.is_lval` on `STACKOFF` parameter homes, though scalar params are assigned via `ASSIGN`; non-`TEMP`/`PARAM` `VAR` returns 0 (line 101 not hit directly when `ar_member` groups `VAR`).
 
 ## `ar_def`
 
@@ -125,3 +127,28 @@
 
 **Open.**  SAR on an unsigned dest (an explicit `(long)(int)` cast chain written by the user rather than a subscript) not tried.
 
+## `ar_member`
+
+- hash: 696a63f62c
+- status: draft
+- report: addr-reassoc-block-end-off-by-one.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Classifies a `LOAD_INDEXED` or `STORE_INDEXED` instruction at `k` as `base[sign * x + c]` (with `sign` in `{+1, -1}`, scale `0..3`, and scaled offset `off`) and populates `ArMember`.
+
+**Needs.**
+1. `k` is `LOAD_INDEXED` or `STORE_INDEXED` with plain vreg `base` and `index`, immediate scale `0..3`, and non-complex, non-64-bit integer width (`INT8`/`INT16`/`INT32`).
+2. If the index `v` is defined by `ADD`/`SUB`, `d` is single-def (`ssa_opt_def_total == 1`), has no fused barrel shift, has non-64-bit operands, and matches `x + c`, `c + x`, `x - c`, or `c - x` with `IMM32` `c`.
+3. Scaled byte offset `c * (1 << s)` fits the target's immediate addressing range (`[-255, 4095]` on ARMv8-M Thumb-2).
+4. Caller scans only instructions strictly inside block `b` (`[start_idx, end_idx)`).
+
+**Checked by.**
+1. `addr_reassoc.c:154-167`.
+2. `addr_reassoc.c:179-212` (`ar_def`, `tcc_ir_barrel_shift_at`, `irop_is_64bit`).
+3. `addr_reassoc.c:214-222` (`o < -255 || o > 4095`).
+4. NOTHING in caller `ssa_opt_addr_reassoc` (`addr_reassoc.c:273`): `for (int k = lo; k <= hi && k < n; k++)` uses `<= hi` where `hi = cfg->blocks[b].end_idx` is exclusive, grouping the first instruction of block `b + 1` into block `b` (`out/ar_off_by_one.c` -> `hit`, reported in `addr-reassoc-block-end-off-by-one.md`).
+
+**Tried.**  `out/ar_off_by_one.c` (`hit`, -O1/-O2/-Os print `100`, hosts/`-O0` `105`); `out/ar_cover.c` (`same`, 47/52 lines); `out/ar_temp_cover.c` (`same`, 35/52 lines).
+
+**Open.**  `addr-reassoc-block-end-off-by-one.md` in caller `ssa_opt_addr_reassoc` (`addr_reassoc.c:273`).

@@ -12,7 +12,7 @@
 - Aggregate constants (`= {{0}}`), address constants (`= &obj`), and integer
   constants spelled with other constants' or enumerators' names.
 
-docs/yasc_modules.md, "Constants" and "Constexpr functions".
+docs/yasc/modules.md, "Constants" and "Constexpr functions".
 """
 
 import shutil

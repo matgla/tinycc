@@ -950,3 +950,27 @@ the lowering by their types (complex, vector, pointer, float, integer, bit-field
 **Tried.**  out/cov.c ran it (`same`; opus verification).
 
 **Open.**  nothing
+
+## `fe_check_overflow`
+
+- hash: 03f899d34e
+- status: draft
+- report: overflow-bitint-const-arith-unchecked.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Checks whether constant `+`, `-`, `*`, or `/` on two integer constants in a signed promoted type overflows its width and emits a `-Woverflow` warning.
+
+**Needs.**
+1. Only checks evaluated expressions where both operands are plain integer constants (`fe_int_const`).
+2. Computes the common promoted/bit-precise arithmetic width and signedness (`fe_promoted_bits`), returning silently when the common type is unsigned.
+3. For signed `+`, `-`, `*`, and `MIN / -1` at the exact common width `w` (32, 64, or `_BitInt(N)` width `2..64`), detects signed overflow without UB in the host compiler and emits `-Woverflow` with the result type and wrapped value.
+
+**Checked by.**
+1. `op.c:154-155` and callers `gen_op_checks` (`op.c:826,845`) checking `fe_eval_checks_wanted()`.
+2. `op.c:156-160`.
+3. `op.c:163-214`; NOTHING for `w != 32 && w != 64` (signed `_BitInt(N)` with `N != 32, 64` falls into the 64-bit `else` branch and is never checked at width `N`; `overflow-bitint-const-arith-unchecked.md`).
+
+**Tried.**  `out/fe_check_overflow_clean.c` (`same`, 51/53 lines ran; untested lines are 191 non-overflowing 64-bit `+` and 210 `default: return;` for `%`).
+
+**Open.**  `INT_MIN % -1` (`op == '%'` hits `default: return;` at 177/210: GCC warns `-Woverflow`, Clang is silent); `long + int` on 32-bit targets formats the warning type as `'int'` instead of `'long int'` (`op.c:213`).

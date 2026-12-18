@@ -22,7 +22,7 @@ int main(void) {
 
 | | output |
 |---|---|
-| expected (stated; no host compiles yasc; docs/yasc_default_args.md: defaults go on "a function declaration's own parameters") | `2` |
+| expected (stated; no host compiles yasc; docs/yasc/default_args.md: defaults go on "a function declaration's own parameters") | `2` |
 | tcc -O0, -O1, -O2, -Os | `c5.c:4: error: default arguments (line 4) go on a function declaration's own parameters, not in a typedef, a pointer or a parameter`, then `c5.c:7: error: too few arguments to function` |
 
 Judge verdict `error` (tcc -O0); -O0 also rerun with `tcc_run`. The same program without the default, called as

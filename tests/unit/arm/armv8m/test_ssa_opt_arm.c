@@ -1379,6 +1379,56 @@ UT_TEST(test_store_src_add_imm_no_fuse_wrong_use_site)
   return 0;
 }
 
+/* Negative: narrow unsigned dereference loaded into a signed 32-bit dest must
+ * not fuse to LOAD_INDEXED (code generator inherits dest's signedness/size
+ * -> ldrex/ldrsb vs ldrb mismatch). */
+UT_TEST(test_load_add_reg_mismatch_signed_narrow_no_fuse)
+{
+  TCCIRState *ir = utb_ssa_new(4);
+  int lea = utb_emit(ir, TCCIR_OP_ADD, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  IROperand deref = utb_lval(utb_temp(2, IROP_BTYPE_INT8));
+  deref.is_unsigned = 1;
+  IROperand dest = utb_temp(3, I32);
+  dest.is_unsigned = 0;
+  int ld = utb_emit(ir, TCCIR_OP_LOAD, dest, deref, UTB_NONE);
+
+  IRSSAOptCtx ctx;
+  utb_ssa_ctx_init(&ctx, ir);
+  utb_def(&ctx, utb_vreg(utb_temp(2, I32)), lea);
+  utb_use(&ctx, utb_vreg(utb_temp(2, I32)), ld);
+
+  int r = ssa_gen_arm_fuse_load_through_add_imm(&ctx, ld);
+  UT_ASSERT_EQ(r, 0);
+  UT_ASSERT_EQ(utb_op(ir, lea), TCCIR_OP_ADD);
+  UT_ASSERT_EQ(utb_op(ir, ld), TCCIR_OP_LOAD);
+
+  utb_ssa_ctx_free(&ctx);
+  utb_free(ir);
+  return 0;
+}
+
+/* Negative: struct-typed dereference must not fuse to LOAD_INDEXED. */
+UT_TEST(test_load_add_reg_struct_deref_no_fuse)
+{
+  TCCIRState *ir = utb_ssa_new(4);
+  int lea = utb_emit(ir, TCCIR_OP_ADD, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+  int ld = utb_emit(ir, TCCIR_OP_LOAD, utb_temp(3, I32),
+                    utb_lval(utb_temp(2, IROP_BTYPE_STRUCT)), UTB_NONE);
+
+  IRSSAOptCtx ctx;
+  utb_ssa_ctx_init(&ctx, ir);
+  utb_def(&ctx, utb_vreg(utb_temp(2, I32)), lea);
+  utb_use(&ctx, utb_vreg(utb_temp(2, I32)), ld);
+
+  int r = ssa_gen_arm_fuse_load_through_add_imm(&ctx, ld);
+  UT_ASSERT_EQ(r, 0);
+  UT_ASSERT_EQ(utb_op(ir, ld), TCCIR_OP_LOAD);
+
+  utb_ssa_ctx_free(&ctx);
+  utb_free(ir);
+  return 0;
+}
+
 /* ========================================================================
  * Suite registration
  * ======================================================================== */

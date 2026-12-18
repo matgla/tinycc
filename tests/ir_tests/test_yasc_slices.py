@@ -1,4 +1,4 @@
-"""yasc slices (frontend/gen/expr/yasc_slices.c, docs/plans/yasc_slices.md).
+"""yasc slices (source/frontend/gen/expr/yasc_slices.c, docs/yasc/slices.md).
 
 yasc_slice_cases.c takes the case to run as argv[1]: it reaches its "ok" line
 with the value, or traps on a slice's check (`udf #254`, a HardFault on the

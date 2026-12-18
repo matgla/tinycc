@@ -1172,3 +1172,29 @@
 - Lines 449-450 (negate site) ran only in some programs; 481 (result still an lvalue after the 32-bit mul) never ran.
 - Missed overflows cannot be shown by the judge (the hosts trap on them); detection of a real overflow was not tried, nor the handler call path (-fsanitize-recover / a custom handler) or -fsanitize-trap interplay.
 - Not tried: float-abi hard, -Os specifically beyond what the judge's levels did.
+
+## `yasc_cast_check_enum`
+
+- hash: 27d7fa24f2
+- status: draft
+- report: yasc-enum-cast-check-llong-truncates-diff.md, yasc-enum-cast-check-span-signed-overflow.md, yasc-enum-cast-check-unsigned-matches-negative-enumerator.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Emits the runtime check for `cast<enum(E)>` using a contiguous range test, a 32-bit bitmask test when `hi - lo < 32`, or a conjunction of `!=` tests.
+
+**Needs.**
+1. `n >= 1` (`vals` non-empty).
+2. Span `hi - lo` is computed without signed `long long` overflow before `< 32` and `+ 1` checks.
+3. Only enumerators representable in the source type may match (no wraparound modulo source width).
+4. In the bitmask path (`hi - lo < 32`), `(v - lo) > (hi - lo)` is checked in the full promoted width `ut` before truncating to 32-bit `unsigned int` for the mask shift.
+
+**Checked by.**
+1. `yasc_cast.c`:528 returns early if `!n`.
+2. NOTHING (`ubsan.c`:986, 994 compute signed `hi - lo`).
+3. NOTHING (`ubsan.c`:988, 1002, 1027 pass `lo`/`vals[i]` modulo `pt`/`ut`).
+4. NOTHING (`ubsan.c`:1004 casts `v - lo` to `VT_INT | VT_UNSIGNED` before `TOK_UGT` at 1008).
+
+**Tried.**  `out/yasc_enum_cov.c` (`same`, 51 of 52 lines ran) and `out/yasc_enum_overflow.c` (`same`, hits line 975; 52 of 52 lines covered across both). `out/yasc_enum_llong.c` (`o0`, new bug `yasc-enum-cast-check-llong-truncates-diff.md`: `0x100000000LL` silently passes `enum E { A = 0, B = 2 }`). `out/yasc_enum_overflow2.c` (`o0`, new bug `yasc-enum-cast-check-span-signed-overflow.md`: valid enumerators `10` and `LLONG_MAX` trap when `lo = -1`). `out/yasc_enum_64bit_val.c` (`o0`, `yasc-enum-cast-check-unsigned-matches-negative-enumerator.md`).
+
+**Open.**  Nothing.

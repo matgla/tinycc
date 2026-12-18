@@ -70,26 +70,6 @@ declined (the first use is a jump target, or no temp could be allocated).
 - out/t3.c is a "hit" whose fault is not in this pass (a 64-bit deref-operand shift pair emitted in 32 bits); it is the
   second report.
 
-## `gdcse_op_reads_values`
-
-- hash: 951eea972e
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Predicate: op's src operands are value reads, so an lvalue SYMREF there means 'load this word'.
-
-**Needs.**  1. Every listed op reads src1/src2 by value with the operand's own btype and signedness.
-2. No op that treats an lvalue SYMREF as an address is listed.
-
-**Checked by.**  1. list at lines 69-87 (plain arithmetic, CMP, TEST_ZERO, SETIF).
-2. default 0 at line 89 (whitelist).
-
-**Tried.**  Whitelist, answer "no" is safe. p1-p6 ran all 6 lines.
-
-**Open.**  Not checked: ADC/SUBC/MLA etc. are deliberately absent (missed optimisation only).
-
 ## `gdcse_is_global_read`
 
 - hash: ff4b057707
@@ -206,24 +186,24 @@ declined (the first use is a jump target, or no temp could be allocated).
 
 - hash: fcb2ce4a91
 - status: draft
-- report: gdcse-computed-goto-label.md, insert-orig-index-zero-alias.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- report: gdcse-computed-goto-label.md
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Scans linear IR in regions, hoists the shared load of a global read more than once to a TEMP before its first use.
+**Says.**  Materializes repeated non-volatile global `SYMREF` integer reads within straight-line clobber-free regions into a shared `TEMP` `ASSIGN`.
 
-**Needs.**  1. Between the first and later uses no other entry into the region exists.
-2. No clobber lies in between.
-3. Hoisted load executes where the old first-use load was, on every path to the later uses (dominance).
-4. Inserted instruction has a unique orig_index.
-5. Scan cursor stays right after inserts.
+**Needs.**
+1. Bails if `n < 2` or pass disabled; flushes before `NOP` skip on any control-flow entry (`is_jump_target`, `JUMP`/`JUMPIF`/`SWITCH_TABLE`/`IJUMP`/`asm goto`).
+2. Flushes on any instruction that may clobber global memory (`gdcse_clobbers`).
+3. Only records non-volatile integer `SYMREF` lvalue reads in value-read positions (`gdcse_op_reads_values`).
+4. Flushes after recording on `gdcse_ends_region` and shifts indices in `gdcse_flush`.
 
-**Checked by.**  1. line 293 (is_jump_target), 317 (ends_region); NOTHING for a computed-goto label (known report).
-2. line 303.
-3. region is straight line with only conditional exits.
-4. NOTHING (known report insert-orig-index-zero-alias.md).
-5. gdcse_flush 266-267, line 295-296/305-306 reload q.
+**Checked by.**
+1. `global_deref_cse.c:276-277, 293-297` (checks `q->is_jump_target` only; NOTHING for computed-goto labels — `gdcse-computed-goto-label.md`, or stale `is_jump_target`)
+2. `global_deref_cse.c:303-307`
+3. `global_deref_cse.c:309-315`
+4. `global_deref_cse.c:317-321, 251-271`
 
-**Tried.**  p1-p6: calls, stores, switch, loops, short-circuit, asm goto, setjmp-free flows, volatile, narrow/64-bit, bitfields: same. Found no new bug.
+**Tried.**  `out/test_docse_gdcse.c`, `out/test_docse_gdcse2.c` (`switch`, `asm goto`, `int64_t`, narrow signed/unsigned, bitfield RMW — 24/25 lines, `same`).
 
-**Open.**  Computed goto and orig_index 0 are open reports and not reproduced.
+**Open.**  `gdcse-computed-goto-label.md` already tracks computed-goto label entries.

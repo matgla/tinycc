@@ -245,3 +245,37 @@
 **Tried.**  1: a static function symbol of a body that is later placed above start is not possible (body is at section end).
 
 **Open.**  Symbols other than markers at >= start in sec (a label or local data symbol the body defined) would also go ABS; not constructed.
+
+## `tcc_icf_try_fold`
+
+- hash: 1b3238267c
+- status: draft
+- report: icf-folds-static-function-with-alias.md, icf-skips-branch-opcode-and-cond-bytes.md
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Drops a static function's emitted body at the end of `sec` and redirects `elfsym(sym)` to an identical earlier body in the TU when no address of `sym` can be observed.
+
+**Needs.**
+1. Only runs after the full TU is parsed (`tu_parsed`), with optimization on, and without debug/coverage/backtrace or `icf` disabled.
+2. `sym` occupies `[start, start+size)` at the tail of `sec`, is `VT_STATIC`, non-weak, not a nested function, has no `asm_label`, has `sym->c != 0`, and sits in `sec`.
+3. No caller or external symbol observes `sym`'s distinct address (`addrtaken`, non-call relocations, pending token references, or aliases).
+4. `sym` was not already promised a return-extension class (`func_ret_zext`) to earlier callers that a later recompile of the survivor might violate.
+5. Relocation entries belong to `[start, start+size)` in non-decreasing offset order.
+6. The survivor `e` has identical code bytes and relocations (including branch opcodes, condition codes, and self-references normalized via `self_sym -> -1`).
+7. Rolling back `sec->reloc->data_offset = reloc_mark` leaves `icf_scan_new_relocs` consistent for subsequent functions, and mapping symbols (`$t`/`$d`) inside `[start, ...)` do not leak onto the next function.
+8. Section placement (`sym` vs `e->sec`, e.g. `__attribute__((section(...)))`) is compatible.
+
+**Checked by.**
+1. `icf.c:392-395`.
+2. `icf.c:396-400, 403-404, 409-411`.
+3. `icf.c:401` (`icf_address_may_be_taken` at `204-216`); misses aliases (`icf-folds-static-function-with-alias.md`).
+4. `icf.c:407-408` and `function.c:1808, 1819`.
+5. `icf.c:415-427`.
+6. `icf.c:430, 438` (`icf_hash_body` at `235-273`, `icf_same_body` at `277-325`); broken for branch/call relocs whose bytes encode condition codes or opcodes (`icf-skips-branch-opcode-and-cond-bytes.md`).
+7. `icf.c:442` (`icf_drop_range_symbols` at `371-385`) handles mapping symbols; `NOTHING` rolls back or clamps `icf_scanned[sn]` after `444` (`sec->reloc->data_offset = reloc_mark`).
+8. `NOTHING`.
+
+**Tried.**  `out/icf_1.c` (38 of 49 lines ran, folded two identical static functions); `out/icf_2.c` hit `icf-skips-branch-opcode-and-cond-bytes.md` (`beq target_fn` folded with `bne target_fn`).
+
+**Open.**  Whether stale `icf_scanned[sn]` after a fold rollback can miss a non-call relocation in a subsequent function that has no C-token address-of in `deferred_fns`/`inline_fns`, and whether folding across distinct explicit `section(...)` attributes can misplace code.

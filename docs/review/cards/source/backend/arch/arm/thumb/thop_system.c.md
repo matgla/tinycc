@@ -234,55 +234,55 @@
 
 - hash: bbaaa6f51d
 - status: draft
-- report: asm-barrier-numeric-option-segfault.md, asm-barrier-option-ish-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns DMB with a 4-bit option (base | option).
+**Says.**  Trivial wrapper emitting `TH_DMB` with barrier option immediate `option`.
 
-**Needs.**  option <= 15 (thop_try_imm width 4).
+**Needs.**  None beyond the types (closed `arm-thumb-asm.c:thumb_barrier_option` fixes for numeric and named options hold).
 
-**Checked by.**  1: thop_try_imm width 4 in thop_emit_in.
+**Checked by.**  `thumb.c:746` (`thop_emit_in` checks `IMM_RAW` width 4 via `THOP_SHAPE_BARRIER` in `thop_shapes_def.h:1115-1122`).
 
-**Tried.**  Asm/judge program p1.c ran it; encodings read with objdump.
+**Tried.**  `out/barrier_ok.c` (`same`, 2 of 2 lines ran; verifies `dmb sy`, `dmb ish`, `dmb 15`).
 
-**Open.**  nothing
+**Open.**  Nothing.
 
 ## `th_dsb`
 
 - hash: 81d87625dc
 - status: draft
-- report: asm-barrier-numeric-option-segfault.md, asm-barrier-option-ish-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns DSB with a 4-bit option (base | option).
+**Says.**  Trivial wrapper emitting `TH_DSB` with barrier option immediate `option`.
 
-**Needs.**  option <= 15 (thop_try_imm width 4).
+**Needs.**  None beyond the types (closed `arm-thumb-asm.c:thumb_barrier_option` fixes for numeric and named options hold).
 
-**Checked by.**  1: thop_try_imm width 4 in thop_emit_in.
+**Checked by.**  `thumb.c:746` (`thop_emit_in` checks `IMM_RAW` width 4 via `THOP_SHAPE_BARRIER` in `thop_shapes_def.h:1115-1122`).
 
-**Tried.**  Asm/judge program p1.c ran it; encodings read with objdump.
+**Tried.**  `out/barrier_ok.c` (`same`, 2 of 2 lines ran; verifies `dsb sy`, `dsb ishst`, `dsb 14`).
 
-**Open.**  nothing
+**Open.**  Nothing.
 
 ## `th_isb`
 
 - hash: f4987de74e
 - status: draft
-- report: asm-barrier-numeric-option-segfault.md, asm-barrier-option-ish-rejected.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
+- report: none
+- by: Antigravity, 2026-12-16
 - kind: fact
 
-**Says.**  Returns ISB with a 4-bit option (base | option).
+**Says.**  Trivial wrapper emitting `TH_ISB` with barrier option immediate `option`.
 
-**Needs.**  option <= 15 (thop_try_imm width 4).
+**Needs.**  None beyond the types (closed `arm-thumb-asm.c:thumb_barrier_option` fixes for numeric and named options hold).
 
-**Checked by.**  1: thop_try_imm width 4 in thop_emit_in.
+**Checked by.**  `thumb.c:746` (`thop_emit_in` checks `IMM_RAW` width 4 via `THOP_SHAPE_BARRIER` in `thop_shapes_def.h:1115-1122`).
 
-**Tried.**  Asm/judge program p1.c ran it; encodings read with objdump.
+**Tried.**  `out/barrier_ok.c` (`same`, 2 of 2 lines ran; verifies `isb sy`, `isb 15`).
 
-**Open.**  nothing
+**Open.**  Nothing.
 
 ## `th_ssbb`
 

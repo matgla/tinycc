@@ -864,7 +864,7 @@ void fe_trap_if(void)
   ubsan_trap_if(NULL);
 }
 
-/* ---- yasc cast<...> checks (type/yasc_cast.c, docs/yasc_casts.md) -----
+/* ---- yasc cast<...> checks (type/yasc_cast.c, docs/yasc/casts.md) -----
  * Always on in yasc, as the slices' checks, unless -fno-sanitize=cast: a
  * condition and a trap (`udf #254`).  Each takes the operand on top of the
  * stack, emits its test and leaves the operand there, safe to read again. */

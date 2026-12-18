@@ -803,3 +803,37 @@ name or relocation, then defines the surviving deferred objects.
 **Tried.**  1. ra1.c (noinline caller calling a once-called static that returns __builtin_return_address(0)): judged unclean, because clang -O2 and gcc -O2 inline it and disagree with -O0, so it proves nothing.
 
 **Open.**  __builtin_return_address through a called-once body is not shown wrong. The name set is a different hole from the report only if an inlined body names the caller's address, which tcc was not run to confirm.
+
+## `emit_inline_functions`
+
+- hash: 8303c39322
+- status: draft
+- report: alias-of-static-inline-never-emitted.md, static-inline-ctor-dtor-never-registered.md, static-inline-used-never-emitted.md, static-inline-loses-section.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Emits standalone machine code for saved `inline_fns` bodies still owed by the TU (`owed_only`: only referenced `static inline` bodies not yet compiled), iterating until transitive references settle.
+
+**Needs.**
+1. Skips bodies already compiled at definition (`func_auto_inline`/`func_eval_only_inline` without `func_deferred_inline`), GNU nested functions (`nested_func`), `func_keep_tokens_for_noreturn && !func_late_reopt`, and `func_va_arg_pack` originals.
+2. When `owed_only` is set (`gen_owed_inline_functions`), emits only `VT_INLINE` bodies with `sym->c` and `SHN_UNDEF` so end-of-TU analyses see them before `gen_late_reopt_functions`.
+3. Emits transitive `inline_fns` callees referenced during emission (`do ... while (inline_generated)`), detaching `fn->sym = NULL` and freeing `fn->func_str`.
+4. Restores `#pragma pack`, `diag_anchor`, replay filename/dialect, and `called_once_budget` around each emitted body.
+5. Emits `VT_INLINE` bodies named by pending `__attribute__((alias))`.
+6. Emits `static inline` bodies marked `constructor` or `destructor`.
+7. Emits `VT_INLINE` (including `always_inline`) bodies marked `sym->a.used` even when `sym->c == 0`.
+8. Places emitted `VT_INLINE` bodies in their explicit `__attribute__((section(...)))` instead of `function_text_section(s, sym)`.
+
+**Checked by.**
+1. `emit.c:466-490`, `502-503`.
+2. `emit.c:496-497`.
+3. `emit.c:456-527`.
+4. `emit.c:507-522`.
+5. NOTHING -> `alias-of-static-inline-never-emitted.md`.
+6. NOTHING -> `static-inline-ctor-dtor-never-registered.md`.
+7. NOTHING (`emit.c:463`, `499` do not check `sym->a.used`) -> `static-inline-used-never-emitted.md`.
+8. NOTHING (`decl.c:1137` drops `ad_section` and `emit.c:514` calls `function_text_section(s, sym)`) -> `static-inline-loses-section.md`.
+
+**Tried.**  `out/emit_chain_inline.c` (transitive `static inline` and `always_inline` + `addrtaken` in both declaration orders), `out/emit_pack_inline.c` (`#pragma pack(push, 1)` saved body replayed after `pop`), `out/emit_misc.c` (nested function skipped at `487`), `out/emit_va_pack.c` (`__builtin_va_arg_pack`) — all `same`. New hits: `out/emit_used_inline.c` -> `hit`, `out/emit_used_alwinl.c` -> `error` (`-O0` link failure on `used_nocall`), `out/emit_section_inline.c` -> `o0` (`helper_sec` in `.text` instead of `.text.zz`).
+
+**Open.**  `emit_inline_functions` lines `479-480`, `492-495` (`s->verbose >= 2`) and `503` (`func_va_arg_pack` with `sym->c` set) were not reached.

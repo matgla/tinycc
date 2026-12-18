@@ -247,3 +247,28 @@
 - The RETURNVOID branch never ran. Every void function I wrote ended without an explicit RETURNVOID in the IR (the store was not removed there), so that branch is untested. The TEMP-pointer path ran in some programs but never fired a NOP.
 - ssa_opt_resolve_lea_stackloc was not read: whether it can resolve a pointer to a stack location with a variable index was not checked beyond f3 in g1.c.
 - A flags writer or a select between the store and the return was not exercised with the NOP firing.
+
+## `dce_ret_op_is_pure_read`
+
+- hash: 9c4422224c
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns `1` iff operand `op` neither dereferences memory (`!op.is_lval`) nor reads a `VAR` or `PARAM` vreg (which share storage with frame slots).
+
+**Needs.**
+1. Any lvalue operand (`op.is_lval`) returns `0` so memory reads are never treated as pure.
+2. Any `VAR` or `PARAM` vreg read (or `vr < -1` temp-local vreg, if tagged `VREG`) returns `0`.
+3. Paired caller `dce_ret_path_frame_store` checks `dce_ret_op_is_pure_read` on every operand read by instructions between the candidate frame store and `RETURNVALUE`/`RETURNVOID`.
+
+**Checked by.**
+1. Returns `0` if `op.is_lval`.
+2. Rejects `IROP_TAG_VREG` unless `vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP`.
+3. `dce_ret_path_frame_store` checks `has_static_chain`, `dce_has_chain_op`, `LOAD*`, `SELECT`, `has_side_effects`, and `dce_collect_src_ops`.
+
+**Tried.**
+`t03`..`t39`: all `same`.
+
+**Open.**  Nothing.

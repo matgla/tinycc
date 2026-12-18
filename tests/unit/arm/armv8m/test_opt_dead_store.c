@@ -531,6 +531,26 @@ UT_TEST(test_dse_addrvar_indexed_zeroing_guards)
   return 0;
 }
 
+/* GUARD (deref store target): V0 holding a pointer used as `*V0 = #5`
+ * reads V0's value even though V0 sits in dest of STORE.
+ * dead_var_store_elim must keep V0's defining instruction alive. */
+UT_TEST(test_dead_var_store_keeps_def_used_as_store_pointer_dest)
+{
+  TCCIRState *ir = utb_new();
+  utb_alloc_var_intervals(ir, 2);
+
+  int def = utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_param(0, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_STORE, utb_lval(utb_var(0, I32)), utb_imm(5, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(9, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(1, I32), UTB_NONE);
+
+  UT_ASSERT_EQ(tcc_ir_opt_dead_var_store_elim(ir), 0);
+  UT_ASSERT_EQ(utb_op(ir, def), TCCIR_OP_ASSIGN);
+
+  utb_free(ir);
+  return 0;
+}
+
 UT_COVERS("dead_var_store");   /* alias tracked by check_pass_coverage.py normalization */
 UT_COVERS("dead_addrvar");
 UT_COVERS("zero_vla");

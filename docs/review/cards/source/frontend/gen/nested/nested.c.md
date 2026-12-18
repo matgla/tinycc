@@ -42,25 +42,30 @@
 
 ## `nested_call_begin`
 
-- hash: f0c74afa85
+- hash: 73a96ce012
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: deciding
+- by: Antigravity, 2026-12-16
+- kind: fact
 
-**Says.**  Counts a real call in nb_real_calls and returns the SET_CHAIN level (-1 for non-nested or level 1 sibling).
+**Says.** Increments `nf->nb_real_calls` (returning `nf` via `*nf_out`) when `fs` is a nested function with active IR, and returns the `SET_CHAIN` nesting level (`-1` when no static chain is needed).
 
-**Needs.**  1. nf found whenever fs->a.nested_func (else level of NULL = 0 gives a bogus SET_CHAIN 0)
-2. nb_real_calls counted once per emitted call, including calls in dead code
-3. level 1 means R10 already holds the right chain (incoming)
+**Needs.**
+1. Direct calls to nested functions (including `auto` forward-declared ones and `__attribute__((cleanup(fn)))` handlers) have `fs && fs->a.nested_func` set and find `nf` in `tcc_state->nested_funcs`; indirect calls through trampolines clear `vtop->sym` and need no `SET_CHAIN`.
+2. Every emitted call (`FUNCCALL*`) increments `nf->nb_real_calls` and every inlined/const-evaluated call decrements it, so `gen_function` never clears `addrtaken` on captures while a real call survives.
+3. `nested_chain_level(nf)` returns the exact chain-walk depth (`0` for child or top-level caller, `k >= 1` for sibling/ancestor calls), and on ARM level `1` is kept (not converted to `-1`) because ARM passes the chain in `r10`/`ip`.
+4. `nf_out` may be NULL (`cleanup.c:326`).
 
-**Checked by.**  1. line 68-72: NULL nf -> nested_chain_level returns 0 (chain of own frame); relies on find succeeding
-2. call.c: caller; dead code evaluation under NOEVAL not examined
-3. line 71 (sibling / self recursion); a.c ran it
+**Checked by.**
+1. `nested.c:66-68`, `decl.c:2250, 2272, 2289` (`nested_auto_proto`), `call.c:1558`, `nested.c:141` (`setup_nested_func_trampoline` clears `vtop->sym`), `cleanup.c:326`.
+2. `nested.c:69-70`; `call.c:2332-2333` and `call.c:2929-2930` decrement `nb_real_calls` when folded or inlined; `cleanup.c:80` prevents inlining nested cleanup handlers. (`NOEVAL_WANTED` at `call.c:3335` conservatively leaves `nb_real_calls` incremented.)
+3. `nested.c:71-76`, `nested_chain_level` (`nested.c:44-55`), and `#ifdef TCC_TARGET_X86_64` at `72-76`.
+4. `nested.c:78-79` (`if (nf_out)`).
 
-**Tried.**  a.c, c.c, d.c: no difference. d.c exercised dead branches (`x>100 ? g(1)`, `1 || g(2)`).
+**Tried.**
+- 1-4: `out/nest_calls2.c` (parent->sibling, sibling->sibling, sibling->auto-fwd, grandchild->sibling, self-recursion, inlined child, and `cleanup(nested)`; 11 of 11 lines ran, `same`, matches GCC output `49`) and `out/nest_env_full.c` (11 of 11 lines ran, `same`).
 
-**Open.**  calls in NOEVAL contexts reach this? only the over-count direction (safe) was considered.
+**Open.** Nothing.
 
 ## `nested_emit_set_chain`
 
@@ -741,3 +746,34 @@
 Spurious captures from member/typedef/enum names equal to a parent var (b3.c) agree with the hosts.
 
 **Open.**  Lines 847-848 (prescan inside a prescan), 863, long double / bitint / TOK_LSTR payload skipping and the depth-3 chain paths were not run. Reachability of the line 862 early return was not established.
+
+## `nested_env_enter`
+
+- hash: 2e45a74e43
+- status: draft
+- report: nested-parent-static-redeclared-by-param.md, nested-parent-tag-redeclared-in-nested-fn.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.** Binds the enclosing function's address-taken `__label__`s, visible nested functions (`def_vis`), typedefs, enumerators, `static`/block-`extern` variables, and struct/union/enum tags for compiling nested function `nf`, recording prior state in `e` for `nested_env_unlink`/`nested_env_leave`.
+
+**Needs.**
+1. Temporary arrays `e->idents`, `e->static_prev`, and `e->tag_prev` are sized to hold every linked entry.
+2. Token indices used with `table_ident[v - TOK_IDENT]` are valid user identifiers (`< tok_ident`).
+3. Parent `static`/block-`extern` Syms (`parent_static_syms`) sit at a `sym_scope` below every scope of `nf` (`-1` or `0`), so parameters and top-level locals of `nf` can shadow them.
+4. Parent struct/union/enum tag Syms (`parent_struct_tag_syms`) sit at a `sym_scope` below every scope of `nf` (`-1` or `0`), so tags declared at the same `local_scope` in `nf` shadow them instead of colliding.
+5. Typedef and enumerator copies on `e->storage` survive `pop_local_syms` and carry `sym_scope = 0` so `nf` can shadow them.
+6. Every binding added here is cleanly unlinked in reverse by `nested_env_unlink` / `nested_env_leave` and inherited by inner nested functions via `nested_record_inherited`.
+
+**Checked by.**
+1. `nested.c:511-516`.
+2. `nested.c:540, 553, 575`; `521-523` and `563-565` rely on `decl.c:2800` (`< SYM_FIRST_ANOM`) and `nested.c:1088`.
+3. NOTHING: `nested.c:561-566` calls `nested_ident_link(ss)` without lowering `ss->sym_scope` (`nested-parent-static-redeclared-by-param.md`).
+4. NOTHING: `nested.c:570-581` links `tag` without lowering `tag->sym_scope` (`nested-parent-tag-redeclared-in-nested-fn.md`).
+5. `nested.c:537-539, 549-552` (pushed onto `&e->storage`, `sym_push2` zeroes `sym_scope = 0`).
+6. `nested.c:585-637` (`nested_env_unlink`, `nested_env_leave`), `nested.c:642-670` (`nested_record_inherited`).
+
+**Tried.**
+- 1, 2, 5, 6: `out/nest_env_full.c` (parent `__label__`/`&&L1`, sibling nested function, typedef + shadowing local, enum + shadowing local, static local, struct tag, and 2-level nested child inheriting them; 48 of 48 lines ran, `same`, matches GCC output `40`).
+
+**Open.** Nothing.

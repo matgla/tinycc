@@ -851,3 +851,95 @@ none needed (trivial)
 2-7. out/g1.c: 8 names x 17 patterns (empty, `**`, `?*`, `*?`, `*a*b*`, `.t?xt`...), a copy of the function judged: same on all levels. The judge's line count is for the real function in tccld.c, which ran 11 of 23 lines in g1.c/g2.c (through the link of every judged program: literal match and mismatch paths); its `*` and `?` paths (1707-1717, 1721-1722) and 1731, 1737 ran only in the copy.
 
 **Open.**  The real function in tccld.c ran only on the patterns of the harness link (literal paths, 11 of 23 lines); its `*`/`?` paths were exercised only through a judged copy. Callers (`ld_pattern_matches`, prefix_len logic, ld_find_output_section) not reviewed. The known report ld-boundary-names-override-user-definitions concerns other code. Weak: the function itself is correct for its glob subset; the only gaps are the missing `[]`/`\` syntax and worst-case time.
+
+## `ld_parse_section_pattern`
+
+- hash: 45d6a7b18d
+- status: draft
+- report: ld-section-pattern-question-mark-wildcard.md, ld-section-pattern-bare-star-dropped.md
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Parses a linker-script input-section clause `filepat(secpat...)` (with `SORT*` and `EXCLUDE_FILE`) and appends matching `LDSectionPattern` entries to output section `os`.
+
+**Needs.**
+1. `p` and `os` are non-NULL and `p->tok` is at the start of an input-section clause (`filepat` or `(`).
+2. Every valid section pattern inside `(...)` — including bare `*`, patterns with `?` or `*`, and `.` — stays intact and gets `LD_PAT_GLOB` whenever `*` or `?` is present.
+3. `SORT` / `SORT_BY_NAME` sets `pat->sort = 1` only within its `(...)`, while `SORT_NONE` must not sort by name.
+4. `EXCLUDE_FILE(...)` must filter out matching input files (or diagnose if unsupported) and terminate on EOF.
+5. Any leading file pattern before `(` must filter input files (or diagnose if unsupported).
+6. Pattern strings fit `pat->pattern` (128 bytes) and `ld_add_pattern` allocation failures do not dereference NULL.
+
+**Checked by.**
+1. Callers (`tccld.c:1011, 1053, 1094`) pass valid `p, os`.
+2. NOTHING for `?` and bare `*`:
+   - `ld_is_name_char` (`tccld.c:144-147`) omits `'?'`, splitting `*(.mysec?)` into `".mysec"` + `'?'`, and line 949 checks only `strchr(pat->pattern, '*') != NULL`. See `ld-section-pattern-question-mark-wildcard.md` (`pat_qmark.c`, `o0`).
+   - `ld_next_token` (`tccld.c:232-248`) emits `p->tok == '*'` for bare `*`, and line 944 checks only `LDTOK_NAME || '.'`, dropping `*` via line 957. See `ld-section-pattern-bare-star-dropped.md` (`pat_star.c`, `o0`).
+3. Lines 920-928, 939-943, 950 track `sort_depth` for nested `(` / `)`. NOTHING for `SORT_NONE`: line 920 checks `!strncmp(p->tok_buf, "SORT", 4)` and sets `pat->sort = 1` for `SORT_NONE(...)` too (verified via CLI in `/tmp/`: `arm-none-eabi-ld` preserves `.arr.b` before `.arr.a`, `armv8m-tcc` sorts `.arr.a` before `.arr.b`).
+4. NOTHING for file exclusion: lines 929-938 skip `( ... )` without recording any exclusion filter (`ld_cov.c` covers lines 931-936); `p->tok != LDTOK_EOF` exits on EOF and line 960 calls `ld_expect(p, ')')`.
+5. NOTHING: lines 902-906 skip the leading file pattern without recording it.
+6. Line 948 truncates via `pstrcpy` at 127 chars; line 947 checks `if (pat)`.
+
+**Tried.**
+- `out/ld_cov.c` (`DIR/judge`, `same`, 32 of 32 lines ran): covers `EXCLUDE_FILE(...)` and unknown punctuation inside `*(...)`.
+- `out/pat_qmark_ctrl.c`, `out/pat_star_ctrl.c` (`DIR/judge`, `same`): controls for the two filed reports.
+
+**Open.**
+- `SORT_NONE` and `EXCLUDE_FILE` diffs against GNU ld were verified via CLI in `/tmp/` (`arm-none-eabi-ld` vs `armv8m-tcc`), because `judge` compares against hosts without a custom `.ld` script.
+
+## `ld_parse_output_section_contents`
+
+- hash: 670f702fdc
+- status: draft
+- report: ld-heap-start-ignores-align-after-unaligned-ram-end.md
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Parses statements inside a linker-script output section `{ ... }` (location-counter assignments, `KEEP`, `PROVIDE`/`PROVIDE_HIDDEN`, section patterns, and symbol assignments) into `os`, `p->ld->location_counter`, and `p->ld->symbols`.
+
+**Needs.**
+1. `p`, `p->ld`, and `os` are non-NULL, and `os->start_lc` records `location_counter` on entry.
+2. Input-section statements beginning with a non-glob filename (e.g. `t.o(.mysec)`) or bare section reference must be parsed as section patterns rather than dropped.
+3. `PROVIDE`, `PROVIDE_HIDDEN`, `HIDDEN`, and `sym = expr` assignments preserve visibility, mark `section_idx = -1` when neither `.` nor `LOADADDR` is read, propagate `ld_symbol_set_loadaddr` errors, and compute offsets/alignments that hold after layout.
+4. Exhausting `LD_MAX_SYMBOLS` (128) in `ld_script_find_or_create_symbol` must report an error or consume `= expr` instead of leaving `= expr` tokens inside `{ ... }` or `PROVIDE(...)`.
+5. Location counter updates (`. = expr`) maintain `os->current_offset = location_counter - os->start_lc` without corrupting adjacent statements on unsupported commands.
+
+**Checked by.**
+1. Lines 987, 1000; callers (`tccld.c:1202, 1347`) initialize `os` and `p->ld`.
+2. NOTHING: line 1050 only calls `ld_parse_section_pattern` when `strchr(p->tok_buf, '*') || p->tok_buf[0] == '*'`; a non-glob filename like `t.o(.mysec)` enters `else` (1056) and hits the empty stub at lines 1085-1089 (`/* Reparse as pattern */`), dropping the section pattern (verified via CLI in `/tmp/`: `arm-none-eabi-ld` places `.mysec` in `.bss`, `armv8m-tcc` drops it as an orphan).
+3. Lines 1014-1049 (`PROVIDE`, `PROVIDE_HIDDEN`), lines 1035/1073 (`ld_symbol_set_loadaddr`), lines 1041/1079 (`!p->expr_uses_dot && !p->expr_has_loadaddr`). NOTHING for `HIDDEN(sym = expr)`: `"HIDDEN"` enters `else` (1056), skips `(`, and parses `sym = expr` as `LD_SYM_GLOBAL`. See `ld-heap-start-ignores-align-after-unaligned-ram-end.md` for parse-time `. = ALIGN(n)` offset loss in NOLOAD sections.
+4. NOTHING: lines 1022 and 1064 check `if (idx >= 0)` without consuming `= expr` or diagnosing overflow when `idx == -1`.
+5. Lines 991-1004 handle `. = expr`; unsupported tokens are skipped at line 1098.
+
+**Tried.**
+- `out/ld_cov.c` (`DIR/judge`, `same`, 64 of 66 lines ran): covers `KEEP`, `PROVIDE_HIDDEN`, `PROVIDE`, `*`, `*pat`, absolute `PROVIDE`/assignment, `. = expr`, and `;`.
+
+**Open.**
+- Lines `1036, 1074` (error return on nonlinear `LOADADDR()`) were not tested under `judge`.
+- Non-glob input-file patterns (`t.o(.mysec)`) require linking `.o` files (multi-file CLI), so verified via CLI in `/tmp/` rather than single-file `judge`.
+
+## `ld_script_add_standard_symbols`
+
+- hash: 91e37df842
+- status: draft
+- report: ld-boundary-names-override-user-definitions.md
+- by: Antigravity, 2026-12-16
+- kind: rewrites
+
+**Says.**  Pre-registers the 20 standard boundary symbol names (`__bss_start__`, `end`, `_etext`, etc.) into `ld->symbols` after linker-script parsing.
+
+**Needs.**
+1. `ld` is non-NULL.
+2. `ld->symbols` has capacity (`LD_MAX_SYMBOLS = 128`) for all 20 names not already in the script, or overflow is diagnosed.
+3. Pre-registering these names must not cause `ld_update_symbol_values` / `ld_apply_symbols` to overwrite user object definitions or top-level script assignments of those names.
+
+**Checked by.**
+1. Caller `source/obj/tccelf_ld.c:658` passes `s1->ld_script` after `ld_script_parse`.
+2. NOTHING: line 1829 ignores the `-1` return value of `ld_script_find_or_create_symbol` when `LD_MAX_SYMBOLS` (128) is reached.
+3. NOTHING: adds all 20 names unconditionally with `defined = 0, section_idx = -1`, and `ld_update_symbol_values` (`tccelf_ld.c:1033-1081`) overwrites user variables and top-level assignments of those names; see `ld-boundary-names-override-user-definitions.md`.
+
+**Tried.**
+- `out/t_base.c` (`DIR/judge`, `same`, 4 of 4 lines ran).
+
+**Open.**
+- Overflow when a script already defines > 108 symbols before `ld_script_add_standard_symbols` runs was not tested.

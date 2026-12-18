@@ -124,3 +124,31 @@ Conditions 11 and 12 not attacked successfully; the pass sees few calls because 
 **Tried.**  out/p4.c (verifier): memcpy to a local `dst` (h() takes `&dst.b`): same, 17 of 22 lines ran.
 
 **Open.**  Not exercised. Needs a pointer destination plus a plain op with an lval local STACKOFF operand; I did not find one that reached it in the programs written. Depends on the exactness of tcc_ir_frame_object_at.
+
+## `mtis_may_touch_dst`
+
+- hash: 550ec2fa1e
+- status: draft
+- report: mtis-may-touch-dst-symref-indexed.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 if instruction `sq` may read or write the `memcpy` destination (`[obj_lo, obj_hi)` when `dst_is_stackoff`, or any aliasing frame/global/indirect memory when destination is a pointer).
+
+**Needs.**
+1. Non-plain ops (calls, asm, branches, setjmp, etc.) return `indirect_hits` (`addr_taken` for stack dest, `1` for pointer dest).
+2. All operand slots are checked, treating `base_slot` of indexed/postinc ops as a memory access even with `is_lval == 0`.
+3. For `STACKOFF` operands: `is_llocal` returns `indirect_hits`, non-`addrtaken` register `VAR`/`PARAM` is skipped, address-only (`!is_lval && si != base_slot`) is skipped, `dst_is_stackoff` checks overlap with `[obj_lo, obj_hi)` (including access width and `base_slot` indexing), and `!dst_is_stackoff` checks `mtis_object_addr_taken`.
+4. For `VREG` operands: `si == base_slot` or `o.is_lval` returns `indirect_hits`.
+5. For `SYMREF` operands when `!dst_is_stackoff`: both `o.is_lval` and `si == base_slot` (`LOAD_INDEXED`/`STORE_INDEXED`/`LOAD_POSTINC`/`STORE_POSTINC` with `SYMREF` base) must return `1`.
+
+**Checked by.**
+1. `memmove_to_indexed_stores.c:127-129`
+2. `memmove_to_indexed_stores.c:130-141`
+3. `memmove_to_indexed_stores.c:144-176` (line 165 checks `off >= obj_lo && off < obj_hi` point-wise; NOTHING for wide accesses starting below `obj_lo` or `base_slot` + index reaching `[obj_lo, obj_hi)`)
+4. `memmove_to_indexed_stores.c:177-188`
+5. `memmove_to_indexed_stores.c:189-190` (ONLY checks `o.is_lval`; NOTHING for `si == base_slot` when `o.is_lval == 0`).
+
+**Tried.**  `out/test_mtis_sym_idx7.c` (`hit` at `-O1`/`-O2`/`-Os`: `LOAD_INDEXED` and `STORE_INDEXED` with `GlobalSym(g_arr)` base have `o.is_lval == 0`, so `mtis_may_touch_dst` returns `0` and `memmove_to_indexed_stores` relocates stores ahead of aliasing `g_arr[idx]`; `same` with `TCC_DISABLE_PASS=memmove_to_indexed_stores`). Also `out/test_mtis_sym_idx6.c` (27/47 lines, `same`).
+
+**Open.**  `mtis-may-touch-dst-symref-indexed.md` filed; point-wise `off` check at line 165 for `STACKOFF` `base_slot` remains by inspection.

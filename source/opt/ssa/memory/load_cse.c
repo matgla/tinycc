@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -1648,7 +1658,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
           }
           continue;
         }
-        if (!op.is_lval || irop_is_llocal(op) || irop_is_local(op))
+        if (!op.is_lval || irop_is_llocal(op) || irop_is_local(op) || op.is_complex)
           continue;
         if (op.tag != IROP_TAG_VREG)
           continue;
@@ -1656,6 +1666,8 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         if (pvr < 0)
           continue;
         int op_btype = irop_get_btype(op);
+        if (q->op == TCCIR_OP_FUNCPARAMVAL && op_btype != IROP_BTYPE_INT32)
+          continue;
         IROperand new_op;
         int have_new = 0;
         if (TCCIR_DECODE_VREG_TYPE(pvr) == TCCIR_VREG_TYPE_TEMP) {

@@ -1,4 +1,4 @@
-"""yasc forms for what `#pragma yasc c_header` blocks held (docs/yasc_modules.md):
+"""yasc forms for what `#pragma yasc c_header` blocks held (docs/yasc/modules.md):
 
 - constexpr strings (`constexpr char NAME[] = "..."`), joined from other
   constexpr strings C's way (`P64 "d"`, `m.A "b"`: the header keeps that

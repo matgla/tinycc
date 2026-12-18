@@ -1597,6 +1597,25 @@ UT_TEST(test_selfarith_non_lval_no_fold)
   return 0;
 }
 
+UT_TEST(test_value_tracking_temp_store_clears_var_src1_def)
+{
+  /* V0 = #1908 [STORE]; T0 = V0 [STORE]; V0 = #1908 [STORE]; RETURN V0
+   * The middle STORE with a TEMP dest reads V0, so V0's first store must NOT
+   * be killed as dead when the second V0 store arrives. */
+  TCCIRState *ir = utb_new();
+  utb_pools_init(ir);
+  utb_alloc_var_intervals(ir, 4);
+  int st1 = utb_emit(ir, TCCIR_OP_STORE, utb_var(0, I32), utb_imm(1908, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_STORE, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_STORE, utb_var(0, I32), utb_imm(1908, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(0, I32), UTB_NONE);
+
+  tcc_ir_opt_value_tracking(ir);
+  UT_ASSERT_EQ(utb_op(ir, st1), TCCIR_OP_STORE);
+  utb_free(ir);
+  return 0;
+}
+
 UT_COVERS("const_var_prop");
 UT_COVERS("const_prop_tmp");
 UT_COVERS("global_init_prop");

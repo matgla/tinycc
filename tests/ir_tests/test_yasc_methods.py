@@ -1,4 +1,4 @@
-"""yasc methods (docs/yasc_methods.md): what the compiler rejects, what the
+"""yasc methods (docs/yasc/methods.md): what the compiler rejects, what the
 ownership checks see through a method call, and the C header of a module that
 exports a struct with methods.
 

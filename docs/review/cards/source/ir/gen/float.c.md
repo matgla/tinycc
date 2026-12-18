@@ -52,3 +52,31 @@
 - Lines 125-151 (the DCP branch) cannot run under the judge: `-mfloat-abi=soft` resolves to `arm_soft_fpu_config` whatever `-mfpu` says (`arm-thumb-gen.c: arm_determine_fpu_config`). Checked by disassembly only; no program was run on it.
 - Lines 248-249 never set a mark in the judge's configuration (the FADD is rewritten into a call sequence, so the quad at `next_instruction_index - 1` is not the FADD). Found while reading, not judgeable: in the default `-ffp-contract=on`, a file that contains any `#pragma STDC FP_CONTRACT` compiles the functions written *before* it with the pragma's final state -- `out/probe_prag2.c` does not fuse `a*b+c` written before `#pragma STDC FP_CONTRACT OFF`, while the same function in `out/probe_fma3.c` (no pragma) does. `source/frontend/gen/initializer.c:45` saves the state with a body only when `fp_contract_pragma_seen` is already set, so earlier bodies are replayed with the live state. Under `-ffp-contract=fast` the pragma OFF is ignored (`out/probe_fma.c`, e9 fused), which may be intended.
 - The callers were read only as far as the conversion and complex dispatch in `gen_op` and `gen_opif`; nothing else of the frontend was reviewed.
+
+## `ir_gen_is_product_temp`
+
+- hash: 7e9e019b30
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns 1 only when `sv` is a non-complex expression temporary (`TCCIR_VREG_TYPE_TEMP`) whose defining quad within the last 32 instructions is `TCCIR_OP_FMUL`, permitting `tcc_ir_gen_f` to mark the enclosing `FADD`/`FSUB` for FMA contraction.
+
+**Needs.**
+1. `sv` must be an rvalue in a valid `TEMP` vreg, not an lvalue, constant, address, or `_Complex` value.
+2. `#pragma STDC FP_CONTRACT` / `-ffp-contract` state must permit contraction where the add is parsed.
+3. The candidate `FMUL` and enclosing add must share the same basic block with single-def `TEMP` and unchanged operands before `ra_fuse_fma` contracts them; a `TEMP` redefined in `?:` or past a intervening label/store must not be fused.
+4. Double-precision operands (which have no hardware FMA on Thumb-2) must not be fused into `TCCIR_OP_FMA`.
+5. Scanning at most 32 quads back must not misidentify an unrelated quad as the definition of `sv->vr`.
+
+**Checked by.**
+1. `float.c:21-22` (`(sv->r & (VT_LVAL | VT_VALMASK)) == 0 && sv->vr >= 0 && !(sv->type.t & VT_COMPLEX) && TCCIR_DECODE_VREG_TYPE(sv->vr) == TCCIR_VREG_TYPE_TEMP`).
+2. `float.c:237` (caller `tcc_ir_gen_f` checks `tcc_state->fp_contract_on`), `source/opt/ra/fma_fusion.c:162, 203` (`tcc_state->fp_contract` and `tcc_ir_fp_contract_at`).
+3. NOTHING here (`float.c:25-30` scans linearly across blocks/joins and can return 1 for a multi-def `?:` temp); downstream consumer `source/opt/ra/fma_fusion.c:112, 132-154` checks `ndefs[p] == 1`, `mentions[p] == 2`, `ir_xform_same_block`, no `is_jump_target` in `(def, use]`, and operand stability.
+4. NOTHING here; `source/opt/ra/fma_fusion.c:109, 118-119, 167` checks `fma_is_f32`.
+5. `float.c:28-30` (matches `tcc_ir_op_dest_vreg(ir, q) == sv->vr` for the nearest preceding def, returning `0` on `continue`/fallthrough at `float.c:32`).
+
+**Tried.**  `out/fma_contract_cases.c` (hard-float `// float-abi: hard`: >32-op expression hitting line 32, ternary `(cond ? d : a * b) + c`, named temp `float t = a * b; t + c`, `same`, 11 of 11 lines ran).
+
+**Open.**  none

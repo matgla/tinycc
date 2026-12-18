@@ -1739,3 +1739,81 @@ result): same.
 **Tried.**  Trivial. Verifier: out/v1.c and out/v3.c ran it (2 of 2 lines), `same`.
 
 **Open.**  nothing
+
+## `decbranch`
+
+- hash: 93d4a1df29
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: reports
+
+**Says.**  Decodes the target/chain address from an emitted Thumb branch instruction (T1 `B<cond>`, T2 `B`, T3 `B<cond>.W`, T4 `B.W`, or `CBZ`/`CBNZ`) at offset `pos`.
+
+**Needs.**
+1. Every Thumb branch encoding placed on a patch chain or patched by `th_patch_call` is decoded as the exact inverse of its encoder.
+2. Signed offsets are sign-extended properly for T1 (8-bit), T2 (11-bit), T3 (20-bit), and T4 (24-bit), and unsigned forward offset for CBZ/CBNZ.
+3. Reading `xb` at `pos + 2` does not read out of bounds on a 16-bit branch at the end of `cur_text_section->data`.
+
+**Checked by.**
+1. `arm-thumb-emit.c:550-616` (inverse of `th_encbranch_8`, `th_encbranch_11`, `th_encbranch_b_t3`, `th_packimm_10_11_0`, and `th_cbz`).
+2. `arm-thumb-emit.c:553-556, 561-564, 578-582, 598-602, 607-610`.
+3. NOTHING — `arm-thumb-emit.c:546` reads `pos + 2` unconditionally before checking instruction width (safe in practice because function epilogue/padding or buffer growth follows).
+
+**Tried.**  `out/cbz_branches.c` (`same`, 39/44 lines ran; missing lines are negative T1/T2/T3/T4 backward-link sign extensions and line 614 error).
+
+**Open.**  Unconditional 2-byte read at `pos + 2` on 16-bit branches; negative-offset backward branches in T1/T2/T3/T4 only tested when link < `pos + 4`.
+
+## `th_patch_call`
+
+- hash: 0bd93912e6
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Patches a Thumb branch at offset `t` to jump to `a` (or replaces a 16-bit branch to `t + 2` with `NOP` `0xbf00`) and returns the branch's previous target via `decbranch`.
+
+**Needs.**
+1. `a` is not in the middle of an instruction widened over an alignment pad.
+2. `decbranch(t)` returns the previous link before `*x` is modified.
+3. Opcode, condition, and `Rn` bits are preserved across all branch encodings (T1, T2, T3, T4, CBZ/CBNZ).
+4. Out-of-range targets for T1, T2, CBZ/CBNZ, and T3/T4 are rejected rather than silently truncated.
+5. Turning a branch to `lt + 2` into `0xbf00` only occurs for 16-bit branches.
+
+**Checked by.**
+1. `arm-thumb-emit.c:694-696` (`th_widened_contains_mid`).
+2. `arm-thumb-emit.c:698`.
+3. `arm-thumb-emit.c:704, 709, 715-716, 724-725, 743`.
+4. `th_encbranch_8` / `th_encbranch_11` (`thumb.c:482, 493`) and `arm-thumb-emit.c:738-739` ICE; NOTHING checks 20-bit/24-bit range in `th_encbranch_20` (`thumb.c:501`) for T3/T4 jumps exceeding +/-1 MiB or +/-16 MiB.
+5. `a` is an instruction boundary, so `a == lt + 2` cannot hold for a 4-byte branch at `lt`.
+
+**Tried.**  `out/cbz_branches.c` (`same`, 37/43 lines ran).
+
+**Open.**  Range check missing in `th_encbranch_20` for >1 MiB single-function conditional branches; `a == lt + 2` path (line 701) and ICE paths unexercised.
+
+## `tcc_machine_addr_of_stack_slot`
+
+- hash: 3f0dbdda88
+- status: draft
+- report: fp-offset-cache-stale-register-after-join.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Materializes the address of a local/spill (`is_param == 0`) or stack-parameter (`is_param == 1`) slot into `dest_reg` using `R_FP` or `R_SP`.
+
+**Needs.**
+1. `dest_reg != PREG_REG_NONE`.
+2. `frame_offset` is adjusted by `param_frame_offset` or `fp_adjust_local_offset` (including `scratch_push_sp_bias` when `!need_frame_pointer`).
+3. Offsets outside `th_add_imm`/`th_sub_imm` range materialize without clobbering `base_reg` when `dest_reg == base_reg`.
+4. `-ffp-offset-cache` hits only when `cached_reg` still holds `base_reg + frame_offset` across control flow and never elides an instruction inside an `IT` block.
+
+**Checked by.**
+1. `arm-thumb-emit.c:2318-2319`.
+2. `arm-thumb-emit.c:2321-2327`.
+3. `arm-thumb-emit.c:2363-2396`.
+4. NOTHING — covered by `docs/bugs/fp-offset-cache-stale-register-after-join.md` (open).
+
+**Tried.**  `out/lea_writeback_pld.c` (31/41 lines ran), `out/nested_tramp_chain.c`, `out/writeback_kinds.c` (`same`).
+
+**Open.**  Lines 2383-2386 (`dest_reg == base_reg` with large offset, impossible when `base_reg == R_FP` or `R_SP` is excluded as destination) and `-ffp-offset-cache` path (known bug).

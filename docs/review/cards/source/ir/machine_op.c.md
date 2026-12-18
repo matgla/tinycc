@@ -49,3 +49,45 @@
 - Weak coverage: about half the function ran; never ran: capture path, absolute-address immediates, vreg=-1 phys register (214-224), stack-param spill (318-328), remat (344-346), VFP reg (365-369), recycled 64-bit fallback (387-399).
 - Whether a 64-bit non-STACKOFF operand with a one-register interval can occur (line 384 tests tag == STACKOFF only) is not decided.
 - Needs 4 relies on the caller not passing already-resolved operands; arm-thumb-asm.c restates the offset for inline asm, other callers (callsite.c:221, frame.c:159, gen.c) not checked.
+
+## `machine_op_interval_for_vreg`
+
+- hash: d486217ca2
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial getter: maps a `vreg` (`VAR`, `TEMP`, or `PARAM`) to its `IRLiveInterval *` in `ir`, returning `NULL` if out of range or unknown type.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  `machine_op.c`: 25-48.
+
+**Tried.**  Ran in all 36 `same`-judged programs (13/19 lines; remaining lines are bounds-failure `NULL` branches).
+
+**Open.**  Nothing.
+
+## `tcc_ir_capture_lookup`
+
+- hash: a39b2cc859
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Returns the capture index `ci` (and parent-frame offset in `*chain_off`) when `ir->has_static_chain` is set and stack offset `off` falls inside `ir->captures[ci]`'s `[vbase, vbase + size]` range, or `-1` otherwise.
+
+**Needs.**
+1. `ir->has_static_chain` accurately reflects when `ir->captures` is active (`captured_count` entries initialized).
+2. Capture offset ranges `[vbase, vbase + size]` (including one-past-the-end `rel == size`) are mutually disjoint and never overlap any local variable's own frame offset in the nested function.
+3. `off - ir->captures[ci].vbase` does not overflow `int32_t`, and `chain_off != NULL` when returning `ci >= 0`.
+
+**Checked by.**
+1. `function.c`: 1076-1090; `machine_op.c`: 55-56.
+2. `function.c`: 1111-1125 (allocates at `TCC_CAPTURE_SPACE = -32760` with `size >= 4` and 8-byte gaps); `regalloc.c`: 1144-1145 (`tcc_error` if `loc <= ir->captured_space_end`).
+3. `regalloc.c`: 1144 (keeps stack offsets above `TCC_CAPTURE_SPACE`); callers (`machine_op.c:172`, `regalloc.c:879`) pass `&chain_off`.
+
+**Tried.**  `out/p13_capture_lookup.c` (9/9 lines, nested function capturing scalar, struct, and array including `&arr[4]` one-past-the-end, plus non-captured local) judged `same` with `// expect:` comments.
+
+**Open.**  Nothing.

@@ -4,7 +4,7 @@ An export block's `#include <stddef.h>` and its `import stddef;` (whose C
 header is <stddef.h>) are one line of the module's C header, in either order;
 so are a part's `#include` and its umbrella's import of the same module.
 
-docs/yasc_modules.md, "Umbrella modules".
+docs/yasc/modules.md, "Umbrella modules".
 """
 
 import shutil

@@ -81,3 +81,21 @@
 - calls in loop: b1.c: same.
 
 **Open.**  Lines 148-150 never ran (mixed-width/deref uses): I could not make the front end emit two different btypes or an llocal use on a stack param, so condition 5 and 3 are untested. Line 135 and slot-3 reads ran only partly. Caller-side logic (span/budget) not reviewed. Weak: 9 programs, no hit, the guarded branches hardly ran.
+
+## `create_assign_instr`
+
+- hash: 60ccbeff09
+- status: draft
+- report: none
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Trivial instruction builder: constructs a `TCCIR_OP_ASSIGN` `IRQuadCompact` from `dest_vreg`, `dest_btype`, and `src`, appending both operands to `ir->iroperand_pool`.
+
+**Needs.**  None beyond the types.
+
+**Checked by.**  `stack_param_promote.c`: lines 105-119.
+
+**Tried.**  Not required for trivial builder; exercised by `p29_stack_param_promote.c` (7/7 lines ran, `same`).
+
+**Open.**  Nothing.

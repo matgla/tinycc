@@ -237,3 +237,31 @@ not reviewed.
 **Tried.**  t1/t2 same.
 
 **Open.**  nothing
+
+## `ir_resolve_stack_addr_value_ex`
+
+- hash: 37ac2848f8
+- status: draft
+- report: cmp-stack-addr-fold-ignores-address-taken-var.md, cmp-stack-addr-fold-ignores-store-redefinition.md
+- by: Antigravity, 2026-12-16
+- kind: fact
+
+**Says.**  Resolves operand `op` at `at_idx` to a constant stack offset (`out->off`, `out->is_param`) via a direct `STACKOFF`, a single-def `ASSIGN`/`LEA` fast path, or a single-BB backward scan through `ASSIGN`/`ADD`/`SUB`-imm chains, returning 1 on success and 0 otherwise.
+
+**Needs.**
+1. `op` when resolved as a value (`tcc_ir_opt_cmp_stack_addr_fold`) is not an `is_lval` dereference, whereas `tcc_ir_opt_stack_addr_simplify` intentionally passes `dest`/`src` with `is_lval == 1` to obtain the slot address.
+2. Any `VAR` or `PARAM` tracked by `sav_vreg_unique_def` or the backward scan is not modified by an aliasing store/call/asm (`addrtaken`) or a `STORE` whose destination is the `VAR`/`PARAM` itself, and `only` reaches `at_idx` without backward control flow.
+3. Neither `at_idx` nor any skipped instruction in `[j+1, at_idx]` is a control-flow merge point (including `IJUMP` and `asm goto` targets).
+4. Callers comparing two resolved addresses compare both `out->off` and `out->is_param`.
+
+**Checked by.**
+1. `stack_addr_fold.c:168` checks `!op.is_lval` for direct `STACKOFF`; lines `242` and `252` check `src.is_lval` / `s1.is_lval` inside `ASSIGN`/`ADD`/`SUB`. Entry for `VREG` (`175-210`) does NOT check `op.is_lval` (required by `stack_addr_simplify`); `tcc_ir_opt_cmp_stack_addr_fold` relies on `V0.is_lval` or `LOAD` stopping resolution (`t07_stack_addr2.c`, `t31_cmp_deref_add.c`), except a single-def `TEMP` `ASSIGN`ed a `STACKOFF` and used as `*T` in `CMP` would not be blocked by `op.is_lval`.
+2. NOTHING for `addrtaken` and `STORE` redefinitions — open reports `cmp-stack-addr-fold-ignores-address-taken-var.md` and `cmp-stack-addr-fold-ignores-store-redefinition.md` (and `sav_build_def_map:120` rejects `PARAM` from `sav_def_only`).
+3. `stack_addr_fold.c:214-216, 233-234` check `is_jump_target`; `tcc_ir_opt_stack_addr_simplify:280` checks `ir_has_backward_control_flow` (excluding `IJUMP` and backward jumps, though not `asm goto` targets); `tcc_ir_opt_cmp_stack_addr_fold:373` checks `IR_FN_IJUMP`.
+4. `tcc_ir_opt_stack_addr_simplify:343` checks `a1.is_param == a2.is_param`; `ir_resolve_stack_addr_value:52-58` (for `cmp_stack_addr_fold`) drops `is_param` (though `&P` is `LEA` of `PARAM`, not `STACKOFF`, until stack layout, and `STACKOFF` locals have negative offsets while `is_param` offsets are non-negative).
+
+**Tried.**
+- `out/t07_stack_addr2.c`, `out/t28_stack_is_param.c` (`same`, 38/61 lines including `ADD`/`SUB` `252-253`), `out/t31_cmp_deref_add.c` (`same`).
+
+**Open.**
+- Whether a `TEMP` defined once by `ASSIGN T <-- Addr[StackLoc]` can reach `CMP *T, Addr[StackLoc]` without `stack_addr_simplify` rewriting `*T` first is not observed in `t07`/`t31`.
