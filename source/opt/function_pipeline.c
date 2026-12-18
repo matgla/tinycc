@@ -62,7 +62,6 @@ static void run_early_ssa_stage(TCCIRState *ir)
   tcc_ir_ssa_deconstruct(ir, cfg, ssa);
   tcc_ir_ssa_free(ssa);
   tcc_ir_cfg_free(cfg);
-  tcc_ir_opt_compact_nops(ir);
   DUMP_IR_AFTER_PASS(ir, "ssa:early");
 }
 
