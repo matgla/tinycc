@@ -1,6 +1,6 @@
 /*
  *  test_opt_dead_store.c - suite for the dead-store / dead-code passes in
- *  ir/opt_dce.c: dse, dead_var_store_elim, dead_addrvar_elim,
+ *  ir/opt_dce.c: dse, dead_var_store_elim,
  *  dead_trailing_addrvar_store_elim, zero_vla_elim, dead_before_infinite_loop,
  *  infinite_loop_simplify.
  *
@@ -20,7 +20,6 @@
  * pulling in the optimizer engine headers). */
 int tcc_ir_opt_dead_var_store_elim(TCCIRState *ir);
 int tcc_ir_opt_dse(TCCIRState *ir);
-int tcc_ir_opt_dead_addrvar_elim(TCCIRState *ir);
 int tcc_ir_opt_zero_vla_elim(TCCIRState *ir);
 int tcc_ir_opt_dead_before_infinite_loop(TCCIRState *ir);
 
@@ -133,148 +132,6 @@ UT_TEST(test_dead_var_store_solo_var0_bails_out_suspected_bug)
   UT_ASSERT_EQ(changes, 0);
   UT_ASSERT_EQ(utb_op(ir, dead), TCCIR_OP_ASSIGN); /* NOT eliminated -- bug */
 
-  utb_free(ir);
-  return 0;
-}
-
-/* ================================================================== dead_addrvar_elim */
-
-/* POSITIVE: V0's address is taken and stored through, but V0 is never read
- * anywhere -> both the LEA and the pointer STORE are dead. */
-UT_TEST(test_dead_addrvar_unread_lea_and_store_removed)
-{
-  TCCIRState *ir = utb_new();
-
-  int lea = utb_emit(ir, TCCIR_OP_LEA, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-  int store = utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(0, I32), utb_imm(42, I32), UTB_NONE);
-  /* Dummy second VAR read so max_var > 0 (see the max_var==0 sentinel note
-   * on the dead_var_store_elim guard test above -- the same limitation
-   * applies to every VAR-cascading pass in this file). */
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(1, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_addrvar_elim(ir);
-
-  UT_ASSERT_EQ(changes, 2);
-  UT_ASSERT_EQ(utb_op(ir, lea), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, store), TCCIR_OP_NOP);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* NEGATIVE: same shape, but V0 is also read directly elsewhere -> the LEA and
- * the pointer STORE must survive. */
-UT_TEST(test_dead_addrvar_read_var_keeps_lea_and_store)
-{
-  TCCIRState *ir = utb_new();
-
-  int lea = utb_emit(ir, TCCIR_OP_LEA, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-  int store = utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(0, I32), utb_imm(42, I32), UTB_NONE);
-  int read = utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(1, I32), utb_var(0, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(1, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_addrvar_elim(ir);
-
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, lea), TCCIR_OP_LEA);
-  UT_ASSERT_EQ(utb_op(ir, store), TCCIR_OP_STORE);
-  UT_ASSERT_EQ(utb_op(ir, read), TCCIR_OP_ASSIGN);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE: V0's address reaches the store through a VAR-to-VAR copy
- * (V1 <-- T0; V2 <-- V1; T1 <-- V2; *T1 = 42) and V0 is never read: the LEA,
- * the store and every copy of the address go together. */
-UT_TEST(test_dead_addrvar_var_copy_chain_removed)
-{
-  TCCIRState *ir = utb_new();
-
-  int lea = utb_emit(ir, TCCIR_OP_LEA, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-  int c1 = utb_emit(ir, TCCIR_OP_STORE, utb_var(1, I32), utb_temp(0, I32), UTB_NONE);
-  int c2 = utb_emit(ir, TCCIR_OP_STORE, utb_var(2, I32), utb_var(1, I32), UTB_NONE);
-  int c3 = utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(1, I32), utb_var(2, I32), UTB_NONE);
-  int store = utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(1, I32), utb_imm(42, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_imm(0, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_addrvar_elim(ir);
-
-  UT_ASSERT_EQ(changes, 5);
-  UT_ASSERT_EQ(utb_op(ir, lea), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, c1), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, c2), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, c3), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, store), TCCIR_OP_NOP);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* NEGATIVE: the copied address also escapes (returned), so V0 is live through
- * it: nothing may go.  The copy chain once hid this and the LEA was deleted
- * under its remaining users (gcc 990128-1). */
-UT_TEST(test_dead_addrvar_var_copy_chain_escape_keeps_lea)
-{
-  TCCIRState *ir = utb_new();
-
-  int lea = utb_emit(ir, TCCIR_OP_LEA, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-  int c1 = utb_emit(ir, TCCIR_OP_STORE, utb_var(1, I32), utb_temp(0, I32), UTB_NONE);
-  int c2 = utb_emit(ir, TCCIR_OP_STORE, utb_var(2, I32), utb_var(1, I32), UTB_NONE);
-  int store = utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(0, I32), utb_imm(42, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(2, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_addrvar_elim(ir);
-
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, lea), TCCIR_OP_LEA);
-  UT_ASSERT_EQ(utb_op(ir, c1), TCCIR_OP_STORE);
-  UT_ASSERT_EQ(utb_op(ir, c2), TCCIR_OP_STORE);
-  UT_ASSERT_EQ(utb_op(ir, store), TCCIR_OP_STORE);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* NEGATIVE: V0's address is copied into a PARAM vreg, which the frame
- * points-to facts do not follow, so V0 escapes there: nothing may go.  (The
- * facts once took that copy for a tracked one and dse deleted a local's
- * initialiser under a call in tinycc's decl_designator.) */
-UT_TEST(test_dead_addrvar_copy_into_param_keeps_all)
-{
-  TCCIRState *ir = utb_new();
-  int lea = utb_emit(ir, TCCIR_OP_LEA, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-  int init = utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(7, I32), UTB_NONE);
-  int copy = utb_emit(ir, TCCIR_OP_STORE, utb_param(1, I32), utb_temp(0, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_param(1, I32), UTB_NONE);
-  int changes = tcc_ir_opt_dead_addrvar_elim(ir);
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, lea), TCCIR_OP_LEA);
-  UT_ASSERT_EQ(utb_op(ir, init), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ(utb_op(ir, copy), TCCIR_OP_STORE);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE: the address only travels through pointer arithmetic into stores,
- * and V0 is never read: LEA, ADD, both stores go (the facts follow ADD/SUB). */
-UT_TEST(test_dead_addrvar_arith_derived_pointer_removed)
-{
-  TCCIRState *ir = utb_new();
-  int lea = utb_emit(ir, TCCIR_OP_LEA, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-  int add = utb_emit(ir, TCCIR_OP_ADD, utb_temp(1, I32), utb_temp(0, I32), utb_imm(4, I32));
-  int st0 = utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(0, I32), utb_imm(1, I32), UTB_NONE);
-  int st1 = utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(1, I32), utb_imm(2, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(1, I32), UTB_NONE);
-  int changes = tcc_ir_opt_dead_addrvar_elim(ir);
-  UT_ASSERT_EQ(changes, 4);
-  UT_ASSERT_EQ(utb_op(ir, lea), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, add), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, st0), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, st1), TCCIR_OP_NOP);
   utb_free(ir);
   return 0;
 }
@@ -392,24 +249,6 @@ UT_TEST(test_dead_var_store_elim_direct_call)
 
   UT_ASSERT_EQ(changes, 1);
   UT_ASSERT_EQ(utb_op(ir, dead), TCCIR_OP_NOP);
-
-  utb_free(ir);
-  return 0;
-}
-
-UT_TEST(test_dead_addrvar_elim_direct_call)
-{
-  TCCIRState *ir = utb_new();
-  int lea = utb_emit(ir, TCCIR_OP_LEA, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-  int store = utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(0, I32), utb_imm(42, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(1, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_addrvar_elim(ir);
-
-  UT_ASSERT_EQ(changes, 2);
-  UT_ASSERT_EQ(utb_op(ir, lea), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, store), TCCIR_OP_NOP);
 
   utb_free(ir);
   return 0;
@@ -552,6 +391,5 @@ UT_TEST(test_dead_var_store_keeps_def_used_as_store_pointer_dest)
 }
 
 UT_COVERS("dead_var_store");   /* alias tracked by check_pass_coverage.py normalization */
-UT_COVERS("dead_addrvar");
 UT_COVERS("zero_vla");
 UT_COVERS("dead_pre_inf");

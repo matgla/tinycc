@@ -143,7 +143,6 @@ static const IROptPass late_cleanup_passes[] = {
   /* Only fires with ir_late_reopt_phase + sym->a.tu_no_readers; must precede the DCE cascade that frees its RHS. */
   PASS_GATED("dead_static_store", tcc_ir_opt_dead_static_store_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_var_store", tcc_ir_opt_dead_var_store_elim, FLAG(opt_dead_store)),
-  PASS_GATED("dead_addrvar", tcc_ir_opt_dead_addrvar_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_local_slot", tcc_ir_opt_dead_local_slot_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_lea_store", tcc_ir_opt_dead_lea_store_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_temp_local", tcc_ir_opt_dead_temp_local_elim, FLAG(opt_dead_store)),

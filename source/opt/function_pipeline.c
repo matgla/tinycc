@@ -817,7 +817,6 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
       if (TCC_OPT(tcc_state, opt_dead_store)) {
         tcc_ir_opt_dse(ir);
         tcc_ir_opt_dead_local_slot_elim(ir);
-        tcc_ir_opt_dead_addrvar_elim(ir);
         tcc_ir_opt_dead_lea_store_elim(ir);
       }
       tcc_ir_opt_compact_nops(ir);

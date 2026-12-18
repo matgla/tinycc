@@ -70,7 +70,6 @@ int tcc_ir_opt_noreturn_call_epilogue_suppress(struct TCCIRState *ir);
 
 int tcc_ir_opt_dse(struct TCCIRState *ir);
 
-int tcc_ir_opt_dead_addrvar_elim(struct TCCIRState *ir);
 int tcc_ir_opt_dead_var_store_elim(struct TCCIRState *ir);
 
 /* Addr-taken VAR writes following the LAST read, which addrvar misses because the VAR looks live overall. */

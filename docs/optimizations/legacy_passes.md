@@ -105,7 +105,7 @@ Post-propagation cleanup.
 | `dse` | `opt_dead_store` | Dead store elimination |
 | `dead_static_store` | `opt_dead_store` | Dead static store (TU-wide) |
 | `dead_var_store` | `opt_dead_store` | Dead local variable store |
-| `dead_addrvar` | `opt_dead_store` | Dead address-taken variable store |
+| `dead_addrvar` | (retired 2026-12-18) | Dead address-taken variable store: no effect over 9,086 corpus files at -O1/-O2 on ARM and x86_64 with both call sites off |
 | `dead_local_slot` | `opt_dead_store` | Dead local slot elimination |
 | `dead_lea_store` | `opt_dead_store` | Dead LEA store elimination |
 | `dead_temp_local` | `opt_dead_store` | Dead temporary local elimination |

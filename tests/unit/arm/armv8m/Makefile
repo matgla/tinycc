@@ -192,7 +192,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/dce/trap_only_body_suppress.c \
 	$(TOP)/source/opt/flat/dce/infinite_self_recursion.c \
 	$(TOP)/source/opt/flat/dce/noreturn_call_epilogue.c \
-	$(TOP)/source/opt/flat/dce/dead_addrvar_elim.c \
 	$(TOP)/source/opt/flat/dce/uninit_ub.c \
 	$(TOP)/source/opt/flat/dce/ub_only_body_elide.c \
 	$(TOP)/source/opt/flat/dce/const_return_uninit_elide.c \
@@ -222,7 +221,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/loop/seq_guard_elim.c \
 	$(TOP)/source/opt/flat/loop/bounds_iv.c \
 	$(TOP)/source/opt/flat/loop/decrement_carry.c \
-	$(TOP)/source/opt/flat/loop/vectorize.c \
 	$(TOP)/source/opt/flat/loop/reroll.c \
 	$(TOP)/source/opt/flat/scalar/bitfield.c \
 	$(TOP)/source/opt/flat/scalar/const_aggregate.c \

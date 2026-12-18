@@ -16,8 +16,6 @@
 #undef USING_GLOBALS
 #include "../opt/flat/dce/dce.c"
 #undef USING_GLOBALS
-#include "../opt/flat/dce/dead_addrvar_elim.c"
-#undef USING_GLOBALS
 #include "../opt/flat/dce/dead_vla.c"
 #undef USING_GLOBALS
 #include "../opt/flat/dce/infinite_self_recursion.c"

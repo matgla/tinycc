@@ -74,7 +74,6 @@ FLAT_OPT_SRC = \
 	source/opt/flat/dce/trap_only_body_suppress.c \
 	source/opt/flat/dce/infinite_self_recursion.c \
 	source/opt/flat/dce/noreturn_call_epilogue.c \
-	source/opt/flat/dce/dead_addrvar_elim.c \
 	source/opt/flat/dce/uninit_ub.c \
 	source/opt/flat/dce/ub_only_body_elide.c \
 	source/opt/flat/dce/const_return_uninit_elide.c \

@@ -254,7 +254,6 @@ UNITY_MEMBERS_opt_flat_dce = \
 	source/opt/flat/dce/compact_nops.c \
 	source/opt/flat/dce/const_return_uninit_elide.c \
 	source/opt/flat/dce/dce.c \
-	source/opt/flat/dce/dead_addrvar_elim.c \
 	source/opt/flat/dce/dead_vla.c \
 	source/opt/flat/dce/infinite_self_recursion.c \
 	source/opt/flat/dce/noreturn_call_epilogue.c \
