@@ -125,6 +125,20 @@ Frontend IR
        - **`-O2` (1,118 files / 6,601 functions):** `260,197 -> 258,227` (**`-1,970` instructions / `-0.76%`**; 543 improved, 416 worsened, 5,642 unchanged).
      - `02_stack_budget.c` (`-O2`): `checksum_big` stack frame improved `2,064 B -> 2,056 B` (`-8 B`).
 
+### Phase 2.1 experiment (`2026-12-18`, `feat/opt-ssa-phase2`): `sret_nrvo` + `sra` before `ssa:early` — NOT adopted
+
+Instruction counts over `tests/ir_tests/*.c` (1,444 files, `-ccompat`, vs. `217ab10e1a`):
+
+| Variant | `-O1` | `-O2` |
+|---|---:|---:|
+| Move only (`sra` just before `ssa:early`, none after) | `+309` (46 better / 67 worse) | `+273` |
+| Run before `ssa:early` **and** again in `ssa_regalloc_entry` (SRA var range merged) | `-31` | `-5` |
+
+- Moving alone regresses: passes between early SSA and stage C (`propagation_group`, `sl_forward`, inlined struct returns) expose aggregates `sra` still needs (`890_inline_multi3`, `bug_inline_struct_return_member_arg`, `504_sra_wide_doubleword_fields`).
+- Running twice is size-neutral but breaks two codegen tests (`test_sret_zero_fill_is_dead`: 44 vs 42 stored bytes, DSE lock lost; `test_orphaned_jump_dropped_and_exit_inverted` at `-O1/-O2/-Os`: a hop over dead code stays).
+- Conclusion: the early-SRA step does not pay off on its own. Do it together with Phase 2.2 (persistent SSA through loops) so the later `sra` rerun disappears, or make `sra` SSA-aware first.
+- Pre-existing failures on `217ab10e1a` (unrelated): `1012_asm_conditional_vcvt`, `1060_asm_vcvt_directed_rounding_odd_sreg` (`vmov.gp_sp` no variant), `test_mem_eql_entry_shape`; `make -C tests/unit` does not build (`objsize_fact_ir` undeclared in `test_tccgen.c`).
+
 ---
 
 ## 6. Verification Gates (Required for Every Phase)
