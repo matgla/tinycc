@@ -471,6 +471,12 @@ static int sstore_value_forwardable(const SStoreEntry *se)
 
 static int narrow_store_imm_forwardable(int btype, IROperand imm)
 {
+#ifdef TCC_TARGET_X86_64
+  /* A tracked float immediate can be read back by a long double load, which becomes `ld <-- #imm`:
+   * the x87 side loads from a register or memory, never from an immediate. */
+  if (btype == IROP_BTYPE_FLOAT32 || btype == IROP_BTYPE_FLOAT64)
+    return 0;
+#endif
   if (btype != IROP_BTYPE_INT8 && btype != IROP_BTYPE_INT16)
     return 1;
   if (!irop_is_immediate(imm))
@@ -1676,6 +1682,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
             TVStoreEntry *te = &st->tvstores[tk];
             if (te->stored_vr >= 0) {
               new_op = irop_make_vreg(te->stored_vr, op_btype);
+              new_op.is_unsigned = op.is_unsigned;
               IRSSAVregInfo *rvi = ssa_opt_vinfo(ctx, te->stored_vr);
               if (rvi)
                 ssa_opt_add_use_instr(rvi, i);
@@ -1710,6 +1717,8 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
             int fk = iload_find(st, cb, co, -1, 0, op_btype, lcse_sx(op));
             if (fk >= 0) {
               new_op = irop_make_vreg(st->iloads[fk].result_vr, op_btype);
+              /* the operand's own signedness decides how a CVT_ITOF / compare reads it; the earlier load may be the other one */
+              new_op.is_unsigned = op.is_unsigned;
               IRSSAVregInfo *rvi = ssa_opt_vinfo(ctx, st->iloads[fk].result_vr);
               if (rvi)
                 ssa_opt_add_use_instr(rvi, i);

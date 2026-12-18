@@ -657,6 +657,9 @@ static void load_value(int reg, const MachineOperand *m)
     return;
   case MACH_OP_VFP_REG:
     emit_xmm_to_gpr(reg, m->u.reg.r0, size);
+    /* an int read out of an xmm home (a word loaded as float bits, then used as int): movd zero-extends */
+    if (size == 4 && sgn)
+      emit_extend_rr(reg, reg, 4, 1);
     return;
   case MACH_OP_IMM:
     if (m->needs_deref)

@@ -274,6 +274,11 @@ static int cpt_propagate_src1(CPTCtx *c, int i)
     }
   }
   int btype = irop_get_btype(src1);
+  /* A float constant widened into an x87 long double: the x86_64 backend loads x87 values from a
+   * register or memory, never from an immediate/pool operand (gcc ieee/20011123-1). */
+  if ((btype == IROP_BTYPE_FLOAT32 || btype == IROP_BTYPE_FLOAT64) && irop_config[q->op].has_dest &&
+      irop_is_ldouble(tcc_ir_op_get_dest(ir, q)) && !irop_is_ldouble(src1))
+    return 0;
   if (!cpt_const_survives_operand(prop_val, src1))
     return 0;
   prop_val = ir_opt_fit_const_to_operand(prop_val, src1);
