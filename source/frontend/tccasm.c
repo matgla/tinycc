@@ -136,6 +136,8 @@ static void pending_sets_free(void)
      the reviewer's finding);
    - a target the file never saw keeps the absolute value the expression
      folded to, so nothing that linked before fails to link. */
+static addr_t asm_sym_offset(const ElfSym *esym);
+
 static void asm_resolve_pending_sets(int final)
 {
   PendingSet *p;
@@ -163,7 +165,15 @@ static void asm_resolve_pending_sets(int final)
       if (!te || te->st_shndx == SHN_UNDEF)
         continue;
       ae->st_shndx = te->st_shndx;
-      ae->st_value = p->addend + te->st_value;
+      /* A Thumb function symbol's st_value carries the interworking bit 0:
+         offset arithmetic must measure from the symbol without it, as
+         asm_sym_offset does elsewhere in label arithmetic.  A zero-addend
+         alias keeps the raw value, copying the symbol's bit like
+         `.set a, func` does. */
+      if (p->addend != 0)
+        ae->st_value = p->addend + asm_sym_offset(te);
+      else
+        ae->st_value = te->st_value;
       p->done = 1;
       progress = 1;
     }

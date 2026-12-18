@@ -2731,6 +2731,7 @@ TEST_FILES = [
     ("1055_asm_memory_operand_global_via_pointer.c", 0),
     ("1055_asm_movw_movt_symbol_half_modifier.c", 0),
     ("1056_asm_output_store_scratch_clobbers.c", 0),
+    ("1057_asm_pending_set_thumb_func_off_by_one.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
