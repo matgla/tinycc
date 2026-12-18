@@ -644,6 +644,16 @@ thumb_opcode thop_emit_in(const thop_variant_shape *shapes, const char *name, co
 {
   const thop_feat target_feat = arm_target_dependent.feat;
 
+  /* Canonicalise an immediate shift once, here, so that every variant sees
+   * the same shift (GNU as / clang semantics): LSR/ASR/ROR #0 means "no
+   * shift", not the shift-by-32 / RRX that the encoded zero would mean, and
+   * an amount out of range for the encoding is rejected instead of silently
+   * accepted.  Callers that already canonicalise (th_mov_reg, th_*_imm) are
+   * unaffected: th_shift_imm_normalize is idempotent.  Register shifts keep
+   * their value. */
+  if (a.shift.mode == THUMB_SHIFT_IMMEDIATE && !th_shift_imm_normalize(&a.shift))
+    return thop_emit_error_in(shapes, name, table, n, a);
+
   for (size_t i = 0; i < n; i++)
   {
     const thop_variant *v = &table[i];
@@ -731,6 +741,25 @@ thumb_opcode thop_emit_in(const thop_variant_shape *shapes, const char *name, co
       {
         THOP_TRACE("%s: variant %zu skipped (shift type %u not allowed)\n", name ? name : "?unknown?", i, a.shift.type);
         continue;
+      }
+      /* The amount must fit the variant's shift fields; a 5-bit field also
+       * encodes LSR/ASR #32 (as zero), a narrower one cannot.  Shapes without
+       * shift-imm fields carry the amount elsewhere (the raw imm of the
+       * shift-immediate forms, or a register), so they are not constrained
+       * here. */
+      if (a.shift.mode == THUMB_SHIFT_IMMEDIATE)
+      {
+        unsigned w = s->shift_imm2_bits.width + s->shift_imm3_bits.width;
+        if (w)
+        {
+          uint32_t maxv = (w >= 5) ? 32u : ((1u << w) - 1u);
+          if (a.shift.value > maxv)
+          {
+            THOP_TRACE("%s: variant %zu skipped (shift #%u does not fit %u field bits)\n", name ? name : "?unknown?", i,
+                       (unsigned)a.shift.value, w);
+            continue;
+          }
+        }
       }
     }
 

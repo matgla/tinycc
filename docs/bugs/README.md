@@ -254,7 +254,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A raw 0x00 byte inside a string literal silently ends the literal](raw-nul-truncates-string-literal.md) (every level)
 - [`"a" L"b"` (narrow piece first) is rejected with "unhandled string literal merging"](narrow-first-wide-concat-rejected.md) (every level)
 - [Two #pragma push_macro of the same definition save only one level](push-macro-same-definition-twice.md) (every level)
-- [Inline asm `lsr #0`/`asr #0`/`ror #0` on a register operand assembles as `lsr #32`/`asr #32`/`rrx`; out-of-range shifts accepted silently](asm-shift-by-zero-encodes-shift-by-32.md) (every level (inline assembler; o0 verdict))
 - [TCC_IR_SAVE writes two same-named block-scope statics as one object (static int c; twice)](tir-save-merges-same-named-statics.md) (debug tool (TCC_IR_SAVE), every level)
 - [TCC_IR_SAVE truncates operand symbol names to 63 characters (char nb64), reading another symbol](tir-save-truncates-long-symbol-names.md) (debug tool (TCC_IR_SAVE), every level)
 - [Unary - / + on a float vector or _Float16 is computed as 0 - x / 0 + x: signed zero is lost](neg-plus-float-vector-half-lose-signed-zero.md) (every level)

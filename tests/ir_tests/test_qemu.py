@@ -2743,6 +2743,7 @@ TEST_FILES = [
     ("1000_cleanup_struct_return.c", 0),
     ("1063_asm_goto_label_addr_taken.c", 0),
     ("1064_asm_bitfield_r_input.c", 0),
+    ("1065_asm_shift_by_zero.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -2964,6 +2965,9 @@ TAGGED_TEST_FILES = [
     # undefined symbolic immediate, movt without :upper16:, and symbolic shift amount
     # (asm-symbolic-immediate-dropped-operand.md)
     "bug_asm_symbolic_immediate_errors.c",
+    # an immediate shift amount that does not fit the encoding is rejected, not
+    # silently truncated (asm-shift-by-zero-encodes-shift-by-32.md)
+    "bug_asm_shift_out_of_range_errors.c",
     # _Float16/__bf16 atomic fetch-op rejection and __builtin_expect lvalue rejection
     # (atomic-fetch-op-accepts-half-target.md, builtin-expect-arguments-not-converted-to-long.md)
     "bug_atomic_half_and_expect_lvalue_errors.c",
