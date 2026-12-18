@@ -479,7 +479,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Top-level PROVIDE(sym = v) in a linker script is parsed as a plain assignment and overrides an object's definition](ld-toplevel-provide-overrides-definitions.md) (every level (link step))
 - [A lone CR is not a line break: a // comment swallows the next line, __LINE__ is low](lone-cr-not-a-line-break.md) (every level)
 - [yasc: a line splice between `*@` and `(`, or `?` and `out`, is rejected (yasc_glue peeks raw bytes)](yasc-glue-line-splice-in-peeked-word.md) (every level (front end, rejects-valid))
-- [Inline asm ssat/usat: out-of-range saturation/shift operands silently encode another instruction; valid `asr #0` becomes ssat16](asm-ssat-usat-operand-range-unchecked.md) (every level)
 - [Cortex-M23 (armv8-m.base) / armv6-m: a&b, a<<b, a*b (-O0) and a/b, a*3 (every level) stop with thop_emit: no variant matched](armv8m-base-v6m-codegen-refuses-basic-int-ops.md) (-O0 for and/lsl/mul, every level for sdiv and mul-by-3)
 - [-Wtainted-format: a shadowing block-scope struct tag prints like the file-scope one (ts_type), so a call through a pointer is joined with an unrelated function: false warning](taint-shape-shadowed-struct-tag-false-warning.md) (every level)
 - [-Wtainted-format: int (*) / int (*)n and int (*)3 parameters give different call shapes, so a call through a compatible pointer misses the warning](taint-shape-array-dimension-missed-warning.md) (every level)

@@ -4436,6 +4436,35 @@ static thumb_opcode thumb_ssat_opcode(TCCState *s1, int token)
     shift.type = THUMB_SHIFT_LSL;
     shift.value = 0;
   }
+  /* GNU as assembles `ssat Rd, #imm, Rn, asr #0` as plain `ssat Rd, #imm,
+     Rn`: sh=1 with a zero shift field is the SSAT16/USAT16 encoding, not an
+     arithmetic shift by zero, so fold asr #0 into lsl #0 as GNU as does. */
+  if (shift.type == THUMB_SHIFT_ASR && shift.mode == THUMB_SHIFT_IMMEDIATE && shift.value == 0)
+  {
+    shift.type = THUMB_SHIFT_LSL;
+    shift.value = 0;
+  }
+  /* The encoder masks the saturation immediate and the shift amount into
+     their encoding fields with no range check, so out-of-range operands wrap
+     into another valid instruction (ssat #0 -> ssat #32, usat #32 -> usat #0,
+     lsl/asr #32 -> lsl/asr #0, ...).  GNU as rejects them. */
+  if (shift.mode == THUMB_SHIFT_IMMEDIATE && shift.value > 31 &&
+      (shift.type == THUMB_SHIFT_LSL || shift.type == THUMB_SHIFT_ASR))
+    tcc_error("%s: shift amount out of range: lsl takes #0..#31, asr takes #1..#31",
+              get_tok_str(token, NULL));
+  if (thumb_operand_is_immediate(ops[1].type))
+  {
+    int64_t sat = (int64_t)ops[1].e.v;
+    if (token == TOK_ASM_ssat && (sat < 1 || sat > 32))
+      tcc_error("%s: saturation immediate out of range: #1..#32", get_tok_str(token, NULL));
+    if (token == TOK_ASM_usat && (sat < 0 || sat > 31))
+      tcc_error("%s: saturation immediate out of range: #0..#31", get_tok_str(token, NULL));
+  }
+  /* GNU as rejects SP and PC in either register operand of ssat/usat. */
+  if ((thumb_operand_is_register(ops[0].type) && (ops[0].reg == R_SP || ops[0].reg == R_PC)) ||
+      (thumb_operand_is_register(ops[2].type) && (ops[2].reg == R_SP || ops[2].reg == R_PC)))
+    tcc_error("%s: register operand must not be sp or pc", get_tok_str(token, NULL));
+
   switch (token)
   {
   case TOK_ASM_ssat:
