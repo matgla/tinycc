@@ -14,7 +14,7 @@ Measured across `source/opt/` right after merging `exp/opt-ssa-first` and `fix/b
 | `opt/flat/` | 147 (`132` / `15`) | 78,029 | **58.5% of optimizer LOC** |
 | — `flat/memory/` | 35 (`35` / `0`) | 28,561 | `sl_forward.c`, `sra.c`, `sret_nrvo.c`, `entry_store_prop.c`, `dead_local_slot.c`, `dse.c` |
 | — `flat/loop/` | 20 (`20` / `0`) | 18,592 | `licm.c`, `vectorize.c`, `const_sim.c`, `iv_strength_reduction.c`, `iv_analysis.c` |
-| — `flat/scalar/` | 26 (`26` / `0`) | 13,261 | `known_bits.c`, `value_tracking.c`, `const_call_fold.c`, `branch.c` |
+| — `flat/scalar/` | 26 (`26` / `0`) | 13,261 | `known_bits.c`, `value_tracking.c` (since retired), `const_call_fold.c`, `branch.c` |
 | — `flat/fusion/` | 22 (`22` / `0`) | 6,730 | Target/generic idioms (`barrel_shift.c`, `disp.c`, `pack64.c`, etc.) |
 | — `flat/dce/` | 16 (`16` / `0`) | 5,742 | 16 flat DCE / cleanup passes |
 | — `flat/cfg/` | 8 (`8` / `0`) | 2,964 | `if_convert.c`, `jump_thread.c`, `switch_to_data.c`, etc. |
@@ -138,6 +138,40 @@ Instruction counts over `tests/ir_tests/*.c` (1,444 files, `-ccompat`, vs. `217a
 - Running twice is size-neutral but breaks two codegen tests (`test_sret_zero_fill_is_dead`: 44 vs 42 stored bytes, DSE lock lost; `test_orphaned_jump_dropped_and_exit_inverted` at `-O1/-O2/-Os`: a hop over dead code stays).
 - Conclusion: the early-SRA step does not pay off on its own. Do it together with Phase 2.2 (persistent SSA through loops) so the later `sra` rerun disappears, or make `sra` SSA-aware first.
 - Pre-existing failures on `217ab10e1a` (unrelated): `1012_asm_conditional_vcvt`, `1060_asm_vcvt_directed_rounding_odd_sreg` (`vmov.gp_sp` no variant), `test_mem_eql_entry_shape`; `make -C tests/unit` does not build (`objsize_fact_ir` undeclared in `test_tccgen.c`).
+
+### Phase 3, first step (`2026-12-18`, `feat/opt-ssa-phase2`): a prep before the only early SSA construction
+
+`run_ssa_prep_passes` (group `ssa_prep`, one round, `-O1` up) resolves what SSA construction cannot see through: `&local` pointers,
+frame-slot forwarding, expanded small `mem*` calls, `__builtin_unreachable` branches. After it, the early SSA stage does the folding that
+those entries of the flat `propagation` group did.
+
+- **Retired (source deleted):** `value_tracking` (1,552 LOC), `const_agg_fold`, `add_reassoc`, `stack_bool`, `redundant_assign`. The
+  `propagation` table also lost `dce` and `const_prop_tmp`, the later groups their `stack_bool`, `redundant_assign` and `dce` entries.
+- **`propagation` is now** what must see the result of early SSA: `uninit_ub`, `const_local_table`, `yf_promote`, `ptr_local_fwd` (second run),
+  `const_var_prop`, `symref_prop`, `global_init`, `global_sl_fwd`, `known_bits`, `string_calls`, `mem_inline`, `switch_collapse`, `setif_fuse`.
+- **Moved into SSA:** constant folding of runtime helper calls (`ssa:bitop_const_fold` with the table in `opt/util/helper_eval.c`).
+- `ptr_local_fwd` follows the pre-SSA spelling of an inlined `&v` argument (`T <-- &V; P <-- T [STORE]`).
+
+Against the code before this phase (5,016 files of `tests/ir_tests` and gcc.c-torture, `-ccompat`):
+
+| | `-O0` | `-O1` | `-O2` | `-Os` |
+|---|---:|---:|---:|---:|
+| `.text` bytes of the corpus (2.6-2.7 MB) | - | `-7,266` | `-8,362` | `-7,926` |
+| files better / worse | - | 180 / 93 | 181 / 97 | 178 / 109 |
+| compile cost (instructions, every 6th file) | `-0.01%` | `-0.45%` | `-0.29%` | `-0.30%` |
+
+The host `armv8m-tcc` `.text` shrinks by 35,776 B.
+
+What was tried and not kept: `symref_prop` + `global_init` inside the early SSA loop (`-3.8 KB` at `-O1`, against `-6.5 KB` right after it); a second
+SSA round after the prep (about `-2 KB` more for `+7%` compile cost).
+
+**Known losses, to look at with the memory group:** `20040709-1` (bit-field read-modify-write chains, `cmp r6, r6` left after `bf_insert_extract`),
+`237_fuzz_bitfield_gcc_o2_miscompile` (a constant loop `const_sim` no longer runs), `scal-to-vec2`.
+
+Pass order had been hiding wrong code in `param_home_fwd`, `licm`, `sl_forward`, `var_liveness` and `const_prop_tmp` (fixed in the commit before
+this one). Expect the same when the next group moves: disable one pass at a time over the corpora first.
+
+**Next:** `entry_store` / `memory` groups onto SSA `MemOpt`, then Phase 2.2 (loop passes on persistent SSA).
 
 ---
 

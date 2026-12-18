@@ -256,7 +256,7 @@ static int unsigned_cond_for_cmp_operands(int cond, IROperand src1, IROperand sr
  * CMP-fold site must use THIS entry point when it has the CMP quad in hand:
  * evaluating the raw operand values mis-folds (int)(short) narrowing compares
  * whose SHL16/ASR16 got fused into the CMP (fuzz seeds signed:840 in
- * branch.c, signed:8890 in const_prop_tmp/value_tracking; tests 386/393). */
+ * branch.c, signed:8890 in const_prop_tmp; tests 386/393). */
 int evaluate_compare_condition_cmp_annotated(const TCCIRState *ir, const IRQuadCompact *q,
                                              int64_t val1, int64_t val2, int cond,
                                              IROperand src1, IROperand src2)

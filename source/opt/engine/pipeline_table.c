@@ -65,40 +65,59 @@ static int tcc_ir_opt_entry_store_cleanup_ex(IROptCtx *ctx) __attribute__((unuse
 #define PASS_GATED_CTX(nm, f, flag) { .name = nm, .fn.run = f, .flag_offset = flag }
 #endif
 
+/* A nested function reaches this frame through the static chain, which these
+ * two do not model. */
+static int tcc_ir_opt_prep_entry_store_ex(IROptCtx *ctx)
+{
+  return tcc_ir_frame_shared_with_nested(ctx->ir) ? 0 : tcc_ir_opt_entry_store_prop(ctx->ir);
+}
+
+static int tcc_ir_opt_prep_sl_forward_ex(IROptCtx *ctx)
+{
+  return tcc_ir_frame_shared_with_nested(ctx->ir) ? 0 : tcc_ir_opt_sl_forward(ctx->ir);
+}
+
+/* Runs once, before the early SSA stage (run_ssa_prep_passes).  The order is the
+ * measured one: each pass exposes the operands the next one resolves. */
+static const IROptPass ssa_prep_passes[] = {
+  /* First: the branches it folds would otherwise become blocks and phis. */
+  PASS_GATED("unreachable_fold", tcc_ir_opt_unreachable_fold, FLAG(opt_jump_threading)),
+  /* Expanded loads/stores for the forwarding below.  Inserts instructions. */
+  PASS("mem_inline", tcc_ir_opt_mem_inline),
+  /* Resolves derefs through &local pointers: the local can then be promoted. */
+  PASS_GATED("ptr_local_fwd", tcc_ir_opt_ptr_local_fwd, FLAG(opt_store_load_fwd)),
+  /* A local filled by a whole copy of a by-value struct parameter becomes the parameter's own memory. */
+  PASS_GATED("param_copy_alias", tcc_ir_opt_param_copy_alias, FLAG(opt_store_load_fwd)),
+  PASS_GATED_CTX("entry_store", tcc_ir_opt_prep_entry_store_ex, FLAG(opt_store_load_fwd)),
+  PASS_GATED_CTX("sl_forward", tcc_ir_opt_prep_sl_forward_ex, FLAG(opt_store_load_fwd)),
+  /* Last: clears stale `addrtaken` flags on VARs whose LEA the passes above made dead. */
+  PASS_GATED("const_var_prop", tcc_ir_opt_const_var_prop, FLAG(opt_const_prop)),
+};
+
+/* What the early SSA stage does not cover. */
 static const IROptPass propagation_passes[] = {
   /* Runs first so later passes don't work on a body that is about to collapse. */
   PASS_GATED("uninit_ub", tcc_ir_opt_uninit_local_ub, FLAG(opt_dce)),
-  /* Before dce, which then takes the compares and counters the folded branches read. */
-  PASS_GATED("unreachable_fold", tcc_ir_opt_unreachable_fold, FLAG(opt_jump_threading)),
-  PASS_GATED("dce", tcc_ir_opt_dce, FLAG(opt_dce)),
   /* A constant local table only read through its address is read from .rodata instead. */
   PASS_GATED_CTX("const_local_table", tcc_ir_opt_const_local_table_ex, FLAG(opt_const_prop)),
-  /* A local filled by a whole copy of a by-value struct parameter becomes the parameter's own memory. */
-  PASS_GATED("param_copy_alias", tcc_ir_opt_param_copy_alias, FLAG(opt_store_load_fwd)),
-  /* Resolves derefs through single-def &local pointers before the const/forwarding cluster below sees them. */
-  PASS_GATED("ptr_local_fwd", tcc_ir_opt_ptr_local_fwd, FLAG(opt_store_load_fwd)),
   /* -fyasc-facts: `int x; get(&x);` with a no-escape parameter -- x gets a register, its slot is used around the calls. */
   PASS_GATED("yf_promote", tcc_ir_opt_yf_promote, FLAG(opt_store_load_fwd)),
-  /* Must follow dce: its prologue clears stale `addrtaken` flags on VARs whose LEA was just DCE-ed. */
+  /* Again: SSA splits an inlined `p = &v; ... p++`, so each load through it names one local now. */
+  PASS_GATED("ptr_local_fwd", tcc_ir_opt_ptr_local_fwd, FLAG(opt_store_load_fwd)),
   PASS_GATED("const_var_prop", tcc_ir_opt_const_var_prop, FLAG(opt_const_prop)),
-  PASS_GATED("global_init", tcc_ir_opt_global_init_prop, FLAG(opt_const_prop)),
+  /* After SSA, when an inlined `p = &g` is a temp of its own: the load through it becomes one by name... */
   PASS_GATED("symref_prop", tcc_ir_opt_symref_const_prop, FLAG(opt_const_prop)),
+  /* ...and a word of a const global becomes its value. */
+  PASS_GATED("global_init", tcc_ir_opt_global_init_prop, FLAG(opt_const_prop)),
   PASS_GATED("global_sl_fwd", tcc_ir_opt_global_sl_fwd, FLAG(opt_store_load_fwd)),
-  PASS_GATED("const_prop_tmp", tcc_ir_opt_const_prop_tmp, FLAG(opt_const_prop)),
-  /* Runs once: converges arbitrary RMW chain depth in a single forward pass. */
-  PASS_GATED("const_agg_fold", tcc_ir_opt_const_aggregate_fold, FLAG(opt_const_prop)),
   PASS_GATED_CTX("known_bits", tcc_ir_opt_known_bits_ex, FLAG(opt_const_prop)),
-  PASS_GATED("add_reassoc", tcc_ir_opt_add_reassoc, FLAG(opt_const_prop)),
-  PASS_GATED("redundant_assign", tcc_ir_opt_redundant_var_assign, FLAG(opt_const_prop)),
   PASS_GATED("string_calls", tcc_ir_opt_const_string_calls, FLAG(opt_const_prop)),
   /* After the string folds (a folded call can shrink below the inline
    * threshold) and before sl_forward/fusion so they see the expanded
    * loads/stores.  Inserts instructions -> ALL. */
   PASS("mem_inline", tcc_ir_opt_mem_inline),
-  PASS_GATED("value_tracking", tcc_ir_opt_value_tracking, FLAG(opt_const_prop)),
   PASS_GATED("switch_collapse", tcc_ir_opt_switch_collapse, FLAG(opt_const_prop)),
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
-  PASS_GATED("stack_bool", tcc_ir_opt_stack_bool_diamond, FLAG(opt_const_prop)),
 };
 
 /* elim_fallthrough first: propagation leaves fall-through jumps whose stale block boundaries stall sl_forward. */
@@ -119,9 +138,6 @@ static const IROptPass memory_passes[] = {
   /* Needs the post-forwarding symmetric register form, and must precede the fusion group folding a trailing shift into the CMP. */
   PASS_GATED("cmp_field_fuse", tcc_ir_opt_cmp_field_fuse, FLAG(opt_const_prop)),
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
-  PASS_GATED("stack_bool", tcc_ir_opt_stack_bool_diamond, FLAG(opt_const_prop)),
-  /* Internal fixpoint: the outer memory loop's sl_forward trigger can stall mid-cascade and skip later iterations. */
-  PASS_GATED("dce", tcc_ir_opt_dce, FLAG(opt_dce)),
 };
 
 static const IROptPass late_cleanup_passes[] = {
@@ -146,12 +162,9 @@ static const IROptPass late_cleanup_passes[] = {
   PASS_GATED("dead_local_slot", tcc_ir_opt_dead_local_slot_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_lea_store", tcc_ir_opt_dead_lea_store_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_temp_local", tcc_ir_opt_dead_temp_local_elim, FLAG(opt_dead_store)),
-  PASS_GATED("redundant_assign", tcc_ir_opt_redundant_var_assign, FLAG(opt_dead_store)),
   /* The fusable CMP;SETIF;TEST_ZERO;JUMPIF chain often only FORMS late:
    * the memory group's final const cascade folds the XOR mask of inlined
-   * bool checks, and redundant_assign (just above) removes the XOR#0
-   * residue's `T9 <- T7` alias.  One more fuse run catches both
-   * (20141107-1 sites). */
+   * bool checks (20141107-1 sites). */
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
   PASS_GATED("inplace_arith", tcc_ir_opt_store_inplace_arith, FLAG(opt_redundant_store)),
   PASS_GATED("global_base_share", tcc_ir_opt_global_base_share, FLAG(opt_indexed_memory)),
@@ -160,12 +173,10 @@ static const IROptPass late_cleanup_passes[] = {
 };
 
 /* The same cleanup, again during register allocation, on what the SSA passes left.
- * Only these three change code size then: without the other 23, .text is identical
- * over 4113 compiles of the test suites and 6 bytes smaller over tinycc's own units.
+ * Only these change code size then.
  * Measure before adding one back: this runs for every function. */
 static const IROptPass ra_late_cleanup_passes[] = {
   PASS_GATED("dse", tcc_ir_opt_dse, FLAG(opt_dead_store)),
-  PASS_GATED("redundant_assign", tcc_ir_opt_redundant_var_assign, FLAG(opt_dead_store)),
   PASS_GATED("inplace_arith", tcc_ir_opt_store_inplace_arith, FLAG(opt_redundant_store)),
 };
 
@@ -190,12 +201,6 @@ static int tcc_ir_opt_entry_store_cleanup_ex(IROptCtx *ctx)
 static const IROptPass entry_store_passes[] = {
   PASS_GATED("entry_store", tcc_ir_opt_entry_store_prop, FLAG(opt_store_load_fwd)),
   PASS_GATED_CTX("esp_cleanup", tcc_ir_opt_entry_store_cleanup_ex, FLAG(opt_const_prop)),
-  /* entry_store turns slot reads into constants, and only value_tracking evaluates a
-   * soft-float helper call whose arguments have just become constant.  In the
-   * propagation group it runs before this forwarding, so it never sees them; the
-   * memory group is no good either, since its sl_forward trigger goes idle exactly
-   * when entry_store did the forwarding instead. */
-  PASS_GATED("esp_value_tracking", tcc_ir_opt_value_tracking, FLAG(opt_const_prop)),
 };
 
 #undef PASS
@@ -207,6 +212,10 @@ static const IROptPass entry_store_passes[] = {
 
 const IRPassGroup entry_store_group = {
   "entry_store_prop", entry_store_passes, COUNTOF(entry_store_passes), 3, 1, 0
+};
+
+const IRPassGroup ssa_prep_group = {
+  "ssa_prep", ssa_prep_passes, COUNTOF(ssa_prep_passes), 1, 0, -1
 };
 
 const IRPassGroup propagation_group = {

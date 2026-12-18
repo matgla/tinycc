@@ -75,7 +75,6 @@ int tcc_ir_opt_dead_var_store_elim(struct TCCIRState *ir);
 /* Addr-taken VAR writes following the LAST read, which addrvar misses because the VAR looks live overall. */
 
 /* Kills VAR assigns overwritten before the next read. */
-int tcc_ir_opt_redundant_var_assign(struct TCCIRState *ir);
 
 int tcc_ir_opt_const_prop_tmp(struct TCCIRState *ir);
 /* Ungated core of the above (no pass-disable check / timing); shared with ssa_opt_const_prop_tmp. */
@@ -88,7 +87,6 @@ int tcc_ir_opt_known_bits(struct TCCIRState *ir);
 int tcc_ir_opt_dead_lea_store_elim(struct TCCIRState *ir);
 
 /* Folds read-modify-write chains on non-escaping local aggregates by propagating the slot constant across calls. */
-int tcc_ir_opt_const_aggregate_fold(struct TCCIRState *ir);
 
 /* Constant-folds string builtin calls such as `strcmp` and `strncmp`. */
 int tcc_ir_opt_const_string_calls(struct TCCIRState *ir);
@@ -97,18 +95,15 @@ int tcc_ir_opt_const_string_calls(struct TCCIRState *ir);
 int tcc_ir_opt_memmove_to_indexed_stores(struct TCCIRState *ir);
 
 /* Tracks constants through ADD/SUB. */
-int tcc_ir_opt_value_tracking(struct TCCIRState *ir);
 
 /* Fuses CMP+SETIF+TEST_ZERO+JUMPIF into CMP+JUMPIF. */
 int tcc_ir_opt_setif_branch_fuse(struct TCCIRState *ir);
 
 /* Collapses STORE/JUMP/STORE/TEST_ZERO/JUMPIF through a single-use stack slot into two direct branches. */
-int tcc_ir_opt_stack_bool_diamond(struct TCCIRState *ir);
 
 /* Single-BB VAR -> TMP promotion for a non-address-taken VAR with one def and in-BB lval-ASSIGN reads only. */
 int tcc_ir_opt_var_to_tmp(struct TCCIRState *ir);
 
-int tcc_ir_opt_add_reassoc(struct TCCIRState *ir);
 
 /* Folds `CMP V, Addr[StackLoc[Y]]` (and its JUMPIF/SELECT) when V is provably Addr[StackLoc[X]] + N, X+N == Y. */
 int tcc_ir_opt_cmp_stack_addr_fold(struct TCCIRState *ir);

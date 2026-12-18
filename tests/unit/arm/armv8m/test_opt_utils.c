@@ -1856,8 +1856,8 @@ UT_TEST(test_vreg_has_single_def_ops_without_dest_dont_count)
  *    *is_nan when either operand is NaN.  With a NaN operand both compares
  *    are false, so the return collapses to 0 -- *is_nan is the ONLY signal
  *    distinguishing "unordered" from "equal".  This is the exact convention
- *    the production callers rely on: vt_try_fold_float_compare
- *    (source/opt/flat/scalar/value_tracking.c:417) refuses to fold when
+ *    the production callers rely on: ir_opt_helper_op_eval
+ *    (source/opt/util/helper_eval.c) refuses to fold when
  *    is_nan is set, and const_prop_tmp.c:424-427 feeds the -1/0/+1 result
  *    as val1 against 0 into evaluate_compare_condition, substituting
  *    nan_compare_branch_result() instead when is_nan is set.
@@ -2031,7 +2031,7 @@ UT_TEST(test_softfp_cmp3_float_nan_unordered)
   int is_nan = -1;
   /* Unordered: (a>b)-(a<b) collapses to 0 with a NaN operand, so the return
    * value alone CANNOT distinguish NaN from equality -- *is_nan is the
-   * contract callers (value_tracking.c:417, const_prop_tmp.c:424) use to
+   * contract callers (helper_eval.c, const_prop_tmp.c:424) use to
    * avoid folding the comparison into a wrong constant. */
   UT_ASSERT_EQ(ir_softfp_cmp3(0, 0x7FC00000LL, 0x3F800000LL, &is_nan), 0); /* qNaN vs 1.0f */
   UT_ASSERT_EQ(is_nan, 1);

@@ -1587,7 +1587,7 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
          ONLY for the reserved builtin range.  A NULL slot outside it means a
          bogus token id, and indexing kw_off[] with it reads past the array
          and hands back whatever follows: on the RP2350 that surfaced as a
-         HardFault inside tcc_ir_opt_const_aggregate_fold, whose callee-name
+         HardFault inside a pass whose callee-name
          strcmp walked the garbage pointer (device -O1; benign on the host,
          where the bytes after kw_off[] happen to be readable).  tok_ensure()
          guards the same array for the same reason. */

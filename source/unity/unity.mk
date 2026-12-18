@@ -354,7 +354,6 @@ UNITY_MEMBERS_opt_flat_memory_fwd = \
 	source/opt/flat/memory/ptr_local_fwd.c \
 	source/opt/flat/memory/sl_forward.c
 UNITY_MEMBERS_opt_flat_scalar = \
-	source/opt/flat/scalar/add_reassoc.c \
 	source/opt/flat/scalar/bitfield.c \
 	source/opt/flat/scalar/bool.c \
 	source/opt/flat/scalar/call_result.c \
@@ -363,12 +362,10 @@ UNITY_MEMBERS_opt_flat_scalar = \
 	source/opt/flat/scalar/sdiv_pow2.c \
 	source/opt/flat/scalar/self_arith.c \
 	source/opt/flat/scalar/self_copy.c \
-	source/opt/flat/scalar/stack_bool_diamond.c \
 	source/opt/flat/scalar/var_tmp_fwd.c \
 	source/opt/flat/scalar/var_to_tmp.c
 UNITY_MEMBERS_opt_flat_scalar_const = \
 	source/opt/flat/scalar/addrof_const_fold.c \
-	source/opt/flat/scalar/const_aggregate.c \
 	source/opt/flat/scalar/const_call_fold.c \
 	source/opt/flat/scalar/const_prop_tmp.c \
 	source/opt/flat/scalar/const_string_calls.c \
@@ -380,8 +377,7 @@ UNITY_MEMBERS_opt_flat_scalar_const = \
 UNITY_MEMBERS_opt_flat_scalar_known = \
 	source/opt/flat/scalar/branch.c \
 	source/opt/flat/scalar/known_bits.c \
-	source/opt/flat/scalar/redundant_loop_check.c \
-	source/opt/flat/scalar/value_tracking.c
+	source/opt/flat/scalar/redundant_loop_check.c
 UNITY_MEMBERS_opt_ra = \
 	source/opt/ra/branch_thread.c \
 	source/opt/ra/const_branch_fold.c \
@@ -456,6 +452,7 @@ UNITY_MEMBERS_opt_util = \
 	source/opt/util/const_eval.c \
 	source/opt/util/const_string_eval.c \
 	source/opt/util/expr_equal.c \
+	source/opt/util/helper_eval.c \
 	source/opt/util/ir_insert.c \
 	source/opt/util/pass_disable.c \
 	source/opt/util/purity.c \

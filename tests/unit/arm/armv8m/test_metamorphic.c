@@ -40,7 +40,6 @@
 int tcc_ir_opt_known_bits(TCCIRState *ir);
 int tcc_ir_opt_const_prop_tmp(TCCIRState *ir);
 int tcc_ir_opt_const_var_prop(TCCIRState *ir);
-int tcc_ir_opt_add_reassoc(TCCIRState *ir);
 int tcc_ir_opt_self_arith_fold(TCCIRState *ir);
 int tcc_ir_opt_cmp_field_fuse(TCCIRState *ir);
 int tcc_ir_opt_jump_threading(TCCIRState *ir);
@@ -61,7 +60,6 @@ static const PassEntry g_passes[] = {
     {"known_bits", tcc_ir_opt_known_bits},
     {"const_prop_tmp", tcc_ir_opt_const_prop_tmp},
     {"const_var_prop", tcc_ir_opt_const_var_prop},
-    {"add_reassoc", tcc_ir_opt_add_reassoc},
     {"self_arith_fold", tcc_ir_opt_self_arith_fold},
     {"cmp_field_fuse", tcc_ir_opt_cmp_field_fuse},
     {"jump_threading", tcc_ir_opt_jump_threading},
@@ -721,5 +719,4 @@ UT_COVERS("copy_prop");
 UT_COVERS("const_prop");
 UT_COVERS("const_prop_tmp");
 UT_COVERS("const_var_prop");
-UT_COVERS("add_reassoc");
 UT_COVERS("self_arith_fold");

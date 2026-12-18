@@ -68,6 +68,7 @@ int tcc_ir_opt_run_pipeline(struct TCCIRState *ir, const IRPassGroup *groups,
 
 int tcc_ir_opt_run_group(IROptCtx *ctx, const IRPassGroup *group);
 
+extern const IRPassGroup ssa_prep_group;
 extern const IRPassGroup propagation_group;
 extern const IRPassGroup memory_group;
 extern const IRPassGroup late_cleanup_group;

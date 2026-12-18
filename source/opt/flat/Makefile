@@ -13,7 +13,6 @@ FLAT_OPT_INC = -I$(TOP)/source/opt/flat -I$(TOP)/source/opt/flat/include \
 FLAT_OPT_SRC = \
 	source/opt/flat/scalar/bool.c \
 	source/opt/flat/scalar/branch.c \
-	source/opt/flat/scalar/stack_bool_diamond.c \
 	source/opt/flat/scalar/const_string_calls.c \
 	source/opt/flat/scalar/const_call_fold.c \
 	source/opt/flat/scalar/addrof_const_fold.c \
@@ -27,11 +26,8 @@ FLAT_OPT_SRC = \
 	source/opt/flat/scalar/var_tmp_fwd.c \
 	source/opt/flat/scalar/known_bits.c \
 	source/opt/flat/scalar/const_prop_tmp.c \
-	source/opt/flat/scalar/value_tracking.c \
 	source/opt/flat/scalar/const_var_prop.c \
-	source/opt/flat/scalar/const_aggregate.c \
 	source/opt/flat/scalar/switch_collapse.c \
-	source/opt/flat/scalar/add_reassoc.c \
 	source/opt/flat/scalar/cmp_field_fuse.c \
 	source/opt/flat/scalar/bitfield.c \
 	source/opt/flat/memory/symaddr_cse.c \

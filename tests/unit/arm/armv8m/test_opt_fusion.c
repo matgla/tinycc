@@ -1715,31 +1715,6 @@ UT_TEST(test_disp_fusion_narrow_store_preserves_int8_width)
   return 0;
 }
 
-int tcc_ir_opt_add_reassoc(TCCIRState *ir);
-
-UT_TEST(test_add_reassoc_symref_add_zero_defers_when_all_uses_are_derefs)
-{
-  TCCIRState *ir = utb_gens_new(3);
-  static Sym g;
-  g.v = 100;
-  g.type.t = VT_INT;
-  uint32_t sidx = tcc_ir_pool_add_symref(ir, &g, 0, 0);
-  IROperand sr = irop_make_symref(0, sidx, 0, I32);
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), sr, UTB_NONE);
-  int i_add = utb_emit(ir, TCCIR_OP_ADD, utb_temp(1, I32), utb_temp(0, I32), utb_imm(4, I32));
-  utb_emit(ir, TCCIR_OP_LOAD, utb_temp(2, I32), utb_deref_temp(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(2, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_add_reassoc(ir);
-
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, i_add), TCCIR_OP_ADD);
-
-  utb_free(ir);
-  return 0;
-}
-
 UT_COVERS("bool_simplify");
 UT_COVERS("fusion_mla");
 UT_COVERS("deref_indexed");

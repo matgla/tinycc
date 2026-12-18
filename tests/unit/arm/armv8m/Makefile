@@ -136,6 +136,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/util/const_eval.c \
 	$(TOP)/source/opt/util/const_string_eval.c \
 	$(TOP)/source/opt/util/cond_util.c \
+	$(TOP)/source/opt/util/helper_eval.c \
 	$(TOP)/source/opt/util/block_scan.c \
 	$(TOP)/source/opt/util/purity.c \
 	$(TOP)/source/opt/util/expr_equal.c \
@@ -146,7 +147,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/util/ir_insert.c \
 	$(TOP)/source/opt/flat/scalar/known_bits.c \
 	$(TOP)/source/opt/flat/scalar/const_prop_tmp.c \
-	$(TOP)/source/opt/flat/scalar/value_tracking.c \
 	$(TOP)/source/opt/flat/scalar/const_var_prop.c \
 	$(TOP)/source/opt/flat/memory/symaddr_cse.c \
 	$(TOP)/source/opt/flat/memory/dse.c \
@@ -161,7 +161,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/memory/byte_store_merge.c \
 	$(TOP)/source/opt/flat/memory/mem_inline.c \
 	$(TOP)/source/opt/ssa/memory/diamond_store_fwd.c \
-	$(TOP)/source/opt/flat/scalar/stack_bool_diamond.c \
 	$(TOP)/source/opt/flat/scalar/global_init_prop.c \
 	$(TOP)/source/opt/flat/scalar/symref_const_prop.c \
 	$(TOP)/source/opt/flat/scalar/stack_addr_fold.c \
@@ -223,7 +222,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/loop/decrement_carry.c \
 	$(TOP)/source/opt/flat/loop/reroll.c \
 	$(TOP)/source/opt/flat/scalar/bitfield.c \
-	$(TOP)/source/opt/flat/scalar/const_aggregate.c \
 	$(TOP)/source/opt/flat/ipa/pure_via_sret.c \
 	$(TOP)/source/opt/flat/ipa/func_write_summary.c \
 	$(TOP)/source/opt/flat/ipa/tu_func_summary.c \
@@ -276,7 +274,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/scalar/self_copy.c \
 	$(TOP)/source/opt/flat/scalar/var_tmp_fwd.c \
 	$(TOP)/source/opt/flat/scalar/switch_collapse.c \
-	$(TOP)/source/opt/flat/scalar/add_reassoc.c \
 	$(TOP)/source/opt/flat/fusion/indexed_chain.c \
 	$(TOP)/source/opt/flat/fusion/cmp_imm_swap.c \
 	$(TOP)/source/opt/flat/fusion/pair_reorder.c \
@@ -523,7 +520,6 @@ UT_LOCAL_SRCS := \
 	test_opt_pack64.c \
 	test_opt_reroll.c \
 	test_opt_bitfield.c \
-	test_opt_const_aggregate.c \
 	test_opt_memory.c \
 	test_opt_memory_extra.c \
 	test_opt_dce.c \
@@ -534,7 +530,6 @@ UT_LOCAL_SRCS := \
 	test_opt_promote_extra.c \
 	test_opt_fusion.c \
 	test_opt_pipeline_orchestration.c \
-	test_opt_redundant_assign.c \
 	test_opt_uninit.c \
 	test_opt_dead_vla.c \
 	test_opt_xform.c \

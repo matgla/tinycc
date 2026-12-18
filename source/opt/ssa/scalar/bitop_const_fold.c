@@ -1,5 +1,5 @@
 /*
- *  TCC SSA opt - constant-fold __builtin bit-op helper calls
+ *  TCC SSA opt - constant-fold runtime helper calls
  *
  *  Copyright (c) 2026 Mateusz Stadnik
  *
@@ -120,21 +120,118 @@ static int bitop_call_fold(TCCIRState *ir, int i, IROperand callee_op, int *out)
   return bitop_eval(op, (uint64_t)irop_get_imm64_ex(ir, arg0), out);
 }
 
+/* The constant behind an argument: an immediate, or a temp whose only def is one. */
+static int helper_arg_const(IRSSAOptCtx *ctx, int call, int arg, int64_t *value)
+{
+  TCCIRState *ir = ctx->ir;
+  IROperand o;
+  if (!ir_opt_get_call_param_operand(ir, call, arg, &o))
+    return 0;
+  if (!irop_is_immediate(o)) {
+    if (irop_get_tag(o) != IROP_TAG_VREG || o.is_lval || irop_is_llocal(o) || irop_get_vreg(o) < 0)
+      return 0;
+    IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, irop_get_vreg(o));
+    if (!vi || ssa_opt_def_total(vi) != 1 || vi->def_instr < 0)
+      return 0;
+    IRQuadCompact *dq = &ir->compact_instructions[vi->def_instr];
+    int btype = irop_get_btype(o);
+    if (dq->op != TCCIR_OP_ASSIGN)
+      return 0;
+    IROperand d = tcc_ir_op_get_dest(ir, dq);
+    if (d.is_lval || irop_get_btype(d) != btype)
+      return 0;
+    o = tcc_ir_op_get_src1(ir, dq);
+    if (!irop_is_immediate(o))
+      return 0;
+  }
+  if (o.is_lval || o.is_complex)
+    return 0;
+  *value = irop_get_imm64_ex(ir, o);
+  return 1;
+}
+
+/* Evaluates call i; *op_out stays NULL unless the call is foldable. */
+static int helper_call_eval(IRSSAOptCtx *ctx, int i, const struct HelperOp **op_out, int64_t *value)
+{
+  TCCIRState *ir = ctx->ir;
+  const struct HelperOp *op =
+      ir_opt_helper_op(ir_opt_helper_table_name(tcc_ir_op_src1_sym(ir, &ir->compact_instructions[i])));
+  int64_t a[2] = {0, 0};
+  if (!op)
+    return 0;
+  for (int k = 0; k < ir_opt_helper_op_nargs(op); k++)
+    if (!helper_arg_const(ctx, i, k, &a[k]))
+      return 0;
+  *op_out = op;
+  return ir_opt_helper_op_eval(op, a[0], a[1], value);
+}
+
 OPT_GEN_SSA(bitop_fold, TCCIR_OP_FUNCCALLVAL) {
   int result = 0;
+  const struct HelperOp *op;
+  int64_t value;
+  IROperand imm;
   MATCH();
   BIND(src1);
-  GUARD(when(bitop_call_fold(ir, i, src1, &result)));
+  if (bitop_call_fold(ir, i, src1, &result))
+    imm = irop_make_imm32(-1, result, VT_INT);
+  else if (helper_call_eval(ctx, i, &op, &value))
+    imm = ir_opt_helper_op_imm(ir, op, value);
+  else
+    return 0;
 
   ir_opt_nop_call_params(ir, i);
   tcc_ir_set_src2(ir, i, IROP_NONE);
-  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1(irop_make_imm32(-1, result, VT_INT)));
+  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1(imm));
+}
+
+/* A soft-float compare leaves its result in the flags for the next instruction.
+ * With constant arguments the condition is known: a SETIF becomes the constant,
+ * a JUMPIF tests `CMP #result, #0`, which ssa:branch folds together with the edge. */
+static int flag_compare_fold(IRSSAOptCtx *ctx, int i)
+{
+  TCCIRState *ir = ctx->ir;
+  if (i + 1 >= ir->next_instruction_index)
+    return 0;
+  IRQuadCompact *q = &ir->compact_instructions[i], *use = q + 1;
+  if (use->op != TCCIR_OP_JUMPIF && use->op != TCCIR_OP_SETIF)
+    return 0;
+  const char *name = ir_opt_helper_table_name(tcc_ir_op_src1_sym(ir, q));
+  if (!name)
+    return 0;
+  int dbl = !strcmp(name, "__aeabi_cdcmple") || !strcmp(name, "__aeabi_cdcmpeq");
+  if (!dbl && strcmp(name, "__aeabi_cfcmple") && strcmp(name, "__aeabi_cfcmpeq"))
+    return 0;
+  int64_t a0, a1;
+  if (!helper_arg_const(ctx, i, 0, &a0) || !helper_arg_const(ctx, i, 1, &a1))
+    return 0;
+  int is_nan, cmp3 = ir_softfp_cmp3(dbl, a0, a1, &is_nan);
+  IROperand cond = tcc_ir_op_get_src1(ir, use);
+  int tok = (int)irop_get_imm64_ex(ir, cond);
+  int result = is_nan ? nan_compare_branch_result(tok) : evaluate_compare_condition(cmp3, 0, tok);
+  if (result < 0)
+    return 0;
+
+  ir_opt_nop_call_params(ir, i);
+  if (use->op == TCCIR_OP_SETIF) {
+    q->op = TCCIR_OP_NOP;
+    use->op = TCCIR_OP_ASSIGN;
+    tcc_ir_set_src1_imm32(ir, i + 1, result, irop_get_btype(cond));
+    tcc_ir_set_src2_none(ir, i + 1);
+  } else {
+    q->op = TCCIR_OP_CMP;
+    tcc_ir_set_src1_imm32(ir, i, result, IROP_BTYPE_INT32);
+    tcc_ir_set_src2_imm32(ir, i, 0, IROP_BTYPE_INT32);
+    tcc_ir_set_src1_imm32(ir, i + 1, TOK_NE, irop_get_btype(cond));
+  }
+  return 1;
 }
 
 static int bitop_const_walk(IRSSAOptCtx *ctx)
 {
   OPT_IR_SWITCH_WALK(ctx->ir, i, op,
     case TCCIR_OP_FUNCCALLVAL: _comb_changes += opt_dsl_dispatch_bitop_fold(ctx, i); break;
+    case TCCIR_OP_FUNCCALLVOID: _comb_changes += flag_compare_fold(ctx, i); break;
   );
 }
 

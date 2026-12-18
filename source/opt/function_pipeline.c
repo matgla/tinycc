@@ -300,6 +300,21 @@ static void canon_loop_header_branches(TCCIRState *ir)
   }
 }
 
+/* What SSA construction cannot see through: a value behind `&local`, a deref of
+ * a stack slot.  Resolving these once, before the only early construction, lets
+ * the SSA passes do folding that flat passes did afterwards. */
+static void run_ssa_prep_passes(TCCIRState *ir)
+{
+  if (!ir || !tcc_state || TCC_OPT(tcc_state, optimize) < 1 || tcc_ir_opt_pass_disabled("ssa_prep"))
+    return;
+  IROptCtx ctx;
+  tcc_ir_opt_ctx_init(&ctx, ir);
+  tcc_ir_opt_run_group(&ctx, &ssa_prep_group);
+  tcc_ir_opt_ctx_free(&ctx);
+  tcc_ir_opt_compact_nops(ir);
+  DUMP_IR_AFTER_PASS(ir, "ssa_prep");
+}
+
 /* Early target-independent SSA stage: simplify scalars, branches, loads and
  * value-numbered expressions before flat/loop cascades run. */
 static void run_early_ssa_stage(TCCIRState *ir)
@@ -904,6 +919,7 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
     DUMP_IR_AFTER_PASS(ir, "switch_head");
   ir->switch_heads_n = 0;
 
+  run_ssa_prep_passes(ir);
   run_early_ssa_stage(ir);
   run_propagation_passes(ir);
   run_opt_pipeline(ir);

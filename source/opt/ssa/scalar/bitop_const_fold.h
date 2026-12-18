@@ -1,5 +1,5 @@
 /*
- *  TCC SSA opt - constant-fold __builtin bit-op helper calls
+ *  TCC SSA opt - constant-fold runtime helper calls
  *
  *  Copyright (c) 2026 Mateusz Stadnik
  *
@@ -27,7 +27,8 @@ struct IRSSAOptCtx;
 /* Fold a call to a bit-op runtime helper (__popcount/__clz/__ctz/__parity
  * si2·di2, ffs/ffsl/ffsll) whose argument is a compile-time constant into that
  * constant.  tcc lowers __builtin_popcount(const) etc. to a helper call; GCC
- * evaluates it at compile time (gcc-execute/builtin-bitops-1). */
+ * evaluates it at compile time (gcc-execute/builtin-bitops-1).
+ * The same for the 64-bit and soft-float helpers of ir_opt_helper_op. */
 int tcc_ir_ssa_opt_bitop_const_fold(struct IRSSAOptCtx *ctx);
 
 /* Introspection hook for unit tests: classify a bit-op helper `name` and

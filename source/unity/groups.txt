@@ -46,7 +46,7 @@ opt_flat_scalar_const: opt/flat/scalar/const_*.c opt/flat/scalar/addrof_const_fo
     opt/flat/scalar/symref_const_prop.c
     opt/flat/scalar/global_init_prop.c opt/flat/scalar/stack_addr_fold.c
     opt/flat/scalar/switch_collapse.c
-opt_flat_scalar_known: opt/flat/scalar/known_bits.c opt/flat/scalar/value_tracking.c
+opt_flat_scalar_known: opt/flat/scalar/known_bits.c
     opt/flat/scalar/branch.c opt/flat/scalar/redundant_loop_check.c
 
 # source/opt/flat/loop: induction variables and invariant code motion.

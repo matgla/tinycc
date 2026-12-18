@@ -32,6 +32,7 @@ CORE_OPT_SRC = \
 	source/opt/util/const_eval.c \
 	source/opt/util/const_string_eval.c \
 	source/opt/util/cond_util.c \
+	source/opt/util/helper_eval.c \
 	source/opt/util/block_scan.c \
 	source/opt/util/purity.c \
 	source/opt/util/expr_equal.c \

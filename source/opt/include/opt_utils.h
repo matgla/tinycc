@@ -26,7 +26,7 @@ struct TCCIRState;
 struct IROperand;
 
 /* The integer binary constant fold the flat constant passes share
- * (const_prop_tmp, known_bits, value_tracking): op over v1, v2 at the width
+ * (const_prop_tmp, known_bits): op over v1, v2 at the width
  * is_64 selects, result in *out as a 64-bit value the caller narrows or masks
  * as its own operand model wants.  Returns 0 when the fold is not defined and
  * the instruction must stay: a shift count outside [0, width) -- the program's
@@ -255,6 +255,19 @@ void ir_opt_reset_body_regs(struct TCCIRState *ir);
 
 /* 3-way compare (-1/0/+1) of soft-float bit patterns; *is_nan flags IEEE-unordered. */
 int ir_softfp_cmp3(int is_double, int64_t a0, int64_t a1, int *is_nan);
+
+/* Compile-time evaluation of runtime helper calls (64-bit and soft-float
+ * arithmetic, conversions, classification).  ir_opt_helper_op finds the helper
+ * by name, NULL when it is none of these.  _eval works on 64-bit carriers (a
+ * float is its 32-bit pattern) and returns 0 when the call must stay.  _imm is
+ * the operand for a result. */
+enum { IR_HELPER_I32, IR_HELPER_I64, IR_HELPER_F32, IR_HELPER_F64 };
+struct HelperOp;
+const struct HelperOp *ir_opt_helper_op(const char *name);
+int ir_opt_helper_op_nargs(const struct HelperOp *op);
+int ir_opt_helper_op_result(const struct HelperOp *op);
+int ir_opt_helper_op_eval(const struct HelperOp *op, int64_t a0, int64_t a1, int64_t *out);
+IROperand ir_opt_helper_op_imm(struct TCCIRState *ir, const struct HelperOp *op, int64_t value);
 
 /* Shared operand/def census for pre-RA fusion passes (fma, smulxy, umaal). */
 typedef struct RaFusionCtx

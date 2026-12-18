@@ -7,13 +7,3 @@
 #undef USING_GLOBALS
 #include "../opt/flat/scalar/redundant_loop_check.c"
 #undef USING_GLOBALS
-#include "../opt/flat/scalar/value_tracking.c"
-#undef USING_GLOBALS
-#undef VT_BINOP
-#undef VT_CLEAR_DEF
-#undef VT_HAS_DEF
-#undef VT_INVALIDATE
-#undef VT_IS_CONST
-#undef VT_MAX_ADDRTAKEN
-#undef VT_SET_CONST
-#undef VT_SET_CONST_DEF

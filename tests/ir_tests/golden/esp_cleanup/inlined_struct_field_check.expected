@@ -5,9 +5,7 @@
 0004: CMP T1,#0
 0005: JMP to 7  if ">=S"
 0006: JMP to 2
-0007: T2 <-- Addr[StackLoc[-12]]
-0008: T10 <-- #5 [ASSIGN]
-0009: T6 <-- T2***DEREF*** ADD #5
-0010: PARAM0[call_1] T6
-0011: CALL GlobalSym(#0) --> T7
-0012: RETURNVALUE T7
+0007: T6 <-- #8 [ASSIGN]
+0008: PARAM0[call_1] #8
+0009: CALL GlobalSym(#0) --> T7
+0010: RETURNVALUE T7

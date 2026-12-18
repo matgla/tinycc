@@ -137,8 +137,7 @@ static int reassoc_base_unchanged(IRSSAOptCtx *ctx, IROperand base)
  * Single-use inner def only: this pass runs late (just before RA), so forwarding
  * a multi-use base into the outer op extends the base's live range and spills in
  * large high-pressure blocks (measured: rijndael encrypt/decrypt +15 each, with
- * only synthetic-test wins) — the still-active flat add_reassoc reassociates
- * early where it is safe. */
+ * only synthetic-test wins). */
 OPT_GEN_SSA(reassoc_bin, 0) {
   int new_op = 0;
   int32_t combined = 0;
@@ -159,7 +158,7 @@ OPT_GEN_SSA(reassoc_bin, 0) {
     and_not(irop_is_llocal(psrc1));
     and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
     /* A signed ADD/SUB is taken not to overflow; one that absorbs an unsigned,
-     * wrapping, inner ADD/SUB is not (pr55137, see flat add_reassoc). */
+     * wrapping, inner ADD/SUB is not (pr55137). */
     and_not((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && pdest.is_unsigned && !dest.is_unsigned);
     and(reassoc_base_unchanged(ctx, psrc1));
     and(reassoc_combine(q->op, pop, (int32_t)psrc2.u.imm32,
@@ -169,7 +168,7 @@ OPT_GEN_SSA(reassoc_bin, 0) {
 }
 
 /* `T = ASSIGN symref(S,+A); T2 = T ± imm` → `T2 = ASSIGN symref(S, A±imm)`.
- * The SSA analog of the flat add_reassoc def-is-ASSIGN-symref case: cprop does
+ * cprop does
  * not forward address constants into arithmetic, so the symref stays behind a
  * single-def TEMP producer.  Fires only when the producer is single-use: then
  * the producer dies and the rewrite is 3 instrs -> 2.  With a shared base the

@@ -42,6 +42,5 @@ None.
 
 ## Likely fix
 In `reassoc_combine`, refuse (or mark the dest unsigned) when the signed sum of the constants leaves int32.
-Check the flat `add_reassoc` for the same.
 
 **Fix complexity:** S

@@ -554,6 +554,11 @@ UT_TEST(test_run_pipeline_zero_groups_is_noop)
  * function_pipeline.c and regalloc_entry.c rely on. */
 UT_TEST(test_named_groups_shape)
 {
+  UT_ASSERT_STREQ(ssa_prep_group.name, "ssa_prep");
+  UT_ASSERT_EQ(ssa_prep_group.max_iterations, 1);
+  UT_ASSERT_EQ(ssa_prep_group.trigger_idx, -1);
+  UT_ASSERT(ssa_prep_group.count > 0);
+
   UT_ASSERT_STREQ(propagation_group.name, "propagation");
   UT_ASSERT_EQ(propagation_group.max_iterations, 10);
   UT_ASSERT_EQ(propagation_group.compact_after, 0);
