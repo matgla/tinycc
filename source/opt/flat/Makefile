@@ -94,8 +94,6 @@ FLAT_OPT_SRC = \
 	source/opt/flat/loop/loop_relayout.c \
 	source/opt/flat/loop/seq_guard_elim.c \
 	source/opt/flat/loop/bounds_iv.c \
-	source/opt/flat/loop/sum_idiom.c \
-	source/opt/flat/loop/vectorize.c \
 	source/opt/flat/loop/decrement_carry.c \
 	source/opt/flat/loop/const_sim.c \
 	source/opt/flat/loop/reroll.c \

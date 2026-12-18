@@ -1,4 +1,4 @@
-# source/opt/flat/loop/vectorize.c
+# source/backend/arch/x86_64/x86_64-vectorize.c
 
 ## `tcc_ir_opt_x86_vectorize`
 

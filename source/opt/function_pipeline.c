@@ -825,6 +825,7 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
     }
   }
 
+#ifdef TCC_TARGET_X86_64
   {
     int vz_ch = 0;
     OPT_FLAT_PASS(ir, vz_ch, "ssa:vectorize",
@@ -832,6 +833,7 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
                   tcc_ir_opt_x86_vectorize(ir));
     (void)vz_ch;
   }
+#endif
 
   OPT_FLAT_PASS(ir, ra_ch, "ssa:iv_strength_reduction", TCC_OPT(tcc_state, opt_iv_strength_red),
                 ssa_opt_iv_strength_reduction(ir));

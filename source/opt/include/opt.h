@@ -406,12 +406,13 @@ int tcc_ir_vreg_index_defs(struct TCCIRState *ir, int32_t vreg);
 int tcc_ir_vreg_coalesced(struct TCCIRState *ir, int32_t vreg);
 
 /* Inserts a quad before an index, renumbering jump + switch-table targets. */
-/* x86_64: a reduction loop over an int/short/char array becomes an SSE2
- * helper call (opt/flat/loop/sum_idiom.c); 0 elsewhere */
+#ifdef TCC_TARGET_X86_64
+/* x86_64 loop passes, implemented by the backend (backend/arch/x86_64/): a reduction loop over an
+ * int/short/char array becomes an SSE2 helper call (x86_64-sum-idiom.c); counted loops get an SSE2
+ * vector loop in front (x86_64-vectorize.c). */
 int tcc_ir_opt_x86_sum_idiom(struct TCCIRState *ir);
-/* x86_64: counted loops get an SSE2 vector loop in front
- * (opt/flat/loop/vectorize.c); 0 elsewhere */
 int tcc_ir_opt_x86_vectorize(struct TCCIRState *ir);
+#endif
 int tcc_ir_insert_instructions_before(struct TCCIRState *ir, int before_idx, struct IRQuadCompact *new_q, int count);
 int tcc_ir_insert_instruction_before(struct TCCIRState *ir, int before_idx, struct IRQuadCompact *new_q);
 

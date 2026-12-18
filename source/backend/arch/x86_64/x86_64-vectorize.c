@@ -59,9 +59,8 @@
 #define USING_GLOBALS
 #include "ir.h"
 #include "opt.h"
-#include "vloop.h"
+#include "x86_64-vloop.h"
 
-#ifdef TCC_TARGET_X86_64
 
 static TCCVLoop *vz_loops;
 static int vz_n, vz_cap;
@@ -2594,19 +2593,3 @@ int tcc_ir_opt_x86_vectorize(TCCIRState *ir)
   }
   return changes;
 }
-
-#else
-
-const TCCVLoop *tcc_vloop_get(int idx)
-{
-  (void)idx;
-  return NULL;
-}
-
-int tcc_ir_opt_x86_vectorize(TCCIRState *ir)
-{
-  (void)ir;
-  return 0;
-}
-
-#endif

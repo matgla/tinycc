@@ -1,4 +1,4 @@
-# source/opt/flat/loop/sum_idiom.c
+# source/backend/arch/x86_64/x86_64-sum-idiom.c
 
 ## `si_walk`
 

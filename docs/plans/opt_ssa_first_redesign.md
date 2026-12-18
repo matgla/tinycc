@@ -46,7 +46,7 @@ Several Phase 0/1 quick wins are now landed (`ssa_fallback_passes` removed via m
    - Store-to-load forwarding still spans `flat/memory/` (`entry_store_prop`, `ptr_local_fwd`, `sl_forward`, `global_sl_fwd`) and `ssa/memory/` (`load_cse`, `copy_fwd`, `diamond_store_fwd`).
    - Dead stores/slots remain split across `flat/dce/` (16 files) and `flat/memory/dead_*`.
 4. **Target-specific code inside shared `source/opt/`:**
-   - `source/opt/flat/loop/vectorize.c` (x86_64 SSE2, `#ifdef TCC_TARGET_X86_64` no-op on ARMv8-M) and ARM/target fusion micro-passes remain directly inside `source/opt/` instead of behind `OptTargetHooks`.
+   - ARM/target fusion micro-passes remain directly inside `source/opt/` instead of behind `OptTargetHooks`.
 
 ---
 
@@ -84,7 +84,7 @@ Frontend IR
 
 ### Pillar 4 — Isolate Target-Specific Passes Behind `OptTargetHooks`
 
-- Move x86_64-only `source/opt/flat/loop/vectorize.c` into `source/backend/arch/x86_64/` behind a minimal target hook.
+- ~~Move~~ (done) x86_64-only `source/opt/flat/loop/vectorize.c` into `source/backend/arch/x86_64/` behind a minimal target hook.
 - Keep target-specific instruction fusions (`umaal_fusion`, `smulxy_fusion`, `fma_fusion`, `barrel_shift`, `arm_fuse_*`) under `source/backend/arch/{arm,x86_64}/` hook tables rather than unconditional shared `source/opt/` dependencies.
 
 ---
@@ -93,7 +93,7 @@ Frontend IR
 
 | Phase | Concrete Scope & Status | Impact & Gate |
 |---|---|---|
-| **Phase 0: Quick Wins (mostly DONE)** | - **[DONE]** Unify `ssa_fallback_passes` onto `ssa_main_passes` (`SM_MAIN`/`SM_FB`/`SM_EARLY`/`SM_BOTH`).<br>- **[DONE]** Consolidate `ssa/string/` (11 files → 1 `.c` [const_string_fold.c](file:///home/mateusz/repos/yasos.zig/libs/tinycc/source/opt/ssa/string/const_string_fold.c), 705 LOC).<br>- **[DONE]** Enable `run_early_ssa_stage` on cycles and fix `licm_field_ptr` (`header_idx == 0`) / SCCP barrel-shift / `-O2` unroll caps.<br>- **[TODO]** Move x86_64 `vectorize.c` into `source/backend/arch/x86_64/` behind `OptTargetHooks`. | Cleaner `driver.c`; `-O1` `-0.86%`, `-O2` `-0.76%` instructions; full suite green. |
+| **Phase 0: Quick Wins (mostly DONE)** | - **[DONE]** Unify `ssa_fallback_passes` onto `ssa_main_passes` (`SM_MAIN`/`SM_FB`/`SM_EARLY`/`SM_BOTH`).<br>- **[DONE]** Consolidate `ssa/string/` (11 files → 1 `.c` [const_string_fold.c](file:///home/mateusz/repos/yasos.zig/libs/tinycc/source/opt/ssa/string/const_string_fold.c), 705 LOC).<br>- **[DONE]** Enable `run_early_ssa_stage` on cycles and fix `licm_field_ptr` (`header_idx == 0`) / SCCP barrel-shift / `-O2` unroll caps.<br>- **[DONE]** Move x86_64-only `vectorize.c`, `sum_idiom.c` and `vloop.h` into `source/backend/arch/x86_64/` (`x86_64-vectorize.c`, `x86_64-sum-idiom.c`, `x86_64-vloop.h`); `opt.h` declares them only under `TCC_TARGET_X86_64` and `function_pipeline.c` calls them behind that guard (x86 objects byte-identical at `-O1`/`-O2`, ARM instruction counts unchanged). | Cleaner `driver.c`; `-O1` `-0.86%`, `-O2` `-0.76%` instructions; full suite green. |
 | **Phase 1: Merge `DCE` & Dead-Store Cleanups (in progress)** | - **[DONE]** Consolidated `ssa/dce/` (14 → 8 files) and retired `sdiv_pow2`, `self_copy_elim`, `decrement_to_zero`, `cmp_expr_fold`, `inline_param_copy`.<br>- **[TODO]** Merge overlapping `flat/dce/` (16 files) and `flat/memory/dead_*` into one dead-slot/dead-store pass. | Shrinks `libopt.a` `.text` and compile time at `-O1`/`-O2` with bit-identical output on refactoring steps. |
 | **Phase 2: Frame Prep Before Early SSA & Persistent Loop SSA** | 1. Run `sret_nrvo` + `sra` **before** `run_early_ssa_stage` so struct/array aggregates scalarize once before SSA instead of being split across PHI copies (`311_fuzz_mla_fusion_agg_alias`).<br>2. Move loop passes (`licm`, `loop_rotate`, `loop_unroll`, `iv_strength_reduction`, `const_sim`) onto persistent SSA/CFG; drop the mid-pipeline `ssa_deconstruct` and the two `propagation_group` re-runs in [regalloc_entry.c](file:///home/mateusz/repos/yasos.zig/libs/tinycc/source/ir/regalloc_entry.c). | Removes duplicate CFG/dom/SSA rebuilds and closes remaining `-O2` per-function outliers (`206_*`, `230_*`, `263_*`, `401_*`). |
 | **Phase 3: Retire Overlapping Flat Scalar & Forwarding Passes** | 1. Fold remaining `known_bits` (`277_*`), `value_tracking`, and `entry_store_prop` gaps into `ssa:vrp` / `ssa:fold` / `ssa:load_cse`.<br>2. Retire redundant `flat/scalar/` propagation passes (`const_var_prop`, `const_prop_tmp`, `var_tmp_fwd`, `redundant_var_assign`, `value_tracking`) and converge `entry_store_prop` / `ptr_local_fwd` / `sl_forward` into `sra` + SSA `MemOpt`. | Largest LOC cut (`~40–60k` LOC reduction) and faster compilation on device & host. |

@@ -36,7 +36,7 @@
 #include "tcc.h"
 #include "source/ir/regalloc.h"
 #include "source/machine/tccls.h"
-#include "source/opt/include/vloop.h"
+#include "x86_64-vloop.h"
 #include "source/opt/include/opt_utils.h"
 
 #define SCR0 TREG_R11

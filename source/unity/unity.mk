@@ -308,9 +308,7 @@ UNITY_MEMBERS_opt_flat_loop = \
 	source/opt/flat/loop/loop_rotate.c \
 	source/opt/flat/loop/loop_unroll.c \
 	source/opt/flat/loop/reroll.c \
-	source/opt/flat/loop/seq_guard_elim.c \
-	source/opt/flat/loop/sum_idiom.c \
-	source/opt/flat/loop/vectorize.c
+	source/opt/flat/loop/seq_guard_elim.c
 UNITY_MEMBERS_opt_flat_loop_iv = \
 	source/opt/flat/loop/backedge_phi_hoist.c \
 	source/opt/flat/loop/iv_analysis.c \

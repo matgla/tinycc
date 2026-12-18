@@ -44,7 +44,6 @@
 #include "ir.h"
 #include "opt.h"
 
-#ifdef TCC_TARGET_X86_64
 
 enum
 {
@@ -517,13 +516,3 @@ int tcc_ir_opt_x86_sum_idiom(TCCIRState *ir)
   }
   return changes;
 }
-
-#else
-
-int tcc_ir_opt_x86_sum_idiom(TCCIRState *ir)
-{
-  (void)ir;
-  return 0;
-}
-
-#endif

@@ -10,7 +10,7 @@ AR        ?= ar
 CFLAGS    ?=
 DEFINES   ?=
 
-SRCS = x86_64.c x86_64-gen.c x86_64-link.c x86_64-neutral.c x86_64-stubs.c x86_64-asm.c
+SRCS = x86_64.c x86_64-gen.c x86_64-link.c x86_64-neutral.c x86_64-stubs.c x86_64-asm.c x86_64-vectorize.c x86_64-sum-idiom.c
 OBJS = $(addprefix $(BUILD_DIR)/, $(SRCS:.c=.o))
 
 CORE_HDRS = $(wildcard $(TOP)/*.h) \
