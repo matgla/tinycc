@@ -253,6 +253,7 @@ typedef struct RAPhiCopy {
   int32_t dest_vreg;
   int32_t src_vreg;
   int btype;
+  uint8_t ldbl, is_complex, is_unsigned; /* the phi's operand type bits beyond btype */
   uint8_t emitted;
 } RAPhiCopy;
 

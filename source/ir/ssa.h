@@ -39,6 +39,9 @@ typedef struct IRPhiNode
   int num_operands;
   int cap_operands;
   int btype; /* IROP_BTYPE_* of the original variable */
+  uint8_t ldbl;       /* the variable's x87 long double marker (irop ldbl), 0 elsewhere */
+  uint8_t is_unsigned; /* irop is_unsigned of the variable (a narrow value's extension on the copies) */
+  uint8_t is_complex; /* irop is_complex of the variable: the copies must carry it, or ldbl/complex defs lose their type */
   struct IRPhiNode *next;
 } IRPhiNode;
 

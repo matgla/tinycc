@@ -399,6 +399,9 @@ static int ra_collect_phi_copies_for_pred(TCCIRState *ir, IRCFG *cfg, IRSSAState
       copies[copy_count].dest_vreg = phi->dest_vreg;
       copies[copy_count].src_vreg = phi->operands[pi].vreg;
       copies[copy_count].btype = phi->btype;
+      copies[copy_count].ldbl = phi->ldbl;
+      copies[copy_count].is_complex = phi->is_complex;
+      copies[copy_count].is_unsigned = phi->is_unsigned;
       copies[copy_count].emitted = 0;
       copy_count++;
     }
@@ -416,6 +419,9 @@ static int ra_collect_phi_copies_for_pred(TCCIRState *ir, IRCFG *cfg, IRSSAState
         copies[copy_count].dest_vreg = phi->dest_vreg;
         copies[copy_count].src_vreg = phi->operands[pi].vreg;
         copies[copy_count].btype = phi->btype;
+        copies[copy_count].ldbl = phi->ldbl;
+        copies[copy_count].is_complex = phi->is_complex;
+      copies[copy_count].is_unsigned = phi->is_unsigned;
         copies[copy_count].emitted = 0;
         copy_count++;
       }
@@ -476,12 +482,18 @@ static void ra_emit_phi_copy(TCCIRState *ir, RAPhiOut *out, const RAPhiCopy *cop
   irop_set_vreg(&dest_op, copy->dest_vreg);
   dest_op.tag = IROP_TAG_VREG;
   dest_op.btype = copy->btype;
+  dest_op.ldbl = copy->ldbl;
+  dest_op.is_complex = copy->is_complex;
+  dest_op.is_unsigned = copy->is_unsigned;
 
   IROperand src_op;
   memset(&src_op, 0, sizeof(src_op));
   irop_set_vreg(&src_op, copy->src_vreg);
   src_op.tag = IROP_TAG_VREG;
   src_op.btype = copy->btype;
+  src_op.ldbl = copy->ldbl;
+  src_op.is_complex = copy->is_complex;
+  src_op.is_unsigned = copy->is_unsigned;
 
   int pb = ra_phi_out_pool(ir, out, 2);
   ir->iroperand_pool[pb] = dest_op;
@@ -629,6 +641,9 @@ static void ra_emit_scheduled_phi_copies(TCCIRState *ir, RAPhiOut *out, RAPhiCop
         .dest_vreg = tmp_vreg,
         .src_vreg = saved_src,
         .btype = copies[ci].btype,
+        .ldbl = copies[ci].ldbl,
+        .is_complex = copies[ci].is_complex,
+        .is_unsigned = copies[ci].is_unsigned,
         .emitted = 0,
       };
       RA_DBG("SSA phi resolver: breaking cyclic parallel copy in block %d with T%d",

@@ -41,6 +41,14 @@ static inline void raw_bitset_set(uint8_t *bits, int pos)
  * SSA Construction
  * ============================================================================ */
 
+/* A phi (and the copies that resolve it) must say what the variable's operand was, not just its
+ * btype: an x87 long double or a complex is a FLOAT64 whose ldbl/is_complex bits decide how the
+ * backend moves it. */
+static int ssa_pack_var_btype(IROperand d)
+{
+  return d.btype | ((int)d.ldbl << 8) | ((int)d.is_complex << 10) | ((int)d.is_unsigned << 11);
+}
+
 static IRPhiNode *ssa_alloc_phi(int32_t orig_vreg, int32_t dest_vreg, int num_preds, int btype)
 {
   IRPhiNode *phi = tcc_mallocz(sizeof(IRPhiNode));
@@ -48,7 +56,11 @@ static IRPhiNode *ssa_alloc_phi(int32_t orig_vreg, int32_t dest_vreg, int num_pr
   phi->dest_vreg = dest_vreg;
   phi->num_operands = num_preds;
   phi->cap_operands = num_preds;
-  phi->btype = btype;
+  /* var_btype packs the operand's type bits above the btype (ssa_pack_var_btype) */
+  phi->btype = btype & 0xFF;
+  phi->ldbl = (uint8_t)((btype >> 8) & 3);
+  phi->is_complex = (uint8_t)((btype >> 10) & 1);
+  phi->is_unsigned = (uint8_t)((btype >> 11) & 1);
   phi->operands = tcc_mallocz(num_preds * sizeof(IRPhiOperand));
   for (int i = 0; i < num_preds; i++) {
     phi->operands[i].vreg = -1;
@@ -266,8 +278,8 @@ static int ssa_scan_var_defs(TCCIRState *ir, IRCFG *cfg, SSAVarInfo *info)
       SSABitset_set(info->nonconst_def, pos);
     if (q->op != TCCIR_OP_STORE && !dest.is_lval)
       SSABitset_set(info->value_def, pos);
-    if (dest.btype != IROP_BTYPE_INT32)
-      info->var_btype[pos] = dest.btype;
+    if (dest.btype != IROP_BTYPE_INT32 || dest.ldbl || dest.is_complex || dest.is_unsigned)
+      info->var_btype[pos] = ssa_pack_var_btype(dest);
   }
 
   /* The constant-store rule needs a def to see: a VAR with none keeps memory. */

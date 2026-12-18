@@ -694,16 +694,21 @@ static void cfg_df_walk(IRCFG *cfg, int *last_df, int fill)
 
   for (int b = 0; b < nb; b++) {
     IRBasicBlock *bb = &cfg->blocks[b];
-    if (bb->num_preds < 2)
+    /* The entry block has the function's entry as one more predecessor, so an entry that is also a
+     * loop header (its back edges are its only listed preds) is a join: without it the values a loop
+     * defines were never seen to need a phi at the header (long long pr78675 read an undefined name). */
+    if (bb->num_preds + (b == 0) < 2)
       continue;
     if (bb->idom < 0)
       continue;
+    /* idom(entry) is the entry itself, but it is also in the frontier of the blocks that reach it */
+    const int stop = b == 0 ? -1 : bb->idom;
     for (int pi = 0; pi < bb->num_preds; pi++) {
       int runner = bb->preds[pi];
       if (runner < 0 || cfg->blocks[runner].idom < 0)
         continue;
       int steps = 0;
-      while (runner != bb->idom && steps < nb) {
+      while (runner != stop && steps < nb) {
         if (last_df[runner] == b)
           break;
         last_df[runner] = b;
