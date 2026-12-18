@@ -1316,6 +1316,16 @@ instruction
   regs_allocated[13] = REG_IN_MASK | REG_OUT_MASK;
   /* fp cannot be used yet */
   regs_allocated[11] = REG_IN_MASK | REG_OUT_MASK;
+  /* r7 is the frame pointer in a function that uses one (alloca, varargs,
+   * soft-float ops, static chain): an operand allocated to it would be
+   * loaded over the frame base, and this asm's output stores and
+   * frame-relative memory operands address through [r7, #off] before the
+   * prologue's save of r7 is restored (docs/bugs/
+   * asm-r-operand-allocated-to-frame-pointer-r7.md).  need_frame_pointer
+   * is final here: the codegen pre-scan and the prologue run before inline
+   * asm is lowered, as they do for the "m" operand substitution above. */
+  if (tcc_state->need_frame_pointer)
+    regs_allocated[R_FP] = REG_IN_MASK | REG_OUT_MASK;
 
   /* allocate registers and generate corresponding asm moves */
   for (i = 0; i < nb_operands; i++)
@@ -1425,6 +1435,19 @@ instruction
           if (!is_reg_allocated(reg))
             goto reg_found;
         }
+      /* r0-r8 are all taken or reserved -- the frame pointer r7 in a
+       * frame-pointer function, the registers of live values, clobbers,
+       * earlier operands: r12 is the last general register left.  It is as
+       * safe an operand register as any other here: the load and store
+       * sequences exclude every operand register from the scratch allocator
+       * for their whole duration (load_regs / store_regs), and r12 is
+       * caller-saved, so the prologue's STMDB does not save it, as for
+       * r0-r3.  No 64-bit pair reaches it: its neighbour would be sp. */
+      if (!is_reg_allocated(R_IP))
+      {
+        reg = R_IP;
+        goto reg_found;
+      }
       goto try_next;
     reg_found_pair:
       /* the pair (reg, reg+1) is this operand's: the prolog loads both words */

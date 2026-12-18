@@ -2732,6 +2732,8 @@ TEST_FILES = [
     ("1055_asm_movw_movt_symbol_half_modifier.c", 0),
     ("1056_asm_output_store_scratch_clobbers.c", 0),
     ("1057_asm_pending_set_thumb_func_off_by_one.c", 0),
+    ("1058_asm_r_operand_frame_pointer_r7.c", 0),
+    ("1059_asm_r7_clobber_output_store_before_restore.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3222,7 +3224,8 @@ def _generate_matrix_params(test_list):
 _MATRIX_PARAMS, _MATRIX_IDS = _generate_matrix_params(TEST_FILES)
 # Features that are not written yet, each with its open report.  strict: the test
 # fails once the feature works, so the mark goes with the report.
-_UNWRITTEN = {"bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md"}
+_UNWRITTEN = {"bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md",
+              "1059_asm_r7_clobber_output_store_before_restore.c": "docs/bugs/asm-r7-clobber-output-store-before-restore.md"}
 _MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_UNWRITTEN[p[0]]))
                   if isinstance(p[0], str) and p[0] in _UNWRITTEN else p for p in _MATRIX_PARAMS]
 

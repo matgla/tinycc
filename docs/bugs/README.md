@@ -641,7 +641,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A UTF-8 BOM at the start of a source or header file is rejected](pp-utf8-bom-rejected.md) (every level)
 - [C23 digit separators (1'000'000) are rejected](pp-digit-separator-rejected.md) (every level)
 - [Inline asm: a VFP clobber is recorded as a core register; s16-s31 are not saved and s0-s15 starve the operands](asm-vfp-clobber-recorded-as-core-register.md) (every level)
-- [Inline asm gives an "r" operand r7 while r7 is the frame pointer (wild store of the output)](asm-r-operand-allocated-to-frame-pointer-r7.md) (every level)
+- [Inline asm that clobbers r7 stores its outputs through the clobbered frame pointer, before the restore](asm-r7-clobber-output-store-before-restore.md) (every level)
 
 - [A constant _Complex float division by zero or infinity folds to NaN](complex-const-div-by-zero-or-inf-folds-to-nan.md) (every level)
 - [A constant _Complex double product is rounded twice (long double, then double)](complex-const-mul-folds-with-double-rounding.md) (every level (x86-hosted cross))
