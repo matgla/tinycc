@@ -41,7 +41,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A typedef'd flexible array member's dry-run size leaks into a compound literal of that typedef inside the initializer](typedef-flex-array-size-leaks-into-compound-literal.md) (every level)
 - [__attribute__((__naked__)) is ignored; only the `naked` spelling is known](naked-attribute-underscore-spelling-ignored.md) (-O0 (the attribute is lost at every level; -O1 up happen to print right))
 - [Post-declarator mode(QI) is ignored on struct members and parameters](mode-attribute-ignored-on-member-and-parameter.md) (every level)
-- [`return x;` reads the value after the `__attribute__((cleanup))` calls ran](cleanup-attribute-runs-before-return-value-is-read.md) (every level)
 - [`return vlai;` of a `_Complex double` loses the imaginary part](vla-complex-return-loses-imaginary-part.md) (every level)
 - [int __attribute__((mode(QI))) becomes unsigned char on ARM (takes plain char's signedness)](mode-qi-int-takes-plain-char-unsignedness.md) (every level)
 - [const __typeof__(int3): the qualifier stays on the array type, the element is not const](typeof-array-qualifier-written-before-stays-on-array.md) (every level)
