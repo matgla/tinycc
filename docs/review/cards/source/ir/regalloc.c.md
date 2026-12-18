@@ -2,10 +2,10 @@
 
 ## `ra_build_intervals`
 
-- hash: bd629ff944
+- hash: d1fdd99cd1
 - status: draft
 - report: none
-- by: claude-sonnet-5-5, 2026-12-03
+- by: claude-sonnet-5-5, 2026-12-03; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Builds one linear live interval [start,end] per used VAR/TEMP/PARAM vreg (plus use weight, call/switch/asm crossing flags, caller-save eligibility, precolor and hint) for the linear-scan allocator.

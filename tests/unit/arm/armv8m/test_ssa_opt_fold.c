@@ -1330,6 +1330,25 @@ UT_TEST(test_fold_nonlval_load_imm_folds_and_resolves)
   return 0;
 }
 
+UT_TEST(test_fold_symref_add_zero_defers_when_all_uses_are_derefs)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
+  static Sym g;
+  g.v = 100;
+  g.type.t = VT_INT;
+  uint32_t sidx = tcc_ir_pool_add_symref(c.ir, &g, 0, 0);
+  IROperand sr = irop_make_symref(0, sidx, 0, I32);
+  int i_add = ssa_add_instr3(&c, TCCIR_OP_ADD, utb_temp(0, I32), sr, utb_imm(4, I32));
+  ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(1, I32), utb_lval(utb_temp(0, I32)));
+  ssa_add_instr(&c, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(1, I32));
+  fold_build_rebuild(&c);
+
+  UT_ASSERT_EQ(ssa_opt_fold(c.ctx), 0);
+  UT_ASSERT_EQ(utb_op(c.ir, i_add), TCCIR_OP_ADD);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
 /* ========================================================================
  * Suite registration
  * ======================================================================== */

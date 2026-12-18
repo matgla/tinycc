@@ -1303,6 +1303,21 @@ int ssa_opt_eval_binary(int op, int64_t v1, int64_t v2, int64_t *result, int is_
   return sccp_eval_binary(op, v1, v2, result, is_64);
 }
 
+static int sccp_apply_barrel(uint8_t bs, int64_t *v2_inout)
+{
+  uint32_t m = (uint32_t)(uint64_t)(*v2_inout);
+  unsigned amount = bs & 0x1Fu;
+  switch (bs >> 5) {
+  case 1: m <<= amount; break;
+  case 2: m = (amount == 0) ? 0u : (m >> amount); break;
+  case 3: m = (uint32_t)((int32_t)m >> (amount == 0 ? 31u : amount)); break;
+  case 4: m = amount ? ((m >> amount) | (m << (32u - amount))) : m; break;
+  default: return 0;
+  }
+  *v2_inout = (int64_t)(int32_t)m;
+  return 1;
+}
+
 static void sccp_visit_phi(SCCPState *s, IRPhiNode *phi, int block)
 {
   SCCPCell *dest_cell = sccp_cell(s, phi->dest_vreg);
@@ -1418,14 +1433,16 @@ static void sccp_visit_instr(SCCPState *s, int idx)
       goto handle_control_flow;
     }
 
-    /* A fused barrel shift is invisible in the operands: never evaluate it. */
-    if (tcc_ir_barrel_shift_at(ir, q)) {
+    /* Evaluated in evaluate_compare_condition/sccp_eval_insn when barrel_shifts[] holds the shift. */
+    uint8_t bs = tcc_ir_barrel_shift_at(ir, q);
+    int is_64 = (dest.btype == IROP_BTYPE_INT64);
+    if (bs && (is_64 || (q->op != TCCIR_OP_ADD && q->op != TCCIR_OP_SUB &&
+                          q->op != TCCIR_OP_AND && q->op != TCCIR_OP_OR &&
+                          q->op != TCCIR_OP_XOR))) {
       if (sccp_set_bottom(dest_cell))
         sccp_add_ssa(s, TCCIR_DECODE_VREG_POSITION(dest_vr));
       goto handle_control_flow;
     }
-
-    int is_64 = (dest.btype == IROP_BTYPE_INT64);
 
     if (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_STORE) {
       IROperand src = tcc_ir_op_get_src1(ir, q);
@@ -1475,7 +1492,9 @@ static void sccp_visit_instr(SCCPState *s, int idx)
 
       int64_t result;
       int changed;
-      if (sccp_eval_binary(q->op, v1, v2, &result, is_64))
+      if (bs && !sccp_apply_barrel(bs, &v2))
+        changed = sccp_set_bottom(dest_cell);
+      else if (sccp_eval_binary(q->op, v1, v2, &result, is_64))
         changed = sccp_meet(dest_cell, result);
       else
         changed = sccp_set_bottom(dest_cell);
@@ -1603,22 +1622,8 @@ handle_control_flow:
           int bs_ok = 1;
           uint8_t cbs = tcc_ir_barrel_shift_at(ir, cmp_q);
           if (cbs) {
-            if (cmp_btype == IROP_BTYPE_INT64) {
+            if (cmp_btype == IROP_BTYPE_INT64 || !sccp_apply_barrel(cbs, &v2))
               bs_ok = 0;
-            } else {
-              uint32_t m = (uint32_t)v2;
-              int amount = cbs & 0x1F;
-              switch (cbs >> 5) {
-              case 1: m = m << amount; break;
-              case 2: m = m >> amount; break;
-              case 3: m = (m >> amount) |
-                          (((m & 0x80000000u) && amount) ? ~(0xFFFFFFFFu >> amount) : 0u);
-                break;
-              case 4: m = amount ? ((m >> amount) | (m << (32 - amount))) : m; break;
-              default: bs_ok = 0; break;
-              }
-              v2 = (int64_t)(int32_t)m;
-            }
           }
           int tok = (int)tcc_ir_op_src1_imm(ir, q);
           int result = bs_ok ? evaluate_compare_condition(v1, v2, tok) : -1;
@@ -1892,6 +1897,8 @@ static int sccp_apply(SCCPState *s)
       if (svi) ssa_opt_remove_use_instr(svi, vi->def_instr);
     }
 
+    if (ir->barrel_shifts && q->orig_index >= 0 && q->orig_index < ir->barrel_shifts_len)
+      ir->barrel_shifts[q->orig_index] = 0;
     q->op = TCCIR_OP_ASSIGN;
     tcc_ir_set_src1(ir, vi->def_instr, imm);
     tcc_ir_set_src2_none(ir, vi->def_instr);
@@ -2113,14 +2120,16 @@ int ssa_opt_sccp(IRSSAOptCtx *ctx)
     int li = entry->end_idx - 1;
     while (li >= entry->start_idx && ctx->ir->compact_instructions[li].op == TCCIR_OP_NOP)
       li--;
+    int ends_with_terminator = 0;
     if (li >= entry->start_idx) {
-      IRQuadCompact *last = &ctx->ir->compact_instructions[li];
-      if (last->op != TCCIR_OP_JUMP && last->op != TCCIR_OP_JUMPIF &&
-          last->op != TCCIR_OP_IJUMP && last->op != TCCIR_OP_RETURNVALUE &&
-          last->op != TCCIR_OP_RETURNVOID && last->op != TCCIR_OP_SWITCH_TABLE) {
-        for (int si = 0; si < entry->num_succs; si++)
-          sccp_add_cfg_edge(&s, 0, entry->succs[si]);
-      }
+      int lop = ctx->ir->compact_instructions[li].op;
+      ends_with_terminator = (lop == TCCIR_OP_JUMP || lop == TCCIR_OP_JUMPIF ||
+                              lop == TCCIR_OP_IJUMP || lop == TCCIR_OP_RETURNVALUE ||
+                              lop == TCCIR_OP_RETURNVOID || lop == TCCIR_OP_SWITCH_TABLE);
+    }
+    if (!ends_with_terminator) {
+      for (int si = 0; si < entry->num_succs; si++)
+        sccp_add_cfg_edge(&s, 0, entry->succs[si]);
     }
   }
 

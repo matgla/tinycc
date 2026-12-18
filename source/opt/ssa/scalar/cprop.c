@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -439,8 +449,13 @@ static int cprop_copy_redef_scan(TCCIRState *ir, int idx, int max_use_idx,
     IRQuadCompact *kq = &ir->compact_instructions[k];
     if (kq->op == TCCIR_OP_NOP)
       continue;
-    if (ssa_op_is_call_barrier(kq->op) || ssa_op_is_asm_operand(kq->op))
+    if (ssa_op_is_asm_operand(kq->op))
       return 0;
+    if (ssa_op_is_call_barrier(kq->op)) {
+      int plain_call = (kq->op == TCCIR_OP_FUNCCALLVAL || kq->op == TCCIR_OP_FUNCCALLVOID);
+      if (!plain_call || src_addrtaken)
+        return 0;
+    }
     /* A deref/indexed store may alias an address-taken src (no alias analysis);
      * a plain slot store (is_lval=0) cannot clobber a different src. */
     if (src_addrtaken &&

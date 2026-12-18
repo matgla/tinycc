@@ -2,7 +2,7 @@
 
 ## `lcs_exec`
 
-- hash: e48e398ef2
+- hash: 84e0e80de0
 - status: draft
 - report: lcs-int-compare-after-float-compare-read-as-float.md
 - by: claude-sonnet-5-5, 2026-12-03
@@ -48,7 +48,7 @@ loop target, leave through the exit edge, or give up (action 0 makes the whole f
 
 ## `lcs_fold_region`
 
-- hash: b07713af3f
+- hash: 2212fb35f2
 - status: draft
 - report: lcs-entry-state-ignores-cycle-around-loop.md
 - by: claude-sonnet-5-5, 2026-12-03
@@ -138,7 +138,7 @@ addresses (no params, symbols, llocals, indexed or post-increment access), so bo
 
 ## `lcs_init_var_state`
 
-- hash: a18e5a6780
+- hash: 12eba59841
 - status: draft
 - report: lcs-preloop-store-through-pointer-sets-pointer-slot.md, lcs-preloop-store-to-var-keeps-old-constant.md, lcs-entry-state-ignores-switch-and-asm-goto-edges.md, lcs-entry-state-ignores-cycle-around-loop.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-15
@@ -175,7 +175,7 @@ addresses (no params, symbols, llocals, indexed or post-increment access), so bo
 
 ## `lcs_read_operand`
 
-- hash: 2789896454
+- hash: 0fdce798a9
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
@@ -216,7 +216,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_mem_get`
 
-- hash: 78c36334f7
+- hash: 79c76a751e
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -240,7 +240,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_mem_clobber_overlaps`
 
-- hash: 3846b067cb
+- hash: e425fa3004
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -264,7 +264,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_resolve_stack_addr`
 
-- hash: cba4b81f03
+- hash: 2ebb36443c
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -354,7 +354,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_set_slot`
 
-- hash: 9c4d7c1a5a
+- hash: 7f94f76782
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -378,7 +378,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_write_operand`
 
-- hash: 878fffe7f3
+- hash: 1e1ac77bac
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -400,7 +400,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_write_addr_operand`
 
-- hash: 8c533b079a
+- hash: 4e6f7a8f87
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15
@@ -534,7 +534,7 @@ FP: e4.c, c4.c: float and double constants: same
 
 ## `lcs_any_mem_used_after`
 
-- hash: 799e1b9b09
+- hash: 40baa0d367
 - status: draft
 - report: none
 - by: Antigravity, 2026-12-15

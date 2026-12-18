@@ -329,12 +329,13 @@ int try_unroll_loop_ivs(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_i
   }
 
   int table_loads = 0;
-  if (has_memory &&
-      trip_count * unroll_residual_insns(ir, body_ops, body_dests, body_src1s, body_src2s, body_count, iv->vreg,
-                                         &table_loads) >
-          UNROLL_MAX_TOTAL_MEM_INSNS)
+  int residual =
+      unroll_residual_insns(ir, body_ops, body_dests, body_src1s, body_src2s, body_count, iv->vreg, &table_loads);
+  int res_cap = table_loads ? UNROLL_MAX_TOTAL_MEM_INSNS : UNROLL_MAX_RESIDUAL_INSNS;
+  if (trip_count * residual > res_cap)
   {
-    LOG_LOOP_OPT("try_unroll_loop: residual after folding too large, giving up");
+    LOG_LOOP_OPT("try_unroll_loop: residual after folding too large (%d * %d > %d), giving up", trip_count, residual,
+                 res_cap);
     goto unroll_cleanup;
   }
 
@@ -562,7 +563,13 @@ int try_unroll_loop_ivs(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_i
 
       if (irop_get_vreg(src1) == iv->vreg)
       {
+        IROperand orig_s1 = src1;
         src1 = iv_const;
+        /* STORE_INDEXED carries the store width on src1 (same as sccp_set_instr_operands_imm). */
+        if (saved_op == TCCIR_OP_STORE_INDEXED) {
+          src1.btype = orig_s1.btype;
+          src1.is_unsigned = orig_s1.is_unsigned;
+        }
         /* `X <- Viv [LOAD]` reads the IV variable: now a constant. */
         if (saved_op == TCCIR_OP_LOAD)
           saved_op = TCCIR_OP_ASSIGN;

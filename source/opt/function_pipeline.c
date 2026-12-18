@@ -10,7 +10,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "tcc.h"
@@ -47,37 +57,61 @@
 #endif
 
 /* Restore canonical `JUMPIF cond -> exit; JUMP -> body` on loop headers whose
- * exit critical edge was inverted during SSA deconstruction and then coalesced. */
+ * exit critical edge was inverted during SSA deconstruction (possibly leaving
+ * a few exit-phi ASSIGNs between JUMPIF and JUMP -> exit) and then coalesced. */
 static void canon_loop_header_branches(TCCIRState *ir)
 {
-  const int n = ir->next_instruction_index;
   if (ir->func_has_asm_goto)
     return;
-  for (int i = 1; i + 2 < n; i++) {
+  for (int i = 1; i + 2 < ir->next_instruction_index; i++) {
+    int n = ir->next_instruction_index;
     IRQuadCompact *jq = &ir->compact_instructions[i];
-    IRQuadCompact *uq = &ir->compact_instructions[i + 1];
-    if (jq->op != TCCIR_OP_JUMPIF || uq->op != TCCIR_OP_JUMP)
+    if (jq->op != TCCIR_OP_JUMPIF)
+      continue;
+    int u = i + 1;
+    int ncopies = 0;
+    while (u < n) {
+      IRQuadCompact *cq = &ir->compact_instructions[u];
+      if (cq->op == TCCIR_OP_NOP) {
+        u++;
+        continue;
+      }
+      if (cq->op == TCCIR_OP_ASSIGN && !tcc_ir_op_dest_is_lval(ir, cq) &&
+          !tcc_ir_op_src1_is_lval(ir, cq) && ncopies < 8) {
+        ncopies++;
+        u++;
+        continue;
+      }
+      break;
+    }
+    if (u >= n)
+      continue;
+    IRQuadCompact *uq = &ir->compact_instructions[u];
+    if (uq->op != TCCIR_OP_JUMP)
       continue;
     int b = (int)tcc_ir_op_dest_imm(ir, jq);
     int e = (int)tcc_ir_op_dest_imm(ir, uq);
-    if (b <= i + 1 || b >= n || e == b)
+    if (b <= u || b >= n || e == b)
       continue;
     int cond = (int)tcc_ir_op_src1_imm(ir, jq);
     int inv = invert_condition(cond);
     if (inv < 0)
       continue;
-    /* Require a back-edge JUMP from the latch below uq back to the header
-     * block (contiguous non-JUMP chain containing i) and verify nothing jumps to uq. */
+    /* Require a back-edge JUMP from the latch below u back to the header
+     * block (contiguous non-JUMP chain containing i) and verify nothing jumps into (i, u]. */
     int has_backedge = 0;
-    int targeted = uq->is_jump_target ? 1 : 0;
+    int targeted = 0;
+    for (int k = i + 1; k <= u; k++)
+      if (ir->compact_instructions[k].is_jump_target)
+        targeted = 1;
     for (int j = 0; j < n && !targeted; j++) {
       IRQuadCompact *q = &ir->compact_instructions[j];
       if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
         continue;
       int t = (int)tcc_ir_op_dest_imm(ir, q);
-      if (t == i + 1)
+      if (t > i && t <= u)
         targeted = 1;
-      if (j > i + 1 && q->op == TCCIR_OP_JUMP && t >= 0 && t < i && t < b && j < b &&
+      if (j > u && q->op == TCCIR_OP_JUMP && t >= 0 && t < i && t < b && j < b &&
           (e <= t || e > b)) {
         int straight = 1;
         for (int k = t; k < i; k++) {
@@ -97,17 +131,172 @@ static void canon_loop_header_branches(TCCIRState *ir)
       continue;
     for (int s = 0; s < ir->num_switch_tables && !targeted; s++) {
       TCCIRSwitchTable *tbl = &ir->switch_tables[s];
-      if (tbl->default_target == i + 1)
+      if (tbl->default_target > i && tbl->default_target <= u)
         targeted = 1;
       for (int k = 0; k < tbl->num_entries && !targeted; k++)
-        if (tbl->targets[k] == i + 1)
+        if (tbl->targets[k] > i && tbl->targets[k] <= u)
           targeted = 1;
     }
     if (targeted)
       continue;
-    tcc_ir_op_set_dest(ir, jq, irop_make_imm32(-1, e, IROP_BTYPE_INT32));
-    tcc_ir_op_set_src1(ir, jq, irop_make_imm32(-1, inv, VT_INT));
-    tcc_ir_op_set_dest(ir, uq, irop_make_imm32(-1, b, IROP_BTYPE_INT32));
+    if (ncopies == 0) {
+      tcc_ir_op_set_dest(ir, jq, irop_make_imm32(-1, e, IROP_BTYPE_INT32));
+      tcc_ir_op_set_src1(ir, jq, irop_make_imm32(-1, inv, VT_INT));
+      tcc_ir_op_set_dest(ir, uq, irop_make_imm32(-1, b, IROP_BTYPE_INT32));
+    } else {
+      if (insert_instr_at(ir, i + 1, TCCIR_OP_NOP, (IROperand){0}, (IROperand){0}, (IROperand){0}) < 0)
+        return;
+      int b_new = b + 1;
+      jq = &ir->compact_instructions[i];
+      tcc_ir_op_set_dest(ir, jq, irop_make_imm32(-1, i + 2, IROP_BTYPE_INT32));
+      tcc_ir_op_set_src1(ir, jq, irop_make_imm32(-1, inv, VT_INT));
+      IRQuadCompact *jmp_body = &ir->compact_instructions[i + 1];
+      jmp_body->op = TCCIR_OP_JUMP;
+      tcc_ir_set_dest(ir, i + 1, irop_make_imm32(-1, b_new, IROP_BTYPE_INT32));
+      ir->compact_instructions[i + 2].is_jump_target = 1;
+      i = u + 1;
+    }
+  }
+
+  /* Move loop-header critical-edge exit trampolines (created when early SSA
+   * splits `JUMPIF header -> exit_join` into `JUMPIF -> [exit_copies; JUMP
+   * exit_join]` right before the latch/body) past the loop body before
+   * `final_exit`.  Without this, the trampoline sits syntactically inside
+   * `[header, backedge]`, hiding the loop exit from loop_rotate/lhd and
+   * making loop-exit reloads look like per-iteration reloads. */
+  {
+    int n = ir->next_instruction_index;
+    for (int j = 0; j < n; j++)
+      if (ir->compact_instructions[j].op == TCCIR_OP_IJUMP)
+        return;
+    for (int i = 1; i + 4 < n; i++) {
+      IRQuadCompact *jq = &ir->compact_instructions[i];
+      if (jq->op != TCCIR_OP_JUMPIF)
+        continue;
+      int u = i + 1;
+      while (u < n && ir->compact_instructions[u].op == TCCIR_OP_NOP)
+        u++;
+      if (u >= n || ir->compact_instructions[u].op != TCCIR_OP_JUMP)
+        continue;
+      int b = (int)tcc_ir_op_dest_imm(ir, jq);
+      int body = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[u]);
+      if (b <= u || b >= n)
+        continue;
+      int nops_only = 1;
+      for (int k = u + 1; k < b; k++) {
+        if (ir->compact_instructions[k].op != TCCIR_OP_NOP) {
+          nops_only = 0;
+          break;
+        }
+      }
+      if (!nops_only)
+        continue;
+      int ej = b;
+      int ncopies = 0;
+      while (ej < n) {
+        IRQuadCompact *cq = &ir->compact_instructions[ej];
+        if (cq->op == TCCIR_OP_NOP) {
+          ej++;
+          continue;
+        }
+        if (cq->op == TCCIR_OP_ASSIGN && !tcc_ir_op_dest_is_lval(ir, cq) &&
+            !tcc_ir_op_src1_is_lval(ir, cq) && ncopies < 8) {
+          ncopies++;
+          ej++;
+          continue;
+        }
+        break;
+      }
+      if (ej >= n || ir->compact_instructions[ej].op != TCCIR_OP_JUMP)
+        continue;
+      int tramp_len = ej - b + 1;
+      if (tramp_len <= 0 || tramp_len > 16)
+        continue;
+      int final_exit = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[ej]);
+      if (body <= ej || final_exit <= body || final_exit > n)
+        continue;
+      /* Require a non-fallthrough terminator just before final_exit and a
+       * loop back-edge in (ej, final_exit) targeting the header block. */
+      int last = final_exit - 1;
+      while (last > ej && ir->compact_instructions[last].op == TCCIR_OP_NOP)
+        last--;
+      if (last <= ej)
+        continue;
+      int lop = ir->compact_instructions[last].op;
+      if (lop != TCCIR_OP_JUMP && lop != TCCIR_OP_RETURNVOID &&
+          lop != TCCIR_OP_RETURNVALUE && lop != TCCIR_OP_SWITCH_TABLE &&
+          lop != TCCIR_OP_TRAP)
+        continue;
+      int has_backedge = 0;
+      int targeted = 0;
+      for (int k = i + 1; k <= ej; k++)
+        if (k != b && ir->compact_instructions[k].is_jump_target)
+          targeted = 1;
+      for (int j = 0; j < n && !targeted; j++) {
+        IRQuadCompact *q = &ir->compact_instructions[j];
+        if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+          continue;
+        int t = (int)tcc_ir_op_dest_imm(ir, q);
+        if (t > i && t <= ej && t != b)
+          targeted = 1;
+        if (j > ej && j < final_exit && q->op == TCCIR_OP_JUMP && t >= 0 && t <= i) {
+          int straight = 1;
+          for (int k = t; k < i; k++) {
+            int kop = ir->compact_instructions[k].op;
+            if (kop == TCCIR_OP_JUMP || kop == TCCIR_OP_IJUMP ||
+                kop == TCCIR_OP_RETURNVOID || kop == TCCIR_OP_RETURNVALUE ||
+                kop == TCCIR_OP_SWITCH_TABLE) {
+              straight = 0;
+              break;
+            }
+          }
+          if (straight)
+            has_backedge = 1;
+        }
+      }
+      for (int s = 0; s < ir->num_switch_tables && !targeted; s++) {
+        TCCIRSwitchTable *tbl = &ir->switch_tables[s];
+        if (tbl->default_target > i && tbl->default_target <= ej && tbl->default_target != b)
+          targeted = 1;
+        for (int k = 0; k < tbl->num_entries && !targeted; k++)
+          if (tbl->targets[k] > i && tbl->targets[k] <= ej && tbl->targets[k] != b)
+            targeted = 1;
+      }
+      if (targeted || !has_backedge)
+        continue;
+      int body_span = final_exit - 1 - ej;
+      if (body_span <= 0)
+        continue;
+      IRQuadCompact tmp[16];
+      memcpy(tmp, &ir->compact_instructions[b], (size_t)tramp_len * sizeof(IRQuadCompact));
+      memmove(&ir->compact_instructions[b], &ir->compact_instructions[ej + 1],
+              (size_t)body_span * sizeof(IRQuadCompact));
+      memcpy(&ir->compact_instructions[b + body_span], tmp, (size_t)tramp_len * sizeof(IRQuadCompact));
+      for (int j = 0; j < n; j++) {
+        IRQuadCompact *q = &ir->compact_instructions[j];
+        if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+          continue;
+        int t = (int)tcc_ir_op_dest_imm(ir, q);
+        if (t >= b && t <= ej)
+          tcc_ir_op_set_dest(ir, q, irop_make_imm32(-1, t + body_span, IROP_BTYPE_INT32));
+        else if (t > ej && t < final_exit)
+          tcc_ir_op_set_dest(ir, q, irop_make_imm32(-1, t - tramp_len, IROP_BTYPE_INT32));
+      }
+      for (int s = 0; s < ir->num_switch_tables; s++) {
+        TCCIRSwitchTable *tbl = &ir->switch_tables[s];
+        if (tbl->default_target >= b && tbl->default_target <= ej)
+          tbl->default_target += body_span;
+        else if (tbl->default_target > ej && tbl->default_target < final_exit)
+          tbl->default_target -= tramp_len;
+        for (int k = 0; k < tbl->num_entries; k++) {
+          int t = tbl->targets[k];
+          if (t >= b && t <= ej)
+            tbl->targets[k] = t + body_span;
+          else if (t > ej && t < final_exit)
+            tbl->targets[k] = t - tramp_len;
+        }
+      }
+    }
   }
 }
 
@@ -118,10 +307,6 @@ static void run_early_ssa_stage(TCCIRState *ir)
   IRCFG *cfg = NULL;
   IRSSAState *ssa = NULL;
   if (!ir || !tcc_state || TCC_OPT(tcc_state, optimize) < 1 || tcc_ir_opt_pass_disabled("ssa:early"))
-    return;
-  /* SSA deconstruction breaks clean loop IVs / header blocks for ra:loop_unroll
-   * and loop_header_dup (codegen_asm zig_rd8, wyhash, romfs_load, mem_eql). */
-  if (tcc_ir_cfg_has_cycle(ir))
     return;
   if (!tcc_ir_ssa_prepare(ir, &cfg, &ssa))
     return;
@@ -550,6 +735,7 @@ static int opt_pre_ssa_cfg_cleanup(TCCIRState *ir)
     if (!ch)
       break;
   }
+  canon_loop_header_branches(ir);
   return total;
 }
 
@@ -615,9 +801,13 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
                 ssa_opt_loop_unroll(ir));
   {
     int unrolled = ra_ch;
-    OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_unroll_midexit", TCC_OPT(tcc_state, opt_loop_unroll),
+    int mid_ch = 0;
+    OPT_FLAT_PASS(ir, mid_ch, "ssa:loop_unroll_midexit", TCC_OPT(tcc_state, opt_loop_unroll),
                   ssa_opt_loop_unroll_midexit(ir));
-    ra_ch |= unrolled;
+    if (mid_ch)
+      OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_unroll", TCC_OPT(tcc_state, opt_loop_unroll),
+                    ssa_opt_loop_unroll(ir));
+    ra_ch |= unrolled | mid_ch;
   }
   ir->unrolled_table_loads = 0;
 

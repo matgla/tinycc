@@ -1508,6 +1508,7 @@ UT11_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/memory/global_store_dse.c \
 	$(TOP)/source/opt/ssa/memory/ptr_store_dse.c \
 	$(TOP)/source/opt/ssa/memory/copy_fwd.c \
+	$(TOP)/source/opt/ssa/memory/deref_indexed.c \
 	$(TOP)/source/opt/ssa/cfg/guard_collapse.c \
 	$(TOP)/source/opt/ssa/cfg/branch.c \
 	$(TOP)/source/opt/ssa/cfg/cmp_eq.c \
@@ -1549,6 +1550,7 @@ UT11_LOCAL_SRCS := \
 	test_ssa_opt_vrp.c \
 	test_ssa_opt_cmp_offset_fold.c \
 	test_ssa_opt_load_cse.c \
+	test_ssa_opt_deref_indexed.c \
 	test_opt_volatile.c \
 	test_opt_ssa_domwalk.c \
 	test_opt_dsl_pair.c \

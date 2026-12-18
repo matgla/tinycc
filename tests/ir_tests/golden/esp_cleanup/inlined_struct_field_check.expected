@@ -1,21 +1,13 @@
-0000: StackLoc[-12] <-- #0 [STORE]
-0001: StackLoc[-8] <-- #0 [STORE]
-0002: StackLoc[-12] <-- #3 [STORE]
-0003: StackLoc[-8] <-- #5 [STORE]
-0004: StackLoc[-12] <-- #3 [STORE]
-0005: PARAM0[call_0] #0
-0006: CALL GlobalSym(#0) --> T1
-0007: CMP T1,#0
-0008: JMP to 10  if ">=S"
-0009: JMP to 5
-0010: T2 <-- Addr[StackLoc[-12]]
-0011: V0 <-- T2 [STORE]
-0012: T3 <-- V0 [ASSIGN]
-0013: T4 <-- V0 [ASSIGN]
-0014: T8 <-- #5 [ASSIGN]
-0015: T6 <-- T3***DEREF*** ADD #5
-0016: V1 <-- T6 [STORE]
-0017: JMP to 18
-0018: PARAM0[call_1] V1
-0019: CALL GlobalSym(#0) --> T7
-0020: RETURNVALUE T7
+0000: StackLoc[-8] <-- #5 [STORE]
+0001: StackLoc[-12] <-- #3 [STORE]
+0002: PARAM0[call_0] #0
+0003: CALL GlobalSym(#0) --> T1
+0004: CMP T1,#0
+0005: JMP to 7  if ">=S"
+0006: JMP to 2
+0007: T2 <-- Addr[StackLoc[-12]]
+0008: T10 <-- #5 [ASSIGN]
+0009: T6 <-- T2***DEREF*** ADD #5
+0010: PARAM0[call_1] T6
+0011: CALL GlobalSym(#0) --> T7
+0012: RETURNVALUE T7

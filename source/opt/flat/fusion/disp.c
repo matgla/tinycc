@@ -252,6 +252,7 @@ OPT_GEN_FLAT(disp, TCCIR_OP_LOAD)
      * 64-bit indexed lowering assumes alignment (LDRD/STRD), and the store
      * DSE passes must still see whether the access is volatile. */
     irop_carry_access_marks(&base_for_store, orig_dest);
+    irop_indexed_store_val(&orig_src1, orig_dest);
     ir->iroperand_pool[new_base_idx + 0] = base_for_store;
     ir->iroperand_pool[new_base_idx + 1] = orig_src1;
     ir->iroperand_pool[new_base_idx + 2] = index_imm;

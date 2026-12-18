@@ -636,6 +636,40 @@ int transform_derived_iv(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Derived
   return 3; /* Full success: init + replace + stride */
 }
 
+/* Return 1 iff `assign_idx` is a single-use copy-through TEMP (`T = iv_vr`
+ * directly before `inc_idx`: `iv_vr = T + step`) with no other uses or defs of T. */
+static int sr_is_copy_through_temp(TCCIRState *ir, int assign_idx, int inc_idx, int32_t iv_vr)
+{
+  if (assign_idx < inc_idx - 2 || assign_idx >= inc_idx || assign_idx < 0)
+    return 0;
+  IRQuadCompact *aq = &ir->compact_instructions[assign_idx];
+  IRQuadCompact *iq = &ir->compact_instructions[inc_idx];
+  if (aq->op != TCCIR_OP_ASSIGN || iq->op == TCCIR_OP_NOP)
+    return 0;
+  if (tcc_ir_op_src1_vreg(ir, aq) != iv_vr)
+    return 0;
+  int32_t tmp_vr = tcc_ir_op_dest_vreg(ir, aq);
+  if (tmp_vr < 0 || tmp_vr == iv_vr || TCCIR_DECODE_VREG_TYPE(tmp_vr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  if (!(irop_config[iq->op].has_src1 && tcc_ir_op_src1_vreg(ir, iq) == tmp_vr) &&
+      !(irop_config[iq->op].has_src2 && tcc_ir_op_src2_vreg(ir, iq) == tmp_vr))
+    return 0;
+  int n = ir->next_instruction_index;
+  for (int j = 0; j < n; j++)
+  {
+    if (j == assign_idx || j == inc_idx)
+      continue;
+    IRQuadCompact *qj = &ir->compact_instructions[j];
+    if (qj->op == TCCIR_OP_NOP)
+      continue;
+    if ((irop_config[qj->op].has_dest && tcc_ir_op_dest_vreg(ir, qj) == tmp_vr) ||
+        (irop_config[qj->op].has_src1 && tcc_ir_op_src1_vreg(ir, qj) == tmp_vr) ||
+        (irop_config[qj->op].has_src2 && tcc_ir_op_src2_vreg(ir, qj) == tmp_vr))
+      return 0;
+  }
+  return 1;
+}
+
 /* CMP iv, #imm -- or CMP iv, R with R a register limit LOOP leaves alone
  * (iv_limit_reg_invariant) -- at i, followed past NOPs/ASSIGNs (which keep
  * the flags) by a JUMPIF; its index in *jq_idx. */
@@ -857,12 +891,8 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
       continue; /* The IV increment */
 
     /* Allow the copy-through pattern: T = V just before V = T + 1 */
-    if (q->op == TCCIR_OP_ASSIGN && i >= adj_iv_def - 2 && i < adj_iv_def)
-    {
-      int32_t asrc_vr = tcc_ir_op_src1_vreg(ir, q);
-      if (asrc_vr == iv_vr)
-        continue; /* This is the copy-through temp */
-    }
+    if (sr_is_copy_through_temp(ir, i, adj_iv_def, iv_vr))
+      continue; /* This is the copy-through temp */
 
     /* Check src1 and src2 for uses of the IV */
     if (irop_config[q->op].has_src1)
@@ -1169,32 +1199,23 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
         init_q->op = TCCIR_OP_NOP;
     }
 
-    /* NOP the IV increment (in loop body, shifted by both idx_shift and end_shift) */
+    /* NOP the IV increment (in loop body, shifted by both idx_shift and end_shift).
+     * Clear any single-use copy-through temp first while inc_q still names it. */
     int adj_iv_inc = adj_iv_def + end_shift;
     if (adj_iv_inc >= 0 && adj_iv_inc < ir->next_instruction_index)
     {
+      for (int k = adj_iv_inc - 1; k >= adj_iv_inc - 2 && k >= 0; k--)
+      {
+        if (sr_is_copy_through_temp(ir, k, adj_iv_inc, iv_vr))
+        {
+          ir->compact_instructions[k].op = TCCIR_OP_NOP;
+          break;
+        }
+      }
       IRQuadCompact *inc_q = &ir->compact_instructions[adj_iv_inc];
       int32_t inc_dest_vr = tcc_ir_op_dest_vreg(ir, inc_q);
       if (inc_dest_vr == iv_vr)
         inc_q->op = TCCIR_OP_NOP;
-
-      /* Also NOP the copy-through temp (T1 = V1) that precedes V1 = T1 + 1 */
-      for (int k = adj_iv_inc - 1; k >= adj_iv_inc - 3 && k >= 0; k--)
-      {
-        IRQuadCompact *cq = &ir->compact_instructions[k];
-        if (cq->op == TCCIR_OP_NOP)
-          continue;
-        if (cq->op == TCCIR_OP_ASSIGN)
-        {
-          int32_t csrc_vr = tcc_ir_op_src1_vreg(ir, cq);
-          if (csrc_vr == iv_vr)
-          {
-            cq->op = TCCIR_OP_NOP;
-            break;
-          }
-        }
-        break; /* Stop at first non-NOP, non-matching */
-      }
     }
   }
 

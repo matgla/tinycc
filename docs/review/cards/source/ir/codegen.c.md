@@ -2256,10 +2256,10 @@ Landing on a hop that the real pass takes only in some situations (e.g. `jump_ho
 
 ## `try_reassign_scratch_conflict`
 
-- hash: 65cbbbd1ec
+- hash: fe21fb0d30
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  For a register `r` that the dry run would have to push at instruction `insn_i`, it moves the single integer vreg interval holding `r` to the lowest free callee-saved register (patching the IR interval, the LS interval, the per-instruction live map and `dirty_registers`) and returns that register, or -1 if it cannot.

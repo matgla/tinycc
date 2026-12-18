@@ -549,6 +549,7 @@ static int ir_gen_indexed_memory_fusion(IROptCtx *ctx, int i)
   IROperand scale_imm = irop_make_imm32(0, shift_amount, IROP_BTYPE_INT32);
 
   if (is_store) {
+    irop_indexed_store_val(&orig_src1, orig_dest);
     ir->iroperand_pool[new_base_idx + 0] = base_op_clean;
     ir->iroperand_pool[new_base_idx + 1] = orig_src1;
     ir->iroperand_pool[new_base_idx + 2] = index_op_clean;

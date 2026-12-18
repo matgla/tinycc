@@ -249,7 +249,7 @@ operands, STORE sources, LOAD_INDEXED) within a basic block and across a two-pre
 
 ## `sl_fwd_addr_alias`
 
-- hash: 37bacb221b
+- hash: 0a3fc195fb
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09

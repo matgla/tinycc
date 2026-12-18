@@ -1208,4 +1208,72 @@ UT_TEST(test_lcs_ssa_idempotent)
   return 0;
 }
 
+/* Parameter StackLoc address arithmetic preserves is_param and emits a
+ * residual TCCIR_OP_LEA (not ASSIGN, which arm-thumb-alu lowers as a load). */
+UT_TEST(test_lcs_ssa_param_addr_residual_uses_lea_and_is_param)
+{
+  TCCIRState *ir = utb_loop_new();
+  utb_alloc_var_intervals(ir, 4);
+
+  IROperand p0 = irop_make_stackoff(-1, 0, /*is_lval*/ 0, /*is_param*/ 1, I32);
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(0, I32), UTB_NONE);     /* 0 i=0 */
+  utb_emit(ir, TCCIR_OP_LEA, utb_var(1, I32), p0, UTB_NONE);                     /* 1 ap=&param[0] */
+  utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_var(0, I32), utb_imm(2, I32));        /* 2 header */
+  utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(8, I32), utb_imm(TOK_GE, I32), UTB_NONE); /* 3 exit=8 */
+  utb_emit(ir, TCCIR_OP_ADD, utb_var(1, I32), utb_var(1, I32), utb_imm(4, I32)); /* 4 ap+=4 */
+  utb_emit(ir, TCCIR_OP_ADD, utb_var(0, I32), utb_var(0, I32), utb_imm(1, I32)); /* 5 i++ */
+  utb_emit(ir, TCCIR_OP_JUMP, utb_imm(2, I32), UTB_NONE, UTB_NONE);              /* 6 back-edge */
+  utb_emit(ir, TCCIR_OP_NOP, UTB_NONE, UTB_NONE, UTB_NONE);                      /* 7 */
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_var(1, I32), UTB_NONE);    /* 8 read ap */
+
+  int changes = ssa_opt_loop_const_sim(ir);
+  UT_ASSERT_EQ(changes, 1);
+
+  int res_idx = -1;
+  for (int i = 2; i < ir->next_instruction_index; i++)
+  {
+    if (utb_op(ir, i) == TCCIR_OP_LEA &&
+        irop_get_vreg(utb_dest(ir, i)) == VR_VAR(1))
+    {
+      res_idx = i;
+      break;
+    }
+  }
+  UT_ASSERT(res_idx >= 0);
+  IROperand s1 = utb_src1(ir, res_idx);
+  UT_ASSERT_EQ(irop_get_tag(s1), IROP_TAG_STACKOFF);
+  UT_ASSERT_EQ(irop_get_stack_offset(s1), 8);
+  UT_ASSERT_EQ((int)s1.is_param, 1);
+  UT_ASSERT_EQ(utb_assert_wellformed(ir, 16), 0);
+
+  utb_free(ir);
+  return 0;
+}
+
+/* Non-param stack offset arithmetic must decline if stepping crosses <=0 to >0. */
+UT_TEST(test_lcs_ssa_local_addr_step_crossing_zero_declines)
+{
+  TCCIRState *ir = utb_loop_new();
+  utb_alloc_var_intervals(ir, 4);
+
+  IROperand loc = irop_make_stackoff(-1, -4, /*is_lval*/ 0, /*is_param*/ 0, I32);
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(0, I32), UTB_NONE);     /* 0 i=0 */
+  utb_emit(ir, TCCIR_OP_LEA, utb_var(1, I32), loc, UTB_NONE);                    /* 1 p=&local[-4] */
+  utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_var(0, I32), utb_imm(2, I32));        /* 2 header */
+  utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(8, I32), utb_imm(TOK_GE, I32), UTB_NONE); /* 3 exit=8 */
+  utb_emit(ir, TCCIR_OP_ADD, utb_var(1, I32), utb_var(1, I32), utb_imm(8, I32)); /* 4 p+=8 -> +4 (>0) */
+  utb_emit(ir, TCCIR_OP_ADD, utb_var(0, I32), utb_var(0, I32), utb_imm(1, I32)); /* 5 i++ */
+  utb_emit(ir, TCCIR_OP_JUMP, utb_imm(2, I32), UTB_NONE, UTB_NONE);              /* 6 back-edge */
+  utb_emit(ir, TCCIR_OP_NOP, UTB_NONE, UTB_NONE, UTB_NONE);                      /* 7 */
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_var(1, I32), UTB_NONE);    /* 8 read p */
+
+  int changes = ssa_opt_loop_const_sim(ir);
+  UT_ASSERT_EQ(changes, 0);
+  UT_ASSERT_EQ(utb_op(ir, 2), TCCIR_OP_CMP);
+  UT_ASSERT_EQ(utb_op(ir, 6), TCCIR_OP_JUMP);
+
+  utb_free(ir);
+  return 0;
+}
+
 UT_COVERS("loop_const_sim");

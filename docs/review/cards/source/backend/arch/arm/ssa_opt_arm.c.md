@@ -2,7 +2,7 @@
 
 ## `ssa_gen_arm_fuse_shl_add_to_store_indexed`
 
-- hash: 2df803b81e
+- hash: 2b86705fc7
 - status: draft
 - report: none
 - by: claude-sonnet-5-5, 2026-12-03
@@ -498,10 +498,10 @@ Attacked, no rewrite reached: `out/s1_phidef.c` (9), `out/q4_baseparam.c` and `o
 
 ## `ssa_gen_arm_fuse_load_through_add_reg`
 
-- hash: dffa79da9a
+- hash: 7d47d80d9d
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.** Rewrites `dest = *t` (LOAD), where `t = a + b` of two registers, into `dest = LOAD_INDEXED a, b, #0`.

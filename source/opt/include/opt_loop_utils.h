@@ -20,6 +20,9 @@
 #define UNROLL_MAX_TOTAL_INSNS 128
 /* A body that loads or stores is capped by what survives constant folding of
  * the unrolled copies (unroll_residual_insns), and by a raw ceiling. */
+/* Loops whose unrolled copies do not fold away (residual > 0 without const
+ * table reads) are capped tighter once early SSA shrinks raw bodies. */
+#define UNROLL_MAX_RESIDUAL_INSNS 48
 #define UNROLL_MAX_TOTAL_MEM_INSNS 96
 #define UNROLL_MAX_RAW_MEM_INSNS 256
 /* A loop nested in another (IRLoop.depth > 1) unrolls only when this small. */

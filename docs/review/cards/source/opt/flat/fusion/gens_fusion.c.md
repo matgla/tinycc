@@ -62,7 +62,7 @@
 
 ## `ir_gen_indexed_memory_fusion`
 
-- hash: c92fa682d8
+- hash: 6b4d379678
 - status: draft
 - report: none
 - by: GLM-5.4 (low), 2026-12-04

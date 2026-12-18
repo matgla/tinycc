@@ -2,10 +2,10 @@
 
 ## `ra_coalesce_graph`
 
-- hash: d8aff173c3
+- hash: f5151e36de
 - status: draft
 - report: none
-- by: claude-sonnet-5-5, 2026-12-03
+- by: claude-sonnet-5-5, 2026-12-03; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Builds a per-def interference graph over the vregs that are copy-related (ASSIGN `d <- s`, and `d <- s +/- imm`

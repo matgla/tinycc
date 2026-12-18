@@ -187,6 +187,8 @@ OPT_GEN_SSA(reassoc_symref_def, 0) {
                                         : (int64_t)(int32_t)src2.u.imm32);
   if (na != (int32_t)na)
     return 0;
+  if (ssa_opt_symref_defer_to_indexed_deref(ctx, q, sr, na))
+    return 0;
   uint32_t nidx = tcc_ir_pool_add_symref(ir, sr->sym, (int32_t)na, sr->flags);
   IROperand nsrc = irop_make_symref(-1, nidx, 0,
                                     irop_get_btype(psrc1));

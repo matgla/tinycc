@@ -2,10 +2,10 @@
 
 ## `try_eliminate_iv_counter`
 
-- hash: 85bf0f7f58
+- hash: 5023d2f614
 - status: draft
 - report: ivsr-register-limit-early-exit.md
-- by: Claude Opus 5.5, 2026-12-02
+- by: Claude Opus 5.5, 2026-12-02; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  The loop's limit test on the counter may become a test of the derived pointer against `base + limit * size`.

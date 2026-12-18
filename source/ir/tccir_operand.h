@@ -308,6 +308,16 @@ static inline int irop_indexed_load_dest(IROperand *dest, IROperand deref)
   return 1;
 }
 
+/* STORE_INDEXED reads the store width from its value operand (`src1`),
+ * whereas TCCIR_OP_STORE carries it on `dest` (`deref`). Propagate `dest`'s
+ * integer width so a widened value copy (after cprop) never widens the store. */
+static inline void irop_indexed_store_val(IROperand *val, IROperand store_dest)
+{
+  int db = store_dest.btype;
+  if (db == IROP_BTYPE_INT8 || db == IROP_BTYPE_INT16 || db == IROP_BTYPE_INT32)
+    val->btype = db;
+}
+
 /* ============================================================================
  * Pool entry types - separate arrays for cache efficiency
  * ============================================================================

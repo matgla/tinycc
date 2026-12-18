@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* ssa:loop_bottom_test — the second half of loop rotation, for the one shape
@@ -783,6 +793,35 @@ static void lhd_rename_src(const LhdRename *r, IROperand *op)
     }
 }
 
+static int lhd_out_of_span_arm_has_call(TCCIRState *ir, int start, int hi, int be)
+{
+  int n = ir->next_instruction_index;
+  int returns_to_loop = 0, has_call = 0;
+  for (int p = start, steps = 0; p >= 0 && p < n && steps < 64; p++, steps++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[p];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID)
+      has_call = 1;
+    else if (q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID ||
+             q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
+      break;
+    else if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
+    {
+      int dest = (int)tcc_ir_op_dest_imm(ir, q);
+      if (dest >= hi && dest <= be)
+      {
+        returns_to_loop = 1;
+        break;
+      }
+      if (q->op == TCCIR_OP_JUMP)
+        break;
+    }
+  }
+  return returns_to_loop && has_call;
+}
+
 static int lhd_try_backedge(TCCIRState *ir, int be)
 {
   int n = ir->next_instruction_index;
@@ -885,7 +924,7 @@ static int lhd_try_backedge(TCCIRState *ir, int be)
    * too (bench_indirect_calls, +8%). */
   {
     const int exit_land = lbt_skip_nops(ir, exit_target);
-    int body_branches = 0, second_exit = 0;
+    int body_branches = 0, second_exit = 0, outer_back = 0;
     for (int k = hi; k < be; k++)
     {
       const IRQuadCompact *q = &ir->compact_instructions[k];
@@ -897,10 +936,19 @@ static int lhd_try_backedge(TCCIRState *ir, int be)
         continue;
       body_branches++;
       const int t = (int)tcc_ir_op_dest_imm(ir, q);
+      if (t >= 0 && t < hi)
+        outer_back = 1;
       if (t < 0 || ((t < hi || t > be) && lbt_skip_nops(ir, t) != exit_land))
+      {
+        if (t > be && lhd_out_of_span_arm_has_call(ir, lbt_skip_nops(ir, t), hi, be))
+          return 0;
         second_exit = 1;
+      }
     }
-    if (ncost == 0 && (!body_branches || second_exit))
+    /* Allow a single-branch early-exit scan (`while (i < n) { if (hit) found; i++; }`,
+     * such as find_zero/name_len), while rejecting multi-branch/outer-exit loops
+     * like binary_search. */
+    if (ncost == 0 && (!body_branches || (second_exit && (body_branches > 1 || outer_back))))
       return 0;
   }
 

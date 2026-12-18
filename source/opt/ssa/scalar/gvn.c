@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -567,6 +577,39 @@ static int gvn_pure_call_args_unchanged(IRSSAOptCtx *ctx, int from, int to,
   return 1;
 }
 
+/* Reuse `prev_vr` for redundant call `call_idx` (returning `old_vr`, or <0 for void).
+ * Direct replacement cannot run when a consumer carries a barrel-shift sidecar
+ * (`ssa_opt_can_replace_all_uses`), so fall back to `old_vr <- prev_vr [ASSIGN]`,
+ * keeping the consumer's vreg identity intact. */
+static int gvn_reuse_call_result(IRSSAOptCtx *ctx, int call_idx, int32_t old_vr, int32_t prev_vr)
+{
+  TCCIRState *ir = ctx->ir;
+  IRQuadCompact *q = &ir->compact_instructions[call_idx];
+  if (old_vr >= 0) {
+    if (ssa_opt_can_replace_all_uses(ctx, old_vr)) {
+      if (!ssa_opt_replace_all_uses(ctx, old_vr, prev_vr))
+        return 0;
+    } else {
+      IROperand new_src = tcc_ir_op_get_dest(ir, q);
+      irop_set_word(new_src, prev_vr);
+      new_src.tag = IROP_TAG_VREG;
+      new_src.is_lval = 0;
+      new_src.u.imm32 = 0;
+      IRSSAVregInfo *rvi = ssa_opt_vinfo(ctx, prev_vr);
+      if (rvi)
+        ssa_opt_add_use_instr(rvi, call_idx);
+      q->op = TCCIR_OP_ASSIGN;
+      tcc_ir_set_src1(ir, call_idx, new_src);
+      tcc_ir_set_src2_none(ir, call_idx);
+      ir_opt_nop_call_params(ir, call_idx);
+      return 1;
+    }
+  }
+  ir_opt_nop_call_params(ir, call_idx);
+  ssa_opt_nop_instr(ctx, call_idx);
+  return 1;
+}
+
 static int gvn_try_pure_call(IRSSAOptCtx *ctx, GVNEntry **table, int i)
 {
   TCCIRState *ir = ctx->ir;
@@ -646,15 +689,8 @@ static int gvn_try_pure_call(IRSSAOptCtx *ctx, GVNEntry **table, int i)
       !gvn_pure_call_args_unchanged(ctx, existing->def_idx, i, args, nargs))
     existing = NULL;
 
-  if (existing && existing->result_vr >= 0 && existing->result_vr != dest_vr &&
-      ssa_opt_can_replace_all_uses(ctx, dest_vr)) {
-    if (ssa_opt_replace_all_uses(ctx, dest_vr, existing->result_vr)) {
-      ir_opt_nop_call_params(ir, i);
-      ssa_opt_nop_instr(ctx, i);
-      return 1;
-    }
-    return 0;
-  }
+  if (existing && existing->result_vr >= 0 && existing->result_vr != dest_vr)
+    return gvn_reuse_call_result(ctx, i, dest_vr, existing->result_vr);
 
   GVNEntry *e = gvn_alloc_entry();
   if (!e)
@@ -1606,15 +1642,7 @@ static int pcse_match(IRSSAOptCtx *ctx, int k, int i, int argc, const IROperand 
       return 0;
   }
 
-  if (d2 >= 0)
-  {
-    if (!ssa_opt_can_replace_all_uses(ctx, d2))
-      return 0;
-    ssa_opt_replace_all_uses(ctx, d2, d1);
-  }
-  ir_opt_nop_call_params(ir, i);
-  ssa_opt_nop_instr(ctx, i);
-  return 1;
+  return gvn_reuse_call_result(ctx, i, d2, d1);
 }
 
 static int pcse_prev(TCCIRState *ir, int i)

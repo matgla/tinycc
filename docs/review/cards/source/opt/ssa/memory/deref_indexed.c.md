@@ -1,6 +1,6 @@
 ## `di_try`
 
-- hash: 6039c9fb32
+- hash: e1663d7b49
 - status: draft
 - report: deref-indexed-load-moves-above-local-write.md, deref-indexed-loop-index-changed-after-add.md, deref-indexed-index-parameter-written-through-pointer.md, deref-indexed-takes-dereferenced-constant-for-offset.md
 - by: claude-sonnet-5-5, 2026-12-03
@@ -213,7 +213,7 @@ the programs of reports 2 and 3 are right there, IR not read. The ARM emitter's 
 
 ## `ssa_opt_deref_indexed`
 
-- hash: be76e97b03
+- hash: ca00501dfd
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09

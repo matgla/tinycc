@@ -2,7 +2,7 @@
 
 ## `tcc_ir_opt_add_reassoc`
 
-- hash: 963ef20784
+- hash: aff9e5358f
 - status: draft
 - report: none
 - by: claude-sonnet-5-5, 2026-12-03

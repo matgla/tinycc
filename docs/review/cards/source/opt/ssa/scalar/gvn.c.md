@@ -41,10 +41,10 @@ Address-taken VAR `v` with `*gp = 100` between: out/c1.c g, same.
 
 ## `gvn_try_pure_call`
 
-- hash: e8f555c97b
+- hash: cf41637ce4
 - status: draft
 - report: none
-- by: MiniMax-M4, 2026-12-03
+- by: MiniMax-M4, 2026-12-03; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  For a call to a "pure" runtime helper it looks for an earlier call of the same helper with the same
@@ -716,10 +716,10 @@ SETIF into `dest = earlier result`; otherwise it records the pair. Returns 1 whe
 
 ## `pcse_match`
 
-- hash: a43254c1de
+- hash: 9a19ef9aa0
 - status: draft
 - report: pure-call-cse-ignores-barrel-shift-in-add-sub.md, pure-call-cse-vreg-unchanged-misses-back-edge-write.md, pure-call-cse-ignores-direct-write-to-addrtaken-local.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  If call `i` repeats the pure call `k` with equal arguments and unchanged memory, it deletes call `i` and its parameters and replaces its result with `k`'s.

@@ -2,10 +2,10 @@
 
 ## `tcc_ir_barrel_shift_fusion`
 
-- hash: aba8fb1e89
+- hash: bf769c38f1
 - status: draft
 - report: none
-- by: MiniMax-M4 (high), 2026-12-04
+- by: MiniMax-M4 (high), 2026-12-04; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  It returns nothing: for every ADD/SUB/AND/OR/XOR/CMP it replaces an operand that is the single-use

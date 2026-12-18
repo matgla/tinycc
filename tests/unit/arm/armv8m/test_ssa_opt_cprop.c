@@ -1007,6 +1007,31 @@ UT_TEST(test_cprop_load_redundant_addrtaken_def_lval_src_no_fold)
   return 0;
 }
 
+UT_TEST(test_cprop_copy_fwd_across_call_for_non_addrtaken_param)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
+  c.ir->parameters_live_intervals_size = 2;
+  c.ir->parameters_live_intervals = tcc_mallocz(2 * sizeof(IRLiveInterval));
+  c.ir->parameters_live_intervals[0].addrtaken = 0;
+
+  /* t0 = P0 [ASSIGN]; FUNCCALLVOID; t1 = t0 ADD #1 -> t0 forwards across call */
+  ssa_add_instr(&c, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_param(0, I32));
+  ssa_add_instr(&c, TCCIR_OP_FUNCCALLVOID, UTB_NONE, UTB_NONE);
+  int add_i = ssa_add_instr3(&c, TCCIR_OP_ADD, utb_temp(1, I32),
+                             utb_temp(0, I32), utb_imm(1, I32));
+
+  ssa_ctx_build_cfg(&c);
+  ssa_ctx_build_ssa_plain(&c);
+  ssa_ctx_rebuild(&c);
+
+  int changed = ssa_opt_cprop(c.ctx);
+  UT_ASSERT(changed > 0);
+  UT_ASSERT_EQ(irop_get_vreg(utb_src1(c.ir, add_i)), irop_get_vreg(utb_param(0, I32)));
+
+  ssa_ctx_free(&c);
+  return 0;
+}
+
 /* ========================================================================
  * Suite registration
  * ======================================================================== */

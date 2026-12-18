@@ -58,10 +58,10 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 ## `mx_unroll`
 
-- hash: 05554384f9
+- hash: 209bb3ee7a
 - status: draft
 - report: mx-narrow-forward-ignores-write-to-addrtaken-param.md, mx-entry-state-ignores-computed-goto-label.md, mx-entry-ignores-asm-goto-to-header.md
-- by: Claude Sonnet 5.5 (high), 2026-12-04
+- by: Claude Sonnet 5.5 (high), 2026-12-04; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  For a single-header loop with no calls whose every branch is decided by constants known above it, replaces the loop by N (2..16) renamed copies of its body without the back edge, after forwarding narrow inlined-parameter STOREs and turning known indexes into immediates.
@@ -650,10 +650,10 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 ## `late_unroll_candidate`
 
-- hash: 54e663ec00
+- hash: 7fae19ce88
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Fully unrolls (through try_unroll_loop_ivs) a top-tested, straight-line, store-free table-reading loop of an
@@ -708,12 +708,12 @@ unrollers take the loops); g.c `unclean` (left shift of a negative value, the pr
 - Line 429 ran only in some programs; 409, 412, 421, 446, 452, 458, 463 (several refusals) never ran.
 - A weak const table overridden from another unit (12) cannot be tested by the one-file judge.
 
-## `mx_walk`
+## `mx_walk_ex`
 
-- hash: 53dd8ebbdb
+- hash: 6e0a9a7077
 - status: draft
 - report: mx-walk-takes-volatile-entry-constant.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08; refreshed 2026-12-18
 - kind: rewrites
 
 **Says.**  Returns the trip count of [start..end] simulated from the entry constants (0 = undecidable); with `rewrite`, turns known indexes of LOAD/STORE_INDEXED and ADD/SUB src2 in the unrolled copies into immediates.

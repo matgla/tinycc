@@ -2,10 +2,10 @@
 
 ## `ra_linear_scan`
 
-- hash: 6a0e0bef70
+- hash: 514f7fcaf3
 - status: draft
 - report: ret-share-owner-evicted.md, hardfloat-prolog-double-param-clobbered.md, deferred-param-loop-phi-coalesce.md, loop-phi-coalesce-exit-block-reads-old-value.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13
+- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-13; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Gives each interval a register (or pair) or a spill slot so that two values live at once never share a

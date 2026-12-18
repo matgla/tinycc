@@ -2042,7 +2042,7 @@ static void tcc_ir_codegen_backpatch_jumps(TCCIRState *ir, uint32_t *ir_to_code_
  * could be made (e.g. all callee-saved registers occupied over the vreg's
  * live range, or the interval is complex / 64-bit / float).
  */
-static int try_reassign_scratch_conflict(TCCIRState *ir, int r, int insn_i)
+static int try_reassign_scratch_conflict(TCCIRState *ir, int r, int insn_i, uint32_t *dry_insn_save_info)
 {
   LSLiveIntervalState *ls = &ir->ls;
 
@@ -2136,17 +2136,41 @@ static int try_reassign_scratch_conflict(TCCIRState *ir, int r, int insn_i)
    *    and tcc_ls_find_free_scratch_reg). */
   ls_iv->r0 = (int16_t)new_r;
 
-  /* 3. Patch live_regs_by_instruction for the interval's full range.
-   * r's bit may be shared with another interval that move-coalescing put on
-   * the same register (in-place two-address ops) — only clear positions
-   * where no other claimant is still live. */
+  /* 3. Patch live_regs_by_instruction (and dry_insn_save_info's operand
+   * exclusion mask where this vreg itself was the operand) for the interval's
+   * full range.  r's bit may be shared with another interval that move-
+   * coalescing put on the same register — only clear positions where no other
+   * claimant is still live. */
   if (ls->live_regs_by_instruction)
   {
+    const int32_t moved_vr = (int32_t)ls_iv->vreg;
     for (int j = (int)ls_iv->start; j <= (int)ls_iv->end && j < ls->live_regs_by_instruction_size; j++)
     {
-      if (!tcc_ls_reg_held_by_other(ls, r, j, ls_iv))
+      int cleared = !tcc_ls_reg_held_by_other(ls, r, j, ls_iv);
+      if (cleared)
         ls->live_regs_by_instruction[j] &= ~(1u << r);
       ls->live_regs_by_instruction[j] |= (1u << new_r);
+      if (cleared && dry_insn_save_info && (dry_insn_save_info[j] & (1u << r)) &&
+          j >= 0 && j < ir->next_instruction_index)
+      {
+        const IRQuadCompact *jq = &ir->compact_instructions[j];
+        int jop = jq->op;
+        if (jop != TCCIR_OP_NOP &&
+            !ir_op_has(jop, IR_HZ_CALL | IR_HZ_RETURN | IR_HZ_ASM | IR_HZ_NONLOCAL) &&
+            jop != TCCIR_OP_BLOCK_COPY && jop != TCCIR_OP_DIV && jop != TCCIR_OP_UDIV &&
+            jop != TCCIR_OP_IMOD && jop != TCCIR_OP_UMOD && jop != TCCIR_OP_PDIV)
+        {
+          int is_64 = (irop_config[jop].has_dest && irop_is_64bit(tcc_ir_op_get_dest(ir, jq))) ||
+                      (irop_config[jop].has_src1 && irop_is_64bit(tcc_ir_op_get_src1(ir, jq))) ||
+                      (irop_config[jop].has_src2 && irop_is_64bit(tcc_ir_op_get_src2(ir, jq)));
+          int uses_vr = (irop_config[jop].has_dest && tcc_ir_op_dest_vreg(ir, jq) == moved_vr) ||
+                        (irop_config[jop].has_src1 && tcc_ir_op_src1_vreg(ir, jq) == moved_vr) ||
+                        (irop_config[jop].has_src2 && tcc_ir_op_src2_vreg(ir, jq) == moved_vr) ||
+                        (jop == TCCIR_OP_MLA && tcc_ir_op_accum_vreg(ir, jq) == moved_vr);
+          if (!is_64 && uses_vr)
+            dry_insn_save_info[j] = (dry_insn_save_info[j] & ~(1u << r)) | (1u << new_r);
+        }
+      }
     }
   }
 
@@ -7608,7 +7632,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
           {
             int r = (int)__builtin_ctz(saves);
             saves = (uint16_t)(saves & (saves - 1u));
-            int new_r = try_reassign_scratch_conflict(ir, r, i);
+            int new_r = try_reassign_scratch_conflict(ir, r, i, dry_insn_save_info);
             if (new_r >= 0)
             {
               any_fixup = 1;
@@ -7643,7 +7667,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
                   {
                     if (ar == r)
                       continue;
-                    if (try_reassign_scratch_conflict(ir, ar, i) >= 0)
+                    if (try_reassign_scratch_conflict(ir, ar, i, dry_insn_save_info) >= 0)
                     {
                       any_fixup = 1;
                       alt_fixed = 1;

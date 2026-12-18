@@ -1260,6 +1260,26 @@ UT_TEST(test_barrel_shift_fusion_shared_address_control_flow_kept)
   return 0;
 }
 
+/* (x << a) >> b pairs belong to tcc_ir_opt_shift_pair_to_ubfx (UBFX) when
+ * single-use, so barrel_shift_fusion leaves SHL un-fused into SHR. */
+UT_TEST(test_barrel_shift_leaves_shift_pair_for_ubfx)
+{
+  TCCIRState *ir = utb_fusion_new(3);
+  int shl = utb_emit(ir, TCCIR_OP_SHL, utb_temp(1, I32), utb_temp(0, I32), utb_imm(3, I32));
+  int shr = utb_emit(ir, TCCIR_OP_SHR, utb_temp(2, I32), utb_temp(1, I32), utb_imm(8, I32));
+
+  tcc_ir_barrel_shift_fusion(ir);
+
+  UT_ASSERT_EQ(utb_op(ir, shl), TCCIR_OP_SHL);
+  UT_ASSERT_EQ(utb_op(ir, shr), TCCIR_OP_SHR);
+  if (ir->barrel_shifts) {
+    UT_ASSERT_EQ(ir->barrel_shifts[shr], 0);
+    tcc_free(ir->barrel_shifts);
+  }
+  utb_free(ir);
+  return 0;
+}
+
 /* ================================================================== shift_pair_to_ubfx */
 
 /* POSITIVE: `(x << 4) >> 10` (a=4 <= b=10, both in [1,31], SHL single-use,
@@ -1668,6 +1688,54 @@ UT_TEST(test_disp_fusion_shared_non_deref_use_kept)
   UT_ASSERT_EQ(utb_op(ir, l1), TCCIR_OP_ASSIGN);
 
   tcc_state->opt_disp_fusion = 0;
+  utb_free(ir);
+  return 0;
+}
+
+UT_TEST(test_disp_fusion_narrow_store_preserves_int8_width)
+{
+  TCCIRState *ir = utb_gens_new(3);
+  tcc_state->opt_disp_fusion = 1;
+
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(1000, I32), UTB_NONE);
+  int add = utb_emit(ir, TCCIR_OP_ADD, utb_temp(1, I32), utb_temp(0, I32), utb_imm(4, I32));
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(2, I32), utb_imm(0x123, I32), UTB_NONE);
+  int st = utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(1, IROP_BTYPE_INT8), utb_temp(2, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);
+
+  int changes = run_ctx_pass(ir, tcc_ir_opt_gens_disp_ex);
+
+  UT_ASSERT_EQ(changes, 1);
+  UT_ASSERT_EQ(utb_op(ir, add), TCCIR_OP_NOP);
+  UT_ASSERT_EQ(utb_op(ir, st), TCCIR_OP_STORE_INDEXED);
+  UT_ASSERT_EQ(irop_get_btype(utb_src1(ir, st)), IROP_BTYPE_INT8);
+
+  tcc_state->opt_disp_fusion = 0;
+  utb_free(ir);
+  return 0;
+}
+
+int tcc_ir_opt_add_reassoc(TCCIRState *ir);
+
+UT_TEST(test_add_reassoc_symref_add_zero_defers_when_all_uses_are_derefs)
+{
+  TCCIRState *ir = utb_gens_new(3);
+  static Sym g;
+  g.v = 100;
+  g.type.t = VT_INT;
+  uint32_t sidx = tcc_ir_pool_add_symref(ir, &g, 0, 0);
+  IROperand sr = irop_make_symref(0, sidx, 0, I32);
+
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), sr, UTB_NONE);
+  int i_add = utb_emit(ir, TCCIR_OP_ADD, utb_temp(1, I32), utb_temp(0, I32), utb_imm(4, I32));
+  utb_emit(ir, TCCIR_OP_LOAD, utb_temp(2, I32), utb_deref_temp(1, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(2, I32), UTB_NONE);
+
+  int changes = tcc_ir_opt_add_reassoc(ir);
+
+  UT_ASSERT_EQ(changes, 0);
+  UT_ASSERT_EQ(utb_op(ir, i_add), TCCIR_OP_ADD);
+
   utb_free(ir);
   return 0;
 }

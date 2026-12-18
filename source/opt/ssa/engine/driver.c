@@ -316,7 +316,7 @@ static const SsaPass ssa_passes[] = {
   P(cmp_offset_fold, SG_CONST_PROP, SM_BOTH | SM_EARLY, "ssa:cmp_offset_fold", ssa_opt_cmp_offset_fold),
   P(reassoc, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:reassoc", ssa_opt_reassoc),
   P(strength, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:strength", ssa_opt_strength),
-  P(narrow, SG_ALWAYS, SM_BOTH, "ssa:narrow", ssa_opt_narrow),
+  P(narrow, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:narrow", ssa_opt_narrow),
   P(gvn, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:gvn", ssa_opt_gvn),
   P(dup_diamond, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:dup_diamond", ssa_opt_dup_diamond),
   P(pure_call_cse, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:pure_call_cse", ssa_opt_pure_call_cse),
@@ -376,7 +376,7 @@ int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx)
 {
   int total = 0;
   int iteration = 0;
-  const int max_iterations = 5;
+  const int max_iterations = 7;
   const int has_promotable = (ctx->ssa && ctx->ssa->is_promotable != NULL);
   int changes;
   SsaRun r = {1, {0}};

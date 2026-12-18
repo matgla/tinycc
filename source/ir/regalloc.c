@@ -293,6 +293,49 @@ void ra_build_intervals(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
           int header = cost_cfg->instr_to_block[lp->header_idx];
           latch = cost_cfg->instr_to_block[lp->end_idx];
           discount = tcc_ir_cfg_dominates(cost_cfg, header, latch);
+          /* A backward jump whose target does not dominate it may be an
+           * out-of-line cold arm rejoining an earlier latch (e.g. cold
+           * `if` arm laid out after the loop latch and jumping back to it)
+           * rather than a nested loop of its own.  Keep the loop only if
+           * `latch` is reachable from `header` within [start_idx, body_end]. */
+          if (!discount && header >= 0 && latch >= 0 && header != latch &&
+              lp->num_body_instrs > 0 && cost_cfg->num_blocks > 0) {
+            int body_end = lp->body_instrs[lp->num_body_instrs - 1];
+            int nb = cost_cfg->num_blocks;
+            uint8_t stk_vis[64];
+            uint8_t *vis = nb <= (int)sizeof(stk_vis)
+                             ? (memset(stk_vis, 0, (size_t)nb), stk_vis)
+                             : tcc_mallocz((size_t)nb);
+            int stk_q[64];
+            int *q = nb <= 64 ? stk_q : tcc_malloc(sizeof(int) * (size_t)nb);
+            int qh = 0, qt = 0, reached = 0;
+            vis[header] = 1;
+            q[qt++] = header;
+            while (qh < qt && !reached) {
+              int b = q[qh++];
+              const IRBasicBlock *blk = &cost_cfg->blocks[b];
+              for (int sx = 0; sx < blk->num_succs; sx++) {
+                int sb = blk->succs[sx];
+                if (sb < 0 || sb >= nb || vis[sb])
+                  continue;
+                int bs = cost_cfg->blocks[sb].start_idx;
+                if (bs < lp->start_idx || bs > body_end)
+                  continue;
+                if (sb == latch) {
+                  reached = 1;
+                  break;
+                }
+                vis[sb] = 1;
+                q[qt++] = sb;
+              }
+            }
+            if (q != stk_q)
+              tcc_free(q);
+            if (vis != stk_vis)
+              tcc_free(vis);
+            if (!reached)
+              continue;
+          }
         }
         for (int bi = 0; bi < lp->num_body_instrs; bi++) {
           int idx = lp->body_instrs[bi];

@@ -394,8 +394,10 @@ OPT_GEN_SSA(fold_symref_addend, -1) {
   IRPoolSymref *sr = irop_get_symref_ex(ir, src1);
   if (!sr || !sr->sym)
     return 0;
-  int32_t na = (q->op == TCCIR_OP_ADD) ? sr->addend + off : sr->addend - off;
-  uint32_t nidx = tcc_ir_pool_add_symref(ir, sr->sym, na, sr->flags);
+  int64_t na = (q->op == TCCIR_OP_ADD) ? (int64_t)sr->addend + off : (int64_t)sr->addend - off;
+  if (na != (int32_t)na || ssa_opt_symref_defer_to_indexed_deref(ctx, q, sr, na))
+    return 0;
+  uint32_t nidx = tcc_ir_pool_add_symref(ir, sr->sym, (int32_t)na, sr->flags);
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1(irop_make_symref(0, nidx, 0, irop_get_btype(src1))));
 }
 

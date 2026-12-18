@@ -208,6 +208,8 @@ int ssa_opt_tmp_block_const(IRSSAOptCtx *ctx)
               if (vi2)
                 ssa_opt_remove_use_instr(vi2, i);
             }
+            if (ir->barrel_shifts && q->orig_index >= 0 && q->orig_index < ir->barrel_shifts_len)
+              ir->barrel_shifts[q->orig_index] = 0;
             q->op = TCCIR_OP_ASSIGN;
             tcc_ir_set_src1(ir, i, irop_make_imm32(0, (int32_t)res, IROP_BTYPE_INT32));
             tcc_ir_set_src2_none(ir, i);

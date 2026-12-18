@@ -1686,25 +1686,39 @@ static void fph_exec_check(TCCIRState *ir, IRLoop *loop, FPHLoc *locs, int nlocs
   }
   if (hb >= 0)
   {
-    /* The fall-through into the header is the only edge from outside. */
-    int pb = cfg->instr_to_block[loop->header_idx - 1];
-    int falls = 0;
-    for (int si = 0; si < cfg->blocks[pb].num_succs; si++)
-      if (cfg->blocks[pb].succs[si] == hb)
-        falls = 1;
-    IRQuadCompact *pq = &ir->compact_instructions[loop->header_idx - 1];
-    /* A branch at the header's own index would be renumbered past the loads. */
-    if (!falls || pq->op == TCCIR_OP_JUMP ||
-        (pq->op == TCCIR_OP_JUMPIF && (int)tcc_ir_op_dest_imm(ir, pq) == loop->header_idx))
-      hb = -1;
-    for (int pi = 0; hb >= 0 && pi < cfg->blocks[hb].num_preds; pi++)
+    if (loop->header_idx == 0)
     {
-      int p = cfg->blocks[hb].preds[pi];
-      if (p != pb && !tcc_ir_cfg_dominates(cfg, hb, p))
+      /* Function entry falls straight into block 0; any predecessor of the
+       * header must be an internal back-edge dominated by hb. */
+      for (int pi = 0; hb >= 0 && pi < cfg->blocks[hb].num_preds; pi++)
+      {
+        int p = cfg->blocks[hb].preds[pi];
+        if (!tcc_ir_cfg_dominates(cfg, hb, p))
+          hb = -1;
+      }
+    }
+    else
+    {
+      /* The fall-through into the header is the only edge from outside. */
+      int pb = cfg->instr_to_block[loop->header_idx - 1];
+      int falls = 0;
+      for (int si = 0; si < cfg->blocks[pb].num_succs; si++)
+        if (cfg->blocks[pb].succs[si] == hb)
+          falls = 1;
+      IRQuadCompact *pq = &ir->compact_instructions[loop->header_idx - 1];
+      /* A branch at the header's own index would be renumbered past the loads. */
+      if (!falls || pq->op == TCCIR_OP_JUMP ||
+          (pq->op == TCCIR_OP_JUMPIF && (int)tcc_ir_op_dest_imm(ir, pq) == loop->header_idx))
+        hb = -1;
+      for (int pi = 0; hb >= 0 && pi < cfg->blocks[hb].num_preds; pi++)
+      {
+        int p = cfg->blocks[hb].preds[pi];
+        if (p != pb && !tcc_ir_cfg_dominates(cfg, hb, p))
+          hb = -1;
+      }
+      if (hb >= 0 && tcc_ir_cfg_dominates(cfg, hb, pb))
         hb = -1;
     }
-    if (hb >= 0 && tcc_ir_cfg_dominates(cfg, hb, pb))
-      hb = -1;
   }
   if (hb < 0)
   {
@@ -1849,7 +1863,7 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
      * falls through to it -- from a plain preheader, or past the zero-trip
      * JUMPIF of a rotated loop.  A loop nested in another one is fine: the
      * loads then run once per outer trip. */
-    if (loop->header_idx < 1)
+    if (loop->header_idx < 0)
       continue;
     int bad = 0;
     for (int j = 0; j < ir->next_instruction_index && !bad; j++)

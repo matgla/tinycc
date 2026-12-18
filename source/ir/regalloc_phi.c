@@ -2255,6 +2255,7 @@ void ra_coalesce_graph(TCCIRState *ir, SSAInterval *intervals, int count,
           int rep_iv = -1; uint32_t lo_s = 0xffffffffu, hi_e = 0;
           int xcall = 0; uint32_t uc = 0, nuc = 0, sum_len = 0;
           int cs_all = 1; uint32_t cs_sum = 0;
+          uint32_t cov_s = 0xffffffffu, cov_e = 0;
           int pref = -1; uint32_t pref_end = 0;
           for (int m = c; m >= 0; m = mnext[m]) {
             int ivi = iv_of[cand_vidx[m]];
@@ -2262,7 +2263,24 @@ void ra_coalesce_graph(TCCIRState *ir, SSAInterval *intervals, int count,
             if (iv->start < lo_s) lo_s = iv->start;
             if (iv->end > hi_e) hi_e = iv->end;
             xcall |= iv->crosses_call;
-            if (iv->crosses_call) { cs_all &= iv->cs_ok; cs_sum += iv->cs_cost; }
+            if (iv->crosses_call) {
+              cs_all &= iv->cs_ok;
+              /* Do not double-count crossed calls when another member's span
+               * completely contains this interval's range. */
+              if (iv->start >= cov_s && iv->end <= cov_e) {
+                /* already covered */
+              } else if (cov_s >= iv->start && cov_e <= iv->end && cov_s != 0xffffffffu) {
+                cs_sum = iv->cs_cost;
+                cov_s = iv->start;
+                cov_e = iv->end;
+              } else {
+                if (cov_s == 0xffffffffu) {
+                  cov_s = iv->start;
+                  cov_e = iv->end;
+                }
+                cs_sum += iv->cs_cost;
+              }
+            }
             uc += iv->use_count;
             nuc += iv->narrow_uses;
             sum_len += iv->end - iv->start + 1;

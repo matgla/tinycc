@@ -587,6 +587,7 @@ int ssa_gen_arm_fuse_shl_add_to_store_indexed(IRSSAOptCtx *ctx, int instr_idx)
 
   /* Rewrite STORE → STORE_INDEXED(base, src, index, scale) */
   IROperand store_src = tcc_ir_op_get_src1(ir, store_q);
+  irop_indexed_store_val(&store_src, store_dest);
 
   store_q->op = TCCIR_OP_STORE_INDEXED;
 
@@ -964,12 +965,15 @@ static int ssa_gen_arm_fuse_load_through_add_reg(IRSSAOptCtx *ctx, int instr_idx
     return 0;
   IROperand dest = tcc_ir_op_get_dest(ir, q);
   IROperand src = tcc_ir_op_get_src1(ir, q);
-  if (!arm_addreg_value_ok(dest) || !src.is_lval || irop_is_local(src) || irop_is_llocal(src) || src.tag != IROP_TAG_VREG ||
-      tcc_ir_access_is_volatile(ir, src))
+  if (!arm_addreg_value_ok(dest) || !arm_addreg_value_ok(src) || src.is_complex ||
+      irop_get_btype(src) == IROP_BTYPE_STRUCT || !src.is_lval || irop_is_local(src) || irop_is_llocal(src) ||
+      src.tag != IROP_TAG_VREG || tcc_ir_access_is_volatile(ir, src))
     return 0;
   int32_t lea_vr = irop_get_vreg(src);
   IROperand a, b;
   if (!arm_addreg_base(ctx, lea_vr, instr_idx, &a, &b))
+    return 0;
+  if (!irop_indexed_load_dest(&dest, src))
     return 0;
   int nb = ir->iroperand_pool_count;
   tcc_ir_pool_add(ir, IROP_NONE);

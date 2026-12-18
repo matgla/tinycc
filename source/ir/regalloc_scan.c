@@ -2725,7 +2725,7 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
      * call it crosses (the nested-call save area). */
     int cs_take = 0;
     if (reg < 0 && cur->crosses_call && cur->cs_ok && cur->precolored < 0 && caller_save_on &&
-        2u * (uint32_t)cur->cs_cost <= ra_spill_cost(cur)) {
+        2u * (uint32_t)cur->cs_cost < (uint32_t)cur->use_count) {
       /* ...and cheaper than the eviction the spill path would make: a cold
        * victim's reloads can cost less than these saves. */
       uint32_t best_victim = UINT32_MAX;

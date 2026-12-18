@@ -2,7 +2,7 @@
 
 ## `disp`
 
-- hash: 52bcac4c61
+- hash: 154a8e1372
 - status: draft
 - report: disp-fusion-forwards-copy-into-multidef-base.md
 - by: Claude Sonnet 5.5 (high), 2026-12-04

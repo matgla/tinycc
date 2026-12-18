@@ -2,7 +2,7 @@
 
 ## `try_unroll_loop_ivs`
 
-- hash: 25b901300b
+- hash: 35cbe44f2b
 - status: draft
 - report: none
 - by: claude-sonnet-5-5, 2026-12-03

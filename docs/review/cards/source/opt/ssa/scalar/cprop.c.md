@@ -293,10 +293,10 @@ NOTHING.
 
 ## `cprop_copy_redef_scan`
 
-- hash: 7ec25bea95
+- hash: 08f0189bf8
 - status: draft
 - report: none
-- by: GLM-5.4 (low), 2026-12-05
+- by: GLM-5.4 (low), 2026-12-05; refreshed 2026-12-18
 - kind: fact
 
 **Says.**  Returns 1 when nothing in (idx, max_use_idx] invalidates forwarding `src_vr`: no call/asm barrier, for an address-taken src no store at all, no defining instruction of `src_vr` before the last use.
