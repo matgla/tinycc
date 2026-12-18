@@ -332,18 +332,63 @@ void try_call_scope_cleanup(Sym *stop)
       continue;
 
     vpushsym(&fs->type, fs);
-    clinl_push_vs_arg(vs);
-    // gfunc_call(1);
-    SValue src1;
     const int call_id = tcc_state->ir ? tcc_state->ir->next_call_id++ : 0;
+    /* gcc and clang allow a cleanup function to return any type and discard
+     * the value.  A return made through a hidden result pointer (a struct
+     * returned in memory) needs that buffer passed as the call's first
+     * argument: without it &vs lands in r0, where the callee expects the
+     * result pointer, and the callee writes the struct over the variable and
+     * what follows (docs/bugs/cleanup-struct-return-gets-no-result-buffer.md).
+     * Register returns (including the r0/r1 aggregate of gfunc_regpair_ret)
+     * and the hard-float s-register shape (gfunc_sret_vfp_words) get no
+     * hidden argument, so they keep the one-argument call. */
+    int sret_arg = 0;
+    if (fs->type.ref)
+    {
+      CType *rt = &fs->type.ref->type;
+      if ((rt->t & VT_BTYPE) == VT_STRUCT || (rt->t & VT_COMPLEX))
+      {
+        const int variadic = fs->type.ref->f.func_type == FUNC_ELLIPSIS;
+        CType ret;
+        int ret_align, regsize, ret_nregs;
+        ret_nregs = gfunc_sret_fn(fs, rt, variadic, &ret, &ret_align, &regsize);
+        if (ret_nregs <= 0 && !gfunc_sret_vfp_words(rt, variadic))
+        {
+          /* Same buffer shape as gfunc_call's sret argument: at least
+           * word-aligned, with the bcheck padding byte when enabled. */
+          int size, align;
+          size = type_size(rt, &align);
+          loc = tcc_ir_frame_alloc_ret_temp(loc, size, -(align < 4 ? 4 : align));
+          tcc_ir_frame_note_type(loc, rt);
+#ifdef CONFIG_TCC_BCHECK
+          if (tcc_state->do_bounds_check)
+            --loc;
+#endif
+          vseti(VT_LOCAL, loc);
+          SValue sret_num;
+          svalue_init(&sret_num);
+          sret_num.vr = -1;
+          sret_num.r = VT_CONST;
+          sret_num.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
+          tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, vtop, &sret_num, NULL);
+          vtop--;
+          if (tcc_state->ir && tcc_state->ir->lt_on)
+            tcc_ir_lt_note_implicit(tcc_state->ir, call_id);
+          tcc_ir_frame_note_sret_call(call_id, size);
+          sret_arg = 1;
+        }
+      }
+    }
+    clinl_push_vs_arg(vs);
+    SValue src1;
     svalue_init(&src1);
     src1.vr = -1;
     src1.r = VT_CONST;
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
+    src1.c.i = TCCIR_ENCODE_PARAM(call_id, sret_arg);
     LOG_CODEGEN("FUNCPARAMVAL push: site=scope_cleanup call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
                 TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop->r, vtop->vr);
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, vtop, &src1, NULL);
-    SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 1);
+    SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, sret_arg + 1);
     /* A nested handler needs its static chain, as at any other call. */
     nested_emit_set_chain(nested_call_begin(fs, NULL));
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[-1], &call_id_sv, NULL);

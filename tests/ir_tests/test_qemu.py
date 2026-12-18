@@ -2739,6 +2739,7 @@ TEST_FILES = [
     ("1062_cleanup_return_value_settled.c", 0),
     ("1000_cleanup_vla_slot_address.c", 0),
     ("1000_cleanup_initialiser_jump_out.c", 0),
+    ("1000_cleanup_struct_return.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
