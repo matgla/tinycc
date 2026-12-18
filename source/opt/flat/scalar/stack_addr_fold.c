@@ -76,10 +76,20 @@ static uint8_t *sav_addrtaken;
 static int *sav_def_only;
 static int sav_def_present_maxpos = -1;
 
-static int sav_is_def_op(int op)
+/* Does q's destination (re)define its vreg?  Every op with a dest does,
+ * except: FUNCPARAMVAL (an argument sink), and the store forms whose dest is
+ * the address they write THROUGH -- a pointer dereference (`T***DEREF***`) or
+ * the base STORE_INDEXED/STORE_POSTINC carry.  A STORE that NAMES the variable
+ * itself (`V <-- x [STORE]`, the inlined pointer-parameter shape; the dest is
+ * a STACKOFF lvalue over the VAR/PARAM vreg) is a definition of V: skipping it
+ * let `p == x` fold from an earlier `p = x` even after a STORE redefined p
+ * (docs/bugs/cmp-stack-addr-fold-ignores-store-redefinition.md). */
+static int sav_dest_is_def(TCCIRState *ir, const IRQuadCompact *q)
 {
-  return op != TCCIR_OP_STORE && op != TCCIR_OP_STORE_INDEXED &&
-         op != TCCIR_OP_STORE_POSTINC && op != TCCIR_OP_FUNCPARAMVAL;
+  if (q->op == TCCIR_OP_STORE)
+    return irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, q));
+  return q->op != TCCIR_OP_STORE_INDEXED && q->op != TCCIR_OP_STORE_POSTINC &&
+         q->op != TCCIR_OP_FUNCPARAMVAL;
 }
 
 static void sav_build_def_map(TCCIRState *ir)
@@ -102,7 +112,7 @@ static void sav_build_def_map(TCCIRState *ir)
           maxpos = apos;
       }
     }
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_is_def_op(q->op))
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_dest_is_def(ir, q))
       continue;
     int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
     if (dvr < 0)
@@ -133,7 +143,7 @@ static void sav_build_def_map(TCCIRState *ir)
           sav_addrtaken[ap * 3 + (at - 1)] = 1;
       }
     }
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_is_def_op(q->op))
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_dest_is_def(ir, q))
       continue;
     IROperand d = tcc_ir_op_get_dest(ir, q);
     int32_t dvr = irop_get_vreg(d);
@@ -275,9 +285,10 @@ static int ir_resolve_stack_addr_value_ex(TCCIRState *ir, IROperand op, int at_i
   {
     IRQuadCompact *q = &ir->compact_instructions[j];
 
-    /* Real def of vr? STORE-style / FUNCPARAMVAL dests are uses, not defs. */
+    /* Real def of vr?  STORE-through-pointer / STORE_INDEXED / STORE_POSTINC /
+     * FUNCPARAMVAL dests are uses, not defs; a STORE naming the variable is. */
     int is_def_of_vr = 0;
-    if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest && sav_is_def_op(q->op))
+    if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest && sav_dest_is_def(ir, q))
     {
       if (tcc_ir_op_dest_vreg(ir, q) == vr)
         is_def_of_vr = 1;

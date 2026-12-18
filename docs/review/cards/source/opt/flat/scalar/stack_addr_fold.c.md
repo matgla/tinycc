@@ -12,7 +12,8 @@
 
 **Needs.**
 1. No back edge makes instruction order differ from execution order.
-2. Every write of a resolved vreg is seen as a def: STORE with the variable itself as dest, POSTINC write-back, asm, writes through its address.
+2. `sav_dest_is_def` (with `irop_dest_defines_vreg`) counts a STORE naming the variable itself as a def; POSTINC
+   write-back, asm and writes through a pointer's address are still not seen (the addrtaken/volatile checks cover those).
 3. A parameter's entry value counts as a def.
 4. The unique def reaches the use.
 5. The backward walk never crosses a merge.
@@ -26,7 +27,9 @@
 
 **Checked by.**
 1. 280 (36-45) for JUMP, JUMPIF, IJUMP; NOTHING for SWITCH_TABLE or asm goto targets.
-2. NOTHING. 70-71 (`sav_is_def_op`) excludes every STORE, including `V2 <-- T1 [STORE]`, which does write V2 (seen in the dump of out/a.c). 242 and 252 reject lvalue sources, which only covers reads that are still marked as memory reads.
+2. `sav_dest_is_def` counts a STORE naming the variable as a def (fixed, was `sav_is_def_op` excluding every STORE,
+   docs/bugs/cmp-stack-addr-fold-ignores-store-redefinition.md; 1067_cmp_stack_addr_fold_store_redef.c). POSTINC
+   write-back, asm and writes through a pointer's address are not defs; 242 and 252 reject lvalue sources, which only covers reads that are still marked as memory reads.
 3. 120.
 4. NOTHING at 195 (`only != at_idx`, not `only < at_idx`); relies on an unreached use being uninitialized, which also depends on 2.
 5. 214, 233; the flags are rebuilt for jumps, switch tables and asm in `regalloc_phi.c` (940-958).
@@ -49,7 +52,8 @@
 
 **Open.**
 - Weak: the ASSIGN/LOAD rewrite (321-327) ran in none of the 9 program files, the STORE rewrite (300-306) only in out/b.c, and the SUB fold (351-355) only in out/c.c. Presumably earlier passes resolve these addresses first.
-- Condition 2 is the most doubtful. A STORE-form def plus a non-lvalue read of the same variable would fold to the stale address; no program produced that pair.
+- Condition 2 was the doubtful one and is fixed for the STORE-naming-the-variable shape (sav_dest_is_def, 2026-12-18);
+  a STORE through a pointer's address or asm is still not a def the walk sees.
 - Condition 10 is wrong by reading the code if a STRUCT operand ever gets here; not shown reachable.
 - Not reviewed: nothing in 274-362.
 
@@ -57,7 +61,7 @@
 
 - hash: df8a922259
 - status: draft
-- report: cmp-stack-addr-fold-ignores-store-redefinition.md, cmp-stack-addr-fold-ignores-address-taken-var.md
+- report: cmp-stack-addr-fold-ignores-address-taken-var.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
 - kind: rewrites
 
@@ -76,7 +80,8 @@ operands were equal and NOPs the CMP; returns the number of folds.
 9. The JUMPIF/SELECT at i+1 is not entered from elsewhere.
 
 **Checked by.**
-1. 120-123, 195, 224: wrong for STORE (line 70). See report.
+1. 120-123, 195, 224: was wrong for STORE (`sav_dest_is_def` now counts a STORE naming the variable as a def;
+   fixed, docs/bugs/cmp-stack-addr-fold-ignores-store-redefinition.md, tests/ir_tests/1067_cmp_stack_addr_fold_store_redef.c).
 2. NOTHING (see report).
 3. 373 (computed goto), 214, 233. The single-def path (193-210) skips 214/233 and relies on one def; the comment's
    "backward control flow is refused" (190) has no line.
@@ -138,23 +143,25 @@ not reviewed.
 
 **Open.**  Whether is_param offsets and local offsets can coincide in the cmp fold was not tested; I did not spend a program on it.
 
-## `sav_is_def_op`
+## `sav_dest_is_def`
 
-- hash: da2a682f21
+- hash: c054973a89
 - status: draft
 - report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
+- by: Qwen4 35B-A3B Q8_0 (Strata 0.2.31), 2026-12-18
 - kind: fact
 
-**Says.**  Predicate: op is not STORE/STORE_INDEXED/STORE_POSTINC/FUNCPARAMVAL, i.e. its dest counts as a def of the vreg.
+**Says.**  Predicate: does q's destination (re)define its vreg?  Every op with a dest does, except FUNCPARAMVAL and the store forms whose dest is the address written through (a pointer dereference, or the base STORE_INDEXED/STORE_POSTINC carries).  A STORE naming the variable itself (`V <-- x [STORE]`, dest a STACKOFF lvalue over the VAR/PARAM vreg) is a def of V: it replaced `sav_is_def_op`, which excluded every STORE and let `p == x` fold from an earlier `p = x` after a STORE redefined p (docs/bugs/cmp-stack-addr-fold-ignores-store-redefinition.md).
 
-**Needs.**  1. none beyond the types. (Observation: LOAD_POSTINC/STORE_POSTINC modify the pointer and are not counted as defs of it; only matters if those ops exist when the pass runs.)
+**Needs.**  1. `irop_dest_defines_vreg` classifies the STORE dest correctly: a VREG lvalue is a write through the pointer it holds (a use), a STACKOFF lvalue over a VAR/PARAM is the variable itself (a def), is_llocal is a write through.
+2. STORE_INDEXED/STORE_POSTINC dests carry the base they store through, never a def here.
 
-**Checked by.**  1. n/a
+**Checked by.**  1. tccir_operand.h `irop_dest_defines_vreg` and its doc comment; tests/ir_tests/1067_cmp_stack_addr_fold_store_redef.c (`*pp = q` then `p == x`).
+2. frame_ptr.c `fp_defines` carries the same exclusion for the same reason.
 
-**Tried.**  t1.c: pointer walked by *p++ then compared with the base: same.
+**Tried.**  1067_cmp_stack_addr_fold_store_redef.c: redefinition through a double pointer, plus the still-correct shapes (no redefinition, write through p, direct reassignment).
 
-**Open.**  POSTINC ops appear to be created after these passes (no creator found in opt/); not confirmed.
+**Open.**  POSTINC writeback of the pointer itself (if the op exists when the pass runs) still not counted as a def of it; LOAD_POSTINC likewise.
 
 ## `sav_build_def_map`
 
@@ -166,7 +173,7 @@ not reviewed.
 
 **Says.**  Builds per-vreg 'has any def' and 'sole def index' tables (-2 = more than one, or lval write, or param).
 
-**Needs.**  1. every def of a vreg is counted (dest has_dest ops, not stores/funcparamval, not NOP).
+**Needs.**  1. every def of a vreg is counted (dest has_dest ops via `sav_dest_is_def`: a STORE naming the variable counts, stores through a pointer and funcparamval do not, not NOP).
 2. maxpos covers every vreg position.
 3. PARAM vregs and lval dests make the vreg non-unique.
 4. table is rebuilt per pass and freed.
@@ -242,7 +249,7 @@ not reviewed.
 
 - hash: 37ac2848f8
 - status: draft
-- report: cmp-stack-addr-fold-ignores-address-taken-var.md, cmp-stack-addr-fold-ignores-store-redefinition.md
+- report: cmp-stack-addr-fold-ignores-address-taken-var.md
 - by: Antigravity, 2026-12-16
 - kind: fact
 
@@ -256,7 +263,9 @@ not reviewed.
 
 **Checked by.**
 1. `stack_addr_fold.c:168` checks `!op.is_lval` for direct `STACKOFF`; lines `242` and `252` check `src.is_lval` / `s1.is_lval` inside `ASSIGN`/`ADD`/`SUB`. Entry for `VREG` (`175-210`) does NOT check `op.is_lval` (required by `stack_addr_simplify`); `tcc_ir_opt_cmp_stack_addr_fold` relies on `V0.is_lval` or `LOAD` stopping resolution (`t07_stack_addr2.c`, `t31_cmp_deref_add.c`), except a single-def `TEMP` `ASSIGN`ed a `STACKOFF` and used as `*T` in `CMP` would not be blocked by `op.is_lval`.
-2. NOTHING for `addrtaken` and `STORE` redefinitions — open reports `cmp-stack-addr-fold-ignores-address-taken-var.md` and `cmp-stack-addr-fold-ignores-store-redefinition.md` (and `sav_build_def_map:120` rejects `PARAM` from `sav_def_only`).
+2. `sav_dest_is_def` (used by the walk and `sav_build_def_map`) counts a STORE naming the VAR/PARAM as a def, so the
+   walk gives up on it (fixed, docs/bugs/cmp-stack-addr-fold-ignores-store-redefinition.md); `addrtaken` is still
+   the open report `cmp-stack-addr-fold-ignores-address-taken-var.md` (and `sav_build_def_map` rejects `PARAM` from `sav_def_only`).
 3. `stack_addr_fold.c:214-216, 233-234` check `is_jump_target`; `tcc_ir_opt_stack_addr_simplify:280` checks `ir_has_backward_control_flow` (excluding `IJUMP` and backward jumps, though not `asm goto` targets); `tcc_ir_opt_cmp_stack_addr_fold:373` checks `IR_FN_IJUMP`.
 4. `tcc_ir_opt_stack_addr_simplify:343` checks `a1.is_param == a2.is_param`; `ir_resolve_stack_addr_value:52-58` (for `cmp_stack_addr_fold`) drops `is_param` (though `&P` is `LEA` of `PARAM`, not `STACKOFF`, until stack layout, and `STACKOFF` locals have negative offsets while `is_param` offsets are non-negative).
 

@@ -239,7 +239,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [shift_pair_to_ubfx reads an address-taken source after a call or store through a pointer changed it](shift-pair-ubfx-addrtaken-source-written-between.md) (-O1 up)
 - [shl32_or_chain moves the OR's kept memory operand past a store and deletes a volatile load in the inner SHL](shl32-or-chain-load-moved-past-store.md) (-O1 up)
 - [__builtin_fmin/fmax soft-float helper call binds to a user's static object or function named fmin/fmax](softcall-helper-binds-to-user-symbol.md) (every level)
-- [cmp_stack_addr_fold: a `V0 <-- T1 STORE` redefinition of the variable is not a def, so `p == x` folds from the old value](cmp-stack-addr-fold-ignores-store-redefinition.md) (-O1 up)
+
 - [The end-of-TU static GC erases a block-scope static marked used (linker-set entry made inside a function)](gc-drops-used-static-local.md) (-O1 up)
 - [Late re-optimization defines a function's static locals a second time (used linker-set entry appears twice)](late-reopt-duplicates-static-local.md) (-O1 up)
 - [A yasc unit compiled after another in one tcc run inherits the borrowing-struct table (struct_params never reset): plain structs rejected](tccgen-finish-keeps-yasc-borrow-tables.md) (every level (front end; needs two files in one tcc process))
