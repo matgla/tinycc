@@ -980,7 +980,13 @@ static void place_stack_arg_struct(const MachineOperand *mop, const TCCAbiArgLoc
    * argument registers, IP and LR rather than a word per load/store pair.
    * They may hold values the rest of the call setup still needs, so they are
    * saved around the copy; the 24 bytes pushed enter every SP-relative address
-   * computed meanwhile. */
+   * computed meanwhile.
+   *
+   * The inline word copy below uses LDRD/LDM/STRD pairs and needs a 4-byte
+   * aligned source ADDRESS: the struct type's alignment says nothing for a
+   * packed member (underalign_hint -- the address can be odd), so there the
+   * copy goes through memcpy, which saves all six registers it clobbers. */
+  const bool big_src_aligned = (src_align >= 4) && !mop->underalign_hint;
   if (words >= STACK_ARG_MEMCPY_MIN_WORDS)
   {
     /* Only the registers that hold something the rest of the call setup still
@@ -989,7 +995,7 @@ static void place_stack_arg_struct(const MachineOperand *mop, const TCCAbiArgLoc
      * free, and the push/pop pair around the copy (6 registers, 24 bytes of
      * SP bias) vanishes.  The memcpy call clobbers all six, so it keeps them. */
     const uint16_t all6 = (uint16_t)((1u << R0) | (1u << R1) | (1u << R2) | (1u << R3) | (1u << R12) | (1u << ARM_LR));
-    const uint16_t saved = (src_align >= 4) ? (uint16_t)(all6 & live_mask) : all6;
+    const uint16_t saved = big_src_aligned ? (uint16_t)(all6 & live_mask) : all6;
     const int nsaved = __builtin_popcount(saved);
     if (saved)
       ot_check(th_push(saved));
@@ -1019,7 +1025,7 @@ static void place_stack_arg_struct(const MachineOperand *mop, const TCCAbiArgLoc
       load_immediate(R0, dst_off, NULL, false);
       ot_check(th_add_reg(R0, R0, ARM_SP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
     }
-    if (src_align >= 4)
+    if (big_src_aligned)
     {
       /* A word-aligned source copies inline: the saved registers are all free
        * now.  A memcpy call cost ~75 instructions for the 48-256 byte structs
@@ -1129,7 +1135,10 @@ static void place_stack_arg_struct(const MachineOperand *mop, const TCCAbiArgLoc
   int data2 = find_call_scratch_free((1u << ARM_LR) | (1u << (uint32_t)data1) | (1u << (uint32_t)base_addr_reg), 0);
   bool can_pair = (words >= 2 && data2 != data1 && data2 != base_addr_reg && data2 >= 0 &&
                    data2 <= R_LR && data2 != R_SP);
-  bool src_aligned = (src_align >= 4);
+  /* LDRD/LDM need an aligned source ADDRESS: the type's alignment says nothing
+   * for a packed member (underalign_hint), but a frame-resident source has its
+   * word offsets proven multiples of 4 above, aligned or not. */
+  bool src_aligned = src_is_frame || ((src_align >= 4) && !mop->underalign_hint);
 
   int w = 0;
 

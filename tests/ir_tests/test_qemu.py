@@ -2745,6 +2745,7 @@ TEST_FILES = [
     ("1064_asm_bitfield_r_input.c", 0),
     ("1065_asm_ssat_usat_operand_range.c", 0),
     ("1065_asm_shift_by_zero.c", 0),
+    ("1066_byval_packed_struct_ldrd.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

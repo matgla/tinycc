@@ -115,7 +115,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [setif_paired_fuse removes a zero test that a switch case or `goto *p` enters](setif-paired-fuse-misses-switch-and-label-entries.md) (-O1 up)
 - [setif_window_fuse separates a 64-bit ==/!= CMP from its consumer; the backend then emits CMP+SBCS and Z is wrong](setif-window-fuse-eq64-sbcs.md) (-O1 up)
 - [try_inline_multi3 stores the 128-bit product with STRD into a misaligned (packed) result](multi3-store-misaligned-result.md) (-O1 up)
-- [place_stack_arg_struct copies a stack struct argument read from a packed member with LDRD](byval-stack-struct-ldrd-packed-source.md) (every level)
 - [`c ? x : (b = v)` writes x into b when c is true (merge vreg is the assigned variable)](ternary-false-arm-assignment-clobbered.md) (every level)
 - [ssa:reassoc merges (x + INT_MAX) + 2 into a signed x + (INT_MIN+1) that later folds trust](reassoc-wraps-signed-add-constant.md) (-O1 up (with -fno-vrp))
 - [`if (z)` / `z ? :` / `while (z)` on a double, long long or constant `_Complex` tests only the real part (tcc_ir_codegen_test_gen)](complex-condition-test-gen-real-part-only.md) (every level (front end; judged at -O0))
