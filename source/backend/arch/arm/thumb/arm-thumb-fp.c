@@ -1117,15 +1117,29 @@ static void thumb_process_complex_div_mop(MachineOperand src1, MachineOperand sr
   /* Allocate 16 bytes on stack. */
   ot_check(th_sub_imm(R_SP, R_SP, 16, flags_safe(), ENFORCE_ENCODING_NONE));
 
-  /* Save all inputs to stack first to avoid register clobbering. */
-  fp_mop_load_arg(R0, &s1_real);
-  ot_check_str_imm(R0, R_SP, 0, 6, ENFORCE_ENCODING_NONE); /* a_real */
-  fp_mop_load_arg(R0, &s1_imag);
-  ot_check_str_imm(R0, R_SP, 4, 6, ENFORCE_ENCODING_NONE); /* a_imag */
-  fp_mop_load_arg(R0, &s2_real);
-  ot_check_str_imm(R0, R_SP, 8, 6, ENFORCE_ENCODING_NONE); /* b_real */
-  fp_mop_load_arg(R0, &s2_imag);
-  ot_check_str_imm(R0, R_SP, 12, 6, ENFORCE_ENCODING_NONE); /* b_imag */
+  /* Save all inputs to stack first to avoid register clobbering.  A word
+   * held in R0 itself must be stored BEFORE R0 becomes the staging
+   * register: a divisor that is the result of a previous complex division
+   * comes back in r0:r1, and loading the dividend's halves into R0 would
+   * overwrite its real part before it is stored. */
+  const MachineOperand div_words[4] = { s1_real, s1_imag, s2_real, s2_imag };
+  bool div_staged[4] = { false, false, false, false };
+  for (int i = 0; i < 4; i++)
+  {
+    const MachineOperand *op = &div_words[i];
+    if (op->kind == MACH_OP_REG && !op->needs_deref && op->u.reg.r0 == R0)
+    {
+      ot_check_str_imm(R0, R_SP, i * 4, 6, ENFORCE_ENCODING_NONE);
+      div_staged[i] = true;
+    }
+  }
+  for (int i = 0; i < 4; i++)
+  {
+    if (div_staged[i])
+      continue;
+    fp_mop_load_arg(R0, &div_words[i]);
+    ot_check_str_imm(R0, R_SP, i * 4, 6, ENFORCE_ENCODING_NONE);
+  }
 
   /* Rearrange stack for __divsc3 call:
    * Need [sp+0] = b_imag, [sp+8..15] = result buffer.

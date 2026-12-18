@@ -2748,6 +2748,7 @@ TEST_FILES = [
     ("1066_byval_packed_struct_ldrd.c", 0),
     ("1067_cmp_stack_addr_fold_store_redef.c", 0),
     ("1068_complex_float_cmp_int_const.c", 0),
+    ("1069_complex_div_divisor_in_r0.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
