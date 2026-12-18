@@ -119,6 +119,10 @@ static void run_early_ssa_stage(TCCIRState *ir)
   IRSSAState *ssa = NULL;
   if (!ir || !tcc_state || TCC_OPT(tcc_state, optimize) < 1 || tcc_ir_opt_pass_disabled("ssa:early"))
     return;
+  /* SSA deconstruction breaks clean loop IVs / header blocks for ra:loop_unroll
+   * and loop_header_dup (codegen_asm zig_rd8, wyhash, romfs_load, mem_eql). */
+  if (tcc_ir_cfg_has_cycle(ir))
+    return;
   if (!tcc_ir_ssa_prepare(ir, &cfg, &ssa))
     return;
   tcc_ir_opt_run_ssa_early(ir, cfg, ssa);
