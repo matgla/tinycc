@@ -1513,10 +1513,12 @@ static void gen_function_body(Sym *sym)
    * standalone definition is always emitted (decl.c sets VT_INLINE — deferring
    * emission — only for static ones), so expanding its body at intra-TU call
    * sites is as safe as the static case; external callers keep the symbol.
-   * The nonstatic_global_copier and nested-function guards still apply. */
+   * Non-static sret helpers keep frame setup around the hidden pointer and
+   * stay out of line unless trivial (slots <= 8). */
+  const int nonstatic_sret = sym && !(sym->type.t & VT_STATIC) && func_vc != 0 && !ir->vfp_ret_words;
   if (ir && body_is_final && sym->type.ref->f.func_auto_inline &&
       !sym->type.ref->f.func_inl_wrapper && wrappers_on && !sym->a.nested_func &&
-      !nonstatic_global_copier)
+      !nonstatic_global_copier && !nonstatic_sret)
   {
     int calls = 0;
     for (int ii = 0; ii < ir->next_instruction_index; ii++)
@@ -1582,7 +1584,7 @@ static void gen_function_body(Sym *sym)
       sym->type.ref->f.func_auto_inline = 1;
       sym->type.ref->f.func_small_leaf = 1;
     }
-    else if (wrappers_on && inline_ops <= wrapper_inline_ops && ir_body_is_acyclic_wrapper(ir, 1))
+    else if (wrappers_on && !nonstatic_sret && inline_ops <= wrapper_inline_ops && ir_body_is_acyclic_wrapper(ir, 1))
     {
       sym->type.ref->f.func_auto_inline = 1;
       sym->type.ref->f.func_small_leaf = 1;
@@ -1682,7 +1684,7 @@ static void gen_function_body(Sym *sym)
      * function; demote anything larger here.  (Static functions can still be
      * inlined and have their standalone copy dropped by --gc-sections.) */
     int nonstatic_bloat =
-        !(sym->type.t & VT_STATIC) && has_aggr_copy && slots > 8;
+        !(sym->type.t & VT_STATIC) && (has_aggr_copy || call_ops > 0) && slots > 8;
     /* Tail sharing can introduce backward jumps without introducing a loop. */
     int loop_body = !sym->type.ref->f.func_small_leaf && real_ops > 12 && tcc_ir_cfg_has_cycle(ir);
     if (!sym->type.ref->f.func_small_leaf &&
