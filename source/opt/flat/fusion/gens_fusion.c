@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -388,6 +398,8 @@ static int ir_gen_indexed_memory_fusion(IROptCtx *ctx, int i)
   int32_t addr_vr = irop_get_vreg(addr_op);
   if (!is_store && TCCIR_DECODE_VREG_TYPE(addr_vr) == TCCIR_VREG_TYPE_VAR)
     return 0;
+  if (!ir_opt_du_is_single_def(du, addr_vr))
+    return 0;
 
   int add_idx = ir_opt_du_def(du, addr_vr, i);
   if (add_idx < 0)
@@ -432,7 +444,7 @@ static int ir_gen_indexed_memory_fusion(IROptCtx *ctx, int i)
 
   if (shl_idx >= 0) {
     /* Scaled index: base + (index << scale), scale in 1..3 (int/short/long). */
-    if (ir_opt_du_uses(du, offset_vr) != 1)
+    if (!ir_opt_du_is_single_def(du, offset_vr) || ir_opt_du_uses(du, offset_vr) != 1)
       return 0;
 
     IROperand shl_src2 = tcc_ir_op_get_src2(ir, shl_q);
@@ -449,22 +461,13 @@ static int ir_gen_indexed_memory_fusion(IROptCtx *ctx, int i)
     if (irop_is_llocal(base_op) || base_op.is_lval)
       return 0;
 
-    /* The fused access reads index and base at the memory op, not at the SHL /
-     * ADD: neither may be redefined in between (a reassigned parameter is the
-     * same vreg under a new value), as in the unscaled path below. */
+    /* The fused access reads index at the SHL and base+index at the ADD..mem
+     * window: neither may be redefined over the span it must travel. */
     int32_t sbase_vr = irop_has_vreg(base_op) ? irop_get_vreg(base_op) : -1;
     int32_t sindex_vr = irop_has_vreg(index_op) ? irop_get_vreg(index_op) : -1;
-    for (int j = shl_idx + 1; j < i; j++) {
-      IRQuadCompact *bq = &ir->compact_instructions[j];
-      if (bq->op == TCCIR_OP_JUMP || bq->op == TCCIR_OP_JUMPIF || bq->op == TCCIR_OP_NOP)
-        return 0;
-      IROperand bd = tcc_ir_op_get_dest(ir, bq);
-      if (irop_has_vreg(bd)) {
-        int32_t dvr = irop_get_vreg(bd);
-        if ((sbase_vr >= 0 && dvr == sbase_vr) || (sindex_vr >= 0 && dvr == sindex_vr))
-          return 0;
-      }
-    }
+    if (!ir_xform_indexed_operands_hold(ir, shl_idx, add_idx, -1, sindex_vr) ||
+        !ir_xform_indexed_operands_hold(ir, add_idx, i, sbase_vr, sindex_vr))
+      return 0;
   } else {
     /* Unscaled register index: base + index (scale 0), folded into
      * LDR/STR Rt,[Rn,Rm].  Operands are either two plain registers or a
@@ -510,16 +513,8 @@ static int ir_gen_indexed_memory_fusion(IROptCtx *ctx, int i)
      * address — only the register components can be redefined. */
     int32_t base_vr = irop_has_vreg(base_op) ? irop_get_vreg(base_op) : -1;
     int32_t index_vr = irop_get_vreg(index_op);
-    for (int j = add_idx + 1; j < i; j++) {
-      IRQuadCompact *bq = &ir->compact_instructions[j];
-      if (bq->op == TCCIR_OP_JUMP || bq->op == TCCIR_OP_JUMPIF || bq->op == TCCIR_OP_NOP)
-        return 0;
-      if (tcc_ir_op_dest_has_vreg(ir, bq)) {
-        int32_t dvr = tcc_ir_op_dest_vreg(ir, bq);
-        if ((base_vr >= 0 && dvr == base_vr) || dvr == index_vr)
-          return 0;
-      }
-    }
+    if (!ir_xform_indexed_operands_hold(ir, add_idx, i, base_vr, index_vr))
+      return 0;
   }
 
   IROperand orig_dest = tcc_ir_op_get_dest(ir, q);
@@ -648,6 +643,8 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
     int32_t addr_vr = irop_get_vreg(deref_op);
     if (addr_vr < 0)
       continue;
+    if (!ir_opt_du_is_single_def(du, addr_vr))
+      continue;
     if (ir_opt_du_uses(du, addr_vr) != 1)
       continue;
 
@@ -687,7 +684,7 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
 
     if (shl_idx >= 0) {
       /* Scaled register index: base + (index << scale), scale 1..3. */
-      if (ir_opt_du_uses(du, offset_vr) != 1)
+      if (!ir_opt_du_is_single_def(du, offset_vr) || ir_opt_du_uses(du, offset_vr) != 1)
         continue;
 
       IROperand shl_src2 = tcc_ir_op_get_src2(ir, shl_q);
@@ -703,7 +700,11 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
       if (irop_is_llocal(base_op) || base_op.is_lval)
         continue;
 
-      if (!ir_xform_same_block(ir, shl_idx, i))
+      if (add_idx >= i)
+        continue;
+      int32_t index_vr = irop_has_vreg(index_op) ? irop_get_vreg(index_op) : -1;
+      if (!ir_xform_indexed_operands_hold(ir, shl_idx, add_idx, -1, index_vr) ||
+          !ir_xform_range_preserves_memory(ir, add_idx, i))
         continue;
     } else {
       /* Constant displacement: base + #imm -> LOAD_INDEXED [base, #imm].  Here
@@ -737,24 +738,14 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
           continue;
       }
 
-      if (!ir_xform_same_block(ir, add_idx, i))
+      if (add_idx >= i)
         continue;
 
-      /* base must not be redefined between the ADD and this use, else the fused
-       * [base, #imm] would recompute from a stale base. */
-      {
-        int32_t base_vr = irop_get_vreg(base_op);
-        int redef = 0;
-        for (int j = add_idx + 1; j < i; j++) {
-          IRQuadCompact *bq = &ir->compact_instructions[j];
-          if (tcc_ir_op_dest_has_vreg(ir, bq) && tcc_ir_op_dest_vreg(ir, bq) == base_vr) {
-            redef = 1;
-            break;
-          }
-        }
-        if (redef)
-          continue;
-      }
+      /* LOAD_INDEXED sits at add_idx so base_op is still read there; only
+       * memory stability across (add_idx, i) is needed for hoisting the load. */
+      if (!ir_xform_same_block(ir, add_idx, i) ||
+          !ir_xform_range_preserves_memory(ir, add_idx, i))
+        continue;
 
       index_op = irop_make_imm32(0, imm_disp, IROP_BTYPE_INT32);
       scale_amount = 0;
@@ -774,8 +765,7 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
     tcc_ir_pool_add(ir, IROP_NONE);
 
     IROperand loaded_op = irop_make_vreg(loaded_vr, deref_op.btype ? deref_op.btype : IROP_BTYPE_INT32);
-    if (shl_idx < 0)
-      loaded_op.is_unsigned = deref_op.is_unsigned;
+    loaded_op.is_unsigned = deref_op.is_unsigned;
     IROperand base_clean = base_op;
     base_clean.is_lval = 0;
     /* Same access-mark transfer as in ir_gen_indexed_memory_fusion. */

@@ -1268,7 +1268,8 @@ static void vt_step_store(VTCtx *c, int i, IROperand dest, IROperand src1, int d
   TCCIRState *ir = c->ir;
   int vt_gen = c->vt_gen, vt_def_gen = c->vt_def_gen;
   int32_t addr_vr = irop_get_vreg(dest);
-  if (addr_vr >= 0 && TCCIR_DECODE_VREG_TYPE(addr_vr) == TCCIR_VREG_TYPE_TEMP)
+  int32_t src_vr = irop_get_vreg(src1);
+  if (dest.is_lval && addr_vr >= 0 && TCCIR_DECODE_VREG_TYPE(addr_vr) == TCCIR_VREG_TYPE_TEMP)
   {
     int tmp_pos = TCCIR_DECODE_VREG_POSITION(addr_vr);
     if (tmp_pos <= c->max_tmp && c->lea_map[tmp_pos].gen == c->vt_lea_gen)
@@ -1300,7 +1301,6 @@ static void vt_step_store(VTCtx *c, int i, IROperand dest, IROperand src1, int d
   else if (dest_pos >= 0 && !(dest.is_lval && !irop_is_local(dest) && !irop_is_llocal(dest)))
   {
     int lea_propagated = 0;
-    int32_t src_vr = irop_get_vreg(src1);
     if (src_vr >= 0 && TCCIR_DECODE_VREG_TYPE(src_vr) == TCCIR_VREG_TYPE_TEMP)
     {
       int src_tmp = TCCIR_DECODE_VREG_POSITION(src_vr);
@@ -1336,16 +1336,16 @@ static void vt_step_store(VTCtx *c, int i, IROperand dest, IROperand src1, int d
         VT_INVALIDATE(c->state, dest_pos);
       }
     }
-    if (src_vr >= 0 && TCCIR_DECODE_VREG_TYPE(src_vr) == TCCIR_VREG_TYPE_VAR)
-    {
-      int src_pos = TCCIR_DECODE_VREG_POSITION(src_vr);
-      if (src_pos >= 0 && src_pos <= c->max_vreg)
-        VT_CLEAR_DEF(c->state, src_pos);
-    }
   }
   else
   {
     vt_invalidate_addrtaken_consts(c);
+  }
+  if (src_vr >= 0 && TCCIR_DECODE_VREG_TYPE(src_vr) == TCCIR_VREG_TYPE_VAR)
+  {
+    int src_pos = TCCIR_DECODE_VREG_POSITION(src_vr);
+    if (src_pos >= 0 && src_pos <= c->max_vreg)
+      VT_CLEAR_DEF(c->state, src_pos);
   }
 }
 

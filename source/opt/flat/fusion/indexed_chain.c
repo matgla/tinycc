@@ -46,6 +46,8 @@ OPT_GEN_FLAT(indexed_chain, TCCIR_OP_LOAD_INDEXED)
   if (irop_is_local(base_op) || irop_is_llocal(base_op) || base_op.is_lval)
     return 0;
 
+  if (!ir_opt_du_is_single_def(du, base_vr))
+    return 0;
   int add_idx = ir_opt_du_def(du, base_vr, i);
   if (add_idx < 0)
     return 0;
@@ -80,7 +82,8 @@ OPT_GEN_FLAT(indexed_chain, TCCIR_OP_LOAD_INDEXED)
   if (imm_total > 4095 || imm_total < -255)
     return 0;
 
-  if (!ir_xform_same_block(ir, add_idx, i))
+  int32_t new_base_vr = irop_has_vreg(new_base) ? irop_get_vreg(new_base) : -1;
+  if (!ir_xform_indexed_operands_hold(ir, add_idx, i, new_base_vr, -1))
     return 0;
 
   new_base.btype = base_op.btype;

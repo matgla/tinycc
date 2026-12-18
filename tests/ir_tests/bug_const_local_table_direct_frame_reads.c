@@ -37,7 +37,8 @@ __attribute__((noinline)) int mixed(unsigned n)
 __attribute__((noinline)) int written(unsigned n)
 {
     fh *t[8] = { f0, f1, f2, f3, f4, f5, f6, f7 };
-    t[6] = f1;
+    if (n != 0)
+        t[6] = f1;
     return t[n & 7u](1) + t[2](2);
 }
 

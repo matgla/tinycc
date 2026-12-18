@@ -215,6 +215,26 @@ UT_TEST(test_def_count_single_and_multi_def)
   return 0;
 }
 
+UT_TEST(test_du_build_nonlval_temp_store_counted_as_def)
+{
+  /* STORE T0 = T1***DEREF*** (non-lval TEMP dest): defines T0 cleanly rather
+   * than treating T0 as an address pointer use. */
+  TCCIRState *ir = utb_new();
+  ir->next_local_variable = -1;
+  ir->next_temporary_variable = 1;
+  ir->next_parameter = -1;
+  utb_emit(ir, TCCIR_OP_STORE, utb_temp(0, I32), utb_lval(utb_temp(1, I32)), UTB_NONE);
+
+  IROptDU du;
+  ir_opt_du_build_mode(ir, &du, IR_DU_MODE_TMP_ONLY);
+  UT_ASSERT_EQ(du.def[0], 0);
+  UT_ASSERT_EQ(du.def_cnt[0], 1);
+  UT_ASSERT_EQ(du.use[0], 0);
+  tcc_free(du.def);
+  utb_free(ir);
+  return 0;
+}
+
 UT_COVERS("ir_opt_du_idx");
 UT_COVERS("ir_opt_du_build_mode");
 UT_COVERS("ir_opt_build_def_count");

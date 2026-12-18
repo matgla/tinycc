@@ -1580,6 +1580,98 @@ UT_TEST(test_assign_fuse_call_producer_kept)
   return 0;
 }
 
+UT_TEST(test_disp_fusion_multidef_base_kept)
+{
+  TCCIRState *ir = utb_gens_new(3);
+  tcc_state->opt_disp_fusion = 1;
+
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(1000, I32), UTB_NONE);
+  int add = utb_emit(ir, TCCIR_OP_ADD, utb_temp(1, I32), utb_temp(0, I32), utb_imm(8, I32));
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(2000, I32), UTB_NONE);
+  int load = utb_emit(ir, TCCIR_OP_LOAD, utb_temp(2, I32), utb_deref_temp(1, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(2, I32), UTB_NONE);
+
+  int changes = run_ctx_pass(ir, tcc_ir_opt_gens_disp_ex);
+
+  UT_ASSERT_EQ(changes, 0);
+  UT_ASSERT_EQ(utb_op(ir, add), TCCIR_OP_ADD);
+  UT_ASSERT_EQ(utb_op(ir, load), TCCIR_OP_LOAD);
+
+  tcc_state->opt_disp_fusion = 0;
+  utb_free(ir);
+  return 0;
+}
+
+UT_TEST(test_deref_indexed_store_between_blocks_hoist)
+{
+  TCCIRState *ir = utb_gens_new(6);
+  tcc_state->opt_indexed_memory = 1;
+
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(3, I32), UTB_NONE);
+  int shl = utb_emit(ir, TCCIR_OP_SHL, utb_temp(1, I32), utb_temp(0, I32), utb_imm(2, I32));
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(5, I32), utb_imm(100, I32), UTB_NONE);
+  int add = utb_emit(ir, TCCIR_OP_ADD, utb_temp(2, I32), utb_temp(5, I32), utb_temp(1, I32));
+  utb_emit(ir, TCCIR_OP_STORE, utb_deref_temp(4, I32), utb_imm(99, I32), UTB_NONE);
+  int use = utb_emit(ir, TCCIR_OP_ADD, utb_temp(3, I32), utb_deref_temp(2, I32), utb_imm(5, I32));
+  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(3, I32), UTB_NONE);
+
+  int changes = run_ctx_pass(ir, tcc_ir_opt_gens_deref_indexed_ex);
+
+  UT_ASSERT_EQ(changes, 0);
+  UT_ASSERT_EQ(utb_op(ir, shl), TCCIR_OP_SHL);
+  UT_ASSERT_EQ(utb_op(ir, add), TCCIR_OP_ADD);
+  UT_ASSERT(utb_src1(ir, use).is_lval);
+
+  tcc_state->opt_indexed_memory = 0;
+  utb_free(ir);
+  return 0;
+}
+
+UT_TEST(test_disp_fusion_shared_deref_folds_all)
+{
+  TCCIRState *ir = utb_gens_new(5);
+  tcc_state->opt_disp_fusion = 1;
+
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(1000, I32), UTB_NONE);
+  int add = utb_emit(ir, TCCIR_OP_ADD, utb_temp(1, I32), utb_temp(0, I32), utb_imm(4, I32));
+  int l1 = utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(2, I32), utb_deref_temp(1, I32), UTB_NONE);
+  int l2 = utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(3, I32), utb_deref_temp(1, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_ADD, utb_temp(4, I32), utb_temp(2, I32), utb_temp(3, I32));
+  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(4, I32), UTB_NONE);
+
+  int changes = run_ctx_pass(ir, tcc_ir_opt_gens_disp_ex);
+
+  UT_ASSERT_EQ(changes, 2);
+  UT_ASSERT_EQ(utb_op(ir, add), TCCIR_OP_NOP);
+  UT_ASSERT_EQ(utb_op(ir, l1), TCCIR_OP_LOAD_INDEXED);
+  UT_ASSERT_EQ(utb_op(ir, l2), TCCIR_OP_LOAD_INDEXED);
+
+  tcc_state->opt_disp_fusion = 0;
+  utb_free(ir);
+  return 0;
+}
+
+UT_TEST(test_disp_fusion_shared_non_deref_use_kept)
+{
+  TCCIRState *ir = utb_gens_new(3);
+  tcc_state->opt_disp_fusion = 1;
+
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(1000, I32), UTB_NONE);
+  int add = utb_emit(ir, TCCIR_OP_ADD, utb_temp(1, I32), utb_temp(0, I32), utb_imm(4, I32));
+  int l1 = utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(2, I32), utb_deref_temp(1, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(1, I32), UTB_NONE);
+
+  int changes = run_ctx_pass(ir, tcc_ir_opt_gens_disp_ex);
+
+  UT_ASSERT_EQ(changes, 0);
+  UT_ASSERT_EQ(utb_op(ir, add), TCCIR_OP_ADD);
+  UT_ASSERT_EQ(utb_op(ir, l1), TCCIR_OP_ASSIGN);
+
+  tcc_state->opt_disp_fusion = 0;
+  utb_free(ir);
+  return 0;
+}
+
 UT_COVERS("bool_simplify");
 UT_COVERS("fusion_mla");
 UT_COVERS("deref_indexed");

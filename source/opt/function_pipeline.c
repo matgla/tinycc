@@ -713,12 +713,12 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
     DUMP_IR_AFTER_PASS(ir, "switch_head");
   ir->switch_heads_n = 0;
 
+  run_early_ssa_stage(ir);
   run_propagation_passes(ir);
   run_opt_pipeline(ir);
   run_store_load_fwd_passes(ir);
   run_dead_store_and_cleanup(ir);
   run_post_pipeline_passes(ir);
-  run_early_ssa_stage(ir);
 
   analyze_function_properties(ir, sym, func_var, nonstatic_global_copier_out);
 }

@@ -440,7 +440,8 @@ static int gvn_try_lea(IRSSAOptCtx *ctx, GVNEntry **table, int i)
     return 0;
 
   IROperand src = tcc_ir_op_get_src1(ir, q);
-  if (irop_get_tag(src) != IROP_TAG_STACKOFF || src.is_lval || irop_get_vreg(src) >= -1)
+  if (irop_get_tag(src) != IROP_TAG_STACKOFF || src.is_lval ||
+      irop_get_vreg(src) >= -1 || VR_IS_TEMP_LOCAL(irop_get_vreg(src)))
     return 0;
 
   /* Key by the normalized frame offset (irop_get_stack_offset masks the

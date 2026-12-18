@@ -79,13 +79,10 @@ void ir_opt_du_build_mode(TCCIRState *ir, IROptDU *du, uint8_t mode)
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    /* STORE-family ops keep the address pointer in `dest`: that is a use, not a
-     * def.  So does any op whose dest is an lvalue -- it writes THROUGH the
-     * vreg: an asm output `"=m"(s->b)` is `ASM_OUTPUT T1***DEREF***`, and
-     * counting it as a def of T1 let a fold turn `T1 <- T0 ADD #4` into a
-     * load of the field, leaving the asm to store through the loaded value. */
-    int dest_is_addr_use = (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
-                            q->op == TCCIR_OP_STORE_POSTINC) ||
+    /* STORE_INDEXED/POSTINC always keep the base pointer in `dest` (a use).
+     * Plain STORE and other ops with an lval `dest` likewise write THROUGH
+     * `dest`; a plain STORE whose `dest` is a non-lval TEMP defines it. */
+    int dest_is_addr_use = (q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC) ||
                            (irop_config[q->op].has_dest && tcc_ir_op_dest_is_lval(ir, q));
     if (irop_config[q->op].has_dest)
     {

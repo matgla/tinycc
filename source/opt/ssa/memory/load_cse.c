@@ -1648,7 +1648,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
           }
           continue;
         }
-        if (!op.is_lval || irop_is_llocal(op) || irop_is_local(op))
+        if (!op.is_lval || irop_is_llocal(op) || irop_is_local(op) || op.is_complex)
           continue;
         if (op.tag != IROP_TAG_VREG)
           continue;
@@ -1656,6 +1656,8 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         if (pvr < 0)
           continue;
         int op_btype = irop_get_btype(op);
+        if (q->op == TCCIR_OP_FUNCPARAMVAL && op_btype != IROP_BTYPE_INT32)
+          continue;
         IROperand new_op;
         int have_new = 0;
         if (TCCIR_DECODE_VREG_TYPE(pvr) == TCCIR_VREG_TYPE_TEMP) {

@@ -504,7 +504,9 @@ static void cpt_track_tmp_def(CPTCtx *c, int i)
   if (pos > c->max_tmp_pos)
     return;
   IROperand cur_src1 = tcc_ir_op_get_src1(ir, q);
-  if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_CVT_FTOF) && irop_is_immediate(cur_src1) &&
+  if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_CVT_FTOF ||
+       (q->op == TCCIR_OP_STORE && !dest.is_lval)) &&
+      irop_is_immediate(cur_src1) &&
       cpt_const_survives_operand(irop_get_imm64_ex(ir, cur_src1), dest))
   {
     int64_t v = irop_get_imm64_ex(ir, cur_src1);

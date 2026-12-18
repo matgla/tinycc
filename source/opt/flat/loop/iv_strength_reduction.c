@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -458,8 +468,13 @@ int transform_derived_iv(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Derived
   }
   else if (add_q->op == TCCIR_OP_LOAD_INDEXED)
   {
+    IROperand old_base = tcc_ir_op_get_src1(ir, add_q);
+    IROperand val = tcc_ir_op_get_dest(ir, add_q);
     IROperand ptr_lval = ptr_op;
     ptr_lval.is_lval = 1;
+    ptr_lval.btype = val.btype;
+    ptr_lval.is_unsigned = val.is_unsigned;
+    irop_carry_access_marks(&ptr_lval, old_base);
     add_q->op = TCCIR_OP_LOAD;
     tcc_ir_op_set_src1(ir, add_q, ptr_lval);
     rewrote_to_load_or_store = 1;
@@ -467,8 +482,12 @@ int transform_derived_iv(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Derived
   }
   else if (add_q->op == TCCIR_OP_STORE_INDEXED)
   {
+    IROperand old_base = tcc_ir_op_get_dest(ir, add_q);
     IROperand ptr_lval = ptr_op;
     ptr_lval.is_lval = 1;
+    ptr_lval.btype = old_base.btype;
+    ptr_lval.is_unsigned = old_base.is_unsigned;
+    irop_carry_access_marks(&ptr_lval, old_base);
     add_q->op = TCCIR_OP_STORE;
     tcc_ir_op_set_dest(ir, add_q, ptr_lval);
     rewrote_to_load_or_store = 1;

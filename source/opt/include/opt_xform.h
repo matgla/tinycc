@@ -31,3 +31,8 @@ static inline int ir_xform_operand_reads_memory(IROperand op)
 
 /* 1 if (lo,hi) is straight-line and writes no memory, so a memory read may move across it. */
 int ir_xform_range_preserves_memory(TCCIRState *ir, int lo, int hi);
+
+/* 1 if straight-line (from_idx, to_idx) keeps vr1/vr2 unchanged (direct defs
+ * and, when addrtaken, intervening memory writes/calls/inline-asm). */
+int ir_xform_indexed_operands_hold(TCCIRState *ir, int from_idx, int to_idx,
+                                   int32_t vr1, int32_t vr2);
