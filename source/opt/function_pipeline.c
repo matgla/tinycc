@@ -33,6 +33,8 @@
 #include "source/opt/include/opt_loop_utils.h"
 #include "source/opt/ssa/include/ssa_opt.h"
 #include "source/opt/ssa/memory/load_cse.h"
+#include "source/ir/cfg.h"
+#include "source/ir/ssa.h"
 
 #include "function_pipeline.h"
 
@@ -43,6 +45,26 @@
 #else
 #define DUMP_IR_AFTER_PASS(ir, name) ((void)0)
 #endif
+
+/* Early target-independent SSA stage: simplify scalars, branches, loads and
+ * value-numbered expressions before flat/loop cascades run. */
+static void run_early_ssa_stage(TCCIRState *ir)
+{
+  IRCFG *cfg = NULL;
+  IRSSAState *ssa = NULL;
+  if (!ir || !tcc_state || TCC_OPT(tcc_state, optimize) < 1 || tcc_ir_opt_pass_disabled("ssa:early"))
+    return;
+  if (tcc_ir_cfg_has_cycle(ir))
+    return;
+  if (!tcc_ir_ssa_prepare(ir, &cfg, &ssa))
+    return;
+  tcc_ir_opt_run_ssa_early(ir, cfg, ssa);
+  tcc_ir_ssa_deconstruct(ir, cfg, ssa);
+  tcc_ir_ssa_free(ssa);
+  tcc_ir_cfg_free(cfg);
+  tcc_ir_opt_compact_nops(ir);
+  DUMP_IR_AFTER_PASS(ir, "ssa:early");
+}
 
 /* ================================================================== */
 /*  Phase 1: propagation + early CSE                                  */
@@ -472,6 +494,8 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
   OPT_FLAT_PASS(ir, ra_ch, "ssa:stack_addr_simplify", TCC_OPT(tcc_state, opt_const_prop),
                 tcc_ir_opt_stack_addr_simplify(ir));
 
+  run_early_ssa_stage(ir);
+
   OPT_FLAT_PASS(ir, ra_ch, "ssa:reroll", TCC_OPT(tcc_state, opt_reroll),
                 ssa_opt_reroll(ir) ? (tcc_ir_opt_compact_nops(ir), 1) : 0);
 
@@ -517,16 +541,7 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
                   ssa_opt_loop_unroll_midexit(ir));
     ra_ch |= unrolled;
   }
-  if (ra_ch && ir->unrolled_table_loads && !tcc_ir_opt_pass_disabled("ssa:unroll_cascade")) {
-    {
-      IROptCtx uc_ctx;
-      tcc_ir_opt_ctx_init(&uc_ctx, ir);
-      tcc_ir_opt_run_group(&uc_ctx, &propagation_group);
-      tcc_ir_opt_ctx_free(&uc_ctx);
-    }
-    ir->unrolled_table_loads = 0;
-    tcc_ir_dump_after_pass(ir, "ssa:unroll_cascade");
-  }
+  ir->unrolled_table_loads = 0;
 
   if (ra_ch && TCC_OPT(tcc_state, opt_store_load_fwd) &&
       !tcc_ir_opt_pass_disabled("ssa:slfwd_post_unroll")) {

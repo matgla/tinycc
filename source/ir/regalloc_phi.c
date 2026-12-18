@@ -2332,3 +2332,16 @@ void ra_coalesce_graph(TCCIRState *ir, SSAInterval *intervals, int count,
   #undef RA_CO_FOR_CALL_PARAM_USES
   tcc_ir_cfg_free(cfg);
 }
+
+void tcc_ir_ssa_deconstruct(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
+{
+  RAPhiStats stats = {0};
+  if (!ir || !cfg || !ssa)
+    return;
+  ra_phi_resolve_pre_ra_mode = 1;
+  ra_resolve_phis(ir, cfg, ssa, &stats);
+  tcc_ir_check_ssa(NULL);
+  ra_phi_resolve_pre_ra_mode = 0;
+  tcc_ir_ssa_promote_multidef(ir);
+  tcc_ir_settle(ir);
+}

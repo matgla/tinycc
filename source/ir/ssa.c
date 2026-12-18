@@ -1598,6 +1598,15 @@ static void ssa_promote_multidef_temps_to_vars(TCCIRState *ir, IRCFG *cfg)
   tcc_free(temp_to_var);
 }
 
+void tcc_ir_ssa_promote_multidef(TCCIRState *ir)
+{
+  IRCFG *cfg = tcc_ir_cfg_build(ir);
+  if (!cfg)
+    return;
+  ssa_promote_multidef_temps_to_vars(ir, cfg);
+  tcc_ir_cfg_free(cfg);
+}
+
 /* Functions calling setjmp/longjmp keep every local VAR in its stack slot
  * so register values are preserved across non-local returns. */
 static void ssa_mark_setjmp_addrtaken(TCCIRState *ir)

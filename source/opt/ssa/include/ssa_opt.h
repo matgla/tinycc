@@ -369,3 +369,7 @@ void tcc_ir_ssa_opt_register_target(const IRSSAOptGen *gens, int count);
 void tcc_ir_opt_run_ssa_pipeline(struct TCCIRState *ir, struct IRCFG *cfg,
                                  struct IRSSAState *ssa);
 
+/* Run only target-independent scalar/CFG/memory SSA passes (early pre-loop tier). */
+void tcc_ir_opt_run_ssa_early(struct TCCIRState *ir, struct IRCFG *cfg,
+                              struct IRSSAState *ssa);
+

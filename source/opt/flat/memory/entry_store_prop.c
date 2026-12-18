@@ -1661,7 +1661,8 @@ static int phf_stack_word_load(TCCIRState *ir, int before, int32_t vr)
 int tcc_ir_opt_param_home_fwd(TCCIRState *ir)
 {
   const int n = ir->next_instruction_index;
-  if (n == 0 || ir->inline_asm_count || ir->func_has_label_addr || tcc_ir_calls_returns_twice(ir))
+  if (n == 0 || ir->inline_asm_count || ir->func_has_label_addr || tcc_ir_calls_returns_twice(ir) ||
+      ir->has_static_chain || (tcc_state && tcc_state->nb_nested_funcs > 0))
     return 0;
   int has_call = 0;
   for (int i = 0; i < n; i++)
