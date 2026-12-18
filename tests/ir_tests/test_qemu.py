@@ -2747,6 +2747,7 @@ TEST_FILES = [
     ("1065_asm_shift_by_zero.c", 0),
     ("1066_byval_packed_struct_ldrd.c", 0),
     ("1067_cmp_stack_addr_fold_store_redef.c", 0),
+    ("1068_complex_float_cmp_int_const.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

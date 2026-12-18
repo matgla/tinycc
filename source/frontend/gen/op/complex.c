@@ -161,6 +161,36 @@ void gen_complex_int_cmp(int op)
   gen_op(op == TOK_EQ ? '&' : '|');
 }
 
+/* Split a constant _Complex int operand (packed as real in the low word,
+ * imag in the high word at the operand's own element width) into the two
+ * components as doubles, each with the element type's sign.  A scalar (non
+ * VT_COMPLEX) integer keeps imag = 0: only the low part is its value. */
+static void cplx_int_const_to_double(const SValue *sv, int elem_size, double *re, double *im)
+{
+  int shift = elem_size * 8;
+  uint64_t mask = (shift >= 64) ? ~0ULL : ((1ULL << shift) - 1);
+  uint64_t re_u = sv->c.i & mask;
+  uint64_t im_u = (shift >= 64) ? 0 : ((sv->c.i >> shift) & mask);
+  int unsign = (sv->type.t & VT_UNSIGNED) != 0;
+  *im = 0.0;
+  if (unsign)
+    *re = (double)re_u;
+  else if (shift < 64)
+  {
+    uint64_t sign = 1ULL << (shift - 1);
+    *re = (double)(int64_t)((re_u ^ sign) - sign);
+  }
+  else
+    *re = (double)(int64_t)re_u;
+  if (shift < 64 && unsign)
+    *im = (double)im_u;
+  else if (shift < 64)
+  {
+    uint64_t sign = 1ULL << (shift - 1);
+    *im = (double)(int64_t)((im_u ^ sign) - sign);
+  }
+}
+
 /* Decompose complex floating-point == / != into component-wise comparisons.
  *
  * Stack on entry:  [... lhs rhs]   (both have VT_COMPLEX set, float base types)
@@ -199,12 +229,19 @@ void gen_complex_float_cmp(int op)
   {
     if (!is_float(r_bt))
     {
-      /* Integer promoted to complex: real = cast to float/double, imag = 0. */
+      /* Integer operand promoted to complex: real = cast to double, imag = 0.
+       * A _Complex int constant carries BOTH parts packed in c.i (real lo,
+       * imag hi at the operand's element width); converting the whole word
+       * to the real part lost the imaginary half (`a == 3+4i` compared
+       * against 17179869187+0i). */
       r_push_bt = VT_DOUBLE;
-      r_real_cv.d = (vtop[0].type.t & VT_UNSIGNED)
-                        ? (double)(r_elem_size < 8 ? ((uint64_t)vtop[0].c.i & ((1ULL << (r_elem_size * 8)) - 1))
-                                                   : (uint64_t)vtop[0].c.i)
-                        : (double)(int64_t)vtop[0].c.i;
+      if (r_cplx)
+        cplx_int_const_to_double(vtop, r_elem_size, &r_real_cv.d, &r_imag_cv.d);
+      else
+        r_real_cv.d = (vtop[0].type.t & VT_UNSIGNED)
+                          ? (double)(r_elem_size < 8 ? ((uint64_t)vtop[0].c.i & ((1ULL << (r_elem_size * 8)) - 1))
+                                                     : (uint64_t)vtop[0].c.i)
+                          : (double)(int64_t)vtop[0].c.i;
     }
     else if (!r_cplx)
     {
@@ -246,11 +283,16 @@ void gen_complex_float_cmp(int op)
   {
     if (!is_float(l_bt))
     {
+      /* Integer operand promoted to complex: see the rhs branch above --
+       * a _Complex int constant must be split into its packed halves. */
       l_push_bt = VT_DOUBLE;
-      l_real_cv.d = (vtop[-1].type.t & VT_UNSIGNED)
-                        ? (double)(l_elem_size < 8 ? ((uint64_t)vtop[-1].c.i & ((1ULL << (l_elem_size * 8)) - 1))
-                                                   : (uint64_t)vtop[-1].c.i)
-                        : (double)(int64_t)vtop[-1].c.i;
+      if (l_cplx)
+        cplx_int_const_to_double(vtop - 1, l_elem_size, &l_real_cv.d, &l_imag_cv.d);
+      else
+        l_real_cv.d = (vtop[-1].type.t & VT_UNSIGNED)
+                          ? (double)(l_elem_size < 8 ? ((uint64_t)vtop[-1].c.i & ((1ULL << (l_elem_size * 8)) - 1))
+                                                     : (uint64_t)vtop[-1].c.i)
+                          : (double)(int64_t)vtop[-1].c.i;
     }
     else if (!l_cplx)
     {
