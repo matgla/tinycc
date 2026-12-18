@@ -57,6 +57,20 @@
 #include "source/frontend/gen/decl/btype.c"
 #include "source/frontend/gen/decl/predef_protos.c"
 #include "source/frontend/gen/decl/declarator.c"
+/* builtin/objsize.c and op/ubsan.c are not part of this binary: indir.c only
+ * reaches them behind a sanitizer / __builtin_object_size context, which these
+ * tests never switch on. */
+int objsize_rec_is(const SValue *sv)
+{
+  (void)sv;
+  return 0;
+}
+void objsize_after_indir(void)
+{
+}
+void ubsan_deref(void)
+{
+}
 #include "source/frontend/gen/expr/indir.c"
 #include "source/frontend/gen/expr/atomic.c"
 #include "source/frontend/gen/expr/attr_checks.c"
@@ -3976,9 +3990,8 @@ UT_TEST(test_objsize_vreg_facts)
   static TCCIRState other_ir;
   unsigned long long m;
 
-  /* start from a clean fact table bound to no IR */
-  objsize_fact_ir = NULL;
-  objsize_vreg_fact_count = 0;
+  /* the fact table lives in the IR state: start from an empty one */
+  ut_fake_ir.objsize_vreg_fact_count = 0;
 
   /* record a max-only fact for vreg 5 */
   objsize_vreg_fact_record(&ut_fake_ir, 5, 1, 100, 0, 0);
@@ -3989,7 +4002,7 @@ UT_TEST(test_objsize_vreg_facts)
 
   /* updating the same vreg overwrites in place (no new slot) */
   objsize_vreg_fact_record(&ut_fake_ir, 5, 1, 200, 1, 7);
-  UT_ASSERT_EQ(objsize_vreg_fact_count, 1);
+  UT_ASSERT_EQ(ut_fake_ir.objsize_vreg_fact_count, 1);
   UT_ASSERT(objsize_vreg_fact_get_max(&ut_fake_ir, 5, &m));
   UT_ASSERT_EQ((int)m, 200);
   UT_ASSERT(objsize_vreg_fact_get_strlen(&ut_fake_ir, 5, &m));
@@ -4003,14 +4016,14 @@ UT_TEST(test_objsize_vreg_facts)
   UT_ASSERT(!objsize_vreg_fact_get_strlen(NULL, 5, &m));
   objsize_vreg_fact_record(NULL, 5, 1, 1, 0, 0); /* no-op */
   objsize_vreg_fact_record(&ut_fake_ir, -1, 1, 1, 0, 0);
-  UT_ASSERT_EQ(objsize_vreg_fact_count, 1); /* unchanged */
+  UT_ASSERT_EQ(ut_fake_ir.objsize_vreg_fact_count, 1); /* unchanged */
 
-  /* switching to a different IR flushes the table */
+  /* the facts belong to one IR: another IR sees none of them and keeps its own */
   UT_ASSERT(!objsize_vreg_fact_get_max(&other_ir, 5, &m));
-  UT_ASSERT_EQ(objsize_vreg_fact_count, 0);
+  UT_ASSERT_EQ(other_ir.objsize_vreg_fact_count, 0);
+  UT_ASSERT_EQ(ut_fake_ir.objsize_vreg_fact_count, 1);
 
-  objsize_fact_ir = NULL;
-  objsize_vreg_fact_count = 0;
+  ut_fake_ir.objsize_vreg_fact_count = 0;
   return 0;
 }
 
