@@ -276,7 +276,7 @@ def _funcs_with_env(case, env_extra):
     import os
 
     tag = hashlib.sha1(f"{case}|{sorted(env_extra.items())}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"{case}.env.{tag}.o"
+    obj = BUILD_DIR / f"{case}.env.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, "-O2", "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb",
            "-mfloat-abi=soft", "-ffunction-sections", "-c", str(ASM_DIR / f"{case}.c"), "-o", str(obj)]
@@ -1628,7 +1628,7 @@ def _compile_struct_arg(opt, disable=None):
     import os
 
     tag = hashlib.sha1(f"{opt}|{disable}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"struct_arg_split.{tag}.o"
+    obj = BUILD_DIR / f"struct_arg_split.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb",
            "-ffunction-sections", "-c", *STRUCT_ARG_HARD, str(ASM_DIR / "struct_arg_split.c"), "-o", str(obj)]
@@ -1775,7 +1775,7 @@ def _sp_loads_in(opt, name, disable=None):
     import os
 
     tag = hashlib.sha1(f"{opt}|{disable}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"ra_caller_save.{tag}.o"
+    obj = BUILD_DIR / f"ra_caller_save.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft",
            "-ffunction-sections", "-fno-pic", "-mno-sb-relative-got",
@@ -1913,7 +1913,7 @@ def _call_targets(opt_flags, disable=None, case="inline_accessor_classes", src_d
     import os
 
     tag = hashlib.sha1(f"{case}|{opt_flags}|{disable}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"{case}.{tag}.o"
+    obj = BUILD_DIR / f"{case}.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, *opt_flags.split(), "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb",
            "-mfloat-abi=soft", "-ffunction-sections", "-c", str((src_dir or ASM_DIR) / f"{case}.c"), "-o", str(obj)]
@@ -2315,7 +2315,7 @@ def test_bump_sink_off_keeps_copy():
     import os
 
     tag = "nosink"
-    obj = BUILD_DIR / f"bump_sink_walk.{tag}.o"
+    obj = BUILD_DIR / f"bump_sink_walk.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, "-O2", "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft",
            "-ffunction-sections", "-c", str(ASM_DIR / "bump_sink_walk.c"), "-o", str(obj)]
@@ -2430,7 +2430,7 @@ def test_bug_u64_divmod_layer_cake(opt):
     passes it — _compile's leading -O2 would re-enable the -O2 inliner at the
     -O1 arm and inline the chain on its own.
     """
-    obj = BUILD_DIR / f"armeabi.{opt}.o"
+    obj = BUILD_DIR / f"armeabi.{opt}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33",
            "-mthumb", "-mfloat-abi=soft", "-ffunction-sections", "-fno-pic",
@@ -2942,7 +2942,7 @@ def _compile_regpair(opt="-O2", disable=None, extra=()):
     import os
 
     tag = hashlib.sha1(f"{opt}|{disable}|{extra}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"regpair_static_return.{tag}.o"
+    obj = BUILD_DIR / f"regpair_static_return.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft",
            "-ffunction-sections", "-fno-pic", "-mno-sb-relative-got", "-fno-module-local-calls", *extra,
@@ -3022,7 +3022,7 @@ def _compile_regpair_src(src, opt, disable=None, extra=()):
     tag = hashlib.sha1(f"{opt}|{disable}|{extra}|{src}".encode()).hexdigest()[:8]
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     c = BUILD_DIR / f"regpair_src.{tag}.c"
-    obj = BUILD_DIR / f"regpair_src.{tag}.o"
+    obj = BUILD_DIR / f"regpair_src.{tag}.{os.getpid()}.o"
     c.write_text(src)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", *extra, "-c", str(c), "-o", str(obj)]
     env = dict(os.environ)
@@ -3148,7 +3148,7 @@ def _guarded_calls(opt_flags, disable=None, case="bug_guard_head_partial_inline"
     import os
 
     tag = hashlib.sha1(f"guard|{case}|{opt_flags}|{disable}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"{case}.{tag}.o"
+    obj = BUILD_DIR / f"{case}.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, *opt_flags.split(), "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb",
            "-mfloat-abi=soft", "-ffunction-sections", "-fno-pic", "-mno-sb-relative-got", "-fno-module-local-calls",

@@ -1,52 +1,5 @@
 # source/opt/flat/memory/var_store_elim.c
 
-## `tcc_ir_opt_redundant_var_assign__timed`
-
-- hash: fec478ddd9
-- status: draft
-- report: redundant-assign-deletes-builtin-setjmp.md
-- by: Claude Sonnet 5.5 (high), 2026-12-04
-- kind: rewrites
-
-**Says.**  Walks the flat IR once; when a VAR gets a new value by an instruction with a VAR destination and the next write to the same VAR comes in the same straight-line stretch with no read between, the first instruction becomes a NOP (returns the count).
-
-**Needs.**
-1. The earlier writer A has no effect besides writing its destination (not volatile, not SETJMP, not another op that does something more than a def).
-2. A and B (the later write) both write the whole variable: no partial write (half of a pair, field, narrow part) counts as B or A.
-3. No instruction between A and B reads v, in any operand position: src1, src2, the fourth slot of MLA-like ops, the pointer in a STORE or STORE_INDEXED dest.
-4. Every way out of the stretch between A and B is a flush: branch, call, return, switch table, computed goto, asm goto. No hidden exit (LONGJMP, NL_LONGJMP, BUILTIN_RETURN, TRAP).
-5. v's address is not taken: nothing reads or writes the variable through a pointer between A and B.
-6. A volatile variable is neither read nor written by removed instructions.
-7. Only VARs are tracked (not PARAM or TEMP vregs), and the arrays sized by max_var cover every position that is used as index.
-8. A jump target or label entering between A and B needs no flush (B overwrites v on every path; a read in between is a read in the linear order).
-
-**Checked by.**
-1. NOTHING for non-volatile effects (new bug, see report); lines 358-359 only for volatile accesses.
-2. NOTHING: only the dest vreg is looked at (344-347); STORE with a VAR dest (334-340) is treated as a read and never as a def, which is safe.
-3. 312-317 (src1), 318-323 (src2), 326-331 (MLA accum), 334-340 (STORE, STORE_INDEXED dest). Other 4-operand ops (UMAAL, SMLAxy, FMA, FMS, FNMS) are not listed; they are made by opt/ra/*_fusion.c after the last run of this pass.
-4. 302-309 for JUMP, JUMPIF, calls, returns, FUNCPARAMVAL, SWITCH_TABLE, IJUMP, INLINE_ASM with asm goto. NOTHING for LONGJMP, NL_LONGJMP, BUILTIN_RETURN, TRAP.
-5. 282-290 (a LEA or an ASSIGN of `&V` marks the VAR) and 358, 361-362 (such a VAR is never recorded).
-6. 358-359 (volatile access of the instruction, volatile VAR as dest). A volatile VAR read as a source of A is not tested (see Open).
-7. 250-256 and 40-41 (max_var from dest, src1, src2 of every instruction; reads of larger positions are ignored, and no write can have a larger one).
-8. 299-300 flushes at jump targets, though not needed; 298 and 296 skip NOP instructions before that, which is also harmless.
-
-**Tried.**
-- 1 (SETJMP): g3.c is a hit: `r = __builtin_setjmp(jb); r = vg + 5;` loses the SETJMP, longjmp then crashes (O1, O2, Os). New bug.
-- 1 (ASM_OUTPUT marker as A): a1.c, a2.c (early clobber output), a3.c (many live values): same. The asm output register is chosen by the backend, not by the marker.
-- 1 (BUILTIN_APPLY, NL_SETJMP, INIT_CHAIN_SLOT with a VAR dest): not tried; clang has no `__builtin_apply`, the other two write a TEMP.
-- 2: k1.c (signed char, unsigned short, long long with `(int)` and `>> 32` reads), e1.c (`__real__ z = c` on a `float _Complex`), c1.c (struct members, dumped only): same or StackLoc, not VAR. A scan of the IR of 75 files from tests/ir_tests found no instruction other than STORE with an lvalue dest.
-- 3 (MLA accum): h1.c: MLA is made in the SSA stage (ssa:target_gens), so no flat run saw it; lines 326-331 did not run.
-- 4: j1.c (`goto *tab[k & 1]` into the label between A and B), j2.c (dense switch with fall-through between writes of the same VAR): same. LONGJMP not tried (a non-volatile local read after the second return is undefined; a volatile one is not removed by 358).
-- 5: d1.c (`int *p = &x; ... y = *p;` between the writes), d2.c (`g = &x`, read through `*g`): same; the LEA is present and the VAR is not recorded.
-- 8: j1.c and j2.c as for 4.
-
-**Open.**
-- Lines 328-330 (MLA accum) never ran in my programs; 289 cannot run (a position of a LEA/ASSIGN source is never above max_var); the asm goto flush in line 305 was not tried.
-- A read of a volatile local VAR as the source of A is deleted with A (the test at 358 looks at lvalue operands and at the dest). It can not be seen by the judge (no side effect on a host); not reported.
-- The fourth slot of UMAAL, SMLAxy, FMA, FMS, FNMS is not read here. Safe today only because those ops appear later than the last run of this pass. `ra_cfg_cleanup` (regalloc_entry.c:722) runs the group at the entry of the SSA pipeline; I did not check every other place that could run a flat pass after the fusion passes.
-- g1.c and g4.c are not usable: the hosts disagree (a local modified after `__builtin_setjmp`).
-- Only the 88 lines of the function were reviewed; the helpers `ir_dce_addrof_var_pos` and `var_pos_in_range` were read, the volatile helpers too. About 17 generated programs.
-
 ## `tcc_ir_opt_dead_var_store_elim`
 
 - hash: debc714f67
@@ -131,24 +84,6 @@
 **Tried.**  a1.c, b1.c, d1.c ran 7 of 7 lines, same (c1.c did not reach it: the pass returns at max_var == 0 there; corrected in opus verify).
 
 **Open.**  nothing
-
-## `tcc_ir_opt_redundant_var_assign`
-
-- hash: 6853a320c1
-- status: draft
-- report: redundant-assign-deletes-builtin-setjmp.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Timing wrapper that runs the real pass (`__timed`, the deciding body: NOPs a VAR def redefined in the same straight-line epoch with no read between) and returns its change count.
-
-**Needs.**  none beyond the types for the wrapper. For the body (reviewed here since it is the only user of both helpers): every read of the VAR, every exit from the straight line, and every side effect of the pending def must be accounted for.
-
-**Checked by.**  Reads: src1/src2 (312-323), MLA accum (326), STORE/STORE_INDEXED dest (334). Exits: jumps, calls, returns, switch, ijump, asm goto (302-310), jump targets (299). Address-taken and volatile VARs: 358. Side effect of the pending def (setjmp etc.): NOTHING (open report). Accumulator reads of UMAAL/FMA/FMS/FNMS/SMLA** are NOTHING in this function, but those ops are made by the ra: fusions after this pass.
-
-**Tried.**  a1.c (asm outputs/inputs), b1.c (struct copy through pointer VAR: emitted as memcpy call, no BLOCK_COPY), c1.c (strcpy of pointer VAR: the fold needs a stack-offset dest, never a VAR; copy-prop removes the VAR so the pass returns at max_var==0), d1.c (switch fall-through, computed goto). All "same".
-
-**Open.**  BLOCK_COPY has dest as a pointer read, which the pass would treat as a def; every producer found (block_copy_init.c, str_strcpy.c) uses a stack-offset dest so it is unreachable today. Not reproduced: LOAD_POSTINC (pointer write side effect) and the accumulator ops, if a future pass creates them before this pass.
 
 ## `ir_op_pure_for_dead_var_dest`
 

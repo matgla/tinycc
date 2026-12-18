@@ -52,7 +52,7 @@ NI int helpers(void)
   if (f == g) r |= 16;
   if (f <= g) r |= 32;
   if (a + b - 0.25 == 3.75) r |= 64;
-  if (l % m == -1 && l / m == -76923076923LL) r |= 128;
+  if (l % m == -8 && l / m == -76923076923LL) r |= 128;
   if ((int)(a * b) == 3) r |= 256;
   return r;
 }

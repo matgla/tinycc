@@ -918,7 +918,7 @@ UT_TEST(test_helpereval_long)
   HELPER_EQ("__aeabi_ulcmp", -1, 1, 1);
   HELPER_EQ("__aeabi_ldivmod", -1000000000007LL, 13, -76923076923LL);
   HELPER_EQ("__aeabi_uldivmod", -1, 10, 1844674407370955161LL);
-  HELPER_EQ("__aeabi_lmod", -1000000000007LL, 13, -1);
+  HELPER_EQ("__aeabi_lmod", -1000000000007LL, 13, -8);
   HELPER_EQ("__aeabi_ulmod", -1, 10, 5);
   HELPER_EQ("__aeabi_lmul", 1LL << 40, 1LL << 30, 0);
   HELPER_STAYS("__aeabi_lmod", 5, 0);

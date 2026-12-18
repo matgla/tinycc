@@ -82,10 +82,11 @@ static int tcc_ir_opt_prep_sl_forward_ex(IROptCtx *ctx)
 static const IROptPass ssa_prep_passes[] = {
   /* First: the branches it folds would otherwise become blocks and phis. */
   PASS_GATED("unreachable_fold", tcc_ir_opt_unreachable_fold, FLAG(opt_jump_threading)),
+  /* Resolves derefs through &local pointers: the local can then be promoted.
+   * Before mem_inline, whose byte stores would leave the local no single access width. */
+  PASS_GATED("ptr_local_fwd", tcc_ir_opt_ptr_local_fwd, FLAG(opt_store_load_fwd)),
   /* Expanded loads/stores for the forwarding below.  Inserts instructions. */
   PASS("mem_inline", tcc_ir_opt_mem_inline),
-  /* Resolves derefs through &local pointers: the local can then be promoted. */
-  PASS_GATED("ptr_local_fwd", tcc_ir_opt_ptr_local_fwd, FLAG(opt_store_load_fwd)),
   /* A local filled by a whole copy of a by-value struct parameter becomes the parameter's own memory. */
   PASS_GATED("param_copy_alias", tcc_ir_opt_param_copy_alias, FLAG(opt_store_load_fwd)),
   PASS_GATED_CTX("entry_store", tcc_ir_opt_prep_entry_store_ex, FLAG(opt_store_load_fwd)),

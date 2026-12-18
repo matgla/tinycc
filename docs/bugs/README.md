@@ -811,7 +811,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [cross_jump_alloc merges a tail that begins with a flag consumer: the CMP that feeds it stays outside, and a codegen peephole fuses it with the consumer](cross-jump-flag-trim-before-verify-shrink.md) (-O1, -O2, -Os, plain C)
 - [ssa:licm_field_ptr misses the store of a loop block that lies past the loop's last jump: an `asm goto` there closes the loop again](licm-field-ptr-asm-goto-backedge-outside-range.md) (-O1, -O2, -Os, asm goto)
 - [ssa:licm_field_ptr: an `asm goto` that ends the block in front of the loop jumps past the hoisted load](licm-field-ptr-asm-goto-in-preheader.md) (-O1, -O2, -Os, asm goto)
-- [redundant_assign deletes `__builtin_setjmp` when its result variable is assigned again](redundant-assign-deletes-builtin-setjmp.md) (-O1, -O2, -Os, __builtin_setjmp)
 - [branch_tidy NOPs a JUMP that a jump it just threaded still enters](branch-tidy-stale-jump-count-after-threading.md) (-O1, -O2, -Os with `-fno-jump-threading` only)
 - [ra:struct_arg_split takes the stores above a label that `goto *p` jumps to for the only writers of a by-value struct argument](sas-ijmp-label-not-an-entry.md) (-O1, -O2, -Os, computed goto)
 - [ssa:cprop (cprop_load_redundant) turns a second load of an address-taken parameter into a copy of the first over a store through its address](cprop-load-redundant-over-store-through-param-address.md) (-O1, -O2, -Os, plain C)
