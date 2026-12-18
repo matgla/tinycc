@@ -332,7 +332,8 @@ static void xv_glob_place(XGlob *g, ElfSym *es)
     return;
   }
   if (es && es->st_shndx != SHN_UNDEF && es->st_shndx < SHN_LORESERVE && es->st_shndx < tcc_state->nb_sections &&
-      !(tcc_state->sections[es->st_shndx]->sh_flags & SHF_EXECINSTR)) /* code: a label of a top-level asm */
+      (!(tcc_state->sections[es->st_shndx]->sh_flags & SHF_EXECINSTR) || /* code: a label of a top-level asm */
+       ELFW(ST_TYPE)(es->st_info) == STT_OBJECT)) /* but data placed in .text is data */
   {
     Section *sec = tcc_state->sections[es->st_shndx];
     g->sec = sec;
@@ -462,7 +463,8 @@ static int xv_sec_byte(Section *sec, uint32_t off)
       const char *nm = (char *)symtab_section->link->data + es->st_name;
       int isf = ELFW(ST_TYPE)(es->st_info) == STT_FUNC ||
                 (es->st_shndx != SHN_UNDEF && es->st_shndx < SHN_LORESERVE &&
-                 (tcc_state->sections[es->st_shndx]->sh_flags & SHF_EXECINSTR));
+                 (tcc_state->sections[es->st_shndx]->sh_flags & SHF_EXECINSTR) &&
+                 ELFW(ST_TYPE)(es->st_info) != STT_OBJECT);
       int n = X.ng, loc = ELFW(ST_BIND)(es->st_info) == STB_LOCAL || !nm[0];
       XGlob *t = loc ? xv_glob_new(0, idx, isf) : xv_glob_new(tok_alloc_const(nm), 0, isf);
       if (X.ng != n)

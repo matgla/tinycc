@@ -480,6 +480,19 @@ static int ra_reserved_frame_floor(int loc, int func_var)
   return loc;
 }
 
+/* Widen a concrete frame offset to the start of its enclosing object (or the
+ * preceding object when pointing one past its end) so unreferenced low bytes
+ * are not cut below SP. */
+static int ra_widen_frame_off(TCCIRState *ir, int off)
+{
+  int lo, hi;
+  if (tcc_ir_frame_object_at(ir, off, &lo, &hi) && lo < off)
+    return lo;
+  if (off > INT32_MIN && tcc_ir_frame_object_at(ir, off - 1, &lo, &hi) && lo < off)
+    return lo;
+  return off;
+}
+
 static void compute_min_stack_ref(TCCIRState *ir, int func_var)
 {
   int min_stack_ref = 0;
@@ -496,7 +509,7 @@ static void compute_min_stack_ref(TCCIRState *ir, int func_var)
     {
       if (ops[j].tag == IROP_TAG_STACKOFF)
       {
-        int off = irop_get_stack_offset(ops[j]);
+        int off = ra_widen_frame_off(ir, irop_get_stack_offset(ops[j]));
         if (off < min_stack_ref)
           min_stack_ref = off;
       }
@@ -505,8 +518,11 @@ static void compute_min_stack_ref(TCCIRState *ir, int func_var)
   /* Inline asm names some slots only in the SValues saved with it. */
   int asm_off;
   for (int k = 0; tcc_ir_asm_frame_ref(ir, k, &asm_off); k++)
+  {
+    asm_off = ra_widen_frame_off(ir, asm_off);
     if (asm_off < min_stack_ref)
       min_stack_ref = asm_off;
+  }
   if (min_stack_ref > loc)
   {
     loc = min_stack_ref;
@@ -869,11 +885,7 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
           /* The offset may be inside a frontend object (`arr[7]`) or one past
              its end (`num + sizeof num`, the byte above num): keep the object
              holding it and the one ending at it, whole. */
-          int lo, hi;
-          if (tcc_ir_frame_object_at(ir, off, &lo, &hi) && lo < off)
-            off = lo;
-          if (tcc_ir_frame_object_at(ir, irop_get_stack_offset(ops[j]) - 1, &lo, &hi) && lo < off)
-            off = lo;
+          off = ra_widen_frame_off(ir, off);
           if (off < min_local_offset)
             min_local_offset = off;
         }
@@ -1028,7 +1040,7 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
              * (it uses the allocation), so it must not size the frame. */
             continue;
           }
-          int off = (int)irop_get_stack_offset(*o);
+          int off = ra_widen_frame_off(ir, (int)irop_get_stack_offset(*o));
           if (off < min_op_offset)
             min_op_offset = off;
         }
@@ -1101,7 +1113,7 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
             }
             continue; /* a frontend watermark, never addressed (see above) */
           }
-          int off = (int)irop_get_stack_offset(*o);
+          int off = ra_widen_frame_off(ir, (int)irop_get_stack_offset(*o));
           if (off < post_min_op_offset)
             post_min_op_offset = off;
         }

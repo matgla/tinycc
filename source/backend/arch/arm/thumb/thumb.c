@@ -737,7 +737,10 @@ thumb_opcode thop_emit_in(const thop_variant_shape *shapes, const char *name, co
         THOP_TRACE("%s: variant %zu skipped (no shift support, type=%u)\n", name ? name : "?unknown?", i, a.shift.type);
         continue;
       }
-      if (s->shift_allowed != 0 && !(s->shift_allowed & (1u << a.shift.type)))
+      /* LSL #0 is "no shift": what the normalisation above makes of ROR #0, which a
+       * rotate-only form (sxtb/uxth ..., ror #0) must still take as rotation 0. */
+      bool no_shift = a.shift.mode == THUMB_SHIFT_IMMEDIATE && a.shift.type == THUMB_SHIFT_LSL && a.shift.value == 0;
+      if (s->shift_allowed != 0 && !(s->shift_allowed & (1u << a.shift.type)) && !no_shift)
       {
         THOP_TRACE("%s: variant %zu skipped (shift type %u not allowed)\n", name ? name : "?unknown?", i, a.shift.type);
         continue;

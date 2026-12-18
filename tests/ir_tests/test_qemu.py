@@ -168,6 +168,7 @@ TEST_FILES = [
     ("bug_volatile_64bit_store_kept.c", 0),  # an overwritten 64-bit volatile store stays
     ("bug_redundant_assign_volatile_local.c", 0),  # an overwritten store to a volatile local stays
     ("bug_redundant_assign_builtin_setjmp.c", 0),  # the SETJMP that defines an overwritten VAR stays
+    ("bug_known_bits_va_pack_escaped_slot.c", 0),  # a frame address passed through a va_arg_pack forwarder escapes
     ("bug_first_iter_exit_keeps_pre_exit_body.c", 0),
     ("bug_ivsr_counter_elim_negative_offset.c", 0),
     ("bug_ivsr_use_after_iv_update.c", 0),

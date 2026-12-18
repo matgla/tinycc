@@ -916,7 +916,7 @@ static void kb_dest_track_var_addr(KBState *st, TCCIRState *ir, int op,
   int vpos = TCCIR_DECODE_VREG_POSITION(dvr);
   if (vpos > st->max_var_pos)
     return;
-  if ((op == TCCIR_OP_ASSIGN || op == TCCIR_OP_LEA) &&
+  if ((op == TCCIR_OP_ASSIGN || op == TCCIR_OP_LEA || op == TCCIR_OP_LOAD) &&
       kb_is_direct_stackoff(s1_raw, 0))
   {
     st->var_addr[vpos].gen = st->current_gen;
@@ -937,7 +937,7 @@ static void kb_dest_track_var_addr(KBState *st, TCCIRState *ir, int op,
 static int kb_dest_track_tmp_addr(KBState *st, TCCIRState *ir, int op, int dpos,
                                   IROperand s1_raw, IROperand s2_raw)
 {
-  if ((op == TCCIR_OP_ASSIGN || op == TCCIR_OP_LEA) &&
+  if ((op == TCCIR_OP_ASSIGN || op == TCCIR_OP_LEA || op == TCCIR_OP_LOAD) &&
       kb_is_direct_stackoff(s1_raw, 0))
   {
     int32_t off = (int32_t)irop_get_imm64_ex(ir, s1_raw);
@@ -949,7 +949,10 @@ static int kb_dest_track_tmp_addr(KBState *st, TCCIRState *ir, int op, int dpos,
     st->tmp_kb[dpos].has_const = 0;
     return 1;
   }
-  if (op == TCCIR_OP_ASSIGN)
+  /* ssa_rename rewrites `V <-- Addr[StackLoc] [STORE]` into `T <-- Addr[StackLoc] [LOAD]`,
+   * and `T <-- V [LOAD]` reads V's own value when V holds a stack address. */
+  if (op == TCCIR_OP_ASSIGN ||
+      (op == TCCIR_OP_LOAD && kb_vreg_value_of(s1_raw) >= 0))
   {
     int32_t off;
     if (vreg_addr_lookup(kb_vreg_value_of(s1_raw), st->tmp_kb, st->max_tmp_pos,

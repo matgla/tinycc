@@ -525,7 +525,7 @@ int tcc_ir_frame_object_size_at(TCCIRState *ir, int start)
 
 int tcc_ir_frame_object_at(TCCIRState *ir, int off, int *lo, int *hi)
 {
-  if (!ir || ir->frame_relaid || !ir->frame_obj_count)
+  if (!ir || !ir->frame_obj_count)
     return 0;
   if (ir->frame_index_objs != ir->frame_obj_count)
   {
@@ -3170,6 +3170,13 @@ static int frame_build_segments(TCCIRState *ir, int bottom, FrameSeg **pseg)
     int off, s;
     if (frame_operand_offset(pool[i], bottom, &off) && (s = frame_seg_find(seg, nseg, off)) >= 0)
       seg[s].live = 1;
+    else if (!pool[i].is_lval && frame_operand_concrete(pool[i], &off) && off == 0 &&
+             nseg > 0 && seg[nseg - 1].end == 0)
+    {
+      /* An address at offset 0 is one past the end of the topmost object. */
+      seg[nseg - 1].live = 1;
+      seg[nseg - 1].pinned = 1;
+    }
   }
   /* Inline asm lowers its operands from the SValues saved with it, which the
    * operand rewrite below never reaches: what they name stays, in place. */
@@ -3297,6 +3304,30 @@ int tcc_ir_frame_relayout(TCCIRState *ir, int *ploc)
     }
     else
       pool[i].u.imm32 = off + seg[s].delta;
+  }
+
+  /* Update frame_objs to reflect the new offsets so post-relayout
+   * tcc_ir_frame_object_at queries (compute_stack_layout) stay valid. */
+  {
+    int kept = 0;
+    for (int k = 0; k < nobj; k++)
+    {
+      int32_t *src = &ir->frame_objs[FRAME_OBJ_WORDS * k];
+      int s = (src[0] >= bottom && src[0] < 0) ? frame_seg_find(seg, nseg, src[0]) : -1;
+      int delta = 0;
+      if (s >= 0)
+      {
+        if (!seg[s].live)
+          continue;
+        delta = seg[s].delta;
+      }
+      int32_t *dst = &ir->frame_objs[FRAME_OBJ_WORDS * kept++];
+      for (int w = 0; w < FRAME_OBJ_WORDS; w++)
+        dst[w] = src[w];
+      dst[0] += delta;
+    }
+    ir->frame_obj_count = kept;
+    ir->frame_index_objs = -1;
   }
 
   tcc_free(seg);
