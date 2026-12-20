@@ -198,6 +198,33 @@ void attach_const_init_to_temp(int frame_offset, int size, const unsigned char *
   f->const_init_valid = 1;
 }
 
+/* Forget the captured initializer bytes of the local array sv names when
+ * its address decays to a pointer.  A plain local array is pushed as
+ * VT_LOCAL without VT_LVAL, so the decay never reaches gaddrof (which only
+ * invalidates VT_LOCAL|VT_LVAL values), yet the resulting pointer can be
+ * written through and desync the buffer.  Callers keep the buffer only
+ * when the decay is immediately dereferenced or subscripted, which
+ * produces an lvalue find_sv_const_init can still match by offset. */
+void const_init_forget_local_addr(const SValue *sv)
+{
+  if (nocode_wanted || unevaluated_operand)
+    return;
+  if ((sv->r & VT_VALMASK) != VT_LOCAL || !(sv->type.t & VT_ARRAY) || (sv->type.t & VT_VLA))
+    return;
+  int addr = (int)sv->c.i;
+  for (Sym *s = local_stack; s; s = s->prev)
+  {
+    SymLocalFacts *f = sym_facts_peek(s);
+    if (!f || !f->const_init_data || !f->const_init_valid || f->const_init_in_progress)
+      continue;
+    if ((int)s->c == addr)
+    {
+      f->const_init_valid = 0;
+      break;
+    }
+  }
+}
+
 /* A loop head or a label can be re-entered by a backward jump from code that
  * is parsed later, so const_init_data captured before it may not hold there. */
 void const_init_forget_all(void)

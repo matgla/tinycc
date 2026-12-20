@@ -188,6 +188,7 @@ static void push_ptr(const SValue *sv, CType *elem)
 static void array_decay(CType *elem)
 {
   CType pt = *elem;
+  const_init_forget_local_addr(vtop);
   if (vtop->r & VT_LVAL)
     gaddrof();
   mk_pointer_yasc(&pt, YASC_VIEW);

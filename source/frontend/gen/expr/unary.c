@@ -1210,7 +1210,12 @@ static __attribute__((noinline)) void unary_subscript_end(const SubscriptState *
     if (tcc_state->ir && tcc_state->ir->ab_on && !flex && !nocode_wanted && !tcc_state->in_inline_expansion &&
         fe_eval_checks_wanted())
       ab_site = fe_ab_site_begin();
-    gen_op('+');
+    {
+      int saved_subscript_decay = const_init_subscript_decay;
+      const_init_subscript_decay = 1;
+      gen_op('+');
+      const_init_subscript_decay = saved_subscript_decay;
+    }
     if (ab_site >= 0)
       tcc_ir_ab_site_mid(tcc_state->ir, ab_site);
     indir();

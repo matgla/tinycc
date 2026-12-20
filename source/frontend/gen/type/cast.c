@@ -507,6 +507,12 @@ void gen_cast(CType *type)
   int sbt, dbt, sf, df, c, src_t;
   int dbt_bt, sbt_bt, ds, ss, bits, trunc;
 
+  /* Casting a local array to a pointer decays it to an escaping pointer,
+   * unless the result is immediately dereferenced or subscripted (an
+   * lvalue find_sv_const_init can still match by offset). */
+  if ((type->t & VT_BTYPE) == VT_PTR && tok != '*' && tok != '[')
+    const_init_forget_local_addr(vtop);
+
   /* an error union is only ever cast to itself (gen_assign_cast) */
   if ((MAYBE_ERRUNION(&vtop->type) || MAYBE_ERRUNION(type)) &&
       (type_is_errunion(&vtop->type) || type_is_errunion(type)) && vtop->type.ref != type->ref)

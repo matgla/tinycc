@@ -889,6 +889,10 @@ static void gen_op_checked_1(int op)
 /* generic gen_op: handles types problems */
 static HOT void gen_op_impl(int op);
 
+/* Set only around the gen_op('+') of a subscript: that decay produces an
+ * lvalue, not an escaping pointer, so it must not forget const_init. */
+int const_init_subscript_decay;
+
 /* Wrapper: propagate the `underaligned` access mark through pointer
  * arithmetic.  `packed->arr + i` / `packed->arr[i]` must reach the final
  * dereference still marked, or the backend would emit LDRD/STRD on an
@@ -924,6 +928,13 @@ ST_FUNC HOT void gen_op(int op)
   {
     under = vtop[0].underaligned | vtop[-1].underaligned;
     sso = vtop[0].sso_reversed | vtop[-1].sso_reversed;
+  }
+  if (!const_init_subscript_decay)
+  {
+    /* Pointer arithmetic (and comparison) on a local array decays it to a
+     * pointer that can escape; a subscript's '+' is exempted by the flag. */
+    const_init_forget_local_addr(&vtop[-1]);
+    const_init_forget_local_addr(&vtop[0]);
   }
   if (objsize_ctx | objsize_ab_watch)
   {

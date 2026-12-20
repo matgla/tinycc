@@ -925,6 +925,8 @@ uint64_t value64(uint64_t l1, int t);
 /* --- op/vector.c --- */
 void attach_const_init_to_temp(int frame_offset, int size, const unsigned char *data);
 void const_init_forget_all(void);
+void const_init_forget_local_addr(const SValue *sv);
+extern int const_init_subscript_decay;
 unsigned char *find_sv_const_init(const SValue *sv, int min_size);
 unsigned char *find_sv_vec_literal_init(const SValue *sv, int min_size);
 void gen_op_vector(int op);

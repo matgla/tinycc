@@ -166,6 +166,11 @@ void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee)
   int func_type, argn = 0;
   CType type;
 
+  /* An old-style call decays a local array argument without gen_assign_cast;
+   * a prototyped one reaches gen_cast, which forgets it there.  Either way
+   * the callee can write through the pointer. */
+  const_init_forget_local_addr(vtop);
+
   if (arg)
   {
     Sym *p;
@@ -338,6 +343,7 @@ void parse_builtin_params(int nc, const char *args)
     {
     case 'e':
       /* Apply array-to-pointer and function-to-function-pointer decay */
+      const_init_forget_local_addr(vtop);
       convert_parameter_type(&vtop->type);
       continue;
     case 'V':

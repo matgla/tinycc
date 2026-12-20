@@ -763,6 +763,7 @@ static __attribute__((noinline)) void gexpr_comma(int effects, int line)
    * an ordinary read, and `(void)(x, *REG)` loses the read. */
   if (vtop->type.t & VT_VOLATILE)
     vtop->volatile_access = 1;
+  const_init_forget_local_addr(vtop);
   convert_parameter_type(&vtop->type);
 
   /* make builtin_constant_p((1,2)) return 0 (like on gcc) */
