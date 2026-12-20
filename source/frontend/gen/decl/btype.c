@@ -990,10 +990,10 @@ the_end:
    * 0 anyway since sym_to_attr doesn't copy it, but be defensive). */
   if (ad->vector_size && !(type->t & VT_VECTOR))
   {
-    int storage = t & VT_STORAGE; /* remember VT_TYPEDEF / VT_EXTERN etc. */
-    CType elem = {t & ~VT_STORAGE, type->ref};
+    int flags = t & (VT_STORAGE | VT_CONSTANT | VT_VOLATILE); /* remember VT_TYPEDEF / VT_EXTERN etc. and the qualifiers */
+    CType elem = {t & ~(VT_STORAGE | VT_CONSTANT | VT_VOLATILE), type->ref};
     make_vector_type(type, &elem, ad->vector_size);
-    type->t |= storage; /* make_vector_type overwrites type->t; restore flags */
+    type->t |= flags; /* make_vector_type overwrites type->t; restore flags: qualifiers belong on the vector, not its element */
   }
 
   return type_found;

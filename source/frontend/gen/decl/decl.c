@@ -2590,10 +2590,10 @@ int decl(int l)
        * this covers the post-declarator position. */
       if (ad.vector_size && !(btype.t & VT_VECTOR) && !(type.t & VT_VECTOR))
       {
-        int storage = type.t & VT_STORAGE;
-        CType elem = {type.t & ~VT_STORAGE, type.ref};
+        int flags = type.t & (VT_STORAGE | VT_CONSTANT | VT_VOLATILE);
+        CType elem = {type.t & ~(VT_STORAGE | VT_CONSTANT | VT_VOLATILE), type.ref};
         make_vector_type(&type, &elem, ad.vector_size);
-        type.t |= storage;
+        type.t |= flags; /* qualifiers belong on the vector, not its element */
       }
 #if 0
             {

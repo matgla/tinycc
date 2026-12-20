@@ -31,7 +31,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [dead_vla_struct deletes the computation of a STORE_INDEXED index derived from the VLA address and keeps the store](dead-vla-struct-store-index-undefined.md) (-O1 up)
 - [dead_vla_struct deletes a store through a temp that only one arm of a `?:` points into the dead VLA](dead-vla-struct-conditional-store-temp.md) (-O1 up)
 - [`inline_scan_body_features` misses `&&label` after a cast](inline-scan-addr-of-label-misses-cast.md) (-O1 up)
-- [volatile/const int __attribute__((vector_size(N))): the qualifier goes to the element, the vector is unqualified](vector-size-qualifier-goes-to-element.md) (every level)
 - [enum __attribute__((packed)) is ignored: sizeof 4 instead of GCC's 1 (layout mismatch)](packed-enum-attribute-ignored.md) (every level)
 - [&a of a VLA gives the address of the slot holding its base pointer, so (*p)i reads garbage](vla-address-of-gives-slot-address.md) (every level)
 - [__builtin___*_chk passes fixed arguments and the size in their own type (long long shifts the AAPCS layout)](chk-builtin-fixed-args-not-converted-to-parameter-types.md) (every level)
