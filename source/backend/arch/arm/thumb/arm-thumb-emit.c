@@ -1465,9 +1465,10 @@ ST_FUNC void tcc_machine_load_spill_slot(int dest_reg, int frame_offset)
 
   /* Peephole: if the previous emit was a STR or LDR of the same register to/from
    * the same slot AND no other instruction has been emitted since, the value is
-   * already in dest_reg — skip the redundant load. */
+   * already in dest_reg — skip the redundant load.  Never inside an IT block,
+   * which counts its instructions: the next one would become conditional. */
   TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
-  if (ir && ir->spill_cache.last_emit_kind != 0 &&
+  if (ir && pool_flush_it_pending == 0 && ir->spill_cache.last_emit_kind != 0 &&
       ir->spill_cache.last_emit_ind == ind &&
       ir->spill_cache.last_emit_reg == dest_reg &&
       ir->spill_cache.last_emit_offset == frame_offset)
@@ -1486,7 +1487,7 @@ ST_FUNC void tcc_machine_load_spill_slot(int dest_reg, int frame_offset)
     restore_scratch_reg(&rr_alloc);
   }
 
-  if (ir)
+  if (ir && !th_ot_last_in_it) /* a conditional load may not have run */
   {
     ir->spill_cache.last_emit_kind = 2; /* LDR */
     ir->spill_cache.last_emit_ind = ind;
@@ -1528,7 +1529,7 @@ ST_FUNC void tcc_machine_store_spill_slot(int src_reg, int frame_offset)
   }
 
   TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
-  if (ir)
+  if (ir && !th_ot_last_in_it)
   {
     ir->spill_cache.last_emit_kind = 1; /* STR */
     ir->spill_cache.last_emit_ind = ind;
@@ -2043,10 +2044,11 @@ void load_full_const(int r, int r1, uint32_t imm_lo, uint32_t imm_hi)
    * redundant literal-pool load.  Uses the same per-register imm_cache that
    * is invalidated on every clobbering emit and at IR boundaries, so the
    * decision is deterministic across the dry-run and real passes.  Only the
-   * single-register (non-LDRD) form participates. */
+   * single-register (non-LDRD) form participates, and an IT block gets the one
+   * instruction it counts on (a conditional load is not recorded either). */
   if (reuse_sym && thumb_gen_state.generating_function && r1 == PREG_NONE && r >= 0 && r < 16)
   {
-    if (imm_cache[r].valid && imm_cache[r].sym == reuse_sym && imm_cache[r].value == imm)
+    if (pool_flush_it_pending == 0 && imm_cache[r].valid && imm_cache[r].sym == reuse_sym && imm_cache[r].value == imm)
       return; /* r already holds &sym+imm */
     for (int rr = 0; rr < 16; rr++)
     {
@@ -2057,7 +2059,7 @@ void load_full_const(int r, int r1, uint32_t imm_lo, uint32_t imm_hi)
         ot_check_mov_reg((uint32_t)r, (uint32_t)rr, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
         imm_cache[r].value = imm;
         imm_cache[r].sym = reuse_sym;
-        imm_cache[r].valid = 1;
+        imm_cache[r].valid = !th_ot_last_in_it;
         return;
       }
     }
@@ -2130,7 +2132,7 @@ void load_full_const(int r, int r1, uint32_t imm_lo, uint32_t imm_hi)
   {
     imm_cache[r].value = imm;
     imm_cache[r].sym = reuse_sym;
-    imm_cache[r].valid = 1;
+    imm_cache[r].valid = !th_ot_last_in_it;
   }
 
   /* During dry-run, we still need to create the literal pool entry to ensure
@@ -2462,7 +2464,7 @@ ST_FUNC void tcc_machine_load_constant(int dest_reg, int dest_reg_high, int64_t 
     /* Invalid or missing sym - fall through to treat as plain constant */
   }
 
-  if (!sym && !is_64bit && dest_reg >= 0 && dest_reg < 16 &&
+  if (pool_flush_it_pending == 0 && !sym && !is_64bit && dest_reg >= 0 && dest_reg < 16 &&
       imm_cache[dest_reg].valid && imm_cache[dest_reg].sym == NULL &&
       imm_cache[dest_reg].value == value)
     return;
@@ -2499,7 +2501,7 @@ ST_FUNC void tcc_machine_load_constant(int dest_reg, int dest_reg_high, int64_t 
   {
     imm_cache[dest_reg].value = value;
     imm_cache[dest_reg].sym = NULL;
-    imm_cache[dest_reg].valid = 1;
+    imm_cache[dest_reg].valid = !th_ot_last_in_it;
   }
 }
 

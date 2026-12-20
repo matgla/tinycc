@@ -646,7 +646,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ub_only_body_elide empties a function undefined on one path only](ub-only-body-elide-one-path.md) (-O2, -Os)
 - [The frame loses an array named only by its end (frame_relayout, min_stack_ref), `sp = &stack[N]`](frame-relayout-drops-array-named-by-its-end.md) (-O1 up)
 - [Complex multiplication: the result's slot is an operand's slot](complex-mul-result-overwrites-operand.md) (every level, -O0 included)
-- [SELECT with equal arms (one frame slot, or one symbol) drops the second load of the ITE](select-equal-slot-arms-drops-second-it-load.md) (-O0; with `-fno-pic` every level; plain C)
 - [setif_neg_to_select rewrites a negate that is a join point, the other path's SETIF value is lost](setif-neg-join-target.md) (-O1 up, plain C)
 - [stack_addr_cse replaces a later `&a[k]` by an earlier one that does not dominate it or is redefined on a back edge](stack-addr-cse-ignores-control-flow.md) (-O1 up, plain C)
 - [The nonneg float-compare fold takes the textually nearest slot def of an address-taken double (a call through the pointer, a jump, a back edge)](nonneg-fcmp-var-scan-takes-textual-def.md) (-O1 up, plain C)
