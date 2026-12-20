@@ -2182,12 +2182,12 @@ static int thumb_try_mul_by_const_mop(MachineCodegenContext *ctx, MachineOperand
 {
   /* Identify which operand is the immediate and which is the variable. */
   const MachineOperand *imm_op, *var_op;
-  if (src2->kind == MACH_OP_IMM)
+  if (src2->kind == MACH_OP_IMM && !src2->needs_deref)
   {
     imm_op = src2;
     var_op = src1;
   }
-  else if (src1->kind == MACH_OP_IMM)
+  else if (src1->kind == MACH_OP_IMM && !src1->needs_deref)
   {
     imm_op = src1;
     var_op = src2;

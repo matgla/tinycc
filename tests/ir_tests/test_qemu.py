@@ -2759,6 +2759,8 @@ TEST_FILES = [
     ("1072_cgoto_const_global_skip.c", 0),
     ("1000_pack_capture_leaks_after_pop.c", 0),
     ("1073_stmtexpr_side_effect.c", 0),
+    ("1074_mul_deref_const_addr.c", 0),
+    ("1075_mul_add_fuse_deref_const.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3275,6 +3277,9 @@ _UNWRITTEN = {
         "-O1": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
         "-O2": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
         "-Os": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
+    },
+    "1075_mul_add_fuse_deref_const.c": {
+        "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
     },
 }
 
