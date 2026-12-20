@@ -1008,6 +1008,9 @@ static void struct_member(void *arg)
     ad1->attr_deprecated = dep_spec;
     ad1->attr_deprecated_msg = dep_spec_msg;
     ad1->attr_yasc_ptr = yptr_spec;
+    /* a mode after one declarator is that declarator's alone (a mode in
+       the specifiers is already in btype, so it needs no re-applying) */
+    ad1->attr_mode = 0;
     if (sb->flexible)
       tcc_error("flexible array member '%s' not at the end of struct", get_tok_str(sb->flexible, NULL));
     bit_size = -1;
@@ -1064,6 +1067,7 @@ static void struct_member(void *arg)
         tcc_error("zero width for bit-field '%s'", get_tok_str(v, NULL));
       parse_attribute(ad1);
     }
+    apply_post_declarator_mode(&type1, ad1);
     /* a tagged union's member: when(K, ...) */
     if (sb->tagged && v)
       yasc_tagged_when(&yasc_tagged[sb->tagged - 1], v);

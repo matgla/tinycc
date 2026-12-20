@@ -66,6 +66,21 @@ ST_FUNC CString *parse_asm_str(void)
   return parse_mult_str("string constant");
 }
 
+/* A mode attribute after a declarator (e.g. `int x __attribute__((mode(QI)))`):
+   rewrite the declarator's own scalar integer type to the mode's type, as
+   parse_btype does for a mode written in the specifiers.  Only a plain
+   integer scalar is rewritten: a pointer, array or function declarator's
+   mode is not the type's (GCC rejects it), and the pointed-to / element
+   type lives in a shared node that must not be written. */
+void apply_post_declarator_mode(CType *type, AttributeDef *ad)
+{
+  if (!ad->attr_mode || (type->t & VT_VECTOR) || (type->t & (VT_ARRAY | VT_VLA)))
+    return;
+  if (!is_integer_btype(type->t & VT_BTYPE))
+    return;
+  type->t = (type->t & ~(VT_BTYPE | VT_LONG)) | (ad->attr_mode - 1);
+}
+
 /* Parse an asm label and return the token */
 int asm_label_instr(void)
 {
@@ -294,6 +309,7 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
             pconst.base = yasc_btype_consts != base_consts;
             pconst.bline = yasc_btype_const_line, pconst.bcol = yasc_btype_const_col;
             type_decl(&pt, &ad1, &n, TYPE_DIRECT | TYPE_ABSTRACT | TYPE_PARAM);
+            apply_post_declarator_mode(&pt, &ad1);
             pconst.stars = yasc_pc.stars, pconst.nb = yasc_pc.nb, pconst.nested = yasc_pc.nested;
             memcpy(pconst.line, yasc_pc.line, sizeof pconst.line);
             memcpy(pconst.col, yasc_pc.col, sizeof pconst.col);

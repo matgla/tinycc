@@ -2583,11 +2583,7 @@ int decl(int l)
       /* yasc module: private unless exported (decl/module.c) */
       in_module = l == VT_CONST && tcc_state->yasc_module && yasc_in_main_file();
       this_exported = in_module ? yasc_module_linkage(&type, v, exported, ndecl ? 0 : adbase.static_line) : 0;
-      if (ad.attr_mode && !(type.t & VT_VECTOR) && (btype.t & (VT_BTYPE | VT_LONG)) != (ad.attr_mode - 1))
-      {
-        int u = ad.attr_mode - 1;
-        type.t = (type.t & ~(VT_BTYPE | VT_LONG)) | u;
-      }
+      apply_post_declarator_mode(&type, &ad);
       /* Apply __attribute__((vector_size(N))) if it appeared after the declarator
        * name (e.g. "typedef int V2SI __attribute__((vector_size(8)))").
        * decl_spec_type handles it when the attribute precedes the name;

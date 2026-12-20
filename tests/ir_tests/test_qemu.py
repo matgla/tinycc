@@ -2767,6 +2767,7 @@ TEST_FILES = [
     ("1079_packed_variable_alignment.c", 0),
     ("1080_typedef_flex_array_size_leak.c", 0),
     ("1081_naked_underscore_spelling.c", 0),
+    ("1082_mode_attribute_member_parameter.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

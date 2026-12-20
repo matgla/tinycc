@@ -634,6 +634,7 @@ int tok_is_static_assert(void);
 /* --- decl/declarator.c --- */
 int asm_label_instr(void);
 void convert_parameter_type(CType *pt);
+void apply_post_declarator_mode(CType *type, AttributeDef *ad);
 int post_type(CType *type, AttributeDef *ad, int storage, int td);
 CType *type_decl(CType *type, AttributeDef *ad, int *v, int td);
 
