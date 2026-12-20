@@ -1861,8 +1861,13 @@ static ThumbLiteralPoolEntry *th_literal_pool_allocate()
 
 /* Find existing literal pool entry with same sym and imm, and allocate new
    entry that shares its literal value.
-   Uses hash table for O(1) lookup instead of O(n) linear search. */
-static ThumbLiteralPoolEntry *th_literal_pool_find_or_allocate(Sym *sym, int64_t imm)
+   Uses hash table for O(1) lookup instead of O(n) linear search.
+   `data_size` is the width of the load that will reference the entry.  An
+   entry may only be shared by loads at least as narrow as it: a wider load
+   (LDRD) pointed at a narrower entry reads the following word as its high
+   half (docs/bugs/literal-pool-ldrld-width-dedup.md).  The caller sets
+   entry->data_size after this returns, so the width must be passed in. */
+static ThumbLiteralPoolEntry *th_literal_pool_find_or_allocate(Sym *sym, int64_t imm, int data_size)
 {
   int found_index;
   uint32_t full_hash;
@@ -1888,9 +1893,13 @@ static ThumbLiteralPoolEntry *th_literal_pool_find_or_allocate(Sym *sym, int64_t
 
   full_hash = literal_pool_hash_func(sym, imm);
   found_index = literal_pool_lookup_cache_find(cache, full_hash, sym, imm);
+  /* The cached entry may be narrower than this load: reject it and fall
+     through to the hash chain, which only returns entries wide enough. */
+  if (found_index >= 0 && pool[found_index].data_size < data_size)
+    found_index = -1;
   if (found_index < 0)
   {
-    found_index = literal_pool_hash_find(hash, pool, full_hash, sym, imm);
+    found_index = literal_pool_hash_find(hash, pool, full_hash, sym, imm, data_size);
   }
 
   /* Allocate new entry */
@@ -2128,7 +2137,7 @@ void load_full_const(int r, int r1, uint32_t imm_lo, uint32_t imm_hi)
    * the literal pool behavior (threshold checks, sharing, etc.) matches the real pass.
    * We still set sym so that find_or_allocate can match entries correctly.
    * We just skip symbol registration and relocation setup. */
-  entry = th_literal_pool_find_or_allocate(sym, imm);
+  entry = th_literal_pool_find_or_allocate(sym, imm, (r1 == PREG_NONE) ? 4 : 8);
   entry->sym = sym;
   entry->patch_position = patch_pos;
   entry->relocation = -1; /* No relocation by default */

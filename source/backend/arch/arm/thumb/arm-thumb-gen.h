@@ -565,7 +565,7 @@ int literal_pool_lookup_cache_find(LiteralPoolLookupCache *cache, uint32_t full_
 void literal_pool_lookup_cache_insert(LiteralPoolLookupCache *cache, uint32_t full_hash, Sym *sym,
                                                     int64_t imm, int pool_index);
 int literal_pool_hash_find(TCCChainedHash *hash, ThumbLiteralPoolEntry *pool, uint32_t full_hash,
-                                         Sym *sym, int64_t imm);
+                                         Sym *sym, int64_t imm, int data_size);
 void literal_pool_hash_insert(TCCChainedHash *hash, uint32_t full_hash, int pool_index);
 int branch_fits_t1(int offset);
 int branch_fits_t2(int offset);

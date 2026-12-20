@@ -2772,6 +2772,7 @@ TEST_FILES = [
     ("1084_mode_qi_signedness.c", 0),
     ("1085_typeof_array_qualifier.c", 0),
     ("1086_vector_size_qualifier.c", 0),
+    ("1070_ldrd_literal_pool_width.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

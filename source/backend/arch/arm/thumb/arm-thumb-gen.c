@@ -1530,15 +1530,20 @@ void literal_pool_lookup_cache_insert(LiteralPoolLookupCache *cache, uint32_t fu
   entry->hash = full_hash;
   entry->valid = 1;
 }
+/* Find an existing entry that a load of `data_size` bytes may share.  A shared
+ * load reads the entry's literal in place, so the original must be at least as
+ * wide: a 64-bit LDRD sharing a 4-byte entry would read the following word as
+ * its high half (docs/bugs/literal-pool-ldrld-width-dedup.md).  A narrower load
+ * may still share a wider entry -- it reads the low half, which is the value. */
 int literal_pool_hash_find(TCCChainedHash *hash, ThumbLiteralPoolEntry *pool, uint32_t full_hash,
-                                         Sym *sym, int64_t imm)
+                                         Sym *sym, int64_t imm, int data_size)
 {
   uint32_t slot = tcc_chained_hash_bucket_head(hash, full_hash);
   while (slot)
   {
     int pool_index = (int)tcc_chained_hash_slot_to_index(slot);
     if (tcc_chained_hash_entry_hash(hash, (uint32_t)pool_index) == full_hash && pool[pool_index].sym == sym &&
-        pool[pool_index].imm == imm)
+        pool[pool_index].imm == imm && pool[pool_index].data_size >= data_size)
       return pool_index;
     slot = tcc_chained_hash_next_slot(hash, slot);
   }
