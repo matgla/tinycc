@@ -17,7 +17,6 @@ cannot run, e.g. with a computed goto).
 ## Open reports — local review pipeline (2026-12-06)
 
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
-- [a `_Complex short`/`_Complex char` argument takes two registers at the call and one in the callee](complex-narrow-int-argument-size-differs-caller-callee.md) (every level, ABI)
 - [a value the fall-through path computes before an address-taken label is computed after it](cgoto-fallthrough-value-computed-after-label.md) (-O1 up, ungated: no TCC_DISABLE_PASS name helps)
 - [tccpp: saved-body #pragma pack leaks past file-scope pop, sizeof(struct After) is 6 at -O1/-O2/-Os](tccpp-pack-capture-leaks-after-pop.md) (-O1 up)
 - [tccpp: _Pragma pack push in saved function body underflows file-scope pack pop at -O1/-O2/-Os](tccpp-pragma-pack-push-saved-body-pop-underflow.md) (-O1 up)

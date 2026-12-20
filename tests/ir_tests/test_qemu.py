@@ -2754,6 +2754,7 @@ TEST_FILES = [
     ("1067_cmp_stack_addr_fold_store_redef.c", 0),
     ("1068_complex_float_cmp_int_const.c", 0),
     ("1069_complex_div_divisor_in_r0.c", 0),
+    ("1070_complex_narrow_int_arg.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

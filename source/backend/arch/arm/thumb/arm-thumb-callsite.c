@@ -279,9 +279,31 @@ int thumb_build_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, i
           }
           else if (src1_irop.is_complex)
           {
-            /* Complex types are passed like composites (AAPCS):
-             * complex float = 8 bytes (2 regs), complex double = 16 bytes (4 regs). */
-            int elem_size = irop_is_64bit(src1_irop) ? 8 : 4;
+            /* Complex types are passed like composites (AAPCS): two elements
+             * of the element type.  The element size follows the operand's
+             * btype, so _Complex short is 4 bytes and _Complex char 2 (one
+             * register each), matching tcc_ir_param_abi_desc's type_size on
+             * the callee side; a fixed 4-byte element put every following
+             * argument one register off. */
+            int elem_size;
+            switch (src1_irop.btype)
+            {
+            case IROP_BTYPE_INT8:
+              elem_size = 1;
+              break;
+            case IROP_BTYPE_INT16:
+              elem_size = 2;
+              break;
+            case IROP_BTYPE_INT64:
+            case IROP_BTYPE_FLOAT64:
+              elem_size = 8;
+              break;
+            case IROP_BTYPE_INT32:
+            case IROP_BTYPE_FLOAT32:
+            default:
+              elem_size = 4;
+              break;
+            }
             int total_size = elem_size * 2;
             arg_descs[param_idx].kind = TCC_ABI_ARG_STRUCT_BYVAL;
             arg_descs[param_idx].size = (uint16_t)total_size;
