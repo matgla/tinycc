@@ -649,6 +649,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
   int vreg = -1;
   Section *sec;
   Sym *flexible_array;
+  Sym *flex_orig_ref = NULL;
   Sym *union_flex = NULL;
   Sym *sym = NULL;
   /* A __attribute__((cleanup)) entry held back until the initializer has been
@@ -696,6 +697,15 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       if (field->type.t & VT_ARRAY && field->type.ref->c < 0)
       {
         flexible_array = field;
+        /* Unshare the member's array Sym, as for a top-level array above:
+           a typedef'd flexible member (typedef int A[]; struct S { A a; })
+           shares its Sym with the typedef, so the dry-run's element count
+           would otherwise leak into the typedef and size compound literals
+           of it in the real parse.  Point the field at a private copy for
+           the duration of this declaration (restored at no_alloc); the
+           typedef's own Sym stays incomplete. */
+        flex_orig_ref = field->type.ref;
+        field->type.ref = sym_push(SYM_FIELD, &flex_orig_ref->type, 0, flex_orig_ref->c);
         p.flex_array_ref = field->type.ref;
         size = -1;
       }
@@ -1400,6 +1410,8 @@ no_alloc:
   }
   if (union_flex)
     union_flex->c = -1;
+  if (flexible_array && flex_orig_ref)
+    flexible_array->type.ref = flex_orig_ref;
   /* restore parse state if needed */
   if (init_str)
   {
