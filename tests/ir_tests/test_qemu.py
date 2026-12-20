@@ -2770,6 +2770,7 @@ TEST_FILES = [
     ("1082_mode_attribute_member_parameter.c", 0),
     ("1083_vla_complex_return_loses_imaginary_part.c", 0),
     ("1084_mode_qi_signedness.c", 0),
+    ("1085_typeof_array_qualifier.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

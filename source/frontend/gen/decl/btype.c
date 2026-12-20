@@ -233,6 +233,20 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       }
       if (u != VT_INT)
         t = (t & ~(VT_BTYPE | VT_LONG)) | u;
+      if (u & VT_ARRAY)
+      {
+        /* A qualifier written before the type (`const __typeof__(int[3])`,
+           a `_Atomic(...)` of an array) was merged onto the array type
+           word above; C 6.7.3p9 puts it on the element instead. */
+        int quals = t & (VT_CONSTANT | VT_VOLATILE);
+        if (quals)
+        {
+          t &= ~quals;
+          type->t = t;
+          parse_btype_qualify(type, quals);
+          t = type->t;
+        }
+      }
       typespec_found = 1;
       break;
     case TOK_VOID:
