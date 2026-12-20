@@ -2758,6 +2758,7 @@ TEST_FILES = [
     ("1071_cgoto_fallthrough_value.c", 0),
     ("1072_cgoto_const_global_skip.c", 0),
     ("1000_pack_capture_leaks_after_pop.c", 0),
+    ("1073_stmtexpr_side_effect.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

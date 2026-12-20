@@ -20,7 +20,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [a value the fall-through path computes before an address-taken label is computed after it](cgoto-fallthrough-value-computed-after-label.md) (-O1 up, ungated: no TCC_DISABLE_PASS name helps) (partially done)
 - [a constant folded from a never-written static is carried over a `goto *` skip label](cgoto-const-global-carries-value-over-skip-label.md) (-O1 up)
 - [tccpp: _Pragma pack push in saved function body underflows file-scope pack pop at -O1/-O2/-Os](tccpp-pragma-pack-push-saved-body-pop-underflow.md) (-O1 up)
-- [A call to an inline function loses a side effect written inside a statement expression](stmtexpr-side-effect-lost-in-inlined-call.md) (-O1 up)
 - [MUL by `*(int *)ADDR` multiplies by the address: the read is gone (-O1 up; -O0 too when the cast is in the expression)](thumb-mul-by-const-mop-multiplies-by-deref-address.md) (-O1 up)
 - [A 64-bit literal load shares a 4-byte pool entry of the same value and reads the next word as its high half](literal-pool-ldrld-width-dedup.md) (-O1 up)
 - [`returns_twice` is ignored: a setjmp under another C name is miscompiled at -O1, -O2 and -Os](returns-twice-attribute-ignored-name-list.md) (-O1 up)

@@ -273,16 +273,31 @@ int inline_body_has_apply_args(TokenString *func_str)
  * Function calls are handled indirectly by rejecting any unknown identifier
  * sequence that looks like a call; if a body calls a function, we also drop
  * its side effects, so we conservatively reject token pair <ident> '('. */
+ /* The checks apply at the body's top level and inside expression braces:
+ * a statement expression `({ ... })` or a compound literal `{ ... }` inside
+ * the return expression (or a declaration initializer) is parsed by
+ * try_inline_const_eval under nocode_wanted, so a side effect inside its
+ * braces would be silently dropped while the return value folds to a
+ * constant.  Statement blocks (an `if` arm, say) are not expression braces:
+ * the parser skips a compile-time-false arm token-wise or bails out on a
+ * taken one, so their contents must stay unchecked.  Declaration initializers
+ * and for-headers keep their exemptions, at any depth. */
 int inline_body_has_side_effects(TokenString *func_str)
 {
   const int *tp;
   int depth = 0;
-  int brace_depth = 0; /* nesting of { } only — side-effect checks apply only at the body's top level */
+  int brace_depth = 0; /* nesting of { } only */
   int at_stmt_start = 1;
   int in_decl = 0; /* set when current stmt starts with a type-like token */
   int in_for_header = 0; /* inside for(...) header — skip mutation checks (local vars) */
   int for_paren_depth = 0; /* depth at which the for-header '(' was seen */
   int prev_tv = 0;
+  int expr_brace_depth = 0; /* open braces that began inside an expression */
+  unsigned char brace_is_expr[64];
+  int brace_stack_top = 0;
+  int paren_opener_prev[64]; /* token before each open '(' */
+  int paren_stack_top = 0;
+  int last_closed_opener_prev = 0; /* token before the '(' a ')' just closed */
   int dbg = TCC_LOG_INLINE_STRUCT;
 
   if (!func_str)
@@ -303,13 +318,31 @@ int inline_body_has_side_effects(TokenString *func_str)
 
     if (tv == '{')
     {
+      int is_expr;
       depth++;
       brace_depth++;
+      /* Expression brace: opened while a bracket is still open
+       * (`({ ... })`, an initializer inside parens), after `=` or `,`
+       * (an initializer), or after the `)` of a cast-like paren
+       * (`(struct S){ ... }` — the paren was not opened after a control
+       * keyword or a callee identifier).  Anything else is a statement
+       * block. */
+      is_expr = depth - brace_depth > 0 || prev_tv == '=' || prev_tv == ',';
+      if (!is_expr && prev_tv == ')')
+        is_expr = last_closed_opener_prev < TOK_UIDENT && last_closed_opener_prev != TOK_IF && last_closed_opener_prev != TOK_WHILE &&
+                  last_closed_opener_prev != TOK_FOR && last_closed_opener_prev != TOK_SWITCH && last_closed_opener_prev != TOK_DO &&
+                  last_closed_opener_prev != TOK_ELSE && last_closed_opener_prev != TOK_CASE;
+      if (brace_stack_top < (int)sizeof(brace_is_expr))
+        brace_is_expr[brace_stack_top++] = is_expr;
+      if (is_expr)
+        expr_brace_depth++;
     }
     else if (tv == '(' || tv == '[')
     {
       depth++;
-      if (prev_tv == TOK_FOR && tv == '(' && brace_depth == 1)
+      if (tv == '(' && paren_stack_top < (int)sizeof(paren_opener_prev) / (int)sizeof(paren_opener_prev[0]))
+        paren_opener_prev[paren_stack_top++] = prev_tv;
+      if (prev_tv == TOK_FOR && tv == '(')
       {
         in_for_header = 1;
         for_paren_depth = depth;
@@ -321,13 +354,15 @@ int inline_body_has_side_effects(TokenString *func_str)
         depth--;
       if (brace_depth > 0)
         brace_depth--;
+      if (brace_stack_top > 0 && brace_is_expr[--brace_stack_top])
+        expr_brace_depth--;
       /* Closing brace of a nested statement-block (if/while/for/etc.) at
-       * the function-body level means the NEXT token starts a fresh
-       * top-level statement.  Without this the declaration-init heuristic
+       * any level with no bracket still open means the NEXT token starts a
+       * fresh statement.  Without this the declaration-init heuristic
        * misclassifies `} unsigned int x = ...;` — it falls through to the
        * default `at_stmt_start=0` branch below, so the `=` fires the plain-
        * assignment check and rejects the whole body as having side effects. */
-      if (brace_depth == 1 && depth == 1)
+      if (depth == brace_depth)
       {
         at_stmt_start = 1;
         in_decl = 0;
@@ -337,18 +372,20 @@ int inline_body_has_side_effects(TokenString *func_str)
     }
     else if (tv == ')' || tv == ']')
     {
+      if (tv == ')' && paren_stack_top > 0)
+        last_closed_opener_prev = paren_opener_prev[--paren_stack_top];
       if (in_for_header && tv == ')' && depth == for_paren_depth)
         in_for_header = 0;
       if (depth > 0)
         depth--;
     }
 
-    /* Side-effect checks apply only at the function body's top level
-     * (brace_depth == 1). Nested subblocks — e.g. the bodies of `if`
-     * statements — are left to the parser in try_inline_const_eval: it
-     * either skips them (when the `if` condition is compile-time false)
-     * or bails out, so side effects there cannot silently execute. */
-    if (brace_depth == 1 && !in_for_header)
+    /* Mutation checks at the top level and inside expression braces: a
+     * statement expression or compound literal inside the return expression
+     * is parsed under nocode_wanted, so an increment, compound assignment
+     * or assignment inside its braces would be dropped while the value
+     * folds. */
+    if ((brace_depth == 1 || expr_brace_depth > 0) && !in_for_header)
     {
       if (tv == TOK_INC || tv == TOK_DEC)
       {
@@ -360,6 +397,22 @@ int inline_body_has_side_effects(TokenString *func_str)
       {
         if (dbg)
           LOG_INLINE_STRUCT("[side_eff] fire TOK_ASSIGN tv=%d", tv);
+        return 1;
+      }
+    }
+
+    /* Control and asm statements inside expression braces (a statement
+     * expression inside the return expression, for instance) are parsed
+     * under nocode_wanted too: a jump, loop, switch, inner return or asm
+     * write there would be dropped while the value folds.  Outside
+     * expression braces the parser bails out on these instead. */
+    if (expr_brace_depth > 0)
+    {
+      if (tv == TOK_FOR || tv == TOK_WHILE || tv == TOK_DO || tv == TOK_SWITCH || tv == TOK_GOTO || tv == TOK_RETURN ||
+          tv == TOK_ASM1 || tv == TOK_ASM2 || tv == TOK_ASM3)
+      {
+        if (dbg)
+          LOG_INLINE_STRUCT("[side_eff] fire nested control/asm tv=%d", tv);
         return 1;
       }
     }
@@ -382,7 +435,7 @@ int inline_body_has_side_effects(TokenString *func_str)
      * never evaluates its argument) are whitelisted: their "call" shape
      * has no runtime effect and their inner argument side effects, if any,
      * are flagged separately by the mutation checks above. */
-    if (brace_depth == 1 && tv == '(' && prev_tv >= TOK_UIDENT)
+    if ((brace_depth == 1 || expr_brace_depth > 0) && tv == '(' && prev_tv >= TOK_UIDENT)
     {
       switch (prev_tv)
       {
@@ -398,13 +451,14 @@ int inline_body_has_side_effects(TokenString *func_str)
       }
     }
 
-    /* Plain '=' handling at body top level:
-     *   - inside a declaration statement at depth 1 (declarator init): OK
+    /* Plain '=' handling at the top level and inside expression braces:
+     *   - inside a declaration statement at statement level (declarator
+     *     init, depth == brace_depth): OK
      *   - anywhere else: unsafe (nested assignment inside an init expr, or
-     *     a plain assignment statement) */
-    if (brace_depth == 1 && !in_for_header && tv == '=')
+     *     a plain assignment statement, e.g. inside a statement expression) */
+    if ((brace_depth == 1 || expr_brace_depth > 0) && !in_for_header && tv == '=')
     {
-      if (!(in_decl && depth == 1))
+      if (!(in_decl && depth == brace_depth))
       {
         if (dbg)
           LOG_INLINE_STRUCT("[side_eff] fire = in_decl=%d depth=%d prev_tv=%d(%s)", in_decl, depth, prev_tv,
@@ -416,7 +470,7 @@ int inline_body_has_side_effects(TokenString *func_str)
     if (dbg && brace_depth >= 1)
       LOG_INLINE_STRUCT("[side_eff] tok tv=%d(%s) bd=%d d=%d at_stmt=%d in_decl=%d", tv,
                         tv >= TOK_IDENT ? get_tok_str(tv, NULL) : "<op>", brace_depth, depth, at_stmt_start, in_decl);
-    if (at_stmt_start && depth == 1)
+    if (at_stmt_start && depth == brace_depth)
     {
       /* Heuristic: a statement starting with a type keyword is a declaration. */
       switch (tv)
@@ -459,7 +513,7 @@ int inline_body_has_side_effects(TokenString *func_str)
       }
       at_stmt_start = 0;
     }
-    if (tv == ';' && depth == 1)
+    if (tv == ';' && !in_for_header)
     {
       at_stmt_start = 1;
       in_decl = 0;
