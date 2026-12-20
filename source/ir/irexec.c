@@ -2195,9 +2195,10 @@ static void xv_ret(IROperand *src)
     X.status = -1; /* finished */
 }
 
-/* EMPTY is the block control came through without meeting an instruction, FROM the one before it: a jump that hops
- * over nothing but NOPs is dropped without giving the block it falls into an operand of its own. */
-static void xv_phis(int from, int empty, int to)
+/* EMPTY are the NEMPTY blocks control came through without meeting an instruction, FROM the one before them: a jump
+ * that hops over nothing but NOPs is dropped without giving the blocks it falls into an operand of their own.  The
+ * copies of every edge on the way are made, so the last one that has an operand counts. */
+static void xv_phis(int from, const int *empty, int nempty, int to)
 {
   IRPhiNode *p;
   int n = 0, i = 0;
@@ -2208,11 +2209,9 @@ static void xv_phis(int from, int empty, int to)
   XVal *tmp = tcc_mallocz(n * sizeof *tmp);
   for (p = X.ssa->block_phis[to]; p; p = p->next, i++)
   {
-    int k, mem;
-    for (k = 0; k < p->num_operands && p->operands[k].pred_block != (empty >= 0 ? empty : from); k++)
-      ;
-    if (k == p->num_operands && empty >= 0)
-      for (k = 0; k < p->num_operands && p->operands[k].pred_block != from; k++)
+    int k = p->num_operands, mem;
+    for (int e = nempty; e >= 0 && k == p->num_operands; e--)
+      for (k = 0; k < p->num_operands && p->operands[k].pred_block != (e ? empty[e - 1] : from); k++)
         ;
     if (k == p->num_operands)
     {
@@ -2712,7 +2711,8 @@ static int xv_run(TCCIRState *ir, XInput *in, int ref, uint32_t fill)
   IRCFG *cfg = X.ssa ? X.ssa->cfg : NULL;
   XPend *pend = NULL;
   int npend = 0, pcap = 0, steps = 0, pc = 0, blk = cfg ? cfg->instr_to_block[0] : 0;
-  int from = blk, empty = -1, live = 0;
+  int from = blk, nempty = 0, live = 0;
+  int *empty = cfg ? tcc_malloc(sizeof *empty * cfg->num_blocks) : NULL;
   int limit = ref ? XV_STEPS : in->steps * 4 + 2000;
   X.ir = ir;
   X.ref = ref;
@@ -2837,11 +2837,11 @@ static int xv_run(TCCIRState *ir, XInput *in, int ref, uint32_t fill)
       if (to != blk || (next != pc + 1 && next == cfg->blocks[to].start_idx))
       {
         if (live)
-          from = blk, empty = -1;
-        else
-          empty = blk;
+          from = blk, nempty = 0;
+        else if (nempty < cfg->num_blocks) /* more is a loop of empty blocks */
+          empty[nempty++] = blk;
         live = 0;
-        xv_phis(from, empty, to);
+        xv_phis(from, empty, nempty, to);
         blk = to;
         if (X.ssa->block_phis[to])
           live = 1;
@@ -2863,6 +2863,7 @@ static int xv_run(TCCIRState *ir, XInput *in, int ref, uint32_t fill)
   if (ref)
     in->steps = steps;
   tcc_free(pend);
+  tcc_free(empty);
   tcc_free(X.t);
   tcc_free(X.var);
   tcc_free(X.par);
