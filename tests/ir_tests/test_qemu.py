@@ -2755,6 +2755,8 @@ TEST_FILES = [
     ("1068_complex_float_cmp_int_const.c", 0),
     ("1069_complex_div_divisor_in_r0.c", 0),
     ("1070_complex_narrow_int_arg.c", 0),
+    ("1071_cgoto_fallthrough_value.c", 0),
+    ("1072_cgoto_const_global_skip.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3264,9 +3266,28 @@ def _generate_matrix_params(test_list):
 _MATRIX_PARAMS, _MATRIX_IDS = _generate_matrix_params(TEST_FILES)
 # Features that are not written yet, each with its open report.  strict: the test
 # fails once the feature works, so the mark goes with the report.
-_UNWRITTEN = {"bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md"}
-_MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_UNWRITTEN[p[0]]))
-                  if isinstance(p[0], str) and p[0] in _UNWRITTEN else p for p in _MATRIX_PARAMS]
+_UNWRITTEN = {
+    "bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md",
+    # A dict restricts the xfail to the listed opt levels (the rest pass).
+    "1072_cgoto_const_global_skip.c": {
+        "-O1": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
+        "-O2": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
+        "-Os": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
+    },
+}
+
+
+def _unwritten_reason(p):
+    if not isinstance(p[0], str) or p[0] not in _UNWRITTEN:
+        return None
+    entry = _UNWRITTEN[p[0]]
+    if isinstance(entry, dict):
+        return entry.get(p[3])
+    return entry
+
+
+_MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_unwritten_reason(p)))
+                  if _unwritten_reason(p) else p for p in _MATRIX_PARAMS]
 
 
 # Tests too slow under instrumentation (ASan / valgrind) — skip to avoid timeouts.

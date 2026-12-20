@@ -1,6 +1,6 @@
 # A value the fall-through path computes before an address-taken label is computed after the label
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-05 (local review pipeline, review of `gdcse_apply`) · **Reported by:** qwen4-35b-a3b (program), qwen3.8-flash-next (analysis), claude-opus-5-5 (reduction, cause)
+**Status:** partially done · **Severity:** correctness (miscompile) · **Found:** 2026-12-05 (local review pipeline, review of `gdcse_apply`) · **Reported by:** qwen4-35b-a3b (program), qwen3.8-flash-next (analysis), claude-opus-5-5 (reduction, cause) · **Fixed (partially):** 2026-12-20 (parameter version; the static-global variant is split into [cgoto-const-global-carries-value-over-skip-label](cgoto-const-global-carries-value-over-skip-label.md))
 
 ## Summary
 `a = 0; if (x) goto *&&skip; a = g + 1; skip: return a + (g & 0xff);`. At -O1, -O2 and -Os the instruction that makes
@@ -40,7 +40,9 @@ IJUMP is unsupported).
 ```
 At -O0 `first` and `skip` are at different addresses and the code is right. The reviewed program had `g` as a static
 global that is never written: at -O1 the whole function folds to `movw r0, #4713` and `first` and `skip` get the same
-address. That is the same bug: `a = g + 1` is still on both paths.
+address. That looks like the same bug but is a different mechanism (`ssa:const_prop_tmp` carrying a folded
+constant over the label), split into
+[cgoto-const-global-carries-value-over-skip-label](cgoto-const-global-carries-value-over-skip-label.md).
 
 Found by the review of `gdcse_apply` (source/opt/flat/memory/global_deref_cse.c), but not caused by it:
 `TCC_DISABLE_PASS=global_deref_cse` (also with `ra:`, `ssa:`, `flat:`) leaves the output wrong. It is not
@@ -49,23 +51,26 @@ Found by the review of `gdcse_apply` (source/opt/flat/memory/global_deref_cse.c)
 left out; here nothing is reloaded, the add is put on the wrong side of the label).
 
 ## Root cause
-Not established. At `skip`, `a` is a join of `0` (the `goto *` path) and `g + 1` (fall-through). The copy
-`a <- g + 1` belongs on the fall-through edge, before the label. It ends up after the label, as if `skip` were reached
-only by falling through. Where to check, in this order:
-- out of SSA (phi elimination): where the copies for a phi are placed when the join block is a label reached by IJUMP.
-  The edge from the IJUMP is not one of the block's predecessors.
-- an ungated step that sinks or schedules an instruction past a label that `ir->label_pos` holds but `is_jump_target`
-  does not mark.
-
-Missing condition (hypothesis, not verified): **a label whose address is taken is a join point; nothing that belongs to
-the path before it moves after it.**
+Established 2026-12-20: `ra_bump_sink` (`source/ir/regalloc_entry.c`, pass `ra:bump_sink`) sank
+`V0 <- P1 ADD #1` past `V1 <- P1 AND #255`, the first instruction of the address-taken `skip:` label.
+Its jump-target guard uses `is_jump_target`, which backpatching never sets for address-taken labels (they
+follow their anchor by `orig_index`, not by position), so the sink treated the label as ordinary code.
+Confirmed by `-dump-ir-passes=all` diffing and by `TCC_DISABLE_PASS='ra:bump_sink'` making the reproducer
+pass. Not phi elimination and not `gdcse_apply`.
 
 ## Regression lock
-None.
+`tests/ir_tests/1071_cgoto_fallthrough_value.c` (parameter version, plus SUB and at-label variants).
 
-## Likely fix
-Not verified (no compiler change made). Find the step that puts the add after the label: diff `-dump-ir-passes=all`
-around the label, then the codegen. The fix is probably to treat `ir->label_pos` labels as entries with an
-unknown predecessor wherever phi copies are placed or code is moved.
+## Fix (partially done)
+`ra_bump_sink` now syncs `label_pos` and, in functions with an address-taken (`&&label`) or asm-goto label,
+builds an `is_label` bitmap: a candidate standing at a label is not sunk, and the scan stops at a label
+position. The ASSIGN copy-forwarding phase is unchanged (it is safe across a label: `P` is not written
+until the final bump). Code size is byte-identical to base at -O1, -O2 and -Os (`bench/optdiff.py`).
+
+Remaining: the reviewed program's static-global form (`g` a never-written static) still folds to a
+constant on both paths, through `ssa:const_prop_tmp` carrying the folded value over the label — a different
+mechanism, split into
+[cgoto-const-global-carries-value-over-skip-label](cgoto-const-global-carries-value-over-skip-label.md),
+locked by the xfail test `tests/ir_tests/1072_cgoto_const_global_skip.c`.
 
 **Fix complexity:** M

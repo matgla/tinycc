@@ -1822,7 +1822,14 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
  * or reader: a 16-bit ADDS emitted between a CMP and its branch would clobber
  * the flags.  It lands as late as the window allows, directly in front of the
  * instruction that stopped the scan -- for a bottom-tested loop the `P <- T`
- * copy itself, which is the shape ra:store_postinc already matches. */
+ * copy itself, which is the shape ra:store_postinc already matches.
+ *
+ * A label whose address was taken is an entry the is_jump_target flag does
+ * not show (backpatching never marks it; the label follows its anchor
+ * instruction by orig_index, not its position).  The window stops at such a
+ * label, and a candidate that itself stands at one is not sunk: sinking it
+ * would carry the label with it past the instructions that belong after it,
+ * so a computed goto would run the ADD it must skip. */
 static int ra_bump_operand_hit(IROperand o, int32_t v)
 {
   return irop_has_vreg(o) && !irop_is_immediate(o) && irop_get_vreg(o) == v;
@@ -1836,8 +1843,25 @@ static int ra_bump_sink(TCCIRState *ir)
                            IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ;
   int moved = 0;
 
+  /* Label positions, resolved to current indices: entries no jump names.
+   * Only address-taken (`&&label`) and asm-goto labels enter by anchor
+   * (orig_index), not by position: a plain label's gotos are position-based
+   * JUMPs, and the flag transfer below keeps their entry at its position. */
+  uint8_t *is_label = NULL;
+  if (ir->label_count > 0 && (ir->func_has_label_addr || ir->func_has_asm_goto)) {
+    tcc_ir_label_sync(ir);
+    is_label = tcc_mallocz(n);
+    for (int k = 0; k < ir->label_count; k++) {
+      int p = ir->label_pos[IR_LABEL_WORDS * k + 1];
+      if (p >= 0 && p < n)
+        is_label[p] = 1;
+    }
+  }
+
   for (int i = 0; i < n; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];
+    if (is_label && is_label[i])
+      continue;
     if (q->op != TCCIR_OP_ADD && q->op != TCCIR_OP_SUB)
       continue;
     IROperand d = tcc_ir_op_get_dest(ir, q);
@@ -1857,7 +1881,7 @@ static int ra_bump_sink(TCCIRState *ir)
     int last_read = -1, stop = n, seen = 0;
     for (int k = i + 1; k < n; k++) {
       IRQuadCompact *kq = &ir->compact_instructions[k];
-      if (kq->is_jump_target || ir_op_has(kq->op, stop_hz) || ra_split_op_excluded(kq->op) ||
+      if (kq->is_jump_target || (is_label && is_label[k]) || ir_op_has(kq->op, stop_hz) || ra_split_op_excluded(kq->op) ||
           tcc_ir_op_is_mac(kq->op) || ++seen > 64) {
         stop = k;
         break;
@@ -1928,6 +1952,7 @@ static int ra_bump_sink(TCCIRState *ir)
      * instruction that stopped it, so revisiting it finds nothing to cross. */
     i--;
   }
+  tcc_free(is_label);
 
   /* A walk over a PARAMETER (or any multiply-defined variable) is not renamed
    * by SSA: `*p++` stays `T <- P; P <- T + #k; ...T***DEREF***`, and after the
