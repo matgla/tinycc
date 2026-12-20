@@ -2761,6 +2761,8 @@ TEST_FILES = [
     ("1073_stmtexpr_side_effect.c", 0),
     ("1074_mul_deref_const_addr.c", 0),
     ("1075_mul_add_fuse_deref_const.c", 0),
+    ("1076_const_eval_inline_addr_of_label.c", 0),
+    ("1077_const_eval_inline_cast_addr_of_label.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3280,6 +3282,11 @@ _UNWRITTEN = {
     },
     "1075_mul_add_fuse_deref_const.c": {
         "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
+    },
+    "1077_const_eval_inline_cast_addr_of_label.c": {
+        "-O1": "docs/bugs/inline-scan-addr-of-label-misses-cast.md",
+        "-O2": "docs/bugs/inline-scan-addr-of-label-misses-cast.md",
+        "-Os": "docs/bugs/inline-scan-addr-of-label-misses-cast.md",
     },
 }
 

@@ -202,6 +202,23 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
     return 0;
   }
 
+  /* The body is replayed in the caller: a &&label in it would push a
+   * forward label that only the callee's own definition could resolve, so
+   * the caller ends up with "label used but not defined".  Leave such
+   * bodies to the call-site expansion, which handles them in place. */
+  {
+    int has_addr_of_label = 0;
+    int has_inline_asm = 0;
+    inline_scan_body_features(fn->func_str, &has_addr_of_label, &has_inline_asm);
+    if (has_addr_of_label)
+    {
+      if (TCC_LOG_INLINE_STRUCT)
+        fprintf(stderr, "[inline-eval] FAIL %s: body has address of label\n", get_tok_str(func_sym->v & ~SYM_FIELD, NULL));
+      tcc_free(local_args);
+      return 0;
+    }
+  }
+
   /* The body is replayed in the caller's scope: a caller-local enum
    * constant, object or tag with a callee-used name would be folded in. */
   if (inline_body_has_unsafe_shadowed_ident(fn->func_str, func_sym))
