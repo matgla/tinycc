@@ -137,12 +137,58 @@ void skip_or_save_block(TokenString **str)
        between with capture still on.  Those directives are outside the saved
        tokens: apply them now, in file order, and drop them from the stream.
        Left in, `f(){...} #pragma pack(1) struct S {...};` laid S out unpacked
-       and replayed pack(1) whenever f's body was. */
-    if ((*str)->len > recorded_len)
+       and replayed pack(1) whenever f's body was.
+       While a function body is being saved (save_body_jmp set), keep only
+       the pack markers in the stream instead (see below): applying a
+       directive such as #pragma pack(pop) now, before the body's own
+       captured directives, and then applying those on the immediate replay
+       (or in save_function_body when the body is not compiled now) leaves
+       the live pack stack in the body's state, not the state after the
+       directive.  In the stream they are applied after the body's
+       directives, in source order, and save_function_body's !compiled_now
+       flush (or the caller's replay) still reaches following declarations. */
+    if ((*str)->len > recorded_len && !tcc_state->save_body_jmp)
     {
       const int *buf = tok_str_buf(*str);
       pp_apply_pack_replays(tcc_state, buf + recorded_len, buf + (*str)->len);
       (*str)->len = recorded_len;
+    }
+    else if ((*str)->len > recorded_len)
+    {
+      /* A function body being saved (save_body_jmp set): keep only the
+         PACK_* markers in the stream, in place, and apply the other kinds
+         now, as above.  Pack markers must follow the body's own captured
+         directives -- applying a #pragma pack(pop) now, before the body's
+         push is applied on replay (or in save_function_body when the body
+         is not compiled now), leaves the live stack in the body's state,
+         not the state after the directive.  The other kinds keep the old
+         behaviour: their state is not ordered against the body's (an
+         FP_CONTRACT marker's effect on following functions depends on it
+         being applied at the save, and a c_begin/c_end marker was already
+         applied when read). */
+      int *buf = (int *)tok_str_buf(*str);
+      const int *p = buf + recorded_len;
+      const int *end = buf + (*str)->len;
+      int *dst = buf + recorded_len;
+      while (p < end)
+      {
+        const int *start = p;
+        int t;
+        CValue cv;
+        tok_get(&t, &p, &cv);
+        if (t == TOK_PACK_REPLAY && (cv.i >> 16) >= TCC_PCH_REPLAY_PACK_SET &&
+            (cv.i >> 16) <= TCC_PCH_REPLAY_PACK_PUSH_DUP)
+        {
+          for (const int *q = start; q < p; q++)
+            *dst++ = *q;
+        }
+        else if (t == TOK_PACK_REPLAY && (cv.i >> 16) != TCC_PCH_REPLAY_ERROR &&
+                 !((cv.i >> 16) == TCC_PCH_REPLAY_YASC && (cv.i & 2)))
+        {
+          pp_apply_pack_replay(tcc_state, cv.i);
+        }
+      }
+      (*str)->len = dst - buf;
     }
     tok_str_add(*str, TOK_EOF);
     /* A saved block is complete: give back the doubling slack.  At -O2 every
