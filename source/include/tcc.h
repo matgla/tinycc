@@ -3712,6 +3712,14 @@ enum tcc_token
 int resolve_str_builtin_by_tok(int tok);
 int resolve_str_builtin_id(int tok, const char *name);
 
+/* 1 when the callee's declared prototype matches the library signature of
+ * string builtin `id`, so a call by that name is the library's function and
+ * may be redirected/folded; 0 when the prototype belongs to the program's own
+ * function (a POSIX/BSD name it may define, e.g. bcopy, index, stpncpy).  No
+ * prototype (implicit / K&R) and __builtin_ spellings are trusted by name.
+ * Defined in source/opt/util/const_string_eval.c. */
+int str_builtin_decl_matches(Sym *sym, int id);
+
 /* Returns 1 if this STRBI id is a "simple redirect" target that the IR
    optimizer will replace with a __tcc_* helper call.  Inlining these
    functions defeats the redirect and can preserve unwanted side-effects

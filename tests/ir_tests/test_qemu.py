@@ -2773,6 +2773,8 @@ TEST_FILES = [
     ("1085_typeof_array_qualifier.c", 0),
     ("1086_vector_size_qualifier.c", 0),
     ("1070_ldrd_literal_pool_width.c", 0),
+    ("1071_posix_names.c", 0),
+    ("1072_const_string_fold_user_posix_names.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3313,6 +3315,9 @@ def _unwritten_reason(p):
 
 _MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_unwritten_reason(p)))
                   if _unwritten_reason(p) else p for p in _MATRIX_PARAMS]
+    "1072_const_string_fold_user_posix_names.c": "docs/bugs/const-string-fold-redirects-user-posix-named-functions.md",
+_MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_UNWRITTEN[p[0]]))
+                  if isinstance(p[0], str) and p[0] in _UNWRITTEN else p for p in _MATRIX_PARAMS]
 
 
 # Tests too slow under instrumentation (ASan / valgrind) — skip to avoid timeouts.

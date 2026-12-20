@@ -26,6 +26,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [cmp_field_fuse deletes live instructions that sit between two fused compares](cmp-field-fuse-deletes-live-assignment-between-compares.md) (-O1 up)
 - [string_calls drops the asm label of a redirected string function](string-calls-ignores-asm-label.md) (-O1 up)
 - [string_calls redirects a program's own function that has a POSIX/BSD string name](string-calls-redirects-user-posix-named-functions.md) (-O1 up)
+- [ssa:const_string_fold folds a program's own function that has a POSIX/BSD string name](const-string-fold-redirects-user-posix-named-functions.md) (-O1 up)
 - [dead_vla_struct treats an integer computed from the VLA address as a VLA pointer and deletes a store to a global](dead-vla-struct-int-from-vla-addr-store.md) (-O1 up)
 - [dead_vla_struct deletes the computation of a STORE_INDEXED index derived from the VLA address and keeps the store](dead-vla-struct-store-index-undefined.md) (-O1 up)
 - [dead_vla_struct deletes a store through a temp that only one arm of a `?:` points into the dead VLA](dead-vla-struct-conditional-store-temp.md) (-O1 up)

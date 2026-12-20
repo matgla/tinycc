@@ -865,3 +865,106 @@ int resolve_str_builtin_id(int tok, const char *name)
   }
   return STRBI_UNKNOWN;
 }
+
+/* Library signature of a string builtin: return kind, nargs, per-argument pointer (0) / integer (1). */
+enum StrBuiltinRetKind
+{
+  SB_RK_VOID = 0,
+  SB_RK_INT = 1,
+  SB_RK_PTR = 2,
+};
+
+typedef struct StrBuiltinSig
+{
+  int id;
+  int nargs;
+  unsigned char ret_kind;
+  unsigned char arg_kinds; /* bit k set: argument k is an integer */
+} StrBuiltinSig;
+
+static const StrBuiltinSig str_builtin_sigs[] = {
+    {STRBI_STRLEN, 1, SB_RK_INT, 0},    /* size_t strlen(const char *) */
+    {STRBI_STRNLEN, 2, SB_RK_INT, 2},   /* size_t strnlen(const char *, size_t) */
+    {STRBI_STRCMP, 2, SB_RK_INT, 0},    /* int strcmp(const char *, const char *) */
+    {STRBI_STRNCMP, 3, SB_RK_INT, 4},   /* int strncmp(const char *, const char *, size_t) */
+    {STRBI_STRCPY, 2, SB_RK_PTR, 0},    /* char *strcpy(char *, const char *) */
+    {STRBI_STRNCPY, 3, SB_RK_PTR, 4},   /* char *strncpy(char *, const char *, size_t) */
+    {STRBI_STPCPY, 2, SB_RK_PTR, 0},    /* char *stpcpy(char *, const char *) */
+    {STRBI_STPNCPY, 3, SB_RK_PTR, 4},   /* char *stpncpy(char *, const char *, size_t) */
+    {STRBI_STRCAT, 2, SB_RK_PTR, 0},    /* char *strcat(char *, const char *) */
+    {STRBI_STRNCAT, 3, SB_RK_PTR, 4},   /* char *strncat(char *, const char *, size_t) */
+    {STRBI_STRCHR, 2, SB_RK_PTR, 2},    /* char *strchr(const char *, int) */
+    {STRBI_STRRCHR, 2, SB_RK_PTR, 2},   /* char *strrchr(const char *, int) */
+    {STRBI_STRSTR, 2, SB_RK_PTR, 0},    /* char *strstr(const char *, const char *) */
+    {STRBI_STRPBRK, 2, SB_RK_PTR, 0},   /* char *strpbrk(const char *, const char *) */
+    {STRBI_STRCSPN, 2, SB_RK_INT, 0},   /* size_t strcspn(const char *, const char *) */
+    {STRBI_MEMCMP, 3, SB_RK_INT, 4},    /* int memcmp(const void *, const void *, size_t) */
+    {STRBI_MEMCHR, 3, SB_RK_PTR, 6},    /* char *memchr(const void *, int, size_t) */
+    {STRBI_MEMMOVE, 3, SB_RK_PTR, 4},   /* void *memmove(void *, const void *, size_t) */
+    {STRBI_BCOPY, 3, SB_RK_VOID, 4},    /* void bcopy(const void *, void *, size_t) */
+    {STRBI_MEMPCPY, 3, SB_RK_PTR, 4},   /* void *mempcpy(void *, const void *, size_t) */
+    {STRBI_INDEX, 2, SB_RK_PTR, 2},     /* char *index(const char *, int) */
+    {STRBI_RINDEX, 2, SB_RK_PTR, 2},    /* char *rindex(const char *, int) */
+};
+
+static int str_builtin_kind_is_int(int bt)
+{
+  return bt == VT_BYTE || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG || bt == VT_BOOL;
+}
+
+static int str_builtin_ret_matches(int kind, const CType *ret)
+{
+  int bt = ret->t & VT_BTYPE;
+  if (kind == SB_RK_VOID)
+    return bt == VT_VOID;
+  if (kind == SB_RK_PTR)
+    return bt == VT_PTR;
+  return str_builtin_kind_is_int(bt);
+}
+
+static int str_builtin_arg_matches(int want_int, const CType *arg)
+{
+  int bt = arg->t & VT_BTYPE;
+  return want_int ? str_builtin_kind_is_int(bt) : bt == VT_PTR;
+}
+
+int str_builtin_decl_matches(Sym *sym, int id)
+{
+  const StrBuiltinSig *sig = NULL;
+  Sym *fref;
+  Sym *param;
+  int k;
+
+  for (size_t i = 0; i < sizeof(str_builtin_sigs) / sizeof(str_builtin_sigs[0]); i++)
+    if (str_builtin_sigs[i].id == id)
+    {
+      sig = &str_builtin_sigs[i];
+      break;
+    }
+  if (!sig || !sym)
+    return 1; /* no library signature to compare against */
+
+  const char *name = get_tok_str(sym->v, NULL);
+  if (name && strncmp(name, "__builtin_", 10) == 0)
+    return 1; /* an explicit builtin request */
+
+  if (!sym->type.ref)
+    return 1; /* no function type recorded: trust the name */
+  fref = sym->type.ref;
+  if (fref->f.func_type == FUNC_OLD)
+    return 1; /* implicit / K&R declaration: trusted by name */
+  if (fref->f.func_type == FUNC_ELLIPSIS)
+    return 0; /* variadic: not the library's fixed signature */
+
+  if (!str_builtin_ret_matches(sig->ret_kind, &fref->type))
+    return 0;
+
+  param = sym_first(fref);
+  for (k = 0; k < sig->nargs; k++)
+  {
+    if (!param || !str_builtin_arg_matches((sig->arg_kinds >> k) & 1, &param->type))
+      return 0;
+    param = param->next;
+  }
+  return !param; /* no extra declared parameters */
+}

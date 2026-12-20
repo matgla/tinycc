@@ -55,6 +55,9 @@ int tcc_ir_opt_const_string_calls(TCCIRState *ir)
     if (id == STRBI_UNKNOWN)
       continue;
 
+    if (!str_builtin_decl_matches(callee, id)) /* a program may define its own bcopy, index, stpncpy, ... */
+      continue;
+
     if (id == STRBI_STRLEN)
     {
       if (change_callee_sym_keep_type(ir, i, "__tcc_strlen"))

@@ -2019,6 +2019,7 @@ static void unary_funcall_body(void)
   int can_inline_builtin = 0;
   int can_inline_eval = 0;
   int can_optimize_string_builtin = 0;
+  int strbi_id = STRBI_UNKNOWN;
   int can_optimize_fputs_family = 0;
   /* Folding/rewriting a call by its NAME is only valid when the callee is the
    * library function: not a static function of this TU that reuses the name,
@@ -2077,7 +2078,8 @@ static void unary_funcall_body(void)
           !strcmp(func_name, "__multi3"); /* try_inline_multi3 */
     }
 
-    can_optimize_string_builtin = resolve_str_builtin_id(call_name_tok, func_name) != STRBI_UNKNOWN;
+    strbi_id = resolve_str_builtin_id(call_name_tok, func_name);
+    can_optimize_string_builtin = strbi_id != STRBI_UNKNOWN;
 
     /* The fputs lowering below needs the arguments saved.  can_try_fold's
      * first-letter screen passes fputs and fputs_unlocked but not
@@ -2499,7 +2501,8 @@ static void unary_funcall_body(void)
 
   int string_builtin_optimized = 0;
   if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && !printf_family_optimized &&
-      !fputs_family_optimized && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED)
+      !fputs_family_optimized && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED &&
+      str_builtin_decl_matches(call_func_sym, strbi_id)) /* a program may define its own bcopy, index, stpncpy, ... */
   {
     string_builtin_optimized =
         unary_funcall_opt_string_builtins(call_name_tok, func_name, saved_args, nb_real_args,
