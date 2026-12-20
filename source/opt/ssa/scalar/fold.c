@@ -997,6 +997,92 @@ OPT_GEN_SSA(fold_double_neg, TCCIR_OP_SUB) {
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(new_src));
 }
 
+/* A value whose bits in DEMANDED are those of OP, found by walking up copies,
+ * masks and extracts that keep them and ORs whose other arm has none of them:
+ * reading a bit-field back from the word it was just inserted in.  With SHL,
+ * also up left shifts: bit N of OP is bit N - *SHL of *OUT.  1 when *OUT is
+ * another value than OP. */
+static int fold_demanded_source(IRSSAOptCtx *ctx, IROperand op, uint32_t demanded, int at, IROperand *out, int *shl)
+{
+  TCCIRState *ir = ctx->ir;
+  int found = 0;
+  for (int hops = 0; hops < 8; hops++) {
+    IRQuadCompact *dq = op.is_lval ? NULL : fold_single_dom_def(ctx, op, at);
+    IROperand next = IROP_NONE;
+    int32_t k;
+    int sh = 0;
+    if (!dq || tcc_ir_barrel_shift_at(ir, dq) || tcc_ir_op_get_dest(ir, dq).is_lval ||
+        tcc_ir_op_dest_btype(ir, dq) != IROP_BTYPE_INT32)
+      break;
+    const int d = (int)(dq - ir->compact_instructions);
+    if (dq->op == TCCIR_OP_ASSIGN) {
+      next = tcc_ir_op_get_src1(ir, dq);
+    } else if (dq->op == TCCIR_OP_AND) {
+      if (fold_read_imm32(ir, tcc_ir_op_get_src2(ir, dq), &k) && !(demanded & ~(uint32_t)k))
+        next = tcc_ir_op_get_src1(ir, dq);
+    } else if (dq->op == TCCIR_OP_UBFX) {
+      /* from bit 0; width 0 encodes 8 */
+      if (fold_read_imm32(ir, tcc_ir_op_get_src2(ir, dq), &k) && !(k & UBFX_HI_HALF) && !(k & 0x1F)) {
+        const int width = (k >> 5) & 0x1F ? (k >> 5) & 0x1F : 8;
+        if (!(demanded >> width))
+          next = tcc_ir_op_get_src1(ir, dq);
+      }
+    } else if (dq->op == TCCIR_OP_SHL && shl) {
+      if (fold_read_imm32(ir, tcc_ir_op_get_src2(ir, dq), &k) && k > 0 && k < 32 && !(demanded & ((1u << k) - 1u))) {
+        next = tcc_ir_op_get_src1(ir, dq);
+        sh = k;
+      }
+    } else if (dq->op == TCCIR_OP_OR) {
+      IROperand a = tcc_ir_op_get_src1(ir, dq), b = tcc_ir_op_get_src2(ir, dq);
+      int budget = 1024;
+      if (!b.is_lval && !(fold_maybe_set_bits(ctx, b, d, 12, &budget) & demanded))
+        next = a;
+      else if (!a.is_lval && !(fold_maybe_set_bits(ctx, a, d, 12, &budget) & demanded))
+        next = b;
+    }
+    /* only a value that is the same here: a TEMP defined once */
+    if (next.is_lval || irop_get_btype(next) != IROP_BTYPE_INT32 || !fold_single_dom_def(ctx, next, at))
+      break;
+    op = next;
+    demanded >>= sh;
+    if (shl)
+      *shl += sh;
+    found = 1;
+  }
+  *out = op;
+  return found;
+}
+
+/* `(X << a) >> b`, a field read before the target fuses it into an extract:
+ * when the field is all of a value that was inserted there, mask that value. */
+static int fold_shl_shr_field(IRSSAOptCtx *ctx, int i)
+{
+  TCCIRState *ir = ctx->ir;
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  IROperand src1 = tcc_ir_op_get_src1(ir, q), w;
+  int32_t a, b;
+  int shl = 0;
+  if (src1.is_lval || tcc_ir_barrel_shift_at(ir, q) || tcc_ir_op_dest_btype(ir, q) != IROP_BTYPE_INT32 ||
+      irop_get_btype(src1) != IROP_BTYPE_INT32 || !fold_read_imm32(ir, tcc_ir_op_get_src2(ir, q), &b) || b < 1 || b > 31)
+    return 0;
+  IRQuadCompact *dq = fold_single_dom_def(ctx, src1, i);
+  if (!dq || dq->op != TCCIR_OP_SHL || tcc_ir_barrel_shift_at(ir, dq) ||
+      tcc_ir_op_dest_btype(ir, dq) != IROP_BTYPE_INT32 || !fold_read_imm32(ir, tcc_ir_op_get_src2(ir, dq), &a) || a < 1 ||
+      a > b)
+    return 0;
+  IROperand x = tcc_ir_op_get_src1(ir, dq);
+  const uint32_t mask = 0xFFFFFFFFu >> b;
+  if (x.is_lval || irop_get_btype(x) != IROP_BTYPE_INT32 || !fold_single_dom_def(ctx, x, i) ||
+      !fold_demanded_source(ctx, x, mask << (b - a), i, &w, &shl) || shl != b - a)
+    return 0;
+  opt_dsl_drop_use(ctx, &src1, i);
+  opt_dsl_add_use(ctx, &w, i);
+  q->op = TCCIR_OP_AND;
+  tcc_ir_set_src1(ir, i, w);
+  tcc_ir_set_src2(ir, i, irop_make_imm32(-1, (int32_t)mask, IROP_BTYPE_INT32));
+  return 1;
+}
+
 /* Known-zero folds for `d = s AND #M`: s provably clear of M -> #0; drop an OR
  * arm masked to nothing; `(x AND K) AND M` -> copy (K subset) or `x AND (K&M)`.
  * Kills the bitfield insert+re-extract left by the retme round-trip (20040709-2). */
@@ -1030,6 +1116,14 @@ OPT_GEN_SSA(fold_and_masked, TCCIR_OP_AND) {
     IROperand w;
     if (fold_mask_is_copy(ctx, dest, src1, i, (uint32_t)M, &w))
       REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(w));
+  }
+  {
+    IROperand w;
+    if (fold_demanded_source(ctx, src1, (uint32_t)M, i, &w, NULL)) {
+      opt_dsl_drop_use(ctx, &src1, i);
+      opt_dsl_add_use(ctx, &w, i);
+      REWRITE(set_src1(w));
+    }
   }
   IRQuadCompact *dq = fold_single_dom_def(ctx, src1, i);
   if (!dq || tcc_ir_barrel_shift_at(ir, dq))
@@ -1418,8 +1512,22 @@ OPT_GEN_SSA(fold_ubfx, TCCIR_OP_UBFX) {
         fold_mask_is_copy(ctx, dest, src1, i, (1u << width) - 1u, &w))
       REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(w));
   }
-  GUARD(when(fold_bfx_value(ctx, i, 0, &result)));
-  REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(result, irop_get_btype(dest)));
+  if (fold_bfx_value(ctx, i, 0, &result))
+    REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_imm(result, irop_get_btype(dest)));
+  {
+    const int32_t f = (int32_t)imm(src2);
+    const int width = (f >> 5) & 0x1F;
+    IROperand w;
+    const int lsb = f & 0x1F, bits = width ? width : 8;
+    int shl = 0;
+    if (!tcc_ir_barrel_shift_at(ir, q) && !irop_is_64bit(dest) && !irop_is_64bit(src1) && lsb + bits <= 32 &&
+        fold_demanded_source(ctx, src1, ((1u << bits) - 1u) << lsb, i, &w, &shl)) {
+      opt_dsl_drop_use(ctx, &src1, i);
+      opt_dsl_add_use(ctx, &w, i);
+      REWRITE(set_src1(w), set_src2_imm(f - shl, irop_get_btype(src2)));
+    }
+  }
+  return 0;
 }
 
 OPT_GEN_SSA(fold_load_nonlval_imm, TCCIR_OP_LOAD) {
@@ -1917,9 +2025,14 @@ int ssa_opt_fold(IRSSAOptCtx *ctx)
     case TCCIR_OP_MUL: case TCCIR_OP_UMULL: case TCCIR_OP_SMULL:
     case TCCIR_OP_DIV: case TCCIR_OP_UDIV: case TCCIR_OP_IMOD: case TCCIR_OP_UMOD:
     case TCCIR_OP_XOR:
-    case TCCIR_OP_SHL: case TCCIR_OP_SHR: case TCCIR_OP_SAR: case TCCIR_OP_ROR:
+    case TCCIR_OP_SHL: case TCCIR_OP_SAR: case TCCIR_OP_ROR:
       _comb_changes += fold_binary(ctx, i);
       break;
+    case TCCIR_OP_SHR: {
+      int c = fold_binary(ctx, i);
+      _comb_changes += c ? c : fold_shl_shr_field(ctx, i);
+      break;
+    }
     case TCCIR_OP_CLZ: case TCCIR_OP_RBIT: case TCCIR_OP_REV: case TCCIR_OP_REV16:
       _comb_changes += opt_dsl_dispatch_fold_bitop1(ctx, i);
       break;

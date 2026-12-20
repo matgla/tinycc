@@ -25,7 +25,8 @@
  *   - no address of the slot's object escapes, and every store through one
  *     that stays has a constant offset, so the writes listed are all there are;
  *   - W dominates R;
- *   - every other write X overlapping the bytes R reads strictly dominates W.
+ *   - every other write X overlapping the bytes R reads strictly dominates W,
+ *     or W is in R's block with no such X between them.
  *
  * Then W is the last write on every path to R.  A path from X to R avoiding W
  * would, after a path from the entry to X avoiding W (one exists: W does not
@@ -420,6 +421,12 @@ static const ScWrite *sc_last_write(ScState *s, int i, int lo, int hi)
 {
   IRCFG *cfg = s->ctx->cfg;
   const ScWrite *last = NULL;
+  /* The nearest one above in the block is last whatever is written elsewhere. */
+  for (int k = 0; k < s->nw && s->w[k].instr < i; k++)
+    if (s->w[k].lo < hi && lo < s->w[k].hi && cfg->instr_to_block[s->w[k].instr] == cfg->instr_to_block[i])
+      last = &s->w[k];
+  if (last)
+    return last;
   for (int k = 0; k < s->nw; k++)
   {
     const ScWrite *w = &s->w[k];
