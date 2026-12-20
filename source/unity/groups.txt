@@ -35,7 +35,7 @@ opt_flat_memory_fwd: opt/flat/memory/global_sl_fwd.c opt/flat/memory/yf_promote.
     opt/flat/memory/param_home_fwd.c
     opt/flat/memory/ptr_local_fwd.c opt/flat/memory/param_copy_alias.c
 opt_flat_memory_dse: opt/flat/memory/dse.c opt/flat/memory/dead_*.c
-    opt/flat/memory/var_store_elim.c opt/flat/memory/byte_store_merge.c
+    opt/flat/memory/byte_store_merge.c
     opt/flat/memory/rmw_byte_clear.c opt/flat/memory/store_inplace_arith.c
     opt/flat/memory/slot_const_store_fold.c opt/flat/memory/bitfield_unit_narrow.c
 opt_flat_memory_cse: opt/flat/memory/*_cse.c opt/flat/memory/global_base_share.c
@@ -55,7 +55,6 @@ opt_flat_loop_iv: opt/flat/loop/iv_*.c opt/flat/loop/licm.c
 
 # source/opt/ssa/cfg: its file-local branch_gens is a name the other members'
 # headers declare.
-opt_ssa_cfg_or_bool: opt/ssa/cfg/or_bool_diamond.c
 
 # source/ir: frame layout and cross-jumping apart from the IR core.
 ir_frame: ir/frame.c ir/frame_dfe.c ir/cross_jump.c

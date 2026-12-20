@@ -150,7 +150,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/scalar/const_var_prop.c \
 	$(TOP)/source/opt/flat/memory/symaddr_cse.c \
 	$(TOP)/source/opt/flat/memory/dse.c \
-	$(TOP)/source/opt/flat/memory/var_store_elim.c \
 	$(TOP)/source/opt/flat/memory/param_home_fwd.c \
 	$(TOP)/source/opt/flat/memory/sret_nrvo.c \
 	$(TOP)/source/opt/flat/memory/yf_promote.c \
@@ -165,7 +164,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/scalar/global_init_prop.c \
 	$(TOP)/source/opt/flat/scalar/symref_const_prop.c \
 	$(TOP)/source/opt/flat/scalar/stack_addr_fold.c \
-	$(TOP)/source/opt/flat/scalar/cmp_field_fuse.c \
 	$(TOP)/source/opt/analysis/du_chains.c \
 	$(TOP)/source/opt/flat/scalar/const_string_calls.c \
 	$(TOP)/source/opt/flat/scalar/const_call_fold.c \
@@ -195,7 +193,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/dce/ub_only_body_elide.c \
 	$(TOP)/source/opt/flat/dce/const_return_uninit_elide.c \
 	$(TOP)/source/opt/flat/dce/null_store_dom_return.c \
-	$(TOP)/source/opt/ssa/cfg/or_bool_diamond.c \
 	$(TOP)/source/opt/engine/fp_cache_shim.c \
 	$(TOP)/source/opt/util/vreg_def_use.c \
 	$(TOP)/source/opt/engine/pass_timing.c \
@@ -493,7 +490,6 @@ UT_LOCAL_SRCS := \
 	test_opt_self_store.c \
 	test_opt_knownbits.c \
 	test_opt_symaddr_cse.c \
-	test_opt_cmp_fuse.c \
 	test_opt_helpers.c \
 	test_opt_utils.c \
 	test_opt_stack_addr_cse.c \
@@ -507,7 +503,6 @@ UT_LOCAL_SRCS := \
 	test_opt_alias.c \
 	test_ir_stack_extra.c \
 	test_ir_stack_build.c \
-	test_opt_cmpfold.c \
 	test_opt_redundant_cmp.c \
 	test_opt_sdiv_pow2.c \
 	test_opt_constprop.c \

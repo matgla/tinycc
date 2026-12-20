@@ -345,8 +345,7 @@ UNITY_MEMBERS_opt_flat_memory_dse = \
 	source/opt/flat/memory/dse.c \
 	source/opt/flat/memory/rmw_byte_clear.c \
 	source/opt/flat/memory/slot_const_store_fold.c \
-	source/opt/flat/memory/store_inplace_arith.c \
-	source/opt/flat/memory/var_store_elim.c
+	source/opt/flat/memory/store_inplace_arith.c
 UNITY_MEMBERS_opt_flat_memory_fwd = \
 	source/opt/flat/memory/copy_source_load_fwd.c \
 	source/opt/flat/memory/global_sl_fwd.c \
@@ -359,7 +358,6 @@ UNITY_MEMBERS_opt_flat_scalar = \
 	source/opt/flat/scalar/bool.c \
 	source/opt/flat/scalar/branch.c \
 	source/opt/flat/scalar/call_result.c \
-	source/opt/flat/scalar/cmp_field_fuse.c \
 	source/opt/flat/scalar/narrow_store.c \
 	source/opt/flat/scalar/sdiv_pow2.c \
 	source/opt/flat/scalar/self_arith.c \

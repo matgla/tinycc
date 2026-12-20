@@ -176,8 +176,8 @@ void dbg_scan_imm_dest(TCCIRState *ir, const char *pass)
 #define PIPELINE_FLAG_ON(offset) (*((unsigned char *)tcc_state + (offset)))
 #endif
 
-/* TCC_DISABLE_PASS names a pass everywhere it runs ("cmp_field_fuse"), a whole
- * group ("memory") or one entry of one group ("memory/cmp_field_fuse"). */
+/* TCC_DISABLE_PASS names a pass everywhere it runs ("dse"), a whole
+ * group ("late_cleanup") or one entry of one group ("late_cleanup/dse"). */
 #if CONFIG_TCC_DEBUG_ENV
 static int pipeline_pass_disabled(const IRPassGroup *group, const IROptPass *pass)
 {

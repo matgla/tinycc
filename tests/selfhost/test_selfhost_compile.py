@@ -359,14 +359,12 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/memory/store_inplace_arith.c",
     "source/opt/flat/memory/struct_copy_roundtrip_elim.c",
     "source/opt/flat/memory/symaddr_cse.c",
-    "source/opt/flat/memory/var_store_elim.c",
     # source/opt/flat/scalar/
     "source/opt/flat/scalar/addrof_const_fold.c",
     "source/opt/flat/scalar/bitfield.c",
     "source/opt/flat/scalar/bool.c",
     "source/opt/flat/scalar/branch.c",
     "source/opt/flat/scalar/call_result.c",
-    "source/opt/flat/scalar/cmp_field_fuse.c",
     "source/opt/flat/scalar/const_call_fold.c",
     "source/opt/flat/scalar/const_prop_tmp.c",
     "source/opt/flat/scalar/const_string_calls.c",
@@ -399,7 +397,6 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/ssa/cfg/cmp_eq.c",
     "source/opt/ssa/cfg/dup_diamond.c",
     "source/opt/ssa/cfg/guard_collapse.c",
-    "source/opt/ssa/cfg/or_bool_diamond.c",
     "source/opt/ssa/cfg/phi.c",
     "source/opt/ssa/cfg/vrp.c",
     # source/opt/ssa/dce/

@@ -70,7 +70,6 @@ int tcc_ir_opt_noreturn_call_epilogue_suppress(struct TCCIRState *ir);
 
 int tcc_ir_opt_dse(struct TCCIRState *ir);
 
-int tcc_ir_opt_dead_var_store_elim(struct TCCIRState *ir);
 
 /* Addr-taken VAR writes following the LAST read, which addrvar misses because the VAR looks live overall. */
 
@@ -171,7 +170,6 @@ int tcc_ir_opt_reroll(struct TCCIRState *ir);
 int tcc_ir_opt_bitfield_insert_to_bfi(struct TCCIRState *ir);
 
 /* Run of `a.fi != b.fi` bitfield compares to one label -> one masked word XOR compare; must precede shift-into-CMP fusion. */
-int tcc_ir_opt_cmp_field_fuse(struct TCCIRState *ir);
 
 
 /* Forwards a const ASSIGN to a VAR through its &V LEA into deref uses (the addr-taken shape var_to_tmp skips). */

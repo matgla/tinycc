@@ -228,8 +228,24 @@ Against the end of the second step (5,451 files of `tests/ir_tests` and gcc.c-to
 
 **Known losses:** `341_fuzz_add_reassoc_stack_slot_alias` (`+128 B`), `20040709-2`/`-3` (`+100 B`, struct copies of bit-fields), `scal-to-vec3`.
 
-**Next:** Phase 2.2, the loop passes on persistent SSA. What still runs flat between the two SSA stages: the `propagation` group (13 passes),
-`fusion`, `cmp_field_fuse`, `late_cleanup`, and the loop passes of `tcc_ir_opt_run_pre_ssa_passes`.
+### Phase 3, fourth step (`2026-12-20`): entries that no longer pay
+
+`pass_ablation.py` over every remaining entry, then over the idle ones together (alone they cover for each other: all twelve off cost
+2.1-4.3 KB). Nine go for `+18`/`+106`/`-18` B at `-O1`/`-O2`/`-Os` and
+`-0.43%`/`-0.44%`/`-0.43%` compile cost (instructions over all 5,452 files; a sample of every 6th file overstated it at `-0.9%`):
+
+- **Source deleted:** `cmp_field_fuse`, `dead_var_store`, `ssa:or_bool_diamond`. Five open wrong-code reports against them close
+  (`bug_retired_fold_passes.c`).
+- **One run of several dropped:** `propagation/global_sl_fwd`, `ssa_prep/mem_inline`, `late_cleanup/setif_fuse`, the second
+  `struct_copy_roundtrip`, and the group `ra_late_cleanup` (`dse`, `inplace_arith`). The `memory` group is gone.
+- **Kept although idle:** `string_calls` (it picks the `__tcc_*` helpers, not an optimization), `yf_promote` (needs `-fyasc-facts`),
+  `bounds_iv`, `ptr_iv_exit_subst`, `loop_unroll_partial` (speed, or off in this corpus).
+
+What the rest is worth at `-O1`/`-O2`: `global_init` 39.5/39.6 KB, `byte_store_merge` 2.1 KB, `known_bits` 1.6/2.2 KB, `ptr_local_fwd`
+1.4 KB before SSA and 0.9 KB after, `dse` 1.0/0.9 KB, `switch_collapse` 0.8 KB, `dead_vla_struct` 0.7 KB; below 0.7 KB each: the other
+`late_cleanup` entries, `symref_prop`, `const_var_prop`. `late_cleanup` as a whole: 8.0/7.5 KB.
+
+**Next:** Phase 2.2, the loop passes on persistent SSA, the unroller first (it needs `ra:loop_unroll` and a `slot_const` run after SSA today).
 
 ---
 

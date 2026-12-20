@@ -52,14 +52,6 @@ Constant propagation and value analysis. The largest group — ~30 passes.
 | `float_narrow` | `opt_float_narrow` | Double→float narrowing |
 | `deref_fwd` | `opt_const_prop` | Dereference forwarding |
 
-### memory (1 group, 1 iteration)
-
-Store-to-load forwarding is `ssa:slot_const` since 2026-12-20 (`sl_forward` is retired).
-
-| Pass | Flag | Description |
-|------|------|-------------|
-| `cmp_field_fuse` | `opt_const_prop` | Field-compare fusion |
-
 ### fusion (1 group, 1 iteration)
 
 Instruction fusion / code generation optimization.
@@ -87,7 +79,6 @@ Post-propagation cleanup.
 | `store_redundant` | `opt_redundant_store` | Redundant store elimination |
 | `dse` | `opt_dead_store` | Dead store elimination |
 | `dead_static_store` | `opt_dead_store` | Dead static store (TU-wide) |
-| `dead_var_store` | `opt_dead_store` | Dead local variable store |
 | `dead_addrvar` | (retired 2026-12-18) | Dead address-taken variable store: no effect over 9,086 corpus files at -O1/-O2 on ARM and x86_64 with both call sites off |
 | `dead_local_slot` | `opt_dead_store` | Dead local slot elimination |
 | `dead_lea_store` | `opt_dead_store` | Dead LEA store elimination |

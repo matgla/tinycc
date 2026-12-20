@@ -2,8 +2,8 @@
 """What each optimizer pass is worth: compile a corpus with one
 TCC_DISABLE_PASS value at a time and compare the allocated section bytes.
 
-  scripts/pass_ablation.py memory/cmp_field_fuse late_cleanup/dse
-  scripts/pass_ablation.py --files memory/cmp_field_fuse     # the files that move most
+  scripts/pass_ablation.py propagation/known_bits late_cleanup/dse
+  scripts/pass_ablation.py --files propagation/known_bits     # the files that move most
   scripts/pass_ablation.py --compiler ./new-tcc --against ./old-tcc   # two compilers
 
 A knob is what TCC_DISABLE_PASS takes: a pass, a group, or group/pass; join

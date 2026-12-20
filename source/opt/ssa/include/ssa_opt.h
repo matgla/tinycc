@@ -307,12 +307,6 @@ int ssa_opt_iv_strength_reduction(struct TCCIRState *ir);
  * See docs/plan_legacy_loop_reroll_ssa.md. */
 int ssa_opt_reroll(struct TCCIRState *ir);
 
-/* OR-bool-diamond (ssa:or_bool_diamond).  Folds the `acc |= (cond ? 1 : 0)`
- * stack-slot materialization into per-arm ORs (engine in source/opt/ssa/cfg/or_bool_diamond.c).
- * Flat IR, right after ssa:cfg_cleanup, whose eliminate_fallthrough creates
- * the required STORE-slot/OR adjacency.  Gated opt_const_prop (-O1+). */
-int ssa_opt_or_bool_diamond(struct TCCIRState *ir);
-
 /* Drop phi operands flowing from dead_pred_block into phis at target_block_idx.
  * Used after folding/eliminating an edge so that phi resolution does not emit
  * copies for the dead path. */

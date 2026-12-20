@@ -450,15 +450,6 @@ static void run_store_load_fwd_passes(TCCIRState *ir)
 
   if (TCC_OPT(tcc_state, opt_store_load_fwd) && !tcc_ir_frame_shared_with_nested(ir))
   {
-    IROptCtx sl_ctx;
-    tcc_ir_opt_ctx_init(&sl_ctx, ir);
-    tcc_ir_opt_run_group(&sl_ctx, &memory_group);
-    tcc_ir_opt_ctx_free(&sl_ctx);
-  }
-  DUMP_IR_AFTER_PASS(ir, "memory_group");
-
-  if (TCC_OPT(tcc_state, opt_store_load_fwd) && !tcc_ir_frame_shared_with_nested(ir))
-  {
     tcc_ir_opt_param_addrof_const_fold(ir);
     DUMP_IR_AFTER_PASS(ir, "ZZ_padrof");
     tcc_ir_opt_local_addrof_const_fold(ir);
@@ -711,7 +702,6 @@ static void analyze_function_properties(TCCIRState *ir, Sym *sym, int func_var,
 static int opt_pre_ssa_cfg_cleanup(TCCIRState *ir)
 {
   int total = 0;
-  const IRPassGroup *cleanup_group = &ra_late_cleanup_group;
   for (int outer = 0; outer < 3; outer++) {
     int ch = 0;
     for (int i = 0; i < 8; i++) {
@@ -735,7 +725,6 @@ static int opt_pre_ssa_cfg_cleanup(TCCIRState *ir)
     tcc_ir_opt_ctx_init(&cl_ctx, ir);
     if (TCC_OPT(tcc_state, opt_dead_store))
       ch += tcc_ir_opt_gens_call_result_ex(&cl_ctx);
-    ch += tcc_ir_opt_run_group(&cl_ctx, cleanup_group);
     tcc_ir_opt_ctx_free(&cl_ctx);
     total += ch;
     if (!ch)
@@ -756,12 +745,6 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
   OPT_FLAT_PASS(ir, ra_ch, "ssa:cfg_cleanup",
                 TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_jump_threading),
                 opt_pre_ssa_cfg_cleanup(ir));
-
-  OPT_FLAT_PASS(ir, ra_ch, "ssa:struct_copy_roundtrip", TCC_OPT(tcc_state, opt_redundant_store),
-                tcc_ir_opt_struct_copy_roundtrip_elim(ir));
-
-  OPT_FLAT_PASS(ir, ra_ch, "ssa:or_bool_diamond", TCC_OPT(tcc_state, opt_const_prop),
-                ssa_opt_or_bool_diamond(ir));
 
   OPT_FLAT_PASS(ir, ra_ch, "ssa:stack_addr_simplify", TCC_OPT(tcc_state, opt_const_prop),
                 tcc_ir_opt_stack_addr_simplify(ir));

@@ -1,6 +1,6 @@
 /*
  *  test_opt_dead_store.c - suite for the dead-store / dead-code passes in
- *  ir/opt_dce.c: dse, dead_var_store_elim,
+ *  ir/opt_dce.c: dse,
  *  dead_trailing_addrvar_store_elim, zero_vla_elim, dead_before_infinite_loop,
  *  infinite_loop_simplify.
  *
@@ -18,7 +18,6 @@
 
 /* Pass entry points (defined in ir/opt_dce.c; forward-declared here to avoid
  * pulling in the optimizer engine headers). */
-int tcc_ir_opt_dead_var_store_elim(TCCIRState *ir);
 int tcc_ir_opt_dse(TCCIRState *ir);
 int tcc_ir_opt_zero_vla_elim(TCCIRState *ir);
 int tcc_ir_opt_dead_before_infinite_loop(TCCIRState *ir);
@@ -59,81 +58,6 @@ static TCCIRState *utb_loop_new(void)
   ir->iroperand_pool_capacity = UTB_MAX_OPERANDS;
   ir->compact_instructions_size = UTB_MAX_INSTR;
   return ir;
-}
-
-/* ================================================================== dead_var_store_elim */
-
-/* POSITIVE: V0 is written and never read anywhere -> the write is dead.
- * V1 is a dummy second VAR: max_var tracks the *highest* VAR position seen,
- * so a function referencing only V0 (position 0) leaves max_var == 0, which
- * the pass treats as its "no VARs at all" sentinel and bails out entirely
- * (see the guard test below). Adding V1 keeps max_var > 0 so the pass
- * actually reaches V0. */
-UT_TEST(test_dead_var_store_unread_var_removed)
-{
-  TCCIRState *ir = utb_new();
-  utb_alloc_var_intervals(ir, 2);
-
-  int dead = utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(9, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(1, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_var_store_elim(ir);
-
-  UT_ASSERT_EQ(changes, 1);
-  UT_ASSERT_EQ(utb_op(ir, dead), TCCIR_OP_NOP);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* NEGATIVE: V0 is written then read -> the write survives. V1 is also read
- * (not just written), so it doesn't confound the assertion by being
- * legitimately eliminated as its own dead store. */
-UT_TEST(test_dead_var_store_read_var_kept)
-{
-  TCCIRState *ir = utb_new();
-  utb_alloc_var_intervals(ir, 2);
-
-  int store = utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  int store1 = utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(9, I32), UTB_NONE);
-  int read = utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-  int read1 = utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(1, I32), utb_var(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(0, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_var_store_elim(ir);
-
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, store), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ(utb_op(ir, store1), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ(utb_op(ir, read), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ(utb_op(ir, read1), TCCIR_OP_ASSIGN);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* GUARD (documented limitation, not fixed here): when V0 (position 0) is the
- * *only* VAR referenced anywhere, max_var stays 0 (position, not count), which
- * collides with the pass's "no VARs referenced" sentinel and makes it bail
- * out via `if (max_var == 0) return 0;` -- even though V0 is trivially dead.
- * Pinned per PASS_COVERAGE.md working rule: characterize, don't silently fix
- * production code in a coverage commit. */
-UT_TEST(test_dead_var_store_solo_var0_bails_out_suspected_bug)
-{
-  TCCIRState *ir = utb_new();
-  utb_alloc_var_intervals(ir, 1);
-
-  int dead = utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_imm(0, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_var_store_elim(ir);
-
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, dead), TCCIR_OP_ASSIGN); /* NOT eliminated -- bug */
-
-  utb_free(ir);
-  return 0;
 }
 
 /* ================================================================== zero_vla_elim */
@@ -236,23 +160,6 @@ UT_TEST(test_dead_before_inf_loop_reachable_anchor_keeps_prologue)
  * (const-VAR hoist positive, _ex-empty) were removed with the symbol. */
 
 /* ================================================================== direct entry points */
-
-UT_TEST(test_dead_var_store_elim_direct_call)
-{
-  TCCIRState *ir = utb_new();
-  utb_alloc_var_intervals(ir, 2);
-  int dead = utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(9, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(1, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_dead_var_store_elim(ir);
-
-  UT_ASSERT_EQ(changes, 1);
-  UT_ASSERT_EQ(utb_op(ir, dead), TCCIR_OP_NOP);
-
-  utb_free(ir);
-  return 0;
-}
 
 UT_TEST(test_zero_vla_elim_direct_call)
 {
@@ -370,26 +277,5 @@ UT_TEST(test_dse_addrvar_indexed_zeroing_guards)
   return 0;
 }
 
-/* GUARD (deref store target): V0 holding a pointer used as `*V0 = #5`
- * reads V0's value even though V0 sits in dest of STORE.
- * dead_var_store_elim must keep V0's defining instruction alive. */
-UT_TEST(test_dead_var_store_keeps_def_used_as_store_pointer_dest)
-{
-  TCCIRState *ir = utb_new();
-  utb_alloc_var_intervals(ir, 2);
-
-  int def = utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_param(0, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_STORE, utb_lval(utb_var(0, I32)), utb_imm(5, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(1, I32), utb_imm(9, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_var(1, I32), UTB_NONE);
-
-  UT_ASSERT_EQ(tcc_ir_opt_dead_var_store_elim(ir), 0);
-  UT_ASSERT_EQ(utb_op(ir, def), TCCIR_OP_ASSIGN);
-
-  utb_free(ir);
-  return 0;
-}
-
-UT_COVERS("dead_var_store");   /* alias tracked by check_pass_coverage.py normalization */
 UT_COVERS("zero_vla");
 UT_COVERS("dead_pre_inf");

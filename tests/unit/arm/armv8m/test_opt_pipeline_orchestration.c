@@ -565,12 +565,6 @@ UT_TEST(test_named_groups_shape)
   UT_ASSERT_EQ(propagation_group.trigger_idx, -1);
   UT_ASSERT(propagation_group.count > 0);
 
-  UT_ASSERT_STREQ(memory_group.name, "memory");
-  UT_ASSERT_EQ(memory_group.max_iterations, 1);
-  UT_ASSERT_EQ(memory_group.compact_after, 1);
-  UT_ASSERT_EQ(memory_group.trigger_idx, -1);
-  UT_ASSERT_STREQ(memory_group.passes[0].name, "cmp_field_fuse");
-
   UT_ASSERT_STREQ(late_cleanup_group.name, "late_cleanup");
   UT_ASSERT_EQ(late_cleanup_group.max_iterations, 2);
   UT_ASSERT_EQ(late_cleanup_group.compact_after, 1);

@@ -72,8 +72,6 @@ static const IROptPass ssa_prep_passes[] = {
   /* Resolves derefs through &local pointers: the local can then be promoted.
    * Before mem_inline, whose byte stores would leave the local no single access width. */
   PASS_GATED("ptr_local_fwd", tcc_ir_opt_ptr_local_fwd, FLAG(opt_store_load_fwd)),
-  /* Expanded loads/stores for the forwarding below.  Inserts instructions. */
-  PASS("mem_inline", tcc_ir_opt_mem_inline),
   /* A local filled by a whole copy of a by-value struct parameter becomes the parameter's own memory. */
   PASS_GATED("param_copy_alias", tcc_ir_opt_param_copy_alias, FLAG(opt_store_load_fwd)),
   /* Last: clears stale `addrtaken` flags on VARs whose LEA the passes above made dead. */
@@ -95,7 +93,6 @@ static const IROptPass propagation_passes[] = {
   PASS_GATED("symref_prop", tcc_ir_opt_symref_const_prop, FLAG(opt_const_prop)),
   /* ...and a word of a const global becomes its value. */
   PASS_GATED("global_init", tcc_ir_opt_global_init_prop, FLAG(opt_const_prop)),
-  PASS_GATED("global_sl_fwd", tcc_ir_opt_global_sl_fwd, FLAG(opt_store_load_fwd)),
   PASS_GATED_CTX("known_bits", tcc_ir_opt_known_bits_ex, FLAG(opt_const_prop)),
   PASS_GATED("string_calls", tcc_ir_opt_const_string_calls, FLAG(opt_const_prop)),
   /* After the string folds (a folded call can shrink below the inline
@@ -104,11 +101,6 @@ static const IROptPass propagation_passes[] = {
   PASS("mem_inline", tcc_ir_opt_mem_inline),
   PASS_GATED("switch_collapse", tcc_ir_opt_switch_collapse, FLAG(opt_const_prop)),
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
-};
-
-static const IROptPass memory_passes[] = {
-  /* Needs the post-forwarding symmetric register form, and must precede the fusion group folding a trailing shift into the CMP. */
-  PASS_GATED("cmp_field_fuse", tcc_ir_opt_cmp_field_fuse, FLAG(opt_const_prop)),
 };
 
 static const IROptPass late_cleanup_passes[] = {
@@ -126,26 +118,13 @@ static const IROptPass late_cleanup_passes[] = {
   PASS_GATED("dse", tcc_ir_opt_dse, FLAG(opt_dead_store)),
   /* Only fires with ir_late_reopt_phase + sym->a.tu_no_readers; must precede the DCE cascade that frees its RHS. */
   PASS_GATED("dead_static_store", tcc_ir_opt_dead_static_store_elim, FLAG(opt_dead_store)),
-  PASS_GATED("dead_var_store", tcc_ir_opt_dead_var_store_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_local_slot", tcc_ir_opt_dead_local_slot_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_lea_store", tcc_ir_opt_dead_lea_store_elim, FLAG(opt_dead_store)),
   PASS_GATED("dead_temp_local", tcc_ir_opt_dead_temp_local_elim, FLAG(opt_dead_store)),
-  /* The fusable CMP;SETIF;TEST_ZERO;JUMPIF chain often only FORMS late:
-   * the memory group's final const cascade folds the XOR mask of inlined
-   * bool checks (20141107-1 sites). */
-  PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
   PASS_GATED("inplace_arith", tcc_ir_opt_store_inplace_arith, FLAG(opt_redundant_store)),
   PASS_GATED("global_base_share", tcc_ir_opt_global_base_share, FLAG(opt_indexed_memory)),
   /* NOPs the unobservable work preceding a never-returning self-jump. */
   PASS_GATED("dead_pre_inf", tcc_ir_opt_dead_before_infinite_loop, FLAG(opt_dce)),
-};
-
-/* The same cleanup, again during register allocation, on what the SSA passes left.
- * Only these change code size then.
- * Measure before adding one back: this runs for every function. */
-static const IROptPass ra_late_cleanup_passes[] = {
-  PASS_GATED("dse", tcc_ir_opt_dse, FLAG(opt_dead_store)),
-  PASS_GATED("inplace_arith", tcc_ir_opt_store_inplace_arith, FLAG(opt_redundant_store)),
 };
 
 #undef PASS
@@ -163,14 +142,6 @@ const IRPassGroup propagation_group = {
   "propagation", propagation_passes, COUNTOF(propagation_passes), 10, 0, -1
 };
 
-const IRPassGroup memory_group = {
-  "memory", memory_passes, COUNTOF(memory_passes), 1, 1, -1
-};
-
 const IRPassGroup late_cleanup_group = {
   "late_cleanup", late_cleanup_passes, COUNTOF(late_cleanup_passes), 2, 1, -1
-};
-
-const IRPassGroup ra_late_cleanup_group = {
-  "ra_late_cleanup", ra_late_cleanup_passes, COUNTOF(ra_late_cleanup_passes), 2, 1, -1
 };

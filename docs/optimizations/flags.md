@@ -72,7 +72,6 @@ late_cleanup: ~20 passes (dead_store, branch_cleanup, etc.)
 ### Os
 ```
 propagation: same as O1
-memory: cmp_field_fuse
 late_cleanup: same as O1
 (fusion skipped — keeps code size smaller)
 ```
@@ -80,7 +79,6 @@ late_cleanup: same as O1
 ### O2
 ```
 propagation: same as O1
-memory: same as Os
 fusion: MLA, indexed memory, disp fusion, bool simplify
 late_cleanup: same as O1
 ```
@@ -125,11 +123,6 @@ Groups with `trigger_idx >= 0` use the trigger pass as a go/no-go gate:
                            │ invalidates DU                             │
                     ┌──────▼──────┐                                     │
                     │  vrp        │                                     │
-                    └──────┬──────┘                                     │
-                           │ invalidates ALL                            │
-                    ┌──────▼──────┐                                     │
-                    │ cmp_field_  │                                     │
-                    │ fuse        │                                     │
                     └──────┬──────┘                                     │
                            │ invalidates ALL                            │
                     ┌──────▼──────┐                                     │
