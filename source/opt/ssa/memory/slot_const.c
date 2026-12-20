@@ -443,14 +443,15 @@ static const ScWrite *sc_last_write(ScState *s, int i, int lo, int hi)
 }
 
 /* Reading register REG at I instead of the slot W wrote is worth the longer
- * life of REG: only within the block, and for a parameter, which then needs
- * another register than it came in, only up to the next call. */
+ * life of REG: only within the block, and only up to the next call for a
+ * parameter, which then needs another register than it came in, and for a
+ * 64-bit value, whose moves to and from a saved pair cost more than the load. */
 static int sc_reg_pays(ScState *s, const ScWrite *w, int i, int32_t reg)
 {
   IRCFG *cfg = s->ctx->cfg;
   if (cfg->instr_to_block[w->instr] != cfg->instr_to_block[i])
     return 0;
-  if (TCCIR_DECODE_VREG_TYPE(reg) == TCCIR_VREG_TYPE_PARAM)
+  if (TCCIR_DECODE_VREG_TYPE(reg) == TCCIR_VREG_TYPE_PARAM || irop_is_64bit(w->val))
     for (int j = w->instr + 1; j < i; j++)
       if (ir_op_has(s->ir->compact_instructions[j].op, IR_HZ_CALL))
         return 0;

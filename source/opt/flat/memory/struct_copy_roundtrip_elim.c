@@ -54,7 +54,7 @@
  *
  * Removing the pair leaves the field load/store of `y.field += x` (which sat
  * between the init copy and the round-trip) directly followed by the return's
- * field load, so the existing sl_forward + bf_insert_extract cascade collapses
+ * field load, so sl_forward, then ssa:fold, collapses
  * the bitfield poke/re-extract — which is why this runs just before the memory
  * group.  Targets the 20040709-2 fn1* bitfield idioms (memmove-marshalled
  * struct-by-value through retme).

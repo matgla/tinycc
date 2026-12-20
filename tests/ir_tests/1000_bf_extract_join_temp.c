@@ -1,4 +1,4 @@
-/* bf_insert_extract: an extract through a ?: join must not follow the nearest
+/* Reading a bit-field back: an extract through a ?: join must not follow the nearest
  * def of a two-def temp into one arm's OR (docs/bugs/bf-extract-join-temp-other-def.md).
  * The report's reproducer below is unchanged; m2/m3/t6 are the sibling shapes it
  * lists; g1/g2 are single-def shapes the fix must keep folding. */

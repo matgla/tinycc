@@ -1000,8 +1000,8 @@ OPT_GEN_SSA(fold_double_neg, TCCIR_OP_SUB) {
 /* A value whose bits in DEMANDED are those of OP, found by walking up copies,
  * masks and extracts that keep them and ORs whose other arm has none of them:
  * reading a bit-field back from the word it was just inserted in.  With SHL,
- * also up left shifts: bit N of OP is bit N - *SHL of *OUT.  1 when *OUT is
- * another value than OP. */
+ * also up shifts, fused into an OR or not: bit N of OP is bit N - *SHL of *OUT,
+ * *SHL negative after a right shift.  1 when *OUT is another value than OP. */
 static int fold_demanded_source(IRSSAOptCtx *ctx, IROperand op, uint32_t demanded, int at, IROperand *out, int *shl)
 {
   TCCIRState *ir = ctx->ir;
@@ -1011,7 +1011,8 @@ static int fold_demanded_source(IRSSAOptCtx *ctx, IROperand op, uint32_t demande
     IROperand next = IROP_NONE;
     int32_t k;
     int sh = 0;
-    if (!dq || tcc_ir_barrel_shift_at(ir, dq) || tcc_ir_op_get_dest(ir, dq).is_lval ||
+    const uint8_t bs = dq ? tcc_ir_barrel_shift_at(ir, dq) : 0;
+    if (!dq || (bs && dq->op != TCCIR_OP_OR) || tcc_ir_op_get_dest(ir, dq).is_lval ||
         tcc_ir_op_dest_btype(ir, dq) != IROP_BTYPE_INT32)
       break;
     const int d = (int)(dq - ir->compact_instructions);
@@ -1027,24 +1028,32 @@ static int fold_demanded_source(IRSSAOptCtx *ctx, IROperand op, uint32_t demande
         if (!(demanded >> width))
           next = tcc_ir_op_get_src1(ir, dq);
       }
-    } else if (dq->op == TCCIR_OP_SHL && shl) {
-      if (fold_read_imm32(ir, tcc_ir_op_get_src2(ir, dq), &k) && k > 0 && k < 32 && !(demanded & ((1u << k) - 1u))) {
+    } else if ((dq->op == TCCIR_OP_SHL || dq->op == TCCIR_OP_SHR) && shl) {
+      if (fold_read_imm32(ir, tcc_ir_op_get_src2(ir, dq), &k) && k > 0 && k < 32) {
         next = tcc_ir_op_get_src1(ir, dq);
-        sh = k;
+        sh = dq->op == TCCIR_OP_SHL ? k : -k;
       }
     } else if (dq->op == TCCIR_OP_OR) {
       IROperand a = tcc_ir_op_get_src1(ir, dq), b = tcc_ir_op_get_src2(ir, dq);
       int budget = 1024;
-      if (!b.is_lval && !(fold_maybe_set_bits(ctx, b, d, 12, &budget) & demanded))
+      if (!b.is_lval && !(~fold_apply_barrel_kb(fold_known_bits(ctx, b, d, 12, &budget), bs).kz & demanded)) {
         next = a;
-      else if (!a.is_lval && !(fold_maybe_set_bits(ctx, a, d, 12, &budget) & demanded))
-        next = b;
+      } else if (!a.is_lval && !(fold_maybe_set_bits(ctx, a, d, 12, &budget) & demanded)) {
+        const int kind = bs >> 5, amount = bs & 31; /* 1 is LSL, 2 is LSR */
+        if (!bs || (shl && amount && (kind == 1 || kind == 2))) {
+          next = b;
+          sh = kind == 1 ? amount : -amount;
+        }
+      }
     }
     /* only a value that is the same here: a TEMP defined once */
     if (next.is_lval || irop_get_btype(next) != IROP_BTYPE_INT32 || !fold_single_dom_def(ctx, next, at))
       break;
+    /* the shift must have filled none of them with zeros */
+    if (sh > 0 ? demanded & ((1u << sh) - 1u) : sh < 0 && demanded >> (32 + sh))
+      break;
     op = next;
-    demanded >>= sh;
+    demanded = sh < 0 ? demanded << -sh : demanded >> sh;
     if (shl)
       *shl += sh;
     found = 1;
@@ -1053,7 +1062,7 @@ static int fold_demanded_source(IRSSAOptCtx *ctx, IROperand op, uint32_t demande
   return found;
 }
 
-/* `(X << a) >> b`, a field read before the target fuses it into an extract:
+/* `(X << a) >> b` or, for the top field, `X >> b`: a field read before the target fuses it into an extract:
  * when the field is all of a value that was inserted there, mask that value. */
 static int fold_shl_shr_field(IRSSAOptCtx *ctx, int i)
 {
@@ -1066,11 +1075,14 @@ static int fold_shl_shr_field(IRSSAOptCtx *ctx, int i)
       irop_get_btype(src1) != IROP_BTYPE_INT32 || !fold_read_imm32(ir, tcc_ir_op_get_src2(ir, q), &b) || b < 1 || b > 31)
     return 0;
   IRQuadCompact *dq = fold_single_dom_def(ctx, src1, i);
-  if (!dq || dq->op != TCCIR_OP_SHL || tcc_ir_barrel_shift_at(ir, dq) ||
-      tcc_ir_op_dest_btype(ir, dq) != IROP_BTYPE_INT32 || !fold_read_imm32(ir, tcc_ir_op_get_src2(ir, dq), &a) || a < 1 ||
-      a > b)
+  if (!dq)
     return 0;
-  IROperand x = tcc_ir_op_get_src1(ir, dq);
+  IROperand x = src1;
+  if (dq->op == TCCIR_OP_SHL && !tcc_ir_barrel_shift_at(ir, dq) && tcc_ir_op_dest_btype(ir, dq) == IROP_BTYPE_INT32 &&
+      fold_read_imm32(ir, tcc_ir_op_get_src2(ir, dq), &a) && a >= 1 && a <= b)
+    x = tcc_ir_op_get_src1(ir, dq);
+  else
+    a = 0;
   const uint32_t mask = 0xFFFFFFFFu >> b;
   if (x.is_lval || irop_get_btype(x) != IROP_BTYPE_INT32 || !fold_single_dom_def(ctx, x, i) ||
       !fold_demanded_source(ctx, x, mask << (b - a), i, &w, &shl) || shl != b - a)

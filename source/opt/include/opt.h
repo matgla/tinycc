@@ -167,9 +167,6 @@ int tcc_ir_opt_reroll(struct TCCIRState *ir);
 
 /* Collapses repeated `T = -T` chains by tracking each TEMP's canonical (base, sign) pair. */
 
-/* `((V<<n) | low) >> n` -> V when low < 2^n and V < 2^(32-n). */
-int tcc_ir_opt_bitfield_insert_extract(struct TCCIRState *ir);
-
 /* (W & ~field) | (V << lsb) -> BFI; must run before barrel_shift_fusion; records lsb/width in ir->bfi_params[orig_index]. */
 int tcc_ir_opt_bitfield_insert_to_bfi(struct TCCIRState *ir);
 

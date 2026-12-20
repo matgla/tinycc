@@ -119,8 +119,6 @@ static int tcc_ir_opt_memory_trigger_ex(IROptCtx *ctx)
 
 static const IROptPass memory_passes[] = {
   PASS_GATED_CTX("sl_forward", tcc_ir_opt_memory_trigger_ex, FLAG(opt_store_load_fwd)),
-  /* Pattern only exists post-forwarding, and must precede the fusion group merging the SHL into the OR operand. */
-  PASS_GATED("bf_insert_extract", tcc_ir_opt_bitfield_insert_extract, FLAG(opt_const_prop)),
   /* Needs the post-forwarding symmetric register form, and must precede the fusion group folding a trailing shift into the CMP. */
   PASS_GATED("cmp_field_fuse", tcc_ir_opt_cmp_field_fuse, FLAG(opt_const_prop)),
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),

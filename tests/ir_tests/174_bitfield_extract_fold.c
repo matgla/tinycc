@@ -1,5 +1,5 @@
 /* Regression guard for the generalized bitfield insert/extract fold in
- * ir/opt_bitfield.c (tcc_ir_opt_bitfield_insert_extract).
+ * source/opt/ssa/scalar/fold.c (fold_demanded_source).
  *
  * The "copy a struct to a local, poke one bitfield, return it" idiom expands to
  * an in-register insert (`(word & clearmask) | (V << off)`) immediately followed

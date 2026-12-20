@@ -68,7 +68,6 @@ Memory optimization with sl_forward as trigger.
 | Pass | Flag | Description |
 |------|------|-------------|
 | `sl_forward` (trigger) | `opt_store_load_fwd` | Store-load forwarding + elim_fallthrough. If nothing forwarded, skip the rest of the group |
-| `bf_insert_extract` | `opt_const_prop` | Bitfield insert+extract fold (post-forwarding) |
 | `cmp_field_fuse` | `opt_const_prop` | Field-compare fusion |
 | `const_cascade` | `opt_const_prop` | Full const_prop fixpoint cascade |
 | `stack_nonnull` | `opt_const_prop` | Stack address non-null fold |
