@@ -2769,6 +2769,7 @@ TEST_FILES = [
     ("1081_naked_underscore_spelling.c", 0),
     ("1082_mode_attribute_member_parameter.c", 0),
     ("1083_vla_complex_return_loses_imaginary_part.c", 0),
+    ("1084_mode_qi_signedness.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -2786,6 +2787,7 @@ TEST_FILE_CFLAGS = {
 
 # Tests of plain char's values, whose expected output is ARM's unsigned char
 UNSIGNED_CHAR_TEST_FILES = {
+    "1084_mode_qi_signedness.c",
     "bug_nonconst_folded_call_narrow.c",
     "bug_ssa_inline_narrow_load_sign.c",
 }

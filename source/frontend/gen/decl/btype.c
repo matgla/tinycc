@@ -173,6 +173,7 @@ static __attribute__((noinline)) int btype_yasc_errunion(AttributeDef *ad, CType
 static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
 {
   int t, u, bt, st, type_found, typespec_found, signed_written, g, n;
+  int sign_written;
   Sym *s;
   CType type1;
 
@@ -184,6 +185,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
   type_found = 0;
   typespec_found = 0;
   signed_written = 0;
+  sign_written = 0;
   t = VT_INT;
   bt = st = -1;
   type->ref = NULL;
@@ -208,6 +210,11 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       /* basic types */
     case TOK_CHAR:
       u = VT_BYTE;
+      /* A mode(QI) written before the `char` marked VT_DEFSIGN below; a plain
+         `char` takes the target's char signedness, so drop that mark unless
+         `signed`/`unsigned` was written explicitly. */
+      if (!sign_written)
+        t &= ~VT_DEFSIGN;
     basic_type:
       next();
     basic_type1:
@@ -459,6 +466,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       if (t & VT_UNSIGNED)
         tcc_error("signed and unsigned modifier");
       signed_written = 1;
+      sign_written = 1;
       t |= VT_DEFSIGN;
       next();
       typespec_found = 1;
@@ -487,6 +495,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
     case TOK_UNSIGNED:
       if (signed_written)
         tcc_error("signed and unsigned modifier");
+      sign_written = 1;
       t |= VT_DEFSIGN | VT_UNSIGNED;
       next();
       typespec_found = 1;
@@ -527,6 +536,15 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       if (ad->attr_mode)
       {
         u = ad->attr_mode - 1;
+        /* A mode(QI) byte keeps the signedness of the integer type it
+           replaces (signed unless `unsigned` was written, which is already
+           in t): mark it as signedness-defined so the plain-`char` rule at
+           the end does not make it unsigned on ARM, and so a typedef of it
+           keeps the signedness.  A `char` already written keeps the
+           target's char signedness; a `char` written after is handled in
+           the TOK_CHAR case. */
+        if (u == VT_BYTE && (t & VT_BTYPE) != VT_BYTE)
+          t |= VT_DEFSIGN;
         t = (t & ~(VT_BTYPE | VT_LONG)) | u;
       }
       continue;

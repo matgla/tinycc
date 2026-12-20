@@ -31,7 +31,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [dead_vla_struct deletes the computation of a STORE_INDEXED index derived from the VLA address and keeps the store](dead-vla-struct-store-index-undefined.md) (-O1 up)
 - [dead_vla_struct deletes a store through a temp that only one arm of a `?:` points into the dead VLA](dead-vla-struct-conditional-store-temp.md) (-O1 up)
 - [`inline_scan_body_features` misses `&&label` after a cast](inline-scan-addr-of-label-misses-cast.md) (-O1 up)
-- [int __attribute__((mode(QI))) becomes unsigned char on ARM (takes plain char's signedness)](mode-qi-int-takes-plain-char-unsignedness.md) (every level)
 - [const __typeof__(int3): the qualifier stays on the array type, the element is not const](typeof-array-qualifier-written-before-stays-on-array.md) (every level)
 - [volatile/const int __attribute__((vector_size(N))): the qualifier goes to the element, the vector is unqualified](vector-size-qualifier-goes-to-element.md) (every level)
 - [enum __attribute__((packed)) is ignored: sizeof 4 instead of GCC's 1 (layout mismatch)](packed-enum-attribute-ignored.md) (every level)
