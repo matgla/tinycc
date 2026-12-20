@@ -2768,6 +2768,7 @@ TEST_FILES = [
     ("1080_typedef_flex_array_size_leak.c", 0),
     ("1081_naked_underscore_spelling.c", 0),
     ("1082_mode_attribute_member_parameter.c", 0),
+    ("1083_vla_complex_return_loses_imaginary_part.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

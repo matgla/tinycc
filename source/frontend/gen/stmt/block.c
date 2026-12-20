@@ -444,15 +444,32 @@ void gen_return_emit(int b, int error_exit)
         has_vla = 1;
     if (has_vla)
     {
-      SValue load_dst;
-      svalue_init(&load_dst);
-      load_dst.type = vtop->type;
-      load_dst.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-      load_dst.r = 0;
-      load_dst.c.i = 0;
-      tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, vtop, NULL, &load_dst);
-      vtop->vr = load_dst.vr;
-      vtop->r = 0;
+      if (vtop->type.t & VT_COMPLEX)
+      {
+        /* A vreg temp holds a scalar (8 bytes of a _Complex double), so a
+         * scalar LOAD would drop the imaginary part.  Copy the whole value
+         * to a frame slot first, as defer_settle_return_value does. */
+        int align;
+        const int size = type_size(&vtop->type, &align);
+        CValue cv;
+        cv.i = loc = tcc_ir_frame_alloc(loc, size, -align);
+        vsetc(&vtop->type, VT_LOCAL | VT_LVAL, &cv);
+        vtop->vr = -1;
+        vswap();
+        vstore();
+      }
+      else
+      {
+        SValue load_dst;
+        svalue_init(&load_dst);
+        load_dst.type = vtop->type;
+        load_dst.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+        load_dst.r = 0;
+        load_dst.c.i = 0;
+        tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, vtop, NULL, &load_dst);
+        vtop->vr = load_dst.vr;
+        vtop->r = 0;
+      }
     }
   }
   if (b)
