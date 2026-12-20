@@ -350,6 +350,8 @@ TEST_FILES = [
     ("bug_prep_entry_store_retired.c", 0),
     ("bug_slot_fwd_values.c", 0),
     ("1070_bitfield_read_back.c", 0),
+    ("1071_slot_narrow_read.c", 0),
+    ("1072_slot_escaped_read.c", 0),
     ("bug_select_equal_arms_it_block.c", 0),
     # a union initializer must not resize a struct member's flexible array type
     ("bug_union_fam_init_shared_struct_type.c", 0),

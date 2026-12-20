@@ -311,8 +311,9 @@ def test_struct_packed_9byte_by_value():
     # `struct S s = make();` returns into s's own slot; the store of s onto
     # itself used to be an __aeabi_memmove and is now skipped.
     assert not any("__aeabi_memmove" in ops for _, ops in caller), "caller copies s onto itself"
-    # Callee loads unaligned packed fields.
-    assert load_count >= 2, f"consume expected at least 2 loads, got {load_count}"
+    # The unaligned s.b is loaded; s.d is the top half of r1, which holds it already.
+    assert load_count == 1, f"consume expected one load, got {load_count}"
+    assert any(re.search(r"\br1, asr #16|\br1, #16", ops) for _, ops in consume), "s.d not taken from r1"
     # No undefined/breakpoint instructions (i.e. no obviously broken encoding).
     udf_count = sum(
         _count_mnem(func, "udf") + _count_mnem(func, "bkpt")
