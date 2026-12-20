@@ -31,7 +31,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [dead_vla_struct deletes the computation of a STORE_INDEXED index derived from the VLA address and keeps the store](dead-vla-struct-store-index-undefined.md) (-O1 up)
 - [dead_vla_struct deletes a store through a temp that only one arm of a `?:` points into the dead VLA](dead-vla-struct-conditional-store-temp.md) (-O1 up)
 - [`inline_scan_body_features` misses `&&label` after a cast](inline-scan-addr-of-label-misses-cast.md) (-O1 up)
-- [__attribute__((__naked__)) is ignored; only the `naked` spelling is known](naked-attribute-underscore-spelling-ignored.md) (-O0 (the attribute is lost at every level; -O1 up happen to print right))
 - [Post-declarator mode(QI) is ignored on struct members and parameters](mode-attribute-ignored-on-member-and-parameter.md) (every level)
 - [`return vlai;` of a `_Complex double` loses the imaginary part](vla-complex-return-loses-imaginary-part.md) (every level)
 - [int __attribute__((mode(QI))) becomes unsigned char on ARM (takes plain char's signedness)](mode-qi-int-takes-plain-char-unsignedness.md) (every level)

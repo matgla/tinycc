@@ -598,6 +598,7 @@ ST_FUNC int tcc_attribute_supported(int t)
   case TOK_WEAK1:
   case TOK_WEAK2:
   case TOK_NAKED1:
+  case TOK_NAKED2:
   case TOK_NODEBUG1:
   case TOK_NODEBUG2:
   case TOK_USED1:
@@ -763,6 +764,7 @@ redo:
       ad->a.weak = 1;
       break;
     case TOK_NAKED1:
+    case TOK_NAKED2:
       ad->a.naked = 1;
       break;
     case TOK_NODEBUG1:

@@ -190,6 +190,7 @@ DEF(TOK_DESTRUCTOR2, "__destructor__")
 DEF(TOK_ALWAYS_INLINE1, "always_inline")
 DEF(TOK_ALWAYS_INLINE2, "__always_inline__")
 DEF(TOK_NAKED1, "naked")
+DEF(TOK_NAKED2, "__naked__")
 
 DEF(TOK_VECTOR_SIZE1, "vector_size")
 DEF(TOK_VECTOR_SIZE2, "__vector_size__")
