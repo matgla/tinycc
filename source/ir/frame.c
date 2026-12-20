@@ -573,6 +573,23 @@ int tcc_ir_frame_object_at(TCCIRState *ir, int off, int *lo, int *hi)
   return 0;
 }
 
+/* The bytes [*lo, *hi) memory reached through an address at OFF may span: the
+ * object there, and the one ending there, as a pointer one past an array's end
+ * can be indexed back into it.  With no object recorded at OFF (a by-value
+ * argument's home has none) the end is not known: *hi is INT_MAX.  0 when the
+ * layout knows neither. */
+int tcc_ir_frame_addr_extent(TCCIRState *ir, int off, int *lo, int *hi)
+{
+  int l, h;
+  int at = tcc_ir_frame_object_at(ir, off, lo, hi);
+  if (off == INT_MIN || !tcc_ir_frame_object_at(ir, off - 1, &l, &h))
+    return at;
+  *lo = l;
+  if (!at)
+    *hi = INT_MAX;
+  return 1;
+}
+
 /* GCC's list (special_function_p), leading underscores ignored. */
 static int frame_name_returns_twice(const char *name)
 {

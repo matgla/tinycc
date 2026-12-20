@@ -178,7 +178,7 @@ static void dse_mark_stackloc_op(const DseStacklocMarks *m, IROperand op)
       /* Address taken: its whole object, else up to the max store offset */
       int64_t _rlo = _off, _rhi = m->max_stackloc_off + 5;
       int _olo, _ohi;
-      if (!_sym && tcc_ir_frame_object_at(ir, (int)_off, &_olo, &_ohi))
+      if (!_sym && tcc_ir_frame_addr_extent(ir, (int)_off, &_olo, &_ohi))
         _rlo = _olo, _rhi = _ohi;
       dse_add_range(m->ranges, m->nranges, m->ranges_cap, _sym, _rlo, _rhi);
     }
@@ -1033,6 +1033,9 @@ static int tcc_ir_opt_dse__timed(TCCIRState *ir)
           const Sym *addr_sym;
           int64_t addr_off;
           dse_stackloc_sym_off(ir, s, &addr_sym, &addr_off);
+          int obj_lo, obj_hi; /* an index may be negative: from the object's start */
+          if (!addr_sym && tcc_ir_frame_addr_extent(ir, (int)addr_off, &obj_lo, &obj_hi))
+            addr_off = obj_lo;
           int range_is_read = 0;
           int64_t range_end = max_stackloc_off + 4;
           int64_t range_len = range_end - addr_off + 1;

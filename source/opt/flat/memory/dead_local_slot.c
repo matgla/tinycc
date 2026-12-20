@@ -971,8 +971,8 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
           dls_live_add(&lv, slot, 1 << 28, call);
         continue;
       }
-      if (tcc_ir_frame_object_at(ir, foff, &lo, &hi))
-        dls_live_add(&lv, lo, hi - lo, call);
+      if (tcc_ir_frame_addr_extent(ir, foff, &lo, &hi))
+        dls_live_add(&lv, lo, hi == INT_MAX ? 1 << 28 : hi - lo, call);
       else
         dls_live_add(&lv, foff, 1 << 28, call);
     }

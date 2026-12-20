@@ -432,23 +432,9 @@ static int sccp_op_writes_opaque_memory(TccIrOp op)
  * object the frontend did not record) the answer is the whole frame. */
 static void sccp_frame_extent(SCCPState *s, int off, int *lo, int *hi)
 {
-  int l1 = 0, h1 = 0, l2 = 0, h2 = 0;
-  int a = tcc_ir_frame_object_at(s->ctx->ir, off, &l1, &h1);
-  int b = off > INT_MIN && tcc_ir_frame_object_at(s->ctx->ir, off - 1, &l2, &h2);
-  if (!a && !b) {
+  if (!tcc_ir_frame_addr_extent(s->ctx->ir, off, lo, hi)) {
     *lo = INT_MIN;
     *hi = INT_MAX;
-    return;
-  }
-  if (a && b) {
-    *lo = l1 < l2 ? l1 : l2;
-    *hi = h1 > h2 ? h1 : h2;
-  } else if (a) {
-    *lo = l1;
-    *hi = h1;
-  } else {
-    *lo = l2;
-    *hi = h2;
   }
 }
 
