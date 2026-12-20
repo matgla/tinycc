@@ -2764,6 +2764,7 @@ TEST_FILES = [
     ("1076_const_eval_inline_addr_of_label.c", 0),
     ("1077_const_eval_inline_cast_addr_of_label.c", 0),
     ("1078_const_init_array_decay_escape.c", 0),
+    ("1079_packed_variable_alignment.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

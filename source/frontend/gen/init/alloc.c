@@ -779,10 +779,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     if (speca > align)
       align = speca;
   }
-  else if (ad->a.packed)
-  {
-    align = 1;
-  }
+  /* packed on a variable does not lower its alignment; only struct members/types pack. */
 
   if (!v && (NODATA_WANTED || (tcc_state->check_only && (r & VT_VALMASK) == VT_CONST)))
   {
@@ -833,7 +830,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       {
         /* Floor the SLOT alignment of word-or-larger aggregates at 4, whatever
          * the type says.  `align` is the C type's alignment, which a packed
-         * aggregate drives to 1 (see the ad->a.packed branch above), so a
+         * aggregate's type drives to 1, so a
          * `& -1` leaves the local wherever the running `loc` happened to land
          * — odd offsets included.  The backend then cannot use LDRD/LDM to
          * marshal it by value (both fault on unaligned addresses on Cortex-M
