@@ -575,6 +575,9 @@ static int const_string_fold_core(TCCIRState *ir, IRSSAOptCtx *ctx)
     if (id <= STRBI_UNKNOWN || id >= STRBI__COUNT)
       continue;
 
+    if (!str_builtin_decl_matches(callee, id)) /* a program may define its own bcopy, index, stpncpy, ... */
+      continue;
+
     h = g_by_id[id];
     if (!h)
       continue;
