@@ -348,6 +348,7 @@ TEST_FILES = [
     ("bug_retired_value_tracking.c", 0),
     ("bug_frame_addr_one_past_end.c", 0),
     ("bug_prep_entry_store_retired.c", 0),
+    ("bug_slot_fwd_values.c", 0),
     # a union initializer must not resize a struct member's flexible array type
     ("bug_union_fam_init_shared_struct_type.c", 0),
 

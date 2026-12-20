@@ -20,7 +20,7 @@
 
 /* ssa:slot_const -- load_cse forgets a frame slot at every call, every store
  * through an unknown pointer and every join.  For a slot nothing unseen can
- * write, none of that matters: a read R takes the constant store W wrote when
+ * write, none of that matters: a read R takes the constant W stored when
  *
  *   - no address of the slot's object escapes, and every store through one
  *     that stays has a constant offset, so the writes listed are all there are;
@@ -29,7 +29,9 @@
  *
  * Then W is the last write on every path to R.  A path from X to R avoiding W
  * would, after a path from the entry to X avoiding W (one exists: W does not
- * dominate X), reach R without W.  Loops need no special case. */
+ * dominate X), reach R without W.  Loops need no special case.
+ *
+ * The same holds for a register W stored, if it has a single definition. */
 
 #define USING_GLOBALS
 #include "ir.h"
@@ -61,6 +63,7 @@ typedef struct
   int *bad; /* starts of the objects with writes not listed */
   int nbad, badcap;
   int all_bad;
+  uint8_t *param_set; /* by position: the parameter is assigned somewhere */
   ScWrite *w;
   int nw, wcap;
 } ScState;
@@ -286,6 +289,23 @@ static int sc_is_const_value(IROperand v)
   return irop_is_immediate(v) || (sc_is_frame_addr(v) && !v.is_param) || (irop_is_sym(v) && irop_get_vreg(v) < 0);
 }
 
+/* A register that holds one value from its definition on.  That definition
+ * dominates the write, so by the argument above no path from a later run of it
+ * reaches the read without the write. */
+static int sc_is_reg_value(ScState *s, IROperand v)
+{
+  int32_t vr = irop_get_vreg(v);
+  int bt = irop_get_btype(v);
+  if (vr < 0 || irop_get_tag(v) != IROP_TAG_VREG || v.is_lval || v.is_complex || irop_is_ldouble(v) ||
+      (bt != IROP_BTYPE_INT32 && bt != IROP_BTYPE_INT64 && !sc_is_float(bt)))
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+    return ssa_opt_def_total(ssa_opt_vinfo(s->ctx, vr)) == 1;
+  /* The use lists know no parameters. */
+  return TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM && TCCIR_DECODE_VREG_POSITION(vr) < s->ir->next_parameter &&
+         !s->param_set[TCCIR_DECODE_VREG_POSITION(vr)] && sc_var_is_private(s, vr);
+}
+
 /* Lists what instruction I writes to the frame, or poisons the object. */
 static void sc_note_write(ScState *s, int i, IRQuadCompact *q)
 {
@@ -337,8 +357,9 @@ static void sc_note_write(ScState *s, int i, IRQuadCompact *q)
     return;
   }
   IROperand v = (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_ASSIGN || indexed) ? tcc_ir_op_get_src1(ir, q) : IROP_NONE;
-  int known = !irop_is_none(v) && sc_is_const_value(v) && !tcc_ir_access_is_volatile(ir, d) &&
-              sc_is_float(irop_get_btype(v)) == sc_is_float(irop_get_btype(acc));
+  int known = !irop_is_none(v) && !tcc_ir_access_is_volatile(ir, d) &&
+              sc_is_float(irop_get_btype(v)) == sc_is_float(irop_get_btype(acc)) &&
+              (sc_is_const_value(v) || (irop_get_btype(v) == irop_get_btype(acc) && sc_is_reg_value(s, v)));
   sc_add_write(s, i, off, size, irop_get_btype(acc), known ? &v : NULL);
 }
 
@@ -414,12 +435,35 @@ static const ScWrite *sc_last_write(ScState *s, int i, int lo, int hi)
   return last && sc_dominates(cfg, last->instr, i) ? last : NULL;
 }
 
+/* Reading register REG at I instead of the slot W wrote is worth the longer
+ * life of REG: only within the block, and for a parameter, which then needs
+ * another register than it came in, only up to the next call. */
+static int sc_reg_pays(ScState *s, const ScWrite *w, int i, int32_t reg)
+{
+  IRCFG *cfg = s->ctx->cfg;
+  if (cfg->instr_to_block[w->instr] != cfg->instr_to_block[i])
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(reg) == TCCIR_VREG_TYPE_PARAM)
+    for (int j = w->instr + 1; j < i; j++)
+      if (ir_op_has(s->ir->compact_instructions[j].op, IR_HZ_CALL))
+        return 0;
+  return 1;
+}
+
 /* The value an access of type ACC at OFF reads out of W, as an operand. */
 static int sc_read_value(ScState *s, const ScWrite *w, int off, IROperand acc, IROperand *out)
 {
   int bt = irop_get_btype(acc), size = sc_width(acc);
   if (!w->known || off < w->lo || off + size > w->hi)
     return 0;
+  if (irop_get_vreg(w->val) >= 0)
+  {
+    if (off != w->lo || bt != w->btype)
+      return 0;
+    *out = w->val;
+    out->is_unsigned = acc.is_unsigned;
+    return 1;
+  }
   if (!irop_is_immediate(w->val))
   {
     if (off != w->lo || bt != w->btype || size != PTR_SIZE)
@@ -481,8 +525,13 @@ static int sc_fold_read(ScState *s, int i, int side)
   const ScWrite *w = sc_last_write(s, i, off, off + size);
   if (!w || !sc_read_value(s, w, off, acc, &val))
     return 0;
+  int32_t reg = irop_get_vreg(val);
+  if (reg >= 0 && !sc_reg_pays(s, w, i, reg))
+    return 0;
   /* An address is worth a register of its own; a shifted operand has no immediate form. */
-  if (!load && (!irop_is_immediate(val) || (side && tcc_ir_barrel_shift_at(ir, q))))
+  if (!load && reg < 0 && (!irop_is_immediate(val) || (side && tcc_ir_barrel_shift_at(ir, q))))
+    return 0;
+  if (load && reg >= 0 && irop_get_btype(tcc_ir_op_get_dest(ir, q)) != irop_get_btype(val))
     return 0;
 
   int32_t ptr = irop_get_tag(src) == IROP_TAG_VREG ? irop_get_vreg(src) : -1;
@@ -498,6 +547,9 @@ static int sc_fold_read(ScState *s, int i, int side)
       !(irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == ptr) &&
       !(irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == ptr))
     ssa_opt_remove_use_instr(ssa_opt_vinfo(s->ctx, ptr), i);
+  IRSSAVregInfo *vi = ssa_opt_vinfo(s->ctx, reg);
+  if (vi)
+    ssa_opt_add_use_instr(vi, i);
   return 1;
 }
 
@@ -515,13 +567,25 @@ int ssa_opt_slot_const(IRSSAOptCtx *ctx)
     if (!stores && (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_STORE_INDEXED))
     {
       IROperand d = tcc_ir_op_get_dest(ir, q);
-      stores = irop_get_tag(d) == IROP_TAG_STACKOFF && irop_get_vreg(d) < 0 && sc_is_const_value(tcc_ir_op_get_src1(ir, q));
+      IROperand v = tcc_ir_op_get_src1(ir, q);
+      stores = irop_get_tag(d) == IROP_TAG_STACKOFF && irop_get_vreg(d) < 0 &&
+               (sc_is_const_value(v) || (irop_get_tag(v) == IROP_TAG_VREG && !v.is_lval));
     }
   }
   if (!stores)
     return 0;
 
   ScState s = {.ctx = ctx, .ir = ir};
+  s.param_set = tcc_mallocz(ir->next_parameter + 1);
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    int32_t vr = tcc_ir_op_dest_vreg(ir, q);
+    if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM && TCCIR_DECODE_VREG_POSITION(vr) < ir->next_parameter)
+      s.param_set[TCCIR_DECODE_VREG_POSITION(vr)] = 1;
+  }
   if (sc_build_bases(&s))
   {
     for (int i = 0; i < n && !s.all_bad; i++)
@@ -547,6 +611,7 @@ int ssa_opt_slot_const(IRSSAOptCtx *ctx)
   }
   for (int t = 1; t <= 3; t++)
     tcc_free(s.base[t]);
+  tcc_free(s.param_set);
   tcc_free(s.bad);
   tcc_free(s.w);
   return changes;

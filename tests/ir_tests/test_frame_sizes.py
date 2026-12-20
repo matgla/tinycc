@@ -337,7 +337,8 @@ def test_copy_from_source_escaping_later(frames):
 
 
 def test_copy_into_reused_local_escaping_later(frames):
-    assert frames["reused_dst_escapes_later"] <= 600, frames
+    # One object (two are 1168 bytes), and a register saved for `x`.
+    assert frames["reused_dst_escapes_later"] <= 608, frames
 
 
 def test_copy_of_read_only_data_reads_it(frames):

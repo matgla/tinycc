@@ -64,13 +64,6 @@ static int tcc_ir_opt_memory_trigger_ex(IROptCtx *ctx) __attribute__((unused));
 #define PASS_GATED_CTX(nm, f, flag) { .name = nm, .fn.run = f, .flag_offset = flag }
 #endif
 
-/* A nested function reaches this frame through the static chain, which
- * sl_forward does not model. */
-static int tcc_ir_opt_prep_sl_forward_ex(IROptCtx *ctx)
-{
-  return tcc_ir_frame_shared_with_nested(ctx->ir) ? 0 : tcc_ir_opt_sl_forward(ctx->ir);
-}
-
 /* Runs once, before the early SSA stage (run_ssa_prep_passes).  The order is the
  * measured one: each pass exposes the operands the next one resolves. */
 static const IROptPass ssa_prep_passes[] = {
@@ -83,7 +76,6 @@ static const IROptPass ssa_prep_passes[] = {
   PASS("mem_inline", tcc_ir_opt_mem_inline),
   /* A local filled by a whole copy of a by-value struct parameter becomes the parameter's own memory. */
   PASS_GATED("param_copy_alias", tcc_ir_opt_param_copy_alias, FLAG(opt_store_load_fwd)),
-  PASS_GATED_CTX("sl_forward", tcc_ir_opt_prep_sl_forward_ex, FLAG(opt_store_load_fwd)),
   /* Last: clears stale `addrtaken` flags on VARs whose LEA the passes above made dead. */
   PASS_GATED("const_var_prop", tcc_ir_opt_const_var_prop, FLAG(opt_const_prop)),
 };
