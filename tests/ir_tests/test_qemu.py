@@ -3315,9 +3315,6 @@ def _unwritten_reason(p):
 
 _MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_unwritten_reason(p)))
                   if _unwritten_reason(p) else p for p in _MATRIX_PARAMS]
-    "1072_const_string_fold_user_posix_names.c": "docs/bugs/const-string-fold-redirects-user-posix-named-functions.md",
-_MATRIX_PARAMS = [pytest.param(*p, marks=pytest.mark.xfail(strict=True, reason=_UNWRITTEN[p[0]]))
-                  if isinstance(p[0], str) and p[0] in _UNWRITTEN else p for p in _MATRIX_PARAMS]
 
 
 # Tests too slow under instrumentation (ASan / valgrind) — skip to avoid timeouts.
