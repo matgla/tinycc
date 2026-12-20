@@ -817,19 +817,6 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
   }
   ir->unrolled_table_loads = 0;
 
-  if (ra_ch && TCC_OPT(tcc_state, opt_store_load_fwd) &&
-      !tcc_ir_opt_pass_disabled("ssa:slfwd_post_unroll")) {
-    if (tcc_ir_opt_sl_forward(ir)) {
-      if (TCC_OPT(tcc_state, opt_dead_store)) {
-        tcc_ir_opt_dse(ir);
-        tcc_ir_opt_dead_local_slot_elim(ir);
-        tcc_ir_opt_dead_lea_store_elim(ir);
-      }
-      tcc_ir_opt_compact_nops(ir);
-      tcc_ir_dump_after_pass(ir, "ssa:slfwd_post_unroll");
-    }
-  }
-
 #ifdef TCC_TARGET_X86_64
   {
     int vz_ch = 0;

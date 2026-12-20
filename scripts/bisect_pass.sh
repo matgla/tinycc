@@ -11,7 +11,7 @@ run() {
   TCC_DISABLE_PASS="$1" python run.py -c "../../$SEED" --cflags="$OLEVEL" 2>/dev/null | grep -o 'checksum=[0-9a-f]*'
 }
 
-PASSES="ssa_prep uninit_ub dce const_prop const_var_prop global_init symref_prop global_sl_fwd const_prop_tmp known_bits string_calls self_copy_elim cmp_expr_fold cmp_offset_fold branch_fold switch_collapse stack_nonnull setif_fuse or_bool setif_or_taut nonneg_fold vrp deref_fwd fusion_mla deref_indexed disp_fusion copy_prop chain_fold pair_reorder postinc bool_simplify sl_forward cmp_field_fuse const_cascade branch_fold_2x jump_thread elim_fallthru kb_cascade branch_cleanup dead_vla_struct alloca_load_fwd zero_vla byte_store_merge store_redundant dse dead_static_store dead_var_store dead_addrvar dead_trail_addrvar dead_alloca_vreg dead_local_slot dead_lea_store dead_temp_local inplace_arith global_base_share orphan_cmp inf_loop_simpl dead_pre_inf return_reuse entry_store esp_cleanup"
+PASSES="ssa_prep uninit_ub dce const_prop const_var_prop global_init symref_prop global_sl_fwd const_prop_tmp known_bits string_calls self_copy_elim cmp_expr_fold cmp_offset_fold branch_fold switch_collapse stack_nonnull setif_fuse or_bool setif_or_taut nonneg_fold vrp deref_fwd fusion_mla deref_indexed disp_fusion copy_prop chain_fold pair_reorder postinc bool_simplify cmp_field_fuse const_cascade branch_fold_2x jump_thread elim_fallthru kb_cascade branch_cleanup dead_vla_struct alloca_load_fwd zero_vla byte_store_merge store_redundant dse dead_static_store dead_var_store dead_addrvar dead_trail_addrvar dead_alloca_vreg dead_local_slot dead_lea_store dead_temp_local inplace_arith global_base_share orphan_cmp inf_loop_simpl dead_pre_inf return_reuse entry_store esp_cleanup"
 
 echo "=== baseline ($OLEVEL, no disable) ==="
 NONE=$(run "")

@@ -5,6 +5,9 @@
 #undef CSF_MAX_BLOCK_COPY
 #undef CSF_MAX_FIELDS
 #undef USING_GLOBALS
+#include "../opt/flat/memory/global_sl_fwd.c"
+#undef GSLFWD_MAX_ENTRIES
+#undef USING_GLOBALS
 #include "../opt/flat/memory/param_copy_alias.c"
 #undef PCA_MAX_WORDS
 #undef USING_GLOBALS
@@ -17,11 +20,6 @@
 #undef PLF_TOP
 #undef PLF_UNKNOWN
 #undef USING_GLOBALS
-#include "../opt/flat/memory/sl_forward.c"
-#undef GSLFWD_MAX_ENTRIES
-#undef LEA_SET_OFFSET
-#undef SL_FWD_MAX_DEAD_STORES
-#undef SL_FWD_MAX_INSNS
-#undef SL_PRED_INC
+#include "../opt/flat/memory/yf_promote.c"
 #undef USING_GLOBALS
 #undef YFP_MAX

@@ -4,7 +4,7 @@ what checked yasc types say.  On by default at -O1+ in the safe default;
 
 O1, a `view` parameter does not escape: a frame object whose address only
 goes to memory accesses, constant offsets and such parameters is reached by
-no later call (sl_forward forwards its stores across them); a call it is
+no later call (ssa:slot_const forwards its stores across them); a call it is
 handed to may still write it unless the parameter points to const.  The
 facts are taken only in the safe default (strict lifetimes), at -O1+.
 A named scalar whose address only goes to such parameters (`int x;
@@ -63,7 +63,7 @@ def test_same_output_with_facts(tmp_path, opt):
     assert plain == want
     assert facts == want
     # and the facts were used
-    assert "yasc-facts: sl_forward" in stats, stats
+    assert "yasc-facts: slot_const" in stats, stats
 
 
 def test_licm_fresh_owned(tmp_path):
@@ -90,7 +90,7 @@ def test_on_by_default(tmp_path):
                            str(CURRENT_DIR / "yasc_facts_cases.c"), "-o", str(out)], capture_output=True, text=True,
                           env=dict(os.environ, TCC_YF_STATS="1"))
     assert proc.returncode == 0, proc.stderr
-    assert "yasc-facts: sl_forward" in proc.stderr, proc.stderr
+    assert "yasc-facts: slot_const" in proc.stderr, proc.stderr
     assert out.read_bytes() == a.read_bytes()
 
 

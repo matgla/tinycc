@@ -597,7 +597,7 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
    * exclusion was costing `lsl`+`add` on every compared array element. */
   /* An inline-asm ASM_INPUT/ASM_OUTPUT marker consumes the OBJECT, not a value:
    * the fold would rewrite its lvalue operand to the load's RESULT -- the
-   * object's value -- and sl_forward/sra then forward that value, so no address
+   * object's value -- and ssa:slot_const/sra then forward that value, so no address
    * is left to rebuild the "m" operand from (an "m" operand's address is built
    * with an arithmetic step: a member of a nested local struct, a member read
    * through a pointer to a local struct; the marker then names a plain value

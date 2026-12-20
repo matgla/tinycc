@@ -835,28 +835,38 @@ UT_TEST(test_cprop_copy_param_btype_mismatch_no_fold)
 }
 
 /* ========================================================================
- * ssa_gen_cprop_copy_param: src/dest unsigned mismatch -> no fold
+ * ssa_gen_cprop_copy_param: src/dest unsigned mismatch.  A whole register has
+ * no signedness; a halfword is extended by it.
  * ======================================================================== */
 
-UT_TEST(test_cprop_copy_param_unsigned_mismatch_no_fold)
+static int copy_param_unsigned_mismatch(int btype, IROperand *use)
 {
   ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
-  /* t0 = P0 [LOAD unsigned]; t1 = t0 + #1 (use directly) */
-  ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(0, I32),
-                utb_unsigned(utb_param(0, I32)));
+  /* t0 = P0 (unsigned); t1 = t0 + #1 */
+  ssa_add_instr(&c, TCCIR_OP_ASSIGN, utb_temp(0, btype),
+                utb_unsigned(utb_param(0, btype)));
   int use_i = ssa_add_instr(&c, TCCIR_OP_ADD, utb_temp(1, I32),
-                            utb_temp(0, I32));
+                            utb_temp(0, btype));
 
   ssa_ctx_build_cfg(&c);
   ssa_ctx_build_ssa_plain(&c);
   ssa_ctx_rebuild(&c);
 
   int changed = ssa_opt_cprop(c.ctx);
-  /* LOAD unsigned mismatch -> P0 is not forwarded into t0's use. */
-  UT_ASSERT_EQ(changed, 0);
-  UT_ASSERT_EQ(IROP_VR(utb_src1(c.ir, use_i)), IROP_VR(utb_temp(0, I32)));
-
+  *use = utb_src1(c.ir, use_i);
   ssa_ctx_free(&c);
+  return changed;
+}
+
+UT_TEST(test_cprop_copy_param_unsigned_mismatch)
+{
+  IROperand use;
+  UT_ASSERT_EQ(copy_param_unsigned_mismatch(I32, &use), 1);
+  UT_ASSERT_EQ(IROP_VR(use), IROP_VR(utb_param(0, I32)));
+  UT_ASSERT_EQ(use.is_unsigned, 0); /* the use keeps its own */
+
+  UT_ASSERT_EQ(copy_param_unsigned_mismatch(IROP_BTYPE_INT16, &use), 0);
+  UT_ASSERT_EQ(IROP_VR(use), IROP_VR(utb_temp(0, IROP_BTYPE_INT16)));
   return 0;
 }
 

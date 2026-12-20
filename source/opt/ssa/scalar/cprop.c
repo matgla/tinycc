@@ -558,15 +558,16 @@ static int ssa_gen_cprop_copy_param(IRSSAOptCtx *ctx, int idx)
   if (dest_vr < 0 || TCCIR_DECODE_VREG_TYPE(dest_vr) != TCCIR_VREG_TYPE_TEMP)
     return 0;
 
-  /* Differing btype/signedness means the LOAD narrows/widens; forwarding src
-   * would skip that conversion. */
-  if (irop_get_btype(src) != irop_get_btype(dest) ||
-      src.is_unsigned != dest.is_unsigned)
+  /* Differing btype means the LOAD narrows/widens; forwarding src would skip
+   * that conversion.  So does differing signedness of a sub-word value; a
+   * whole register has none (each use keeps its own). */
+  int src_btype = irop_get_btype(src);
+  if (src_btype != irop_get_btype(dest) ||
+      (src.is_unsigned != dest.is_unsigned && (src_btype == IROP_BTYPE_INT8 || src_btype == IROP_BTYPE_INT16)))
     return 0;
 
   /* A sub-word PARAM/VAR LOAD is where AAPCS-promoted upper bits get masked;
    * forwarding src leaves that garbage. Only ASSIGN (pure copy) is safe. */
-  int src_btype = irop_get_btype(src);
   if (q->op == TCCIR_OP_LOAD &&
       (src_btype == IROP_BTYPE_INT8 || src_btype == IROP_BTYPE_INT16))
     return 0;

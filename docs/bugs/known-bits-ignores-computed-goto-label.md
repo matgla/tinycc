@@ -6,7 +6,7 @@
 
 `kb_cmp_fold_sign_branch` (source/opt/flat/scalar/known_bits.c:1763) decides `CMP src1,#0` + `JUMPIF` from the known sign bit of `src1`.  The known bits come from the pass lattice, which `kb_each_pre` (known_bits.c:866-882) resets at every block start that `ir_opt_mark_block_starts` (source/opt/util/block_scan.c:124) marks.  That scan marks the targets of JUMP, JUMPIF, SWITCH_TABLE and INLINE_ASM only.  A label that no direct branch names — one reached only by `goto *p` — is not a block start, so the lattice built on the fall-through path survives into the merge, and the compare is folded with known bits that belong to the other path.
 
-The same programs also hit the known bug [sl-forward-computed-goto-label](sl-forward-computed-goto-label.md), which rewrites the same compare across the same label.  The two are independent: with `TCC_DISABLE_PASS=sl_forward` the wrong output is unchanged (this bug alone), with `TCC_DISABLE_PASS=known_bits` it is still wrong (that bug alone), and with `TCC_DISABLE_PASS=known_bits,sl_forward` both programs are right.
+The same programs also hit the same defect in the flat `sl_forward`, since retired.  The two are independent: with `TCC_DISABLE_PASS=sl_forward` the wrong output is unchanged (this bug alone), with `TCC_DISABLE_PASS=known_bits` it is still wrong (that bug alone), and with `TCC_DISABLE_PASS=known_bits,sl_forward` both programs are right.
 
 ## Reproducer
 

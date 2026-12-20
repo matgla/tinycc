@@ -165,7 +165,7 @@ The host `armv8m-tcc` `.text` shrinks by 35,776 B.
 What was tried and not kept: `symref_prop` + `global_init` inside the early SSA loop (`-3.8 KB` at `-O1`, against `-6.5 KB` right after it); a second
 SSA round after the prep (about `-2 KB` more for `+7%` compile cost).
 
-**Known losses, to look at with the memory group:** `20040709-1` (bit-field read-modify-write chains, `cmp r6, r6` left after `bf_insert_extract`),
+**Known losses:** `20040709-1` (bit-field read-modify-write chains; recovered in the third step below),
 `237_fuzz_bitfield_gcc_o2_miscompile` (a constant loop `const_sim` no longer runs), `scal-to-vec2`.
 
 Pass order had been hiding wrong code in `param_home_fwd`, `licm`, `sl_forward`, `var_liveness` and `const_prop_tmp` (fixed in the commit before
@@ -199,11 +199,37 @@ shrinks by 21,872 B.
 **Known losses:** `190_fuzz_mach_mod` and `206_fuzz_disp_fusion` (constants reach the early SSA stage later), `924_long_double_x87`,
 `1051_c23_attrs` and `pr47150` (no object is recorded for a `_Complex` call temporary, so `dse` keeps more stores).
 
-**Next:** the `memory` group (`sl_forward`, `bf_insert_extract`) onto SSA `MemOpt`, then Phase 2.2 (loop passes on persistent SSA). What the
-ablation says each is worth at `-O1`/`-O2`/`-Os`, measured before this step: the `memory` group 2,292/1,584/1,348 B, `late_cleanup`
-8,179/7,611/7,385 B. Idle over the corpus: `setif_fuse` in `memory` and `late_cleanup`, `memory/cmp_field_fuse`,
-`ra_late_cleanup/inplace_arith`. Passes that are idle alone are not free together: ten of the idle and near-zero ones switched off at once
-cost 824/1,104 B at `-O1`/`-O2`.
+### Phase 3, third step (`2026-12-20`, `feat/opt-ssa-phase2`): store-to-load forwarding onto SSA, `sl_forward` retired
+
+`ssa:slot_const` now forwards every value a frame slot can give back, not only constants, and `ssa:fold` reads bit-fields back itself.
+
+- **`ssa:slot_const`:** registers with one definition and unassigned parameters; narrow reads as `AND`/`UBFX`/`SBFX`/`SHR`/`SAR` of the stored
+  register; slots whose object escapes, within a block up to the next call or unknown store; a store at a run-time index is an unknown write;
+  float/integer puns of constants and, under the soft-float ABI, of 64-bit registers; later stores that cannot come back to the read do not
+  count; a `-fyasc-facts` parameter that does not escape is a write at its call. A register is carried within one run of blocks with a single
+  predecessor each, a parameter or 64-bit value only up to the next call.
+- **`ssa:fold`:** a demanded-bits walk (`fold_demanded_source`) reads a field back out of the word it was inserted into.
+- **Retired (source deleted):** `sl_forward` (about 3,600 LOC; its three runs: `ssa_prep`, `memory`, after the late unroll), `bf_insert_extract`,
+  `ssa:slfwd_post_unroll`, `memory/setif_fuse`. `yf_promote` and `global_sl_fwd`, which shared the file, have files of their own.
+- **After the late unroll** (`ra:loop_unroll`, rare) `slot_const` runs once more on the code out of SSA: it counts definitions and asks for
+  dominance, so it does not need phis. `test_mem_eql_entry_shape` and `test_kernel_eql_offset_table_eliminated` hold this (`std.mem.eql` of
+  the kernel). It goes away when the unroller runs on persistent SSA.
+- **`ssa:cprop`:** a whole-register copy of a parameter goes whatever the signedness of its two ends.
+- **The `memory` group is one pass:** `cmp_field_fuse`, one round, no trigger.
+- **Wrong code this removed:** the five open `sl_forward` reports (computed goto, a partial store over a float, a temp with two `LEA`
+  definitions, `TEST_ZERO` of a narrow slot, narrow demand past a branch); `bug_slot_forward_unseen_paths.c` keeps their programs.
+
+Against the end of the second step (5,451 files of `tests/ir_tests` and gcc.c-torture, `-ccompat`):
+
+| | `-O0` | `-O1` | `-O2` | `-Os` |
+|---|---:|---:|---:|---:|
+| allocated bytes of the corpus (25.5 MB) | - | `-5,134` | `-5,996` | `-5,962` |
+| compile cost (instructions, every 6th file) | `+0.09%` | `-0.45%` | `-0.51%` | `-0.46%` |
+
+**Known losses:** `341_fuzz_add_reassoc_stack_slot_alias` (`+128 B`), `20040709-2`/`-3` (`+100 B`, struct copies of bit-fields), `scal-to-vec3`.
+
+**Next:** Phase 2.2, the loop passes on persistent SSA. What still runs flat between the two SSA stages: the `propagation` group (13 passes),
+`fusion`, `cmp_field_fuse`, `late_cleanup`, and the loop passes of `tcc_ir_opt_run_pre_ssa_passes`.
 
 ---
 

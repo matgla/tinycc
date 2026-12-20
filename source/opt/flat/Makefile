@@ -35,7 +35,8 @@ FLAT_OPT_SRC = \
 	source/opt/flat/memory/var_store_elim.c \
 	source/opt/flat/memory/param_home_fwd.c \
 	source/opt/flat/memory/sret_nrvo.c \
-	source/opt/flat/memory/sl_forward.c \
+	source/opt/flat/memory/global_sl_fwd.c \
+	source/opt/flat/memory/yf_promote.c \
 	source/opt/flat/memory/copy_source_load_fwd.c \
 	source/opt/flat/memory/dead_local_slot.c \
 	source/opt/flat/memory/dead_temp_local.c \

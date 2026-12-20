@@ -51,6 +51,7 @@
 #undef USING_GLOBALS
 #include "../opt/ssa/memory/slot_const.c"
 #undef SC_MANY
+#undef SC_MAX_RUN
 #undef SC_MAX_WRITES
 #undef SC_NONE
 #undef USING_GLOBALS

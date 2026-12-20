@@ -2342,6 +2342,18 @@ void tcc_ir_restamp_ldouble(TCCIRState *ir)
 #endif
 }
 
+/* Blocks and dominators again, after a rewrite that moved instructions or
+ * edges.  The phis are explicit copies by now: no block has any. */
+static void ra_rebuild_cfg(TCCIRState *ir, IRCFG **cfg, IRSSAState *ssa)
+{
+  tcc_ir_cfg_free(*cfg);
+  *cfg = tcc_ir_cfg_build(ir);
+  tcc_ir_cfg_compute_dominators(*cfg);
+  ssa->cfg = *cfg;
+  ssa->block_phis = tcc_realloc(ssa->block_phis, (*cfg)->num_blocks * sizeof(IRPhiNode *));
+  memset(ssa->block_phis, 0, (*cfg)->num_blocks * sizeof(IRPhiNode *));
+}
+
 void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill_base)
 {
   IRCFG *cfg = NULL;
@@ -2549,12 +2561,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
    * phi resolution so the stores' values are plain vregs; needs the CFG rebuilt
    * as it inserts the extra PARAMs (opt/flat/memory/struct_arg_split.c). */
   if (TCC_OPT(tcc_state, optimize) >= 1 && tcc_ir_opt_struct_arg_split(ir) > 0) {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
   }
   tcc_ir_dump_after_pass(ir, "ra:struct_arg_split");
 
@@ -2596,15 +2603,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
     if (park && tcc_state->optimize_size && !tcc_ir_opt_pass_disabled("ssa:os_const_share"))
       addr_changes += tcc_ir_ssa_opt_os_const_share(ir);
     if (addr_changes > 0) {
-      tcc_ir_cfg_free(cfg);
-      cfg = tcc_ir_cfg_build(ir);
-      tcc_ir_cfg_compute_dominators(cfg);
-      ssa->cfg = cfg;
-      /* block_phis is sized to the old block count and consumed by
-       * ra_build_intervals; the fresh CFG may have a different count. It is
-       * all-NULL post-resolution, so resize and zero it to the new count. */
-      ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-      memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+      ra_rebuild_cfg(ir, &cfg, ssa);
     }
   }
   tcc_ir_dump_after_pass(ir, "ssa:global_addr_hoist");
@@ -2648,12 +2647,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
     if (branch_changes || (!tcc_ir_opt_pass_disabled("ra:jumpif_to_next") && tcc_ir_drop_jumpif_to_next(ir) > 0))
     {
       /* A branch went: the blocks the allocator works on change with it. */
-      tcc_ir_cfg_free(cfg);
-      cfg = tcc_ir_cfg_build(ir);
-      tcc_ir_cfg_compute_dominators(cfg);
-      ssa->cfg = cfg;
-      ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-      memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+      ra_rebuild_cfg(ir, &cfg, ssa);
     }
     tcc_ir_opt_setif_branch_fuse(ir);
   }
@@ -2663,12 +2657,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
   RA_FLAT_PASS(ra_ch, "ra:licm", TCC_OPT(tcc_state, opt_licm) && !tcc_ir_opt_pass_disabled("ssa:licm"),
                ssa_opt_licm_late(ir));
   if (ra_ch > 0) {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
   }
 
   /* SSA folding exposes small constant-trip memory loops after the early unroller. */
@@ -2677,22 +2666,23 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
   if (ra_ch > 0) {
     if (TCC_OPT(tcc_state, opt_const_prop))
       tcc_ir_opt_const_prop_tmp(ir);
-    /* Forwarding the unrolled offset-table reads leaves `T <- #k` feeding an
-     * index: propagate those too. */
-    if (TCC_OPT(tcc_state, opt_store_load_fwd) && tcc_ir_opt_sl_forward(ir) > 0 &&
-        TCC_OPT(tcc_state, opt_const_prop))
-      tcc_ir_opt_const_prop_tmp(ir);
+    /* The offset table the unrolled reads index is a run of plain stores now;
+     * what comes back leaves `T <- #k` feeding an index. */
+    if (TCC_OPT(tcc_state, opt_store_load_fwd) && !tcc_ir_opt_pass_disabled("ssa:slot_const")) {
+      ra_rebuild_cfg(ir, &cfg, ssa);
+      IRSSAOptCtx fwd;
+      tcc_ir_ssa_opt_init(&fwd, ir, ssa, cfg);
+      const int forwarded = ssa_opt_slot_const(&fwd);
+      tcc_ir_ssa_opt_free(&fwd);
+      if (forwarded && TCC_OPT(tcc_state, opt_const_prop))
+        tcc_ir_opt_const_prop_tmp(ir);
+    }
     if (TCC_OPT(tcc_state, opt_dead_store)) {
       tcc_ir_opt_dse(ir);
       tcc_ir_opt_dead_local_slot_elim(ir);
     }
     tcc_ir_opt_compact_nops(ir);
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:unroll_cleanup");
   }
 
@@ -2733,12 +2723,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
    * boundaries, so the CFG is rebuilt like after ra:branch_thread below. */
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:exit_sink") && ra_exit_sink(ir))
   {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:exit_sink");
   }
 
@@ -2748,12 +2733,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
   if (TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_jump_threading) && !tcc_ir_opt_pass_disabled("ra:branch_thread") &&
       ra_thread_known_branches(ir))
   {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:branch_thread");
   }
 
@@ -2762,12 +2742,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
    * the shared return. */
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:return_sink") && ra_return_sink(ir))
   {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:return_sink");
   }
 
@@ -2786,12 +2761,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
       if (dfe_inserted)
       {
         /* as after the address hoists above */
-        tcc_ir_cfg_free(cfg);
-        cfg = tcc_ir_cfg_build(ir);
-        tcc_ir_cfg_compute_dominators(cfg);
-        ssa->cfg = cfg;
-        ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-        memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+        ra_rebuild_cfg(ir, &cfg, ssa);
       }
       tcc_ir_dump_after_pass(ir, "frame_dfe");
       if (!tcc_ir_opt_pass_disabled("dead_def"))
@@ -2803,12 +2773,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
   if (cleanup_changes && TCC_OPT(tcc_state, opt_jump_threading) &&
       !tcc_ir_opt_pass_disabled("ra:branch_thread") && !tcc_ir_opt_pass_disabled("ra:branch_thread_post_frame") &&
       ra_thread_known_branches(ir)) {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:branch_thread_post_frame");
     if (!tcc_ir_opt_pass_disabled("dead_def"))
       tcc_ir_dead_def(ir);
@@ -2954,12 +2919,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
       intervals = NULL;
       tcc_free(call_prefix);
       call_prefix = NULL;
-      tcc_ir_cfg_free(cfg);
-      cfg = tcc_ir_cfg_build(ir);
-      tcc_ir_cfg_compute_dominators(cfg);
-      ssa->cfg = cfg;
-      ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-      memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+      ra_rebuild_cfg(ir, &cfg, ssa);
       continue;
     }
     break;

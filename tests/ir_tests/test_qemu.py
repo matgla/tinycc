@@ -349,6 +349,7 @@ TEST_FILES = [
     ("bug_frame_addr_one_past_end.c", 0),
     ("bug_prep_entry_store_retired.c", 0),
     ("bug_slot_fwd_values.c", 0),
+    ("bug_slot_forward_unseen_paths.c", 0),
     ("1070_bitfield_read_back.c", 0),
     ("1071_slot_narrow_read.c", 0),
     ("1072_slot_escaped_read.c", 0),

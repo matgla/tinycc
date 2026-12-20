@@ -28,7 +28,7 @@ int main(void) {
 
 Hosts and tcc -O0: `200000005 800000007`; tcc -O1, -O2, -Os: `200000005 200000005`. Right with
 `TCC_DISABLE_PASS=pack64_from_stack_stores`; `TCC_DISABLE_PASS=sl_forward` changes nothing, so it is not
-`sl-forward-computed-goto-label.md`.
+the flat `sl_forward`, since retired.
 
 ## Root cause
 `source/opt/flat/fusion/pack64.c`, `tcc_ir_opt_pack64_from_stack_stores`, lines 143 and 156 take `is_jump_target` for "another path joins

@@ -54,7 +54,7 @@
  *
  * Removing the pair leaves the field load/store of `y.field += x` (which sat
  * between the init copy and the round-trip) directly followed by the return's
- * field load, so sl_forward, then ssa:fold, collapses
+ * field load, so ssa:slot_const, then ssa:fold, collapses
  * the bitfield poke/re-extract — which is why this runs just before the memory
  * group.  Targets the 20040709-2 fn1* bitfield idioms (memmove-marshalled
  * struct-by-value through retme).
@@ -681,7 +681,7 @@ int tcc_ir_opt_memmove_global_load_fwd(TCCIRState *ir)
          * struct-returning call and a struct constant (it materializes the
          * call result and the constant in DIFFERENT sret buffers, then reads
          * the merged value from the constant's buffer), so the call branch
-         * silently yields a stale operand.  Same class as the sl_forward
+         * silently yields a stale operand.  Same class as the store-forwarding
          * ternary fixes (tinycc f0a85c86 / 21305c35). */
         IROperand s1 = IROP_NONE, s2 = IROP_NONE, d = IROP_NONE;
         if (cfg->has_src1)

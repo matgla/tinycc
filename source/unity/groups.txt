@@ -31,7 +31,7 @@ memory_arena: memory/hot_arena.c
 obj_elf: obj/tccelf*.c
 
 # source/opt/flat/memory
-opt_flat_memory_fwd: opt/flat/memory/sl_forward.c opt/flat/memory/copy_source_load_fwd.c
+opt_flat_memory_fwd: opt/flat/memory/global_sl_fwd.c opt/flat/memory/yf_promote.c opt/flat/memory/copy_source_load_fwd.c
     opt/flat/memory/param_home_fwd.c
     opt/flat/memory/ptr_local_fwd.c opt/flat/memory/param_copy_alias.c
 opt_flat_memory_dse: opt/flat/memory/dse.c opt/flat/memory/dead_*.c

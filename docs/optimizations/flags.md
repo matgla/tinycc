@@ -72,7 +72,7 @@ late_cleanup: ~20 passes (dead_store, branch_cleanup, etc.)
 ### Os
 ```
 propagation: same as O1
-memory: sl_forward + const_cascade + branch cleanup
+memory: cmp_field_fuse
 late_cleanup: same as O1
 (fusion skipped — keeps code size smaller)
 ```
@@ -102,14 +102,11 @@ if (pass->flag_offset && !*((unsigned char *)tcc_state + pass->flag_offset))
 Groups with `trigger_idx >= 0` use the trigger pass as a go/no-go gate:
 - If trigger returns 0 changes, the group exits immediately
 - The trigger runs first, before other passes in the group
-- Examples: `sl_forward` (memory group), `kb_cascade` (memory group)
+- No group has a trigger since `sl_forward` was retired (2026-12-20)
 
 ### Fixpoint Termination
 - Groups without triggers: terminate when a round produces 0 changes
 - Groups with triggers: terminate when trigger returns 0 OR max_iterations hit
-- Cascade wrappers: embed internal fixpoint loops (e.g. kb_cascade runs
-  known_bits → const_prop → branch_fold → DCE → elim_fallthru → sl_forward
-  up to 8 times internally)
 
 ## Pass Dependency Graph
 
@@ -131,7 +128,8 @@ Groups with `trigger_idx >= 0` use the trigger pass as a go/no-go gate:
                     └──────┬──────┘                                     │
                            │ invalidates ALL                            │
                     ┌──────▼──────┐                                     │
-                    │ sl_forward  │◄── trigger for memory group         │
+                    │ cmp_field_  │                                     │
+                    │ fuse        │                                     │
                     └──────┬──────┘                                     │
                            │ invalidates ALL                            │
                     ┌──────▼──────┐                                     │

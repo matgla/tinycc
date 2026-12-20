@@ -349,10 +349,11 @@ UNITY_MEMBERS_opt_flat_memory_dse = \
 	source/opt/flat/memory/var_store_elim.c
 UNITY_MEMBERS_opt_flat_memory_fwd = \
 	source/opt/flat/memory/copy_source_load_fwd.c \
+	source/opt/flat/memory/global_sl_fwd.c \
 	source/opt/flat/memory/param_copy_alias.c \
 	source/opt/flat/memory/param_home_fwd.c \
 	source/opt/flat/memory/ptr_local_fwd.c \
-	source/opt/flat/memory/sl_forward.c
+	source/opt/flat/memory/yf_promote.c
 UNITY_MEMBERS_opt_flat_scalar = \
 	source/opt/flat/scalar/bitfield.c \
 	source/opt/flat/scalar/bool.c \

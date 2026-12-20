@@ -153,7 +153,8 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/memory/var_store_elim.c \
 	$(TOP)/source/opt/flat/memory/param_home_fwd.c \
 	$(TOP)/source/opt/flat/memory/sret_nrvo.c \
-	$(TOP)/source/opt/flat/memory/sl_forward.c \
+	$(TOP)/source/opt/flat/memory/yf_promote.c \
+	$(TOP)/source/opt/flat/memory/global_sl_fwd.c \
 	$(TOP)/source/opt/flat/memory/dead_local_slot.c \
 	$(TOP)/source/opt/flat/memory/dead_temp_local.c \
 	$(TOP)/source/opt/flat/memory/dead_static_store.c \

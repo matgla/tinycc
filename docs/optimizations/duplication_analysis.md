@@ -52,7 +52,7 @@ to reduce the IR before SSA construction.
 
 | Legacy | SSA |
 |--------|-----|
-| `tcc_ir_opt_sl_forward()` | `ssa_opt_load_cse()` |
+| `tcc_ir_opt_sl_forward()` (retired 2026-12-20) | `ssa_opt_load_cse()`, `ssa_opt_slot_const()` |
 | Flat IR, tracks stores per stack slot, forwards loads | SSA-form, uses use-def chains + address resolution |
 | Gated by `opt_store_load_fwd` | Always runs at -O1+ |
 | Trigger for the memory group | Part of main SSA driver |

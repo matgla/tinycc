@@ -18,15 +18,6 @@ a round produces zero changes, or when the trigger pass returns 0.
 
 ## Pass Groups
 
-### entry_store_prop (1 group, trigger-based, 3 iterations)
-
-Entry-point store/load cleanup. Runs at all optimization levels.
-
-| Pass | Flag | Description |
-|------|------|-------------|
-| `entry_store` | `opt_store_load_fwd` | Initial store-load forwarding at function entry |
-| `esp_cleanup` | `opt_const_prop` | Cascade: const_prop → const_var_prop → stack_nonnull → redundant_loop_check → DCE → sl_forward → dead_var_store → compact. Cleans up entry-store patterns (e.g. struct init before first use) |
-
 ### propagation (1 group, 10 iterations)
 
 Constant propagation and value analysis. The largest group — ~30 passes.
@@ -61,20 +52,13 @@ Constant propagation and value analysis. The largest group — ~30 passes.
 | `float_narrow` | `opt_float_narrow` | Double→float narrowing |
 | `deref_fwd` | `opt_const_prop` | Dereference forwarding |
 
-### memory (1 group, trigger-based, 12 iterations)
+### memory (1 group, 1 iteration)
 
-Memory optimization with sl_forward as trigger.
+Store-to-load forwarding is `ssa:slot_const` since 2026-12-20 (`sl_forward` is retired).
 
 | Pass | Flag | Description |
 |------|------|-------------|
-| `sl_forward` (trigger) | `opt_store_load_fwd` | Store-load forwarding + elim_fallthrough. If nothing forwarded, skip the rest of the group |
 | `cmp_field_fuse` | `opt_const_prop` | Field-compare fusion |
-| `const_cascade` | `opt_const_prop` | Full const_prop fixpoint cascade |
-| `stack_nonnull` | `opt_const_prop` | Stack address non-null fold |
-| `setif_fuse` | `opt_const_prop` | SETIF + conditional branch fuse |
-| `stack_bool` | `opt_const_prop` | Stack bool diamond fold |
-| `dce` | `opt_dce` | Dead code elimination |
-| `kb_cascade` | `opt_const_prop` | Known-bits cascade: known_bits → const_prop → branch_fold → DCE → elim_fallthru → sl_forward fixpoint |
 
 ### fusion (1 group, 1 iteration)
 
@@ -113,19 +97,6 @@ Post-propagation cleanup.
 | `global_base_share` | `opt_indexed_memory` | Global base pointer sharing |
 | `dead_pre_inf` | `opt_dce` | Dead code before infinite loop |
 | `return_reuse` | `opt_const_prop` | Return constant reuse |
-
-## Cascade Wrappers
-
-These are inline fixpoint loops embedded in the pipeline:
-
-### tcc_ir_opt_known_bits_cascade_ex
-Iterates 8 times: known_bits → const_prop_tmp → gens_branch → DCE → elim_fallthrough → compact → sl_forward → global_sl_fwd. Ensures known-bits discovery cascades through the full memory optimization chain.
-
-### tcc_ir_opt_const_prop_cascade_ex
-Iterates 4 times: const_prop + const_prop_tmp + const_var_prop + value_tracking. Converges arbitrary-depth constant propagation.
-
-### tcc_ir_opt_entry_store_cleanup_ex
-Single-pass cascade: const_prop → const_var_prop → stack_nonnull → redundant_loop_check → DCE → compact → sl_forward → stack_nonnull → DCE → dead_var_store → compact. Cleans up entry-store patterns.
 
 ## Legacy Notes
 

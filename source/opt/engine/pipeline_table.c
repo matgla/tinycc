@@ -99,36 +99,20 @@ static const IROptPass propagation_passes[] = {
   PASS_GATED_CTX("known_bits", tcc_ir_opt_known_bits_ex, FLAG(opt_const_prop)),
   PASS_GATED("string_calls", tcc_ir_opt_const_string_calls, FLAG(opt_const_prop)),
   /* After the string folds (a folded call can shrink below the inline
-   * threshold) and before sl_forward/fusion so they see the expanded
+   * threshold) and before ssa:slot_const/fusion so they see the expanded
    * loads/stores.  Inserts instructions -> ALL. */
   PASS("mem_inline", tcc_ir_opt_mem_inline),
   PASS_GATED("switch_collapse", tcc_ir_opt_switch_collapse, FLAG(opt_const_prop)),
   PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
 };
 
-/* elim_fallthrough first: propagation leaves fall-through jumps whose stale block boundaries stall sl_forward. */
-static int tcc_ir_opt_memory_trigger_ex(IROptCtx *ctx)
-{
-  int silent = 0;
-  if (TCC_OPT(tcc_state, opt_jump_threading) &&
-      tcc_ir_opt_eliminate_fallthrough(ctx->ir))
-    silent += 1 + tcc_ir_opt_compact_nops(ctx->ir);
-  int total = tcc_ir_opt_sl_forward(ctx->ir);
-  CASCADE_END(ctx, total, silent);
-}
-
 static const IROptPass memory_passes[] = {
-  PASS_GATED_CTX("sl_forward", tcc_ir_opt_memory_trigger_ex, FLAG(opt_store_load_fwd)),
   /* Needs the post-forwarding symmetric register form, and must precede the fusion group folding a trailing shift into the CMP. */
   PASS_GATED("cmp_field_fuse", tcc_ir_opt_cmp_field_fuse, FLAG(opt_const_prop)),
-  PASS_GATED("setif_fuse", tcc_ir_opt_setif_branch_fuse, FLAG(opt_const_prop)),
 };
 
 static const IROptPass late_cleanup_passes[] = {
-  /* Post-forwarding; this group has no trigger so it always runs (the memory
-   * group's sl_forward trigger goes idle exactly when forwarding is done,
-   * which is when this pass's shapes exist): a chunked by-value copy that
-   * survived forwarding, into a slot whose address escapes, becomes one
+  /* A chunked by-value copy that survived forwarding, into a slot whose address escapes, becomes one
    * helper call instead of 2W scalar quads. */
   PASS("escape_copy_call", tcc_ir_opt_escape_copy_call),
   /* Must precede zero_vla so the orphaned outer SP_SAVE/RESTORE pair collapses in the same round. */
@@ -180,7 +164,7 @@ const IRPassGroup propagation_group = {
 };
 
 const IRPassGroup memory_group = {
-  "memory", memory_passes, COUNTOF(memory_passes), 12, 1, 0
+  "memory", memory_passes, COUNTOF(memory_passes), 1, 1, -1
 };
 
 const IRPassGroup late_cleanup_group = {

@@ -117,7 +117,7 @@ static int mi_base_ok(IROperand *base, int *is_stack)
 
 /* If op is a TEMP with a single def `LEA T <- &V` (frontend-inlined &var
  * arguments), return the VAR operand in is_lval slot form: the expansion can
- * then access the var's slot directly, sl_forward/promotion see through it,
+ * then access the var's slot directly, ssa:slot_const/promotion see through it,
  * and the LEA dies -> the var stops being address-taken and can promote
  * (20141107-1: the LEA+INDEXED form left an opaque 6-instruction stack dance
  * per inlined checkf site).  Only valid for offset-0 single-piece accesses:

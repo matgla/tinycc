@@ -636,7 +636,7 @@ static int32_t sra_field_mask(int bytes)
  * narrow STORE's value the STORE's width and leaves the truncation to the
  * store (vstore's delayed char/short cast), so `q.s = word` stores a word
  * operand typed u16.  It is the definition that has to say so, as in
- * sl_forward's sl_fwd_value_within_bits.  A store whose value only looks
+ * ssa:slot_const's extract of a narrow read.  A store whose value only looks
  * narrow by its type (sra_narrow_store_typed) still promotes, through a mask. */
 static int sra_narrow_store_fits(TCCIRState *ir, IRQuadCompact *q, int bytes,
                                  const int32_t *def, int ntemp)

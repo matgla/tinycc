@@ -49,6 +49,7 @@
 #define SC_NONE INT_MAX       /* no frame address */
 #define SC_MANY (INT_MAX - 1) /* an address of some frame object */
 #define SC_MAX_WRITES 1024
+#define SC_MAX_RUN 16
 
 typedef struct
 {
@@ -75,6 +76,7 @@ typedef struct
   uint8_t *param_set; /* by position: the parameter is assigned somewhere */
   ScWrite *w;
   int nw, wcap;
+  int yf_writes; /* -fyasc-facts: calls listed as writes of what they are handed */
 } ScState;
 
 static int sc_is_float(int btype)
@@ -330,8 +332,11 @@ static int sc_is_reg_value(ScState *s, IROperand v)
 {
   int32_t vr = irop_get_vreg(v);
   int bt = irop_get_btype(v);
+  const int narrow = bt == IROP_BTYPE_INT8 || bt == IROP_BTYPE_INT16;
   if (vr < 0 || irop_get_tag(v) != IROP_TAG_VREG || v.is_lval || v.is_complex || irop_is_ldouble(v) ||
-      (bt != IROP_BTYPE_INT32 && bt != IROP_BTYPE_INT64 && !sc_is_float(bt)))
+      (bt != IROP_BTYPE_INT32 && bt != IROP_BTYPE_INT64 && !sc_is_float(bt) && !narrow))
+    return 0;
+  if (narrow && TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
     return 0;
   if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
     return ssa_opt_def_total(ssa_opt_vinfo(s->ctx, vr)) == 1;
@@ -439,8 +444,8 @@ static void sc_note_escapes(ScState *s, IRQuadCompact *q)
   if (op == TCCIR_OP_FUNCPARAMVAL && ir->yf_calls)
   {
     uint32_t enc = (uint32_t)tcc_ir_op_src2_imm(ir, q);
-    if (tcc_ir_yf_param(ir, TCCIR_DECODE_CALL_ID(enc), TCCIR_DECODE_PARAM_IDX(enc), &ro) && ro)
-      return;
+    if (tcc_ir_yf_param(ir, TCCIR_DECODE_CALL_ID(enc), TCCIR_DECODE_PARAM_IDX(enc), &ro))
+      return; /* not kept; what the call writes through it is listed there */
   }
   /* The base of an access is not handed on by it. */
   if (irop_config[op].has_src1 && op != TCCIR_OP_LOAD_INDEXED && op != TCCIR_OP_BLOCK_COPY && op != TCCIR_OP_PREFETCH)
@@ -451,6 +456,28 @@ static void sc_note_escapes(ScState *s, IRQuadCompact *q)
     o[n++] = tcc_ir_op_get_accum(ir, q);
   for (int k = 0; k < n; k++)
     sc_poison(s, sc_value_base(s, o[k]));
+}
+
+/* -fyasc-facts: the call I may write what it is handed by address. */
+static void sc_note_call_writes(ScState *s, int i)
+{
+  TCCIRState *ir = s->ir;
+  const uint32_t id = TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, &ir->compact_instructions[i]));
+  for (int j = 0; j < i; j++)
+  {
+    IRQuadCompact *p = &ir->compact_instructions[j];
+    int ro = 0;
+    if (p->op != TCCIR_OP_FUNCPARAMVAL)
+      continue;
+    const uint32_t enc = (uint32_t)tcc_ir_op_src2_imm(ir, p);
+    if (TCCIR_DECODE_CALL_ID(enc) != id || !tcc_ir_yf_param(ir, id, TCCIR_DECODE_PARAM_IDX(enc), &ro) || ro)
+      continue;
+    const int base = sc_value_base(s, tcc_ir_op_get_src1(ir, p));
+    if (base == SC_NONE)
+      continue;
+    sc_unknown_write(s, i, base);
+    s->yf_writes++;
+  }
 }
 
 static int sc_is_bad(ScState *s, int off)
@@ -499,14 +526,27 @@ static const ScWrite *sc_last_write(ScState *s, int i, int lo, int hi)
   return last && sc_dominates(cfg, last->instr, i) ? last : NULL;
 }
 
+/* Straight code leads from A to B, but for exits on the way: the copies of an
+ * unrolled loop, before their tests fold. */
+static int sc_same_run(const IRCFG *cfg, int a, int b)
+{
+  for (int k = 0; b != a; k++)
+  {
+    if (k == SC_MAX_RUN || cfg->blocks[b].num_preds != 1)
+      return 0;
+    b = cfg->blocks[b].preds[0];
+  }
+  return 1;
+}
+
 /* Reading register REG at I instead of the slot W wrote is worth the longer
- * life of REG: only within the block, and only up to the next call for a
+ * life of REG: only within the run of blocks, and only up to the next call for a
  * parameter, which then needs another register than it came in, and for a
  * 64-bit value, whose moves to and from a saved pair cost more than the load. */
 static int sc_reg_pays(ScState *s, const ScWrite *w, int i, int32_t reg)
 {
   IRCFG *cfg = s->ctx->cfg;
-  if (cfg->instr_to_block[w->instr] != cfg->instr_to_block[i])
+  if (!sc_same_run(cfg, cfg->instr_to_block[w->instr], cfg->instr_to_block[i]))
     return 0;
   return (TCCIR_DECODE_VREG_TYPE(reg) != TCCIR_VREG_TYPE_PARAM && !irop_is_64bit(w->val)) || s->call[i] < w->instr;
 }
@@ -550,7 +590,7 @@ static int sc_read_value(ScState *s, const ScWrite *w, int off, IROperand acc, I
     return 0;
   if (irop_get_vreg(w->val) >= 0)
   {
-    if (off != w->lo || w->btype != irop_get_btype(w->val) || (bt != w->btype && !sc_same_pair(s, w->val, bt)))
+    if (off != w->lo || size < 4 || w->btype != irop_get_btype(w->val) || (bt != w->btype && !sc_same_pair(s, w->val, bt)))
       return 0;
     *out = w->val;
     out->btype = bt;
@@ -587,11 +627,15 @@ static int sc_read_value(ScState *s, const ScWrite *w, int off, IROperand acc, I
   return 1;
 }
 
-/* A byte or halfword read out of a word register W wrote, from bit LSB on. */
+/* A byte or halfword read out of a register W wrote, from bit LSB on.  Also
+ * when it is the very width stored: the register may hold more than that, or
+ * extend it the other way. */
 static int sc_reads_field(const ScWrite *w, int off, int size, int *lsb)
 {
+  const int vt = irop_get_btype(w->val);
   *lsb = 8 * (off - w->lo);
-  return w->known && irop_get_vreg(w->val) >= 0 && irop_get_btype(w->val) == IROP_BTYPE_INT32 && size < 4 &&
+  return w->known && irop_get_vreg(w->val) >= 0 && size < 4 &&
+         (vt == IROP_BTYPE_INT32 || vt == IROP_BTYPE_INT16 || vt == IROP_BTYPE_INT8) &&
          off >= w->lo && off + size <= w->hi && *lsb + 8 * size <= 32;
 }
 
@@ -672,6 +716,7 @@ static int sc_fold_read(ScState *s, int i, int side)
         TCCIR_DECODE_VREG_TYPE(tcc_ir_op_dest_vreg(ir, q)) != TCCIR_VREG_TYPE_TEMP)
       return 0;
     val = w->val;
+    val.btype = IROP_BTYPE_INT32; /* a TEMP's register is a whole word */
   }
   int32_t reg = irop_get_vreg(val);
   if (reg >= 0 && !sc_reg_pays(s, w, i, reg))
@@ -777,7 +822,11 @@ int ssa_opt_slot_const(IRSSAOptCtx *ctx)
       sc_note_escapes(&s, q);
       sc_note_write(&s, i, q);
       if (ir_op_has(q->op, IR_HZ_CALL))
+      {
         s.barrier[i] = s.call[i] = i;
+        if (ir->yf_calls)
+          sc_note_call_writes(&s, i);
+      }
     }
     /* From "here" to "the last one above". */
     for (int i = 0, barrier = -1, call = -1; i < n && !s.overflow; i++)
@@ -801,6 +850,9 @@ int ssa_opt_slot_const(IRSSAOptCtx *ctx)
         changes += sc_fold_read(&s, i, 1);
     }
   }
+  if (changes && s.yf_writes && getenv("TCC_YF_STATS"))
+    fprintf(stderr, "yasc-facts: slot_const: %d call write%s, %d read%s forwarded in '%s'\n", s.yf_writes,
+            s.yf_writes == 1 ? "" : "s", changes, changes == 1 ? "" : "s", funcname ? funcname : "?");
   for (int t = 1; t <= 3; t++)
     tcc_free(s.base[t]);
   tcc_free(s.param_set);

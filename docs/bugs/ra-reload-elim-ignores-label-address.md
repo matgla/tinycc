@@ -24,7 +24,7 @@ int main(void){ printf("%llx %llx\n", f(1.5, 2.5, 0, 0), f(1.5, 2.5, 1, 0)); ret
 ```
 Host (clang ASan+UBSan, clang -O2, gcc -O2) and tcc -O0: `3ff8000000000000 4004000000000000`.
 tcc -O1, -O2, -Os: `3ff8000000000000 3ff8000000000000` (the second call returns `a` instead of `b`).
-Same with `TCC_DISABLE_PASS=sl_forward` (so it is not [sl-forward-computed-goto-label](sl-forward-computed-goto-label.md)). With
+Same with `TCC_DISABLE_PASS=sl_forward` (so it is not the same defect of that pass, since retired). With
 `TCC_DISABLE_PASS=sl_forward,ra:reload_elim` the `strd r0, r1, [sp]` and the reload stay in the object.
 
 ## Root cause

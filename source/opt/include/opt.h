@@ -173,7 +173,6 @@ int tcc_ir_opt_bitfield_insert_to_bfi(struct TCCIRState *ir);
 /* Run of `a.fi != b.fi` bitfield compares to one label -> one masked word XOR compare; must precede shift-into-CMP fusion. */
 int tcc_ir_opt_cmp_field_fuse(struct TCCIRState *ir);
 
-int tcc_ir_opt_sl_forward(struct TCCIRState *ir);
 
 /* Forwards a const ASSIGN to a VAR through its &V LEA into deref uses (the addr-taken shape var_to_tmp skips). */
 

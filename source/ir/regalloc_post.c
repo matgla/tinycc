@@ -46,8 +46,8 @@ static int ra_asm_goto_label_in(TCCIRState *ir, const IRQuadCompact *q, int lo, 
  *
  * which lowers to `strd r0,r1,[sp,#N]` immediately followed by
  * `ldrd r0,r1,[sp,#N]` -- a reload of registers that already hold the value.
- * sl_forward refuses to forward it because the two ends have different types
- * (FLOAT64 -> INT64), and forwarding it BEFORE allocation was measured and
+ * ssa:slot_const leaves it where the pair lives across a call, and forwarding
+ * every one BEFORE allocation was measured and
  * reverted: keeping the punned value in a register stretched a 64-bit live
  * range and the linear-scan allocator cascaded into spills (dadd +13.4%).
  *
