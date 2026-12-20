@@ -188,13 +188,17 @@ typedef struct
  * no target with such a type. */
 #if TCC_IR_SMALL_QUAD
 #define irop_is_ldouble(op) 0
+#define irop_ldouble_kind(op) 0
 #define irop_is_true_complex(op) ((op).is_complex)
 #define irop_copy_ldouble(dstp, src) ((void)0)
+#define irop_set_ldouble_kind(dstp, k) ((void)(k))
 #define irop_complex_mul(op) 2
 #else
 #define irop_is_ldouble(op) ((op).ldbl != 0)
+#define irop_ldouble_kind(op) ((op).ldbl)
 #define irop_is_true_complex(op) ((op).is_complex && (op).ldbl != 1)
 #define irop_copy_ldouble(dstp, src) ((dstp)->ldbl = (src).ldbl)
+#define irop_set_ldouble_kind(dstp, k) ((dstp)->ldbl = (k))
 /* Bytes of an is_complex operand per byte of its btype: the two halves of a
  * _Complex, or for an x87 long double (btype FLOAT64, 16 bytes) 2, and for
  * a _Complex long double (32 bytes) 4. */

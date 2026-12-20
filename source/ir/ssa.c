@@ -46,7 +46,7 @@ static inline void raw_bitset_set(uint8_t *bits, int pos)
  * backend moves it. */
 static int ssa_pack_var_btype(IROperand d)
 {
-  return d.btype | ((int)d.ldbl << 8) | ((int)d.is_complex << 10) | ((int)d.is_unsigned << 11);
+  return d.btype | ((int)irop_ldouble_kind(d) << 8) | ((int)d.is_complex << 10) | ((int)d.is_unsigned << 11);
 }
 
 static IRPhiNode *ssa_alloc_phi(int32_t orig_vreg, int32_t dest_vreg, int num_preds, int btype)
@@ -278,7 +278,7 @@ static int ssa_scan_var_defs(TCCIRState *ir, IRCFG *cfg, SSAVarInfo *info)
       SSABitset_set(info->nonconst_def, pos);
     if (q->op != TCCIR_OP_STORE && !dest.is_lval)
       SSABitset_set(info->value_def, pos);
-    if (dest.btype != IROP_BTYPE_INT32 || dest.ldbl || dest.is_complex || dest.is_unsigned)
+    if (dest.btype != IROP_BTYPE_INT32 || irop_is_ldouble(dest) || dest.is_complex || dest.is_unsigned)
       info->var_btype[pos] = ssa_pack_var_btype(dest);
   }
 

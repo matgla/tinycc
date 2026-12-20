@@ -482,7 +482,7 @@ static void ra_emit_phi_copy(TCCIRState *ir, RAPhiOut *out, const RAPhiCopy *cop
   irop_set_vreg(&dest_op, copy->dest_vreg);
   dest_op.tag = IROP_TAG_VREG;
   dest_op.btype = copy->btype;
-  dest_op.ldbl = copy->ldbl;
+  irop_set_ldouble_kind(&dest_op, copy->ldbl);
   dest_op.is_complex = copy->is_complex;
   dest_op.is_unsigned = copy->is_unsigned;
 
@@ -491,7 +491,7 @@ static void ra_emit_phi_copy(TCCIRState *ir, RAPhiOut *out, const RAPhiCopy *cop
   irop_set_vreg(&src_op, copy->src_vreg);
   src_op.tag = IROP_TAG_VREG;
   src_op.btype = copy->btype;
-  src_op.ldbl = copy->ldbl;
+  irop_set_ldouble_kind(&src_op, copy->ldbl);
   src_op.is_complex = copy->is_complex;
   src_op.is_unsigned = copy->is_unsigned;
 
