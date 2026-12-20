@@ -287,8 +287,6 @@ int tcc_ir_opt_add_deref_fold(struct TCCIRState *ir);
 void tcc_ir_barrel_shift_fusion(struct TCCIRState *ir);
 int tcc_ir_opt_shift_pair_to_ubfx(struct TCCIRState *ir);
 int tcc_ir_opt_stack_addr_cse(struct TCCIRState *ir);
-int tcc_ir_opt_entry_store_prop(struct TCCIRState *ir);
-int tcc_ir_opt_redundant_loop_check(struct TCCIRState *ir);
 int tcc_ir_opt_jump_threading(struct TCCIRState *ir);
 /* Post-regalloc form: may also retarget a JUMPIF backward (see jump_thread.c). */
 int tcc_ir_opt_jump_threading_post_ra(struct TCCIRState *ir);

@@ -24,24 +24,3 @@
 
 **Open.**  Line 153 was not reached.
 
-## `tcc_ir_opt_entry_store_cleanup_ex`
-
-- hash: 96a9ba2e1f
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: rewrites
-
-**Says.**  Runs a fixed sequence of const_prop_tmp, const_var_prop, redundant_loop_check, dce, compact_nops, sl_forward, dead_var_store_elim, const_var_prop, dce and compact_nops once, and returns the count of reported changes.
-
-**Needs.**
-1. Each pass is sound on the IR the previous one left.
-2. The dce and compact_nops changes are propagated through CASCADE_END.
-
-**Checked by.**
-1. The passes themselves. The order carries no condition of its own.
-2. CASCADE_END at line 233.
-
-**Tried.**  out/c.c (verification: constant entry-block stores to local arrays/struct fields read back later, entry_store made 3 changes) ran 15 of 15 lines: same.
-
-**Open.**  The soundness of dead_var_store_elim and redundant_loop_check, which belong to other files.

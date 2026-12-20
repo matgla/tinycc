@@ -635,7 +635,7 @@ void *elfsym(void *s)
   return 0;
 }
 
-/* opt_memory.c's entry_store_prop calls read32le() on rodata bytes when
+/* flat/memory passes call read32le() on rodata bytes when
  * expanding a BLOCK_COPY's constant source; hand-built IR tests don't exercise
  * that path but the linker still needs the symbol (--gc-sections keeps it
  * reachable from the pass entry point). Same little-endian semantics as the

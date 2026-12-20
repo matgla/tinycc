@@ -443,15 +443,6 @@ static void run_store_load_fwd_passes(TCCIRState *ir)
     tcc_ir_opt_copy_source_load_fwd(ir);
     DUMP_IR_AFTER_PASS(ir, "ZZ_csfwd");
   }
-  if (TCC_OPT(tcc_state, opt_store_load_fwd) && !tcc_ir_frame_shared_with_nested(ir))
-  {
-    IROptCtx esp_ctx;
-    tcc_ir_opt_ctx_init(&esp_ctx, ir);
-    tcc_ir_opt_run_group(&esp_ctx, &entry_store_group);
-    tcc_ir_opt_ctx_free(&esp_ctx);
-  }
-  DUMP_IR_AFTER_PASS(ir, "entry_store_group");
-
   if (TCC_OPT(tcc_state, opt_redundant_store))
   {
     tcc_ir_opt_struct_copy_roundtrip_elim(ir);

@@ -33,7 +33,6 @@
 /* Only gated table entries call these, and those carry no function in an
  * O0-only compiler (PASS_GATED below). */
 static int tcc_ir_opt_memory_trigger_ex(IROptCtx *ctx) __attribute__((unused));
-static int tcc_ir_opt_entry_store_cleanup_ex(IROptCtx *ctx) __attribute__((unused));
 #endif
 
 /* A cascade slot runs passes whose results deliberately do NOT feed the outer
@@ -65,13 +64,8 @@ static int tcc_ir_opt_entry_store_cleanup_ex(IROptCtx *ctx) __attribute__((unuse
 #define PASS_GATED_CTX(nm, f, flag) { .name = nm, .fn.run = f, .flag_offset = flag }
 #endif
 
-/* A nested function reaches this frame through the static chain, which these
- * two do not model. */
-static int tcc_ir_opt_prep_entry_store_ex(IROptCtx *ctx)
-{
-  return tcc_ir_frame_shared_with_nested(ctx->ir) ? 0 : tcc_ir_opt_entry_store_prop(ctx->ir);
-}
-
+/* A nested function reaches this frame through the static chain, which
+ * sl_forward does not model. */
 static int tcc_ir_opt_prep_sl_forward_ex(IROptCtx *ctx)
 {
   return tcc_ir_frame_shared_with_nested(ctx->ir) ? 0 : tcc_ir_opt_sl_forward(ctx->ir);
@@ -89,7 +83,6 @@ static const IROptPass ssa_prep_passes[] = {
   PASS("mem_inline", tcc_ir_opt_mem_inline),
   /* A local filled by a whole copy of a by-value struct parameter becomes the parameter's own memory. */
   PASS_GATED("param_copy_alias", tcc_ir_opt_param_copy_alias, FLAG(opt_store_load_fwd)),
-  PASS_GATED_CTX("entry_store", tcc_ir_opt_prep_entry_store_ex, FLAG(opt_store_load_fwd)),
   PASS_GATED_CTX("sl_forward", tcc_ir_opt_prep_sl_forward_ex, FLAG(opt_store_load_fwd)),
   /* Last: clears stale `addrtaken` flags on VARs whose LEA the passes above made dead. */
   PASS_GATED("const_var_prop", tcc_ir_opt_const_var_prop, FLAG(opt_const_prop)),
@@ -181,39 +174,12 @@ static const IROptPass ra_late_cleanup_passes[] = {
   PASS_GATED("inplace_arith", tcc_ir_opt_store_inplace_arith, FLAG(opt_redundant_store)),
 };
 
-static int tcc_ir_opt_entry_store_cleanup_ex(IROptCtx *ctx)
-{
-  TCCIRState *ir = ctx->ir;
-  int ch = 0, silent = 0;
-  ch += tcc_ir_opt_const_prop_tmp(ir);
-  ch += tcc_ir_opt_const_var_prop(ir);
-  ch += tcc_ir_opt_redundant_loop_check(ir);
-  silent += tcc_ir_opt_dce(ir);
-  silent += tcc_ir_opt_compact_nops(ir);
-  ch += tcc_ir_opt_sl_forward(ir);
-  silent += tcc_ir_opt_dce(ir);
-  ch += tcc_ir_opt_dead_var_store_elim(ir);
-  ch += tcc_ir_opt_const_var_prop(ir);
-  silent += tcc_ir_opt_dce(ir);
-  silent += tcc_ir_opt_compact_nops(ir);
-  CASCADE_END(ctx, ch, silent);
-}
-
-static const IROptPass entry_store_passes[] = {
-  PASS_GATED("entry_store", tcc_ir_opt_entry_store_prop, FLAG(opt_store_load_fwd)),
-  PASS_GATED_CTX("esp_cleanup", tcc_ir_opt_entry_store_cleanup_ex, FLAG(opt_const_prop)),
-};
-
 #undef PASS
 #undef PASS_GATED
 #undef PASS_GATED_CTX
 #undef FLAG
 
 #define COUNTOF(arr) (int)(sizeof(arr) / sizeof((arr)[0]))
-
-const IRPassGroup entry_store_group = {
-  "entry_store_prop", entry_store_passes, COUNTOF(entry_store_passes), 3, 1, 0
-};
 
 const IRPassGroup ssa_prep_group = {
   "ssa_prep", ssa_prep_passes, COUNTOF(ssa_prep_passes), 1, 0, -1

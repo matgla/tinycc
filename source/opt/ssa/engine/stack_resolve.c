@@ -249,7 +249,7 @@ int ssa_opt_indirect_stack_offset_ex(IRSSAOptCtx *ctx, const IRQuadCompact *q, i
  * `add rX, sp, #off; str rY, [rX]` into `str rY, [sp, #off]`; DCE then drops
  * the address arithmetic.  Every hop must be the value's only definition, phi
  * included: the rewrite replaces the use outright. */
-static int sdf_resolve(IRSSAOptCtx *ctx, int32_t vr, int *out_off, int32_t *out_slot_vr)
+int ssa_opt_resolve_frame_addr(IRSSAOptCtx *ctx, int32_t vr, int *out_off, int32_t *out_slot_vr)
 {
   TCCIRState *ir = ctx->ir;
   int acc = 0;
@@ -325,7 +325,7 @@ int ssa_opt_stack_deref_fold(IRSSAOptCtx *ctx)
       if (irop_get_tag(base) != IROP_TAG_VREG || irop_is_local(base) || irop_is_llocal(base) || base.is_lval == indexed)
         continue;
       bvr = irop_get_vreg(base);
-      if (!sdf_resolve(ctx, bvr, &off, &slot_vr))
+      if (!ssa_opt_resolve_frame_addr(ctx, bvr, &off, &slot_vr))
         continue;
     }
 

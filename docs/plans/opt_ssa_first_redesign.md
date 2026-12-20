@@ -171,7 +171,39 @@ SSA round after the prep (about `-2 KB` more for `+7%` compile cost).
 Pass order had been hiding wrong code in `param_home_fwd`, `licm`, `sl_forward`, `var_liveness` and `const_prop_tmp` (fixed in the commit before
 this one). Expect the same when the next group moves: disable one pass at a time over the corpora first.
 
-**Next:** `entry_store` / `memory` groups onto SSA `MemOpt`, then Phase 2.2 (loop passes on persistent SSA).
+### Phase 3, second step (`2026-12-20`, `feat/opt-ssa-phase2`): `entry_store` onto SSA
+
+`ssa:slot_const` (`ssa/memory/slot_const.c`) does what the flat `entry_store` pass did: a read of a frame slot takes the constant of its
+last write W when the object does not escape, W dominates the read, and every other overlapping write strictly dominates W. It runs in
+both SSA stages, uses dominance instead of "the entry block", and shares the address walk of `stack_deref_fold`
+(`ssa_opt_resolve_frame_addr`).
+
+- **Retired (source deleted):** `entry_store` (about 1,650 LOC), the `entry_store_prop` group with `esp_cleanup`, and `redundant_loop_check`.
+  `param_home_fwd`, which shared the file, is now `flat/memory/param_home_fwd.c`.
+- **Wrong code this removed or fixed:** the three open `entry_store` reports that still reproduced (a computed goto, an asm output, a long
+  chain of pointer copies), and `dse` deleting stores through `&t[2]` with a negative run-time index. An address one past the end of an
+  object also belongs to that object: `tcc_ir_frame_addr_extent` gives both, and `dse`, `sccp` and `dead_local_slot` use it.
+- **Tool:** `scripts/pass_ablation.py` compiles the corpus with one pass or group off at a time and compares the allocated bytes.
+
+Against the code before this step (5,445 files of `tests/ir_tests` and gcc.c-torture, `-ccompat`):
+
+| | `-O1` | `-O2` | `-Os` |
+|---|---:|---:|---:|
+| allocated bytes of the corpus (25.5 MB) | `-6,248` | `-6,194` | `-6,246` |
+| compile cost (instructions, every 6th file) | `+0.53%` | `+0.54%` | `+0.51%` |
+
+`-O0` reads `+0.17%` in the same run although none of this runs there; it is spread over preprocessor functions nobody touched, so about that
+much of each column is probably the host compiler's inlining. `slot_const` itself is about `0.2%` at `-O2`. The host `armv8m-tcc` `.text`
+shrinks by 21,872 B.
+
+**Known losses:** `190_fuzz_mach_mod` and `206_fuzz_disp_fusion` (constants reach the early SSA stage later), `924_long_double_x87`,
+`1051_c23_attrs` and `pr47150` (no object is recorded for a `_Complex` call temporary, so `dse` keeps more stores).
+
+**Next:** the `memory` group (`sl_forward`, `bf_insert_extract`) onto SSA `MemOpt`, then Phase 2.2 (loop passes on persistent SSA). What the
+ablation says each is worth at `-O1`/`-O2`/`-Os`, measured before this step: the `memory` group 2,292/1,584/1,348 B, `late_cleanup`
+8,179/7,611/7,385 B. Idle over the corpus: `setif_fuse` in `memory` and `late_cleanup`, `memory/cmp_field_fuse`,
+`ra_late_cleanup/inplace_arith`. Passes that are idle alone are not free together: ten of the idle and near-zero ones switched off at once
+cost 824/1,104 B at `-O1`/`-O2`.
 
 ---
 

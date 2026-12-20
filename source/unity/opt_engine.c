@@ -17,6 +17,7 @@
 #undef PIPELINE_FLAG_ON
 #undef PIPELINE_MAX_TRACKED
 #undef USING_GLOBALS
+#undef pipeline_pass_disabled
 #include "../opt/engine/pipeline_table.c"
 #undef CASCADE_END
 #undef COUNTOF

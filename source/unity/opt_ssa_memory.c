@@ -49,3 +49,8 @@
 #undef resolve_lea_stackloc
 #include "../opt/ssa/memory/ptr_store_dse.c"
 #undef USING_GLOBALS
+#include "../opt/ssa/memory/slot_const.c"
+#undef SC_MANY
+#undef SC_MAX_WRITES
+#undef SC_NONE
+#undef USING_GLOBALS

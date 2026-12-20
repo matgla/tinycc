@@ -33,7 +33,7 @@ FLAT_OPT_SRC = \
 	source/opt/flat/memory/symaddr_cse.c \
 	source/opt/flat/memory/dse.c \
 	source/opt/flat/memory/var_store_elim.c \
-	source/opt/flat/memory/entry_store_prop.c \
+	source/opt/flat/memory/param_home_fwd.c \
 	source/opt/flat/memory/sret_nrvo.c \
 	source/opt/flat/memory/sl_forward.c \
 	source/opt/flat/memory/copy_source_load_fwd.c \
@@ -63,7 +63,6 @@ FLAT_OPT_SRC = \
 	source/opt/flat/scalar/sdiv_pow2.c \
 	source/opt/flat/memory/dead_lea_store.c \
 	source/opt/flat/memory/store_inplace_arith.c \
-	source/opt/flat/scalar/redundant_loop_check.c \
 	source/opt/flat/cfg/if_convert.c \
 	source/opt/flat/dce/body_essential.c \
 	source/opt/flat/dce/noreturn_collapse.c \

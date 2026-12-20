@@ -4,6 +4,9 @@
 #undef USING_GLOBALS
 #include "../opt/flat/scalar/bool.c"
 #undef USING_GLOBALS
+#include "../opt/flat/scalar/branch.c"
+#undef REMAT_MAX_USES
+#undef USING_GLOBALS
 #include "../opt/flat/scalar/call_result.c"
 #undef USING_GLOBALS
 #include "../opt/flat/scalar/cmp_field_fuse.c"

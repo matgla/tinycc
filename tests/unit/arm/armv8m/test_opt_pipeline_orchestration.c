@@ -576,9 +576,6 @@ UT_TEST(test_named_groups_shape)
   UT_ASSERT_EQ(late_cleanup_group.compact_after, 1);
   UT_ASSERT_EQ(late_cleanup_group.trigger_idx, -1);
 
-  UT_ASSERT_STREQ(entry_store_group.name, "entry_store_prop");
-  UT_ASSERT_EQ(entry_store_group.max_iterations, 3);
-  UT_ASSERT_EQ(entry_store_group.trigger_idx, 0);
   return 0;
 }
 

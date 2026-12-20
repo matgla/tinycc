@@ -22,6 +22,7 @@ SSA_OPT_SRC = \
 	source/opt/ssa/memory/addr_reassoc.c \
 	source/opt/ssa/memory/load_cse.c \
 	source/opt/ssa/memory/diamond_store_fwd.c \
+	source/opt/ssa/memory/slot_const.c \
 	source/opt/ssa/scalar/bitop_const_fold.c \
 	source/opt/ssa/scalar/strength.c \
 	source/opt/ssa/scalar/reassoc.c \

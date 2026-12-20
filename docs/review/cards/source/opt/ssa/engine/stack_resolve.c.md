@@ -108,9 +108,9 @@
 
 **Tried.**  5: loop programs where a pointer parameter is reassigned to &local after a store through it and a global store/load around it (out/p1.c, p2.c): same; the pointer is a P-vreg there, rejected by the TEMP test at line 30. out/p3.c (stack param addresses, loop-assigned local pointers, ?: pointers): same.
 
-**Open.**  Whether a TEMP with exactly one instruction def plus a phi can arise (promoted local with no entry def); not found. Offsets of is_param STACKOFF (incoming stack args) vs locals are accepted by the _ex chain (line 49) but sdf_resolve excludes them; not shown wrong.
+**Open.**  Whether a TEMP with exactly one instruction def plus a phi can arise (promoted local with no entry def); not found. Offsets of is_param STACKOFF (incoming stack args) vs locals are accepted by the _ex chain (line 49) but ssa_opt_resolve_frame_addr excludes them; not shown wrong.
 
-## `sdf_resolve`
+## `ssa_opt_resolve_frame_addr`
 
 - hash: 885c236fe4
 - status: draft

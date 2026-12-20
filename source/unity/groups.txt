@@ -32,7 +32,7 @@ obj_elf: obj/tccelf*.c
 
 # source/opt/flat/memory
 opt_flat_memory_fwd: opt/flat/memory/sl_forward.c opt/flat/memory/copy_source_load_fwd.c
-    opt/flat/memory/entry_store_prop.c
+    opt/flat/memory/param_home_fwd.c
     opt/flat/memory/ptr_local_fwd.c opt/flat/memory/param_copy_alias.c
 opt_flat_memory_dse: opt/flat/memory/dse.c opt/flat/memory/dead_*.c
     opt/flat/memory/var_store_elim.c opt/flat/memory/byte_store_merge.c
@@ -47,7 +47,6 @@ opt_flat_scalar_const: opt/flat/scalar/const_*.c opt/flat/scalar/addrof_const_fo
     opt/flat/scalar/global_init_prop.c opt/flat/scalar/stack_addr_fold.c
     opt/flat/scalar/switch_collapse.c
 opt_flat_scalar_known: opt/flat/scalar/known_bits.c
-    opt/flat/scalar/branch.c opt/flat/scalar/redundant_loop_check.c
 
 # source/opt/flat/loop: induction variables and invariant code motion.
 opt_flat_loop_iv: opt/flat/loop/iv_*.c opt/flat/loop/licm.c

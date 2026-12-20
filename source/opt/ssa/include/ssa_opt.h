@@ -356,6 +356,15 @@ int ssa_opt_indirect_stack_offset(IRSSAOptCtx *ctx, const IRQuadCompact *q, int 
 /* Loads and stores through a TEMP holding a constant frame address become
  * direct StackLoc accesses (stack_resolve.c). */
 int ssa_opt_stack_deref_fold(IRSSAOptCtx *ctx);
+
+/* The constant frame offset TEMP VR holds, every hop a value's only definition
+ * (phi included); 0 when it is not one.  *out_slot_vr is the slot's own
+ * negative vreg. */
+int ssa_opt_resolve_frame_addr(IRSSAOptCtx *ctx, int32_t vr, int *out_off, int32_t *out_slot_vr);
+
+/* ssa:slot_const -- a read of a frame slot whose last write on every path is
+ * one constant store takes the constant (memory/slot_const.c). */
+int ssa_opt_slot_const(IRSSAOptCtx *ctx);
 /* Reads of a struct copy redirected to its source; the copy goes once unread
  * (copy_fwd.c). */
 int ssa_opt_copy_fwd(IRSSAOptCtx *ctx);

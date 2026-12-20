@@ -151,7 +151,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/memory/symaddr_cse.c \
 	$(TOP)/source/opt/flat/memory/dse.c \
 	$(TOP)/source/opt/flat/memory/var_store_elim.c \
-	$(TOP)/source/opt/flat/memory/entry_store_prop.c \
+	$(TOP)/source/opt/flat/memory/param_home_fwd.c \
 	$(TOP)/source/opt/flat/memory/sret_nrvo.c \
 	$(TOP)/source/opt/flat/memory/sl_forward.c \
 	$(TOP)/source/opt/flat/memory/dead_local_slot.c \
@@ -179,7 +179,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/cfg/switch_head.c \
 	$(TOP)/source/opt/flat/memory/dead_lea_store.c \
 	$(TOP)/source/opt/flat/memory/store_inplace_arith.c \
-	$(TOP)/source/opt/flat/scalar/redundant_loop_check.c \
 	$(TOP)/source/opt/flat/dce/dce.c \
 	$(TOP)/source/opt/flat/dce/compact_nops.c \
 	$(TOP)/source/opt/flat/dce/orphan_cmp_elim.c \

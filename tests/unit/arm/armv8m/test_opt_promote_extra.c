@@ -3,9 +3,6 @@
  *  points not covered by test_opt_branch_cascade.c (var_tmp_fwd) or
  *  test_opt_var_to_tmp.c (var_to_tmp):
  *
- *    tcc_ir_opt_redundant_loop_check    - loop-body CMP redundant with a
- *                                          header guard CMP folds to an
- *                                          unconditional jump / dead branch.
  *    tcc_ir_opt_setif_neg_to_select     - `0 - (cond?1:0)` -> SELECT(-1,0,cond)
  *    tcc_ir_opt_select                  - if/else diamond -> SELECT (four
  *                                          sub-patterns: RETURNVALUE diamond,
@@ -49,7 +46,6 @@
 
 /* Pass entry points (defined in ir/opt_promote.c; forward-declared here to
  * avoid pulling in the optimizer engine headers). */
-int tcc_ir_opt_redundant_loop_check(TCCIRState *ir);
 int tcc_ir_opt_setif_neg_to_select(TCCIRState *ir);
 int tcc_ir_opt_select(TCCIRState *ir);
 int tcc_ir_opt_returnvalue_merge(TCCIRState *ir);
@@ -140,109 +136,6 @@ static IROperand utb_callee_named(TCCIRState *ir, Sym *sym, int tok)
   sym->v = tok;
   uint32_t sidx = tcc_ir_pool_add_symref(ir, sym, 0, 0);
   return irop_make_symref(0, sidx, 0, I32);
-}
-
-/* ================================================================== redundant_loop_check */
-
-/* POSITIVE: a header guard `CMP V,#100; JUMPIF GE -> exit` establishes
- * "inside the loop body, V < 100" (guard_body_fact = negate(GE) = LT).  A
- * body CMP against the SAME constant with the SAME implied condition (LT)
- * is therefore always true -- its CMP+JUMPIF collapses to an unconditional
- * JUMP to the inner JUMPIF's own target.
- *
- *   0: T0 = #10                 preheader
- *   1: CMP T0, #100              header guard CMP
- *   2: JUMPIF GE -> 8            exit (outside [1,6]) => guard_body_fact=LT
- *   3: CMP T0, #100              body CMP, same const
- *   4: JUMPIF LT -> 7            inner cond LT: guard(LT) implies LT => fold
- *   5: T0 = T0 + #1
- *   6: JUMPIF NE -> 1            back-edge (target 1 < i=6) => loop [1,6]
- *   7: RETURNVOID
- *   8: RETURNVOID
- */
-UT_TEST(test_redundant_loop_check_body_cmp_implied_folds_to_jump)
-{
-  TCCIRState *ir = utb_new();
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(10, I32), UTB_NONE);      /* 0 */
-  int cmp_hdr = utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(100, I32)); /* 1 */
-  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(8), utb_imm(TOK_GE, I32), UTB_NONE);    /* 2 */
-  int cmp_body = utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(100, I32)); /* 3 */
-  int jif_body = utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(7), utb_imm(TOK_LT, I32), UTB_NONE); /* 4 */
-  utb_emit(ir, TCCIR_OP_ADD, utb_temp(0, I32), utb_temp(0, I32), utb_imm(1, I32));  /* 5 */
-  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(1), utb_imm(TOK_NE, I32), UTB_NONE);    /* 6 */
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);                  /* 7 */
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);                  /* 8 */
-
-  int changes = tcc_ir_opt_redundant_loop_check(ir);
-
-  UT_ASSERT_EQ(changes, 1);
-  UT_ASSERT_EQ(utb_op(ir, cmp_hdr), TCCIR_OP_CMP);   /* header guard CMP survives */
-  UT_ASSERT_EQ(utb_op(ir, cmp_body), TCCIR_OP_NOP);  /* redundant body CMP removed */
-  UT_ASSERT_EQ(utb_op(ir, jif_body), TCCIR_OP_JUMP); /* JUMPIF -> unconditional JUMP */
-  IROperand jd = utb_dest(ir, jif_body);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, jd), 7);   /* target preserved */
-
-  utb_free(ir);
-  return 0;
-}
-
-/* NEGATIVE (guard): the body CMP's condition (UGT, an UNSIGNED compare) is
- * NOT implied by the header guard fact (LT, a signed compare) nor is its
- * negation (ULE) implied -- vrp_cmp_implies() never crosses the signed/
- * unsigned families, so CMP+JUMPIF must survive untouched.  (A same-family
- * choice like GT is the wrong negative case here: negate(GT)==LE, and LE
- * IS implied by LT, so it would wrongly hit the "both NOP'd" fold path --
- * see test_redundant_loop_check_negated_cond_both_nopped below for that.) */
-UT_TEST(test_redundant_loop_check_unrelated_cond_kept)
-{
-  TCCIRState *ir = utb_new();
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(10, I32), UTB_NONE);      /* 0 */
-  utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(100, I32));        /* 1 */
-  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(8), utb_imm(TOK_GE, I32), UTB_NONE);    /* 2 */
-  int cmp_body = utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(100, I32)); /* 3 */
-  int jif_body = utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(7), utb_imm(TOK_UGT, I32), UTB_NONE); /* 4 */
-  utb_emit(ir, TCCIR_OP_ADD, utb_temp(0, I32), utb_temp(0, I32), utb_imm(1, I32));  /* 5 */
-  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(1), utb_imm(TOK_NE, I32), UTB_NONE);    /* 6 */
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);                  /* 7 */
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);                  /* 8 */
-
-  int changes = tcc_ir_opt_redundant_loop_check(ir);
-
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, cmp_body), TCCIR_OP_CMP);
-  UT_ASSERT_EQ(utb_op(ir, jif_body), TCCIR_OP_JUMPIF);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE: the body CMP's condition (GE) is the NEGATION of the guard fact
- * (LT) -- inside the loop LT always holds, so GE is always false: both the
- * body CMP and its JUMPIF are dead (NOP'd), not converted to a jump. */
-UT_TEST(test_redundant_loop_check_negated_cond_both_nopped)
-{
-  TCCIRState *ir = utb_new();
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_imm(10, I32), UTB_NONE);      /* 0 */
-  utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(100, I32));        /* 1 */
-  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(8), utb_imm(TOK_GE, I32), UTB_NONE);    /* 2 */
-  int cmp_body = utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(100, I32)); /* 3 */
-  int jif_body = utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(7), utb_imm(TOK_GE, I32), UTB_NONE); /* 4 */
-  utb_emit(ir, TCCIR_OP_ADD, utb_temp(0, I32), utb_temp(0, I32), utb_imm(1, I32));  /* 5 */
-  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(1), utb_imm(TOK_NE, I32), UTB_NONE);    /* 6 */
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);                  /* 7 */
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);                  /* 8 */
-
-  int changes = tcc_ir_opt_redundant_loop_check(ir);
-
-  UT_ASSERT_EQ(changes, 1);
-  UT_ASSERT_EQ(utb_op(ir, cmp_body), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, jif_body), TCCIR_OP_NOP);
-
-  utb_free(ir);
-  return 0;
 }
 
 /* ================================================================== setif_neg_to_select */

@@ -224,7 +224,7 @@ UNITY_MEMBERS_obj_s1 = \
 	source/obj/tccld.c \
 	source/obj/tccyaff.c
 
-UNITY_GROUPS_opt = opt_analysis opt_engine opt_flat_cfg opt_flat_dce opt_flat_fusion opt_flat_ipa opt_flat_loop opt_flat_loop_iv opt_flat_memory opt_flat_memory_cse opt_flat_memory_dse opt_flat_memory_fwd opt_flat_scalar opt_flat_scalar_const opt_flat_scalar_known opt_ra opt_ssa_cfg opt_ssa_dce opt_ssa_engine opt_ssa_loop opt_ssa_memory opt_ssa_scalar opt_ssa_scalar_prop opt_util
+UNITY_GROUPS_opt = opt_analysis opt_engine opt_flat_cfg opt_flat_dce opt_flat_fusion opt_flat_ipa opt_flat_loop opt_flat_loop_iv opt_flat_memory opt_flat_memory_cse opt_flat_memory_dse opt_flat_memory_fwd opt_flat_scalar opt_flat_scalar_const opt_ra opt_ssa_cfg opt_ssa_dce opt_ssa_engine opt_ssa_loop opt_ssa_memory opt_ssa_scalar opt_ssa_scalar_prop opt_util
 UNITY_MEMBERS_opt_analysis = \
 	source/opt/analysis/alias.c \
 	source/opt/analysis/du_chains.c \
@@ -349,13 +349,14 @@ UNITY_MEMBERS_opt_flat_memory_dse = \
 	source/opt/flat/memory/var_store_elim.c
 UNITY_MEMBERS_opt_flat_memory_fwd = \
 	source/opt/flat/memory/copy_source_load_fwd.c \
-	source/opt/flat/memory/entry_store_prop.c \
 	source/opt/flat/memory/param_copy_alias.c \
+	source/opt/flat/memory/param_home_fwd.c \
 	source/opt/flat/memory/ptr_local_fwd.c \
 	source/opt/flat/memory/sl_forward.c
 UNITY_MEMBERS_opt_flat_scalar = \
 	source/opt/flat/scalar/bitfield.c \
 	source/opt/flat/scalar/bool.c \
+	source/opt/flat/scalar/branch.c \
 	source/opt/flat/scalar/call_result.c \
 	source/opt/flat/scalar/cmp_field_fuse.c \
 	source/opt/flat/scalar/narrow_store.c \
@@ -374,10 +375,6 @@ UNITY_MEMBERS_opt_flat_scalar_const = \
 	source/opt/flat/scalar/stack_addr_fold.c \
 	source/opt/flat/scalar/switch_collapse.c \
 	source/opt/flat/scalar/symref_const_prop.c
-UNITY_MEMBERS_opt_flat_scalar_known = \
-	source/opt/flat/scalar/branch.c \
-	source/opt/flat/scalar/known_bits.c \
-	source/opt/flat/scalar/redundant_loop_check.c
 UNITY_MEMBERS_opt_ra = \
 	source/opt/ra/branch_thread.c \
 	source/opt/ra/const_branch_fold.c \
@@ -430,7 +427,8 @@ UNITY_MEMBERS_opt_ssa_memory = \
 	source/opt/ssa/memory/global_store_dse.c \
 	source/opt/ssa/memory/load_combine.c \
 	source/opt/ssa/memory/load_cse.c \
-	source/opt/ssa/memory/ptr_store_dse.c
+	source/opt/ssa/memory/ptr_store_dse.c \
+	source/opt/ssa/memory/slot_const.c
 UNITY_MEMBERS_opt_ssa_scalar = \
 	source/opt/ssa/scalar/bitop_const_fold.c \
 	source/opt/ssa/scalar/bool_norm.c \

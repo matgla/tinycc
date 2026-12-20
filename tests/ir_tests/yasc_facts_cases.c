@@ -253,7 +253,7 @@ int case_store_loop(int n)
   return s;
 }
 
-/* ---- O1 in entry_store_prop: read-only calls do not change an object ---- */
+/* ---- O1: read-only calls do not change an object ---- */
 
 /* handed only to a read-only parameter: its fields stay the constants */
 int case_const_in_loop(int n)
