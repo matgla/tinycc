@@ -51,6 +51,29 @@ NI float fneg(float x) { union { float f; uint32_t u; } p; p.f = x; p.u ^= 1u <<
 /* constants folded through slots */
 NI int fconst(void) { double a[2]; a[0] = 1.5; a[1] = 2.25; see((int *)&keep); return (int)((a[0] + a[1]) * 4) + (a[0] < a[1]); }
 
+/* constants read as another type, and over a branch */
+union fpun { float f; unsigned u; };
+NI int const_puns(int c)
+{
+  union pun a, b; union fpun e, g;
+  a.u = 0x3ff8000000000000ull; b.d = 2.0; e.u = 0x3fc00000u; g.f = -0.5f;
+  if (c) see(&c);
+  return (int)(a.d * 4) + (int)(b.u >> 60) * 10 + (int)(e.f * 4) * 100 + (int)(g.u >> 28) * 1000;
+}
+/* a store further down: it cannot come back to the read, or it can */
+NI int later_store(int c, int x) { int a[2]; a[0] = 3; a[1] = 4; if (c) bump(); int r = a[0] * 10 + a[1]; if (c) a[x] = 9; return r * 100 + a[0] * 10 + a[1]; }
+NI int comes_back(int n, int x)
+{
+  int a[2], r = 0;
+  a[0] = 3; a[1] = 4;
+again:
+  if (n & 1) bump();
+  r = r * 10 + a[0];
+  a[x] = 9;
+  if (--n > 0) goto again;
+  return r;
+}
+
 int main(void)
 {
   int q = 3, *pq = &q;
@@ -60,5 +83,9 @@ int main(void)
   printf("%d %d\n", in_loop(4), in_loop(9));
   printf("%g %llx %g %g\n", neg(2.5), (unsigned long long)bits(1.0), from(0x4004000000000000ull), from_sum(0x3fffffffffffffffull, 3.0));
   printf("%lld %g %d\n", (long long)sum_call(1.0, &q), fneg(-1.25f), fconst());
+  printf("%d %d\n", const_puns(0), const_puns(1));
+  keep = &q;
+  printf("%d %d %d\n", later_store(0, 0), later_store(1, 0), later_store(1, 1));
+  printf("%d %d %d\n", comes_back(1, 0), comes_back(3, 0), comes_back(3, 1));
   return 0;
 }

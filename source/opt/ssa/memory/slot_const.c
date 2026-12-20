@@ -26,7 +26,8 @@
  *     that stays has a constant offset, so the writes listed are all there are;
  *   - W dominates R;
  *   - every other write X overlapping the bytes R reads strictly dominates W,
- *     or W is in R's block with no such X between them.
+ *     or comes after R in the code with no jump from there back over R, or W
+ *     is in R's block with no such X between them.
  *
  * Then W is the last write on every path to R.  A path from X to R avoiding W
  * would, after a path from the entry to X avoiding W (one exists: W does not
@@ -70,6 +71,7 @@ typedef struct
   int overflow; /* too many writes to list */
   int *barrier; /* by instruction: the last one before it that may write any object out of sight, -1 */
   int *call;    /* ... and the last call */
+  int *crossed; /* by instruction: > 0 when a jump from it or below goes back to it or above */
   uint8_t *param_set; /* by position: the parameter is assigned somewhere */
   ScWrite *w;
   int nw, wcap;
@@ -485,7 +487,7 @@ static const ScWrite *sc_last_write(ScState *s, int i, int lo, int hi)
   for (int k = 0; k < s->nw; k++)
   {
     const ScWrite *w = &s->w[k];
-    if (w->lo >= hi || lo >= w->hi)
+    if (w->lo >= hi || lo >= w->hi || (w->instr > i && !s->crossed[i]))
       continue;
     if (!last)
       last = w;
@@ -521,6 +523,25 @@ static int sc_same_pair(ScState *s, IROperand v, int bt)
   return li && !li->is_complex && (vt == IROP_BTYPE_INT64 ? li->is_llong : li->is_double && !li->use_vfp);
 }
 
+#ifndef TCC_TARGET_X86_64
+/* The constant C stored as a FROM, read as the TO of the same size. */
+static int sc_pun_const(ScState *s, const IROperand *c, int from, int to, IROperand *out)
+{
+  const int tag = irop_get_tag(*c);
+  if (from == IROP_BTYPE_INT64 && to == IROP_BTYPE_FLOAT64 && (tag == IROP_TAG_I64 || tag == IROP_TAG_IMM32))
+    *out = irop_make_f64(-1, tcc_ir_pool_add_f64(s->ir, (uint64_t)irop_get_imm64_ex(s->ir, *c)));
+  else if (from == IROP_BTYPE_FLOAT64 && to == IROP_BTYPE_INT64 && tag == IROP_TAG_F64)
+    *out = irop_make_i64(-1, tcc_ir_pool_add_i64(s->ir, irop_get_imm64_ex(s->ir, *c)), IROP_BTYPE_INT64);
+  else if (from == IROP_BTYPE_INT32 && to == IROP_BTYPE_FLOAT32 && tag == IROP_TAG_IMM32)
+    *out = irop_make_f32(-1, (uint32_t)c->u.imm32);
+  else if (from == IROP_BTYPE_FLOAT32 && to == IROP_BTYPE_INT32 && tag == IROP_TAG_F32)
+    *out = irop_make_imm32(-1, (int32_t)c->u.f32_bits, IROP_BTYPE_INT32);
+  else
+    return 0;
+  return 1;
+}
+#endif
+
 /* The value an access of type ACC at OFF reads out of W, as an operand. */
 static int sc_read_value(ScState *s, const ScWrite *w, int off, IROperand acc, IROperand *out)
 {
@@ -548,9 +569,10 @@ static int sc_read_value(ScState *s, const ScWrite *w, int off, IROperand acc, I
 #ifdef TCC_TARGET_X86_64
     return 0; /* the x87 side loads from a register or memory, never from an immediate */
 #else
-    if (off != w->lo || bt != w->btype)
+    if (off != w->lo || (bt != w->btype && !sc_pun_const(s, &w->val, w->btype, bt, out)))
       return 0;
-    *out = w->val;
+    if (bt == w->btype)
+      *out = w->val;
     return 1;
 #endif
   }
@@ -691,6 +713,21 @@ static int sc_fold_read(ScState *s, int i, int side)
   return 1;
 }
 
+static void sc_mark_crossed(ScState *s, int n)
+{
+  const IRCFG *cfg = s->ctx->cfg;
+  memset(s->crossed, 0, sizeof(int) * (n + 1));
+  for (int b = 0; b < cfg->num_blocks; b++)
+    for (int k = 0; k < cfg->blocks[b].num_succs; k++)
+    {
+      const int to = cfg->blocks[cfg->blocks[b].succs[k]].start_idx, end = cfg->blocks[b].end_idx;
+      if (to <= cfg->blocks[b].start_idx && end <= n)
+        s->crossed[to]++, s->crossed[end]--;
+    }
+  for (int i = 1; i <= n; i++)
+    s->crossed[i] += s->crossed[i - 1];
+}
+
 int ssa_opt_slot_const(IRSSAOptCtx *ctx)
 {
   TCCIRState *ir = ctx->ir;
@@ -716,8 +753,10 @@ int ssa_opt_slot_const(IRSSAOptCtx *ctx)
 
   ScState s = {.ctx = ctx, .ir = ir};
   s.param_set = tcc_mallocz(ir->next_parameter + 1);
-  s.barrier = tcc_malloc(sizeof(int) * 2 * n);
+  s.barrier = tcc_malloc(sizeof(int) * (3 * n + 1));
   s.call = s.barrier + n;
+  s.crossed = s.call + n;
+  sc_mark_crossed(&s, n);
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
