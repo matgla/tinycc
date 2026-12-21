@@ -2863,6 +2863,7 @@ TEST_FILES = [
     ("1108_asm_macro_arg_at_line_start.c", 0),
     ("1109_asm_macro_default_backslash.c", 0),
     ("1110_asm_macro_vararg.c", 0),
+    ("1111_asm_nonglobal_label_extern.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

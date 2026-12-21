@@ -471,7 +471,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc: `!T` is silently `!T`, and `!T` is silently `T`](yasc-errunion-slice-prefixes-drop-each-other.md) (every level (front end, accepts invalid))
 - [`.set lbl, func + N` gives `lbl` one byte too far when `func` is a Thumb function](asm-set-thumb-function-symbol-off-by-one.md) (every level)
 - [`.ifc` and `.ifnc` are refused: their string comparison is not evaluated, only their nesting is counted](asm-ifc-ifnc-string-comparison-not-evaluated.md) (every level)
-- [An `extern` declaration of a `.global`-less asm label segfaults the compiler at end of compile](asm-nonglobal-label-extern-crashes-typesig.md) (every level, without -ccompat)
 - [Off ARM, a bare `.align` with no operand is refused](asm-align-no-operand-non-arm-rejected.md) (every level (non-ARM builds))
 - [A `\arg` at the start of a `.macro` body line is not substituted](asm-macro-arg-at-line-start-not-substituted.md) (every level)
 - [`.8byte` is unknown in the assembler (`':' expected`)](asm-8byte-directive-unknown.md) (every level)

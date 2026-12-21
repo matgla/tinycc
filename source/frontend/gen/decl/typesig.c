@@ -480,8 +480,17 @@ void tcc_typesig_unit(TCCState *s1, const char *name)
     esym = elfsym(s);
     if (!esym || ELFW(ST_BIND)(esym->st_info) == STB_LOCAL)
       continue;
-    name = (char *)symtab_section->link->data + esym->st_name;
-    if (!name[0])
+    /* A name put_extern_sym2 deferred (a local asm label's) reaches strtab
+       only in elf_names_materialize, after this unit's end: its st_name is
+       ELF_NAME_DEFERRED | token, not an offset.  A C declaration of the
+       label promotes it to global, so it reaches here before materializing. */
+    if (esym->st_name & ELF_NAME_DEFERRED)
+      name = tok_name_tmp((int)(esym->st_name & ~ELF_NAME_DEFERRED));
+    else if (symtab_section->link && symtab_section->link->data)
+      name = (char *)symtab_section->link->data + esym->st_name;
+    else
+      continue;
+    if (!name || !name[0])
       continue;
     ts_type(sig, sizeof sig, &s->type, NULL, 0);
     ts_kind(kind, sizeof kind, esym->st_shndx != SHN_UNDEF ? 'D' : 'U', s->v);
