@@ -1504,9 +1504,9 @@ def screen():
     cl = CL.rows()   # USER 2026-12-06: the cloud review queue (bugdesk_cloud.py), shown while it has items
     if clr and cl and not unit_active(CL.UNIT) and (not os.path.exists(CL.QUEUE) or os.path.getmtime(CL.QUEUE) <= clr):
         cl = []
-    if cl or SC["on"] or SC["msg"]:
-        line = (C["y"] + "steer> " + SC["buf"] + "_" + C["x"] + C["d"] + "   " + steer_hint() + ";  Enter interrupts the agent and sends it, Esc cancels" + C["x"]) if SC["on"] and SC.get("steer") else \
-               (C["y"] + "schedule> " + SC["buf"] + "_" + C["x"] + C["d"] + "   PROVIDER N [risk] [family]  e.g. glm 3, glm 2 mid, minimax 4 low ssa-loop;  Enter queues, Esc cancels" + C["x"]) if SC["on"] else (C["d"] + SC["msg"] + C["x"] if SC["msg"] else "")
+    steering = SC["on"] and SC.get("steer"); smsg = SC["msg"] if SC["msg"].startswith("steer:") else ""
+    if cl or (SC["on"] and not steering) or (SC["msg"] and not smsg):
+        line = (C["y"] + "schedule> " + SC["buf"] + "_" + C["x"] + C["d"] + "   PROVIDER N [risk] [family]  e.g. glm 3, glm 2 mid, minimax 4 low ssa-loop;  Enter queues, Esc cancels" + C["x"]) if SC["on"] and not steering else (C["d"] + SC["msg"] + C["x"] if SC["msg"] and not smsg else "")
         o += [sep("cloud reviews (s schedules; packs end as 'for review': Opus re-judges, then docs/review/cloud.md)", W)] + cl + ([line] if line else [])
     fr = fsec_rows(W, clr=clr)
     if fr: o += fit([""] + fr, min(16, max(6, len(fr) + 1)))   # blank, header, stage, run, verify, other loops
@@ -1531,9 +1531,13 @@ def screen():
     o += fit(["", sep(ehdr, W)] + estats, max(4, 2 + len(estats)))
     o += [C["d"] + "fresh = input not from cache (MiniMax: tokens only when it ends); t/s = output over the whole run, tools included; judge says hit = miscompile candidate" + C["x"]]
     # USER 2026-12-16: Qwen events dropped; stream_box gets all remaining vertical space
-    room = max(6, H - 2 - len(o))
+    # USER 2026-12-21: the steer window is always at the bottom, the stream gives up its rows
+    try: st = steer_rows(W, steering, smsg, clr)
+    except Exception as e: st = [C["r"] + "steer rows: %s" % str(e)[:120] + C["x"]]
+    vis = min(H - 1, Hh - 3 - len(notice_bar(W)))   # what main() leaves of the screen under the tab bar
+    room = max(6, vis - len(o) - len(st))
     o += fit(stream_box(W, room - 1, clr=clr), room)
-    return [_cut(x, W) for x in o[:H - 1]]
+    return [_cut(x, W) for x in o[:max(0, vis - len(st))] + st]
 
 
 def _vis_len(s):
@@ -1688,6 +1692,55 @@ def steer_hint():
     return "; ".join("%d %s" % (i + 1, l) for i, (l, _) in enumerate(rs)) + "  --  type N and the text"
 
 
+def steer_state(d):
+    """(when, text, state, colour) of the last instruction given to the run `d`, None when there is none. The state is
+    read from opencode's own session, so "the model has it" is what the session holds, not what the desk sent"""
+    f = d + "/steer.txt"
+    waiting = os.path.exists(f)
+    if not waiting:
+        done = [x for x in glob.glob(d + "/steer.*.txt") if re.search(r"/steer\.\d+\.txt$", x)]
+        if not done: return None
+        f = max(done, key=os.path.getmtime)
+    try: t, text = os.path.getmtime(f), open(f, encoding="utf-8", errors="replace").read().strip()
+    except OSError: return None   # taken between the two looks
+    if waiting: return t, text, "1/3 written, run.py takes it within 10 s", C["y"]
+    import sqlite3
+    try:
+        db = sqlite3.connect("file:%s/xdg-data/opencode/opencode.db?mode=ro" % urllib.parse.quote(d), uri=True, timeout=0.3)
+        try:
+            u = None
+            for sid, seq, ms, data in db.execute("select session_id, seq, time_created, data from session_message where type = 'user' and time_created >= ? order by seq desc", (int(t * 1000),)):
+                if text in str(json.loads(data).get("text")): u = (sid, seq, ms); break
+            if not u: return t, text, "2/3 the agent was interrupted, its session starts again", C["y"]
+            at = time.strftime("%H:%M:%S", time.localtime(u[2] / 1000))
+            ids = [r[0] for r in db.execute("select id from session_message where type = 'assistant' and session_id = ? and seq > ? order by seq", u[:2])]
+            said = ""
+            for i in ids[:3]:   # its first words after the instruction
+                for (data,) in db.execute("select data from session_part where message_id = ? and type in ('text', 'reasoning') order by type = 'reasoning', ordinal", (i,)):
+                    w = " ".join(str(json.loads(data).get("text") or "").split()); q = " ".join(text.split())
+                    said = said or w.rpartition(q)[2].lstrip('"\'`.,:; ') or w   # not the instruction it quotes
+        finally: db.close()
+    except (sqlite3.Error, ValueError) as e: return t, text, "taken by run.py; the session cannot be read: %s" % e, C["r"]
+    if not said: return t, text, "2/3 in the session since %s, first step not finished yet (it thinks, or summarizes a full context first)" % at, C["y"]
+    return t, text, "3/3 the model has it since %s, %d steps; it answered: %s" % (at, len(ids), said[:300]), C["g"]
+
+
+def steer_rows(W, typing, msg, clr=0):
+    """the monitor's steer section: the line being typed (wrapped, its end always visible) and what became of the last one"""
+    out = []
+    if typing:
+        rows = wrap([(C["y"], "steer> " + SC["buf"] + "_")], W, False)
+        out += rows[-6:] + wrap([(C["d"], steer_hint() + ";  Enter interrupts the agent and sends it, Esc cancels")], W, False)
+    if msg: out += wrap([(C["r"], msg)], W, False)
+    for lab, d in active_runs():
+        st = steer_state(d)
+        if not st or st[0] <= clr or time.time() - st[0] > 3600: continue
+        out += wrap([(C["b"], lab + " "), (C["d"], time.strftime("%H:%M:%S ", time.localtime(st[0]))), ("", " ".join(st[1].split()))], W, False)[:4]
+        out += wrap([(st[3], "  " + st[2])], W, False)[:3]
+    if not out: out = [C["d"] + ("i: write to the agent" if active_runs() else "no fix agent runs now") + C["x"]]
+    return [sep("steer (i: interrupt a fix agent and tell it what to do)", W)] + out
+
+
 def steer_send(text):
     """USER 2026-12-21: interrupt a fix agent and tell it what to do: run.py kills opencode and what it started (a gdb
     waiting for input), then continues the same session with the text (run dir steer.txt)"""
@@ -1704,7 +1757,7 @@ def steer_send(text):
     tmp = d + "/steer.txt.tmp"
     try: open(tmp, "w").write(text.strip() + "\n"); os.replace(tmp, d + "/steer.txt")
     except OSError as e: SC["msg"] = "steer: cannot write %s/steer.txt: %s" % (d, e); return
-    SC["msg"] = "steer: sent to %s; run.py interrupts it within 10 s and continues the session with your text" % lab
+    SC["msg"] = ""   # steer_rows shows what becomes of it
 
 
 def stream_box(W, n, clr=0):
