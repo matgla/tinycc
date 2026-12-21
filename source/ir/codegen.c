@@ -180,7 +180,7 @@ static int ir_codegen_op_touches_volatile(TCCIRState *ir, IRQuadCompact *q)
   if (irop_config[q->op].has_dest) ops[no++] = tcc_ir_op_get_dest(ir, q);
   if (irop_config[q->op].has_src1) ops[no++] = tcc_ir_op_get_src1(ir, q);
   if (irop_config[q->op].has_src2) ops[no++] = tcc_ir_op_get_src2(ir, q);
-  if (tcc_ir_op_is_mac(q->op)) ops[no++] = tcc_ir_op_get_accum(ir, q);
+  if (tcc_ir_op_has_value_slot3(q->op)) ops[no++] = tcc_ir_op_get_accum(ir, q);
   for (int k = 0; k < no; k++)
   {
     int32_t vr = irop_get_vreg(ops[k]);
@@ -732,7 +732,7 @@ void tcc_ir_avoid_spilling_stack_passed_params(TCCIRState *ir)
       ops[n++] = tcc_ir_op_get_src1(ir, q);
     if (irop_config[q->op].has_src2)
       ops[n++] = tcc_ir_op_get_src2(ir, q);
-    if (tcc_ir_op_is_mac(q->op))
+    if (tcc_ir_op_has_value_slot3(q->op))
       ops[n++] = tcc_ir_op_get_accum(ir, q);
     for (int k = 0; k < n; ++k)
     {
@@ -3500,7 +3500,7 @@ static int ir_codegen_count_vreg_uses(TCCIRState *ir, int32_t vreg)
       uses++;
     if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == vreg)
       uses++;
-    if (tcc_ir_op_is_mac(q->op) && q->operand_base + 3 < ir->iroperand_pool_count &&
+    if (tcc_ir_op_has_value_slot3(q->op) && q->operand_base + 3 < ir->iroperand_pool_count &&
         irop_get_vreg(ir->iroperand_pool[q->operand_base + 3]) == vreg)
       uses++;
   }
@@ -3529,7 +3529,7 @@ static int ir_codegen_vreg_refs_in(TCCIRState *ir, IRQuadCompact *q, int32_t vre
     refs++;
   if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == vreg)
     refs++;
-  if (tcc_ir_op_is_mac(q->op) && q->operand_base + 3 < ir->iroperand_pool_count &&
+  if (tcc_ir_op_has_value_slot3(q->op) && q->operand_base + 3 < ir->iroperand_pool_count &&
       irop_get_vreg(ir->iroperand_pool[q->operand_base + 3]) == vreg)
     refs++;
   return refs;
@@ -3563,7 +3563,7 @@ static int ir_codegen_vreg_used_elsewhere(TCCIRState *ir, int32_t vreg, int def_
           vr[nv++] = tcc_ir_op_src1_vreg(ir, q);
         if (irop_config[q->op].has_src2)
           vr[nv++] = tcc_ir_op_src2_vreg(ir, q);
-        if (tcc_ir_op_is_mac(q->op) && q->operand_base + 3 < ir->iroperand_pool_count)
+        if (tcc_ir_op_has_value_slot3(q->op) && q->operand_base + 3 < ir->iroperand_pool_count)
           vr[nv++] = irop_get_vreg(ir->iroperand_pool[q->operand_base + 3]);
         while (nv--)
           if (vr[nv] >= 0 && TCCIR_DECODE_VREG_TYPE(vr[nv]) == TCCIR_VREG_TYPE_TEMP &&
@@ -4013,7 +4013,7 @@ static int *ir_codegen_temp_uses(TCCIRState *ir, int *count)
     if (q->op == TCCIR_OP_NOP)
       continue;
     int nops = irop_config[q->op].has_dest + irop_config[q->op].has_src1 + irop_config[q->op].has_src2;
-    if (tcc_ir_op_is_mac(q->op) || q->op == TCCIR_OP_LOAD_INDEXED || q->op == TCCIR_OP_STORE_INDEXED ||
+    if (tcc_ir_op_has_value_slot3(q->op) || q->op == TCCIR_OP_LOAD_INDEXED || q->op == TCCIR_OP_STORE_INDEXED ||
         q->op == TCCIR_OP_SELECT)
       nops++;
     for (int k = 0; k < nops; k++)
@@ -4400,6 +4400,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
    */
   {
     int max_outgoing = 0;
+    int has_apply_stack = 0;
     int call_count = 0;
     int has_softfloat_ops = 0;
     int max_nested_save_regs = 0;
@@ -4423,6 +4424,21 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       {
         tcc_state->need_frame_pointer = 1;
         tcc_state->func_dynamic_sp = 1;
+      }
+
+      if (q->op == TCCIR_OP_BUILTIN_APPLY)
+      {
+        IROperand size_op = IROP_NONE;
+        if (q->operand_base + 3 < (uint32_t)ir->iroperand_pool_count)
+          size_op = ir->iroperand_pool[q->operand_base + 3];
+        if ((func_var || ir->named_arg_stack_bytes > 0 || !tcc_state->func_save_apply_args) &&
+            (irop_is_none(size_op) || !irop_is_immediate(size_op) || irop_get_imm64_ex(ir, size_op) != 0))
+        {
+          has_apply_stack = 1;
+          if (max_outgoing < 16)
+            max_outgoing = 16;
+          tcc_state->need_frame_pointer = 1;
+        }
       }
 
       if ((q->op != TCCIR_OP_FUNCCALLVAL && q->op != TCCIR_OP_FUNCCALLVOID) || tcc_ir_call_clobbers_nothing(ir, q))
@@ -4680,7 +4696,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
     tcc_free(ir->call_dyn_extra);
     ir->call_dyn_extra = NULL;
     ir->call_dyn_extra_size = 0;
-    if (call_stack && dyn_args_min() > 0 && max_outgoing > dyn_args_min() && max_outgoing <= DYN_ARGS_MAX &&
+    if (call_stack && !has_apply_stack && dyn_args_min() > 0 && max_outgoing > dyn_args_min() && max_outgoing <= DYN_ARGS_MAX &&
         !tcc_state->func_dynamic_sp && !tcc_state->force_frame_pointer && !tcc_state->do_debug)
     {
       int keep = 0;
@@ -7205,7 +7221,11 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       case TCCIR_OP_BUILTIN_APPLY:
       {
         MopArgs a = DECODE(.dest = 1, .src1 = 1, .src2 = 1);
-        SCRATCH_WRAP(tcc_gen_machine_builtin_apply_mop(a.src1, a.src2, a.dest));
+        IROperand size_ir = IROP_NONE;
+        if (cq->operand_base + 3 < (uint32_t)ir->iroperand_pool_count)
+          size_ir = ir->iroperand_pool[cq->operand_base + 3];
+        MachineOperand size = machine_op_from_ir(ir, &size_ir);
+        SCRATCH_WRAP(tcc_gen_machine_builtin_apply_mop(a.src1, a.src2, size, a.dest));
         tcc_ir_spill_cache_clear(&ir->spill_cache);
         break;
       }

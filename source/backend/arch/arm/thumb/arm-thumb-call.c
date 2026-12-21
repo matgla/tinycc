@@ -5677,42 +5677,114 @@ ST_FUNC void tcc_gen_machine_return_address_mop(MachineOperand dest)
   mach_release_all(&ctx);
 }
 
-ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand dest)
+ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand size, MachineOperand dest)
 {
   MachineCodegenContext ctx = {0};
+  TCCIRState *ir = tcc_state->ir;
+  /* The usual apply_args form needs no copy when the caller supplied no
+   * stack parameters.  Other argument blocks, and variadic/stack-parameter
+   * functions, need the outgoing copy window. */
+  const int has_stack_args = ir && (func_var || ir->named_arg_stack_bytes > 0);
+  const int dynamic = (has_stack_args || !tcc_state->func_save_apply_args) &&
+                      !(size.kind == MACH_OP_IMM && size.u.imm.val == 0);
+  int args_reg, fn_reg, save_base = 0;
 
-  /* Registers destroyed by the restore-and-call sequence below: r0-r3 are
-   * reloaded with the saved argument values, and ip(r12)+lr are clobbered by
-   * the BLX.  The args-block base pointer (used by all four restore loads) and
-   * the callee address must therefore live OUTSIDE this set until used. */
-  const uint32_t clobbered =
-      (1u << R0) | (1u << R1) | (1u << R2) | (1u << R3) | (1u << (uint32_t)R_IP);
-
-  /* Step 1: Materialize the args block pointer, then guarantee it is in a
-   * register the restore loads won't overwrite.  mach_ensure_in_reg returns an
-   * already-allocated operand register verbatim (ignoring the exclusion mask),
-   * so when the value already lives in r0-r3 / ip we must relocate it to a
-   * safe scratch — otherwise the very first load (r0 <- [base+4]) destroys the
-   * base pointer and the remaining loads read from garbage addresses. */
-  int args_reg = mach_ensure_in_reg(&ctx, &args, clobbered);
-  if (clobbered & (1u << (uint32_t)args_reg))
+  if (!dynamic)
   {
-    int safe = mach_alloc_scratch(&ctx, clobbered);
-    ot_check_mov_reg(safe, args_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
-    args_reg = safe;
+    /* Keep the args block and callee outside r0-r3/IP while restoring them. */
+    const uint32_t clobbered =
+        (1u << R0) | (1u << R1) | (1u << R2) | (1u << R3) | (1u << (uint32_t)R_IP);
+    args_reg = mach_ensure_in_reg(&ctx, &args, clobbered);
+    if (clobbered & (1u << (uint32_t)args_reg))
+    {
+      int safe = mach_alloc_scratch(&ctx, clobbered);
+      ot_check_mov_reg(safe, args_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+      args_reg = safe;
+    }
+    fn_reg = mach_ensure_in_reg(&ctx, &fn, (1u << (uint32_t)args_reg));
+    if (fn_reg != R_IP)
+    {
+      ot_check_mov_reg(R_IP, fn_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+      fn_reg = R_IP;
+    }
+  }
+  else
+  {
+    /* Save args/fn/size in r4-r6 and their old values in reserved frame
+     * slots.  Open an 8-byte-aligned outgoing window, copy the requested
+     * bytes from args[0] to its new SP, then restore the saved arguments. */
+    if (size.kind == MACH_OP_IMM && (size.u.imm.val < 0 || size.u.imm.val > 0x7ffff000))
+      tcc_error("__builtin_apply size must be non-negative and representable");
+    if (!ir || ir->call_outgoing_size < 16)
+      tcc_ice("builtin apply has no register-save area");
+
+    save_base = ir->call_outgoing_base + ir->call_outgoing_size - 16;
+    tcc_ir_spill_cache_clear(&ir->spill_cache);
+    tcc_machine_store_spill_slot(R4, save_base);
+    tcc_machine_store_spill_slot(R5, save_base + 4);
+    tcc_machine_store_spill_slot(R6, save_base + 8);
+
+    MachineOperand args_adj = args, fn_adj = fn, size_adj = size;
+    MachineOperand *operands[3] = {&args_adj, &fn_adj, &size_adj};
+    for (int k = 0; k < 3; k++)
+    {
+      MachineOperand *op = operands[k];
+      if (op->kind == MACH_OP_REG && op->u.reg.r0 >= R4 && op->u.reg.r0 <= R6)
+      {
+        const int reg = op->u.reg.r0;
+        op->kind = MACH_OP_SPILL;
+        op->u.spill.offset = save_base + (reg - R4) * 4;
+        op->vreg = -1;
+      }
+    }
+
+    const uint32_t saved_exclude = scratch_global_exclude;
+    scratch_global_exclude |= (1u << R4) | (1u << R5) | (1u << R6);
+    tcc_gen_mach_load_to_reg(R4, &args_adj);
+    tcc_gen_mach_load_to_reg(R5, &fn_adj);
+    tcc_gen_mach_load_to_reg(R6, &size_adj);
+    scratch_global_exclude = saved_exclude;
+    tcc_ir_spill_cache_clear(&ir->spill_cache);
+
+    ot_check_mov_reg(R3, R6, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+    if (!ot(th_add_imm(R6, R6, 7, flags_safe(), ENFORCE_ENCODING_NONE)))
+    {
+      load_immediate(R2, 7, NULL, false);
+      ot_check(th_add_reg(R6, R6, R2, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+    }
+    ot_check(th_lsr_imm(R6, R6, 3, flags_safe(), ENFORCE_ENCODING_NONE));
+    ot_check(th_lsl_imm(R6, R6, 3, flags_safe(), ENFORCE_ENCODING_NONE));
+    ot_check(th_sub_reg(R_SP, R_SP, R6, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+
+    ot_check_mov_reg(R0, R_SP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+    ot_check_ldr_imm(R1, R4, 0, 6, ENFORCE_ENCODING_NONE);
+    if (size.kind == MACH_OP_IMM)
+    {
+      thumb_emit_word_copy_r0_r1((int)size.u.imm.val);
+    }
+    else
+    {
+      th_literal_pool_reserve_upcoming_bytes(32);
+      ot_check(th_cmp_imm(R3, 0, FLAGS_BEHAVIOUR_SET, ENFORCE_ENCODING_NONE));
+      ot_check(th_b_t1(0 /* EQ */, 0));
+      const int exit_branch = ind - 2;
+      const int top = ind;
+      ot_check(th_ldrb_imm(R2, R1, 0, 6, ENFORCE_ENCODING_NONE));
+      ot_check(th_strb_imm(R2, R0, 0, 6, ENFORCE_ENCODING_NONE));
+      ot_check(th_add_imm(R1, R1, 1, flags_safe(), ENFORCE_ENCODING_NONE));
+      ot_check(th_add_imm(R0, R0, 1, flags_safe(), ENFORCE_ENCODING_NONE));
+      ot_check(th_sub_imm(R3, R3, 1, FLAGS_BEHAVIOUR_SET, ENFORCE_ENCODING_NONE));
+      const int off = top - (ind + 4);
+      if (off < -256)
+        tcc_ice("builtin apply copy loop out of branch range");
+      ot_check(th_b_t1(1 /* NE */, (uint32_t)(off >> 1)));
+      if (!dry_run_state.active)
+        th_patch_call(exit_branch, ind);
+    }
+    args_reg = R4;
+    fn_reg = R5;
   }
 
-  /* Step 2: Load the function pointer into R12 (IP), which survives the
-   * register loads below because IP is not one of r0-r3. */
-  int fn_reg = mach_ensure_in_reg(&ctx, &fn, (1u << (uint32_t)args_reg));
-  if (fn_reg != R_IP)
-  {
-    ot_check_mov_reg(R_IP, fn_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
-  }
-
-  /* Step 3: Under hard-float, restore s0-s15 from [+20..+83] using R0 as
-   * temporary base before overwriting r0-r3 with the saved core args.
-   * Layout: [+0]=stack_args_ptr, [+4]=r0..[+16]=r3, [+20..+83]=s0-s15. */
   if (tcc_state->float_abi == ARM_HARD_FLOAT)
   {
     ot_check(th_add_imm(R0, args_reg, 20, flags_safe(), ENFORCE_ENCODING_NONE));
@@ -5722,12 +5794,18 @@ ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand
   ot_check_ldr_imm(R1, args_reg, 8, 6, ENFORCE_ENCODING_NONE);
   ot_check_ldr_imm(R2, args_reg, 12, 6, ENFORCE_ENCODING_NONE);
   ot_check_ldr_imm(R3, args_reg, 16, 6, ENFORCE_ENCODING_NONE);
+  ot_check(th_blx_reg(fn_reg));
 
-  /* Step 4: Call the function via BLX R12.
-   * This clobbers LR and r0-r3 (caller-saved). */
-  ot_check(th_blx_reg(R_IP));
+  if (dynamic)
+  {
+    /* The callee preserves r6, so it still holds the window size here. */
+    ot_check(th_add_reg(R_SP, R_SP, R6, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+    tcc_ir_spill_cache_clear(&ir->spill_cache);
+    tcc_machine_load_spill_slot(R4, save_base);
+    tcc_machine_load_spill_slot(R5, save_base + 4);
+    tcc_machine_load_spill_slot(R6, save_base + 8);
+  }
 
-  /* Step 5: Preserve the AAPCS result registers, including hard-float d0. */
   handle_return_value_mop(&dest, 0, 0);
   mach_release_all(&ctx);
 }

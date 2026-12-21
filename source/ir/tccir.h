@@ -181,8 +181,8 @@ typedef enum TccIrOp
 
   /* __builtin_apply_args / __builtin_apply / __builtin_return support:
    * BUILTIN_APPLY_ARGS: dest = pointer to saved incoming arg registers (r0-r3)
-   * BUILTIN_APPLY: dest = pointer to return-value block;
-   *                src1 = function pointer, src2 = args block (from apply_args)
+   * BUILTIN_APPLY: dest = return value; src1 = function pointer,
+   *                src2 = args block, pool[operand_base+3] = stack-byte size
    * BUILTIN_RETURN: src1 = pointer to return-value block (from apply)
    */
   TCCIR_OP_BUILTIN_APPLY_ARGS,
@@ -292,6 +292,12 @@ static inline int tcc_ir_op_is_mac(int op)
 {
   return op == TCCIR_OP_MLA || op == TCCIR_OP_UMAAL || op == TCCIR_OP_FMA || op == TCCIR_OP_FMS ||
          op == TCCIR_OP_FNMS || (op >= TCCIR_OP_SMLABB && op <= TCCIR_OP_SMLATT);
+}
+
+/* Fourth value operand: a MAC accumulator or __builtin_apply's byte size. */
+static inline int tcc_ir_op_has_value_slot3(int op)
+{
+  return tcc_ir_op_is_mac(op) || op == TCCIR_OP_BUILTIN_APPLY;
 }
 
 static inline int tcc_ir_op_is_fma(int op)

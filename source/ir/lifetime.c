@@ -710,7 +710,7 @@ static void yfa_build(TCCIRState *ir, struct IRSSAState *ssa, YfAlias *a)
                           rc->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none()};
       if (q->op == TCCIR_OP_NOP)
         continue;
-      if (tcc_ir_op_is_mac(q->op) || q->op == TCCIR_OP_SELECT || q->op == TCCIR_OP_LOAD_INDEXED ||
+      if (tcc_ir_op_has_value_slot3(q->op) || q->op == TCCIR_OP_SELECT || q->op == TCCIR_OP_LOAD_INDEXED ||
           q->op == TCCIR_OP_STORE_INDEXED)
       {
         /* the fourth operand (an index, an accumulator, a select arm) */

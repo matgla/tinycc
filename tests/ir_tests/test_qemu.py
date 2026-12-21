@@ -2827,6 +2827,7 @@ TEST_FILES = [
     ("1099_complex_llong_const_binary.c", 0),
     ("1100_complex_select_stores.c", 0),
     ("1101_builtin_return_result_registers.c", 0),
+    ("1102_builtin_apply_stack_args.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

@@ -5425,7 +5425,7 @@ ST_FUNC void tcc_gen_machine_nl_longjmp_mop(MachineOperand buf);
 /* __builtin_apply_args / __builtin_apply instruction generation */
 ST_FUNC void tcc_gen_machine_builtin_apply_args_mop(MachineOperand dest);
 ST_FUNC void tcc_gen_machine_return_address_mop(MachineOperand dest);
-ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand dest);
+ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand size, MachineOperand dest);
 
 /* Block copy from const data to stack (LDM/STM on ARM) */
 ST_FUNC void tcc_gen_machine_block_copy_mop(TCCIRState *ir, IROperand dest, IROperand src, int size);

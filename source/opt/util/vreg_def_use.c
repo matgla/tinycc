@@ -78,7 +78,7 @@ static void vidx_account(TCCIRState *ir, IRVregIndex *x, int i, int sign)
   vidx_add(x, vidx_slot(x, v1), 1, sign);
   if (v2 != v1)
     vidx_add(x, vidx_slot(x, v2), 1, sign);
-  if (tcc_ir_op_is_mac(q->op))
+  if (tcc_ir_op_has_value_slot3(q->op))
     vidx_add(x, vidx_slot(x, irop_get_vreg(tcc_ir_op_get_accum(ir, q))), 2, sign);
 }
 
@@ -216,7 +216,7 @@ int tcc_ir_vreg_has_single_use(TCCIRState *ir, int32_t vreg, int exclude_idx)
     {
       IRQuadCompact *q = &ir->compact_instructions[exclude_idx];
       uses -= irop_get_vreg(tcc_ir_op_get_src1(ir, q)) == vreg || irop_get_vreg(tcc_ir_op_get_src2(ir, q)) == vreg;
-      accs -= tcc_ir_op_is_mac(q->op) && irop_get_vreg(tcc_ir_op_get_accum(ir, q)) == vreg;
+      accs -= tcc_ir_op_has_value_slot3(q->op) && irop_get_vreg(tcc_ir_op_get_accum(ir, q)) == vreg;
     }
     return accs == 0 && uses == 1;
   }
@@ -239,7 +239,7 @@ int tcc_ir_vreg_has_single_use(TCCIRState *ir, int32_t vreg, int exclude_idx)
      * counting it: counting would newly admit the accumulator-only case, which
      * today bails (use_count 0).  Same blind spot as the ssa:sccp phi
      * materialization fixed for fuzz seeds volatile:82433 / bitfield:88932. */
-    if (tcc_ir_op_is_mac(q->op) &&
+    if (tcc_ir_op_has_value_slot3(q->op) &&
         tcc_ir_op_accum_vreg(ir, q) == vreg)
       return 0;
 

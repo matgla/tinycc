@@ -528,9 +528,11 @@ UT_TEST(test_dispatch_builtin_apply_routes_to_builtin_apply_mop)
   SValue s_dest = sv_var(dest);
   SValue s_fn_addr = sv_const(0x1000);
   SValue s_args_addr = sv_const(0x2000);
+  SValue s_size = sv_const(0);
   tcc_ir_put(ir, TCCIR_OP_ASSIGN, &s_fn_addr, NULL, &s_fn);
   tcc_ir_put(ir, TCCIR_OP_ASSIGN, &s_args_addr, NULL, &s_args);
   tcc_ir_put(ir, TCCIR_OP_BUILTIN_APPLY, &s_fn, &s_args, &s_dest);
+  tcc_ir_pool_add(ir, svalue_to_iroperand(ir, &s_size));
   tcc_ir_put(ir, TCCIR_OP_RETURNVALUE, &s_dest, NULL, NULL);
 
   tcc_ir_ssa_regalloc(ir, arm_get_regalloc_target(), 0);

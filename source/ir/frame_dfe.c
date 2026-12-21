@@ -287,7 +287,7 @@ static int dfe_temp_index(const Dfe *d, int32_t vr)
 
 static int dfe_has_slot3(int op)
 {
-  return tcc_ir_op_is_mac(op) || op == TCCIR_OP_LOAD_INDEXED || op == TCCIR_OP_STORE_INDEXED || op == TCCIR_OP_SELECT;
+  return tcc_ir_op_has_value_slot3(op) || op == TCCIR_OP_LOAD_INDEXED || op == TCCIR_OP_STORE_INDEXED || op == TCCIR_OP_SELECT;
 }
 
 static int dfe_nops(int op)

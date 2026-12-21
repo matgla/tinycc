@@ -2559,7 +2559,7 @@ static int frame_lifetimes(FrameLive *fl)
           frame_taint_join(fl, id, frame_op_taint(fl, tcc_ir_op_get_src1(ir, q)));
         if (irop_config[op].has_src2)
           frame_taint_join(fl, id, frame_op_taint(fl, tcc_ir_op_get_src2(ir, q)));
-        if (tcc_ir_op_is_mac(op))
+        if (tcc_ir_op_has_value_slot3(op))
           frame_taint_join(fl, id, frame_op_taint(fl, tcc_ir_op_get_accum(ir, q)));
       }
     }

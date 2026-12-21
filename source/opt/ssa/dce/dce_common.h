@@ -52,7 +52,7 @@ static inline int dce_collect_src_ops(const struct TCCIRState *ir,
     ops[n++] = tcc_ir_op_get_src1(ir, q);
   if (irop_config[q->op].has_src2)
     ops[n++] = tcc_ir_op_get_src2(ir, q);
-  if (tcc_ir_op_is_mac(q->op))
+  if (tcc_ir_op_has_value_slot3(q->op))
     ops[n++] = tcc_ir_op_get_accum(ir, q);
   return n;
 }

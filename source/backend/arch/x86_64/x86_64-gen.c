@@ -1059,8 +1059,9 @@ ST_FUNC void tcc_gen_machine_builtin_apply_args_mop(MachineOperand dest)
 
 /* Call fn with the registers of an apply_args block (register arguments
  * only, as on ARM); dest = rax. */
-ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand dest)
+ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand size, MachineOperand dest)
 {
+  (void)size;
   load_value(SCR1, &fn);
   load_value(SCR0, &args);
   for (int k = 0; k < 6; k++)

@@ -160,20 +160,20 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
   }
   case TOK_builtin_apply:
   {
-    /* __builtin_apply(fn, args, size) — call fn with saved argument block.
-     * Restores r0-r3 from args, optionally copies stack args, calls fn. */
+    /* __builtin_apply(fn, args, size) — call fn with saved argument block. */
     parse_builtin_params(0, "eee");
     if (tcc_state->ir)
     {
-      /* Stack: vtop[-2]=fn, vtop[-1]=args, vtop[0]=size */
-      vpop(); /* pop size (stack copy not needed for register-only args) */
+      CType size_type = {0};
+      size_type.t = VT_INT;
+      gen_assign_cast(&size_type);
+      SValue size_sv = *vtop;
+      vpop();
 
       loc = (loc - 8) & (PTR_SIZE == 8 ? ~7 : ~3);
       int retval_slot = loc;
       const int ret_bt = PTR_SIZE == 8 ? VT_LLONG : VT_INT;
 
-      /* Emit BUILTIN_APPLY: dest = temp vreg (call result r0),
-       * src1 = fn, src2 = args */
       SValue dest;
       memset(&dest, 0, sizeof(dest));
       dest.type.t = ret_bt;
@@ -183,11 +183,12 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       if (ret_bt == VT_LLONG)
         tcc_ir_set_llong_type(tcc_state->ir, dest.vr);
 
-      tcc_ir_put(tcc_state->ir, TCCIR_OP_BUILTIN_APPLY, &vtop[-1], &vtop[0], &dest);
+      int apply_idx = tcc_ir_put(tcc_state->ir, TCCIR_OP_BUILTIN_APPLY, &vtop[-1], &vtop[0], &dest);
+      if (apply_idx >= 0)
+        tcc_ir_pool_add(tcc_state->ir, svalue_to_iroperand(tcc_state->ir, &size_sv));
       vpop(); /* pop args */
       vpop(); /* pop fn */
 
-      /* Store call result to retval block */
       SValue result_sv;
       memset(&result_sv, 0, sizeof(result_sv));
       result_sv.type.t = ret_bt;
@@ -203,7 +204,6 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       store_dst.vr = -1;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &result_sv, NULL, &store_dst);
 
-      /* Push address of retval block as void* */
       type.t = VT_VOID;
       mk_pointer(&type);
       vset(&type, VT_LOCAL, retval_slot);

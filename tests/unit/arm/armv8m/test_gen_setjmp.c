@@ -87,6 +87,16 @@ static MachineOperand mop_reg(int r, int btype)
   return m;
 }
 
+static MachineOperand mop_imm(int64_t val, int btype)
+{
+  MachineOperand m;
+  memset(&m, 0, sizeof(m));
+  m.kind = MACH_OP_IMM;
+  m.btype = btype;
+  m.u.imm.val = val;
+  return m;
+}
+
 static MachineOperand mop_frame_addr(int32_t offset, int btype)
 {
   MachineOperand m;
@@ -478,7 +488,7 @@ UT_TEST(test_builtin_apply_fn_args_regs_not_clobbered_emits_expected_sequence)
   tcc_state->float_abi = ARM_SOFTFP_FLOAT;
 
   tcc_gen_machine_builtin_apply_mop(mop_reg(R5, IROP_BTYPE_INT32), mop_reg(R6, IROP_BTYPE_INT32),
-                                    mop_reg(R2, IROP_BTYPE_INT32));
+                                    mop_imm(0, IROP_BTYPE_INT32), mop_reg(R2, IROP_BTYPE_INT32));
 
   UT_ASSERT_EQ(ind, 14); /* 7 16-bit instructions */
 
@@ -501,7 +511,7 @@ UT_TEST(test_builtin_apply_fn_already_in_ip_skips_extra_mov)
   tcc_state->float_abi = ARM_SOFTFP_FLOAT;
 
   tcc_gen_machine_builtin_apply_mop(mop_reg(R_IP, IROP_BTYPE_INT32), mop_reg(R6, IROP_BTYPE_INT32),
-                                    mop_reg(R0, IROP_BTYPE_INT32));
+                                    mop_imm(0, IROP_BTYPE_INT32), mop_reg(R0, IROP_BTYPE_INT32));
 
   /* No MOV IP,fn (already there), no MOV dest,R0 (dest==R0):
    * 4x LDR + BLX = 5 16-bit instructions = 10 bytes. */
@@ -524,7 +534,7 @@ UT_TEST(test_builtin_apply_dest_already_r0_skips_extra_mov)
   tcc_state->float_abi = ARM_SOFTFP_FLOAT;
 
   tcc_gen_machine_builtin_apply_mop(mop_reg(R5, IROP_BTYPE_INT32), mop_reg(R6, IROP_BTYPE_INT32),
-                                    mop_reg(R0, IROP_BTYPE_INT32));
+                                    mop_imm(0, IROP_BTYPE_INT32), mop_reg(R0, IROP_BTYPE_INT32));
 
   /* MOV IP,fn + 4x LDR + BLX = 6 16-bit instructions = 12 bytes, no tail MOV. */
   UT_ASSERT_EQ(ind, 12);
@@ -558,7 +568,7 @@ UT_TEST(test_builtin_apply_args_in_clobbered_reg_relocates_to_safe_scratch)
   tcc_state->float_abi = ARM_SOFTFP_FLOAT;
 
   tcc_gen_machine_builtin_apply_mop(mop_reg(R5, IROP_BTYPE_INT32), mop_reg(R1, IROP_BTYPE_INT32),
-                                    mop_reg(R2, IROP_BTYPE_INT32));
+                                    mop_imm(0, IROP_BTYPE_INT32), mop_reg(R2, IROP_BTYPE_INT32));
 
   UT_ASSERT_EQ(ind, 20);
 

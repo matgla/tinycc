@@ -125,7 +125,7 @@ void ir_opt_du_build_mode(TCCIRState *ir, IROptDU *du, uint8_t mode)
         du->use[idx]++;
     }
     /* MLA's 4th accumulator operand is a use; missing it makes its result look dead (seed 4274). */
-    if (tcc_ir_op_is_mac(q->op))
+    if (tcc_ir_op_has_value_slot3(q->op))
     {
       int idx = ir_opt_du_idx(du, tcc_ir_op_accum_vreg(ir, q));
       if (idx >= 0 && du->use[idx] < 2)
