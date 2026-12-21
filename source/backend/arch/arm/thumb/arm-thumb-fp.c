@@ -1254,6 +1254,36 @@ static void thumb_process_complex_div_double_mop(MachineOperand src1, MachineOpe
     ot_check(th_pop((uint16_t)((1 << R9) | (1 << R12))));
 }
 
+/* A hard-float complex-division part whose value (not a pointer to it) lives
+ * in R0 or R1.  Loading any other part through R0/R1 would destroy it before
+ * it is moved to s<i> / d<i>. */
+static bool thumb_complex_div_hard_part_in_r0_r1(const MachineOperand *op)
+{
+  return op->kind == MACH_OP_REG && !op->needs_deref &&
+         (op->u.reg.r0 == R0 || op->u.reg.r0 == R1 || op->u.reg.r1 == R0 || op->u.reg.r1 == R1);
+}
+
+static bool thumb_complex_div_hard_part_in_r0(const MachineOperand *op)
+{
+  return op->kind == MACH_OP_REG && !op->needs_deref && (op->u.reg.r0 == R0 || op->u.reg.r1 == R0);
+}
+
+/* Load one complex-division part into R0 (float) or R0:R1 (double) and store
+ * it at SP+off. */
+static void thumb_complex_div_hard_store_part(const MachineOperand *part, int off, int is_double)
+{
+  if (is_double)
+  {
+    fp_mop_load_double_arg(R0, R1, part);
+    fp_mop_save_double_to_sp(off);
+  }
+  else
+  {
+    fp_mop_load_arg(R0, part);
+    ot_check_str_imm(R0, R_SP, off, 6, ENFORCE_ENCODING_NONE);
+  }
+}
+
 /* Complex division under -mfloat-abi=hard.  libgcc's __divsc3/__divdc3 follow
  * the VFP variant of the AAPCS there: the four components arrive in s0-s3 /
  * d0-d3 and the _Complex result (an HFA) comes back in s0,s1 / d0,d1 -- no
@@ -1286,23 +1316,88 @@ static void thumb_process_complex_div_hard_mop(MachineOperand src1, MachineOpera
     d_imag = mach_make_hi_half(&dest);
   }
   const int res_sz = is_double ? 16 : 8;
+  const int word_sz = is_double ? 8 : 4;
+
+  /* When a part lives in R0/R1 (e.g. the divisor, the result of a previous
+   * complex division returned in r0:r1), stage all four parts to the stack
+   * first and only then move them to s0-s3 / d0-d3: loading the other parts
+   * through R0/R1 would destroy it before it is read.  R0-resident parts are
+   * stored before any load through R0 (a float word in R0 is stored
+   * directly), R1-resident parts next, the rest last.  With no R0/R1-resident
+   * part the direct loop below is safe, so keep it. */
+  bool need_stage = false;
+  for (int i = 0; i < 4; i++)
+  {
+    if (thumb_complex_div_hard_part_in_r0_r1(&parts[i]))
+      need_stage = true;
+  }
+  const int stage_sz = need_stage ? 4 * word_sz : 0;
 
   if (text_and_data_separation)
     ot_check(th_push((uint16_t)((1 << R9) | (1 << R12))));
   ot_check(th_sub_imm(R_SP, R_SP, res_sz, flags_safe(), ENFORCE_ENCODING_NONE));
   ot_check(th_vpush(0xFFFFu, 0)); /* s0-s15 */
+  if (stage_sz)
+    ot_check(th_sub_imm(R_SP, R_SP, stage_sz, flags_safe(), ENFORCE_ENCODING_NONE));
 
-  for (int i = 0; i < 4; i++)
+  if (stage_sz)
   {
-    if (is_double)
+    bool staged[4] = { false, false, false, false };
+    for (int i = 0; i < 4; i++)
     {
-      fp_mop_load_double_arg(R0, R1, &parts[i]);
-      ot_check(th_vmov_2gp_dp(R0, R1, (uint16_t)i, 0)); /* d<i> = r0:r1 */
+      if (thumb_complex_div_hard_part_in_r0(&parts[i]))
+      {
+        if (!is_double && parts[i].u.reg.r0 == R0)
+          ot_check_str_imm(R0, R_SP, i * word_sz, 6, ENFORCE_ENCODING_NONE);
+        else
+          thumb_complex_div_hard_store_part(&parts[i], i * word_sz, is_double);
+        staged[i] = true;
+      }
     }
-    else
+    for (int i = 0; i < 4; i++)
     {
-      fp_mop_load_arg(R0, &parts[i]);
-      ot_check(th_vmov_gp_sp(R0, (uint16_t)i, 0)); /* s<i> = r0 */
+      if (!staged[i] && thumb_complex_div_hard_part_in_r0_r1(&parts[i]))
+      {
+        thumb_complex_div_hard_store_part(&parts[i], i * word_sz, is_double);
+        staged[i] = true;
+      }
+    }
+    for (int i = 0; i < 4; i++)
+    {
+      if (!staged[i])
+      {
+        thumb_complex_div_hard_store_part(&parts[i], i * word_sz, is_double);
+        staged[i] = true;
+      }
+    }
+    for (int i = 0; i < 4; i++)
+    {
+      if (is_double)
+      {
+        fp_mop_load_double_from_sp(R0, R1, i * word_sz);
+        ot_check(th_vmov_2gp_dp(R0, R1, (uint16_t)i, 0)); /* d<i> = r0:r1 */
+      }
+      else
+      {
+        ot_check_ldr_imm(R0, R_SP, i * word_sz, 6, ENFORCE_ENCODING_NONE);
+        ot_check(th_vmov_gp_sp(R0, (uint16_t)i, 0)); /* s<i> = r0 */
+      }
+    }
+  }
+  else
+  {
+    for (int i = 0; i < 4; i++)
+    {
+      if (is_double)
+      {
+        fp_mop_load_double_arg(R0, R1, &parts[i]);
+        ot_check(th_vmov_2gp_dp(R0, R1, (uint16_t)i, 0)); /* d<i> = r0:r1 */
+      }
+      else
+      {
+        fp_mop_load_arg(R0, &parts[i]);
+        ot_check(th_vmov_gp_sp(R0, (uint16_t)i, 0)); /* s<i> = r0 */
+      }
     }
   }
 
@@ -1315,34 +1410,35 @@ static void thumb_process_complex_div_hard_mop(MachineOperand src1, MachineOpera
     gcall_or_jump_mop(0, func_mop);
   }
 
-  /* Result: s0,s1 (float) or d0,d1 (double) -> result area above the save. */
+  /* Result: s0,s1 (float) or d0,d1 (double) -> result area above the save
+   * (and above the staging area, when one was allocated). */
   if (is_double)
   {
-    ot_check(th_vstr(0, R_SP, 64, 1));
-    ot_check(th_vstr(1, R_SP, 72, 1));
+    ot_check(th_vstr(0, R_SP, 64 + stage_sz, 1));
+    ot_check(th_vstr(1, R_SP, 72 + stage_sz, 1));
   }
   else
   {
-    ot_check(th_vstr(0, R_SP, 64, 0));
-    ot_check(th_vstr(1, R_SP, 68, 0));
+    ot_check(th_vstr(0, R_SP, 64 + stage_sz, 0));
+    ot_check(th_vstr(1, R_SP, 68 + stage_sz, 0));
   }
   ot_check(th_vpop(0xFFFFu, 0));
 
   if (is_double)
   {
-    fp_mop_load_double_from_sp(R0, R1, 0);
+    fp_mop_load_double_from_sp(R0, R1, stage_sz);
     fp_mop_writeback_result(&d_real, 1);
-    fp_mop_load_double_from_sp(R0, R1, 8);
+    fp_mop_load_double_from_sp(R0, R1, stage_sz + 8);
     fp_mop_writeback_result(&d_imag, 1);
-    ot_check(th_add_imm(R_SP, R_SP, res_sz, flags_safe(), ENFORCE_ENCODING_NONE));
+    ot_check(th_add_imm(R_SP, R_SP, res_sz + stage_sz, flags_safe(), ENFORCE_ENCODING_NONE));
     if (text_and_data_separation)
       ot_check(th_pop((uint16_t)((1 << R9) | (1 << R12))));
   }
   else
   {
-    ot_check_ldr_imm(R0, R_SP, 0, 6, ENFORCE_ENCODING_NONE);
-    ot_check_ldr_imm(R1, R_SP, 4, 6, ENFORCE_ENCODING_NONE);
-    ot_check(th_add_imm(R_SP, R_SP, res_sz, flags_safe(), ENFORCE_ENCODING_NONE));
+    ot_check_ldr_imm(R0, R_SP, stage_sz, 6, ENFORCE_ENCODING_NONE);
+    ot_check_ldr_imm(R1, R_SP, stage_sz + 4, 6, ENFORCE_ENCODING_NONE);
+    ot_check(th_add_imm(R_SP, R_SP, res_sz + stage_sz, flags_safe(), ENFORCE_ENCODING_NONE));
     if (text_and_data_separation)
       ot_check(th_pop((uint16_t)((1 << R9) | (1 << R12))));
     complex_pair_writeback(&d_real, R0, &d_imag, R1);

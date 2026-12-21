@@ -417,7 +417,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ARM inline asm refuses `vmov.f32 sN, #imm` and `vmov Rt, Rt2, Sm, Sm1` / `vmov Sm, Sm1, Rt, Rt2`](thumb-asm-vmov-immediate-and-two-single-forms-rejected.md) (every level (compile error))
 - [ARM inline asm `vmov` ignores its suffix: `vmov.f64 s0, s1` and `vmov.xyz s0, s1` assemble silently](thumb-asm-vmov-suffix-not-checked.md) (every level (missing diagnostic))
 - [`*p = __builtin_setjmp(buf)`: the store after the resume label goes through a caller-saved register the longjmp clobbered](setjmp-store-through-pointer-dest-stale-base.md) (every level)
-- [Hard-float _Complex float division by a divisor held in r0:r1 loses the divisor's real part](complex-float-div-hard-divisor-in-r0-clobbered.md) (every level)
 - [`yasc_maybe` alone on a non-pointer struct member is reported as "yasc_view on '...', which is not a pointer"](yasc-maybe-on-non-pointer-member-warns-yasc-view.md) (every level (front end, diagnostic text))
 - [-ffortify: a sprintf declared with an asm label naming the program's own function is still replaced by the library check](fortify-implicit-sprintf-ignores-asm-label.md) (every level (-ffortify))
 - [`(s ? x : y) == z` on `_Complex int` uses the selected value as the address of its imaginary part](complex-int-cmp-ternary-operand.md) (-O0, -O1, -O2 (every level run))

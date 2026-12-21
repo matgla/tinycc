@@ -2816,6 +2816,7 @@ TEST_FILES = [
     ("1090_cmp_fold_signed_cast_of_unsigned_const.c", 0),
     ("1089_c23_gnu_attribute_applied.c", 0),
     ("1091_coalesce_split_text_func_align.c", 0),
+    ("1092_complex_float_div_hard_divisor_in_r0.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3484,6 +3485,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1055_static_and_objsize_fixes.c", 0),
     ("1056_switch_and_asm_goto_fixes.c", 0),
     ("1057_licm_field_ptr_scaled_load.c", 0),
+    ("1092_complex_float_div_hard_divisor_in_r0.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 
