@@ -5202,6 +5202,11 @@ static void thumb_branch(TCCState *s1, int token)
   bool must_use_t3 = false;
   bool must_use_32bit = false;
   int sign = 0;
+  /* Forward cbz/cbnz to a symbol: the addend (e.g. `7f + 2`) is a REL
+     relocation, so it must be carried in the instruction's i:imm5 field
+     for R_ARM_THM_JUMP6 to pick up (see relocate()). */
+  bool cbz_forward_reloc = false;
+  uint32_t cbz_addend = 0;
   if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
   {
     must_use_32bit = true;
@@ -5234,6 +5239,10 @@ static void thumb_branch(TCCState *s1, int token)
       {
         if (token == TOK_ASM_cbz || token == TOK_ASM_cbnz)
         {
+          if ((int64_t)e.v < 0 || (int64_t)e.v > 126 || ((int64_t)e.v & 1))
+            tcc_error("cbz/cbnz addend must be an even value in 0..126: %lld", (long long)(int64_t)e.v);
+          cbz_forward_reloc = true;
+          cbz_addend = (uint32_t)(int64_t)e.v;
           greloca(cur_text_section, e.sym, ind, R_ARM_THM_JUMP6, 0);
         }
         else if (token == TOK_ASM_b && condition != 0xe && thumb_conditional_scope == 0)
@@ -5322,6 +5331,18 @@ static void thumb_branch(TCCState *s1, int token)
     if (!thumb_operand_is_register(op.type))
     {
       expect("first operand must be a register");
+    }
+    if (cbz_forward_reloc && cbz_addend)
+    {
+      /* Encode the addend in i:imm5 (bit 9 and bits 7:3; bit 8 is part
+         of the opcode) of the zero-offset skeleton, leaving relocate()
+         to add the symbol distance.  th_cbz() is used only for the
+         skeleton: its imm encoding is wrong for offsets >= 32, and the
+         addend here must be exact. */
+      thumb_opcode cbzop = th_cbz(op.reg, 0, sign);
+      uint32_t imm6 = cbz_addend >> 1;
+      cbzop.opcode = (cbzop.opcode & ~0x2f8u) | ((((imm6 >> 5) & 1) << 9) | ((imm6 & 0x1f) << 3));
+      return thumb_emit_opcode(cbzop);
     }
     return thumb_emit_opcode(th_cbz(op.reg, 0, sign));
   }

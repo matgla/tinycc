@@ -297,17 +297,24 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     return;
   case R_ARM_THM_JUMP6:
   {
-    int x, orig, i, imm5;
+    int x, orig, i, imm5, addend;
     /* weak reference */
     if (sym->st_shndx == SHN_UNDEF && ELFW(ST_BIND)(sym->st_info) == STB_WEAK)
       return;
 
     /* Get initial offset */
     orig = (*(uint16_t *)ptr);
+    /* ARM ELF is REL: the addend (e.g. `7f + 2`) lives in the instruction
+       itself, in the i:imm5 field -- i at bit 9, imm5 at bits 7:3 (bit 8
+       belongs to the opcode).  Decode it, add it to the symbol distance,
+       then clear those bits before re-encoding. */
+    i = (orig >> 9) & 1;
+    imm5 = (orig >> 3) & 0x1f;
+    addend = ((i << 5) | imm5) << 1;
     /* A STT_FUNC symbol value carries the Thumb bit (bit 0); it is not part
        of the branch offset.  The assembler strips it only for targets defined
        at assembly time; a forward label reaches the linker with the bit set. */
-    x = ((val & ~1) - addr - 4);
+    x = ((val & ~1) - addr - 4) + addend;
     /* CBZ/CBNZ only reach 0..126 bytes forward; never turn it into a NOP. */
     if (x < 0 || x > 126 || (x & 1))
     {
@@ -318,7 +325,7 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     /* Compute and store final offset */
     i = (x >> 5) & 1;
     imm5 = x & 0x1f;
-    (*(uint16_t *)ptr) = orig | (i << 9) | (imm5 << 3);
+    (*(uint16_t *)ptr) = (uint16_t)((orig & ~0x2f8) | (i << 9) | (imm5 << 3));
     return;
   }
   case R_ARM_THM_ALU_PREL_11_0:
