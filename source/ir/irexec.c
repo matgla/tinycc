@@ -2759,10 +2759,10 @@ static int xv_run(TCCIRState *ir, XInput *in, int ref, uint32_t fill)
     X.par[i].org = wide ? 0 : at;
     if (wide)
       X.par[i].v |= (uint64_t)xv_input_word(at + 4) << 32;
-    /* the caller extends a narrow argument */
+    /* the caller extends a narrow argument, but a narrow complex one fills its word with two parts */
     if (cls == 3)
       X.par[i].v &= 1;
-    else if (cls >= 4)
+    else if (cls >= 4 && !li->is_complex)
     {
       uint32_t w = (uint32_t)X.par[i].v;
       X.par[i].v = cls & 2 ? (cls & 1 ? (uint16_t)w : (uint32_t)(int16_t)w) : (cls & 1 ? (uint8_t)w : (uint32_t)(int8_t)w);

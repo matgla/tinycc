@@ -395,6 +395,7 @@ const char *tcc_filename_intern(const char *name)
 /* the other frontend checks' reporting (libtcc.c), the preprocessor's #if
    flag (tccpp.c) and the -Wlifetime field hook (ir/lifetime.c) */
 int pp_expr;
+int tok; /* tccpp.c: the token gen_cast looks at after a cast */
 unsigned tok_macro_serial; /* tccpp.c: begin_macro's count (error recovery) */
 
 void _tcc_warning_once(int woff, int line, const char *fmt, ...)
