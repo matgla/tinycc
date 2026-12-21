@@ -167,28 +167,6 @@
 - Frame-pointer clearing when frame_address is used: judged same, but I did not read why codegen restores it.
 - Did not read the earlier card.
 
-## `op_is_address_propagator`
-
-- hash: 9f55d268e5
-- status: draft
-- report: dead-vla-struct-int-from-vla-addr-store.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Returns 1 for the ops through which dead_vla's taint scan lets a VLA address flow into a TEMP dest (ASSIGN, LEA, ADD, SUB, AND, OR, XOR).
-
-**Needs.**
-1. Returning 0 is safe (caller gives up and keeps the VLA).
-2. Returning 1 requires the dest to still be an address inside the VLA (or harmless), so that later stores through it may be deleted.
-
-**Checked by.**
-1. dead_vla.c:221 caller returns 0 on a non-propagator.
-2. NOTHING at this predicate: ADD/SUB/AND/OR/XOR with an arbitrary second operand can yield an address outside the VLA; this is the open report.
-
-**Tried.**  The open report covers the ADD/XOR integer-derived case, and the conditional-arm case is also reported. Verification: out/a1.c (dead and live VLAs: fill loops, pointer bumps, `a + (k & 1)`, struct VLA, a live neighbour, stores to a global next to a dead VLA): all 6 lines ran, same at every -O.
-
-**Open.**  Whether AND/OR/XOR of a tainted value with a constant is ever a valid in-VLA address (probably only as an alignment mask). Not probed.
-
 ## `operand_reads_slot`
 
 - hash: 48c2c8fec2
