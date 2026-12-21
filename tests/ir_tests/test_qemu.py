@@ -2803,6 +2803,7 @@ TEST_FILES = [
     ("1070_ldrd_literal_pool_width.c", 0),
     ("1071_posix_names.c", 0),
     ("1072_const_string_fold_user_posix_names.c", 0),
+    ("1087_dead_vla_int_from_vla_addr.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

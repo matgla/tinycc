@@ -23,7 +23,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [branch_thread inserts instructions without moving frame scope ends](ra-branch-thread-stale-frame-scope-end.md) (-O1 up)
 - [string_calls drops the asm label of a redirected string function](string-calls-ignores-asm-label.md) (-O1 up)
 
-- [dead_vla_struct treats an integer computed from the VLA address as a VLA pointer and deletes a store to a global](dead-vla-struct-int-from-vla-addr-store.md) (-O1 up)
 - [dead_vla_struct deletes the computation of a STORE_INDEXED index derived from the VLA address and keeps the store](dead-vla-struct-store-index-undefined.md) (-O1 up)
 - [dead_vla_struct deletes a store through a temp that only one arm of a `?:` points into the dead VLA](dead-vla-struct-conditional-store-temp.md) (-O1 up)
 - [`inline_scan_body_features` misses `&&label` after a cast](inline-scan-addr-of-label-misses-cast.md) (-O1 up)
