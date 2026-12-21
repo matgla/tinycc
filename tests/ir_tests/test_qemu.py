@@ -3103,6 +3103,10 @@ TAGGED_TEST_FILES = [
     # _Float16/__bf16 atomic fetch-op rejection and __builtin_expect lvalue rejection
     # (atomic-fetch-op-accepts-half-target.md, builtin-expect-arguments-not-converted-to-long.md)
     "bug_atomic_half_and_expect_lvalue_errors.c",
+    # mrs/msr special-register names matched by substring (mspx, foo_control_bar,
+    # xpsr_junk, apsr_nzcvq_junk) instead of exactly
+    # (asm-special-register-substring-match.md)
+    "bug_asm_special_register_substring_errors.c",
 ]
 
 

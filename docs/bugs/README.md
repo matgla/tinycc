@@ -373,7 +373,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [x86_64 inline asm rejects a displacement starting with a parenthesised subexpression: `(2)+4(%1)`](x86-asm-paren-disp-expression-rejected.md) (every level)
 - [Inline asm DSP ops accept pc/sp operands: `uxtab16 r0, pc, r2` / `smlabb r0, r1, r2, pc` silently become uxtb16/smulbb](asm-dsp-pc-sp-operand-aliases-other-instruction.md) (every level (assembler))
 - [check_fields leaves SYM_FIELD set after a 'duplicate member' error: a later valid struct gets a false 'duplicate member'](duplicate-member-flag-left-set-after-error.md) (every level (front end))
-- [asm: mrs/msr special-register name matched by substring (mspx, foo_control_bar, xpsr_junk accepted as MSP/CONTROL/xPSR)](asm-special-register-substring-match.md) (every level)
 - [Inline asm rejects upper-case mnemonics (ADD, IT HI, ADDHI): known instruction expected](asm-uppercase-mnemonic-rejected.md) (every level)
 - [goto to a grandparent's __label__ from a doubly nested function is rejected: "label used but not defined"](nested-goto-from-depth2-nested-fn-label-undefined.md) (every level)
 - [__builtin_prefetch of a stack-passed pointer parameter is refused at -O0 (MACH_OP_PARAM_STACK has no case)](prefetch-stack-param-unsupported-operand.md) (-O0 only)

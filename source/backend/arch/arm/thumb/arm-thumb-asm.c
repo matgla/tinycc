@@ -4984,6 +4984,28 @@ static thumb_opcode thumb_movt_opcode(TCCState *s1, int token)
   return th_movt(ops[0].reg, ops[1].e.v);
 }
 
+/* Exact special-register names and their SYSm values.  The PSR entries
+ * (psr != 0) may also be followed by a field suffix: _nzcvq, _nzcvqg or
+ * _g.  Matching is whole-name: a name merely containing a register name
+ * (mspx, foo_control_bar, xpsr_junk) is not that register. */
+typedef struct
+{
+  const char *name;
+  uint32_t sysm;
+  int psr;
+} special_register_entry;
+
+static const special_register_entry special_registers[] = {
+    {"apsr", 0x00, 1},       {"iapsr", 0x01, 1},     {"eapsr", 0x02, 1},
+    {"xpsr", 0x03, 1},       {"ipsr", 0x05, 1},      {"iepsr", 0x07, 1},
+    {"epsr", 0x06, 1},       {"msp", 0x08, 0},       {"psp", 0x09, 0},
+    {"msplim", 0x0a, 0},     {"psplim", 0x0b, 0},    {"primask", 0x10, 0},
+    {"basepri", 0x11, 0},    {"basepri_max", 0x12, 0}, {"faultmask", 0x13, 0},
+    {"control", 0x14, 0},    {"msp_ns", 0x88, 0},    {"psp_ns", 0x89, 0},
+    {"msplim_ns", 0x8a, 0},  {"psplim_ns", 0x8b, 0}, {"primask_ns", 0x90, 0},
+    {"basepri_ns", 0x91, 0}, {"faultmask_ns", 0x93, 0},
+    {"control_ns", 0x94, 0}, {"sp_ns", 0x98, 0},     {NULL, 0, 0}};
+
 uint32_t thumb_parse_special_register(int token)
 {
   char buffer[64] = {0};
@@ -4993,105 +5015,21 @@ uint32_t thumb_parse_special_register(int token)
   {
     buffer[i] = tolower(regstr[i]);
   }
-  if (strstr(buffer, "iapsr") != NULL)
+  for (const special_register_entry *entry = special_registers; entry->name != NULL; entry++)
   {
-    return 0x01;
-  }
-  else if (strstr(buffer, "eapsr") != NULL)
-  {
-    return 0x02;
-  }
-  else if (strstr(buffer, "xpsr") != NULL)
-  {
-    return 0x03;
-  }
-  else if (strstr(buffer, "ipsr") != NULL)
-  {
-    return 0x05;
-  }
-  else if (strstr(buffer, "iepsr") != NULL)
-  {
-    return 0x07;
-  }
-  else if (strstr(buffer, "epsr") != NULL)
-  {
-    return 0x06;
-  }
-  else if (strstr(buffer, "apsr") != NULL)
-  {
-    return 0x00;
-  }
-  else if (strstr(buffer, "msplim_ns") != NULL)
-  {
-    return 0x8a;
-  }
-  else if (strstr(buffer, "psplim_ns") != NULL)
-  {
-    return 0x8b;
-  }
-  else if (strstr(buffer, "msplim") != NULL)
-  {
-    return 0x0a;
-  }
-  else if (strstr(buffer, "psplim") != NULL)
-  {
-    return 0x0b;
-  }
-  else if (strstr(buffer, "msp_ns") != NULL)
-  {
-    return 0x88;
-  }
-  else if (strstr(buffer, "psp_ns") != NULL)
-  {
-    return 0x89;
-  }
-  else if (strstr(buffer, "msp") != NULL)
-  {
-    return 0x08;
-  }
-  else if (strstr(buffer, "psp") != NULL)
-  {
-    return 0x09;
-  }
-  else if (strstr(buffer, "primask_ns") != NULL)
-  {
-    return 0x90;
-  }
-  else if (strstr(buffer, "basepri_ns") != NULL)
-  {
-    return 0x91;
-  }
-  else if (strstr(buffer, "faultmask_ns") != NULL)
-  {
-    return 0x93;
-  }
-  else if (strstr(buffer, "control_ns") != NULL)
-  {
-    return 0x94;
-  }
-  else if (strstr(buffer, "sp_ns") != NULL)
-  {
-    return 0x98;
-  }
-  else if (strstr(buffer, "primask") != NULL)
-  {
-    return 0x10;
-  }
-  else if (strstr(buffer, "basepri_max") != NULL)
-  {
-    return 0x12;
-  }
-  else if (strstr(buffer, "basepri") != NULL)
-  {
-    return 0x11;
-  }
-  else if (strstr(buffer, "faultmask") != NULL)
-  {
-    return 0x13;
-  }
-  else if (strstr(buffer, "control") != NULL)
-  {
-    return 0x14;
+    size_t namelen = strlen(entry->name);
+    if (strcmp(buffer, entry->name) == 0)
+    {
+      return entry->sysm;
+    }
+    if (entry->psr && strlen(buffer) > namelen && strncmp(buffer, entry->name, namelen) == 0)
+    {
+      const char *suffix = buffer + namelen;
+      if (strcmp(suffix, "_nzcvq") == 0 || strcmp(suffix, "_nzcvqg") == 0 || strcmp(suffix, "_g") == 0)
+      {
+        return entry->sysm;
+      }
+    }
   }
   return 0xff;
 }
@@ -5127,6 +5065,10 @@ static thumb_opcode thumb_mrs_opcode(TCCState *s1, int token)
   parse_operand(s1, &op);
   skip(',');
   specreg = thumb_parse_special_register(tok);
+  if (specreg == 0xff)
+  {
+    tcc_error("unknown special register '%s'", get_tok_str(tok, NULL));
+  }
   next();
 
   return th_mrs(op.reg, specreg);
@@ -5138,6 +5080,10 @@ static thumb_opcode thumb_msr_opcode(TCCState *s1, int token)
   uint32_t specreg = 0;
   uint32_t mask = 0;
   specreg = thumb_parse_special_register(tok);
+  if (specreg == 0xff)
+  {
+    tcc_error("unknown special register '%s'", get_tok_str(tok, NULL));
+  }
   mask = thumb_parse_special_register_mask(tok);
   next();
   skip(',');
