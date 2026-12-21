@@ -49,22 +49,27 @@ struct chk_desc
   int n_drop;
   int has_varargs;
   int returns_ptr;
+  /* Parameter types of the fixed arguments (prefix, then dropped), in
+   * order, for a direct __builtin___*_chk call: p void *, P const void *,
+   * s char *, S const char *, i int, z size_t.  The callee is pushed
+   * unprototyped, so these must be cast to before the argument is saved. */
+  const char *fixed_types;
 };
 static const struct chk_desc chk_table[] = {
-    {TOK_builtin___memcpy_chk, "memcpy", "__memcpy_chk", 3, 1, 0, 2},
-    {TOK_builtin___memmove_chk, "memmove", "__memmove_chk", 3, 1, 0, 2},
-    {TOK_builtin___memset_chk, "memset", "__memset_chk", 3, 1, 0, 2},
-    {TOK_builtin___mempcpy_chk, "mempcpy", "__mempcpy_chk", 3, 1, 0, 2},
-    {TOK_builtin___strcpy_chk, "__tcc_strcpy", "__tcc_strcpy_chk", 2, 1, 0, 1},
-    {TOK_builtin___stpcpy_chk, "__tcc_stpcpy", "__tcc_stpcpy_chk", 2, 1, 0, 1},
-    {TOK_builtin___strcat_chk, "__tcc_strcat", "__tcc_strcat_chk", 2, 1, 0, 1},
-    {TOK_builtin___strncpy_chk, "__tcc_strncpy", "__tcc_strncpy_chk", 3, 1, 0, 1},
-    {TOK_builtin___stpncpy_chk, "__tcc_stpncpy", "__tcc_stpncpy_chk", 3, 1, 0, 1},
-    {TOK_builtin___strncat_chk, "__tcc_strncat", "__tcc_strncat_chk", 3, 1, 0, 1},
-    {TOK_builtin___sprintf_chk, "sprintf", "__sprintf_chk", 1, 2, 1, 0},
-    {TOK_builtin___snprintf_chk, "snprintf", "__snprintf_chk", 2, 2, 1, 0},
-    {TOK_builtin___vsprintf_chk, "vsprintf", "__vsprintf_chk", 1, 2, 1, 0},
-    {TOK_builtin___vsnprintf_chk, "vsnprintf", "__vsnprintf_chk", 2, 2, 1, 0},
+    {TOK_builtin___memcpy_chk, "memcpy", "__memcpy_chk", 3, 1, 0, 2, "pPzz"},
+    {TOK_builtin___memmove_chk, "memmove", "__memmove_chk", 3, 1, 0, 2, "pPzz"},
+    {TOK_builtin___memset_chk, "memset", "__memset_chk", 3, 1, 0, 2, "pizz"},
+    {TOK_builtin___mempcpy_chk, "mempcpy", "__mempcpy_chk", 3, 1, 0, 2, "pPzz"},
+    {TOK_builtin___strcpy_chk, "__tcc_strcpy", "__tcc_strcpy_chk", 2, 1, 0, 1, "sSz"},
+    {TOK_builtin___stpcpy_chk, "__tcc_stpcpy", "__tcc_stpcpy_chk", 2, 1, 0, 1, "sSz"},
+    {TOK_builtin___strcat_chk, "__tcc_strcat", "__tcc_strcat_chk", 2, 1, 0, 1, "sSz"},
+    {TOK_builtin___strncpy_chk, "__tcc_strncpy", "__tcc_strncpy_chk", 3, 1, 0, 1, "sSzz"},
+    {TOK_builtin___stpncpy_chk, "__tcc_stpncpy", "__tcc_stpncpy_chk", 3, 1, 0, 1, "sSzz"},
+    {TOK_builtin___strncat_chk, "__tcc_strncat", "__tcc_strncat_chk", 3, 1, 0, 1, "sSzz"},
+    {TOK_builtin___sprintf_chk, "sprintf", "__sprintf_chk", 1, 2, 1, 0, "siz"},
+    {TOK_builtin___snprintf_chk, "snprintf", "__snprintf_chk", 2, 2, 1, 0, "sziz"},
+    {TOK_builtin___vsprintf_chk, "vsprintf", "__vsprintf_chk", 1, 2, 1, 0, "siz"},
+    {TOK_builtin___vsnprintf_chk, "vsnprintf", "__vsnprintf_chk", 2, 2, 1, 0, "sziz"},
 };
 
 static CType chk_result_type(const struct chk_desc *desc)
@@ -89,13 +94,55 @@ static const struct chk_desc *chk_desc_of(int t)
  * own arguments, converted to its parameters; the flag and the size are not
  * written -- the size is the destination's object (closest member, as
  * glibc's level 2), worked out while that argument is parsed. */
+/* The parameter type a fixed_types code names. */
+static CType chk_param_type(char code)
+{
+  CType t;
+  t.ref = NULL;
+  switch (code)
+  {
+  case 'p':
+    t.t = VT_VOID;
+    mk_pointer(&t);
+    break;
+  case 'P':
+    t.t = VT_VOID | VT_CONSTANT;
+    mk_pointer(&t);
+    break;
+  case 's':
+    t = char_type;
+    mk_pointer(&t);
+    break;
+  case 'S':
+    t = char_type;
+    t.t |= VT_CONSTANT;
+    mk_pointer(&t);
+    break;
+  case 'i':
+    t.t = VT_INT;
+    break;
+  default: /* 'z' */
+    t.t = VT_SIZE_T;
+    break;
+  }
+  return t;
+}
+
 /* vtop: the argument for parameter *SA of the function type FTYPE (an
    implicit call: as the plain call converts it, -Wnonnull and all), or of a
-   builtin (NULL: its own type) */
-static void chk_arg_conv(Sym *ftype, Sym **sa, int is_vararg)
+   builtin (NULL: FIXED_IDX indexes DESC->fixed_types for a fixed prefix /
+   dropped argument, -1 for a vararg, which gets default promotions) */
+static void chk_arg_conv(const struct chk_desc *desc, Sym *ftype, Sym **sa,
+                         int is_vararg, int fixed_idx)
 {
   if (!ftype)
   {
+    if (fixed_idx >= 0)
+    {
+      CType pt = chk_param_type(desc->fixed_types[fixed_idx]);
+      gen_assign_cast(&pt);
+      return;
+    }
     convert_parameter_type(&vtop->type);
     if (is_vararg)
       gfunc_param_typed(func_old_type.ref, NULL, NULL);
@@ -153,6 +200,11 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
    * Layout: prefix_args..., [varargs...] (dropped args stored separately) */
   int all_args_cap = 32;
   SValue *all_args = tcc_malloc(all_args_cap * sizeof(SValue));
+  /* Prefix arguments as written, before conversion to the parameter types:
+   * a narrowing conversion (a long long length to size_t) materialises a
+   * shift sequence and loses the per-Sym conservative-max / string facts
+   * the decision below reads. */
+  SValue *pre_args = tcc_malloc(all_args_cap * sizeof(SValue));
   int total_args = 0;
 
   /* Parse prefix args */
@@ -174,7 +226,8 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
       objsize_call_arg(oc, i);
     if (!NOEVAL_WANTED)
       tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-    chk_arg_conv(ftype, &sa, 0);
+    pre_args[i] = *vtop;
+    chk_arg_conv(desc, ftype, &sa, 0, i);
     if (!NOEVAL_WANTED)
       tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
     chk_save_call_arg(&all_args, &all_args_cap, &total_args);
@@ -198,7 +251,9 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
   {
     skip(',');
     expr_eq();
-    convert_parameter_type(&vtop->type);
+    if (!NOEVAL_WANTED)
+      tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
+    chk_arg_conv(desc, NULL, NULL, 0, desc->n_prefix + i);
     if (!NOEVAL_WANTED)
       tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
     dropped_args[i] = *vtop;
@@ -223,7 +278,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
         objsize_call_arg(oc, total_args);
       if (!NOEVAL_WANTED)
         tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-      chk_arg_conv(ftype, &sa, 1);
+      chk_arg_conv(desc, ftype, &sa, 1, -1);
       if (!NOEVAL_WANTED)
         tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
       chk_save_call_arg(&all_args, &all_args_cap, &total_args);
@@ -238,6 +293,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
   {
     /* In sizeof/typeof/nocode context, just push a dummy result */
     tcc_free(all_args);
+    tcc_free(pre_args);
     vpushi(0);
     vtop->type = chk_result_type(desc);
     pending_call_temp_slots = saved_pending;
@@ -266,12 +322,12 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
     if (!desc->has_varargs && desc->n_prefix >= 3)
     {
       /* Simple builtins with explicit length: n is last prefix arg */
-      SValue *n_sv = &all_args[desc->n_prefix - 1];
+      SValue *n_sv = &pre_args[desc->n_prefix - 1];
       unsigned long long src_bytes;
       int n_is_const = ((n_sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST);
 
       if (desc->tok == TOK_builtin___strncat_chk &&
-          ((svalue_get_conservative_string_bytes_u64(&all_args[1], &src_bytes) && src_bytes == 1) ||
+          ((svalue_get_conservative_string_bytes_u64(&pre_args[1], &src_bytes) && src_bytes == 1) ||
            (n_is_const && (addr_t)n_sv->c.i == 0)))
       {
         use_chk = 0;
@@ -309,20 +365,20 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
       {
       case TOK_builtin___strcpy_chk:
       case TOK_builtin___stpcpy_chk:
-        if (svalue_get_conservative_string_bytes_u64(&all_args[1], &src_bytes) &&
+        if (svalue_get_conservative_string_bytes_u64(&pre_args[1], &src_bytes) &&
             src_bytes <= (unsigned long long)objsize)
           use_chk = 0;
         else
         {
           int sl;
           use_chk = 1;
-          if (try_get_constant_string(&all_args[1], &sl))
+          if (try_get_constant_string(&pre_args[1], &sl))
             objsize_chk_overflow(oc, chk_base_name(desc->base_func), (unsigned long long)sl + 1, objsize);
         }
         break;
 
       case TOK_builtin___strcat_chk:
-        if (svalue_get_conservative_string_bytes_u64(&all_args[1], &src_bytes) && src_bytes == 1)
+        if (svalue_get_conservative_string_bytes_u64(&pre_args[1], &src_bytes) && src_bytes == 1)
           use_chk = 0;
         else
           use_chk = 1;
@@ -337,7 +393,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
     {
       if (desc->tok == TOK_builtin___snprintf_chk || desc->tok == TOK_builtin___vsnprintf_chk)
       {
-        SValue *len_sv = &all_args[1];
+        SValue *len_sv = &pre_args[1];
         unsigned long long len_max;
         int len_is_const = ((len_sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST);
 
@@ -382,7 +438,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
     use_chk = 1;
     if ((desc->tok == TOK_builtin___strcat_chk || desc->tok == TOK_builtin___strncat_chk) &&
         !desc->has_varargs && desc->n_prefix >= 2 &&
-        svalue_get_conservative_string_bytes_u64(&all_args[1], &src_bytes) && src_bytes == 1)
+        svalue_get_conservative_string_bytes_u64(&pre_args[1], &src_bytes) && src_bytes == 1)
       use_chk = 0;
   }
 
@@ -475,6 +531,7 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
   vtop->vr = dest.vr;
   vtop->r = REG_IRET;
   tcc_free(all_args);
+  tcc_free(pre_args);
   pending_call_temp_slots = saved_pending;
   if (oc) /* the result is the statement's, dropped at the ';' */
     objsize_call_end(oc, tok == ';' && discarded_call_vtop != NULL && vtop - 1 == discarded_call_vtop);

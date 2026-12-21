@@ -2812,6 +2812,7 @@ TEST_FILES = [
     ("1072_const_string_fold_user_posix_names.c", 0),
     ("1087_dead_vla_int_from_vla_addr.c", 0),
     ("1088_packed_enum_attribute.c", 0),
+    ("1089_chk_builtin_fixed_args.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
