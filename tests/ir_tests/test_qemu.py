@@ -2899,6 +2899,7 @@ TEST_FILES = [
     ("1103_aapcs_member_alignment.c", 0),
     ("1104_aapcs_va_arg_member_alignment.c", 0),
     ("1147_aapcs_va_arg_bitfield_alignment.c", 0),
+    ("1114_asm_popsection_without_pushsection.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

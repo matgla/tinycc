@@ -1050,8 +1050,12 @@ static void push_section(TCCState *s1, const char *name)
 static void pop_section(TCCState *s1)
 {
   PushedSection *p = pushed_sections;
-  if (!p)
-    tcc_error(".popsection without .pushsection");
+  if (!p) {
+    /* GNU as warns and keeps assembling in the current section; a stray
+       .popsection must not abort the unit (only -w silences it). */
+    tcc_warning(".popsection without .pushsection");
+    return;
+  }
   pushed_sections = p->next;
   /* Restore the section the latest .pushsection saved, and the .previous
      target saved with it: a .previous after the pop returns to the section

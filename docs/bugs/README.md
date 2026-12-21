@@ -295,7 +295,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wlifetime: &s.q given to an owned out-parameter writes every owned item of s: false leak of s.p](lifetime-out-param-member-address-writes-every-item.md) (every level)
 - [-Wlifetime: &y given to an inlined callee's owned out-parameter is a false 'address goes where it may be written' error at -O1 up](lifetime-inlined-out-param-address-untracked.md) (-O1 up)
 - [-Wtainted-format misses a format copied by strcpy/strncpy/stpcpy/strncat/memmove: the call is redirected to a __tcc_* helper and the copy row is lost](taint-copy-lost-on-tcc-string-helper-redirect.md) (every level)
-- [`.popsection` with no `.pushsection` open is a hard error; GNU as warns and assembles on](asm-popsection-without-pushsection-is-a-hard-error.md) (every level (assembler))
 - [yasc error.NAME of a parenthesized number macro is rejected ('error name expected') in a replayed function body](yasc-error-name-parenthesized-macro-rejected-in-saved-body.md) (-O1 up (and -O0 in a static inline body))
 - [ts_type truncates a function type at 255 characters, so distinct pointer types share a -Wtainted-format shape (false warning)](typesig-shape-truncated.md) (every level (-O0 too))
 - [-fsanitize=bounds: array parameters of one typedef share a bound, so ai is checked against b's start (false trap)](ubsan-param-bound-shared-typedef-ref.md) (every level)
