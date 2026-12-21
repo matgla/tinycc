@@ -168,10 +168,8 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       /* Stack: vtop[-2]=fn, vtop[-1]=args, vtop[0]=size */
       vpop(); /* pop size (stack copy not needed for register-only args) */
 
-      /* Allocate 8 bytes for return value block (r0 + r1; rax on LP64) */
       loc = (loc - 8) & (PTR_SIZE == 8 ? ~7 : ~3);
       int retval_slot = loc;
-      /* the result is a register's worth: a pointer or long on LP64 */
       const int ret_bt = PTR_SIZE == 8 ? VT_LLONG : VT_INT;
 
       /* Emit BUILTIN_APPLY: dest = temp vreg (call result r0),
@@ -219,12 +217,50 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
     parse_builtin_params(0, "e");
     if (tcc_state->ir)
     {
-      /* vtop = result (void* to return value block) */
-      /* Cast to int* (long long* on LP64: the saved rax), dereference, and
-       * return the value */
-      vtop->type.t = PTR_SIZE == 8 ? VT_LLONG : VT_INT;
+#ifdef TCC_TARGET_ARM
+      if (tcc_is_64bit_type(func_vt.t))
+      {
+        /* Widen only when needed, before optimization, so unused applies stay 32-bit. */
+        TCCIRState *ir = tcc_state->ir;
+        for (int i = 0; i + 1 < ir->next_instruction_index; ++i)
+        {
+          IRQuadCompact *apply = &ir->compact_instructions[i];
+          IRQuadCompact *store = &ir->compact_instructions[i + 1];
+          if (apply->op != TCCIR_OP_BUILTIN_APPLY || store->op != TCCIR_OP_STORE)
+            continue;
+          IROperand *apply_dest = &ir->iroperand_pool[apply->operand_base];
+          if (apply_dest->tag != IROP_TAG_VREG)
+            continue;
+          int vr = irop_get_vreg(*apply_dest);
+          int btype = (func_vt.t & VT_BTYPE) == VT_LLONG ? IROP_BTYPE_INT64 : IROP_BTYPE_FLOAT64;
+          if (btype == IROP_BTYPE_INT64)
+            tcc_ir_set_llong_type(ir, vr);
+          else
+            tcc_ir_set_float_type(ir, vr, 1, 1);
+          apply_dest->btype = btype;
+          ir->iroperand_pool[store->operand_base].btype = btype;
+          ir->iroperand_pool[store->operand_base + 1].btype = btype;
+        }
+        vtop->type = func_vt;
+      }
+      else
+#endif
+        vtop->type.t = PTR_SIZE == 8 ? VT_LLONG : VT_INT;
       mk_pointer(&vtop->type);
       indir();
+#ifdef TCC_TARGET_ARM
+      if (tcc_is_64bit_type(func_vt.t) && (vtop->r & VT_LVAL))
+      {
+        SValue loaded;
+        svalue_init(&loaded);
+        loaded.type = vtop->type;
+        loaded.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+        loaded.r = 0;
+        tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, vtop, NULL, &loaded);
+        vtop->vr = loaded.vr;
+        vtop->r = 0;
+      }
+#endif
       gen_return_value_now();
       vpop();
     }

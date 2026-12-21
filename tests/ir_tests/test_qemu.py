@@ -2826,6 +2826,7 @@ TEST_FILES = [
     ("1098_complex_narrow_int_arith.c", 0),
     ("1099_complex_llong_const_binary.c", 0),
     ("1100_complex_select_stores.c", 0),
+    ("1101_builtin_return_result_registers.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3449,6 +3450,7 @@ HARD_FLOAT_TEST_FILES = [
     ("fp_hard_vfp_no_backfill_exec.c", 1),
     ("bug_hardfloat_call_arg_float_staged.c", 0),
     ("1036_apply_args_hard_float.c", 0),
+    ("1101_builtin_return_result_registers.c", 0),
     ("1037_abi_arg_align256.c", 0),
     ("1000_atomic_aggregate_store_operand.c", 0),
     ("1000_attribute_empty_list_entry.c", 0),

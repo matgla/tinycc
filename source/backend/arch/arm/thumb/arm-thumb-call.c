@@ -5727,14 +5727,8 @@ ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand
    * This clobbers LR and r0-r3 (caller-saved). */
   ot_check(th_blx_reg(R_IP));
 
-  /* Step 5: Move return value (r0) to dest register. */
-  int dest_reg = mach_get_dest_reg(&ctx, &dest, 0);
-  if (dest_reg != R0)
-  {
-    ot_check_mov_reg(dest_reg, R0, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
-  }
-
-  mach_writeback_dest(&dest, dest_reg);
+  /* Step 5: Preserve the AAPCS result registers, including hard-float d0. */
+  handle_return_value_mop(&dest, 0, 0);
   mach_release_all(&ctx);
 }
 

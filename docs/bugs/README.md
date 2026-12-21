@@ -125,7 +125,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A constant real * _Complex with an infinite part folds to NaN (run time gives the right value)](const-real-times-complex-folds-to-nan.md) (every level)
 - [ssa:fold fold_rev64 zero-extends a negative IMM32 operand of REV64](fold-rev64-imm32-zero-extended.md) (-O1 up)
 - [Leaving a nested VLA scope also frees an alloca block made in the enclosing VLA scope](vla-scope-exit-frees-alloca.md) (every level)
-- [__builtin_apply / __builtin_return keep only r0 of the result: double and long long results are lost](builtin-return-only-int-register.md) (every level)
 - [__builtin_apply ignores its size argument and forwards no stack arguments](builtin-apply-drops-stack-args.md) (every level)
 - [strcpy from a static const char array becomes an LDM block copy from an unaligned symbol and faults](strcpy-block-copy-unaligned-source-symbol.md) (-O1 up)
 - [frame_undef drops the store of an unwritten narrow load into a wider destination, leaving a value outside the narrow type's range](undef-narrow-load-widened-store.md) (-O1 up)
