@@ -5676,7 +5676,12 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long
         cstr_u8cat(outstr, n);
         continue;
       case 'a':
-        c = '\a';
+        /* GAS assembler strings have no \a (bell): an unrecognised escape
+         * drops its backslash, so \a is the letter 'a' there.  A default
+         * value inserted into a string by a macro expansion (`b=\a`) reaches
+         * this parser as that text, and must give 'a' as GNU as does. */
+        if (!(parse_flags & PARSE_FLAG_ASM_FILE))
+          c = '\a';
         break;
       case 'b':
         c = '\b';
@@ -5697,6 +5702,10 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long
         c = '\v';
         break;
       case 'e':
+        /* likewise \e (ESC) is a C extension only: in an assembler string
+         * the backslash is dropped and 'e' stands for itself */
+        if (parse_flags & PARSE_FLAG_ASM_FILE)
+          break;
         if (!gnu_ext)
           goto invalid_escape;
         c = 27;

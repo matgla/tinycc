@@ -1683,6 +1683,15 @@ static void asm_parse_directive(TCCState *s1, int global)
     m = tcc_mallocz(sizeof(AsmMacro));
     m->name = macro_name;
     m->nb_args = 0;
+    /* Accept strays for the whole parameter list, as the body is collected:
+     * a default may be written `\a`, and the lexer peeks at the character
+     * after `=` (and after an argument name) while reading that token, so
+     * the flag must already be set before the first argument is read.  A
+     * default's backslash is stored with the following token, as in a body,
+     * so the call's substitution inserts the default's text literally, as
+     * GNU as does, instead of refusing the definition. */
+    int saved_parse_flags = parse_flags;
+    parse_flags |= PARSE_FLAG_ACCEPT_STRAYS;
     next();
     /* parse optional arguments */
     while (tok != TOK_LINEFEED && tok != ';' && tok != CH_EOF)
@@ -1731,6 +1740,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       if (tok == ',')
         next();
     }
+    parse_flags = saved_parse_flags;
     /* collect macro body until the .endm that matches this .macro */
     m->body = tok_str_alloc();
     {
