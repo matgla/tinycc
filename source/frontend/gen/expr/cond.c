@@ -158,6 +158,27 @@ static int cond_owned_result(const SValue *sv)
   return (type_yasc((CType *)&sv->type) & YASC_OWNED) && !(sv->r & VT_LVAL) && !yasc_cond_borrowed(sv);
 }
 
+/* Store the complex constant on vtop into a fresh temp local and leave
+   that local as the (lvalue) vtop, so the address-select path below can
+   take its address.  vstore() unpacks a complex constant component-wise. */
+static void cond_complex_const_to_temp(CType *type)
+{
+  int sz, al, vr, loc;
+  sz = type_size(type, &al);
+  loc = get_temp_local_var(sz, al > 8 ? 8 : al, &vr);
+  SValue dst;
+  svalue_init(&dst);
+  dst.type = *type;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = vr;
+  dst.c.i = loc;
+  vpushv(&dst);
+  vswap();
+  vstore();
+  vpop();
+  vpushv(&dst);
+}
+
 /* Ternary conditional (?:) handler - extracted from expr_cond() to reduce
    stack frame size on the recursive path. Called after '?' has been seen
    and next() consumed it. */
@@ -272,7 +293,21 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     If the condition is statically false (c == 0), the expression reduces to
     the selected operand and is already a proper lvalue, so skip this
     transformation (otherwise we'd call indir() on a non-pointer). */
-  islv = (c != 0) && (vtop->r & VT_LVAL) && (sv.r & VT_LVAL) && VT_STRUCT == (type.t & VT_BTYPE);
+  /* Integer complex operands take the same address-select path: gv(RC_INT)
+   * below loads only the first word, so a value-select would drop the
+   * imaginary part before gen_complex_int_cmp (or any other consumer) sees
+   * it.  Floating complex keeps the value path (its own reports).  A
+   * constant integer-complex arm has no address yet; it is materialized
+   * to a temp local in the per-arm handling below. */
+  {
+    int cplx_int = (type.t & VT_COMPLEX) && !is_float(type.t);
+    int false_sel = (vtop->r & VT_LVAL) ||
+                    (cplx_int && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST);
+    int true_sel = (sv.r & VT_LVAL) ||
+                   (cplx_int && (sv.r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST);
+    islv = (c != 0) && false_sel && true_sel &&
+           (VT_STRUCT == (type.t & VT_BTYPE) || cplx_int);
+  }
 
   if (c != 0)
   {
@@ -297,6 +332,9 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     gen_cast(&type);
     if (islv)
     {
+      if ((type.t & VT_COMPLEX) && !is_float(type.t) &&
+          (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+        cond_complex_const_to_temp(&type);
       mk_pointer(&vtop->type);
       gaddrof();
     }
@@ -355,6 +393,9 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     gen_cast(&type);
     if (islv)
     {
+      if ((type.t & VT_COMPLEX) && !is_float(type.t) &&
+          (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+        cond_complex_const_to_temp(&type);
       mk_pointer(&vtop->type);
       gaddrof();
     }

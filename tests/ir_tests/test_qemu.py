@@ -2817,6 +2817,7 @@ TEST_FILES = [
     ("1089_c23_gnu_attribute_applied.c", 0),
     ("1091_coalesce_split_text_func_align.c", 0),
     ("1092_complex_float_div_hard_divisor_in_r0.c", 0),
+    ("1093_complex_int_cmp_ternary.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

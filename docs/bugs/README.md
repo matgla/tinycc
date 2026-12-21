@@ -419,7 +419,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`*p = __builtin_setjmp(buf)`: the store after the resume label goes through a caller-saved register the longjmp clobbered](setjmp-store-through-pointer-dest-stale-base.md) (every level)
 - [`yasc_maybe` alone on a non-pointer struct member is reported as "yasc_view on '...', which is not a pointer"](yasc-maybe-on-non-pointer-member-warns-yasc-view.md) (every level (front end, diagnostic text))
 - [-ffortify: a sprintf declared with an asm label naming the program's own function is still replaced by the library check](fortify-implicit-sprintf-ignores-asm-label.md) (every level (-ffortify))
-- [`(s ? x : y) == z` on `_Complex int` uses the selected value as the address of its imaginary part](complex-int-cmp-ternary-operand.md) (-O0, -O1, -O2 (every level run))
 - [strlen of a frame buffer folds although a pointer to a higher element of the same array (buf+8) writes it](strlen-fold-ignores-frame-addr-above-range.md) (-O1 up)
 - [yasc default argument on a function returning a function pointer is refused (own_functype names the returned type's list)](yasc-default-arg-rejected-on-fn-returning-fnptr.md) (every level (compile error))
 - [ssa:diamond_store_fwd takes a STORE_INDEXED's access width from the base pointer, so a byte store answers a word load](dsf-indexed-store-width-from-pointer.md) (-O1 up)
