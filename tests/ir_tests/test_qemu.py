@@ -2866,6 +2866,7 @@ TEST_FILES = [
     ("1111_asm_nonglobal_label_extern.c", 0),
     ("1112_asm_output_narrow_lvalue.c", 0),
     ("1113_asm_input_bitfield_not_extracted.c", 0),
+    ("1000_asm_output_sso_big_endian.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
