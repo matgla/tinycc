@@ -3086,6 +3086,10 @@ TAGGED_TEST_FILES = [
     # ssat/usat saturation immediate, shift amount and SP/PC operands are range-checked
     # (asm-ssat-usat-operand-range-unchecked.md)
     "bug_asm_ssat_usat_invalid_operand_errors.c",
+    # data-processing register-only operands (immediates/VFP/SP/PC), bfc
+    # immediates and range, and mul/sdiv shifts are rejected, not mis-encoded
+    # (asm-data-processing-operand-kind-unchecked.md)
+    "bug_asm_data_processing_operand_kind_errors.c",
     # _Float16/__bf16 atomic fetch-op rejection and __builtin_expect lvalue rejection
     # (atomic-fetch-op-accepts-half-target.md, builtin-expect-arguments-not-converted-to-long.md)
     "bug_atomic_half_and_expect_lvalue_errors.c",

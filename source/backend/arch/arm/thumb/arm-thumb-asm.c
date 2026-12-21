@@ -2864,6 +2864,24 @@ static void thumb_adr_opcode(TCCState *s1, int token)
   return thumb_emit_opcode(th_adr_imm(op.reg, jump_addr, encoding));
 }
 
+/* Operand.kind checks for the register-only data-processing cases.  Reading
+ * `op.reg` for an immediate or a VFP register yields the low byte of the
+ * immediate's ExprValue (the union), so `sdiv r0, r1, #4` assembled as
+ * `sdiv r0, r1, r4`; GNU as rejects such operands.  SP/PC are not general
+ * registers for these instructions either. */
+static void dp_require_register(int token, Operand op)
+{
+  if (!thumb_operand_is_register(op.type))
+    tcc_error("%s: operand must be a register", get_tok_str(token, NULL));
+}
+
+static void dp_require_register_no_sp_pc(int token, Operand op)
+{
+  dp_require_register(token, op);
+  if (op.reg == R_SP || op.reg == R_PC)
+    tcc_error("%s: register operand must not be sp or pc", get_tok_str(token, NULL));
+}
+
 thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift shift, Operand *ops)
 {
   thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
@@ -2930,6 +2948,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_adds, true);
 
+    dp_require_register(token, ops[1]);
+
     if (thumb_operand_is_immediate(ops[2].type))
     {
       const uint32_t imm = (uint32_t)ops[2].e.v;
@@ -2962,6 +2982,9 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
         encoding = ENFORCE_ENCODING_32BIT;
       return th_add_reg(ops[0].reg, ops[1].reg, ops[2].reg, setflags, shift, encoding);
     }
+    /* Neither immediate nor register: do not fall through into bic, which
+     * would read ops[2] as a register of another operand kind. */
+    return (thumb_opcode){0, 0};
   }
   case TOK_ASM_bics:
   case TOK_ASM_bic:
@@ -2979,10 +3002,10 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   }
   case TOK_ASM_clz:
   {
-    if (!thumb_operand_is_register(ops[1].type) || !(thumb_operand_is_register(ops[0].type)))
-    {
-      expect("operands must be registers");
-    }
+    /* The instruction encodes ops[1] (Rd) and ops[2] (Rm); checking only
+     * ops[0] and ops[1] let `clz r0, #4` through as `clz r0, r4`. */
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_clz(ops[1].reg, ops[2].reg);
   }
   case TOK_ASM_cmp:
@@ -3002,6 +3025,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   {
     thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
 
+    dp_require_register(token, ops[1]);
+
     if (thumb_operand_is_immediate(ops[2].type))
     {
       /* cmn #V is cmp #-V. */
@@ -3020,6 +3045,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       }
       return th_cmn_reg(ops[1].reg, ops[2].reg, FLAGS_BEHAVIOUR_SET, shift, encoding);
     }
+    /* Neither immediate nor register: do not fall through into eor. */
+    return (thumb_opcode){0, 0};
   }
   case TOK_ASM_eors:
   case TOK_ASM_eor:
@@ -3135,9 +3162,15 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   }
   case TOK_ASM_bfc:
   {
-    if (!thumb_operand_is_immediate(ops[1].type) && !thumb_operand_is_immediate(ops[2].type))
+    /* Both immediates are required: with `&&` a single immediate was enough
+     * and the other operand was read as an immediate through the union. */
+    if (!thumb_operand_is_immediate(ops[1].type) || !thumb_operand_is_immediate(ops[2].type))
+      tcc_error("bfc: second and third operands must be immediates");
     {
-      expect("second/third operand must be an immediate");
+      const int64_t lsb = (int64_t)ops[1].e.v;
+      const int64_t width = (int64_t)ops[2].e.v;
+      if (lsb < 0 || lsb > 31 || width < 1 || width > 32 || lsb + width > 32)
+        tcc_error("bfc: bit-field out of range: lsb 0..31, width 1..32, lsb + width <= 32");
     }
     return th_bfc(ops[0].reg, ops[1].e.v, ops[2].e.v);
   }
@@ -3145,6 +3178,11 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   case TOK_ASM_mul:
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_muls, false);
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
+    if (shift.type != THUMB_SHIFT_NONE)
+      tcc_error("%s: takes no shift operand", get_tok_str(token, NULL));
     uint32_t rm = ops[2].reg;
     uint32_t rn = ops[1].reg;
     if (ops[0].reg == ops[1].reg)
@@ -3155,14 +3193,27 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
     return th_mul(ops[0].reg, rn, rm, setflags, encoding);
   }
   case TOK_ASM_sdiv:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
+    if (shift.type != THUMB_SHIFT_NONE)
+      tcc_error("%s: takes no shift operand", get_tok_str(token, NULL));
     return th_sdiv(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_rbit:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_rbit(ops[1].reg, ops[2].reg);
   case TOK_ASM_rev:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_rev(ops[1].reg, ops[2].reg, encoding);
   case TOK_ASM_rev16:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_rev16(ops[1].reg, ops[2].reg, encoding);
   case TOK_ASM_revsh:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_revsh(ops[1].reg, ops[2].reg, encoding);
   case TOK_ASM_sbcs:
   case TOK_ASM_sbc:
@@ -3183,6 +3234,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   case TOK_ASM_subw:
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_subs, true);
+
+    dp_require_register(token, ops[1]);
 
     if (thumb_operand_is_immediate(ops[2].type))
     {
@@ -3220,10 +3273,17 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
         encoding = ENFORCE_ENCODING_32BIT;
       return th_sub_reg(ops[0].reg, ops[1].reg, ops[2].reg, setflags, shift, encoding);
     }
+    /* Neither immediate nor register: do not fall through into sxtb, which
+     * would encode ops[1]/ops[2] as a sign-extension. */
+    return (thumb_opcode){0, 0};
   }
   case TOK_ASM_sxtb:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_sxtb(ops[1].reg, ops[2].reg, shift, encoding);
   case TOK_ASM_sxth:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_sxth(ops[1].reg, ops[2].reg, shift, encoding);
   case TOK_ASM_teq:
     if (thumb_operand_is_register(ops[2].type))
@@ -3234,16 +3294,34 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       return th_tst_reg(ops[1].reg, ops[2].reg, FLAGS_BEHAVIOUR_SET, shift, encoding);
     return th_tst_imm(ops[1].reg, ops[2].e.v, FLAGS_BEHAVIOUR_SET, encoding);
   case TOK_ASM_udiv:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
+    if (shift.type != THUMB_SHIFT_NONE)
+      tcc_error("%s: takes no shift operand", get_tok_str(token, NULL));
     return th_udiv(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_uadd8:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_uadd8(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_usub8:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_usub8(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_sel:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_sel(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_uxtb:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_uxtb(ops[1].reg, ops[2].reg, shift, encoding);
   case TOK_ASM_uxth:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_uxth(ops[1].reg, ops[2].reg, shift, encoding);
   }
   return (thumb_opcode){0, 0};

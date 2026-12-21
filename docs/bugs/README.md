@@ -501,7 +501,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wlifetime: a return on one path hides a global view of a pointer freed on another](view-escape-move-on-one-path-hides-stored-view.md) (every level)
 - [-Wlifetime view escape: past 30 owned variables, 27 parameters, 16 member entries or 8 copy rounds the check stops silently](view-escape-limits-silent.md) (every level)
 - [-Wlifetime: a view copied to a variable whose address is taken is not followed, and not said](view-escape-address-taken-copy-not-followed.md) (every level)
-- [Inline asm data-processing ops accept wrong operand kinds (`sdiv r0, r0, #3` divides by r3, `sub r0, r1, s0` becomes `sxtb`)](asm-data-processing-operand-kind-unchecked.md) (every level)
 - [-Wlifetime: &x of an `= undefined` variable given to an inlined callee's in/inout parameter is not reported at -O1 up](yasc-undefined-address-to-inlined-in-param-not-reported.md) (-O1 up)
 - [ssa:sccp takes a store through a pointer variable as a write of the variable: `*p = 0; if (p == 0)` is folded to true](sccp-cmp-takes-store-through-var-pointer-as-var-write.md) (-O1 up)
 - [Sections `data` and `.data` (or `mytab` and `.mytab`) in one link fail with "'__start_data' defined twice"](start-stop-dot-section-defined-twice.md) (every level)
