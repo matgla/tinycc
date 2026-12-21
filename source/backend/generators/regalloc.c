@@ -1177,6 +1177,11 @@ static void finalize_nested_functions(TCCIRState *ir, Sym *sym)
     uint8_t saved_need_fp = tcc_state->need_frame_pointer;
     uint8_t saved_force_fp = tcc_state->force_frame_pointer;
     uint8_t saved_force_lr = tcc_state->force_lr_save;
+    /* gen_function zeroes these for each nested function; the parent's
+     * prologue and __builtin_apply_args still need them afterwards. */
+    uint8_t saved_func_save_apply_args = tcc_state->func_save_apply_args;
+    int saved_apply_args_offset = tcc_state->apply_args_offset;
+    uint8_t saved_func_dynamic_sp = tcc_state->func_dynamic_sp;
     int can_omit_fp = (tcc_state->nb_nested_funcs > 0);
     for (int i = 0; i < tcc_state->nb_nested_funcs && can_omit_fp; i++) {
       NestedFunc *nf = tcc_state->nested_funcs[i];
@@ -1197,6 +1202,9 @@ static void finalize_nested_functions(TCCIRState *ir, Sym *sym)
     compile_nested_functions(sym);
     tcc_state->force_frame_pointer = saved_force_fp;
     tcc_state->force_lr_save = saved_force_lr;
+    tcc_state->func_save_apply_args = saved_func_save_apply_args;
+    tcc_state->apply_args_offset = saved_apply_args_offset;
+    tcc_state->func_dynamic_sp = saved_func_dynamic_sp;
     tcc_state->need_frame_pointer = needs_fp_for_nested ? tcc_state->need_frame_pointer : saved_need_fp;
     if (chain_needs_fp)
       tcc_state->need_frame_pointer = 1;

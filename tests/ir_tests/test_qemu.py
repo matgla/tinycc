@@ -2856,6 +2856,7 @@ TEST_FILES = [
     ("1127_cond_complex_conditional_repro.c", 0),
     ("1128_const_init_self_initializer_addrof.c", 0),
     ("1103_alignof_typedef_aligned.c", 0),
+    ("1104_apply_args_lost_nested_function.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
