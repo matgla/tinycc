@@ -1005,6 +1005,8 @@ def _gpu_servers():
     srvs = []
     seen_ports = set()
     for pid, comm, args in _proc_snap()["entries"]:
+        # the commands that start a server name it too (LLAMA_BIN=.../llama-server in bench-go's shell): not servers
+        if comm in ("systemd-run", "bash", "sh", "timeout"): continue
         if "serve/server.py" in args and "--config " in args:
             mc = re.search(r"--config\s+(\S+)", args)
             mp = re.search(r"--port\s+(\d+)", args)
@@ -1016,7 +1018,7 @@ def _gpu_servers():
             be = (cfg.get("backend") or "").lower()
             gpu_id = "b50" if (be == "sycl" or "b50" in cfg_p.lower() or port == CFG.PORT_STRATA_B50) else "7900"
             a = cfg.get("args") or []
-            ctx = next((a[i + 1] for i, x in enumerate(a) if x in ("--max-context", "--max-ctx") and i + 1 < len(a)), "?")
+            ctx = next((a[i + 1] for i, x in enumerate(a) if x in ("--max-context", "--max-ctx", "--ctx") and i + 1 < len(a)), "?")
             log_p = _proc_fd1_log(pid)
             if not log_p:
                 unit_log = "%s/strata-strata-%s.log" % (CFG.BENCH_WORK, "b50" if gpu_id == "b50" else "bench")
@@ -1024,7 +1026,7 @@ def _gpu_servers():
                 log_p = unit_log if os.path.isfile(unit_log) and (not os.path.isfile(cfg_log) or os.path.getmtime(unit_log) >= os.path.getmtime(cfg_log)) else cfg_log
             srvs.append({"kind": "strata", "gpu": gpu_id, "port": port, "cfg_path": cfg_p, "cfg": cfg,
                          "model": cfg.get("model_name") or "strata", "ctx": ctx, "log": log_p, "pid": pid})
-        elif "llama-server" in args and "--models-preset" not in args:
+        elif comm == "llama-server" and "--models-preset" not in args:
             mp = re.search(r"--port\s+(\d+)", args)
             port = int(mp[1]) if mp else 8080
             if port == 8089 or port in seen_ports: continue
@@ -1037,8 +1039,11 @@ def _gpu_servers():
             if not log_p:
                 ll = llama_logs()
                 log_p = ll[-1] if ll else ""
+            mm = re.search(r"(?:^|\s)(?:-m|--model)\s+(\S+)", args)
+            mx = re.search(r"(?:^|\s)(?:-c|--ctx-size)\s+(\d+)", args)
             srvs.append({"kind": "llama", "gpu": gpu_id, "port": port, "cfg_path": "", "cfg": {},
-                         "model": ma[1] if ma else "llama-server", "ctx": "?", "log": log_p, "pid": pid})
+                         "model": ma[1] if ma else os.path.basename(mm[1]).removesuffix(".gguf") if mm else "llama-server",
+                         "ctx": mx[1] if mx else "?", "log": log_p, "pid": pid})
     srvs.sort(key=lambda s: (0 if s["gpu"] == "7900" else 1 if s["gpu"] == "b50" else 2, s["port"]))
     return srvs
 
@@ -1172,8 +1177,8 @@ def _strata_server_lines(srv, multi=False):
                 live_txt = str(st)
         line = "  ".join(parts)
         if live_txt:
-            if multi:
-                return [line + "  " + C["y"] + "[" + live_txt + "]" + C["x"]]
+            if multi:   # right after the name: at the end a narrow screen cut it off
+                return ["  ".join([head, C["y"] + "[" + live_txt + "]" + C["x"]] + parts[1:])]
             return [line, C["y"] + "  generating now: " + live_txt + C["x"]]
         return [line]
     load_ln = _server_loading_line(srv)
@@ -1209,7 +1214,7 @@ def strata_stats():
     if not srvs:
         cfg = _read_cfg_cached(_strata_cfg_path())
         a = cfg.get("args") or []
-        ctx = next((a[i + 1] for i, x in enumerate(a) if x in ("--max-context", "--max-ctx") and i + 1 < len(a)), "?")
+        ctx = next((a[i + 1] for i, x in enumerate(a) if x in ("--max-context", "--max-ctx", "--ctx") and i + 1 < len(a)), "?")
         return [C["b"] + "strata-bench " + cfg.get("model_name", "strata") + C["x"] + "  context %s" % ctx]
     out = []
     for s in srvs:
@@ -1231,7 +1236,7 @@ def engine_stats():
         if s["kind"] == "strata":
             out.extend(_strata_server_lines(s, multi=multi))
         else:
-            out.extend(llama_stats())
+            out.extend(llama_stats(s))
     return out
 def llama_events(since=0):
     """one event per request of llama_hold.py's server: new prompt tokens, prefill and decode speed, MTP drafts"""
@@ -1258,11 +1263,32 @@ def llama_events(since=0):
                 cur.get("pt", 0), cur.get("pms", 0) / 1000, cur.get("pps", 0), cur.get("gt", 0), cur.get("gms", 0) / 1000, cur.get("gts", 0), m[2], m[3], 100 * float(m[1]))))
             cur = {}
     return ev[-60:]
-def llama_stats():
-    if not unit_active("llama-bench"):
+def _llama_live(port):
+    """What the llama-server on `port` does now, from /slots: "" when idle or not known"""
+    for sl in _http_json("http://127.0.0.1:%d/slots" % port) or []:
+        if isinstance(sl, dict) and sl.get("is_processing"):
+            nt = sl.get("next_token"); nt = nt[0] if isinstance(nt, list) and nt else nt if isinstance(nt, dict) else {}
+            if nt.get("n_decoded"): return "gen %d tok" % nt["n_decoded"]
+            return "prefill %s/%s tok" % (hm((sl.get("n_prompt_tokens_cache") or 0) + (sl.get("n_prompt_tokens_processed") or 0)),
+                                          hm(sl.get("n_prompt_tokens") or 0))
+    return ""
+
+
+def llama_stats(srv=None):
+    """The rows of one llama-server.  srv (from _gpu_servers): its own log; the newest log of the known places can belong
+    to an old run, and then the server had no row at all (2026-12-21, Glimmer under llama_hold)."""
+    if not srv and not unit_active("llama-bench"):
         return strata_stats() if unit_active("strata-bench") else [C["d"] + "no llama-bench / strata-bench running" + C["x"]]
-    logs = llama_logs()
-    if not logs or time.time() - os.path.getmtime(logs[-1]) > 3600: return []
+    if srv:
+        head = "%s[%s :%d] %s%s ctx %s" % (C["b"], GPU_LABELS.get(srv["gpu"], srv["gpu"]), srv["port"], srv["model"], C["x"],
+                                           hm(int(srv["ctx"])) if str(srv["ctx"]).isdigit() else srv["ctx"])
+        now = _llama_live(srv["port"])
+        logs = [srv["log"]] if srv.get("log") and os.path.isfile(srv["log"]) else []
+        if not logs: return [head + (C["y"] + "  [" + now + "]" + C["x"] if now else "")]
+    else:
+        logs = llama_logs(); now = ""
+        if not logs or time.time() - os.path.getmtime(logs[-1]) > 3600: return []
+        head = C["b"] + "llama-server " + os.path.basename(logs[-1])[6:-4] + C["x"]
     pp = [0, 0.0]; tg = [0, 0.0]; acc = [0, 0]; last = {}; live = None
     for l in open(logs[-1], errors="replace"):
         m = re.search(r"n_gen = +(\d+), tg = +([\d.]+) t/s", l)
@@ -1275,10 +1301,17 @@ def llama_stats():
         if m: acc[0] += int(m[2]); acc[1] += int(m[3]); last["acc"] = float(m[1])
     lp = last.get("prompt eval", (0, 0)); lt = last.get("eval", (0, 0))
     if pp[0] == 0 and tg[0] == 0:
+        if now: return [head + C["y"] + "  [" + now + "]" + C["x"]]
         tail = _log_tail(logs[-1], 6)
+        if srv and not _server_loading(srv): return [head + "  idle"]
         if tail:
-            return [C["b"] + "llama-server " + os.path.basename(logs[-1])[6:-4] + C["x"] + "  " + C["y"] + "loading: " + tail[-1].strip()[:120] + C["x"]]
-    return [C["b"] + "llama-server " + os.path.basename(logs[-1])[6:-4] + C["x"] +
+            return [head + "  " + C["y"] + "loading: " + tail[-1].strip()[:120] + C["x"]]
+    if srv:   # the same short form as a Strata row
+        if live: now = "gen %d tok @ %.1f t/s" % live
+        return [head + (C["y"] + "  [" + now + "]" + C["x"] if now else "") + "  last: pp %d @%.0f tg %d @%.1f  tot: pp %s @%.0f tg %s @%.1f dft %d/%d (%.0f%%)" % (
+            lp[0], lp[1], lt[0], lt[1], hm(pp[0]), pp[0] / max(1e-9, pp[1] / 1000), hm(tg[0]), tg[0] / max(1e-9, tg[1] / 1000),
+            acc[0], acc[1], 100 * acc[0] / max(1, acc[1]))]
+    return [head +
             "  last request: prefill %d tok @ %.0f t/s, decode %d tok @ %.1f t/s, draft acc %.2f" % (lp[0], lp[1], lt[0], lt[1], last.get("acc", 0)) +
             "   total: prefill %s @ %.0f t/s, decode %s @ %.1f t/s, drafts %d/%d (%.0f%%)" % (hm(pp[0]), pp[0] / max(1e-9, pp[1] / 1000), hm(tg[0]),
             tg[0] / max(1e-9, tg[1] / 1000), acc[0], acc[1], 100 * acc[0] / max(1, acc[1]))] + (
@@ -1621,7 +1654,7 @@ def _server_fallback_lines(gpu_id, srvs, w, n_lines=10, start_info=None, batch_d
         return ["%s (idle)" % GPU_LABELS.get(gpu_id, gpu_id)]
     out = []
     if s:
-        out += _strata_server_lines(s, multi=True) if s["kind"] == "strata" else llama_stats()
+        out += _strata_server_lines(s, multi=True) if s["kind"] == "strata" else llama_stats(s)
     if batch_dir:
         bout = _log_tail(os.path.join(batch_dir, "batch.out"), 5)
         if bout:
@@ -4810,6 +4843,8 @@ def claims_screen():
     c = rows[HC["cur"]]
     o.append(sep("#%s %s / %s [%s]" % (c.get("id"), c.get("batch"), c.get("task"), c.get("tag")), W))
     body = []
+    if c.get("decision_note"):   # what the batch's own check against gcc found, or why it left the claim to the user
+        body += [C["y"] + l + C["x"] for l in textwrap.wrap(c["decision_note"], max(40, W - 4))] + [""]
     body.append(C["b"] + "Reason (CLAIM.md):" + C["x"])
     for para in (c.get("reason") or "").splitlines():
         body += textwrap.wrap(para, max(40, W - 4)) or [""]
