@@ -648,12 +648,22 @@ static void asm_expr_prod(TCCState *s1, ExprValue *pe)
       div_error:
         tcc_error("division by zero");
       }
-      pe->v /= e2.v;
+      /* GAS evaluates / and % signed (truncating toward zero); v is
+         uint64_t, so cast both operands.  INT64_MIN / -1 overflows
+         signed division (UB in C); GAS wraps it to INT64_MIN. */
+      if ((int64_t)pe->v == INT64_MIN && (int64_t)e2.v == -1)
+        pe->v = (uint64_t)INT64_MIN;
+      else
+        pe->v = (uint64_t)((int64_t)pe->v / (int64_t)e2.v);
       break;
     case '%':
       if (e2.v == 0)
         goto div_error;
-      pe->v %= e2.v;
+      /* Same signedness as '/'; INT64_MIN % -1 is 0. */
+      if ((int64_t)pe->v == INT64_MIN && (int64_t)e2.v == -1)
+        pe->v = 0;
+      else
+        pe->v = (uint64_t)((int64_t)pe->v % (int64_t)e2.v);
       break;
     case TOK_SHL:
       /* A count >= 64 is UB in C (and a negative count is the same case as
