@@ -2823,6 +2823,7 @@ TEST_FILES = [
     ("1095_bug_complex_narrow_int_unary_plus_minus.c", 0),
     ("1096_complex_int_arith_pending_compare.c", 0),
     ("1097_complex_div_result_used_as_address.c", 0),
+    ("1098_complex_narrow_int_arith.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

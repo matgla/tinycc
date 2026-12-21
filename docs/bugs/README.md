@@ -658,7 +658,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [Constant complex cast to an integer / _Bool type writes the wrong CValue field](complex-const-cast-to-integer-type-wrong.md) (every level, -O0 included)
 - [(_Bool) of a non-constant complex value tests only the real part](complex-to-bool-cast-tests-real-part-only.md) (every level, -O0 included)
 - [ICF folds two identical static functions although an `alias` makes both addresses visible](icf-folds-static-function-with-alias.md) (-O1 up)
-- [`_Complex char/short` + - * / return the wrong parts](complex-narrow-int-arith-wrong.md) (every level, -O0 included)
 - [gen_op_vector constant fold compares unsigned 64-bit elements as signed](vector-const-fold-unsigned64-compare.md) (every level, -O0 included)
 - [ssa:gvn counts a pointee write through a PARAM as a write to its own cell](gvn-param-mutated-counts-pointee-writes.md) (missed optimisation)
 - [loop_const_sim reads an integer compare as a float compare after a soft-float compare in the same trip](lcs-int-compare-after-float-compare-read-as-float.md) (-O2, -Os)
