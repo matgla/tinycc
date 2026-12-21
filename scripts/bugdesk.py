@@ -16,7 +16,7 @@ starts `batch.py go --reports ...` for the first item once no batch runs and the
 Each batch: tasks from the reports, fixes (S on Qwen4, M/L on Flash-Next), grade, merge, judge, approval by
 Flash-Next, one refix of a rejection, deliver to the shared tinycc tree (a rejected fix is noted in its report).
 """
-import calendar, json, os, re, shlex, shutil, sys, threading, time, glob, subprocess, urllib.parse
+import calendar, contextlib, json, os, re, shlex, shutil, sys, threading, time, glob, subprocess, urllib.parse
 from collections import deque
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import bugdesk_config as CFG
@@ -1505,7 +1505,8 @@ def screen():
     if clr and cl and not unit_active(CL.UNIT) and (not os.path.exists(CL.QUEUE) or os.path.getmtime(CL.QUEUE) <= clr):
         cl = []
     if cl or SC["on"] or SC["msg"]:
-        line = (C["y"] + "schedule> " + SC["buf"] + "_" + C["x"] + C["d"] + "   PROVIDER N [risk] [family]  e.g. glm 3, glm 2 mid, minimax 4 low ssa-loop;  Enter queues, Esc cancels" + C["x"]) if SC["on"] else (C["d"] + SC["msg"] + C["x"] if SC["msg"] else "")
+        line = (C["y"] + "steer> " + SC["buf"] + "_" + C["x"] + C["d"] + "   " + steer_hint() + ";  Enter interrupts the agent and sends it, Esc cancels" + C["x"]) if SC["on"] and SC.get("steer") else \
+               (C["y"] + "schedule> " + SC["buf"] + "_" + C["x"] + C["d"] + "   PROVIDER N [risk] [family]  e.g. glm 3, glm 2 mid, minimax 4 low ssa-loop;  Enter queues, Esc cancels" + C["x"]) if SC["on"] else (C["d"] + SC["msg"] + C["x"] if SC["msg"] else "")
         o += [sep("cloud reviews (s schedules; packs end as 'for review': Opus re-judges, then docs/review/cloud.md)", W)] + cl + ([line] if line else [])
     fr = fsec_rows(W, clr=clr)
     if fr: o += fit([""] + fr, min(16, max(6, len(fr) + 1)))   # blank, header, stage, run, verify, other loops
@@ -1669,6 +1670,41 @@ def _render_stream_pane(f, W, n, clr=0, gpu_tag="", fallback=None, fallback_head
     else:
         head = "%s: %s, %s, last: %s" % (who, run, st, t0)
     return [sep(head, W)] + fit_tail(lines, n)
+
+
+def active_runs():
+    """[(label, run dir)]: the fix agents (run.py -> opencode) that work now, for the `i` key"""
+    cwds, out = opencode_cwds(), []
+    for d in sorted(glob.glob(CFG.BENCH_WORK + "/*/runs/*/")):
+        d = d.rstrip("/")
+        if os.path.isdir(d + "/work") and _realpath(d + "/work") in cwds and os.path.exists(d + "/meta.json"):
+            out.append(("%s/%s" % (d.split("/")[-3], d.split("/")[-1]), d))
+    return out
+
+
+def steer_hint():
+    rs = SC.get("steer") or []
+    if len(rs) == 1: return "to " + rs[0][0] + ": what it should do now"
+    return "; ".join("%d %s" % (i + 1, l) for i, (l, _) in enumerate(rs)) + "  --  type N and the text"
+
+
+def steer_send(text):
+    """USER 2026-12-21: interrupt a fix agent and tell it what to do: run.py kills opencode and what it started (a gdb
+    waiting for input), then continues the same session with the text (run dir steer.txt)"""
+    rs = SC.get("steer") or []
+    SC["steer"] = None
+    m = re.match(r"(\d+)\s+(.*)", text.strip(), re.S) if len(rs) > 1 else None
+    if len(rs) > 1:
+        if not m or not 1 <= int(m[1]) <= len(rs): SC["msg"] = "steer: %d agents run, start with the number of one (1-%d)" % (len(rs), len(rs)); return
+        lab, d = rs[int(m[1]) - 1]; text = m[2]
+    elif rs: lab, d = rs[0]
+    else: SC["msg"] = "steer: no agent runs"; return
+    if not text.strip(): SC["msg"] = "steer: nothing to say"; return
+    if os.path.exists(d + "/steer.txt"): SC["msg"] = "steer: the earlier text for %s is not taken yet" % lab; return
+    tmp = d + "/steer.txt.tmp"
+    try: open(tmp, "w").write(text.strip() + "\n"); os.replace(tmp, d + "/steer.txt")
+    except OSError as e: SC["msg"] = "steer: cannot write %s/steer.txt: %s" % (d, e); return
+    SC["msg"] = "steer: sent to %s; run.py interrupts it within 10 s and continues the session with your text" % lab
 
 
 def stream_box(W, n, clr=0):
@@ -2134,6 +2170,10 @@ def batch_stage(bd, lines, done):
     msg = re.sub(r"/home/[^ ]*/batches/[^/ ]+/", "", m.group(1) if m else last)
     if " merge " in last or last.split()[1:2] == ["merge"]:
         return "merging: " + msg
+    # the run's own meta.json names the model: a batch.py started before 2026-12-21 logs "Qwen4-Q8" for Glimmer too
+    m = re.match(r"(\w+): Qwen4-Q8 (start|resumes)", msg)
+    if m and "glimmer" in ((_read_json_dict("%s/%s/runs/%s/meta.json" % (BW, m[1], os.path.basename(bd))) or {}).get("model") or ""):
+        msg = msg.replace("Qwen4-Q8", "Glimmer", 1)
     return msg
 
 
@@ -2412,16 +2452,62 @@ def _task_avg_stats(rd):
     return ("-", "-", "-", "-")
 
 
+_RUN_ORDER = ("", "-fb", "-fn", "-refix", "-refix-fb", "-refix-fn")
+
+
+def _model_short(r):
+    m = (_run_meta(r).get("model") or "").lower()
+    for k, v in (("glimmer", "Glimmer"), ("nemochonk", "NemoChonk"), ("flash-next", "FlashN"), ("minicpm", "MiniCPM")):
+        if k in m: return v
+    return "Qwen4"
+
+
+def _prev_attempt(rd, tag, lines, task, bgpus=None):
+    """USER 2026-12-21: for a task whose latest run is a later attempt (-fb, -fn, -refix...): what the attempt before it
+    ended with, and why the batch went on to the next model: 'Qwen4 B50 FAIL no commit, hidden 4/4, 45m > failed'"""
+    name = os.path.basename(rd.rstrip("/"))
+    if not name.startswith(tag) or name == tag or name[len(tag):] not in _RUN_ORDER: return ""
+    base = os.path.dirname(rd.rstrip("/"))
+    i = _RUN_ORDER.index(name[len(tag):])
+    prev = next((base + "/" + tag + x for x in reversed(_RUN_ORDER[:i]) if os.path.exists("%s/%s%s/grade/grade.json" % (base, tag, x))), None)
+    why = ""
+    pat = re.compile(r" (?:rolling |fallback |refix )?%s(?: \[\w+\])?: (.*)" % re.escape(task))
+    for l in reversed(lines):
+        m = pat.search(l)
+        if not m: continue
+        w = m.group(1)
+        if "tests pass on the head" in w or "passes on the head already" in w: why = "tests already pass on head"
+        elif "asked for NemoChonk" in w: why = "model asked for NemoChonk (going in circles)"
+        elif "retry #2" in w: why = "failed, 2nd try"
+        elif "falling back" in w or "fall back" in w: why = "failed, fell back"
+        if why: break
+    if not prev:
+        return "- > " + why if why else ""
+    g = _read_json_dict(prev + "/grade/grade.json")
+    if g is None: return "invalid grade > " + why
+    ok = g.get("build_ok") and g.get("hidden_total") and g.get("hidden_pass") == g.get("hidden_total") and not g.get("new_failures") and (g.get("commits") or 0) > 0 and not g.get("asan_failures")
+    res = ["PASS" if ok else "FAIL"]
+    if not ok:
+        res.append("no commit" if not g.get("commits") else "suite +%d" % len(g.get("new_failures") or []) if g.get("new_failures")
+                   else "no build" if not g.get("build_ok") else "ASan" if g.get("asan_failures") else "hidden")
+    res.append("hidden %s/%s" % (g.get("hidden_pass"), g.get("hidden_total")))
+    if g.get("wallclock_s"): res.append("%dm" % round(g["wallclock_s"] / 60))
+    lab = _run_gpu_label(prev, bgpus)
+    return "%s %s %s%s" % (_model_short(prev), "B50" if lab == "B50" else "", ", ".join(res), " > " + why if why else "")
+
+
 def batch_rows(W=150, clr=0):
     # batch.py pipeline: one line per batch (stage = last line of batch.out), then the tasks as compact cells,
     # as many per line as the window is wide (merge tasks included)
     import os as _os
     T = (CFG.BENCH_WORK + "/"); out = []
     alive = proc_comms()
-    # USER 2026-12-04: one batch only, the one whose batch.out moved last
+    # USER 2026-12-20: two batches run side by side (7900 + B50): every running batch is listed, the most recently
+    # moved first; a finished one only when no batch runs (the latest one, as before)
+    nb = 0
     bjs = sorted(glob.glob(T + "batches/*/batch.json"), key=lambda x: _os.path.getmtime(_os.path.dirname(x) + "/batch.out") if _os.path.exists(_os.path.dirname(x) + "/batch.out") else 0)
     for bj in bjs[::-1]:
-        if out: break
+        if nb >= 3: break
         bd = _os.path.dirname(bj); b = _read_json_dict(bj)
         if not b: continue
         tag = b.get("tag")
@@ -2433,8 +2519,13 @@ def batch_rows(W=150, clr=0):
         # running: a batch script alive, batch.py with its name, or batch.out written in the last 45 minutes
         proc_run = any(a.startswith(b["name"]) and a.endswith(".sh") for a in alive) or any(
             re.search(r"\bbatch\.py\b", c) and b["name"] in c for c in procs())
+        # 2026-12-21: `batch.py go` has no batch name in its argv and batch.out stays silent for an hour while NemoChonk
+        # works on one task (the fallback pass), so the batch dropped off the screen: a run.py of this batch is alive too
+        if not proc_run:
+            proc_run = any(re.search(r"\brun\.py\b.* --tag %s(?![\w.])" % re.escape(b["name"]), c) for c in procs())
         run = proc_run or (_os.path.exists(bd + "/batch.out") and time.time() - _os.path.getmtime(bd + "/batch.out") < 2700)
         if not (done or ready or run): continue   # a stopped batch is not shown
+        if nb and not (run or proc_run): continue   # after the first one only batches that run are listed
         if done and not ALL and time.time() - max(_os.path.getmtime(bd + "/" + x) for x in ("ACCEPTED", "DELIVERED") if _os.path.exists(bd + "/" + x)) > GONE: continue
         oc = q_outcome(b["name"])   # USER 2026-12-11: a deliver that stopped shows as such, not as REVIEW
         is_dup = oc.get("ok") is False and "duplicate" in (oc.get("text") or "").lower()
@@ -2445,7 +2536,7 @@ def batch_rows(W=150, clr=0):
               else C["y"] + "%-9s" % "REVIEW" if ready
               else C["r"] + "%-9s" % "FAILED" if crashed
               else C["y"] + "%-9s" % "running") + C["x"]
-        cells, npass, nfail = [], 0, 0
+        cells, npass, nfail, prevs = [], 0, 0, []
         # work trees an opencode is running in now (a fixing row without one is a stopped run, not 11 h of work)
         oc_cwd = opencode_cwds()
         merges = sorted(_os.path.basename(_os.path.dirname(x)) for x in glob.glob(T + "merge_%s_*/template" % b["name"]))
@@ -2494,7 +2585,7 @@ def batch_rows(W=150, clr=0):
                 cell = (nm, C["y"], ag[t], "%.1f" % el, "", "%d files changed, %d commits" % (dirty, nc), "cloud", ("", "", "", ""))
             elif _os.path.exists(rd + "/work"):
                 sh_s = _shell_count(rd) or "0"
-                st0 = [l.split()[0] for l in lines if re.search(r" %s: (?:Qwen\S*|Flash-Next)(?: \([^)]+\))? (?:start|resumes)" % re.escape(t), l)]   # the last start: this run's
+                st0 = [l.split()[0] for l in lines if re.search(r" %s: (?:Qwen\S*|Flash-Next|Glimmer|NemoChonk)(?: \([^)]+\))? (?:start|resumes)" % re.escape(t), l)]   # the last start: this run's
                 el = 0
                 if st0:
                     h, mi, se = map(int, st0[-1].split(":")); now = time.localtime()
@@ -2511,6 +2602,7 @@ def batch_rows(W=150, clr=0):
             if cell[2] != "queued":
                 cell = cell[:5] + (task_links(T, bd, t, rd) + cell[5],) + cell[6:]
             cells.append(cell)
+            prevs.append(_prev_attempt(rd, tag, lines, t, bgpus_list) if cell[2] != "queued" else "")
         live_cell = any(c[2] in ("fixing", "grading") or c[2] in ag.values() for c in cells)
         live_batch = run or live_cell or unit_active("bench-go") or any(re.search(r"\bbatch\.py\b", c) and b["name"] in c for c in procs())
         batch_mtime = max([_os.path.getmtime(p) for p in glob.glob(bd + "/*") if _os.path.isfile(p)] or [0])
@@ -2531,8 +2623,10 @@ def batch_rows(W=150, clr=0):
         out.append("%s%s%s %s  %2d pass %2d fail %2d left   %s" % (lk or bname, " " * max(0, 14 - len(bname)), bgpus, st, npass, nfail, len(cells) - npass - nfail, stage[:max(20, W - 64)]))
         # USER 2026-12-04: one row per task, columns like the table above
         nw = max([len(c[0]) for c in cells] + [12])
-        out.append(C["d"] + "   %-*s %-8s %-8s %5s %6s %5s %5s %4s %4s  %s" % (
-            nw, "task", "gpu", "state", "min", "shells", "pp/s", "tg/s", "dft", "hit%", "result") + C["x"])
+        pw = min(64, max([len(x) for x in prevs] + [0]))   # the column exists only while a shown task is a later attempt
+        phead = ("%-*s " % (pw, "before > why (fallback)")) if pw else ""
+        out.append(C["d"] + "   %-*s %-8s %-8s %5s %6s %5s %5s %4s %4s  %s%s" % (
+            nw, "task", "gpu", "state", "min", "shells", "pp/s", "tg/s", "dft", "hit%", phead, "result") + C["x"])
         # USER 2026-12-16: at most 2 queued rows so more finished and ongoing tasks stay visible
         max_que = 2
         act_c = [c for c in cells if c[2] in ("fixing", "grading") or c[2] in ag.values()]
@@ -2544,11 +2638,14 @@ def batch_rows(W=150, clr=0):
             out.append(C["d"] + "   ... %d finished above" % (len(fin_c) - keep_fin) + C["x"])
         for c in sorted(shown, key=cells.index):
             pp_s, tg_s, dft_s, hit_s = c[7]
-            row = "   %-*s %-8s %s%-8s%s %5s %6s %5s %5s %4s %4s  %s" % (
-                nw, c[0], c[6], c[1], c[2], C["x"], c[3], c[4], pp_s, tg_s, dft_s, hit_s, c[5])
+            pv = prevs[cells.index(c)]
+            pcell = ("%-*s " % (pw, (pv[:pw - 1] + "…") if len(pv) > pw else pv)) if pw else ""
+            row = "   %-*s %-8s %s%-8s%s %5s %6s %5s %5s %4s %4s  %s%s" % (
+                nw, c[0], c[6], c[1], c[2], C["x"], c[3], c[4], pp_s, tg_s, dft_s, hit_s, pcell, c[5])
             out.append((C["d"] + re.sub(r"\033\[[0-9;]*m", "", row) + C["x"]) if c[2] == "queued" else row)
         if len(que_c) > max_que:
             out.append(C["d"] + "   ... %d more queued" % (len(que_c) - max_que) + C["x"])
+        nb += 1
     return out
 
 
@@ -2594,10 +2691,10 @@ def q_took(started):
 def q_label(x):
     g = "[%s] " % fmt_gpus(x.get("gpus"))
     if x.get("continue"):
-        extra = [v for v in (x.get("mode"), x.get("backend"), os.path.basename(x["strata_cfg"]) if x.get("strata_cfg") else "") if v]
+        extra = [v for v in (x.get("model"), ("effort " + x["effort"]) if x.get("effort") else "", x.get("mode"), x.get("backend"), os.path.basename(x["strata_cfg"]) if x.get("strata_cfg") else "") if v]
         ex = (" {" + ", ".join(extra) + "}") if extra else ""
         return g + "continue " + x["continue"] + ex + ((" (%s)" % ", ".join(x["reports"])) if x.get("reports") else "")
-    return g + ", ".join(x.get("reports") or [])
+    return g + ("{effort %s} " % x["effort"] if x.get("effort") else "") + ", ".join(x.get("reports") or [])
 
 
 def _running_batch_summary(x):
@@ -2658,12 +2755,17 @@ def _q_enqueue(entry):
     return n
 
 
-def q_add(slugs, gpus=None):
-    return _q_enqueue({"reports": slugs, "gpus": parse_gpus(gpus)})
+def q_add(slugs, gpus=None, model=None, effort=None):
+    entry = {"reports": slugs, "gpus": parse_gpus(gpus)}
+    if model: entry["model"] = model
+    if effort: entry["effort"] = effort
+    return _q_enqueue(entry)
 
 
-def q_add_continue(batch_name, reports=None, gpus=None, mode=None, backend=None, strata_cfg=None):
+def q_add_continue(batch_name, reports=None, gpus=None, mode=None, backend=None, strata_cfg=None, model=None, effort=None):
     entry = {"continue": batch_name, "reports": reports or [], "gpus": parse_gpus(gpus)}
+    if model: entry["model"] = model
+    if effort: entry["effort"] = effort
     if mode: entry["mode"] = mode
     if backend: entry["backend"] = backend
     if strata_cfg: entry["strata_cfg"] = strata_cfg
@@ -2755,8 +2857,17 @@ def runner():
             q = q_load()
             if not q["queue"]:
                 say("queue empty: the runner ends"); return 0
-            next_gpus = parse_gpus(q["queue"][0].get("gpus"))
-        why = gpu_busy(gpus=next_gpus)
+            next_item = q["queue"][0]
+            next_gpus = parse_gpus(next_item.get("gpus"))
+            next_model = next_item.get("model") or ""
+        # NemoChonk must run solo: never alongside B50 (and nothing starts while NemoChonk runs)
+        check_gpus = ("7900", "b50") if next_model == "nemochonk" else next_gpus
+        why = gpu_busy(gpus=check_gpus)
+        if not why and next_model != "nemochonk":
+            with qlock():
+                run_now = q_load().get("running")
+            if run_now and (run_now.get("model") or "") == "nemochonk":
+                why = "NemoChonk runs solo"
         if why:
             if why != last: say("waits (%s): %s" % (fmt_gpus(next_gpus), why)); last = why
             time.sleep(60); continue
@@ -2782,9 +2893,10 @@ def runner():
                 except OSError: pass
                 approve_only = (item.get("mode") == "approve") if item.get("mode") in ("auto", "approve") else (
                     os.path.exists(bd + "/READY_FOR_REVIEW") and os.path.exists(bd + "/review/judge.json"))
+                env_parts, hold = model_launch(item.get("model"), approve_only, item.get("effort"))
+                env_parts.insert(0, "BENCH_GPUS=%s" % garg)
                 cmd = ("./batch.py approve %s --gpus %s" % (b, garg)) if approve_only else (
-                    "./batch.py auto %s --gpus %s && ./batch.py approve %s --gpus %s" % (b, garg, b, garg))
-                env_parts = ["BENCH_GPUS=%s" % garg]
+                    "%s./batch.py auto %s --gpus %s && ./batch.py approve %s --gpus %s" % (hold, b, garg, b, garg))
                 if item.get("backend"): env_parts.append("BENCH_BACKEND=%s" % shlex.quote(item["backend"]))
                 if item.get("strata_cfg"): env_parts.append("BENCH_STRATA_CFG_7900=%s" % shlex.quote(item["strata_cfg"]))
                 say("item %d [%s]: %s %s" % (item["id"], fmt_gpus(gpus), " ".join(env_parts), cmd))
@@ -2794,12 +2906,17 @@ def runner():
                                     "%s %s >> %s/batches/go.out 2>&1" % (" ".join(env_parts), cmd, BW)])
                 rc, batch_res = r.returncode, b
         else:
-            say("item %d [%s]: batch.py go --gpus %s --reports %s" % (item["id"], fmt_gpus(gpus), garg, ",".join(item["reports"])))
+            model = item.get("model") or ""
+            env_parts, hold = model_launch(model, effort=item.get("effort"))
+            env_parts.insert(0, "BENCH_GPUS=%s" % garg)
+            cmd = "%s./batch.py go --gpus %s --reports %s" % (hold, garg, ",".join(item["reports"]))
+            mlab = (" [%s]" % model) if model else ""
+            say("item %d [%s]%s: %s %s" % (item["id"], fmt_gpus(gpus), mlab, " ".join(env_parts), cmd))
             before = set(os.listdir(BW + "/batches"))
             subprocess.run(["systemctl", "--user", "reset-failed", "bench-go"], capture_output=True)
             r = subprocess.run(["systemd-run", "--user", "--wait", "--collect", "--quiet", "--unit=bench-go",
                                 "--working-directory=" + BENCH, "/bin/bash", "-c",
-                                "BENCH_GPUS=%s ./batch.py go --gpus %s --reports %s >> %s/batches/go.out 2>&1" % (garg, garg, ",".join(item["reports"]), BW)])
+                                "%s %s >> %s/batches/go.out 2>&1" % (" ".join(env_parts), cmd, BW)])
             rc, batch_res = r.returncode, ",".join(sorted(set(os.listdir(BW + "/batches")) - before))
         try:
             import bugdesk_cleanup
@@ -2812,8 +2929,63 @@ def runner():
             q = q_load(); q["running"] = None; q["done"].append(item); q_save(q)
 
 
-BF = {"on": False, "rows": [], "t": 0, "cur": 0, "marked": set(), "filter": 0, "gpu": 2, "msg": "", "busy": False}
-FILTERS = ("auto", "all", "S", "M", "L", "has task", "not auto")
+MODEL_CHOICES = (
+    ("muse-glimmer", "Muse Glimmer 1.5 (dflash) [default]"),
+    ("nemochonk", "NemoChonk 95B (Strata, solo only)"),
+    ("qwen4-q8", "Qwen4-35B Q8 (Strata)"),
+    ("flash-next", "Flash-Next (Strata)"),
+    ("", "default Strata (Qwen4)"),
+)
+B50_MODELS = ("", "qwen4-q8")
+MODEL_STRATA_CFGS = {
+    "nemochonk": "/shared/data/models/nemochonk/strata-nemochonk-512k.json",
+    "qwen4-q8": "/shared/data/strata-q8/strata-q8.json",
+    "flash-next": os.path.expanduser("~/repos/Strata-new/strata-qwen-iq3_xxs.json"),
+}
+
+
+# USER 2026-12-21: reasoning effort per queue item. run.py (BENCH_EFFORT) hands it to the chat template of a llama-server
+# model: Muse Glimmer low|medium|high|xhigh (the template's default, and so what a run without one uses, is xhigh)
+EFFORT_CHOICES = (("", "template default (xhigh)"), ("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"))
+EFFORT_MODELS = ("muse-glimmer",)
+
+
+def model_launch(model, approve_only=False, effort=None):
+    """(env assignments, command prefix) that run a batch.py subcommand on `model`. The prefix (llama_hold) covers one
+    command: `approve` must stay outside it, its judge waits until the llama-server has given the card back."""
+    if model == "muse-glimmer":
+        if approve_only: return [], ""
+        return (["BENCH_BACKEND=llama", "BENCH_MODEL=bench/muse-glimmer",
+                 "LLAMA_BIN=%s/repos/llama.cpp-master/build-hip/bin/llama-server" % os.path.expanduser("~")]
+                + (["BENCH_EFFORT=%s" % shlex.quote(effort)] if effort else []),
+                "python3 llama_hold.py muse-glimmer -- ")
+    if model in MODEL_STRATA_CFGS:
+        # 2026-12-21: BENCH_MODEL too, else batch.py hands the NemoChonk engine to opencode as "Qwen4" (its 256K window, its sampler)
+        return (["BENCH_BACKEND=strata", "BENCH_STRATA_CFG_7900=%s" % shlex.quote(MODEL_STRATA_CFGS[model])]
+                + (["BENCH_MODEL=bench/nemochonk"] if model == "nemochonk" else []), "")
+    return [], ""
+
+
+def model_gpu_why(model, gpus):
+    """why `model` cannot continue a batch on `gpus` ('' = it can)"""
+    gpus = parse_gpus(gpus)
+    if model == "muse-glimmer" and "7900" in gpus: return ""   # with the B50 its worker runs Qwen4 there
+    if model in ("muse-glimmer", "nemochonk", "flash-next") and gpus != ["7900"]:
+        return "%s runs on the 7900 only (g sets the GPUs)" % model
+    return ""
+
+
+def batch_model(name, created, q):
+    """the model the queue last ran batch `name` on ('' = the default)"""
+    for x in ([q["running"]] if q.get("running") else []) + (q.get("done") or [])[::-1]:
+        if x.get("continue"):
+            if x["continue"] == name: return x.get("model") or ""
+        elif name in (x.get("batch") or "").split(",") or (   # an interrupted go has no batch name: by its time
+                not x.get("batch") and x.get("started") and created and x["started"] <= created <= (x.get("ended") or "9")):
+            return x.get("model") or ""
+    return ""
+BF = {"on": False, "rows": [], "t": 0, "cur": 0, "marked": set(), "filter": 0, "gpu": 2, "model": 0, "effort": 0, "msg": "", "busy": False}
+FILTERS = ("to do", "all", "S", "M", "L", "has task", "not auto")
 WHY = {"has a task": "has task", "skipped": "mk_task skip", "no runnable ```c main": "no c main", "size L": "size L",
        "not a correctness report": "not wrong-code",
        "invalid-input / diagnostic (not runnable oracle)": "invalid/diag"}
@@ -2851,7 +3023,8 @@ def bf_rows(sync=False):
     elif time.time() - BF["t"] > 30:
         _bf_start_refresh()
     f = FILTERS[BF["filter"]]; rows = BF["rows"]
-    if f == "auto": rows = [x for x in rows if x["auto"]]
+    if f == "to do":   # a report whose batch died keeps its task: it was in no default list (q60, 2026-12-21)
+        rows = [x for x in rows if x["auto"] or x["task"]]
     elif f in ("S", "M", "L"): rows = [x for x in rows if x["size"] == f]
     elif f == "has task": rows = [x for x in rows if x["task"]]
     elif f == "not auto": rows = [x for x in rows if not x["auto"]]
@@ -2861,17 +3034,22 @@ def bf_rows(sync=False):
 def bugfix_screen():
     W, H = shutil.get_terminal_size((150, 45))
     gpu_val, gpu_lab = GPU_CHOICES[BF["gpu"]]
+    mod_val, mod_lab = MODEL_CHOICES[BF["model"]]
+    eff_lab = EFFORT_CHOICES[BF["effort"]][1] if mod_val in EFFORT_MODELS else "n/a for this model"
     o = [C["b"] + "Bug desk: bugfix  " + time.strftime("%T") + C["x"] + "   " + gpu(),
          C["d"] + "up/down j/k  PgUp/PgDn  space mark  a all  u unmark  f filter: %s  "
-         "g gpu: %s  Enter queue  d drop last  r reload" % (FILTERS[BF["filter"]], gpu_lab) + C["x"]]
+         "g gpu: %s  m model: %s  e effort: %s  Enter queue  d drop last  r reload" % (FILTERS[BF["filter"]], gpu_lab, mod_lab, eff_lab) + C["x"]]
     q = q_load(); act = unit_active(RUNNER_UNIT)
     next_gpus = q["queue"][0].get("gpus") if q["queue"] else gpu_val
     busy = gpu_busy(cached=True, gpus=next_gpus) if (q["queue"] or act) else ""
     ql = [sep("queue: runner %s%s" % ("active" if act else "idle", ", waits: " + busy if busy and q["queue"] else ""), W)]
     inq = {}
     if q["running"]:
-        x = q["running"]; ql.append(C["y"] + "running #%d since %s (%s): %s" % (x["id"], x["started"][11:], q_took(x["started"]),
-                                                                            q_label(x)) + C["x"])
+        x = q["running"]
+        if act or unit_active("bench-go"):
+            ql.append(C["y"] + "running #%d since %s (%s): %s" % (x["id"], x["started"][11:], q_took(x["started"]), q_label(x)) + C["x"])
+        else:   # the runner is gone: the entry is left over from an interrupted run (the runner moves it to done on its next start)
+            ql.append(C["d"] + "stale   #%d since %s: %s (no runner, no batch of the queue runs)" % (x["id"], x["started"][5:16], q_label(x)) + C["x"])
         for s in x.get("reports") or []: inq[s] = "R"
     for x in q["queue"][:2]:
         ql.append("queued  #%d (%d): %s" % (x["id"], len(x.get("reports") or []), q_label(x)))
@@ -2887,7 +3065,7 @@ def bugfix_screen():
         ql.append(C["d"] + "done    #%d %s batch %s: " % (x["id"], x.get("ended", "")[5:16], x.get("batch") or "-") + col + what
                   + C["x"] + C["d"] + " " + (oc.get("text") or q_label(x)) + C["x"])
     o += [""] + [(l if len(re.sub(r"\033\[[0-9;]*m", "", l)) <= W else l[:W - 1] + "…") for l in ql][:6]
-    o += [""] + batch_rows(W)[:12]
+    o += [""] + batch_rows(W)[:24]
     rows = bf_rows(); n = len(rows)
     BF["cur"] = max(0, min(BF["cur"], max(0, n - 1)))
     loading = " (refreshing...)" if BF["busy"] else ""
@@ -3111,30 +3289,155 @@ def chat_key(k):
 HELP_ON = {"on": False}
 # USER 2026-12-06: the screens are tabs, F1-F4 pick one from anywhere (also in the chat) and the bar is always shown
 TABS = (("monitor", "monitor"), ("bugfix", "bugfix"), ("chat", "AI chat"),
-        ("help", "help"), ("verify", "verify"), ("sessions", "sessions"))
+        ("help", "help"), ("verify", "verify"), ("sessions", "sessions"), ("opencode", "opencode"), ("features", "features"))
 FKEYS = {"\033OP": 0, "\033OQ": 1, "\033OR": 2, "\033OS": 3,              # xterm, VTE (SS3)
          "\033[11~": 0, "\033[12~": 1, "\033[13~": 2, "\033[14~": 3,      # rxvt, older xterm
          "\033[[A": 0, "\033[[B": 1, "\033[[C": 2, "\033[[D": 3,         # the Linux console
          "\033[15~": 4, "\033[[E": 4,                                     # F5: verify
-         "\033[17~": 5}                                                   # F6: sessions
+         "\033[17~": 5,                                                   # F6: sessions
+         "\033[18~": 6,                                                   # F7: opencode
+         "\033[19~": 7}                                                   # F8: features
 
 
 def tab():
     if VW["on"]: return "view"
     if HC["on"]: return "claims"
+    if OC["on"]: return "opencode"
+    if FT["on"]: return "features"
     return "help" if HELP_ON["on"] else "chat" if CH["on"] else "verify" if VF["on"] else "sessions" if SS["on"] else "bugfix" if BF["on"] else "monitor"
 
 
 def goto(name):
     HELP_ON["on"], CH["on"], VF["on"] = name == "help", name == "chat", name == "verify"
     VW["on"] = False
-    HC["on"] = name == "claims"
+    HC["on"] = name == "claims"; OC["on"] = name == "opencode"; FT["on"] = name == "features"
     if (name == "sessions") != SS["on"]:
         SS["on"] = name == "sessions"; SS["msg"] = ""; SS["cfg"]["on"] = False
         if SS["on"]: _ss_start_refresh(force=True)
     if (name == "bugfix") != BF["on"]:
         BF["on"] = name == "bugfix"; BF["msg"] = ""
         if BF["on"]: _bf_start_refresh(force=True)
+
+
+# ---------------------------------------------------------------- features tab
+# USER 2026-12-21: docs/tasks, planned changes with visible and hidden tests; the screen is bugdesk_tasks.py's own
+import bugdesk_tasks as TK
+FT = {"on": False}
+
+
+def features_screen():
+    W, H = shutil.get_terminal_size((150, 45))
+    return [_cut(x, W) for x in TK.screen(W, H, C)]
+
+
+# ---------------------------------------------------------------- opencode tab
+# USER 2026-12-21: pick a model, a task and a tree; Enter loads the model and opens the real opencode in this terminal
+import bugdesk_opencode as OCM
+OC = {"on": False, "model": None, "task": 0, "dir": 0, "cont": False, "open": False, "msg": "", "dirs": None}
+
+
+def oc_wake():
+    invalidate_units(); LAST_DRAW["dirty"] = True
+    try: os.write(_WAKE_W, b"x")
+    except OSError: pass
+
+
+def oc_model():
+    names = list(AI.MODELS)
+    if OC["model"] not in names:
+        w = OCM.last().get("model"); OC["model"] = w if w in names else names[0]
+    return OC["model"]
+
+
+def oc_reports():
+    return sorted(BF["marked"])
+
+
+def opencode_screen():
+    W, H = shutil.get_terminal_size((150, 45))
+    if OC["dirs"] is None: OC["dirs"] = OCM.worktrees()
+    st, mod, txt = OCM.status(unit_active(OCM.UNIT)); cur = oc_model()
+    col = {"ready": C["g"], "loading": C["y"]}.get(st, C["d"])
+    o = [C["b"] + "Bug desk: opencode  " + time.strftime("%T") + C["x"] + "   " + gpu(),
+         C["d"] + "up/down model   t task   w tree   e continue the last session: %s   Enter load + open   x unload   Esc monitor"
+         % ("yes" if OC["cont"] else "no") + C["x"], "",
+         "card: " + col + st + C["x"] + (" " + mod if mod else "") + (C["d"] + "   " + txt + C["x"] if txt and txt != st else ""), "",
+         sep("model", W)]
+    for n, m in AI.MODELS.items():
+        o.append((C["b"] + " > " if n == cur else "   ") + "%-16s %-46s %4dk  %s" % (n, m["label"][:46], m["ctx"] // 1024, m["engine"])
+                 + (C["g"] + "  loaded" if n == mod and st == "ready" else "") + C["x"])
+    o += ["", sep("task (t)", W)]
+    for i, (_, lab, _) in enumerate(OCM.TASKS):
+        o.append((C["b"] + " > " if i == OC["task"] else "   ") + lab + C["x"])
+    reps = oc_reports()
+    o.append(C["d"] + "   marked in F2: " + (", ".join(reps) if reps else "none") + C["x"])
+    o += ["", sep("tree (w)", W)]
+    top = max(0, OC["dir"] - 5)
+    for i, (lab, _) in list(enumerate(OC["dirs"]))[top:top + 7]:
+        o.append((C["b"] + " > " if i == OC["dir"] else "   ") + lab + C["x"])
+    return [_cut(x, W) for x in (o + [""] * H)[:H - 3] + [C["y"] + OC["msg"] + C["x"]]]
+
+
+def opencode_key(k):
+    names = list(AI.MODELS); i = names.index(oc_model())
+    if k == "\033": goto("monitor")
+    elif k in ("j", "\033[B"): OC["model"] = names[min(len(names) - 1, i + 1)]; OC["open"] = False
+    elif k in ("k", "\033[A"): OC["model"] = names[max(0, i - 1)]; OC["open"] = False
+    elif k == "t":
+        OC["task"] = (OC["task"] + 1) % len(OCM.TASKS)
+        if OCM.TASKS[OC["task"]][0] == "fix" and OC["dir"] == 0: OC["dir"] = 1   # a fix never in the shared tree by default
+    elif k == "w": OC["dir"] = (OC["dir"] + 1) % len(OC["dirs"] or [0])
+    elif k == "e": OC["cont"] = not OC["cont"]
+    elif k == "r": OC["dirs"] = None
+    elif k == "x":
+        OC["open"] = False
+        if OCM.status(unit_active(OCM.UNIT))[0] == "off": OC["msg"] = "no model is loaded"
+        else: OCM.unload(oc_wake); OC["msg"] = "unloading: the card is given back"
+    elif k in ("\r", "\n"):
+        try: OCM.prompt_for(OCM.TASKS[OC["task"]][0], oc_reports())
+        except ValueError as e: OC["msg"] = str(e); return
+        if OC["cont"] and not (OC["dirs"] or OCM.worktrees())[OC["dir"]][1]:
+            OC["msg"] = "a new worktree has no session to continue: pick a tree (w) or turn e off"; return
+        st, mod, _ = OCM.status(unit_active(OCM.UNIT))
+        OCM.remember(model=OC["model"]); OC["open"] = True
+        if st == "off" or mod != OC["model"]:
+            if OCM.S["busy"]: OC["msg"] = "busy: " + OCM.S["busy"]; OC["open"] = False; return
+            OCM.load(OC["model"], oc_wake); invalidate_units()
+            OC["msg"] = "loading %s; opencode opens when it is ready (Esc keeps it loading, x stops)" % OC["model"]
+
+
+def oc_tick(suspend):
+    """every turn of the main loop: open opencode when its model is ready, give an unused card back"""
+    st, mod, _ = OCM.status(unit_active(OCM.UNIT))
+    if OC["on"] and OC["open"]:
+        if st == "ready" and mod == OC["model"]:
+            OC["open"] = False; oc_open(suspend)
+        elif st == "off" and not OCM.S["busy"] and time.time() - OCM.S["used"] > 5:
+            OC["open"] = False; OC["msg"] = "%s did not load: see the card line" % OC["model"]
+    if st == "ready" and OCM.S["mine"] and not OCM.S["busy"] and time.time() - OCM.S["used"] > OCM.IDLE:
+        OCM.unload(oc_wake); OC["msg"] = "%s unloaded: %d min without opencode" % (mod, OCM.IDLE // 60)
+
+
+def oc_open(suspend):
+    lab, path = OC["dirs"][OC["dir"]]; new = None
+    try:
+        prompt = OCM.prompt_for(OCM.TASKS[OC["task"]][0], oc_reports())
+        with suspend():
+            if not path:
+                print("bugdesk: making a worktree...", flush=True)
+                new = OCM.new_worktree(); path = new[0]
+            try:
+                with OCM.Server(OC["model"], path, os.path.realpath(path) == os.path.realpath(AI.TREE)) as srv:
+                    rc = srv.window(srv.session(prompt, OC["cont"]))
+                note = "opencode ended (exit %d)" % rc
+            except (OSError, RuntimeError) as e: note = "opencode did not start: %s" % e
+            except SystemExit:   # the terminal was closed
+                if new: OCM.close_worktree(*new)
+                raise
+            OC["msg"] = note + ("; " + OCM.close_worktree(*new) if new else "")
+    except (OSError, RuntimeError, ValueError) as e:
+        OC["msg"] = "opencode did not start: %s" % e
+    OCM.S["used"] = time.time(); OC["dirs"] = None; LAST_DRAW.update(lines=None, dirty=True)
 
 
 def tab_spans():
@@ -3336,19 +3639,20 @@ def _batch_task_counts(tasks, tag):
     return npass, nfail, nleft
 
 
-def _batch_resume_cmd(name, gpus, approve_only, mode=None, backend=None, strata_cfg=None):
+def _batch_resume_cmd(name, gpus, approve_only, mode=None, backend=None, strata_cfg=None, model=None):
     garg = ",".join(parse_gpus(gpus))
     eff_approve = (mode == "approve") if mode in ("auto", "approve") else approve_only
     cmd = ("batch.py approve %s --gpus %s" % (name, garg)) if eff_approve else (
         "batch.py auto %s --gpus %s && batch.py approve %s --gpus %s" % (name, garg, name, garg))
-    env = []
+    env = ["model=" + model] if model else []
     if backend: env.append("BENCH_BACKEND=" + shlex.quote(backend))
     if strata_cfg: env.append("BENCH_STRATA_CFG_7900=" + shlex.quote(strata_cfg))
     return (" ".join(env) + " " + cmd) if env else cmd
 
 
-def _batch_detail_line(gpus, text, mode=None, backend=None, strata_cfg=None):
+def _batch_detail_line(gpus, text, mode=None, backend=None, strata_cfg=None, model=None):
     tags = [fmt_gpus(gpus)]
+    if model: tags.append(model)
     if mode: tags.append(mode)
     if backend: tags.append(backend)
     if strata_cfg: tags.append(os.path.basename(strata_cfg))
@@ -3403,6 +3707,33 @@ def _sess_ts(s):
     except Exception: return 0.0
 
 
+def _early_batches(q, go_act):
+    """batches of `go --reports` that have no batch.json: still making tasks, or dead before the base.  There is nothing
+    to resume in a dead one: Enter queues its reports again as a new batch."""
+    rows = []
+    for lg in glob.glob(BW + "/batches/*/batch.out"):
+        bd = os.path.dirname(lg); name = os.path.basename(bd)
+        if os.path.exists(bd + "/batch.json"): continue
+        try: lines = [l for l in open(lg, errors="replace").read().splitlines() if l.strip()]; mt = os.path.getmtime(lg)
+        except OSError: continue
+        m = re.match(r"\S+ go --reports (\S+) \(gpus ([\w,]+)\)", lines[0]) if lines else None
+        if not m: continue
+        reps, gpus = m[1].split(","), parse_gpus(m[2])
+        cur = q.get("running") or {}   # the same reports may be queued again: the log of the dead batch is older than the item
+        run = bool(go_act and cur.get("reports") == reps and time.strftime("%F %T", time.localtime(mt + 1)) >= (cur.get("started") or ""))
+        item = cur if run else next((x for x in (q.get("done") or [])[::-1] if x.get("reports") == reps), {})
+        ov = _SESS_CFG.get("batch:" + name) or {}
+        gpus = parse_gpus(ov.get("gpus") or gpus); model = ov["model"] if "model" in ov else item.get("model") or ""
+        txt = " ".join(re.sub(r"^\d\d:\d\d:\d\d ", "", lines[-1]).split())
+        rows.append({
+            "id": "batch:" + name, "kind": "batch", "name": name, "st": "running" if run else "failed", "col": C["y"] if run else C["r"],
+            "when": time.strftime("%m-%d %H:%M", time.localtime(mt)), "sort": (1 if run else 2, -mt), "summary": "%2d reports, no base" % len(reps),
+            "detail": _batch_detail_line(gpus, txt, model=model), "detail_txt": txt, "tasks": ", ".join(reps), "gpus": gpus,
+            "approve_only": False, "mode": None, "backend": None, "strata_cfg": None, "model": model, "can_cont": not run,
+            "cmd": "" if run else "new batch of its %d reports" % len(reps), "reports": reps, "requeue": True})
+    return rows
+
+
 def _collect_sessions():
     rows = []
     q = q_load()
@@ -3425,6 +3756,7 @@ def _collect_sessions():
             "gpus": parse_gpus(x.get("gpus")),
             "can_cont": not runner_act, "cmd": "start bugdesk-queue runner" if not runner_act else "already queued (runner active)",
         })
+    rows += _early_batches(q, go_act)
     for bj in glob.glob(BW + "/batches/*/batch.json"):
         bd = os.path.dirname(bj); name = os.path.basename(bd)
         try: b = json.load(open(bj))
@@ -3461,6 +3793,9 @@ def _collect_sessions():
             detail = batch_stage(bd, lines, False)
         elif done:
             st, col, can_cont = "delivered", C["g"], False
+            if oc.get("ok") is False:   # it landed, but the delivery reported a problem: not shown as a plain success
+                red = "suite RED" in (oc.get("text") or "")
+                st, col = ("deliv, red" if red else "deliv, note"), (C["r"] if red else C["y"])
             detail = oc.get("text") or batch_stage(bd, lines, True)
         elif stopped:
             st, col, can_cont = "stopped", C["d"], has_base
@@ -3490,16 +3825,17 @@ def _collect_sessions():
         ov = _SESS_CFG.get("batch:" + name) or {}
         if ov.get("gpus"): bgpus = parse_gpus(ov["gpus"])
         mode = ov.get("mode"); backend = ov.get("backend"); scfg = ov.get("strata_cfg")
-        cmd = _batch_resume_cmd(name, bgpus, ready and has_judge, mode=mode, backend=backend, strata_cfg=scfg) if can_cont else ""
+        model = ov["model"] if "model" in ov else batch_model(name, b.get("created") or "", q)
+        cmd = _batch_resume_cmd(name, bgpus, ready and has_judge, mode=mode, backend=backend, strata_cfg=scfg, model=model) if can_cont else ""
         detail_txt = " ".join(str(detail).split())
-        detail = _batch_detail_line(bgpus, detail_txt, mode=mode, backend=backend, strata_cfg=scfg)
-        prio = 1 if st in ("running", "interrupted", "paused") else 2
+        detail = _batch_detail_line(bgpus, detail_txt, mode=mode, backend=backend, strata_cfg=scfg, model=model)
+        prio = 1 if st == "running" else 2   # what runs first, the rest newest first (a delivered batch was below every old interrupted one)
         row = {
             "id": "batch:" + name, "kind": "batch", "name": name, "st": st, "col": col,
             "when": when, "sort": (prio, -mtime),
             "summary": "%2d tasks %2d ok %2d fail" % (len(tasks), npass, nfail) if tasks else "0 tasks",
             "detail": detail, "detail_txt": detail_txt, "tasks": ", ".join(tasks) or "-", "gpus": bgpus,
-            "approve_only": bool(ready and has_judge), "mode": mode, "backend": backend, "strata_cfg": scfg,
+            "approve_only": bool(ready and has_judge), "mode": mode, "backend": backend, "strata_cfg": scfg, "model": model,
             "can_cont": can_cont, "cmd": cmd, "reports": (q_run or {}).get("reports") if _q_matches_batch(q_run, name, tasks) else [],
         }
         if done and not run:
@@ -3631,8 +3967,15 @@ def sess_continue(r):
         if any(x.get("continue") == r["name"] for x in q_load().get("queue") or []):
             SS["msg"] = "%s is already queued to continue" % r["name"]; return
         gpus = r.get("gpus") or ["7900"]
+        why = model_gpu_why(r.get("model"), gpus)
+        if why: SS["msg"] = why; return
+        if r.get("requeue"):
+            if any(x.get("reports") == r["reports"] for x in q_load().get("queue") or []): SS["msg"] = "its reports are already queued"; return
+            qid = q_add(r["reports"], gpus=gpus, model=r.get("model") or None); _SESS_CFG.pop(r["id"], None)
+            SS["msg"] = "queued #%d [%s]: the %d reports of %s as a new batch" % (qid, fmt_gpus(gpus), len(r["reports"]), r["name"])
+            _ss_start_refresh(force=True); return
         qid = q_add_continue(r["name"], r.get("reports") or [], gpus=gpus,
-                             mode=r.get("mode"), backend=r.get("backend"), strata_cfg=r.get("strata_cfg"))
+                             mode=r.get("mode"), backend=r.get("backend"), strata_cfg=r.get("strata_cfg"), model=r.get("model"))
         _SESS_CFG.pop(r["id"], None)
         SS["msg"] = "queued #%d [%s] to continue %s (%s)" % (qid, fmt_gpus(gpus), r["name"], r["cmd"])
     elif r["kind"] == "review":
@@ -3684,7 +4027,7 @@ def _sess_set_gpus(r, gpus, persist=True):
         if persist: q_set_gpus(r["qid"], gpus)
         _ss_update_row(r["id"], gpus=gpus, summary="%d rep [%s]" % (r.get("nrep", 0), fmt_gpus(gpus)))
     elif r["kind"] == "batch":
-        if persist:
+        if persist and not r.get("requeue"):   # no batch.json: the choice goes into the new batch
             bj = os.path.join(BW, "batches", r["name"], "batch.json")
             try:
                 d = json.load(open(bj)); d["gpus"] = gpus
@@ -3696,9 +4039,9 @@ def _sess_set_gpus(r, gpus, persist=True):
         _ss_update_row(
             r["id"], gpus=gpus,
             detail=_batch_detail_line(gpus, r.get("detail_txt", r["detail"]), mode=ov.get("mode"),
-                                      backend=ov.get("backend"), strata_cfg=ov.get("strata_cfg")),
+                                      backend=ov.get("backend"), strata_cfg=ov.get("strata_cfg"), model=r.get("model")),
             cmd=_batch_resume_cmd(r["name"], gpus, r.get("approve_only"), mode=ov.get("mode"),
-                                  backend=ov.get("backend"), strata_cfg=ov.get("strata_cfg")) if r["can_cont"] else "",
+                                  backend=ov.get("backend"), strata_cfg=ov.get("strata_cfg"), model=r.get("model")) if r["can_cont"] else "",
         )
     return True
 
@@ -3717,8 +4060,17 @@ def sess_cycle_gpus(r):
 
 
 def sess_cycle_setup(r):
+    if r["kind"] == "batch":
+        if not r["can_cont"]: SS["msg"] = "%s (%s): cannot continue" % (r["name"], r["st"]); return
+        keys = [k for k, _ in MODEL_CHOICES]; cur = r.get("model") or ""
+        model = keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else keys[0]
+        _SESS_CFG[r["id"]] = dict(_SESS_CFG.get(r["id"]) or {}, model=model)
+        kw = dict(mode=r.get("mode"), backend=r.get("backend"), strata_cfg=r.get("strata_cfg"), model=model)
+        _ss_update_row(r["id"], model=model, detail=_batch_detail_line(r["gpus"], r.get("detail_txt", r["detail"]), **kw),
+                       cmd=_batch_resume_cmd(r["name"], r["gpus"], r.get("approve_only"), **kw))
+        SS["msg"] = "%s: model set to %s; Enter continues" % (r["name"], dict(MODEL_CHOICES)[model]); return
     if r["kind"] != "review":
-        SS["msg"] = "press g to cycle GPUs, or R to resume with custom config" if r["kind"] in ("queue", "batch") else "setup selection is for local review sessions only"
+        SS["msg"] = "press g to cycle GPUs, or R to resume with custom config" if r["kind"] == "queue" else "setup selection is for local review sessions only"
         return
     import bugdesk_review as RV
     setups = list(RV.SETUPS)
@@ -3739,6 +4091,7 @@ def _sess_cfg_default(r):
     if r["kind"] in ("queue", "batch"):
         parts = ["gpus=" + ",".join(parse_gpus(r.get("gpus")))]
         if r["kind"] == "batch":
+            if r.get("model"): parts.append("model=" + r["model"])
             if r.get("mode"): parts.append("mode=" + r["mode"])
             if r.get("backend"): parts.append("backend=" + r["backend"])
             if r.get("strata_cfg"): parts.append("cfg=" + r["strata_cfg"])
@@ -3793,7 +4146,7 @@ def _sess_cfg_apply(r, text, resume=True):
     except ValueError: toks = text.split()
     if r["kind"] in ("queue", "batch"):
         gpus = list(r.get("gpus") or ["7900"])
-        mode = r.get("mode"); backend = r.get("backend"); scfg = r.get("strata_cfg")
+        mode = r.get("mode"); backend = r.get("backend"); scfg = r.get("strata_cfg"); model = ""
         i = 0
         while i < len(toks):
             t = toks[i]
@@ -3803,6 +4156,11 @@ def _sess_cfg_apply(r, text, resume=True):
                 gpus = parse_gpus(toks[i + 1]); i += 1
             elif re.fullmatch(r"(?:7900|7900xtx|amd|b50|intel|intel-b50|both|all|2x|2xgpu)(?:[,+](?:7900|7900xtx|amd|b50|intel|intel-b50))*", t, re.I):
                 gpus = parse_gpus(t)
+            elif r["kind"] == "batch" and (t.startswith("model=") or (t and t in dict(MODEL_CHOICES))):
+                model = t.split("=", 1)[-1]
+                if model == "default": model = ""
+                if model not in dict(MODEL_CHOICES):
+                    SS["msg"] = "unknown model %r (%s)" % (model, ", ".join(k or "default" for k, _ in MODEL_CHOICES)); return False
             elif r["kind"] == "batch" and t in ("auto", "approve"):
                 mode = t
             elif r["kind"] == "batch" and t.startswith("mode="):
@@ -3824,15 +4182,15 @@ def _sess_cfg_apply(r, text, resume=True):
                 scfg = p or None
             else:
                 SS["msg"] = "unknown option %r (use gpus=7900|b50|7900,b50%s)" % (
-                    t, " mode=auto|approve backend=strata|llama cfg=PATH" if r["kind"] == "batch" else "")
+                    t, " model=NAME mode=auto|approve backend=strata|llama cfg=PATH" if r["kind"] == "batch" else "")
                 return False
             i += 1
         if r["kind"] == "batch":
-            _SESS_CFG[r["id"]] = {"gpus": gpus, "mode": mode, "backend": backend, "strata_cfg": scfg}
+            _SESS_CFG[r["id"]] = {"gpus": gpus, "mode": mode, "backend": backend, "strata_cfg": scfg, "model": model}
             _ss_update_row(
-                r["id"], gpus=gpus, mode=mode, backend=backend, strata_cfg=scfg,
-                detail=_batch_detail_line(gpus, r.get("detail_txt", r["detail"]), mode=mode, backend=backend, strata_cfg=scfg),
-                cmd=_batch_resume_cmd(r["name"], gpus, r.get("approve_only"), mode=mode, backend=backend, strata_cfg=scfg),
+                r["id"], gpus=gpus, mode=mode, backend=backend, strata_cfg=scfg, model=model,
+                detail=_batch_detail_line(gpus, r.get("detail_txt", r["detail"]), mode=mode, backend=backend, strata_cfg=scfg, model=model),
+                cmd=_batch_resume_cmd(r["name"], gpus, r.get("approve_only"), mode=mode, backend=backend, strata_cfg=scfg, model=model),
             )
             r = dict(_ss_update_row(r["id"]) or r)
         else:
@@ -3900,7 +4258,7 @@ def sessions_screen():
     rows = sess_rows(); n = len(rows); hid = len(sess_hidden())
     loading = " (refreshing...)" if SS["busy"] else ""
     o = [C["b"] + "Bug desk: sessions  " + time.strftime("%T") + C["x"] + "   " + gpu(),
-         C["d"] + "up/down j/k PgUp/PgDn select   Enter continue   R resume w/ config   g GPUs   s setup   d/x remove   u %s   f %s   r reload   Esc monitor"
+         C["d"] + "up/down j/k PgUp/PgDn select   Enter continue   R resume w/ config   g GPUs   s model/setup   d/x remove   u %s   f %s   r reload   Esc monitor"
          % ("hide removed" if SS["show_hidden"] else "show removed", SESS_FILTERS[SS["filter"]]) + C["x"],
          "", sep("sessions: %d shown (filter %s, %d removed)%s" % (n, SESS_FILTERS[SS["filter"]], hid, loading), W)]
     if not n:
@@ -3922,9 +4280,9 @@ def sessions_screen():
     o.append(_cut(C["b"] + "tasks   " + C["x"] + " " + r["tasks"], W))
     o.append(_cut(C["b"] + "detail  " + C["x"] + " " + r["detail"], W))
     act_txt = ("Enter -> " + r["cmd"]) if r["can_cont"] else "(cannot continue: %s)" % r["st"]
-    o.append(_cut(C["b"] + "action  " + C["x"] + " " + act_txt + C["d"] + "   (R resume w/ config, g GPUs, s setup, d/x remove)" + C["x"], W))
+    o.append(_cut(C["b"] + "action  " + C["x"] + " " + act_txt + C["d"] + "   (R resume w/ config, g GPUs, s model/setup, d/x remove)" + C["x"], W))
     if SS["cfg"]["on"]:
-        hint = ("7900 | b50 | 7900,b50" + (" | mode=auto|approve | backend=strata|llama | cfg=PATH" if SS["cfg"]["kind"] == "batch" else "")
+        hint = ("7900 | b50 | 7900,b50" + (" | model=NAME | mode=auto|approve | backend=strata|llama | cfg=PATH" if SS["cfg"]["kind"] == "batch" else "")
                 if SS["cfg"]["kind"] in ("queue", "batch")
                 else "setup=NAME | -n N | --all | --fresh | --no-commit")
         o.append(_cut(C["y"] + "resume config> " + SS["cfg"]["buf"] + "_" + C["x"] + C["d"] + "   (" + hint + "; Tab cycles, Enter resumes, Esc cancels)" + C["x"], W))
@@ -4298,7 +4656,7 @@ def help_screen():
     W, Hh = shutil.get_terminal_size((150, 45))
     import bugdesk_review as RV
     o = [C["b"] + "Bug desk: help" + C["x"] + "   " + C["d"] + "Esc back to the monitor" + C["x"], "",
-         C["b"] + "tabs" + C["x"] + "  F1 monitor   F2 bugfix   F3 AI chat   F4 help   F5 verify   F6 sessions   F12 toggle mouse/select   (everywhere, the chat too); outside the chat also",
+         C["b"] + "tabs" + C["x"] + "  F1 monitor   F2 bugfix   F3 AI chat   F4 help   F5 verify   F6 sessions   F7 opencode   F8 features   F12 toggle mouse/select   (everywhere, the chat too); outside the chat also",
          "  b bugfix   S sessions   H hidden claims   c AI chat   h help   m toggle mouse/select   y copy screen/file   q quit (the runs go on)",
          "  (mouse on: click tabs/links, wheel scrolls; F12 or m turns mouse off so normal click+drag selects/copies text)",
          "  notices (red: an incomplete pack, a rejected report, no commit; green: a run verified and committed) stay",
@@ -4314,6 +4672,8 @@ def help_screen():
          "  local review: the run's progress (packs reviewed / verified, hits, time); each pack of the run is a row of",
          "     'reviews and fixes' (model 'local SETUP'): queued, review (its loop and round), reviewed, waits, verify,",
          "     rework, verified, incompl.; a click on the function opens its report / paths with the verification",
+         "  i  interrupt a running fix agent and tell it what to do: kills its running command (a gdb that waits for input),",
+         "     then the same opencode session continues with your text as the next instruction (run dir steer.txt)",
          "  s  schedule cloud reviews: PROVIDER N [risk] [family] (glm, minimax) makes N group packs and queues them;",
          "     runner unit bugdesk-cloud, usage limits wait for the reset; finished packs wait for Opus review",
          "     (docs/review/cloud.md); CLI: bugdesk_cloud.py; a triage batch: /triage, then /review glm|minimax", "",
@@ -4323,6 +4683,12 @@ def help_screen():
          C["b"] + "bugfix mode" + C["x"] + " (open docs/bugs reports -> the fix queue; the runner starts a batch when the GPU(s) are free)",
          "  j/k up/down  PgUp/PgDn move   space mark   a mark all shown   u unmark   f filter   g GPU (7900 XTX / B50 / 7900+B50)",
          "  Enter queue the marked   d drop the last queued   r reload", "",
+         C["b"] + "opencode" + C["x"] + " (F7: the real opencode in this terminal, on a model of the config)",
+         "  j/k model   t task (free, analyse / check / fix the reports marked in F2, review commits)   w tree",
+         "  Enter load + open   e continue the last session   r reload the trees   x unload (also %d min after the last session)" % (OCM.IDLE // 60),
+         "  shared tree: opencode asks before edits and commands; new worktree: branch ai/<time>, land it with /deliver", "",
+         C["b"] + "features" + C["x"] + " (F8: docs/tasks, planned changes with visible and hidden tests; CLI: bugdesk_tasks.py)",
+         "  j/k task   Enter read it   t run its hidden tests on this tree   R a local model does it, up to the review   G cards", "",
          C["b"] + "AI chat" + C["x"] + " (service bugdesk-ai; one model on the card, released after %d min idle)" % (AI.IDLE // 60),
          "  Tab plan <-> implement   Enter send   PgUp/PgDn scroll   Esc back to the monitor",
          "  plan: talk with the plan model; a path, docs/bugs slug or loop name in the text attaches it",
@@ -4451,6 +4817,10 @@ def handle(k):
     if VW["on"]: return viewer_key(k)
     if HC["on"]: return claims_key(k)
     if CH["on"]: return chat_key(k)
+    if FT["on"]:   # Esc closes the task that is read, then the tab
+        if TK.key(k): return
+        if k == "\033": goto("monitor"); return
+    if OC["on"] and k not in ("q", "h", "?", "c", "b", "n", "S", "m", "y"): return opencode_key(k)
     if SS["on"] and SS["cfg"]["on"]: return sessions_key(k)
     if k == "m" and not SC["on"]: toggle_mouse(); return
     if k == "y" and not SC["on"] and not VF["on"] and LAST_DRAW["lines"]:
@@ -4459,12 +4829,21 @@ def handle(k):
     if VF["on"] and k not in ("q", "h", "?", "c", "b", "n", "S"): return verify_key(k)
     if SS["on"] and k not in ("q", "h", "?", "c", "b", "n", "S"): return sessions_key(k)
     if SC["on"]:
-        if k == "\033": SC.update(on=False, buf="")
-        elif k in ("\r", "\n"): SC["on"] = False; schedule(SC["buf"]); SC["buf"] = ""
+        if k == "\033": SC.update(on=False, buf="", steer=None)
+        elif k in ("\r", "\n"):
+            SC["on"] = False
+            if SC.get("steer"): steer_send(SC["buf"])
+            else: schedule(SC["buf"])
+            SC["buf"] = ""
         elif k in ("\x7f", "\b"): SC["buf"] = SC["buf"][:-1]
         elif len(k) == 1 and k.isprintable(): SC["buf"] += k
         return
-    if k == "s" and tab() == "monitor": SC.update(on=True, buf="", msg=""); return
+    if k == "s" and tab() == "monitor": SC.update(on=True, buf="", msg="", steer=None); return
+    if k == "i" and tab() == "monitor":
+        rs = active_runs()
+        if rs: SC.update(on=True, buf="", msg="", steer=rs)
+        else: SC["msg"] = "steer: no fix agent runs now"
+        return
     if k == "x" and tab() == "monitor": MON["cleared"] = time.time(); MON["show_all"] = False; SC["msg"] = ""; mon_save(); return
     if k == "u" and tab() == "monitor" and MON["cleared"]: MON["show_all"] = not MON["show_all"]; return
     if k == "q": raise KeyboardInterrupt
@@ -4490,6 +4869,12 @@ def handle(k):
     elif k == "u": BF["marked"].clear()
     elif k == "f": BF["filter"] = (BF["filter"] + 1) % len(FILTERS); BF["cur"] = 0
     elif k == "g": BF["gpu"] = (BF["gpu"] + 1) % len(GPU_CHOICES); BF["msg"] = "target GPUs: " + GPU_CHOICES[BF["gpu"]][1]
+    elif k == "m": BF["model"] = (BF["model"] + 1) % len(MODEL_CHOICES); BF["msg"] = "target model: " + MODEL_CHOICES[BF["model"]][1]
+    elif k == "e":
+        BF["effort"] = (BF["effort"] + 1) % len(EFFORT_CHOICES)
+        mv = MODEL_CHOICES[BF["model"]][0]
+        BF["msg"] = "reasoning effort: " + EFFORT_CHOICES[BF["effort"]][1] + ("" if mv in EFFORT_MODELS else
+                                                                           " (only %s takes one; ignored for this model)" % ", ".join(EFFORT_MODELS))
     elif k == "r": BF["msg"] = "reloading..."; _bf_start_refresh(force=True)
     elif k == "d":
         x = q_drop_last(); BF["msg"] = "dropped queued #%d" % x["id"] if x else "nothing queued"
@@ -4502,10 +4887,17 @@ def handle(k):
             whys = ", ".join(sorted({WHY.get(x["why"].split(":")[0], x["why"] or "not runnable") for x in bad}))
             BF["msg"] = "cannot queue (%s): mark auto or has-task reports (f filters)" % whys; return
         gpus = GPU_CHOICES[BF["gpu"]][0].split(",")
-        i = q_add([x["slug"] for x in ok], gpus=gpus); BF["marked"].clear()
+        model, mod_lab = MODEL_CHOICES[BF["model"]]
+        if gpus == ["b50"] and model not in B50_MODELS:
+            BF["msg"] = "B50 only fits Qwen4-35B (press m to pick Qwen4-35B or g to switch to 7900)"; return
+        if model == "nemochonk" and "b50" in gpus:
+            BF["msg"] = "NemoChonk runs solo on 7900 only (never with B50); press g for 7900"; return
+        effort = EFFORT_CHOICES[BF["effort"]][0] if model in EFFORT_MODELS else ""
+        i = q_add([x["slug"] for x in ok], gpus=gpus, model=model or None, effort=effort or None); BF["marked"].clear()
         skip = " (skipped %d non-runnable)" % len(bad) if bad else ""
-        BF["msg"] = "queued #%d [%s]: %d reports%s; the runner starts it when no batch runs and %s free" % (
-            i, fmt_gpus(gpus), len(ok), skip, fmt_gpus(gpus))
+        mlab = (" [%s%s]" % (mod_lab, ", effort " + effort if effort else "")) if model else ""
+        BF["msg"] = "queued #%d [%s]%s: %d reports%s; the runner starts it when no batch runs and %s free" % (
+            i, fmt_gpus(gpus), mlab, len(ok), skip, fmt_gpus(gpus))
 
 
 def keys(timeout):
@@ -4547,17 +4939,29 @@ def main():
     if "--runner" in sys.argv:
         sys.exit(runner())
     if "--once" in sys.argv:
-        if not any(x in sys.argv for x in ("--help-screen", "--chat", "--bugfix", "--verify", "--sessions")):
+        if not any(x in sys.argv for x in ("--help-screen", "--chat", "--bugfix", "--verify", "--sessions", "--opencode", "--features")):
             RC.update(v=rc_compute(), t=time.time())
-        print("\n".join(help_screen() if "--help-screen" in sys.argv else chat_screen() if "--chat" in sys.argv else bugfix_screen() if "--bugfix" in sys.argv else verify_screen() if "--verify" in sys.argv else sessions_screen() if "--sessions" in sys.argv else screen())); sys.exit(0)
+        print("\n".join(help_screen() if "--help-screen" in sys.argv else chat_screen() if "--chat" in sys.argv else bugfix_screen() if "--bugfix" in sys.argv else verify_screen() if "--verify" in sys.argv else sessions_screen() if "--sessions" in sys.argv else opencode_screen() if "--opencode" in sys.argv else features_screen() if "--features" in sys.argv else screen())); sys.exit(0)
     tty_in = sys.stdin.isatty()
     if tty_in:
         import termios, tty
         fd = sys.stdin.fileno(); saved = termios.tcgetattr(fd); tty.setcbreak(fd); sys.stdout.write("\033[?25l\033[?1000h\033[?1006h")   # mouse: clicks + wheel, SGR reports
+    def hangup(*_): raise SystemExit(129)   # the terminal was closed: opencode's server and its model must not stay behind
+    if tty_in:
+        import signal
+        signal.signal(signal.SIGHUP, hangup); signal.signal(signal.SIGTERM, hangup)
+    @contextlib.contextmanager
+    def suspend():   # another program takes the terminal
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved); sys.stdout.write("\033[?1006l\033[?1000l\033[?25h\033[2J\033[H"); sys.stdout.flush()
+        try: yield
+        finally:
+            tty.setcbreak(fd)
+            sys.stdout.write("\033[?25l\033[2J" + ("\033[?1000h\033[?1006h" if MOUSE["on"] else "")); sys.stdout.flush()
     try:
         while True:
             W, Hh = shutil.get_terminal_size((150, 45))
-            o = {"help": help_screen, "chat": chat_screen, "bugfix": bugfix_screen, "verify": verify_screen, "sessions": sessions_screen, "monitor": screen, "view": viewer_screen, "claims": claims_screen}[tab()]()
+            if tty_in: oc_tick(suspend)
+            o = {"help": help_screen, "chat": chat_screen, "bugfix": bugfix_screen, "verify": verify_screen, "sessions": sessions_screen, "opencode": opencode_screen, "features": features_screen, "monitor": screen, "view": viewer_screen, "claims": claims_screen}[tab()]()
             nb = notice_bar(W)   # USER 2026-12-06: the verifier's notices, on every tab until seen
             if tab() != "chat": o = o[:Hh - 2 - len(nb)]   # the chat leaves the bar its line itself (its input line is the last)
             else: o = o[len(nb):]
@@ -4567,7 +4971,10 @@ def main():
                 LAST_DRAW["dirty"] = True; handle(k)
     except KeyboardInterrupt: pass
     finally:
-        if tty_in: termios.tcsetattr(fd, termios.TCSADRAIN, saved); sys.stdout.write("\033[?1006l\033[?1000l\033[?25h\n")
+        if tty_in:
+            OCM.leave()
+            try: termios.tcsetattr(fd, termios.TCSADRAIN, saved); sys.stdout.write("\033[?1006l\033[?1000l\033[?25h\n")
+            except (OSError, termios.error): pass   # the terminal is gone
 
 
 

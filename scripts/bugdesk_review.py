@@ -105,6 +105,12 @@ NemoChonk Nano 95B-A7B IQ3_S (ROCm0, llama-server) alone: card + programs in 1 l
     "nemochonk-ac": dict(analyst="nemochonk", coder="nemochonk", loops=1, rounds=2, how="""\
 NemoChonk Nano 95B-A7B IQ3_S (ROCm0, llama-server): STAGE1 analysis -> 2 coder rounds (1 loop, no revision).""",
                          found="""not run yet."""),
+    "muse-glimmer": dict(analyst="muse-glimmer", coder="muse-glimmer", loops=2, rounds=2, how="""\
+Muse Glimmer 1.5 30B UD-Q4_K_XL (ROCm0, dflash n=7 prob, 128K q8 KV): STAGE1 analysis -> 2 coder rounds -> revise -> 2 coder rounds.""",
+                         found="""not run yet."""),
+    "muse-glimmer-1": dict(analyst="muse-glimmer", coder="muse-glimmer", loops=1, rounds=2, how="""\
+Muse Glimmer 1.5 30B UD-Q4_K_XL (ROCm0, dflash n=7 prob, 128K q8 KV): STAGE1 analysis -> 2 coder rounds (1 loop, no revision).""",
+                           found="""not run yet."""),
 }
 DEFAULT = "qwen35"
 

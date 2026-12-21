@@ -139,10 +139,12 @@ def hold(unit, what):
     if what[0] == "model":
         import bugdesk_ai as ai
         eng = ai.Engine(say, me=unit, stream=CFG.CACHE + "/chat/stream.txt")
-        eng.use(what[1])
         try:
+            eng.use(what[1])
             _say_state(unit, "ready")
             while True: time.sleep(3600)
+        except Exception as e:
+            _say_state(unit, "error: %s" % e); raise
         finally:
             eng.stop()
     else:

@@ -33,6 +33,7 @@ TREE = CFG.TREE
 BENCH = CFG.BENCH
 BW = CFG.BENCH_WORK
 UNIT = "bugdesk-ai"
+OC_UNIT = "bugdesk-oc"   # the model of the interactive opencode (bugdesk_opencode.py)
 IDLE = 900
 PORT = CFG.PORT_LLAMA
 LS = CFG.LLAMA_SERVER
@@ -182,6 +183,11 @@ def gpu_busy(me=UNIT):
                                                                              "exp7", "exp8", "exp9", "report", "tooling")):
         if u == me or (u == "bugdesk-ai-llama" and me == UNIT): continue
         if unit_active(u): return u + " runs"
+    if me != OC_UNIT and unit_active(OC_UNIT):
+        try: t = open(host._state_file(OC_UNIT)).read().strip()
+        except OSError: t = ""
+        if t and not t.startswith(("starting", "waiting for the card")):   # one that waits holds nothing: no deadlock
+            return "opencode holds the card (F7, x unloads)"
     if me != UNIT and unit_active(UNIT) and state().get("card"): return "the chat holds the card (%s)" % state()["card"]
     ps = subprocess.run(["ps", "-eo", "args="], capture_output=True, text=True).stdout
     if re.search(r"\bbatch\.py (base|add|auto|run|go|approve|merge|judge|refix|fallback|deliver)\b", ps): return "a batch runs"
@@ -382,20 +388,25 @@ def last_plan(st):
     return ""
 
 
-def _run_opencode(eng, name, wt, title, prompt, run, status, label):
+def opencode_provider(name, url):
+    """(model id, the "providers" of an opencode config) for the model that serves at `url`"""
     m = MODELS[name]
     model_id = _strata_model(m) if m["engine"] == "strata" else name
+    return model_id, {"ai": {"name": "bug fixer AI", "package": "aisdk:@ai-sdk/openai-compatible",
+                             "settings": {"baseURL": url, "apiKey": "local"},
+                             "models": {model_id: {"name": m["label"], "compatibility": {"reasoningField": "reasoning_content"},
+                                                   "capabilities": {"tools": True, "input": ["text"], "output": ["text"],
+                                                                    "reasoning": {"supported": True}},
+                                                   "limit": {"context": m["ctx"], "input": m["ctx"] - 32768, "output": 32768},
+                                                   "body": dict(m["body"])}}}}
+
+
+def _run_opencode(eng, name, wt, title, prompt, run, status, label):
     os.makedirs(run + "/xdg/opencode", exist_ok=True)
     rules = BENCH + "/xdg/opencode/AGENTS.md"
     if os.path.exists(rules): shutil.copy(rules, run + "/xdg/opencode/AGENTS.md")
-    cfg = {"$schema": "https://opencode.ai/config.json", "small_model": "ai/" + model_id,
-           "providers": {"ai": {"name": "bug fixer AI", "package": "aisdk:@ai-sdk/openai-compatible",
-                                "settings": {"baseURL": eng.url(), "apiKey": "local"},
-                                "models": {model_id: {"name": m["label"], "compatibility": {"reasoningField": "reasoning_content"},
-                                                      "capabilities": {"tools": True, "input": ["text"], "output": ["text"],
-                                                                       "reasoning": {"supported": True}},
-                                                      "limit": {"context": m["ctx"], "input": m["ctx"] - 32768, "output": 32768},
-                                                      "body": {k: v for k, v in m["body"].items()}}}}}}
+    model_id, prov = opencode_provider(name, eng.url())
+    cfg = {"$schema": "https://opencode.ai/config.json", "small_model": "ai/" + model_id, "providers": prov}
     json.dump(cfg, open(run + "/xdg/opencode/opencode.jsonc", "w"), indent=1)
     open(run + "/prompt.md", "w").write(prompt)
     env = dict(os.environ, XDG_CONFIG_HOME=run + "/xdg", XDG_DATA_HOME=run + "/data", XDG_STATE_HOME=run + "/state",
