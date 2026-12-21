@@ -438,6 +438,23 @@ void gen_complex_int_arith(int op)
   int was_complex_lhs = (t1 & VT_COMPLEX) != 0;
   int was_complex_rhs = (t2 & VT_COMPLEX) != 0;
 
+  /* Component operations below reuse a scalar operand several times.  A
+   * pending comparison or short-circuit result must be materialized before
+   * the operands are saved and popped, otherwise later uses observe stale
+   * flags or an unmaterialized jump chain. */
+  if (!was_complex_rhs && (vtop->r & VT_VALMASK) >= VT_CMP)
+  {
+    tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
+    tcc_ir_codegen_bb_start(tcc_state->ir);
+  }
+  if (!was_complex_lhs && (vtop[-1].r & VT_VALMASK) >= VT_CMP)
+  {
+    vswap();
+    tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
+    tcc_ir_codegen_bb_start(tcc_state->ir);
+    vswap();
+  }
+
   /* Determine promoted base type via usual arithmetic conversions.
    * Both operands should already have the same type from gen_cast_s
    * in the caller, but handle any remaining differences. */

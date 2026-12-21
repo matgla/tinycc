@@ -1344,6 +1344,18 @@ redo:
     gen_cast_s(t);
     vswap();
     gen_cast_s(t2);
+    /* The complex-integer dispatch above runs before the usual arithmetic
+     * conversions.  When both operands were constants it was deliberately
+     * skipped for constant folding, but a _Complex long long result cannot
+     * use the packed 64-bit constant representation.  After the conversions
+     * have materialized its two components, use the component-wise path too. */
+    if (!nocode_wanted && (op == '+' || op == '-' || op == '*' || op == '/') &&
+        ((t1 | t2) & VT_COMPLEX) && (combtype.t & VT_BTYPE) == VT_LLONG &&
+        !is_float(bt1) && !is_float(bt2))
+    {
+      gen_complex_int_arith(op);
+      return;
+    }
     if (is_float(t))
       gen_opif(op);
     else

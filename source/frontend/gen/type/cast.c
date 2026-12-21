@@ -230,11 +230,12 @@ static void gen_cast_vector(CType *dst_type)
   vpushv(&dst_sv);
 }
 
-/* The result of a runtime complex conversion: its parts are stored by stack
- * offset (vr -1, not ASSIGNs to a temp vreg), and a temp slot is only kept
- * while a value carries its vreg -- the next temp reused it under the
- * pushed result (`e * f` with f converted read the product's own temp).  A
- * frame slot of its own is never handed out again. */
+/* The result of a complex conversion: its parts are stored by stack offset
+ * (vr -1, not ASSIGNs to a temp vreg), and a temp slot is only kept while a
+ * value carries its vreg -- the next temp reused it under the pushed result
+ * (`e * f` with f converted read the product's own temp).  A frame slot of its
+ * own is never handed out again.  Constant conversions use this too: two
+ * operands converted in one expression must not share a temporary. */
 static int complex_cast_result_slot(int size, int align)
 {
   loc = tcc_ir_frame_alloc(loc, size, -align);
@@ -746,8 +747,7 @@ again:
           if (!(vtop->type.t & VT_UNSIGNED) && src_shift < 64 && (real_val & (1ULL << (src_shift - 1))))
             real_val |= ~src_mask;
 
-          int mat_vr;
-          int mat_loc = get_temp_local_var(16, 8, &mat_vr);
+          int mat_loc = complex_cast_result_slot(16, 8);
           CType elem_type = *type;
           elem_type.t &= ~VT_COMPLEX;
           vpop();
@@ -787,8 +787,7 @@ again:
         uint64_t real_val = vtop->c.i & src_mask;
         uint64_t imag_val = (vtop->c.i >> src_shift) & src_mask;
         int is_unsigned = (vtop->type.t & VT_UNSIGNED) != 0;
-        int mat_vr;
-        int mat_loc = get_temp_local_var(16, 8, &mat_vr);
+        int mat_loc = complex_cast_result_slot(16, 8);
         CType elem_type = *type;
         elem_type.t &= ~VT_COMPLEX;
         vpop();
