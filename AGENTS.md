@@ -319,6 +319,9 @@ switch) for a real A/B. See "Re-checking only the seeds that failed" in
 
 ## Floating Point Libraries
 
+**Which flag does what** (`-mfloat-abi`, `-mfpu`, `-mfp-inline`, `-mfp-lib`, the default FPU of a rootfs-built cross,
+soft vs softfp vs hard in the tests): [`docs/guides/float_abi_and_fp_libs.md`](docs/guides/float_abi_and_fp_libs.md).
+
 Located in `lib/fp/`. Build variants:
 
 ```bash
