@@ -259,7 +259,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [layout_sections writes past d->phdr when a linker script alternates memory regions more often than it has regions](phdr-count-short-on-alternating-memory-regions.md) (every level (link step))
 - [Code in a section the linker script does not name is placed in RAM; a direct call from .text fails with branch out of range](orphan-code-section-placed-in-ram-out-of-branch-range.md) (-O0, -O1 (at -O2 the call is gone))
 - [With a linker script, objects and top-level script assignments named end/_etext/__rodata_start__/... are overwritten by layout defaults](ld-boundary-names-override-user-definitions.md) (every level (link step))
-- [Linking folds .text.<fn> sections at 4-byte alignment: a function's aligned(N) (N > 4) is lost](coalesce-split-text-drops-function-alignment.md) (every level)
 - [A weak undefined function that is also called gets a PLT entry in a non-static executable: its address is non-zero and the call faults](weak-undefined-called-function-gets-plt-address.md) (every level (link step))
 - [__attribute__((constructor(N))) / destructor(N) with a priority is rejected (')' expected)](constructor-destructor-priority-rejected.md) (every level (front end))
 - [`#pragma comment(option, "-g")` segfaults tcc in tcc_debug_end (debug state never allocated)](pragma-option-g-crashes-in-tcc-debug-end.md) (every level)

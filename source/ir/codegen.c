@@ -2344,8 +2344,7 @@ static void cg_word_align_start(void)
     return;
   if (cur_text_section->sh_addralign < 32)
     cur_text_section->sh_addralign = 32;
-  if (!(ind & 31))
-    return;
+  if (ind & 31)
   {
     const int pad = 32 - (int)(ind & 31);
     gen_fill_nops(pad);
@@ -2354,6 +2353,10 @@ static void cg_word_align_start(void)
     if (tcc_state->cur_func_sym && tcc_state->cur_func_sym->c)
       elfsym(tcc_state->cur_func_sym)->st_value = ind + TCC_FUNC_ADDR_BIAS;
   }
+  /* The split section for this function needs the 32 too, not the 4
+   * gen_function noted for it (at the pre-pad start). */
+  if (tcc_state->text_split_pending && cur_text_section == text_section)
+    split_align_note(tcc_state, (unsigned)func_ind, 32);
   return;
 #endif
   if (!(ind & 2) || ind != func_ind || TCC_OPT(tcc_state, optimize) == 0 || tcc_state->do_debug || cg_no_func_align())

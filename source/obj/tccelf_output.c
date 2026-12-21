@@ -950,14 +950,16 @@ static int coalesce_split_sections(TCCState *s1)
 
     /* Thumb literal pools are PC-relative loads with PC aligned down to 4;
      * every function must therefore start 4-aligned, exactly as it would
-     * have in a monolithic .text.  A whole object's .text keeps the
-     * alignment it asked for, as the loader's concatenation gave it. */
+     * have in a monolithic .text.  Beyond that, a folded section's offset
+     * is a multiple of its own sh_addralign: a function's aligned(N)
+     * (N > 4) must survive the fold, as it did in a monolithic .text. */
     align = s->sh_addralign ? s->sh_addralign : 1;
-    if (t == text_section)
-      align = strncmp(s->name, ".text..", 7) ? 4 : (align > 4 ? align : 4);
+    if (t == text_section && align < 4)
+      align = 4;
     if (pass && !s1->hot_text_end)
     {
-      align = 8; /* the copy keeps the literal pools' word alignment, and more */
+      if (align < 8)
+        align = 8; /* the copy keeps the literal pools' word alignment, and more */
       grow[g].end += -grow[g].end & (align - 1);
       s1->hot_text_start = grow[g].end;
     }
@@ -1756,8 +1758,42 @@ ST_FUNC void split_pad_note(TCCState *s1, unsigned off)
   s1->split_pads[i] = off;
 }
 
+/* A function emitted into .text at START with alignment ALIGN (see
+ * TCCState.split_align_starts).  A duplicate start keeps the larger
+ * alignment: a re-emitted function is noted again at its new start. */
+ST_FUNC void split_align_note(TCCState *s1, unsigned start, unsigned align)
+{
+  int i;
+  if (s1->nb_split_aligns == s1->cap_split_aligns)
+  {
+    s1->cap_split_aligns = s1->cap_split_aligns ? s1->cap_split_aligns * 2 : 64;
+    s1->split_align_starts = tcc_realloc(s1->split_align_starts, sizeof(unsigned) * s1->cap_split_aligns);
+    s1->split_aligns = tcc_realloc(s1->split_aligns, sizeof(unsigned) * s1->cap_split_aligns);
+  }
+  i = s1->nb_split_aligns++;
+  while (i > 0 && s1->split_align_starts[i - 1] > start)
+  {
+    s1->split_align_starts[i] = s1->split_align_starts[i - 1];
+    s1->split_aligns[i] = s1->split_aligns[i - 1];
+    i--;
+  }
+  if (i > 0 && s1->split_align_starts[i - 1] == start)
+  {
+    if (align > s1->split_aligns[i - 1])
+      s1->split_aligns[i - 1] = align;
+    s1->nb_split_aligns--;
+  }
+  else
+  {
+    s1->split_align_starts[i] = start;
+    s1->split_aligns[i] = align;
+  }
+}
+
 /* .text lost [START, START + SIZE), the tail moving down by SHIFT: the pads
- * follow, those inside go, and filler the erase leaves becomes one. */
+ * follow, those inside go, and filler the erase leaves becomes one.  The
+ * per-function alignments follow the same way; one inside the erased range
+ * goes, and the function's re-emission notes it again. */
 ST_FUNC void split_pads_erased(TCCState *s1, unsigned start, unsigned size, unsigned shift)
 {
   int k = 0;
@@ -1772,6 +1808,26 @@ ST_FUNC void split_pads_erased(TCCState *s1, unsigned start, unsigned size, unsi
   s1->nb_split_pads = k;
   if (size - shift == 2)
     split_pad_note(s1, start);
+  {
+    int j = 0;
+    for (int i = 0; i < s1->nb_split_aligns; i++)
+    {
+      unsigned st = s1->split_align_starts[i];
+      if (st >= start + size)
+      {
+        s1->split_align_starts[j] = st - shift;
+        s1->split_aligns[j] = s1->split_aligns[i];
+        j++;
+      }
+      else if (st < start)
+      {
+        s1->split_align_starts[j] = st;
+        s1->split_aligns[j] = s1->split_aligns[i];
+        j++;
+      }
+    }
+    s1->nb_split_aligns = j;
+  }
 }
 
 static int split_is_pad(TCCState *s1, unsigned off)
@@ -1812,6 +1868,32 @@ static void split_pads_free(TCCState *s1)
   s1->nb_split_pads = s1->cap_split_pads = 0;
 }
 
+static void split_aligns_free(TCCState *s1)
+{
+  tcc_free(s1->split_align_starts);
+  tcc_free(s1->split_aligns);
+  s1->split_align_starts = s1->split_aligns = NULL;
+  s1->nb_split_aligns = s1->cap_split_aligns = 0;
+}
+
+/* The alignment a function at START in .text asked for, or 4 (the word
+ * literal pools assume) when none was noted. */
+static unsigned split_align_for(TCCState *s1, addr_t start)
+{
+  int lo = 0, hi = s1->nb_split_aligns - 1;
+  while (lo <= hi)
+  {
+    int mid = (lo + hi) >> 1;
+    if (s1->split_align_starts[mid] == start)
+      return s1->split_aligns[mid];
+    if (s1->split_align_starts[mid] < start)
+      lo = mid + 1;
+    else
+      hi = mid - 1;
+  }
+  return 4;
+}
+
 static void split_text_by_function(TCCState *s1)
 {
   Section *text = text_section, *rel = text_section->reloc;
@@ -1837,6 +1919,7 @@ static void split_text_by_function(TCCState *s1)
   {
     tcc_free(starts);
     split_pads_free(s1);
+    split_aligns_free(s1);
     return;
   }
   starts[n] = end;
@@ -1866,7 +1949,10 @@ static void split_text_by_function(TCCState *s1)
     char name[300];
     snprintf(name, sizeof name, ".text.%s", strtab + syms[first[r]].st_name);
     Section *sec = new_section(s1, name, SHT_PROGBITS, text->sh_flags);
-    sec->sh_addralign = text->sh_addralign > 4 ? text->sh_addralign : 4;
+    /* Only this function's own alignment: text->sh_addralign is the
+     * largest of every function generated into .text, and giving it to
+     * all of them made the link pad every function to it. */
+    sec->sh_addralign = split_align_for(s1, starts[r]);
     unsigned long size = starts[r + 1] - starts[r];
     /* a pad before the next function (or at the end) is no part of this one */
     if (size >= 2 && split_is_pad(s1, starts[r + 1] - 2))
@@ -1932,6 +2018,7 @@ static void split_text_by_function(TCCState *s1)
   }
   text->data_offset = starts[0];
   split_pads_free(s1);
+  split_aligns_free(s1);
   tcc_free(secs);
   tcc_free(first);
   tcc_free(starts);

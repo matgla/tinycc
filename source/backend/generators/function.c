@@ -1022,6 +1022,14 @@ static void gen_function_body(Sym *sym)
   func_align_pad = 0;
   funcname = funcname_of(sym);
   func_ind = ind;
+  /* split_text_by_function gives this function its own section with only
+   * its own alignment (4, the word literal pools assume, unless
+   * aligned(N) asks for more); the shared .text keeps the largest. */
+  if (tcc_state->text_split_pending && cur_text_section == text_section)
+  {
+    unsigned align = sym->a.aligned ? (1u << (sym->a.aligned - 1)) : 4;
+    split_align_note(tcc_state, (unsigned)ind, align < 4 ? 4 : align);
+  }
   /* -fstack-usage: the line the function's records carry */
   const int su_line = file ? file->line_num : 0;
   tcc_state->split_func_start = ind;

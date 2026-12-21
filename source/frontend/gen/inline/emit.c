@@ -438,8 +438,10 @@ Section *function_text_section(TCCState *s1, Sym *sym)
    * must keep 4-byte alignment. */
   sec->sh_flags = text_section->sh_flags;
   sec->per_function = 1;
-  if (sec->sh_addralign < 4)
-    sec->sh_addralign = 4;
+  /* Only this function's alignment: find_section's pointer-sized default
+   * would spread every function apart, and gen_function raises it to
+   * aligned(N) for a function that asks for more. */
+  sec->sh_addralign = 4;
   return sec;
 }
 

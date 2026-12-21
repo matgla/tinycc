@@ -1331,6 +1331,10 @@ static void asm_parse_directive(TCCState *s1, int global)
       }
     }
     ind += size;
+    /* An alignment the next function in .text starts at: split_text_by_function
+     * gives it its own section, which needs this alignment, not just 4. */
+    if (is_align && sec == text_section && s1->text_split_pending && !(ind & (n - 1)))
+      split_align_note(s1, (unsigned)ind, (unsigned)(n < 4 ? 4 : n));
     break;
   case TOK_ASMDIR_quad:
     size = 8;

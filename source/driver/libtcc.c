@@ -2769,6 +2769,8 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_free(s1->sys_globals);
   tcc_free(s1->func_const_result_cache);
   tcc_free(s1->split_pads);  /* an error before the object is written */
+  tcc_free(s1->split_align_starts);
+  tcc_free(s1->split_aligns);
   tcc_free(s1->text_pieces);
 
   /* free lazy object files (Phase 2 GC) */

@@ -2089,6 +2089,12 @@ struct TCCState
    * leaves them out of the sections, as the linker pads between real ones. */
   unsigned *split_pads;
   int nb_split_pads, cap_split_pads;
+  /* Per-function alignment for split_text_by_function: parallel arrays of
+   * {start offset in .text, alignment}, sorted by start, for each function
+   * emitted into .text while text_split_pending.  split_pads_erased shifts
+   * them with the tail, as for the pads. */
+  unsigned *split_align_starts, *split_aligns;
+  int nb_split_aligns, cap_split_aligns;
   /* func_ind for the backend's split checks (arm-thumb-asm/gen): where the
    * function being generated starts in .text, -1 outside one. */
   int split_func_start;
@@ -4152,6 +4158,7 @@ ST_FUNC int tok_alloc_const(const char *str);
 ST_FUNC const char *get_tok_str(int v, CValue *cv);
 ST_FUNC TokenString *tok_str_borrow(TokenString *str, int len);
 ST_FUNC void split_pad_note(TCCState *s1, unsigned off);
+ST_FUNC void split_align_note(TCCState *s1, unsigned start, unsigned align);
 ST_FUNC void text_window_spill(TCCState *s1);
 ST_FUNC void text_window_unspill_all(TCCState *s1);
 ST_FUNC const unsigned char *text_window_bytes(TCCState *s1, Section *sec, unsigned long off, unsigned long size,
