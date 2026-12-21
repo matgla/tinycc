@@ -293,18 +293,11 @@ instruction moves, the chains stay good. The order is restored once, when SSA en
 `ssa/engine/block_layout.c`); code generation needs it (a call finds its arguments by scanning back, a frame object lives for a range of indices).
 
 **Checked first:** `TCC_SHUFFLE_BLOCKS=<seed>` puts a random third of the blocks at the end before every round of early SSA and lays them out
-again behind it. 13,012 programs with each of four seeds: one pass relied on the order, `ssa:var_to_param_forward` (it looked for reads of a
+again behind it. 13,012 test runs with each of four seeds: one pass relied on the order, `ssa:var_to_param_forward` (it looked for reads of a
 variable behind its definition only, then deleted the definition; fixed). `test_ssa_block_order*` keep this. Not covered: functions with a
 computed goto or an `asm goto`, the passes of the late stage alone (`SM_MAIN` without `SM_EARLY`), and layout quality.
 
-**Order of work:**
-
-1. Editing a CFG in SSA form (`ssa/engine/`): append a block, split an edge, make a preheader, copy a block with its phis, redirect an edge;
-   dominators and loop info computed again only when asked for. A checker runs after each edit in debug builds.
-2. `loop_rotate` (with `loop_bottom_test`, `loop_header_dup`) on it: the first pass that changes the CFG without leaving SSA.
-3. The `licm` family, then `iv_strength_reduction` and the other counter passes; the early unroller stops leaving SSA between levels.
-4. The flat passes between the two constructions: about 45 move into SSA or go, about 20 target fusions run after SSA.
-5. The second construction goes.
+**The steps from here on:** [opt_single_ssa.md](opt_single_ssa.md).
 
 ---
 
