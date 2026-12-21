@@ -1089,6 +1089,48 @@ void gen_complex_negate(void)
   gen_complex_negate_parts(1);
 }
 
+/* Is vtop a runtime _Complex double division result?  Complex arithmetic
+ * below reads its components through memory, but other complex rvalues have
+ * their own reports and must not be changed by this division fix. */
+static int complex_div_result_vreg(const SValue *sv)
+{
+  TCCIRState *ir = tcc_state->ir;
+  if (!ir || sv->r != 0 || sv->vr < 0 || !(sv->type.t & VT_COMPLEX) ||
+      (sv->type.t & VT_BTYPE) != VT_DOUBLE ||
+      TCCIR_DECODE_VREG_TYPE(sv->vr) != TCCIR_VREG_TYPE_TEMP ||
+      !tcc_ir_vreg_has_single_def(ir, sv->vr))
+    return 0;
+  int def = tcc_ir_find_defining_instruction(ir, sv->vr, ir->next_instruction_index);
+  return def >= 0 && ir->compact_instructions[def].op == TCCIR_OP_FDIV;
+}
+
+/* Materialize a division result before complex arithmetic addresses its
+ * components.  A standalone division does not need this copy. */
+static void gen_complex_float_div_result(void)
+{
+  if (nocode_wanted || !complex_div_result_vreg(vtop))
+    return;
+
+  SValue src = *vtop, dst;
+  int size, align;
+
+  size = type_size(&src.type, &align);
+  /* Keep this slot out of the reusable temp-local pool.  The next complex
+   * operation may pop this result before allocating its own result slot. */
+  loc = tcc_ir_frame_alloc(loc, size, -align);
+  int res_loc = loc;
+
+  svalue_init(&dst);
+  dst.type = src.type;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = -1; /* a raw frame destination selects STORE, not vreg ASSIGN */
+  dst.c.i = res_loc;
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &src, NULL, &dst);
+
+  vtop--;
+  vpushv(&dst);
+}
+
 void gen_complex_float_arith(int op)
 {
   /* Either side may be a plain scalar (mixed scalar+complex arithmetic);
@@ -1158,6 +1200,12 @@ void gen_complex_float_arith(int op)
     vsetc(&rt, VT_CONST, &res);
     return;
   }
+  /* The component decomposition below requires memory operands. */
+  vswap();
+  gen_complex_float_div_result();
+  vswap();
+  gen_complex_float_div_result();
+
   SValue saved_lhs = vtop[-1];
   SValue saved_rhs = vtop[0];
   vpop();
@@ -1292,6 +1340,12 @@ void gen_complex_float_mul(int op)
   CType scalar_type;
   scalar_type.t = bt;
   scalar_type.ref = NULL;
+
+  /* The component decomposition below requires memory operands. */
+  vswap();
+  gen_complex_float_div_result();
+  vswap();
+  gen_complex_float_div_result();
 
   SValue saved_lhs = vtop[-1];
   SValue saved_rhs = vtop[0];
