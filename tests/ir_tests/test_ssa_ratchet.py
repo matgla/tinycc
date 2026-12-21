@@ -151,7 +151,11 @@ def test_pass_is_exercised(name, file, flags, tmp_path, monkeypatch):
     def obj():
         subprocess.run([str(TCC), "-w", "-ccompat", "-O2", *flags, "-c", file, "-o", str(tmp_path / "t.o")], cwd=SRC, check=True,
                        capture_output=True, timeout=60)
-        return subprocess.run([OBJDUMP, "-d", str(tmp_path / "t.o")], capture_output=True, text=True, check=True).stdout
+        # objdump does not know R_ARM_YASOS_LOCAL_CALL (the link-time check on a call to a runtime helper such as
+        # __aeabi_i2f): it warns and exits 1 with the whole disassembly written, as for the other codegen tests
+        out = subprocess.run([OBJDUMP, "-d", str(tmp_path / "t.o")], capture_output=True, text=True).stdout
+        assert "Disassembly of section" in out, "objdump printed no disassembly of %s" % file
+        return out
     with_pass = obj()
     monkeypatch.setenv("TCC_DISABLE_PASS", name)
     assert obj() != with_pass, "%s changes nothing in %s any more" % (name, file)
