@@ -3316,11 +3316,6 @@ _MATRIX_PARAMS, _MATRIX_IDS = _generate_matrix_params(TEST_FILES)
 _UNWRITTEN = {
     "bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md",
     # A dict restricts the xfail to the listed opt levels (the rest pass).
-    "1072_cgoto_const_global_skip.c": {
-        "-O1": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
-        "-O2": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
-        "-Os": "docs/bugs/cgoto-const-global-carries-value-over-skip-label.md",
-    },
     "1075_mul_add_fuse_deref_const.c": {
         "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
     },

@@ -626,6 +626,24 @@ int tcc_ir_opt_const_prop_tmp_core(TCCIRState *ir)
 
   int block_start_gen = 1;
   ir_opt_mark_block_starts(ir, block_start_seen, block_start_gen, n);
+  /* A computed goto enters at a label that no JUMP/JUMPIF names, so a
+   * constant tracked on the fall-through path must not survive into it:
+   * the IJUMP path may reach the label with a different value (the skip
+   * label of a `goto *` past a definition, or a loop label jumped back to
+   * after a redefinition).  Mark every label a block start, so the main
+   * loop bumps the generation at it.  The IR does not record which labels
+   * had their address taken, so all of them are marked; functions without
+   * an IJUMP are unchanged. */
+  if (ir_opt_fn_features(ir) & IR_FN_IJUMP)
+  {
+    tcc_ir_label_sync(ir);
+    for (int k = 0; k < ir->label_count; k++)
+    {
+      int p = ir->label_pos[IR_LABEL_WORDS * k + 1];
+      if (p >= 0 && p < n)
+        block_start_seen[p] = block_start_gen;
+    }
+  }
 
   CPTCtx ctx;
   ctx.ir = ir;

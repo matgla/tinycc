@@ -17,7 +17,6 @@ cannot run, e.g. with a computed goto).
 ## Open reports — local review pipeline (2026-12-06)
 
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
-- [a constant folded from a never-written static is carried over a `goto *` skip label](cgoto-const-global-carries-value-over-skip-label.md) (-O1 up)
 - [tccpp: _Pragma pack push in saved function body underflows file-scope pack pop at -O1/-O2/-Os](tccpp-pragma-pack-push-saved-body-pop-underflow.md) (-O1 up)
 - [MUL+ADD fusion by `*(volatile int *)ADDR` fuses with the address: the read is gone (-O0 only)](mul-const-add-fuse-deref-imm.md) (-O0)
 - [`returns_twice` is ignored: a setjmp under another C name is miscompiled at -O1, -O2 and -Os](returns-twice-attribute-ignored-name-list.md) (-O1 up)
