@@ -59,6 +59,13 @@ CURRENT_DIR = Path(__file__).parent
 
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
+    ("loop_shapes_entry.c", 0),
+    ("loop_shapes_s11.c", 0),
+    ("loop_shapes_s12.c", 0),
+    ("loop_shapes_s13.c", 0),
+    ("loop_shapes_s14.c", 0),
+    ("loop_shapes_s15.c", 0),
+    ("loop_shapes_s16.c", 0),
     ("bug_deref_indexed_barrel_shift.c", 0),
     ("bug_nested_trampoline_keeps_r10.c", 0),  # the chain travels in ip: r10 stays the caller's
     ("bug_asm_goto_edges.c", 0),
@@ -3381,7 +3388,9 @@ def test_ra_widen_size_cap_fallback(test_file, opt_level, tmp_path, monkeypatch)
 _BLOCK_ORDER_FILES = ["303_fuzz_pslfwd_indexed_read_alias.c", "181_loop_const_sim_extern_store.c",
                       "505_const_store_var_forward.c", "bug_pack64_stack_stores_at_join.c",
                       "194_fuzz_ssa_ternary_multidef_temp.c", "250_fuzz_var_const_fold_intervening_use.c",
-                      "507_widening_mul_fold.c"]
+                      "507_widening_mul_fold.c",
+                      # loops of every shape (docs/tasks: the ssa-* tasks move, copy and rotate them)
+                      "loop_shapes_entry.c", "loop_shapes_s11.c", "loop_shapes_s12.c", "loop_shapes_s13.c"]
 
 
 @pytest.mark.skipif(TEST_TARGET == "x86_64", reason="same passes as ARM")
