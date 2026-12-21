@@ -1293,6 +1293,14 @@ typedef struct ObjHeap ObjHeap;
                               a bit-field), so the fact lives here.  Read by
                               gen_op_impl (op/op.c) to keep the declared
                               type's width in arithmetic. */
+#define SYMF_LLONG_BF 128u /* a bit-field declared `long long` (or unsigned
+                              long long) of at most 32 bits, demoted to int
+                              by struct_layout's PCC promotion: the declared
+                              type's 8-byte alignment is lost with the
+                              promotion, so the fact lives here.  Read by
+                              the AAPCS member-alignment walks (tccir_operand.c,
+                              frontend/gen/type/size.c) to count the field
+                              as doubleword-aligned for parameter passing. */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */

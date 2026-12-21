@@ -354,7 +354,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-fmodule-header: the const? _Generic twin of an `in` parameter says `const char const *`](module-header-qconst-twin-duplicate-const.md) (every level (header text))
 - [ssa:vrp sv_apply_edge back-propagates `*p == K` into the pointer phi p, pinning the pointer to K](vrp-edge-deref-compare-pins-pointer-phi.md) (-O1 up)
 - [ssa:vrp sv_try_fold_regreg folds `CMP a, b LSL #1` as a repeat of the dominating `CMP a, b`](vrp-regreg-fold-ignores-barrel-shift.md) (-O1 up)
-- [AAPCS argument alignment ignores an aligned member type and a long long bitfield: struct passed from an odd register (ABI mismatch with gcc)](aapcs-member-alignment-ignores-nested-type-align-and-bitfield.md) (every level)
 - [A float HFA argument read from a member of a packed struct is loaded with VLDR (hard float): unaligned fault at every level](hfa-packed-member-arg-vldr-unaligned.md) (every level)
 - [yasc: `(* __attribute__((x)) name)` is named `__attribute__`, so an umbrella re-exporting name drops it from its C header](yasc-paren-declared-returns-attribute-keyword.md) (every level (header text))
 - [ir_opt_nonvreg_expr_equal: signed and unsigned loads of one stack slot compare equal (cmp_expr_fold)](nonvreg-expr-equal-stackoff-ignores-is-unsigned.md) (-O1 up)

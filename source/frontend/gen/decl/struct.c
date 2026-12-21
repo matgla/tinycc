@@ -311,7 +311,7 @@ void struct_layout(CType *type, AttributeDef *ad)
 
         /* in pcc mode, long long bitfields have type int if they fit */
         if (size == 8 && bit_size <= 32)
-          f->type.t = (f->type.t & ~VT_BTYPE) | VT_INT, size = 4;
+          sym_flag_set(f, SYMF_LLONG_BF), f->type.t = (f->type.t & ~VT_BTYPE) | VT_INT, size = 4;
 
         while (bit_pos >= align * 8)
           c += align, bit_pos -= align * 8;

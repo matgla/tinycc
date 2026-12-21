@@ -1178,12 +1178,28 @@ static int compute_aapcs_member_alignment(CType *ct)
     {
       /* Recurse into nested structs */
       member_align = compute_aapcs_member_alignment(&f->type);
+      /* The nested struct's own alignment counts too: an aligned(N) on the
+       * member's type (a typedef's, or on the struct definition) is in its
+       * storage alignment, not in f->a.aligned, and the recursion above
+       * ignores the top-level struct's attribute by design.  The packed
+       * override below still reduces it to 1. */
+      if (f->type.ref && is_plausible_sym_ptr(f->type.ref) && !(f->type.t & VT_ARRAY))
+      {
+        int type_align;
+        type_size(&f->type, &type_align);
+        if (type_align > member_align)
+          member_align = type_align;
+      }
     }
     else if (f->type.t & VT_BITFIELD)
     {
-      /* Bitfields: use underlying type alignment */
+      /* Bitfields: use underlying type alignment.  A long long bitfield
+       * demoted to int by struct_layout keeps its declared type in
+       * SYMF_LLONG_BF, and counts as doubleword-aligned. */
       CType base_type = f->type;
       base_type.t &= ~VT_BITFIELD;
+      if (sym_flag(f, SYMF_LLONG_BF))
+        base_type.t = (base_type.t & ~VT_BTYPE) | VT_LLONG;
       type_size(&base_type, &member_align);
     }
     else

@@ -2896,6 +2896,7 @@ TEST_FILES = [
     ("1144_creal_cimag_conj_builtin_arg.c", 0),
     ("1145_cross_jump_flag_trim_before_verify_shrink.c", 0),
     ("1146_cross_jump_postinc_ignores_increment_slot.c", 0),
+    ("1103_aapcs_member_alignment.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
