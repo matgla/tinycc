@@ -2,6 +2,7 @@
 
 **Status (`2026-12-21`):** step 0 done ("ssa: the order of the blocks is free while the code is in SSA form"); steps 1-7 open. Part of
 [opt_ssa_first_redesign.md](opt_ssa_first_redesign.md) (Phases 2.2 to 4): that file keeps the results, this one says what to do next.
+Each step has one or more tasks in [docs/tasks](../tasks/README.md), with exact interfaces and tests; where the two differ, the task is right.
 
 **Goal:** one SSA construction and one deconstruction per compile of a function at `-O1` and up. Today there are two to eight: one to seven
 early rounds (`run_early_ssa_round`: the unroller leaves SSA after every level) and one for the late stage (`tcc_ir_opt_run_ssa_stage`).
@@ -31,9 +32,12 @@ Rules every pass keeps:
 2. An instruction is removed by `ssa_opt_nop_instr`, never by compaction. `tcc_ir_opt_compact_nops` runs only out of SSA.
 3. A block appended ends in an explicit jump, return or trap. It never falls through.
 4. A path that falls through has no room for a jump at its end. So an edit keeps the block that is fallen into where it is and appends the
-   **other** copy (see rotation in 4).
+   **other** copy (see rotation in 4). Where that is not enough (a preheader above a header that is fallen into), a `NOP` left at the end of the
+   block before SSA is built becomes the jump.
 5. A copied instruction gets a fresh `orig_index` and its annotations (`tcc_ir_copy_orig_annotations`): the side tables are keyed by it.
-6. A function with a computed goto or an `asm goto` is not edited until step 7. Its labels are entries no jump names.
+6. A block stays a block, with its number, until SSA ends, even when nothing jumps to it any more. A rotated loop's old header is such a
+   block: merged with the one above, its phis had no place left (found with a model of step 1 when its tests were written).
+7. A function with a computed goto or an `asm goto` is not edited until step 7. Its labels are entries no jump names.
 
 ## 3. Step 0: is the order free? (done)
 
@@ -64,7 +68,7 @@ New `source/opt/ssa/engine/cfg_edit.c`, declared in `ssa_opt.h`:
 | `ssa_edit_repair(ctx, defs, n)` | several definitions of one value: finds or makes the phi each use needs, on demand, walking predecessors |
 | `ssa_edit_commit(ctx)` | builds the CFG again, carries the phi lists over by block, invalidates dominators and loop info |
 
-- `ssa_edit_commit` calls `tcc_ir_cfg_build` and maps old blocks to new ones by their first instruction: linear, and no second bookkeeping of
+- `ssa_edit_commit` calls `tcc_ir_cfg_build`, which gets the starts of all blocks so that none is merged away: linear, and no second bookkeeping of
   edges. All `cfg_build` calls together are `2.0%` of the compile today, so passes batch their edits: one commit per pass, not per loop.
 - A jump to the old end of the array (the function's return) follows the new end.
 - Dominators are computed when asked for after a commit, not in it.
@@ -112,7 +116,8 @@ New `source/opt/ssa/loop/licm.c` for `ssa:licm`, `ssa:licm_global_load`, `ssa:li
 ### Step 4: counters in SSA
 
 In this order: `iv_strength_reduction` (1,570 lines, with `iv_analysis.c`, 1,472), `loop_guard_elim`, `bounds_iv`, `first_iter_exit`,
-`ptr_iv_exit_subst`, `reroll`, `loop_unroll_partial`. A counter is a phi in the header with one step: `iv_analysis` becomes a walk of the phis,
+`ptr_iv_exit_subst`, `reroll`, `loop_unroll_partial`. Two of them may only need deleting: switched off, `bounds_iv` and `ptr_iv_exit_subst` change
+no program of `tests/ir_tests`, and `test_sanitize.py` passes. A counter is a phi in the header with one step: `iv_analysis` becomes a walk of the phis,
 and its rules about hidden entries (`tcc_ir_hidden_entry`) go, because the CFG has those edges. x86_64's `sum_idiom` and `vectorize` follow.
 
 ### Step 5: unroll without leaving SSA
