@@ -1495,6 +1495,18 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
      * registers. */
     for (int i = 0; i < nb_operands; ++i)
     {
+      /* A `register T x __asm("rN")` operand names its register outright:
+       * asm_compute_constraints takes it as op->reg and rejects it when
+       * reserved_regs marks it, but the register may legitimately be held by
+       * another live value across the asm -- the prolog loads the operand
+       * into rN (saving a callee-saved rN first, which the epilog restores)
+       * and a value live across the asm is never in a caller-saved register
+       * the prolog would clobber without a restore.  Clearing only the
+       * operand's own pr0/pr1 (below) misses this when the value's home is
+       * not rN.  The solver processes regvar operands first (priority 1)
+       * and marks rN taken, so no other operand can steal it. */
+      if (ops[i].regvar && ops[i].regvar - 1 < 16)
+        reserved_regs[ops[i].regvar - 1] = 0;
 #ifdef TCC_TARGET_ARM_THUMB
       /* Keep the operand's own VFP home reserved: its live interval ends at the
        * ASM_INPUT marker before INLINE_ASM, while another operand's prolog copy
