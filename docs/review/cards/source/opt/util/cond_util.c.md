@@ -186,24 +186,6 @@
 
 **Open.**  nothing.
 
-## `cmp_operand_is_unsigned_int`
-
-- hash: 88f8362933
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  True when the operand is flagged unsigned and has an integer btype (or I64 pool tag).
-
-**Needs.**  none beyond the types.
-
-**Checked by.**  n/a (trivial)
-
-**Tried.**  nothing needed.
-
-**Open.**  nothing.
-
 ## `cmp_operands_unsigned_width`
 
 - hash: 79ccfe5d35
@@ -221,28 +203,6 @@
 **Tried.**  nothing needed.
 
 **Open.**  nothing.
-
-## `unsigned_cond_for_cmp_operands`
-
-- hash: 0373612ec5
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: fact
-
-**Says.**  Turns LT/GE/LE/GT into the unsigned token when either operand is flagged unsigned.
-
-**Needs.**
-1. An unsigned flag on one operand really means the C comparison is unsigned (usual arithmetic conversions), including a narrow unsigned operand against a signed int.
-2. For a 64-bit compare, an unsigned 32-bit operand against a signed INT64 stays signed.
-
-**Checked by.**
-1. NOTHING in this function; the frontend inserts casts so a promoted uchar/ushort compare reaches the IR as int. a1 f1,f2,f6 and a2 g2,g5 (uchar vs negative int) behaved right at all levels.
-2. NOTHING; a1 f4,f5 and b2 k1,k3 (long long vs unsigned int) behaved right.
-
-**Tried.**  a1/a2/b1/b2 judged same; the lines 284-295 switch ran in b2 k3/a2 g3-g4.
-
-**Open.**  A pass that retypes an operand after the frontend cast (fused loads, copy propagation of an unsigned-flagged vreg into a signed compare) was not hunted.
 
 ## `evaluate_compare_condition_cmp_annotated`
 
@@ -270,25 +230,25 @@
 
 ## `evaluate_compare_condition_cmp_operands`
 
-- hash: 53f2ed26ef
+- hash: a4e931ac0d
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
-**Says.**  Evaluates a compare on two constants honouring the operand widths and unsigned flags: 32-bit compares on the low words, 64-bit when either btype is INT64.
+**Says.**  Evaluates a compare on two constants honouring the condition token's signedness and the operand widths: 32-bit compares on the low words, 64-bit when either btype is INT64. An operand's `is_unsigned` flag does not change the token (a `(int)a` cast changes the compare, not the CMP operand).
 
 **Needs.**
-1. val1/val2 low 32 bits are the value for a 32-bit compare (upper bits ignored: lines 337-338, 342, 366-367).
+1. val1/val2 low 32 bits are the value for a 32-bit compare (upper bits ignored).
 2. For a 64-bit compare both values are properly extended; a 32-bit operand paired with an INT64 one must be extended by its own signedness.
-3. Signed vs unsigned token decided by unsigned_cond_for_cmp_operands.
-4. The switch fallthrough at line 381 (inner default: break) goes to default line 383 and evaluates as 64-bit; unreachable for the four U tokens.
+3. The condition token is the compare the consumer (SETIF/JUMPIF) will use; the front end emits TOK_ULT etc. for unsigned compares.
+4. The switch fallthrough (inner default: break) goes to the outer default and evaluates as 64-bit; unreachable for the four U tokens.
 
 **Checked by.**
-1. lines 337-338, 342-346, 366-367.
-2. NOTHING here; relies on caller extension. Pool I64 tag for a 32-bit constant may be zero-extended (comment 269-272) - for a mixed INT64/INT32 compare, the 32-bit side would be taken zero-extended.
-3. line 334.
-4. all four U cases return inside the inner switch; line 382 default unreachable for those.
+1. the 32-bit narrowing branches.
+2. NOTHING here; relies on caller extension. Pool I64 tag for a 32-bit constant may be zero-extended - for a mixed INT64/INT32 compare, the 32-bit side would be taken zero-extended.
+3. front end `gen_op` (TOK_LT->TOK_ULT on an unsigned common type); test 1090 (signed cast of an unsigned constant) fails without the token being authoritative.
+4. all four U cases return inside the inner switch; the outer default is unreachable for those.
 
 **Tried.**  b1 h3,h4 and b2 k1,k2 (64-bit compares with constants above/below 32 bits, mixed sign) were same. Did not produce a mixed INT32 unsigned constant against INT64 vreg with known value above 0x7fffffff beyond a1 f4/f5 (same).
 

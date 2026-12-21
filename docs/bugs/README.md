@@ -270,7 +270,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A tentative re-declaration's `__attribute__((section(...)))` is ignored: the object keeps the first declaration's section](tentative-redecl-section-attr-ignored.md) (every level (front end))
 - [The inline-asm prolog parks a permuted input on the stack as raw halfwords outside ot(): the register-content caches keep believing the popped register holds what an earlier operand load left there](asm-input-load-park-pop-outside-ot.md) (every level (no reproducer yet, found by reading))
 - [(vector)scalar of a vreg-held long long uses the vreg value as the vector's address](vector-cast-of-register-scalar-relabels-vreg-as-memory.md) (every level)
-- [const_prop_tmp folds a signed compare of (int)unsigned-constant as unsigned (operand flag overrides the SETIF condition)](cmp-fold-signed-cast-of-unsigned-const.md) (-O1 up)
 - [copy_source_load_fwd: a sign-extended narrow read under the AND is taken for the word's own bits, so a full-word store is said to keep bits it rewrites](csf-changed-mask-ignores-read-width.md) (-O1 up)
 - [ssa:decrement_to_carry misses a counter read in the MLA accumulator and shifts it one step low](dtc-accum-operand-unchecked.md) (-O2, -Os)
 - [ssa:diamond_store_fwd forwards the arms' constant to a merge load whose index vreg was redefined (k++) after the stores](diamond-store-fwd-index-vreg-redefined.md) (-O1 up)

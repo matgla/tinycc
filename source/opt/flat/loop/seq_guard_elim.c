@@ -474,9 +474,8 @@ static int seq_loop_exit_value(TCCIRState *ir, const SeqLoop *lp, int64_t entry,
       return 0;
   }
 
-  /* The trip count is evaluated against the loop's own test.  Signed vs
-   * unsigned is carried by the CMP operands, so let the folder normalize the
-   * condition first and only then hand it to the (signed-range) counter. */
+  /* The trip count is evaluated against the loop's own test, whose
+   * condition token carries the signedness. */
   int cmp_idx = (lp->kind == SEQ_TOP_TESTED) ? lp->region_lo : seq_prev_live(ir, lp->region_hi - 1);
   IRQuadCompact *tq = &ir->compact_instructions[cmp_idx];
   IROperand t1 = tcc_ir_op_get_src1(ir, tq);

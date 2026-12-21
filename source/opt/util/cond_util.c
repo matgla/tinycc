@@ -218,15 +218,6 @@ int nan_compare_branch_result(int cond_token)
   }
 }
 
-static int cmp_operand_is_unsigned_int(IROperand op)
-{
-  int btype = irop_get_btype(op);
-  return op.is_unsigned &&
-         (irop_get_tag(op) == IROP_TAG_I64 ||
-          btype == IROP_BTYPE_INT8 || btype == IROP_BTYPE_INT16 ||
-          btype == IROP_BTYPE_INT32 || btype == IROP_BTYPE_INT64);
-}
-
 static int cmp_operands_unsigned_width(IROperand src1, IROperand src2)
 {
   /* Width is semantic (btype), never storage: IROP_TAG_I64 on a non-INT64
@@ -237,16 +228,6 @@ static int cmp_operands_unsigned_width(IROperand src1, IROperand src2)
           irop_get_btype(src2) == IROP_BTYPE_INT64)
              ? 64
              : 32;
-}
-
-static int unsigned_cond_for_cmp_operands(int cond, IROperand src1, IROperand src2)
-{
-  int ucond;
-  if (!cmp_operand_is_unsigned_int(src1) && !cmp_operand_is_unsigned_int(src2))
-    return cond;
-
-  ucond = signed_to_unsigned_cond(cond);
-  return ucond >= 0 ? ucond : cond;
 }
 
 /* Like evaluate_compare_condition_cmp_operands, but honours a barrel-shift
@@ -284,7 +265,13 @@ int evaluate_compare_condition_cmp_annotated(const TCCIRState *ir, const IRQuadC
 int evaluate_compare_condition_cmp_operands(int64_t val1, int64_t val2, int cond,
                                             IROperand src1, IROperand src2)
 {
-  cond = unsigned_cond_for_cmp_operands(cond, src1, src2);
+  /* The condition token is authoritative for signedness: the front end
+   * emits TOK_ULT etc. for unsigned compares, and a cast such as
+   * `(int)a` changes the compare without changing the CMP operand's
+   * is_unsigned flag, which still describes `a`'s declared type.
+   * Upgrading a signed token on an unsigned-flagged operand folded
+   * `(int)0x80000000u < 1` as an unsigned compare.  Only the operand
+   * width (INT64 or not) still comes from the operands. */
   if (cmp_operands_unsigned_width(src1, src2) != 64)
   {
     int32_t s1 = (int32_t)(uint32_t)val1;

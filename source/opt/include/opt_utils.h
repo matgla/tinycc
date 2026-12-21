@@ -63,7 +63,8 @@ int ir_opt_fold_memchr_offset(const char *s, unsigned char c, uint64_t n, int *o
 
 int evaluate_compare_condition(int64_t val1, int64_t val2, int cond_token);
 
-/* Applies signed/unsigned + width semantics derived from the operand types. */
+/* Evaluates with the given condition token's signedness; only the
+ * 32/64-bit width is derived from the operand types. */
 int evaluate_compare_condition_cmp_annotated(const TCCIRState *ir, const IRQuadCompact *q,
                                              int64_t val1, int64_t val2, int cond,
                                              IROperand src1, IROperand src2);
