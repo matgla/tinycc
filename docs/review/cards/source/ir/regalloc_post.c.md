@@ -48,7 +48,7 @@
 
 - hash: 490973007b
 - status: draft
-- report: postinc-fuse-ignores-label-address.md
+- report: none
 - by: claude-sonnet-5-5, 2026-12-03
 - kind: rewrites
 
@@ -88,7 +88,7 @@ can occur (value register equal to P's) was argued from live ranges only.
 
 - hash: 7c5a2e4d91
 - status: draft
-- report: ra-reload-elim-ignores-label-address.md
+- report: none
 - by: claude-sonnet-5-5, 2026-12-03
 - kind: rewrites
 

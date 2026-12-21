@@ -45,7 +45,7 @@ address-taken global written via a pointer inside the window is excluded by the 
 
 - hash: eef424061d
 - status: draft
-- report: struct-copy-roundtrip-ignores-inline-asm-write.md, struct-copy-roundtrip-ignores-computed-goto-label.md, struct-copy-roundtrip-ignores-setjmp-reentry.md
+- report: struct-copy-roundtrip-ignores-inline-asm-write.md, struct-copy-roundtrip-ignores-setjmp-reentry.md
 - by: Claude Sonnet 5.5 (high), 2026-12-04
 - kind: rewrites
 

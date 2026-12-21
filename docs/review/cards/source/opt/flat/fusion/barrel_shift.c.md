@@ -86,7 +86,7 @@ result of an immediate 32-bit SHL/SHR/SAR/ROR by that shift's own source, record
 **Checked by.**
 1. `barrel_shift.c:24,32-37` (`barrel_shift.c:66` passes `n = ir->next_instruction_index`).
 2. `barrel_shift.c:38-50`.
-3. `barrel_shift.c:30-31` relies on `q->is_jump_target`. **NOTHING** in `barrel_build_target_map` scans `tcc_ir_asm_goto_target` (`INLINE_ASM` is handled earlier by `tcc_ir_asm_mark_targets`), `SWITCH_LOAD`, or `&&label` (`compact_nops.c:182-209` clears `is_jump_target` on all instructions without restoring `&&label` targets).
+3. `barrel_shift.c:30-31` relies on `q->is_jump_target`. **NOTHING** in `barrel_build_target_map` scans `tcc_ir_asm_goto_target` (`INLINE_ASM` is handled earlier by `tcc_ir_mark_hidden_targets`), `SWITCH_LOAD`, or `&&label` (`compact_nops.c:182-209` clears `is_jump_target` on all instructions without restoring `&&label` targets).
 
 **Tried.**  `out/barrel_cgoto_switch.c` (`same`, 21/21 lines ran), `out/barrel_asmgoto.c` (`same`, 13/21), `out/barrel_cgoto_lost_jt.c` (`same`), `out/barrel_ijump_backedge.c`, `out/barrel_ijump_or.c`, `out/barrel_ijump_var.c`, `out/barrel_ijump_temp.c` (`same`): verified `compact_nops` does clear `is_jump_target` on `&&L0` in `barrel_ijump_*` (line 31 did not run), while `tcc_ir_barrel_shift_fusion` still skipped fusion because `has_ijump` kept `s`/`x` as `VAR`/`PARAM` slots rather than `TEMP`s.
 

@@ -213,7 +213,7 @@
 
 **Needs.**
 1. Bails if `n < 2`, pass disabled, or function contains `IR_FN_IJUMP`.
-2. Builds `entry_map` from `is_jump_target` (including `tcc_ir_asm_mark_targets`), `JUMP`, `JUMPIF`, and `SWITCH_TABLE`, and flushes before `NOP` skip when `i > 0 && entry_map[i]`.
+2. Builds `entry_map` from `is_jump_target` (including `tcc_ir_mark_hidden_targets`), `JUMP`, `JUMPIF`, and `SWITCH_TABLE`, and flushes before `NOP` skip when `i > 0 && entry_map[i]`.
 3. Flushes and skips recording on any memory write, call, asm, setjmp, trap, or `dest_is_lval` (`docse_clobbers`).
 4. Records only non-volatile `INT8`/`INT16`/`INT32` non-complex `TEMP`/`PARAM` derefs in value-read positions (`docse_op_reads_values`), and updates `entry_map` and pending `use_idx` on each insertion.
 5. Flushes after recording on `docse_ends_region` or `docse_defs_tracked_base`.

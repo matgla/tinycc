@@ -1444,7 +1444,7 @@ void tcc_ir_put_inline_asm(TCCIRState *ir, int inline_asm_id);
 #endif
 int tcc_ir_asm_goto_target(TCCIRState *ir, const IRQuadCompact *q, int label);
 void tcc_ir_asm_label_note(TCCIRState *ir, int sym, int jind);
-void tcc_ir_asm_mark_targets(TCCIRState *ir);
+void tcc_ir_mark_hidden_targets(TCCIRState *ir);
 
 int tcc_ir_get_vreg_temp(TCCIRState *ir);
 int tcc_ir_get_vreg_var(TCCIRState *ir);
@@ -1582,6 +1582,7 @@ void tcc_ir_label_note(struct TCCIRState *ir, int jind);
 int tcc_ir_label_insn(struct TCCIRState *ir, int jind);
 void tcc_ir_keep_label_ahead(struct TCCIRState *ir, int pos);
 void tcc_ir_label_sync(struct TCCIRState *ir);
+int tcc_ir_hidden_entry(struct TCCIRState *ir, int lo, int hi);
 /* The same for the temporaries that carry a struct into or out of a call: its
  * address reaching the call does not let the callee keep it.  An argument's
  * copy is never visible to the program; a call's struct result is, through

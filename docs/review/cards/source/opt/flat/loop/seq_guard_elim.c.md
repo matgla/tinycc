@@ -4,7 +4,7 @@
 
 - hash: aafc0d7867
 - status: draft
-- report: loop-guard-elim-ignores-computed-goto-into-loop.md
+- report: none
 - by: GLM-5.4 (low), 2026-12-03
 - kind: rewrites
 
@@ -168,7 +168,7 @@
 
 - hash: 793c8043d3
 - status: draft
-- report: loop-guard-elim-ignores-computed-goto-into-loop.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
@@ -212,7 +212,7 @@
 
 - hash: c4c6412ab9
 - status: draft
-- report: loop-guard-elim-ignores-computed-goto-into-loop.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
@@ -236,7 +236,7 @@
 
 - hash: 3d79c6e2de
 - status: draft
-- report: loop-guard-elim-ignores-computed-goto-into-loop.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
@@ -258,7 +258,7 @@
 
 - hash: 08f718fd70
 - status: draft
-- report: loop-guard-elim-ignores-computed-goto-into-loop.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
@@ -324,7 +324,7 @@
 
 - hash: e02ec984ea
 - status: draft
-- report: loop-guard-elim-ignores-computed-goto-into-loop.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
@@ -346,7 +346,7 @@
 
 - hash: d093bf3534
 - status: draft
-- report: loop-guard-elim-ignores-computed-goto-into-loop.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: fact
 

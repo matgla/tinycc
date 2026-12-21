@@ -4,7 +4,7 @@
 
 - hash: 0e0614a9e5
 - status: draft
-- report: sas-ijmp-label-not-an-entry.md
+- report: none
 - by: Antigravity, 2026-12-16
 - kind: rewrites
 
@@ -239,7 +239,7 @@
 
 - hash: bdea6b90b1
 - status: draft
-- report: sas-ijmp-label-not-an-entry.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, card reworked 2026-12-10
 - kind: fact
 
@@ -310,7 +310,7 @@
 
 - hash: 796f2523dd
 - status: draft
-- report: sas-ijmp-label-not-an-entry.md
+- report: none
 - by: Antigravity, 2026-12-16
 - kind: fact
 

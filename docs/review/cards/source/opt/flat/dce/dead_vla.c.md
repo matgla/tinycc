@@ -17,7 +17,7 @@
 4. `VLA_SP_SAVE` with a `VREG` dest (both register-allocated and spilled) must be handled identically to `LOAD` into `ld_dest` by downstream passes and codegen.
 
 **Checked by.**
-1. `dead_vla.c:497-498, 506` check `is_jump_target` (for `JUMP`/`JUMPIF`/`SWITCH_TABLE`, and `tcc_ir_asm_mark_targets` marks `asm goto` after `compact_nops`); `:476-478, 512-522` sync `ir->label_pos` and reject `p > i && p <= j` when `IR_FN_IJUMP` is set (covering `alloca-load-fwd-nop-jump-target.md`).
+1. `dead_vla.c:497-498, 506` check `is_jump_target` (for `JUMP`/`JUMPIF`/`SWITCH_TABLE`, and `tcc_ir_mark_hidden_targets` marks `asm goto` after `compact_nops`); `:476-478, 512-522` sync `ir->label_pos` and reject `p > i && p <= j` when `IR_FN_IJUMP` is set (covering `alloca-load-fwd-nop-jump-target.md`).
 2. `dead_vla.c:488-491, 527-543` (`save_dest` lacks `!irop_is_llocal`, checked on `ld_src` at `:530` which would otherwise fail to match `VLA_SP_SAVE` slots).
 3. `dead_vla.c:546-583` checks `has_dest` and `operand_reads_slot` (`has_src1`/`has_src2`); `operand_reads_slot` (`:38`) requires `op.is_lval`, so a non-lval address take (`LEA` of `slot`) or 4th `accum` operand would not be seen (`NOTHING` — `VLA_SP_SAVE` slots are anonymous compiler slots whose address is not taken in valid IR).
 4. `source/backend/arch/arm/thumb/arm-thumb-call.c:4264-4292` (handles both `MACH_OP_REG` and spilled dest via `mach_writeback_dest`).

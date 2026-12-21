@@ -37,7 +37,7 @@
 
 - hash: 7b7bbc2603
 - status: draft
-- report: ivsr-param-limit-addrtaken-skipped.md, ivsr-register-limit-early-exit.md, iv-init-ignores-switch-and-asm-goto-entry.md
+- report: ivsr-param-limit-addrtaken-skipped.md, ivsr-register-limit-early-exit.md
 - by: Antigravity, 2026-12-16
 - kind: fact
 

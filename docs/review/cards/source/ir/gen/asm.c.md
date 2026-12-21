@@ -35,7 +35,7 @@
 **Needs.**  1. counts valid and string present (checked 37-44)
 2. capacity for the new entry (46)
 3. operands non-NULL when nb_operands+nb_labels>0 (65-66; line 71 reads operands[i] only when nb_operands>0)
-4. every label target is marked is_jump_target: resolved ones here (79-81), forward ones by block.c label definition (next_insn_is_jump_target) and later by tcc_ir_asm_mark_targets
+4. every label target is marked is_jump_target: resolved ones here (79-81), forward ones by block.c label definition (next_insn_is_jump_target) and later by tcc_ir_mark_hidden_targets
 5. func_has_asm_goto set when labels exist (58)
 
 **Checked by.**  1. 37-44. 2. 46. 3. 65 and callers (tccasm.c). 4. 79-81, block.c:1546, mark_targets. 5. 57-58.
@@ -144,7 +144,7 @@
 
 **Open.**  Forward-reference of a label used in a later asm after definition: not run.
 
-## `tcc_ir_asm_mark_targets`
+## `tcc_ir_mark_hidden_targets`
 
 - hash: 5e9c8a920d
 - status: draft

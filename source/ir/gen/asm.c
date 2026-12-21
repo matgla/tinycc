@@ -160,9 +160,22 @@ void tcc_ir_asm_label_note(TCCIRState *ir, int sym, int jind)
 #endif
 }
 
-void tcc_ir_asm_mark_targets(TCCIRState *ir)
+/* The jump-target marks no JUMP, JUMPIF or switch table accounts for: the
+ * labels an asm goto names, and, for a computed goto, every label.  A pass
+ * that derives the marks again from the jumps calls this last. */
+void tcc_ir_mark_hidden_targets(TCCIRState *ir)
 {
-  if (!ir || !ir->func_has_asm_goto)
+  if (!ir)
+    return;
+  if (ir->func_has_label_addr) {
+    tcc_ir_label_sync(ir);
+    for (int k = 0; k < ir->label_count; k++) {
+      const int at = ir->label_pos[IR_LABEL_WORDS * k + 1];
+      if (at >= 0 && at < ir->next_instruction_index)
+        ir->compact_instructions[at].is_jump_target = 1;
+    }
+  }
+  if (!ir->func_has_asm_goto)
     return;
   for (int i = 0; i < ir->next_instruction_index; i++) {
     const IRQuadCompact *q = &ir->compact_instructions[i];

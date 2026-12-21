@@ -60,7 +60,7 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 - hash: 209bb3ee7a
 - status: draft
-- report: mx-narrow-forward-ignores-write-to-addrtaken-param.md, mx-entry-state-ignores-computed-goto-label.md, mx-entry-ignores-asm-goto-to-header.md
+- report: mx-narrow-forward-ignores-write-to-addrtaken-param.md, mx-entry-ignores-asm-goto-to-header.md
 - by: Claude Sonnet 5.5 (high), 2026-12-04; refreshed 2026-12-18
 - kind: rewrites
 
@@ -248,7 +248,7 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 - hash: 703b533bdd
 - status: draft
-- report: loop-elim-deletes-copy-of-iv.md, loop-elim-removes-endless-goto-loop.md, loop-unroll-deletes-user-preloop-guard.md, loop-unroll-drops-final-counter-value.md, loop-unroll-ignores-address-of-counter.md, iv-init-ignores-switch-and-asm-goto-entry.md
+- report: loop-elim-deletes-copy-of-iv.md, loop-elim-removes-endless-goto-loop.md, loop-unroll-deletes-user-preloop-guard.md, loop-unroll-drops-final-counter-value.md, loop-unroll-ignores-address-of-counter.md
 - by: Antigravity, 2026-12-16
 - kind: fact
 
@@ -468,7 +468,7 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 - hash: 95749156eb
 - status: draft
-- report: mx-entry-state-ignores-computed-goto-label.md
+- report: none
 - by: Kimi K3.1 Pro, 2026-12-05
 - kind: fact
 
@@ -552,7 +552,7 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 - hash: a1c427a024
 - status: draft
-- report: mx-entry-ignores-asm-goto-to-header.md, mx-entry-state-ignores-computed-goto-label.md, mx-narrow-forward-ignores-write-to-addrtaken-param.md
+- report: mx-entry-ignores-asm-goto-to-header.md, mx-narrow-forward-ignores-write-to-addrtaken-param.md
 - by: Kimi K3.1 Pro, 2026-12-05
 - kind: fact
 
@@ -574,7 +574,7 @@ address-taken step (253-254) and a jump into the loop or into the reordered run 
 
 - hash: 314afe7295
 - status: draft
-- report: mx-entry-ignores-asm-goto-to-header.md, mx-entry-state-ignores-computed-goto-label.md, mx-narrow-forward-ignores-write-to-addrtaken-param.md
+- report: mx-entry-ignores-asm-goto-to-header.md, mx-narrow-forward-ignores-write-to-addrtaken-param.md
 - by: Kimi K3.1 Pro, 2026-12-05
 - kind: fact
 

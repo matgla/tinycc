@@ -4,7 +4,7 @@
 
 - hash: f3395fac41
 - status: draft
-- report: func-write-summary-ignores-asm-read.md, func-write-summary-misses-reads-and-rewrites.md, dead-init-via-call-ignores-indexed-read.md, dead-init-via-call-ignores-asm-goto-exit.md, gdcse-computed-goto-label.md, bitfield-unit-narrow-misses-store-indexed-base.md, bitfield-unit-narrow-takes-deref-for-word.md
+- report: func-write-summary-ignores-asm-read.md, func-write-summary-misses-reads-and-rewrites.md, dead-init-via-call-ignores-indexed-read.md, dead-init-via-call-ignores-asm-goto-exit.md, bitfield-unit-narrow-misses-store-indexed-base.md, bitfield-unit-narrow-takes-deref-for-word.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
 - kind: rewrites
 
@@ -93,7 +93,7 @@ loop is untested. Conditions 4 and 5 are unproven either way.
 
 - hash: 33054a72ac
 - status: draft
-- report: pack64-tautology-ignores-store-through-address.md, pack64-zext-source-read-at-or.md, pack64-stores-ignore-computed-goto-label.md, stack-addr-cse-ignores-control-flow.md, setif-neg-join-target.md, select-ignores-label-address.md, and64-narrow-shrinks-volatile-64bit-load.md, asm-input-int64-register-value-loses-high-word.md, inline-asm-arm-q-r-h-operand-modifiers-rejected.md
+- report: pack64-tautology-ignores-store-through-address.md, pack64-zext-source-read-at-or.md, stack-addr-cse-ignores-control-flow.md, setif-neg-join-target.md, select-ignores-label-address.md, and64-narrow-shrinks-volatile-64bit-load.md, asm-input-int64-register-value-loses-high-word.md, inline-asm-arm-q-r-h-operand-modifiers-rejected.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
 - kind: rewrites
 

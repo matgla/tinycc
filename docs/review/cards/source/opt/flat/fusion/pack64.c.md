@@ -4,7 +4,7 @@
 
 - hash: c18fa40d61
 - status: draft
-- report: pack64-stores-ignore-computed-goto-label.md
+- report: none
 - by: claude-sonnet-5-5 and claude-opus-5-5 (second reading), 2026-12-03
 - kind: rewrites
 

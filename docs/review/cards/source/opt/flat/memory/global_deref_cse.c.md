@@ -4,7 +4,7 @@
 
 - hash: 8492e9bcef
 - status: draft
-- report: gdcse-computed-goto-label.md, bitfield64-deref-shift-high-half.md
+- report: bitfield64-deref-shift-high-half.md
 - by: MiniMax-M4, 2026-12-03
 - kind: rewrites
 
@@ -122,7 +122,7 @@ declined (the first use is a jump target, or no temp could be allocated).
 
 - hash: 495022bb9a
 - status: draft
-- report: gdcse-computed-goto-label.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
 - kind: fact
 
@@ -186,7 +186,7 @@ declined (the first use is a jump target, or no temp could be allocated).
 
 - hash: fcb2ce4a91
 - status: draft
-- report: gdcse-computed-goto-label.md
+- report: none
 - by: Antigravity, 2026-12-16
 - kind: fact
 

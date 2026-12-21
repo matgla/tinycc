@@ -309,7 +309,7 @@ file says so at line 130 for the post-indexed forms).
 
 - hash: d871ed8f17
 - status: draft
-- report: lbt-cgoto-label-on-backedge.md
+- report: none
 - by: MiniMax-M4 (high), 2026-12-04
 - kind: fact
 
@@ -325,7 +325,7 @@ file says so at line 130 for the post-indexed forms).
 **Checked by.**
 1. NOTHING — `ssa_opt_loop_header_dup` bails at `loop_bottom_test.c:1204`; this entry (591-621) has no such test, and
    `lbt_try_backedge` asks only `jmp_q->is_jump_target` (line 480), which a `&&label` label does not set.
-2. The back-edge case is caught by line 480, because `tcc_ir_asm_mark_targets` marks an `asm goto` target.
+2. The back-edge case is caught by line 480, because `tcc_ir_mark_hidden_targets` marks an `asm goto` target.
 3. Line 612 (`scan = i + 2`): with an exit jump the instruction at `i + 2` is a forward JUMP and is refused at line 484;
    without one, `i + 2` is the old successor.
 4. Line 603.
@@ -530,7 +530,7 @@ refused.
 
 - hash: cc91290d99
 - status: draft
-- report: lbt-cgoto-label-on-backedge.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-08
 - kind: rewrites
 

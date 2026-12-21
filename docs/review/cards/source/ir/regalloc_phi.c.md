@@ -91,7 +91,7 @@ gives the whole class one register.
 4. NOTHING (known: switch-table-phi-copy-lost.md).
 5. 804 prints a warning only; guard_collapse.c avoids it by gating.
 6. 908-924, 927-935, 942, 945-962.
-7. 785 (IJUMP not a pred block with copies before it); asm goto: 962 tcc_ir_asm_mark_targets.
+7. 785 (IJUMP not a pred block with copies before it); asm goto: 962 tcc_ir_mark_hidden_targets.
 8. 760-766, ra_phi_out_instr/pool growth.
 9. 1023-1072 (post-RA tail).
 

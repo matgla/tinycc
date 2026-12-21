@@ -222,6 +222,6 @@ int tcc_ir_opt_switch_head(TCCIRState *ir)
   }
   ir->switch_heads_n = 0;
   if (moved)
-    tcc_ir_asm_mark_targets(ir);
+    tcc_ir_mark_hidden_targets(ir);
   return moved;
 }

@@ -152,6 +152,7 @@ static void relayout_retarget(TCCIRState *ir, const RelayoutMap *m)
       if (table->targets[j] >= m->region_start && table->targets[j] <= m->region_end)
         ir->compact_instructions[table->targets[j]].is_jump_target = 1;
   }
+  tcc_ir_mark_hidden_targets(ir);
 }
 
 #define RJ(why)                                                                                                       \

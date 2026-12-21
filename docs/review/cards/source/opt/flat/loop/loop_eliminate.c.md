@@ -80,7 +80,7 @@ CMP of the IV before the loop, and adds no guard condition: see its card.
 
 - hash: 86b8067207
 - status: draft
-- report: loop-elim-deletes-copy-of-iv.md, loop-elim-test-between-updates.md, loop-elim-removes-endless-goto-loop.md, loop-elim-ignores-address-of-iv.md, loop-elim-deletes-init-and-compare-before-loop.md, loop-unroll-deletes-user-preloop-guard.md, loop-unroll-drops-final-counter-value.md, iv-init-ignores-switch-and-asm-goto-entry.md
+- report: loop-elim-deletes-copy-of-iv.md, loop-elim-test-between-updates.md, loop-elim-removes-endless-goto-loop.md, loop-elim-ignores-address-of-iv.md, loop-elim-deletes-init-and-compare-before-loop.md, loop-unroll-deletes-user-preloop-guard.md, loop-unroll-drops-final-counter-value.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-07
 - kind: rewrites
 

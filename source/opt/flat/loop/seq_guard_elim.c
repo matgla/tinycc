@@ -322,7 +322,7 @@ static int seq_region_closed(TCCIRState *ir, int rs, int re, int exit_br_idx)
     if (t >= rs && t <= re)
       return 0;
   }
-  return 1;
+  return !tcc_ir_hidden_entry(ir, rs, re);
 }
 
 /* The straight-line stretch [from..to] that the walker has just carried a value
@@ -347,7 +347,7 @@ static int seq_stretch_private(TCCIRState *ir, int from, int to, int prev_lo, in
       continue;
     return 0;
   }
-  return 1;
+  return !tcc_ir_hidden_entry(ir, from, to);
 }
 
 /* Drop a jump-target mark no branch reaches any more: a stale one is a phantom
@@ -360,7 +360,8 @@ static void seq_refresh_jump_target(TCCIRState *ir, int target)
   for (int i = 0; i < n; i++)
     if (seq_branch_target(ir, i) == target)
       return;
-  ir->compact_instructions[target].is_jump_target = 0;
+  if (!tcc_ir_hidden_entry(ir, target, target))
+    ir->compact_instructions[target].is_jump_target = 0;
 }
 
 /* Recognize the loop introduced by `CMP iv,#lim` at `ci` with its JUMPIF at
@@ -552,6 +553,8 @@ static int seq_walk(TCCIRState *ir, int query_idx, int32_t query_vreg, int64_t *
           continue;
         return 0;
       }
+      if (tcc_ir_hidden_entry(ir, stretch_from, query_idx))
+        return 0;
       return seq_get(&st, query_vreg, out_val);
     }
 

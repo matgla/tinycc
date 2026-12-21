@@ -18,7 +18,7 @@
 
 **Checked by.**
 1. JUMP/JUMPIF targets: lines 4189-4207; IJUMP: line 4173. SWITCH_TABLE targets: NOTHING (report). `asm goto` labels:
-   `is_jump_target`, set by `tcc_ir_asm_mark_targets` at the end of `compact_nops`, and by the sibling `sl_forward`, which
+   `is_jump_target`, set by `tcc_ir_mark_hidden_targets` at the end of `compact_nops`, and by the sibling `sl_forward`, which
    recomputes the flag. Non-local goto labels: where it is set was not traced.
 2. Calls: 4223-4228 (`sl_fwd_callee_is_pure`), which is wrong for a name in `pure_func_table` (report); STORE: 4284-4394; indexed, postinc, block copy: 4396; `ir_op_has`: 4407.
    An ALU or call result put straight into a global or through a pointer: NOTHING. A block-scope `extern` of the same

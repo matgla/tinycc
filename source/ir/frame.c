@@ -362,6 +362,42 @@ void tcc_ir_label_sync(TCCIRState *ir)
     label_resolve(ir, &ir->label_pos[IR_LABEL_WORDS * k]);
 }
 
+/* Whether control may enter [lo, hi] from outside other than by a JUMP, a
+ * JUMPIF or falling in: a switch table names a target there, or a label lies
+ * there that a computed goto or an asm goto may take. */
+int tcc_ir_hidden_entry(TCCIRState *ir, int lo, int hi)
+{
+  if (!ir->label_count && !ir->num_switch_tables)
+    return 0;
+  int hidden = ir->func_has_asm_goto;
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    hidden |= q->op == TCCIR_OP_IJUMP;
+    if (q->op != TCCIR_OP_SWITCH_TABLE || (i >= lo && i <= hi))
+      continue;
+    const int id = (int)tcc_ir_op_src2_imm(ir, q);
+    if (id < 0 || id >= ir->num_switch_tables)
+      continue;
+    const TCCIRSwitchTable *t = &ir->switch_tables[id];
+    if (t->default_target >= lo && t->default_target <= hi)
+      return 1;
+    for (int k = 0; t->targets && k < t->num_entries; k++)
+      if (t->targets[k] >= lo && t->targets[k] <= hi)
+        return 1;
+  }
+  if (!hidden)
+    return 0;
+  tcc_ir_label_sync(ir);
+  for (int k = 0; k < ir->label_count; k++)
+  {
+    const int at = ir->label_pos[IR_LABEL_WORDS * k + 1];
+    if (at >= lo && at <= hi)
+      return 1;
+  }
+  return 0;
+}
+
 /* The instruction just inserted at `pos` belongs to the block that started
  * at `pos + 1`: every way into that block -- a branch, a switch entry, a
  * label, which an asm goto names -- now enters at `pos`. */

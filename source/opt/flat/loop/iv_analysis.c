@@ -146,6 +146,9 @@ int find_induction_vars_ex(TCCIRState *ir, IRLoop *loop, InductionVar *ivs, int 
         if (target > init_idx && target <= loop->end_idx)
           init_bypassed = 1;
       }
+      /* So does a switch, a computed goto or an asm goto. */
+      if (!init_bypassed)
+        init_bypassed = tcc_ir_hidden_entry(ir, init_idx + 1, loop->end_idx);
       if (init_bypassed)
         continue;
 

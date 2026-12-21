@@ -974,7 +974,7 @@ void ra_resolve_phis(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
     }
   }
 
-  tcc_ir_asm_mark_targets(ir);
+  tcc_ir_mark_hidden_targets(ir);
 
   /* The remaining steps (live-interval remap/extend, live_regs bitmap)
    * only apply when phi resolution runs after register allocation.

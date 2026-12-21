@@ -27,7 +27,7 @@
 2. global_base_share.c:38-39, 42-48 (btype), 52 (addend), 117; the value operand is copied whole at 208 and 217.
 3. global_base_share.c:55-72 (volatile 55, struct 58, undefined/COMMON/ABS 63-67, weak 69, writable and allocated 72). `finalize_tentative_definitions` (alloc.c) runs before the deferred bodies; a tentative (COMMON) object is refused at 66.
 4. global_base_share.c:165 (section), 167-172 (delta).
-5. global_base_share.c:120 (first store), 142 (a join, also a NOP, ends the run), 148-155 (jump, call, return, asm); `gbs_jump_targets` 79-93 rebuilds the real JUMP/JUMPIF targets (112); an asm goto label only through the `is_jump_target` flag (112, 142), which `tcc_ir_asm_mark_targets` (compact_nops) sets.
+5. global_base_share.c:120 (first store), 142 (a join, also a NOP, ends the run), 148-155 (jump, call, return, asm); `gbs_jump_targets` 79-93 rebuilds the real JUMP/JUMPIF targets (112); an asm goto label only through the `is_jump_target` flag (112, 142), which `tcc_ir_mark_hidden_targets` (compact_nops) sets.
 6. NOTHING. Neither the list at 148-155 nor 108 names SETJMP/NL_SETJMP; the comment at 157 ("RA manages base-reg liveness") is a claim. Hit: global-base-share-base-across-setjmp.md.
 7. NOTHING in this function (157 is a claim); the register allocator is meant to do it. Not found wrong, see Tried.
 8. global_base_share.c:193-202 with `insert_instr_at` (loop_ir_mutate.c: fixes JUMP/JUMPIF and switch tables, the asm goto labels are anchored to the instruction, `tcc_ir_label_insn`); 197-200 shift the run; 201-202 rebuild the bitmap.

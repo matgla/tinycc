@@ -600,6 +600,7 @@ static void tre_exit_last(TCCIRState *ir, int head, int end)
       if (table->targets[k] >= e0 && table->targets[k] <= b1)
         ir->compact_instructions[table->targets[k]].is_jump_target = 1;
   }
+  tcc_ir_mark_hidden_targets(ir);
 }
 
 /* Loop body B (bodies[bi]); returns the number of sites turned into jumps. */
