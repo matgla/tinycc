@@ -210,8 +210,8 @@ int tcc_ir_opt_const_return_uninit_elide(TCCIRState *ir)
         continue;
       if (sop.is_param)
         continue;
-      /* Spilled vregs (vreg >= 0) carry a defined value not visible as an IR STORE; only raw frontend STACKOFFs (vreg == -1) can be uninit. */
-      if (irop_has_vreg(sop) && irop_get_vreg(sop) >= 0)
+      /* Only vreg == -1 is a raw stack read; negative-vreg slots are temporaries too. */
+      if (irop_get_vreg(sop) != -1)
         continue;
       int off = (int)irop_get_stack_offset(sop);
       if (!crue_offset_present(store_offsets, n_store_offsets, off))

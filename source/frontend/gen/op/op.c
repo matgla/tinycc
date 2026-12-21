@@ -1147,16 +1147,14 @@ redo:
   }
 #endif
 
-  /* Complex integer +, -, *, / : decompose into component-wise scalar operations.
-   * Complex integers don't fit in a single 32-bit register, so non-constant
-   * operations must be decomposed into real/imag scalar operations.
-   * Skip when both are constant (gen_opic constant-folds those). */
+  /* Complex integer +, -, *, /: lower non-constant and wide constant results component-wise before conversion. */
   if ((op == '+' || op == '-' || op == '*' || op == '/') && ((t1 | t2) & VT_COMPLEX) && !is_float(bt1) &&
       !is_float(bt2))
   {
     int l_c = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
     int r_c = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
-    if (!(l_c && r_c))
+    int wide_result = bt1 == VT_LLONG || bt2 == VT_LLONG;
+    if (!(l_c && r_c) || wide_result)
     {
       /* Don't set VT_COMPLEX on non-complex operands here;
        * gen_complex_int_arith needs to know which were originally complex
@@ -1344,18 +1342,6 @@ redo:
     gen_cast_s(t);
     vswap();
     gen_cast_s(t2);
-    /* The complex-integer dispatch above runs before the usual arithmetic
-     * conversions.  When both operands were constants it was deliberately
-     * skipped for constant folding, but a _Complex long long result cannot
-     * use the packed 64-bit constant representation.  After the conversions
-     * have materialized its two components, use the component-wise path too. */
-    if (!nocode_wanted && (op == '+' || op == '-' || op == '*' || op == '/') &&
-        ((t1 | t2) & VT_COMPLEX) && (combtype.t & VT_BTYPE) == VT_LLONG &&
-        !is_float(bt1) && !is_float(bt2))
-    {
-      gen_complex_int_arith(op);
-      return;
-    }
     if (is_float(t))
       gen_opif(op);
     else

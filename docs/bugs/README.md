@@ -465,7 +465,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Inline asm bleq/bxeq/blxne (and any conditional non-b mnemonic) outside an IT block assemble unconditionally instead of being refused](asm-conditional-bl-bx-blx-condition-dropped.md) (every level (inline asm))
 - [ssa:cprop (cprop_load_redundant) forwards a deref load over a BLOCK_COPY (strcpy fold) into the same buffer](cprop-load-redundant-over-block-copy.md) (-O1 up)
 - [-Wformat accepts printf length modifiers, flags and precision the conversion does not take (%hs, %lp, %#s, %.c, %--d ...)](format-printf-length-flag-precision-validity-unchecked.md) (every level (front end))
-- [Constant op constant with a _Complex long long result (4LL*1i, 4LL*(3+1i)) is lowered as one 64-bit op on slot contents used as an address](complex-llong-const-op-const-lowered-as-scalar.md) (every level)
 - [-Wreturn-local-addr / -Wdangling-pointer: a pointer variable copied, cast or offset from one holding a local's address is not followed](dp-var-copy-not-followed.md) (every level)
 - [-Wreturn-local-addr: `int *p = k ? &x : &y; return p;` (a ?: temp set in two blocks) is not reported](dp-ternary-merge-into-var-not-followed.md) (every level)
 - [-Wreturn-local-addr: a local's address stored in a struct member and returned from there (`s.p = &x; return s.p;`) is not reported](dp-frame-address-in-local-memory-not-followed.md) (every level)
