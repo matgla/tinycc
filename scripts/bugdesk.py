@@ -2991,7 +2991,7 @@ MODEL_CHOICES = (
 )
 B50_MODELS = ("", "qwen4-q8")
 MODEL_STRATA_CFGS = {
-    "nemochonk": "/shared/data/models/nemochonk/strata-nemochonk-512k.json",
+    "nemochonk": "/shared/data/models/nemochonk/strata-nemochonk-1m.json",
     "qwen4-q8": "/shared/data/strata-q8/strata-q8.json",
     "flash-next": os.path.expanduser("~/repos/Strata-new/strata-qwen-iq3_xxs.json"),
 }
