@@ -2859,6 +2859,8 @@ TEST_FILES = [
     ("1104_apply_args_lost_nested_function.c", 0),
     ("1105_asm_cbz_forward_label_addend.c", 0),
     ("1106_asm_expr_signed_div_mod.c", 0),
+    ("1107_asm_macro_arg_adjacent_text.c", 0),
+    ("1108_asm_macro_arg_at_line_start.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3378,6 +3380,7 @@ _UNWRITTEN = {
     "1075_mul_add_fuse_deref_const.c": {
         "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
     },
+    "1108_asm_macro_arg_at_line_start.c": "docs/bugs/asm-macro-arg-at-line-start-not-substituted.md",
 }
 
 

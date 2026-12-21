@@ -363,6 +363,29 @@ static void asm_macro_subst_string(AsmMacro *m, TokenString *arg_strs[], TokenSt
   cstr_free_s(&out);
 }
 
+/* A token whose text can join with a neighbouring word when GAS substitutes
+ * an argument as text: a number or a user identifier.  Builtin keywords,
+ * directives and instruction names (TOK_IDENT..TOK_IDENT+NB_BUILTIN_TOKS-1),
+ * operators and strings separate the text on either side of a substitution. */
+static int asm_macro_word_tok(int t)
+{
+  return t == TOK_PPNUM || (t >= TOK_IDENT + NB_BUILTIN_TOKS && t < tok_ident);
+}
+
+/* The spelling of a word token, appended to out (get_tok_str's buffer is
+ * reused by the next call, so it is copied at once). */
+static void asm_macro_word_spelling(int t, CValue *cv, CString *out)
+{
+  if (t == TOK_PPNUM)
+    cstr_cat(out, (const char *)cv->str.data, cv->str.size - 1);
+  else
+  {
+    const char *s = get_tok_str(t, NULL);
+    if (s)
+      cstr_cat(out, s, -1);
+  }
+}
+
 static int asm_get_prefix_name(TCCState *s1, const char *prefix, unsigned int n)
 {
   char buf[64];
@@ -1723,27 +1746,53 @@ static void asm_parse_directive(TCCState *s1, int global)
       /* GNU as nests macro definitions: a .macro inside the body opens a level
        * of its own and every .endm closes the innermost open .macro, so the
        * body ends only at the .endm that would take the depth below zero. */
-      while (next(), tok != TOK_ASMDIR_endm || depth > 0)
       {
-        if (tok == CH_EOF)
-          tcc_error("unexpected end of file in .macro");
-        if (tok == TOK_ASMDIR_macro)
-          depth++;
-        else if (tok == TOK_ASMDIR_endm && depth > 0)
-          depth--;
-        if (tok == '\\')
+        int first_tok = 1;
+        for (;;)
         {
-          /* GAS-style \arg - peek next token.  The '\' is stored together
-           * with the token: at expansion only a token preceded by '\' is
-           * substituted, so a bare identifier that happens to share an
-           * argument's name stays an ordinary symbol. */
+          /* A token separated from the previous one by whitespace (or a
+           * comment) in the body is stored behind a '\t' marker: expansion
+           * joins a word with a substitution only where the body wrote them
+           * with no separation (`.byte 5\b` joins, `\ldx r4` does not), and
+           * the token stream alone no longer says which.  next() leaves
+           * file->buf_ptr at the delimiter after the previous token, so the
+           * byte there says whether the next token follows it directly.
+           * Reading from a token string (macro_ptr) has no such byte: no
+           * marker, so the substitution does not join. */
+          int separated = 0;
+          if (!first_tok && !macro_ptr && file)
+          {
+            uint8_t *p = file->buf_ptr;
+            if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\f' || *p == '\v' ||
+                (*p == '/' && p[1] == '*') || *p == '#')
+              separated = 1;
+          }
           next();
-          tok_str_add(m->body, '\\');
-          tok_str_add_tok(m->body);
-        }
-        else
-        {
-          tok_str_add_tok(m->body);
+          first_tok = 0;
+          if (tok == TOK_ASMDIR_endm && depth == 0)
+            break;
+          if (tok == CH_EOF)
+            tcc_error("unexpected end of file in .macro");
+          if (tok == TOK_ASMDIR_macro)
+            depth++;
+          else if (tok == TOK_ASMDIR_endm && depth > 0)
+            depth--;
+          if (separated && tok != TOK_LINEFEED)
+            tok_str_add(m->body, '\t');
+          if (tok == '\\')
+          {
+            /* GAS-style \arg - peek next token.  The '\' is stored together
+             * with the token: at expansion only a token preceded by '\' is
+             * substituted, so a bare identifier that happens to share an
+             * argument's name stays an ordinary symbol. */
+            next();
+            tok_str_add(m->body, '\\');
+            tok_str_add_tok(m->body);
+          }
+          else
+          {
+            tok_str_add_tok(m->body);
+          }
         }
       }
       parse_flags = saved_parse_flags;
@@ -2585,14 +2634,66 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
           /* build expanded token string with argument substitution */
           expanded = tok_str_alloc();
           body_ptr = tok_str_buf(m->body);
-          for (;;)
+          /* GAS substitutes an argument as text: a word next to a substitution
+           * joins with it (`.byte 5\b` with b=2 is `.byte 52`).  The token
+           * stream has no whitespace, so a word is joined with the word
+           * before or after a substitution, not with a word inside the same
+           * argument or body run: allow_merge is set only at a substitution
+           * boundary (the first token of a substituted argument, and the
+           * token after one).  A join replaces the last emitted word token
+           * with the single token its two spellings make. */
           {
+            int prev_start = 0; /* expanded->len before the last word token */
+            int prev_tok = 0;
+            int have_prev_word = 0;
+            int allow_merge = 0;
+            CString prev_spell;
+            cstr_new_s(&prev_spell);
+#define ASM_EMIT(t_, cv_, merge_) \
+            do { \
+              if ((merge_) && have_prev_word && asm_macro_word_tok(t_)) { \
+                asm_macro_word_spelling(t_, cv_, &prev_spell); \
+                cstr_ccat(&prev_spell, '\0'); \
+                expanded->len = prev_start; \
+                if (prev_tok == TOK_PPNUM) { \
+                  CValue _ncv; \
+                  _ncv.str.data = prev_spell.data; \
+                  _ncv.str.size = prev_spell.size; \
+                  tok_str_add2(expanded, TOK_PPNUM, &_ncv); \
+                } else { \
+                  prev_tok = tok_alloc_const(prev_spell.data); \
+                  tok_str_add2(expanded, prev_tok, cv_); \
+                } \
+              } else { \
+                prev_start = expanded->len; \
+                tok_str_add2(expanded, t_, cv_); \
+                if (asm_macro_word_tok(t_)) { \
+                  prev_tok = t_; \
+                  cstr_reset(&prev_spell); \
+                  asm_macro_word_spelling(t_, cv_, &prev_spell); \
+                  have_prev_word = 1; \
+                } else { \
+                  have_prev_word = 0; \
+                } \
+              } \
+              allow_merge = 0; \
+            } while (0)
+            for (;;)
+            {
             tok_get(&t, &body_ptr, &cv);
             if (t == TOK_EOF)
               break;
             /* skip line number tokens */
             if (t == TOK_LINENUM)
             {
+              continue;
+            }
+            /* a '\t' marker: the body wrote whitespace before this token, so
+             * it does not join with a substitution before it */
+            if (t == '\t')
+            {
+              have_prev_word = 0;
+              allow_merge = 0;
               continue;
             }
             if (t == '\\')
@@ -2607,7 +2708,7 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
                 continue;
               if (bt == TOK_EOF)
               {
-                tok_str_add2(expanded, '\\', &cv);
+                ASM_EMIT('\\', &cv, 0);
                 break;
               }
               if (bt == '@')
@@ -2621,7 +2722,8 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
                 int n = snprintf(num, sizeof num, "%u", invocation);
                 ncv.str.data = num;
                 ncv.str.size = n + 1;
-                tok_str_add2(expanded, TOK_PPNUM, &ncv);
+                ASM_EMIT(TOK_PPNUM, &ncv, 1);
+                allow_merge = 1;
                 continue;
               }
               /* GAS's empty separator \(): expands to nothing. */
@@ -2633,11 +2735,12 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
                 if (ct == ')')
                   continue;
                 /* not the empty separator: copy '\' and the tokens read */
-                tok_str_add2(expanded, '\\', &cv);
-                tok_str_add2(expanded, bt, &bcv);
+                ASM_EMIT('\\', &cv, 0);
+                ASM_EMIT(bt, &bcv, 0);
                 if (ct == TOK_EOF)
                   break;
-                tok_str_add2(expanded, ct, &ccv);
+                ASM_EMIT(ct, &ccv, 0);
+                have_prev_word = 0;
                 continue;
               }
               for (i = 0; i < m->nb_args; i++)
@@ -2648,32 +2751,43 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
                   const int *arg_ptr = tok_str_buf(arg_strs[i]);
                   int at;
                   CValue acv;
-                  for (;;)
                   {
-                    tok_get(&at, &arg_ptr, &acv);
-                    if (at == TOK_EOF)
-                      break;
-                    if (at == TOK_LINENUM)
-                      continue;
-                    tok_str_add2(expanded, at, &acv);
+                    int first = 1;
+                    for (;;)
+                    {
+                      tok_get(&at, &arg_ptr, &acv);
+                      if (at == TOK_EOF)
+                        break;
+                      if (at == TOK_LINENUM)
+                        continue;
+                      ASM_EMIT(at, &acv, first);
+                      first = 0;
+                    }
                   }
+                  allow_merge = 1;
                   goto next_body_tok;
                 }
               }
               /* not an argument reference: copy '\' and the token */
-              tok_str_add2(expanded, '\\', &cv);
-              tok_str_add2(expanded, bt, &bcv);
+              ASM_EMIT('\\', &cv, 0);
+              ASM_EMIT(bt, &bcv, 0);
+              have_prev_word = 0;
               continue;
             }
             /* a string of the body: substitute \arg in its text */
             if (t == TOK_PPSTR)
             {
               asm_macro_subst_string(m, arg_strs, expanded, &cv);
+              have_prev_word = 0;
+              allow_merge = 0;
               continue;
             }
             /* not an argument reference, copy token as-is */
-            tok_str_add2(expanded, t, &cv);
+            ASM_EMIT(t, &cv, allow_merge);
           next_body_tok:;
+            }
+#undef ASM_EMIT
+            cstr_free_s(&prev_spell);
           }
           tok_str_add(expanded, TOK_EOF);
 
