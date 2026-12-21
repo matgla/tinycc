@@ -1341,7 +1341,7 @@ do_decl:
 /* An enum body: its enumerators, and the integral type they need. Its
    AttributeDef and CType are this frame's, not struct_decl's: a member's value
    may name a struct, and struct_decl is on the struct nesting recursion. */
-static __attribute__((noinline)) void struct_decl_enum_body(CType *type, Sym *s, Sym **ps, int bt)
+static __attribute__((noinline)) void struct_decl_enum_body(CType *type, Sym *s, Sym **ps, int bt, AttributeDef *ad)
 {
   int v;
   Sym *ss;
@@ -1395,6 +1395,14 @@ static __attribute__((noinline)) void struct_decl_enum_body(CType *type, Sym *s,
   }
   struct_body_depth--;
   skip('}');
+  /* Attributes written after the closing brace apply to the enum itself
+     (as for a struct, where struct_decl parses them): `packed` here is
+     the same as one written before the tag. */
+  AttributeDef tad;
+  memset(&tad, 0, sizeof tad);
+  parse_attribute(&tad);
+  merge_symattr(&s->a, &tad.a);
+  const int packed = ad->a.packed || tad.a.packed;
 
   if (bt)
   {
@@ -1405,7 +1413,33 @@ static __attribute__((noinline)) void struct_decl_enum_body(CType *type, Sym *s,
 
   /* set integral type of the enum */
   t.t = VT_INT;
-  if (nl >= 0)
+  if (packed && nl < 0)
+  {
+    /* Signed: the smallest signed type holding the range. */
+    if (nl >= -128 && pl <= 127)
+      t.t = VT_BYTE | VT_DEFSIGN;
+    else if (nl >= -32768 && pl <= 32767)
+      t.t = VT_SHORT;
+    else if (pl != (int)pl || nl != (int)nl)
+      t.t = (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG);
+  }
+  else if (packed)
+  {
+    /* Non-negative: the smallest unsigned type holding the range, except
+       that a range fitting in signed int stays int (as an unpacked
+       enum's does), and one past unsigned int takes the 64-bit type. */
+    if (pl <= 255)
+      t.t = VT_BYTE | VT_UNSIGNED | VT_DEFSIGN;
+    else if (pl <= 65535)
+      t.t = VT_SHORT | VT_UNSIGNED;
+    else if (pl <= 2147483647LL)
+      t.t = VT_INT;
+    else if (pl == (unsigned)pl)
+      t.t = VT_INT | VT_UNSIGNED;
+    else
+      t.t = (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG) | VT_UNSIGNED;
+  }
+  else if (nl >= 0)
   {
     if (pl != (unsigned)pl)
       t.t = (LONG_SIZE == 8 ? VT_LLONG | VT_LONG : VT_LLONG);
@@ -1431,6 +1465,18 @@ static __attribute__((noinline)) void struct_decl_enum_body(CType *type, Sym *s,
   s->c = 1;
 enum_done:
   s->type.t = type->t = t.t | VT_ENUM;
+  if (tad.attr_mode)
+  {
+    /* A mode in the trailing list was retyped by parse_btype_body onto
+       the declarator that follows (the enum itself keeps its type: a
+       mode on the enum is enum-mode-attribute-ignored.md). The list is
+       consumed here now, so give the declarator's type the mode the
+       same way, leaving s->type alone. */
+    int m = tad.attr_mode - 1;
+    type->t = (type->t & ~(VT_BTYPE | VT_LONG)) | m;
+    if (m == VT_BYTE)
+      type->t |= VT_DEFSIGN;
+  }
 }
 
 /* A struct or union body and the layout its members make: struct_member's
@@ -1462,7 +1508,7 @@ void struct_decl(CType *type, int u)
   Sym **ps = &s->next;
   Sym *const members_after = global_stack; /* the members are pushed above it */
   if (u == VT_ENUM)
-    struct_decl_enum_body(type, s, ps, d->bt);
+    struct_decl_enum_body(type, s, ps, d->bt, &d->ad);
   else
   {
     int tagged = 0; /* yasc_tagged[tagged - 1] */
