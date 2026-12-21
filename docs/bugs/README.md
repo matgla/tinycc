@@ -473,7 +473,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`.ifc` and `.ifnc` are refused: their string comparison is not evaluated, only their nesting is counted](asm-ifc-ifnc-string-comparison-not-evaluated.md) (every level)
 - [An `extern` declaration of a `.global`-less asm label segfaults the compiler at end of compile](asm-nonglobal-label-extern-crashes-typesig.md) (every level, without -ccompat)
 - [Off ARM, a bare `.align` with no operand is refused](asm-align-no-operand-non-arm-rejected.md) (every level (non-ARM builds))
-- [`.macro m a:vararg` is refused: the `vararg` attribute is not implemented](asm-macro-vararg-attribute-unsupported.md) (every level)
 - [A `\arg` at the start of a `.macro` body line is not substituted](asm-macro-arg-at-line-start-not-substituted.md) (every level)
 - [`.8byte` is unknown in the assembler (`':' expected`)](asm-8byte-directive-unknown.md) (every level)
 - [`__builtin_copysign` with a `float` first argument has type `float`, not `double`](copysign-float-magnitude-returns-float.md) (every level)

@@ -57,6 +57,10 @@ typedef struct AsmMacro
                                               (`b=2`), NULL when it has none */
   unsigned char req[ASM_MACRO_MAX_ARGS]; /* the parameter is `:req`: a call must
                                              give it; an omitted one is empty */
+  unsigned char vararg[ASM_MACRO_MAX_ARGS]; /* the parameter is `:vararg`: as
+                                             the last parameter, a call gives it
+                                             every remaining argument, commas
+                                             included */
   TokenString *body;               /* macro body tokens */
   struct AsmMacro *next;
 } AsmMacro;
@@ -1704,7 +1708,8 @@ static void asm_parse_directive(TCCState *s1, int global)
       next();
       /* GAS attributes: `a:req` must be given at the call.  `a:novar` needs no
        * check here: tcc substitutes only what the body writes as \a, so an
-       * argument name is never a variable name. */
+       * argument name is never a variable name.  `a:vararg` is stored and
+       * honoured when the last parameter's arguments are collected. */
       while (tok == ':')
       {
         int neg = 0;
@@ -1719,6 +1724,8 @@ static void asm_parse_directive(TCCState *s1, int global)
           expect("argument attribute");
         if (strcmp(attr, "req") == 0)
           m->req[m->nb_args] = !neg;
+        else if (strcmp(attr, "vararg") == 0)
+          m->vararg[m->nb_args] = !neg;
         else if (strcmp(attr, "novar") != 0)
           tcc_error("unsupported macro argument attribute '%s'", attr);
         next();
@@ -2611,8 +2618,12 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
             if (arg_count >= m->nb_args)
               tcc_error("too many arguments for macro '%s'", get_tok_str(m->name, NULL));
             arg_strs[arg_count] = tok_str_alloc();
+            /* The last parameter, when `:vararg`, takes every remaining
+             * argument: keep the commas too, so `\a` in the body stands for
+             * the whole rest of the call line, as GAS collects it. */
+            int is_vararg = m->nb_args > 0 && arg_count == m->nb_args - 1 && m->vararg[arg_count];
             /* collect tokens until comma or end of line */
-            while (tok != ',' && tok != TOK_LINEFEED && tok != ';' && tok != CH_EOF)
+            while ((is_vararg || tok != ',') && tok != TOK_LINEFEED && tok != ';' && tok != CH_EOF)
             {
               tok_str_add_tok(arg_strs[arg_count]);
               next();
