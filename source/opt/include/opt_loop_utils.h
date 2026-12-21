@@ -35,9 +35,6 @@
 #define UNROLL_MAX_RESIDUAL_INSNS 48
 #define UNROLL_MAX_TOTAL_MEM_INSNS 96
 #define UNROLL_MAX_RAW_MEM_INSNS 256
-/* A loop nested in another (IRLoop.depth > 1) unrolls only when this small. */
-#define UNROLL_MAX_INNER_TRIP 16
-#define UNROLL_MAX_INNER_INSNS 64
 
 typedef struct InductionVar
 {

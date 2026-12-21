@@ -353,6 +353,7 @@ TEST_FILES = [
     ("bug_retired_fold_passes.c", 0),
     ("bug_early_unroll_for_shapes.c", 0),
     ("bug_early_unroll_computed_goto.c", 0),
+    ("bug_live_through_loops.c", 0),
     ("bug_iv_init_bypassed_by_computed_goto.c", 0),
     ("bug_cgoto_global_deref_cse.c", 0),
     ("bug_cgoto_gdcse.c", 0),

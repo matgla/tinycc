@@ -20,6 +20,7 @@
 #include "../opt/ra/load_sink.c"
 #undef RA_LOAD_SINK_HOPS
 #undef RA_LOAD_SINK_WINDOW
+#undef RA_SUM_SINK_WAITING
 #undef USING_GLOBALS
 #include "../opt/ra/phi_const_chain.c"
 #undef USING_GLOBALS

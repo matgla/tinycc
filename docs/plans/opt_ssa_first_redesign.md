@@ -269,8 +269,16 @@ code differs, counted in QEMU, output identical):
 | instructions executed | - | - | `-1.56%` | `-0.29%` |
 | compile cost (instructions, every file) | `+0.08%` | `-0.02%` | `+1.33%` | `+0.34%` |
 
-**Known losses:** `mibench_sha` (`+1.8%` executed: the register allocator gives the constant of a loop up for a pointer with many uses
-outside it), `443` (`+5.9%`, 1,032 to 416 B), functions with a computed goto (their blocks are not moved).
+**Afterwards (same day), against the same base:** `-14,150`/`-28,220 B` at `-O2`/`-Os`, `-1.58%`/`-0.30%` executed, compile cost `+1.70%` at `-O2`.
+
+- `ra:parked_split` (`regalloc_entry.c`): a hoisted constant that finds no register first asks a value live through its loop, unread there, to
+  give up its own (`mibench_sha`: `+1.8%` to `-0.9%`). A value may be split when it saves more loops than it has uses behind them; parameters too.
+- Straight loops outside any other loop unroll by the mid-exit unroller (43 programs faster, 1 slower); the raw budget of inner loops is gone.
+- `ra:load_sink` also sinks sums waiting for their stores, while ten or more wait.
+- `is_jump_target` was lost on labels a computed goto takes whenever `compact_nops` derived the marks again: 12 open reports, one cause.
+
+**Known losses:** `443` (`+4.3%`, 1,032 to 552 B) and `277` (`+2.5%`): inner loops too long to unroll that `loop_rotate` leaves tested at the top;
+`708` (`+1.6%`): functions with a computed goto keep their `for` loops (moving their blocks gained as much as it lost).
 
 **Next:** `licm`, `loop_rotate` and `iv_strength_reduction` on early SSA, then the second SSA construction goes.
 

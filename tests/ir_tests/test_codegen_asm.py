@@ -3439,3 +3439,28 @@ def test_vector_stores_fold_to_direct_sp(opt):
     sp_adds = [o for m, o in fn if m.startswith("add") and ", sp," in o]
     assert len(sp_stores) == 32, fn
     assert not sp_adds, f"{opt}: un-folded SP base add remains: {sp_adds}"
+
+
+def test_live_through_value_leaves_loops_their_constants():
+    """rounds(): ctx is not read in the round loops, so each keeps its constant
+    in a register instead of loading it on every trip (ra:parked_split)."""
+    obj = _compile("live_through_loops", ("-O2",))
+    out = subprocess.run(["arm-none-eabi-objdump", "-d", "--no-show-raw-insn", "--disassemble=rounds", str(obj)],
+                         capture_output=True, text=True, check=True).stdout
+    insns = [(int(m[1], 16), m[2]) for m in re.finditer(r"^\s*([0-9a-f]+):\t(.*)$", out, re.M)]
+    pool, spans = [], []
+    for at, text in insns:
+        if re.match(r"ldr(\.w)?\s+\w+, \[pc", text):
+            pool.append(at)
+        m = re.match(r"b\S*\s+([0-9a-f]+) <", text)
+        if m and int(m[1], 16) <= at:
+            spans.append((int(m[1], 16), at))
+    assert len(pool) == 4 and len(spans) >= 5, f"pool loads {pool}, loops {spans}"
+    assert not [p for p in pool if any(lo <= p <= hi for lo, hi in spans)], f"pool loads {pool} in loops {spans}"
+
+
+def test_waiting_sums_sink_to_their_stores():
+    """sums(): sixteen sums wait for sixteen stores; they fit the registers."""
+    insns = _disassemble(_compile("live_through_loops", ("-O2",)))["sums"]
+    assert _count_mnem_regex(insns, r"^str(\.w)?\s|^strd") >= 8
+    assert not [i for i in insns if "[sp" in i[1]], f"spills in {insns}"

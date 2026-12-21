@@ -118,10 +118,20 @@ static void swap_blocks(TCCIRState *ir, int l, int b, int end)
 
 /* Whether the mid-exit unroller may have a body [b, e) the ordinary one
  * declined.  A straight body was declined for its size, a budget the mid-exit
- * unroller does not share; that size counts the loads of a local array, which
- * fold in every copy when the array never changes. */
+ * unroller does not share: worth it in a loop no other loop repeats, whose
+ * copies pay for themselves by the branch and test each loses.  In a nest it
+ * must fold: that size counts the loads of a local array, which do in every
+ * copy when the array never changes. */
 static int body_may_midexit(TCCIRState *ir, int b, int e)
 {
+  int nested = 0;
+  for (int k = e + 1; k < ir->next_instruction_index && !nested; k++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[k];
+    nested = (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF) && (int)tcc_ir_op_dest_imm(ir, q) < b;
+  }
+  if (!nested)
+    return 1;
   for (int k = b; k < e; k++)
     if (ir->compact_instructions[k].op == TCCIR_OP_JUMP || ir->compact_instructions[k].op == TCCIR_OP_JUMPIF)
       return 1;

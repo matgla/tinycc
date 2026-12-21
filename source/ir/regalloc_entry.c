@@ -866,10 +866,57 @@ static int ra_term_falls_through(TccIrOp op)
   return op != TCCIR_OP_SWITCH_TABLE && op != TCCIR_OP_IJUMP;
 }
 
+/* What ra_split_spilled may split. */
+enum {
+  RA_SPLIT_ALL,    /* the first round: every group */
+  RA_SPLIT_LOOPS,  /* the rescan: loop groups only */
+  RA_SPLIT_PARKED, /* a hoisted constant or address found no register: only make
+                    * room for it, by the live-through group */
+};
+
+/* Whether `v` holds an address or pool constant parked before a loop
+ * (opt/ssa/memory/global_addr_hoist.c). */
+static int ra_is_hoisted(const TCCIRState *ir, int32_t v)
+{
+  for (int h = 0; h < ir->hoisted_addr_n; h++)
+    if (ir->hoisted_addr[h].vreg == v)
+      return 1;
+  return 0;
+}
+
+/* The instructions [*lmin, *lmax] the loop's blocks lie in, and whether some
+ * register the scan hands out is free across all of them. */
+static int ra_loop_has_free_reg(const IRCFG *cfg, const uint8_t *member, const SSAInterval *intervals, int count,
+                                int *lmin, int *lmax)
+{
+  *lmin = cfg->num_instrs;
+  *lmax = -1;
+  for (int bi = 0; bi < cfg->num_blocks; bi++) {
+    if (!member[bi])
+      continue;
+    if (cfg->blocks[bi].start_idx < *lmin)
+      *lmin = cfg->blocks[bi].start_idx;
+    if (cfg->blocks[bi].end_idx - 1 > *lmax)
+      *lmax = cfg->blocks[bi].end_idx - 1;
+  }
+  uint32_t used = 0, busy = 0;
+  for (int i = 0; i < count; i++) {
+    const SSAInterval *iv = &intervals[i];
+    if (iv->reg_type != LS_REG_TYPE_INT)
+      continue;
+    uint32_t m = (iv->r0 >= 0 && iv->r0 < 32 ? 1u << iv->r0 : 0) | (iv->r1 >= 0 && iv->r1 < 32 ? 1u << iv->r1 : 0);
+    used |= m;
+    if (iv->start <= (uint32_t)*lmax && iv->end >= (uint32_t)*lmin)
+      busy |= m;
+  }
+  return (used & ~busy) != 0;
+}
+
 /* Returns the number of IR edits (0: IR untouched). */
 static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, int count, int max_vreg_pos,
-                            const int *call_prefix, int loop_only)
+                            const int *call_prefix, int mode)
 {
+  const int loop_only = mode != RA_SPLIT_ALL;
   int n = ir->next_instruction_index;
   (void)cfg; /* may predate the flat edits after phi resolution; built fresh below */
   if (n <= 0 || !call_prefix)
@@ -958,7 +1005,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
           iv->loop_phi_locked || iv->reg_shared)
         continue;
       int t = TCCIR_DECODE_VREG_TYPE(iv->vreg);
-      if (t != TCCIR_VREG_TYPE_TEMP && t != TCCIR_VREG_TYPE_VAR)
+      if (t != TCCIR_VREG_TYPE_TEMP && t != TCCIR_VREG_TYPE_VAR && t != TCCIR_VREG_TYPE_PARAM)
         continue;
       IRLiveInterval *li = tcc_ir_vreg_live_interval(ir, iv->vreg);
       if (!li || li->addrtaken || li->is_volatile || li->is_lvalue || li->is_struct ||
@@ -976,7 +1023,8 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       cparam = tcc_realloc(cparam, (size_t)ncand);
       cloop = tcc_realloc(cloop, (size_t)ncand);
       cnoloop = tcc_realloc(cnoloop, (size_t)ncand);
-      memset(cparam + nspilled, 0, (size_t)(ncand - nspilled));
+      for (int c = nspilled; c < ncand; c++)
+        cparam[c] = TCCIR_DECODE_VREG_TYPE(cvreg[c]) == TCCIR_VREG_TYPE_PARAM;
       memset(cloop + nspilled, 0, (size_t)(ncand - nspilled));
       memset(cnoloop + nspilled, 0, (size_t)(ncand - nspilled));
     }
@@ -1071,8 +1119,10 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       /* A store through the value.  STORE_INDEXED's base is a use for a
        * temp; for a VAR ra_build_intervals reads it as a def, so leave it.
        * A PARAM base is a plain use too (its home slot is only read); only
-       * the loop group ever sees param candidates. */
-      int ok = (q->op == TCCIR_OP_STORE && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP && d.is_lval &&
+       * the loop and live-through groups ever see param candidates. */
+      int ok = (q->op == TCCIR_OP_STORE &&
+                (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP ||
+                 TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_PARAM) && d.is_lval &&
                 !irop_is_local(d) && !irop_is_llocal(d) && d.tag == IROP_TAG_VREG) ||
                (q->op == TCCIR_OP_STORE_INDEXED &&
                 (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP ||
@@ -1270,6 +1320,21 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
             lt_inner[b] = li;
       }
     }
+    /* Per loop: whether it reloads a value a freed register would keep, and
+     * where it lies. */
+    uint8_t *lneed = tcc_mallocz((size_t)(nloops > 0 ? nloops : 1));
+    int *lrange = tcc_mallocz(2 * sizeof(int) * (nloops > 0 ? nloops : 1));
+    for (int li = 0; lt_inner && li < nloops; li++) {
+      ra_loop_members(cfg, loops[li].header, member, walk);
+      if (ra_loop_has_free_reg(cfg, member, intervals, count, &lrange[2 * li], &lrange[2 * li + 1]))
+        continue;
+      for (int c = 0; c < nspilled && !lneed[li]; c++)
+        if (mode != RA_SPLIT_PARKED || ra_is_hoisted(ir, cvreg[c]))
+          for (int k = nuse[c]; k < nuse[c + 1] && !lneed[li]; k++) {
+            int ub = cfg->instr_to_block[uses[k].instr];
+            lneed[li] = ub >= 0 && member[ub];
+          }
+    }
     for (int li = 0; li < nloops; li++) {
       int hb = loops[li].header;
       ra_loop_members(cfg, hb, member, walk);
@@ -1288,34 +1353,15 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       if (!reducible)
         continue;
       IRBasicBlock *hbb = &cfg->blocks[hb];
-      int lmin = n, lmax = -1;
-      for (int bi = 0; bi < nb; bi++) {
-        if (!member[bi])
-          continue;
-        if (cfg->blocks[bi].start_idx < lmin)
-          lmin = cfg->blocks[bi].start_idx;
-        if (cfg->blocks[bi].end_idx - 1 > lmax)
-          lmax = cfg->blocks[bi].end_idx - 1;
-      }
+      int lmin, lmax;
       /* loop_free: some register the scan hands out is free across the whole
        * loop.  Without one the loop itself is over pressure: after the rescan
        * (loop_only) a carrier split alone only makes an entry-copy temp that
        * spills again while the rescan reshuffles which values reload inside
        * the loop (Wyhash.hash's block loop went from 10 to 50 SP accesses),
        * so the loop group waits for the live-through group to free one. */
-      int loop_free = 1;
+      int loop_free = ra_loop_has_free_reg(cfg, member, intervals, count, &lmin, &lmax);
       {
-        uint32_t used = 0, busy = 0;
-        for (int i = 0; i < count; i++) {
-          SSAInterval *iv = &intervals[i];
-          if (iv->reg_type != LS_REG_TYPE_INT)
-            continue;
-          uint32_t m = (iv->r0 >= 0 && iv->r0 < 32 ? 1u << iv->r0 : 0) | (iv->r1 >= 0 && iv->r1 < 32 ? 1u << iv->r1 : 0);
-          used |= m;
-          if (iv->start <= (uint32_t)lmax && iv->end >= (uint32_t)lmin)
-            busy |= m;
-        }
-        loop_free = (used & ~busy) != 0;
         /* An enclosing loop's linear range covers its inner loops' too, so
          * no register is ever free across it; its carriers often live in an
          * inner loop that has one.  Only an innermost loop is judged. */
@@ -1351,6 +1397,8 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       if (lt_inner && !loop_free) {
         int need = 0;
         for (int c = 0; c < nspilled; c++) {
+          if (mode == RA_SPLIT_PARKED && !ra_is_hoisted(ir, cvreg[c]))
+            continue;
           for (int k = nuse[c]; k < nuse[c + 1]; k++) {
             int ub = cfg->instr_to_block[uses[k].instr];
             if (ub >= 0 && member[ub]) {
@@ -1389,14 +1437,17 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
         int npick = 0;
         for (int c = nspilled; c < ncand && need > 0; c++) {
           int lo = nuse[c], hi = nuse[c + 1];
-          if (ltdone[c] || bad[c] || ndef[c + 1] - ndef[c] != 1 || hi - lo < 1)
+          if (ltdone[c] || bad[c] || ndef[c + 1] - ndef[c] != !cparam[c] || hi - lo < 1)
             continue;
           if (!(cstart[c] < (uint32_t)lmin && cend[c] > (uint32_t)lmax))
             continue;
-          int d = defs[ndef[c]], db = cfg->instr_to_block[d];
-          if (db < 0 || member[db] || !tcc_ir_cfg_dominates(cfg, db, hb) ||
+          /* a PARAM has its value from entry and is never defined again: the
+           * walks below meet no def block */
+          int d = cparam[c] ? -1 : defs[ndef[c]], db = d < 0 ? -1 : cfg->instr_to_block[d];
+          if (d >= 0 &&
+              (db < 0 || member[db] || !tcc_ir_cfg_dominates(cfg, db, hb) ||
               (ir->compact_instructions[d].op != TCCIR_OP_STORE &&
-               irop_get_btype(tcc_ir_op_get_dest(ir, &ir->compact_instructions[d])) != IROP_BTYPE_INT32))
+               irop_get_btype(tcc_ir_op_get_dest(ir, &ir->compact_instructions[d])) != IROP_BTYPE_INT32)))
             continue;
           int inloop = 0;
           for (int k = lo; k < hi && !inloop; k++) {
@@ -1441,7 +1492,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
             if (ncd < 0)
               ok = 0;
           }
-          if (!ok || nreach == 0 || !tcc_ir_cfg_dominates(cfg, db, ncd))
+          if (!ok || nreach == 0 || (d >= 0 && !tcc_ir_cfg_dominates(cfg, db, ncd)))
             continue;
           int at = -1, land = 0;
           if (ncd != hb) {
@@ -1488,10 +1539,20 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
                 ok = 0;
             }
           }
-          if (ok && cost > RA_LIVE_THROUGH_MAX_RELOADS)
-            ok = 0;
           if (!ok || !after)
             continue;
+          if (cost > RA_LIVE_THROUGH_MAX_RELOADS) {
+            /* M gives its register to every loop it crosses: worth a reload
+             * per renamed use when those loops save more, one reload a trip
+             * each (sha_transform's `info`, live through four round loops
+             * that each reloaded their round constant). */
+            int gain = 0;
+            for (int lj = 0; lj < nloops; lj++)
+              if (lneed[lj] && lrange[2 * lj] >= lmin && (uint32_t)lrange[2 * lj + 1] < cend[c])
+                gain += 4;
+            if (cost >= gain)
+              continue;
+          }
           picks[npick].c = c;
           picks[npick].cost = cost;
           picks[npick].span = cend[c] - cstart[c];
@@ -1542,7 +1603,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
           lt_splits++;
         }
       }
-      for (int c = 0; c < ncand && (!loop_only || loop_free || lt_splits > 0); c++) {
+      for (int c = 0; c < ncand && mode != RA_SPLIT_PARKED && (!loop_only || loop_free || lt_splits > 0); c++) {
         int lo = nuse[c], hi = nuse[c + 1], dlo = ndef[c], dhi = ndef[c + 1];
         int nd = dhi - dlo;
         /* a def (a PARAM instead has its value from entry: block 0), and
@@ -1646,6 +1707,8 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
     tcc_free(ltdone);
     tcc_free(picks);
     tcc_free(lt_inner);
+    tcc_free(lneed);
+    tcc_free(lrange);
   }
 
   for (int c = 0; c < ncand; c++) {
@@ -2760,6 +2823,7 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
   int interval_count = 0;
   int max_vreg_pos = 0;
   uint64_t dirty_int = 0, dirty_fp = 0;
+  int parked_split = 0;
   for (int round = 0;; round++) {
     /* Build call prefix for call-crossing detection */
     call_prefix = ra_build_call_prefix(ir);
@@ -2869,6 +2933,28 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
       }
     }
 
+    /* A hoisted address or constant the scan spilled first gets one try at a
+     * register: a value live through its loop but not read there gives up its
+     * own (the live-through group of ra_split_spilled). */
+    if (!parked_split && ir->hoisted_addr_n && TCC_OPT(tcc_state, optimize) >= 2 &&
+        !tcc_ir_opt_pass_disabled("ra:parked_split")) {
+      int spilled = 0;
+      for (int i = 0; i < interval_count && !spilled; i++)
+        spilled = intervals[i].r0 < 0 && intervals[i].stack_location != 0 && ra_is_hoisted(ir, intervals[i].vreg);
+      if (spilled) {
+        parked_split = 1;
+        if (ra_split_spilled(ir, cfg, intervals, interval_count, max_vreg_pos, call_prefix, RA_SPLIT_PARKED) > 0) {
+          tcc_free(intervals);
+          intervals = NULL;
+          tcc_free(call_prefix);
+          call_prefix = NULL;
+          ra_rebuild_cfg(ir, &cfg, ssa);
+          round--; /* not a splitting round either */
+          continue;
+        }
+      }
+    }
+
     /* A hoisted address the scan spilled is worse than none: undo it and
      * allocate again (ra_unhoist_one). */
     if (TCC_OPT(tcc_state, optimize) >= 1 &&
@@ -2888,7 +2974,8 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
      * only -- def/reload groups again just reshuffle pressure (Wyhash.update
      * +4% with them). */
     if (round < 2 && TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:spill_split") &&
-        ra_split_spilled(ir, cfg, intervals, interval_count, max_vreg_pos, call_prefix, round > 0) > 0) {
+        ra_split_spilled(ir, cfg, intervals, interval_count, max_vreg_pos, call_prefix,
+                         round > 0 ? RA_SPLIT_LOOPS : RA_SPLIT_ALL) > 0) {
       tcc_free(intervals);
       intervals = NULL;
       tcc_free(call_prefix);

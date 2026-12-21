@@ -45,6 +45,12 @@
  * slot only.  A base no later instruction names is left alone: it would live
  * longer by what the value lives shorter.
  *
+ * A sum `T <- V + #c` stored once sinks by the same rules -- it reads no
+ * memory, so no write stops it -- while more than RA_SUM_SINK_WAITING of them
+ * wait for their stores.  An unrolled `b.v[k] = x + k` whose copy out was
+ * forwarded computes all sixteen sums before the first store.  Fewer stay: they
+ * fit the registers, and stores side by side can pair.
+ *
  * Runs on the de-SSA'd IR next to ra:bump_sink; disableable via
  * TCC_DISABLE_PASS=ra:load_sink.
  */
@@ -59,6 +65,7 @@
 
 #define RA_LOAD_SINK_WINDOW 64
 #define RA_LOAD_SINK_HOPS 8
+#define RA_SUM_SINK_WAITING 9
 
 typedef struct
 {
@@ -266,6 +273,41 @@ static int ra_ls_temp_pos(int32_t v, const RaLsInfo *li)
   return p < li->ntemp ? p : -1;
 }
 
+/* q is `T <- V + #c` on words, V a TEMP or a PARAM: V, else -1. */
+static int32_t ra_ls_sum_base(TCCIRState *ir, IRQuadCompact *q)
+{
+  if ((q->op != TCCIR_OP_ADD && q->op != TCCIR_OP_SUB) || tcc_ir_barrel_shift_at(ir, q))
+    return -1;
+  IROperand d = tcc_ir_op_get_dest(ir, q), a = tcc_ir_op_get_src1(ir, q), c = tcc_ir_op_get_src2(ir, q);
+  if (!ra_ls_plain(d) || irop_get_btype(d) != IROP_BTYPE_INT32 || !ra_ls_plain(a) ||
+      irop_get_btype(a) != IROP_BTYPE_INT32 || irop_get_tag(c) != IROP_TAG_IMM32 || c.is_lval)
+    return -1;
+  int32_t v = irop_get_vreg(a);
+  int t = TCCIR_DECODE_VREG_TYPE(v);
+  return t == TCCIR_VREG_TYPE_TEMP || (t == TCCIR_VREG_TYPE_PARAM && !tcc_ir_vreg_flag_addrtaken_get(ir, v)) ? v : -1;
+}
+
+/* How many sums between I and USE are computed for a single later read. */
+static int ra_ls_sums_waiting(TCCIRState *ir, const RaLsInfo *li, int i, int use)
+{
+  int waiting = 0;
+  for (int k = i + 1; k < use; k++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[k];
+    if (ra_ls_sum_base(ir, q) < 0)
+      continue;
+    const int32_t t = tcc_ir_op_dest_vreg(ir, q);
+    const int p = ra_ls_temp_pos(t, li);
+    if (p < 0 || li->def_at[p] != k || li->refs[p] != 2)
+      continue;
+    int read = 0;
+    for (int j = k + 1; j < use && !read; j++)
+      read = ir->compact_instructions[j].op != TCCIR_OP_NOP && ra_ls_names(ir, &ir->compact_instructions[j], t);
+    waiting += !read;
+  }
+  return waiting;
+}
+
 int ra_load_sink(TCCIRState *ir)
 {
   const int n = ir->next_instruction_index;
@@ -279,14 +321,15 @@ int ra_load_sink(TCCIRState *ir)
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op != TCCIR_OP_LOAD && q->op != TCCIR_OP_LOAD_INDEXED)
+    const int32_t sum_base = ra_ls_sum_base(ir, q);
+    if (q->op != TCCIR_OP_LOAD && q->op != TCCIR_OP_LOAD_INDEXED && sum_base < 0)
       continue;
     IROperand d = tcc_ir_op_get_dest(ir, q);
     if (!ra_ls_plain(d) || irop_get_btype(d) != IROP_BTYPE_INT32 || tcc_ir_instr_access_is_volatile(ir, q))
       continue;
-    int32_t lbase, ldisp;
-    IROperand lacc;
-    if (!ra_ls_access(ir, q, &lbase, &ldisp, &lacc) || ra_ls_bytes(irop_get_btype(lacc)) > 4)
+    int32_t lbase = sum_base, ldisp = 0;
+    IROperand lacc = d;
+    if (sum_base < 0 && (!ra_ls_access(ir, q, &lbase, &ldisp, &lacc) || ra_ls_bytes(irop_get_btype(lacc)) > 4))
       continue;
     if (!li.def_at)
       ra_ls_scan(ir, &li);
@@ -317,7 +360,7 @@ int ra_load_sink(TCCIRState *ir)
       }
       if (ra_ls_def(ir, kq) == lbase)
         break; /* the base is redefined: the load must read it first */
-      if (!ir_q_hazards(ir, kq, write_hz))
+      if (sum_base >= 0 || !ir_q_hazards(ir, kq, write_hz))
         continue;
       if (kq->op == TCCIR_OP_STORE && ra_ls_frame_slot(tcc_ir_op_get_dest(ir, kq)))
       {
@@ -340,7 +383,7 @@ int ra_load_sink(TCCIRState *ir)
       if (slo < lhi && llo < shi)
         break; /* writes what the load reads */
     }
-    if (use < 0)
+    if (use < 0 || (sum_base >= 0 && ra_ls_sums_waiting(ir, &li, i, use) < RA_SUM_SINK_WAITING))
       continue;
     int to = use - 1;
     while (to > i && ir->compact_instructions[to].op == TCCIR_OP_NOP)

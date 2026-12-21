@@ -373,8 +373,6 @@ int try_unroll_loop_ex(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_id
   }
 
   int total_insns = trip_count * body_count;
-  if (loop->depth > 1 && (trip_count > UNROLL_MAX_INNER_TRIP || total_insns > UNROLL_MAX_INNER_INSNS))
-    goto unroll_cleanup;
   if (total_insns > (has_memory ? UNROLL_MAX_RAW_MEM_INSNS : UNROLL_MAX_TOTAL_INSNS))
   {
     LOG_LOOP_OPT("try_unroll_loop: total_insns=%d > %d, giving up", total_insns, UNROLL_MAX_TOTAL_INSNS);
