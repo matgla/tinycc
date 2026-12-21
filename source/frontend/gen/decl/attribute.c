@@ -475,12 +475,16 @@ static int parse_checked_attribute(AttributeDef *ad, int t)
   return 0;
 }
 
+/* The per-attribute switch of __attribute__((...)), defined below; also used
+ * for [[gnu::T...]] here. */
+static int parse_attribute_one(AttributeDef *ad, int t);
+
 /* Parse C23 [[ ... ]] standard attributes.  Returns 1 if at least one
    attribute was consumed, 0 if the current '[' is not part of a C23
    attribute (token stream is left unchanged in that case).  deprecated and
-   nodiscard, and gnu:: the attributes parse_checked_attribute takes, have
+   nodiscard, and gnu:: every attribute parse_attribute_one takes, have
    their meaning; the others are skipped (-Wignored-attributes for those that
-   promise a check). */
+   promise a check, -Wunsupported for the rest of a gnu:: name). */
 int parse_c23_attribute(AttributeDef *ad)
 {
   int found = 0;
@@ -535,7 +539,7 @@ int parse_c23_attribute(AttributeDef *ad)
       else if (!prefix && attr_named(name, "deprecated"))
         done = parse_checked_attribute(ad, name);
       else if (prefix && attr_named(prefix, "gnu"))
-        done = parse_checked_attribute(ad, name);
+        done = parse_attribute_one(ad, name);
       /* [[maybe_unused]], [[gnu::unused]]: no -Wunused-* for it */
       if (!done && (prefix ? attr_named(prefix, "gnu") && attr_named(name, "unused") : attr_named(name, "maybe_unused")))
         ad->attr_unused = 1;
@@ -634,11 +638,295 @@ ST_FUNC int tcc_attribute_supported(int t)
   }
 }
 
+/* Apply one attribute named T to AD: the switch of __attribute__((...)),
+ * shared with C23 [[gnu::T...]] -- the gnu:: namespace carries the GNU
+ * attributes (docs/bugs/c23-gnu-attribute-aligned-packed-ignored.md).
+ * Returns 1 if T was applied or checked (its arguments consumed), 0 if T is
+ * not one of them: then the name is warned about and its arguments skipped,
+ * as __attribute__((...)) does. */
+static int parse_attribute_one(AttributeDef *ad, int t)
+{
+  int n, a;
+  char *astr;
+
+  switch (t)
+  {
+  case TOK_CLEANUP1:
+  case TOK_CLEANUP2:
+  {
+    Sym *s;
+
+    skip('(');
+    s = sym_find(tok);
+    if (!s)
+    {
+      tcc_warning_once(warn_implicit_function_declaration, "implicit declaration of function '%s'",
+                       get_tok_str(tok, &tokc));
+      s = external_global_sym(tok, &func_old_type);
+    }
+    else if ((s->type.t & VT_BTYPE) != VT_FUNC)
+      tcc_error("'%s' is not declared as function", get_tok_str(tok, &tokc));
+    ad->cleanup_func = s;
+    s->ymod |= SYM_UNUSED_REF; /* -Wunused-function: named */
+    next();
+    skip(')');
+    break;
+  }
+  case TOK_CONSTRUCTOR1:
+  case TOK_CONSTRUCTOR2:
+    ad->f.func_ctor = 1;
+    break;
+  case TOK_DESTRUCTOR1:
+  case TOK_DESTRUCTOR2:
+    ad->f.func_dtor = 1;
+    break;
+  case TOK_ALWAYS_INLINE1:
+  case TOK_ALWAYS_INLINE2:
+    ad->f.func_alwinl = 1;
+    break;
+  case TOK_NOINLINE1:
+  case TOK_NOINLINE2:
+  case TOK_NOIPA1:
+  case TOK_NOIPA2:
+    ad->f.func_noinline = 1;
+    break;
+  case TOK_SECTION1:
+  case TOK_SECTION2:
+    skip('(');
+    astr = parse_mult_str("section name")->data;
+    ad->section = find_section(tcc_state, astr);
+    skip(')');
+    break;
+  case TOK_ALIAS1:
+  case TOK_ALIAS2:
+    skip('(');
+    astr = parse_mult_str("alias(\"target\")")->data;
+    /* save string as token, for later */
+    ad->alias_target = tok_alloc_const(astr);
+    skip(')');
+    break;
+  case TOK_VISIBILITY1:
+  case TOK_VISIBILITY2:
+    skip('(');
+    astr = parse_mult_str("visibility(\"default|hidden|internal|protected\")")->data;
+    if (!strcmp(astr, "default"))
+      ad->a.visibility = STV_DEFAULT;
+    else if (!strcmp(astr, "hidden"))
+      ad->a.visibility = STV_HIDDEN;
+    else if (!strcmp(astr, "internal"))
+      ad->a.visibility = STV_INTERNAL;
+    else if (!strcmp(astr, "protected"))
+      ad->a.visibility = STV_PROTECTED;
+    else
+      expect("visibility(\"default|hidden|internal|protected\")");
+    ad->a.vis_explicit = 1;
+    skip(')');
+    break;
+  case TOK_ALIGNED1:
+  case TOK_ALIGNED2:
+    if (tok == '(')
+    {
+      next();
+      n = expr_const();
+      if (n <= 0 || (n & (n - 1)) != 0)
+        tcc_error("alignment must be a positive power of two");
+      skip(')');
+    }
+    else
+    {
+      n = MAX_ALIGN;
+    }
+    /* A repeated aligned() may only raise the recorded alignment: gcc and
+       clang keep the largest (docs/bugs/aligned-attribute-repeated-last-wins.md). */
+    a = exact_log2p1(n);
+    if (n != 1 << (a - 1))
+      tcc_error("alignment of %d is larger than implemented", n);
+    if (a > ad->a.aligned)
+      ad->a.aligned = a;
+    break;
+  case TOK_PACKED1:
+  case TOK_PACKED2:
+    ad->a.packed = 1;
+    break;
+  case TOK_WEAK1:
+  case TOK_WEAK2:
+    ad->a.weak = 1;
+    break;
+  case TOK_NAKED1:
+  case TOK_NAKED2:
+    ad->a.naked = 1;
+    break;
+  case TOK_NODEBUG1:
+  case TOK_NODEBUG2:
+    ad->a.nodebug = 1;
+    break;
+  case TOK_USED1:
+  case TOK_USED2:
+    ad->a.used = 1;
+    break;
+  case TOK_UNUSED1:
+  case TOK_UNUSED2:
+    ad->attr_unused = 1; /* no -Wunused-* for it */
+    break;
+  case TOK_NORETURN1:
+  case TOK_NORETURN2:
+    ad->f.func_noreturn = 1;
+    break;
+  case TOK_NOINSTRUMENT1:
+  case TOK_NOINSTRUMENT2:
+    ad->f.func_no_instrument = 1;
+    break;
+  case TOK_LEAF1:
+  case TOK_LEAF2:
+    ad->f.func_leaf = 1;
+    break;
+  case TOK_PURE1:
+  case TOK_PURE2:
+    ad->f.func_pure = 1;
+    break;
+  case TOK_CONST2:
+  case TOK_CONST3:
+    ad->f.func_const = 1;
+    break;
+  case TOK_CDECL1:
+  case TOK_CDECL2:
+  case TOK_CDECL3:
+    ad->f.func_call = FUNC_CDECL;
+    break;
+  case TOK_STDCALL1:
+  case TOK_STDCALL2:
+  case TOK_STDCALL3:
+    ad->f.func_call = FUNC_STDCALL;
+    break;
+#ifdef TCC_TARGET_I386
+  case TOK_REGPARM1:
+  case TOK_REGPARM2:
+    skip('(');
+    n = expr_const();
+    if (n > 3)
+      n = 3;
+    else if (n < 0)
+      n = 0;
+    if (n > 0)
+      ad->f.func_call = FUNC_FASTCALL1 + n - 1;
+    skip(')');
+    break;
+  case TOK_FASTCALL1:
+  case TOK_FASTCALL2:
+  case TOK_FASTCALL3:
+    ad->f.func_call = FUNC_FASTCALLW;
+    break;
+  case TOK_THISCALL1:
+  case TOK_THISCALL2:
+  case TOK_THISCALL3:
+    ad->f.func_call = FUNC_THISCALL;
+    break;
+#endif
+  case TOK_VECTOR_SIZE1:
+  case TOK_VECTOR_SIZE2:
+    skip('(');
+    n = expr_const();
+    if (n < 1 || (n & (n - 1)) != 0)
+      tcc_error("vector_size must be a positive power of 2");
+    ad->vector_size = n;
+    skip(')');
+    break;
+  case TOK_MODE1:
+  case TOK_MODE2:
+    skip('(');
+    switch (tok)
+    {
+    case TOK_MODE_DI1:
+    case TOK_MODE_DI2:
+      ad->attr_mode = VT_LLONG + 1;
+      break;
+    case TOK_MODE_QI1:
+    case TOK_MODE_QI2:
+      ad->attr_mode = VT_BYTE + 1;
+      break;
+    case TOK_MODE_HI1:
+    case TOK_MODE_HI2:
+      ad->attr_mode = VT_SHORT + 1;
+      break;
+    case TOK_MODE_SI1:
+    case TOK_MODE_SI2:
+    case TOK_MODE_word1:
+    case TOK_MODE_word2:
+      ad->attr_mode = VT_INT + 1;
+      break;
+    default:
+      tcc_warning("__mode__(%s) not supported\n", get_tok_str(tok, NULL));
+      break;
+    }
+    next();
+    skip(')');
+    break;
+  case TOK_DLLEXPORT:
+    ad->a.dllexport = 1;
+    break;
+  case TOK_NODECORATE:
+#ifdef TCC_TARGET_PE
+    ad->a.nodecorate = 1;
+#endif
+    break;
+  case TOK_DLLIMPORT:
+    ad->a.dllimport = 1;
+    break;
+  case TOK_SCALAR_STORAGE_ORDER1:
+  case TOK_SCALAR_STORAGE_ORDER2:
+    skip('(');
+    astr = parse_mult_str("scalar_storage_order(\"big-endian|little-endian\")")->data;
+    if (!strcmp(astr, "big-endian"))
+      ad->a.sso_be = 1;
+    else if (!strcmp(astr, "little-endian"))
+      ad->a.sso_be = 0;
+    else
+      tcc_error("scalar_storage_order must be one of \"big-endian\" or \"little-endian\"");
+    skip(')');
+    break;
+  default:
+  {
+    if (attr_named(t, "transparent_union"))
+    {
+      ad->a.transparent_union = 1;
+      break;
+    }
+    if (parse_checked_attribute(ad, t))
+      break;
+    if (attr_named(t, "fallthrough"))
+    {
+      /* `__attribute__((fallthrough));`: block() reads it as a statement
+         (-Wimplicit-fallthrough) */
+      attr_fallthrough_seen = 1;
+      break;
+    }
+  }
+    if (attribute_carries_check(get_tok_str(t, NULL)))
+      warn_unchecked_attribute(get_tok_str(t, NULL));
+    else
+      tcc_warning_c(warn_unsupported)("'%s' attribute ignored", get_tok_str(t, NULL));
+    /* skip parameters */
+    if (tok == '(')
+    {
+      int parenthesis = 0;
+      do
+      {
+        if (tok == '(')
+          parenthesis++;
+        else if (tok == ')')
+          parenthesis--;
+        next();
+      } while (parenthesis && tok != -1);
+    }
+    return 0;
+  }
+  return 1;
+}
+
 /* Parse __attribute__((...)) GNUC extension. */
 void parse_attribute(AttributeDef *ad)
 {
-  int t, n, a;
-  char *astr;
+  int t;
 
 redo:
   if (tok != TOK_ATTRIBUTE1 && tok != TOK_ATTRIBUTE2)
@@ -660,277 +948,7 @@ redo:
       expect("attribute name");
     t = tok;
     next();
-    switch (t)
-    {
-    case TOK_CLEANUP1:
-    case TOK_CLEANUP2:
-    {
-      Sym *s;
-
-      skip('(');
-      s = sym_find(tok);
-      if (!s)
-      {
-        tcc_warning_once(warn_implicit_function_declaration, "implicit declaration of function '%s'",
-                         get_tok_str(tok, &tokc));
-        s = external_global_sym(tok, &func_old_type);
-      }
-      else if ((s->type.t & VT_BTYPE) != VT_FUNC)
-        tcc_error("'%s' is not declared as function", get_tok_str(tok, &tokc));
-      ad->cleanup_func = s;
-      s->ymod |= SYM_UNUSED_REF; /* -Wunused-function: named */
-      next();
-      skip(')');
-      break;
-    }
-    case TOK_CONSTRUCTOR1:
-    case TOK_CONSTRUCTOR2:
-      ad->f.func_ctor = 1;
-      break;
-    case TOK_DESTRUCTOR1:
-    case TOK_DESTRUCTOR2:
-      ad->f.func_dtor = 1;
-      break;
-    case TOK_ALWAYS_INLINE1:
-    case TOK_ALWAYS_INLINE2:
-      ad->f.func_alwinl = 1;
-      break;
-    case TOK_NOINLINE1:
-    case TOK_NOINLINE2:
-    case TOK_NOIPA1:
-    case TOK_NOIPA2:
-      ad->f.func_noinline = 1;
-      break;
-    case TOK_SECTION1:
-    case TOK_SECTION2:
-      skip('(');
-      astr = parse_mult_str("section name")->data;
-      ad->section = find_section(tcc_state, astr);
-      skip(')');
-      break;
-    case TOK_ALIAS1:
-    case TOK_ALIAS2:
-      skip('(');
-      astr = parse_mult_str("alias(\"target\")")->data;
-      /* save string as token, for later */
-      ad->alias_target = tok_alloc_const(astr);
-      skip(')');
-      break;
-    case TOK_VISIBILITY1:
-    case TOK_VISIBILITY2:
-      skip('(');
-      astr = parse_mult_str("visibility(\"default|hidden|internal|protected\")")->data;
-      if (!strcmp(astr, "default"))
-        ad->a.visibility = STV_DEFAULT;
-      else if (!strcmp(astr, "hidden"))
-        ad->a.visibility = STV_HIDDEN;
-      else if (!strcmp(astr, "internal"))
-        ad->a.visibility = STV_INTERNAL;
-      else if (!strcmp(astr, "protected"))
-        ad->a.visibility = STV_PROTECTED;
-      else
-        expect("visibility(\"default|hidden|internal|protected\")");
-      ad->a.vis_explicit = 1;
-      skip(')');
-      break;
-    case TOK_ALIGNED1:
-    case TOK_ALIGNED2:
-      if (tok == '(')
-      {
-        next();
-        n = expr_const();
-        if (n <= 0 || (n & (n - 1)) != 0)
-          tcc_error("alignment must be a positive power of two");
-        skip(')');
-      }
-      else
-      {
-        n = MAX_ALIGN;
-      }
-      /* A repeated aligned() may only raise the recorded alignment: gcc and
-         clang keep the largest (docs/bugs/aligned-attribute-repeated-last-wins.md). */
-      a = exact_log2p1(n);
-      if (n != 1 << (a - 1))
-        tcc_error("alignment of %d is larger than implemented", n);
-      if (a > ad->a.aligned)
-        ad->a.aligned = a;
-      break;
-    case TOK_PACKED1:
-    case TOK_PACKED2:
-      ad->a.packed = 1;
-      break;
-    case TOK_WEAK1:
-    case TOK_WEAK2:
-      ad->a.weak = 1;
-      break;
-    case TOK_NAKED1:
-    case TOK_NAKED2:
-      ad->a.naked = 1;
-      break;
-    case TOK_NODEBUG1:
-    case TOK_NODEBUG2:
-      ad->a.nodebug = 1;
-      break;
-    case TOK_USED1:
-    case TOK_USED2:
-      ad->a.used = 1;
-      break;
-    case TOK_UNUSED1:
-    case TOK_UNUSED2:
-      ad->attr_unused = 1; /* no -Wunused-* for it */
-      break;
-    case TOK_NORETURN1:
-    case TOK_NORETURN2:
-      ad->f.func_noreturn = 1;
-      break;
-    case TOK_NOINSTRUMENT1:
-    case TOK_NOINSTRUMENT2:
-      ad->f.func_no_instrument = 1;
-      break;
-    case TOK_LEAF1:
-    case TOK_LEAF2:
-      ad->f.func_leaf = 1;
-      break;
-    case TOK_PURE1:
-    case TOK_PURE2:
-      ad->f.func_pure = 1;
-      break;
-    case TOK_CONST2:
-    case TOK_CONST3:
-      ad->f.func_const = 1;
-      break;
-    case TOK_CDECL1:
-    case TOK_CDECL2:
-    case TOK_CDECL3:
-      ad->f.func_call = FUNC_CDECL;
-      break;
-    case TOK_STDCALL1:
-    case TOK_STDCALL2:
-    case TOK_STDCALL3:
-      ad->f.func_call = FUNC_STDCALL;
-      break;
-#ifdef TCC_TARGET_I386
-    case TOK_REGPARM1:
-    case TOK_REGPARM2:
-      skip('(');
-      n = expr_const();
-      if (n > 3)
-        n = 3;
-      else if (n < 0)
-        n = 0;
-      if (n > 0)
-        ad->f.func_call = FUNC_FASTCALL1 + n - 1;
-      skip(')');
-      break;
-    case TOK_FASTCALL1:
-    case TOK_FASTCALL2:
-    case TOK_FASTCALL3:
-      ad->f.func_call = FUNC_FASTCALLW;
-      break;
-    case TOK_THISCALL1:
-    case TOK_THISCALL2:
-    case TOK_THISCALL3:
-      ad->f.func_call = FUNC_THISCALL;
-      break;
-#endif
-    case TOK_VECTOR_SIZE1:
-    case TOK_VECTOR_SIZE2:
-      skip('(');
-      n = expr_const();
-      if (n < 1 || (n & (n - 1)) != 0)
-        tcc_error("vector_size must be a positive power of 2");
-      ad->vector_size = n;
-      skip(')');
-      break;
-    case TOK_MODE1:
-    case TOK_MODE2:
-      skip('(');
-      switch (tok)
-      {
-      case TOK_MODE_DI1:
-      case TOK_MODE_DI2:
-        ad->attr_mode = VT_LLONG + 1;
-        break;
-      case TOK_MODE_QI1:
-      case TOK_MODE_QI2:
-        ad->attr_mode = VT_BYTE + 1;
-        break;
-      case TOK_MODE_HI1:
-      case TOK_MODE_HI2:
-        ad->attr_mode = VT_SHORT + 1;
-        break;
-      case TOK_MODE_SI1:
-      case TOK_MODE_SI2:
-      case TOK_MODE_word1:
-      case TOK_MODE_word2:
-        ad->attr_mode = VT_INT + 1;
-        break;
-      default:
-        tcc_warning("__mode__(%s) not supported\n", get_tok_str(tok, NULL));
-        break;
-      }
-      next();
-      skip(')');
-      break;
-    case TOK_DLLEXPORT:
-      ad->a.dllexport = 1;
-      break;
-    case TOK_NODECORATE:
-#ifdef TCC_TARGET_PE
-      ad->a.nodecorate = 1;
-#endif
-      break;
-    case TOK_DLLIMPORT:
-      ad->a.dllimport = 1;
-      break;
-    case TOK_SCALAR_STORAGE_ORDER1:
-    case TOK_SCALAR_STORAGE_ORDER2:
-      skip('(');
-      astr = parse_mult_str("scalar_storage_order(\"big-endian|little-endian\")")->data;
-      if (!strcmp(astr, "big-endian"))
-        ad->a.sso_be = 1;
-      else if (!strcmp(astr, "little-endian"))
-        ad->a.sso_be = 0;
-      else
-        tcc_error("scalar_storage_order must be one of \"big-endian\" or \"little-endian\"");
-      skip(')');
-      break;
-    default:
-    {
-      if (attr_named(t, "transparent_union"))
-      {
-        ad->a.transparent_union = 1;
-        break;
-      }
-      if (parse_checked_attribute(ad, t))
-        break;
-      if (attr_named(t, "fallthrough"))
-      {
-        /* `__attribute__((fallthrough));`: block() reads it as a statement
-           (-Wimplicit-fallthrough) */
-        attr_fallthrough_seen = 1;
-        break;
-      }
-    }
-      if (attribute_carries_check(get_tok_str(t, NULL)))
-        warn_unchecked_attribute(get_tok_str(t, NULL));
-      else
-        tcc_warning_c(warn_unsupported)("'%s' attribute ignored", get_tok_str(t, NULL));
-      /* skip parameters */
-      if (tok == '(')
-      {
-        int parenthesis = 0;
-        do
-        {
-          if (tok == '(')
-            parenthesis++;
-          else if (tok == ')')
-            parenthesis--;
-          next();
-        } while (parenthesis && tok != -1);
-      }
-      break;
-    }
+    parse_attribute_one(ad, t);
     if (tok != ',')
       break;
     next();

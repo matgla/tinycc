@@ -326,7 +326,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ts_type truncates a function type at 255 characters, so distinct pointer types share a -Wtainted-format shape (false warning)](typesig-shape-truncated.md) (every level (-O0 too))
 - [-fsanitize=bounds: array parameters of one typedef share a bound, so ai is checked against b's start (false trap)](ubsan-param-bound-shared-typedef-ref.md) (every level)
 - [vector recipe fusion types a recomputed element as the producer's signed type: (UV)(a+b) >> 1, / 3, % 5, < run signed](vec-recipe-fuse-ignores-cast-signedness.md) (every level)
-- [C23 `gnu::aligned(N)` and `gnu::packed` (any gnu:: attribute only parse_attribute implements) are silently dropped: wrong alignment and layout](c23-gnu-attribute-aligned-packed-ignored.md) (every level (front end))
+
 - [-Wsizeof-pointer-memaccess warns when the length only starts with `sizeof p` (`sizeof p + 1`, `sizeof p * n`)](sizeof-memaccess-warns-on-sizeof-arithmetic.md) (every level (front end diagnostic))
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 - [A static named only by a yasc default argument is dropped by -fdrop-unused-statics: undefined symbol at -O1 and up](yasc-default-arg-static-target-pruned.md) (-O1 up)
