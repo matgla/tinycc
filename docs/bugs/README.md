@@ -510,7 +510,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`__builtin_*_overflow_p` with a bit-field third argument checks the wrong bits or the wrong width](ovf-p-bitfield-third-argument-wrong-bits.md) (every level)
 - [`__builtin_*_overflow_p` on constants is refused as a constant expression when a 64-bit type is involved](ovf-p-64bit-not-a-constant-expression.md) (every level)
 - [`__builtin_*_overflow_p` does not read a volatile third argument](ovf-p-volatile-third-argument-not-read.md) (every level)
-- [Constant `/` constant with a `_Complex int` result is lowered as a scalar divide whose quotient is used as an address](complex-int-const-division-not-folded.md) (every level)
 - [A comment after a yasc word/attribute alias that says `alias NAME` replaces the alias's target](yasc-alias-comment-read-as-target.md) (every level)
 - [A yasc `alias` that drops the target's `?` is accepted, and importers dereference the null result unchecked](yasc-alias-drops-nullability-for-importers.md) (every level (missing diagnostic))
 - [The C header macro of an alias of an `__asm__`-named function calls the linker name, which C does not declare](yasc-alias-c-header-calls-asm-label.md) (front end)
