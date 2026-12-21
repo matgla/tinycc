@@ -1534,11 +1534,40 @@ int inline_body_writes_ident(TokenString *func_str, int ident_tok)
   return 0;
 }
 
+typedef struct InlineScanParen
+{
+  int kind; /* '(', '[' or '{' */
+  int type_only; /* every token so far is a type-name token */
+  int saw_type; /* a type specifier, tag or typedef name was seen */
+  int opaque; /* contents are not a type name to judge: attribute, _Alignas,
+                 typeof, _BitInt, _Atomic, sizeof, an array bound, or braces */
+} InlineScanParen;
+
+static int inline_scan_is_type_spec(int t)
+{
+  /* unsigned/signed sort before TOK_VOID in the token enum, the rest of the
+   * specifiers between TOK_VOID and TOK_ENUM (typedef excluded). */
+  return (t >= TOK_VOID && t <= TOK_ENUM && t != TOK_TYPEDEF) || t == TOK_UNSIGNED || t == TOK_SIGNED1 ||
+         t == TOK_SIGNED2 || t == TOK_SIGNED3 || t == TOK__Atomic || t == TOK_TYPEOF1 || t == TOK_TYPEOF2 ||
+         t == TOK_TYPEOF3;
+}
+
+static int inline_scan_is_opaque_opener(int t)
+{
+  return t == TOK_ATTRIBUTE1 || t == TOK_ATTRIBUTE2 || t == TOK_ALIGNAS || t == TOK_ALIGNOF1 || t == TOK_ALIGNOF2 ||
+         t == TOK_ALIGNOF3 || t == TOK_TYPEOF1 || t == TOK_TYPEOF2 || t == TOK_TYPEOF3 || t == TOK_BITINT ||
+         t == TOK__Atomic || t == TOK_SIZEOF;
+}
+
 void inline_scan_body_features(TokenString *func_str, int *has_addr_of_label, int *has_inline_asm)
 {
   const int *tp;
   int prev_tok_val = 0;
   int prev2_tok_val = 0;
+  int last_closed_is_cast = 0;
+  scoped_vector(InlineScanParen) parens = {0};
+  scoped_vector(int) local_typedefs = {0};
+  int collecting_typedef = 0;
 
   *has_addr_of_label = 0;
   *has_inline_asm = 0;
@@ -1552,21 +1581,27 @@ void inline_scan_body_features(TokenString *func_str, int *has_addr_of_label, in
     CValue tcv;
 
     tok_get(&tv, &tp, &tcv);
+    if (tv == TOK_LINENUM)
+      continue;
     /* Detect &&label (address-of-label, GNU extension).
      * &&ident is address-of-label only when && appears where a primary
      * expression is expected --- i.e. the token before && is NOT the end
      * of an expression (identifier, number, ')', etc.).
      * When the token before && IS an expression-ender, && is the logical
-     * AND binary operator, not address-of-label. */
+     * AND binary operator, not address-of-label.  A ')' that closed a
+     * cast, e.g. (void *)(long)&&a, is the one expression-ender that is
+     * not: the cast still owes its operand, so && takes a label. */
     if (prev_tok_val == TOK_LAND && tv >= TOK_UIDENT)
     {
       /* prev2 is the token before '&&'.  If it could end an expression
-       * (identifier, constant, closing paren/bracket), this is logical AND. */
+       * (identifier, constant, closing paren/bracket), this is logical AND,
+       * unless that ')' closed a type-only paren (a cast). */
       int is_logical_and =
           (prev2_tok_val >= TOK_UIDENT || prev2_tok_val == TOK_PPNUM || prev2_tok_val == TOK_CINT ||
            prev2_tok_val == TOK_CUINT || prev2_tok_val == TOK_CCHAR || prev2_tok_val == TOK_LCHAR ||
            prev2_tok_val == TOK_CFLOAT || prev2_tok_val == TOK_CDOUBLE || prev2_tok_val == TOK_CLDOUBLE ||
-           prev2_tok_val == TOK_CLLONG || prev2_tok_val == TOK_CULLONG || prev2_tok_val == ')' || prev2_tok_val == ']');
+           prev2_tok_val == TOK_CLLONG || prev2_tok_val == TOK_CULLONG || prev2_tok_val == ']' ||
+           (prev2_tok_val == ')' && !last_closed_is_cast));
       if (!is_logical_and)
         *has_addr_of_label = 1;
     }
@@ -1576,6 +1611,80 @@ void inline_scan_body_features(TokenString *func_str, int *has_addr_of_label, in
       break;
     if (tv == TOK_EOF || tv == 0)
       break;
+    if (tv == '(' || tv == '[' || tv == '{')
+    {
+      InlineScanParen frame;
+      frame.kind = tv;
+      frame.type_only = 1;
+      frame.saw_type = 0;
+      /* An array bound and a struct/enum/union definition's braces hold
+       * expressions and member lists, not a type name to judge, and the
+       * parens of __attribute__, _Alignas, typeof, _BitInt, _Atomic and
+       * sizeof hold no type name either; none spoils an enclosing
+       * type-only paren. */
+      /* Opaqueness propagates through parens only: a body or struct
+       * definition's braces are opaque, but a '(' inside them is still
+       * judged (a cast in the body, or a member's declarator). */
+      frame.opaque = tv != '(' || (parens.size && parens.data[parens.size - 1].opaque &&
+                                   parens.data[parens.size - 1].kind == '(') ||
+                     inline_scan_is_opaque_opener(prev_tok_val);
+      vector_push_back(&parens, frame);
+    }
+    else if (tv == ')' || tv == ']' || tv == '}')
+    {
+      if (parens.size && parens.data[parens.size - 1].kind == (tv == ')' ? '(' : tv == ']' ? '[' : '{'))
+      {
+        InlineScanParen frame = parens.data[--parens.size];
+        last_closed_is_cast = tv == ')' && !frame.opaque && frame.type_only && frame.saw_type;
+        if (parens.size && !parens.data[parens.size - 1].opaque && !frame.opaque)
+        {
+          if (!frame.type_only)
+            parens.data[parens.size - 1].type_only = 0;
+          if (frame.type_only && frame.saw_type)
+            parens.data[parens.size - 1].saw_type = 1;
+        }
+      }
+      else
+        last_closed_is_cast = 0;
+    }
+    else if (parens.size && !parens.data[parens.size - 1].opaque)
+    {
+      InlineScanParen *frame = &parens.data[parens.size - 1];
+      int type_only_ok = 0;
+      if (tv == '*' || tv == ',' || tv == '.')
+        type_only_ok = 1;
+      else if (inline_scan_is_type_spec(tv) || inline_tok_is_declarator_qual(tv) || tv == TOK_EXTENSION ||
+               tv == TOK_ALIGNAS || tv == TOK_NORETURN1 || tv == TOK_NORETURN2 || tv == TOK_NORETURN3)
+      {
+        type_only_ok = 1;
+        if (inline_scan_is_type_spec(tv))
+          frame->saw_type = 1;
+      }
+      if (!type_only_ok && tv >= TOK_UIDENT)
+      {
+        /* A typedef name, global or declared earlier in this body. */
+        size_t k;
+        for (k = 0; k < local_typedefs.size; k++)
+          if (local_typedefs.data[k] == tv)
+            break;
+        if (prev_tok_val == TOK_STRUCT || prev_tok_val == TOK_UNION || prev_tok_val == TOK_ENUM ||
+            /* A name after a type specifier in this paren is a parameter
+             * declaration's name, e.g. (int q) in a function-pointer type. */
+            frame->saw_type || inline_name_is_typedef(tv) || k < local_typedefs.size)
+          type_only_ok = 1, frame->saw_type = 1;
+      }
+      if (!type_only_ok)
+        frame->type_only = 0;
+    }
+    if (tv == TOK_TYPEDEF)
+      collecting_typedef = 1;
+    else if (collecting_typedef)
+    {
+      if (tv >= TOK_UIDENT)
+        vector_push_back(&local_typedefs, tv);
+      if (tv == ';' && !parens.size)
+        collecting_typedef = 0;
+    }
     prev2_tok_val = prev_tok_val;
     prev_tok_val = tv;
   }

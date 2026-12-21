@@ -3320,11 +3320,6 @@ _UNWRITTEN = {
     "1075_mul_add_fuse_deref_const.c": {
         "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
     },
-    "1077_const_eval_inline_cast_addr_of_label.c": {
-        "-O1": "docs/bugs/inline-scan-addr-of-label-misses-cast.md",
-        "-O2": "docs/bugs/inline-scan-addr-of-label-misses-cast.md",
-        "-Os": "docs/bugs/inline-scan-addr-of-label-misses-cast.md",
-    },
 }
 
 
