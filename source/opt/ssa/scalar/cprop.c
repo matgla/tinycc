@@ -1080,17 +1080,23 @@ static int v2pf_forward_one(IRSSAOptCtx *ctx, int pos, int def_idx, int n)
 
   /* Collect use sites; each must be dominated by the def and free of a
    * barrel-shift fusion (an immediate can't carry the pinned shift, seed 16558). */
-  int max_use_idx = def_idx;
+  /* Everywhere, not only behind the def: a block may stand ahead of the one
+   * that dominates it, and a loop may carry V up to a read in front of the def. */
+  int min_use_idx = def_idx, max_use_idx = def_idx;
   int found_any = 0;
-  for (int j = def_idx + 1; j < n; j++) {
+  for (int j = 0; j < n; j++) {
     IRQuadCompact *uq = &ir->compact_instructions[j];
-    if (uq->op == TCCIR_OP_NOP || !ssa_op_reads_vreg(ir, uq, target_vr))
+    if (j == def_idx || uq->op == TCCIR_OP_NOP || !ssa_op_reads_vreg(ir, uq, target_vr))
       continue;
-    if (tcc_ir_barrel_shift_at(ir, uq) ||
-        !v2v_dominates(cfg, def_blk, cfg->instr_to_block[j]))
+    const int use_blk = cfg->instr_to_block[j];
+    if (tcc_ir_barrel_shift_at(ir, uq) || (use_blk == def_blk && j < def_idx) ||
+        !v2v_dominates(cfg, def_blk, use_blk))
       return 0;
     found_any = 1;
-    max_use_idx = j;
+    if (j < min_use_idx)
+      min_use_idx = j;
+    if (j > max_use_idx)
+      max_use_idx = j;
   }
   if (!found_any)
     return 0;
@@ -1098,7 +1104,7 @@ static int v2pf_forward_one(IRSSAOptCtx *ctx, int pos, int def_idx, int n)
   /* A barrier between def and last use invalidates a TEMP stored_val
    * (symref/immediate values rematerialize and stay call-safe). */
   if (stored_val.tag == IROP_TAG_VREG) {
-    for (int k = def_idx + 1; k <= max_use_idx; k++) {
+    for (int k = min_use_idx; k <= max_use_idx; k++) {
       int op = ir->compact_instructions[k].op;
       if (ssa_op_is_call_barrier(op) || ssa_op_is_asm_operand(op))
         return 0;
@@ -1108,9 +1114,9 @@ static int v2pf_forward_one(IRSSAOptCtx *ctx, int pos, int def_idx, int n)
   /* Forward V into all uses; a LOAD use must become ASSIGN so the non-slot
    * operand isn't reinterpreted as a deref. */
   int local_changes = 0;
-  for (int j = def_idx + 1; j <= max_use_idx; j++) {
+  for (int j = min_use_idx; j <= max_use_idx; j++) {
     IRQuadCompact *uq = &ir->compact_instructions[j];
-    if (uq->op == TCCIR_OP_NOP)
+    if (j == def_idx || uq->op == TCCIR_OP_NOP)
       continue;
 
     int touched = 0;

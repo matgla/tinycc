@@ -323,12 +323,14 @@ static void run_early_ssa_round(TCCIRState *ir)
   IRSSAState *ssa = NULL;
   if (!ir || !tcc_state || TCC_OPT(tcc_state, optimize) < 1 || tcc_ir_opt_pass_disabled("ssa:early"))
     return;
+  int key_n = 0, *key = ssa_opt_shuffle_blocks(ir, &key_n);
   if (!tcc_ir_ssa_prepare(ir, &cfg, &ssa))
     return;
   tcc_ir_opt_run_ssa_early(ir, cfg, ssa);
   tcc_ir_ssa_deconstruct(ir, cfg, ssa);
   tcc_ir_ssa_free(ssa);
   tcc_ir_cfg_free(cfg);
+  ssa_opt_unshuffle_blocks(ir, key, key_n);
   if (TCC_OPT(tcc_state, opt_jump_threading)) {
     for (int i = 0; i < 4; i++) {
       int c = tcc_ir_opt_jump_threading(ir);

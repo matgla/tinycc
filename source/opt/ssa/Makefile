@@ -65,6 +65,7 @@ SSA_OPT_SRC = \
 	source/opt/ssa/memory/copy_fwd.c \
 	source/opt/ssa/cfg/guard_collapse.c \
 	source/opt/ssa/engine/use_def.c \
+	source/opt/ssa/engine/block_layout.c \
 	source/opt/ssa/engine/rewrite.c \
 	source/opt/ssa/engine/stack_resolve.c \
 	source/opt/ssa/engine/driver.c

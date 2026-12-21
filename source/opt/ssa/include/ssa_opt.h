@@ -137,6 +137,11 @@ int ssa_opt_run_gens(IRSSAOptCtx *ctx, const IRSSAOptGen *gens, int count);
  * Use-Def Helpers
  * ============================================================================ */
 
+/* The order of the blocks (block_layout.c) */
+void ssa_opt_lay_out_blocks(struct TCCIRState *ir, IRCFG *cfg, const int *order);
+int *ssa_opt_shuffle_blocks(struct TCCIRState *ir, int *key_n);
+void ssa_opt_unshuffle_blocks(struct TCCIRState *ir, int *key, int key_n);
+
 IRSSAVregInfo *ssa_opt_vinfo(IRSSAOptCtx *ctx, int32_t vreg);
 /* Non-zero if `vr` holds one value across the function: a single-def (or
  * zero-def) TEMP, or a PARAM never directly written and never address-taken. */

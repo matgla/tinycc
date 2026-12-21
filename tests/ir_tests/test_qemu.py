@@ -3375,6 +3375,34 @@ def test_ra_widen_size_cap_fallback(test_file, opt_level, tmp_path, monkeypatch)
     _run_qemu_test(test_file, 0, opt_level=opt_level, output_dir=tmp_path)
 
 
+# SSA passes may not rely on the order of the blocks: a random third of them stands
+# at the end of the function while early SSA runs (debug cross knob).  These read a
+# variable ahead of its only definition then, which ssa:var_to_param_forward missed.
+_BLOCK_ORDER_FILES = ["303_fuzz_pslfwd_indexed_read_alias.c", "181_loop_const_sim_extern_store.c",
+                      "505_const_store_var_forward.c", "bug_pack64_stack_stores_at_join.c",
+                      "194_fuzz_ssa_ternary_multidef_temp.c", "250_fuzz_var_const_fold_intervening_use.c",
+                      "507_widening_mul_fold.c"]
+
+
+@pytest.mark.skipif(TEST_TARGET == "x86_64", reason="same passes as ARM")
+@pytest.mark.parametrize("opt_level", ["-O1", "-O2", "-Os"])
+@pytest.mark.parametrize("seed", ["2", "5"])
+@pytest.mark.parametrize("test_file", _BLOCK_ORDER_FILES)
+def test_ssa_block_order(test_file, seed, opt_level, tmp_path, monkeypatch):
+    monkeypatch.setenv("TCC_SHUFFLE_BLOCKS", seed)
+    _run_qemu_test(test_file, 0, opt_level=opt_level, output_dir=tmp_path)
+
+
+# `make full-test`: every program, one order each.
+@pytest.mark.full
+@pytest.mark.skipif(TEST_TARGET == "x86_64", reason="same passes as ARM")
+@pytest.mark.parametrize("test_file,expected_exit_code,timeout,opt_level", [p for p in _MATRIX_PARAMS if "-O2" in str(p)],
+                         ids=[i for i in _MATRIX_IDS if i.endswith("-O2")])
+def test_ssa_block_order_corpus(test_file, expected_exit_code, timeout, opt_level, tmp_path, monkeypatch):
+    monkeypatch.setenv("TCC_SHUFFLE_BLOCKS", "7")
+    test_qemu_execution(test_file, expected_exit_code, timeout, opt_level, tmp_path)
+
+
 # Hard-float (-mfloat-abi=hard) execution gate.  Compiles with the VFP
 # single-precision register class (MACH_OP_VFP_REG) across all opt levels and
 # checks the numeric result via exit code.  fp_hard_mixed_exec.c covers mixed
