@@ -1353,12 +1353,14 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     fmt_run(&r);
     tcc_free(r.used);
     tcc_free(fc->fmts[i]);
+    fc->fmts[i] = NULL; /* an error after this point reaches fmt_call_free: no second free */
     if (r.extra && !extra_line)
       extra_line = r.extra_line;
     extra += r.extra;
     dollar_extra += r.dollar_extra;
     other += !r.extra && !r.dollar_extra;
   }
+  fc->nfmts = 0; /* each freed above: the warnings below may be errors (-Werror=format), which unwind to fmt_call_free */
   /* arguments left over by every arm (gcc: none of them non-literal) */
   if (!other && !fc->nonliteral)
   {
@@ -1367,7 +1369,6 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     if (dollar_extra)
       attr_warn(ATTR_OPT(warn_format), fc->fmt_line, "unused arguments in '$'-style format");
   }
-  fc->nfmts = 0; /* each freed above */
   fmt_call_free(fc);
   if (fmt_ncalls && fc == &fmt_calls[fmt_ncalls - 1])
     fmt_ncalls--;

@@ -446,7 +446,25 @@ def test_positional_operands(tmp_path, opt):
     assert [(l, m) for l, _, m in _diags(proc)] == POSITIONAL_HITS, proc.stderr
     assert _run(tmp_path, POSITIONAL, opt, "-Wall", "-Wno-format").stderr == ""
     proc = _run(tmp_path, POSITIONAL, opt, "-Wall", "-Werror=format")
-    assert proc.returncode != 0 and "error: missing $ operand" in proc.stderr, proc.stderr
+    assert proc.returncode == 1 and "error: missing $ operand" in proc.stderr, proc.stderr   # 1, not a SIGABRT
+
+
+# an error that ends the compilation (-Werror=format with -fmax-errors=1) comes after the call's format strings were
+# freed: the diagnostic must not free them a second time (a SIGABRT -6 at -O0, silent heap damage at -O2)
+WERROR_ENDS_AFTER_FREE = [
+    ("void t(int x) { pf(\"%d\\n\", x, x); }\n", "too many arguments for format"),
+    ("void t(int x) { pf(\"%1$d\\n\", x, x); }\n", "unused arguments in '$'-style format"),
+    # the second arm of the conditional fails after the first one was freed
+    ("void t(int c, int x) { pf(c ? \"%d\" : \"%d %d\", x); }\n", "format '%d' expects a matching 'int' argument"),
+]
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+@pytest.mark.parametrize("body,msg", WERROR_ENDS_AFTER_FREE)
+def test_werror_format_is_a_diagnostic_not_a_crash(tmp_path, opt, body, msg):
+    proc = _run(tmp_path, body, opt, "-Wall", "-Werror=format", "-fmax-errors=1")
+    assert proc.returncode == 1, (proc.returncode, proc.stderr)
+    assert "error: " + msg in proc.stderr and "free()" not in proc.stderr, proc.stderr
 
 
 CONDITIONAL = """\

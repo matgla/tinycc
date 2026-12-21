@@ -851,6 +851,7 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Wformat` does not warn when `scanf` or `printf %n` writes through a `const` pointer](format-scanf-const-pointer-unchecked.md) (diagnostics, every level)
 - [`-Wformat` accepts pointer-to-array (`int (*)[4]`) for `scanf("%p", ...)`](format-scanf-p-accepts-array-pointer.md) (diagnostics, every level)
 - [`-Wformat-security` misses non-literal format when `first > idx + 1` and no format arguments are passed](format-security-misses-nonadjacent-first-arg.md) (diagnostics, every level)
+- [`attr_format_end` leaks the `$`-operand table when a `-Werror=format` error ends the compilation inside `fmt_run`](format-run-used-array-leaked-when-error-unwinds.md) (memory leak, fatal-error path)
 - [`-Wformat` drops conditional format arms passed through a `format_arg` function](format-arg-conditional-arms-dropped.md) (diagnostics, every level)
 - [`-Woverflow` ignores constant arithmetic overflow on signed `_BitInt(N)` (`N != 32, 64`)](overflow-bitint-const-arith-unchecked.md) (diagnostics, every level)
 - [`-Wconversion` false-warns on exact float constants converted to unsigned integers in `[2^(n-1), 2^n - 1]`](wconversion-float-const-to-unsigned-half-range.md) (diagnostics, every level)
