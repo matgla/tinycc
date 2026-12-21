@@ -550,7 +550,12 @@ tok_next:
     {
       type_size(&type, &align);
       s = NULL;
-      if (vtop[1].member_align &&
+      if (vtop[1].type_align)
+        /* a type name's declared alignment (a typedef's aligned attribute,
+           carried on the pushed value by unary_paren_type): it raises, never
+           lowers, the type's natural alignment */
+        align = vtop[1].type_align > align ? vtop[1].type_align : align;
+      else if (vtop[1].member_align &&
           ((vtop[1].r & VT_LVAL) || (type.t & (VT_ARRAY | VT_VLA))))
         align = vtop[1].member_align; /* a member's declared alignment (_Alignas /
                                          aligned attribute) wins over the base

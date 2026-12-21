@@ -277,6 +277,13 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
   if (!parse_btype(type, &ad, 0))
     return PAREN_NOT_TYPE;
   btype_no_auto(&ad);
+  /* The base type's declared alignment (a typedef's, or one written on the
+     type) belongs to the type itself; an outermost declarator added by
+     type_decl (a pointer, array or function) takes its alignment from
+     attributes written during type_decl instead, so `AI *` is as aligned
+     as `int *` although `AI` is aligned(16). */
+  const int base_aligned = ad.a.aligned;
+  const int base_kind = type->t & (VT_BTYPE | VT_ARRAY | VT_VLA);
   /* yasc: its plain pointers are views in a compound literal only */
   const int plain_mark = yasc_paren_type_begin();
   type_decl(type, &ad, &n, TYPE_ABSTRACT);
@@ -315,6 +322,8 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
   if (t == TOK_SOTYPE)
   { /* from sizeof/alignof (...) */
     vpush(type);
+    if (ad.a.aligned && ((type->t & (VT_BTYPE | VT_ARRAY | VT_VLA)) == base_kind || ad.a.aligned > base_aligned))
+      vtop->type_align = 1 << (ad.a.aligned - 1);
     return PAREN_SIZEOF;
   }
   return IS_UNION(type->t) ? PAREN_UNION_CAST : PAREN_CAST;

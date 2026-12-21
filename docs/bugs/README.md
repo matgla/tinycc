@@ -417,7 +417,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [x86_64 -O2: the partial unroller truncates a 64-bit constant loop bound to 32 bits; the loop never ends](pu-64bit-immediate-bound-truncated.md) (-O2 (x86_64-tcc only))
 - [yasc module: with -o /name.o the interface path becomes the object's own path; no .ymi is written](module-interface-path-for-output-in-root-dir-is-object-path.md) (every level (front end))
 - [ssa:fold fold_single_bit_test moves a load through a pointer above a direct write to an address-taken local](fold-single-bit-test-load-moves-above-local-write.md) (-O1 up)
-- [_Alignof(T) of a typedef declared aligned(N) ignores the attribute (array and scalar typedefs; struct layout honours it)](alignof-typedef-aligned-attribute-ignored.md) (every level)
 - [&&label of a label inside a statement expression hangs the compiler (label_pop keep path relinks the label onto global_label_stack, then onto itself)](label-pop-stmt-expr-addr-taken-hang.md) (every level)
 - [Assembler `.long 2f - 1f` / `end - start` with a label defined later is refused: invalid operation with label](asm-forward-label-difference-rejected.md) (every level (assembler))
 - [An ld script that names another ld script (INPUT/GROUP, e.g. -lm with glibc's libm.so script) fails with 'unexpected end of file': s1->fd/s1->cc not restored](ldscript-nested-script-clobbers-reader-state.md) (every level (link step))

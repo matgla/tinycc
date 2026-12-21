@@ -75,6 +75,13 @@ typedef struct SValue
                              * '&' (the address is a pointer, not the member);
                              * read by the __alignof__ site, which cannot reach
                              * the field's sym from the member's type. */
+  uint8_t type_align;       /* The declared alignment (_Alignas / aligned attribute)
+                             * of a type name pushed for sizeof/alignof (type),
+                             * in bytes (a power of two), 0 when the type name
+                             * carries none.  Set by unary_paren_type from the
+                             * parsed AttributeDef and read by the __alignof__
+                             * site, which otherwise sees only the CType, which
+                             * does not carry it. */
 
   /* Value location and flags - union for bitfield or legacy access */
   union
