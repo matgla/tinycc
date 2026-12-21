@@ -647,7 +647,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [jumpif_invert NOPs a JUMP whose label `goto *p` reaches](jumpif-invert-ignores-label-address.md) (-O1 up, computed goto)
 - [frame_rpo ignores the targets of `asm goto`: frame_colour shares bytes of two objects that are live together](frame-rpo-ignores-asm-goto-edges.md) (-O1 up, `asm goto`)
 - [loop_header_dup moves the `asm goto` label of a loop's last statement past the copied header test](lhd-asm-goto-label-on-backedge.md) (-O1 up, `asm goto`)
-- [`c ? z : -z` on `_Complex float` drops the copy stores at -O1/-O2/-Os (cimagf gives 0)](complex-select-stores-dropped.md) (-O1 up, plain C)
 - [tcc_ir_mem_ssa_load_fwd forwards a store over a store through an `alias` of the variable](mem-ssa-fwd-ignores-alias-symbol.md) (only with `TCC_MEM_SSA_FWD=1`)
 - [The select pass takes an arm away although `goto *p` enters it](select-ignores-label-address.md) (-O0 and up, computed goto)
 - [local_only_body_elide deletes a store through a pointer that may also be a parameter](local-only-body-elide-coalesced-phi.md) (-O2, -Os)

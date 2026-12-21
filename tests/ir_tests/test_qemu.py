@@ -2825,6 +2825,7 @@ TEST_FILES = [
     ("1097_complex_div_result_used_as_address.c", 0),
     ("1098_complex_narrow_int_arith.c", 0),
     ("1099_complex_llong_const_binary.c", 0),
+    ("1100_complex_select_stores.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
