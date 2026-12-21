@@ -1604,7 +1604,11 @@ def test_readint_unroll_and_load_combine():
         assert byte(fn) == nbytes, f"{name}: expected {nbytes} byte loads, got {fn}"
         assert word(fn) == 0 and half(fn) == 0, f"{name}: must not become a wide load: {fn}"
     lw = funcs["zig_load_words"]
-    assert word(lw) == 1 and byte(lw) == 0, f"zig_load_words: inner readInt loop not one ldr: {lw}"
+    # One ldr per word, whether the loop over the 16 words stays or is unrolled.
+    assert word(lw) in (1, 16) and byte(lw) == 0, f"zig_load_words: inner readInt loop not one ldr: {lw}"
+    # A byte read on its own first: its address, value-numbered, must not hide a byte of the word.
+    lb = funcs["le32_and_byte"]
+    assert word(lb) == 1 and byte(lb) == 1 and half(lb) == 0, f"le32_and_byte: {lb}"
     adj = funcs["adj_words"]
     assert word(adj) == 2 and byte(adj) == 0, f"adj_words: expected two ldr, got {adj}"
     assert cnt(adj, "ldrd", "ldm", "ldmia", "ldmia.w", "ldm.w") == 0, f"adj_words: unaligned pair fused: {adj}"
@@ -2907,7 +2911,7 @@ def test_kernel_eql_offset_table_eliminated(monkeypatch):
     monkeypatch.delenv("TCC_DISABLE_PASS", raising=False)
     on = _disassemble(_compile("bug_kernel_eql_slice", ("-DTEST_LATE_UNROLL_ON",), src_dir=ASM_DIR.parent))["kernel_eql"]
     assert not any(m.startswith(("ldr", "str")) and "[sp" in o for m, o in on), on
-    monkeypatch.setenv("TCC_DISABLE_PASS", "ra:loop_unroll")
+    monkeypatch.setenv("TCC_DISABLE_PASS", "ssa:early_unroll")
     off = _disassemble(_compile("bug_kernel_eql_slice", ("-DTEST_LATE_UNROLL_OFF",), src_dir=ASM_DIR.parent))["kernel_eql"]
     assert any(m.startswith("str") and "[sp" in o for m, o in off), off
 

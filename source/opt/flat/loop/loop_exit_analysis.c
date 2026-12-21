@@ -243,9 +243,26 @@ int collect_body_instructions(TCCIRState *ir, IRLoop *loop, int iv_vreg, int cmp
     if (i == cmp_idx || i == jmpif_idx)
       continue;
 
-    /* Skip all unconditional jumps (loop structure) */
+    /* The back edge, and a jump to what follows anyway.  Any other one -- the
+     * front end's for loop keeps its step ahead of the body -- means that the
+     * instructions do not run in the order they are collected in. */
     if (q->op == TCCIR_OP_JUMP)
+    {
+      if (i != loop->end_idx)
+      {
+        int next = i + 1, to = (int)tcc_ir_op_dest_imm(ir, q);
+        while (next <= loop->end_idx && ir->compact_instructions[next].op == TCCIR_OP_NOP)
+          next++;
+        while (to >= 0 && to <= loop->end_idx && ir->compact_instructions[to].op == TCCIR_OP_NOP)
+          to++;
+        if (to != next)
+        {
+          LOG_LOOP_OPT("collect_body: REJECTED at [%d] jump out of order", i);
+          return -1;
+        }
+      }
       continue;
+    }
 
     /* Skip IV increment */
     if (i == iv_def_idx)

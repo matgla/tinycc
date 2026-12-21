@@ -390,7 +390,9 @@ static int clt_fold_reads(TCCIRState *ir, int n, const CltObj *objs, int nobj, i
   return done;
 }
 
-int tcc_ir_opt_const_local_table(TCCIRState *ir)
+/* With `ask` pointing at a frame offset nothing changes: the result is whether
+ * the object there is a constant table that is read through its address. */
+static int clt_run(TCCIRState *ir, const int *ask)
 {
   const int n = ir->next_instruction_index;
   if (n == 0 || ir->frame_relaid || !ir->frame_obj_count || ir->inline_asm_count || tcc_ir_calls_returns_twice(ir) ||
@@ -660,7 +662,7 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
   for (int ob = 0; ob < nobj; ob++)
   {
     CltObj *o = &objs[ob];
-    if (o->bad || o->first < 0)
+    if (o->bad || o->first < 0 || (ask && (!o->has_addr || *ask < o->lo || *ask >= o->hi)))
       continue;
     /* Can every load of the object's own bytes take the value of the store
      * that writes exactly those bytes?  If so the run is dead. */
@@ -745,6 +747,11 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
       ok = written[b];
     if (!ok)
       continue;
+    if (ask)
+    {
+      changes = 1;
+      break;
+    }
 
     /* A block holding a link-time constant needs a relocation, so it cannot
      * go in a .rodata shared between the outputs: place it in writable data
@@ -799,6 +806,16 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
   tcc_free(temps.obj);
   tcc_free(objs);
   return changes;
+}
+
+int tcc_ir_opt_const_local_table(TCCIRState *ir)
+{
+  return clt_run(ir, NULL);
+}
+
+int tcc_ir_is_const_local_table(TCCIRState *ir, int frame_off)
+{
+  return clt_run(ir, &frame_off);
 }
 
 TCC_DBG_ENV_FLAG(clt_disabled, "TCC_NO_CONST_LOCAL_TABLE")

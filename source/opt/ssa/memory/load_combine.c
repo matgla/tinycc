@@ -107,6 +107,39 @@ static int lc_base_stable(LcCtx *c, int32_t vr)
   return 0;
 }
 
+/* An address `T = base + #k` of its own (before ssa:deref_indexed folds it into
+ * the load) counts from base, so neighbouring bytes share one. */
+static void lc_add_const_base(LcCtx *c, LcTerm *t)
+{
+  TCCIRState *ir = c->ir;
+  int32_t copied;
+  int d = lc_def_of(c, t->base);
+  /* Value numbering leaves a copy of the address another access computed. */
+  for (int hop = 0; d >= 0 && hop < LC_MAX_DEPTH && ir->compact_instructions[d].op == TCCIR_OP_ASSIGN; hop++)
+  {
+    IRQuadCompact *cp = &ir->compact_instructions[d];
+    if (!lc_plain_temp(tcc_ir_op_get_src1(ir, cp), &copied) || tcc_ir_op_dest_btype(ir, cp) != IROP_BTYPE_INT32 ||
+        irop_get_btype(tcc_ir_op_get_src1(ir, cp)) != IROP_BTYPE_INT32)
+      return;
+    d = lc_def_of(c, copied);
+  }
+  if (d < 0)
+    return;
+  IRQuadCompact *q = &ir->compact_instructions[d];
+  if (q->op != TCCIR_OP_ADD || tcc_ir_barrel_shift_at(ir, q) || tcc_ir_op_dest_btype(ir, q) != IROP_BTYPE_INT32)
+    return;
+  IROperand b = tcc_ir_op_get_src1(ir, q), k = tcc_ir_op_get_src2(ir, q);
+  if (irop_get_tag(b) != IROP_TAG_VREG || b.is_lval || irop_is_llocal(b) || irop_is_local(b) ||
+      irop_get_btype(b) != IROP_BTYPE_INT32 || irop_get_tag(k) != IROP_TAG_IMM32 || k.is_lval ||
+      !lc_base_stable(c, irop_get_vreg(b)))
+    return;
+  int64_t kv = irop_get_imm64_ex(ir, k);
+  if (kv < -(1 << 20) || kv > (1 << 20))
+    return;
+  t->base = irop_get_vreg(b);
+  t->off = (int32_t)kv;
+}
+
 /* V is the value of one byte loaded from base+off (through copies and
  * low-byte masks): fills T.  ANY_SIGN is set under a zero-extending mask,
  * which makes every extension below it irrelevant; unmasked, each step must
@@ -170,6 +203,7 @@ static int lc_byte_leaf(LcCtx *c, int32_t v, int any_sign, LcTerm *t, int depth)
       return 0;
     t->base = b;
     t->off = 0;
+    lc_add_const_base(c, t);
     t->load_idx = d;
     t->load_op = s;
     t->indexed = 0;

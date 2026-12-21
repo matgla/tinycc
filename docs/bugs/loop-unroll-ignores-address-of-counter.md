@@ -54,9 +54,9 @@ With `int *p = &i` alone the program is right: the address folds first and the s
 
 `source/opt/flat/loop/iv_analysis.c`, `find_induction_vars_ex`: the count of definitions (86-96) looks at
 `tcc_ir_op_dest_vreg` only, and nobody asks whether the address of V is taken. The caller
-`source/opt/flat/loop/loop_unroll.c: try_unroll_loop_ivs` does not either; `collect_body_instructions`
+`source/opt/flat/loop/loop_unroll.c: try_unroll_loop_ex` does not either; `collect_body_instructions`
 (`loop_exit_analysis.c:237`) refuses calls and asm, and clones a plain STORE. The sibling
-`source/opt/ssa/loop/loop_unroll.c:596` (`late_unroll_candidate`'s evaluator) does test `tcc_ir_vreg_flag_addrtaken_get`.
+`mx_unroll` in the same file does keep track of it (`mx_collect_escaped`).
 
 Missing condition: **nothing in the loop writes V except the increment, through a pointer or the static chain included**.
 

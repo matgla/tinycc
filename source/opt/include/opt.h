@@ -307,6 +307,8 @@ typedef struct
  * identical image emitted earlier in this compilation. */
 struct Sym *bci_image_sym(struct Section *sec, const uint8_t *bytes, int size, const BciReloc *rel, int nrel);
 int tcc_ir_opt_const_local_table(struct TCCIRState *ir);
+/* Whether the frame object at frame_off only ever holds the constants it is initialised with. */
+int tcc_ir_is_const_local_table(struct TCCIRState *ir, int frame_off);
 int tcc_ir_opt_const_local_table_ex(struct IROptCtx *ctx);
 
 /* memset(stack, N<=8, 0) -> one or two direct STORE #0, for when block_copy_init did not fire. */

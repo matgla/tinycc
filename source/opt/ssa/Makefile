@@ -50,6 +50,7 @@ SSA_OPT_SRC = \
 	source/opt/ssa/loop/first_iter_exit.c \
 	source/opt/ssa/loop/loop_cand.c \
 	source/opt/ssa/loop/ptr_iv_exit_subst.c \
+	source/opt/ssa/loop/early_unroll.c \
 	source/opt/ssa/loop/loop_const_sim.c \
 	source/opt/ssa/loop/loop_unroll.c \
 	source/opt/ssa/loop/loop_unroll_partial.c \

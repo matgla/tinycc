@@ -211,9 +211,7 @@ shrinks by 21,872 B.
 - **`ssa:fold`:** a demanded-bits walk (`fold_demanded_source`) reads a field back out of the word it was inserted into.
 - **Retired (source deleted):** `sl_forward` (about 3,600 LOC; its three runs: `ssa_prep`, `memory`, after the late unroll), `bf_insert_extract`,
   `ssa:slfwd_post_unroll`, `memory/setif_fuse`. `yf_promote` and `global_sl_fwd`, which shared the file, have files of their own.
-- **After the late unroll** (`ra:loop_unroll`, rare) `slot_const` runs once more on the code out of SSA: it counts definitions and asks for
-  dominance, so it does not need phis. `test_mem_eql_entry_shape` and `test_kernel_eql_offset_table_eliminated` hold this (`std.mem.eql` of
-  the kernel). It goes away when the unroller runs on persistent SSA.
+- **After the late unroll** `slot_const` ran once more on the code out of SSA. Gone since Phase 2.2 below.
 - **`ssa:cprop`:** a whole-register copy of a parameter goes whatever the signedness of its two ends.
 - **The `memory` group is one pass:** `cmp_field_fuse`, one round, no trigger.
 - **Wrong code this removed:** the five open `sl_forward` reports (computed goto, a partial store over a float, a temp with two `LEA`
@@ -245,7 +243,36 @@ What the rest is worth at `-O1`/`-O2`: `global_init` 39.5/39.6 KB, `byte_store_m
 1.4 KB before SSA and 0.9 KB after, `dse` 1.0/0.9 KB, `switch_collapse` 0.8 KB, `dead_vla_struct` 0.7 KB; below 0.7 KB each: the other
 `late_cleanup` entries, `symref_prop`, `const_var_prop`. `late_cleanup` as a whole: 8.0/7.5 KB.
 
-**Next:** Phase 2.2, the loop passes on persistent SSA, the unroller first (it needs `ra:loop_unroll` and a `slot_const` run after SSA today).
+### Phase 2.2, first step (`2026-12-21`): the unroller between rounds of early SSA
+
+`ssa:early_unroll` (`source/opt/ssa/loop/early_unroll.c`) unrolls short loops after the first round of early SSA, then the round
+runs again on the copies; up to three levels, so a nest folds from the inside. `sra`, `dse` and `dead_local_slot_elim` run between levels.
+
+- **Gone:** the late `ssa:loop_unroll` and `ssa:loop_unroll_midexit`, `ra:loop_unroll` with its `slot_const` run, `ra:unroll_cleanup`.
+  `ssa:loop_const_sim` keeps its late run: some loops can be simulated only once later passes removed their calls (`20000731-1`).
+- **Front-end layout:** a `for` has its step ahead of the body. `unroll_for_loops` puts it behind for one loop at a time and undoes that
+  when the unrollers decline; a layout changed for good costs the memcpy/memset idioms and `loop_rotate` (`+8-16 KB` in single files).
+- **Budget:** counted before fusion, so the estimate now knows what fuses or folds later: shifts by a constant and rotates (ARM), values the
+  loop does not change, an address a constant away from one. Local arrays that never change count as tables
+  (`tcc_ir_is_const_local_table`), without an image in `.rodata`.
+- **One trip:** a back edge whose test is decided and leaves the loop is dropped, whatever the body holds.
+- **Wrong code found on the way:** the ordinary unroller copied a body in memory order although an inner `JUMP` ran it in another
+  (`collect_body_instructions`); a folded branch kept the phi operand of its dead edge (`ssa_fold_test_zero`).
+- **Measure executed instructions, not size:** at `-O2` most files that grow run faster, and some that shrink run slower.
+
+Against the end of the fourth step (5,453 files, `-ccompat`; executed instructions: the 515 programs of `tests/ir_tests` and gcc.c-torture whose
+code differs, counted in QEMU, output identical):
+
+| | `-O0` | `-O1` | `-O2` | `-Os` |
+|---|---:|---:|---:|---:|
+| allocated bytes of the corpus (25.5 MB) | - | `-21` | `-16,753` | `-27,434` |
+| instructions executed | - | - | `-1.56%` | `-0.29%` |
+| compile cost (instructions, every file) | `+0.08%` | `-0.02%` | `+1.33%` | `+0.34%` |
+
+**Known losses:** `mibench_sha` (`+1.8%` executed: the register allocator gives the constant of a loop up for a pointer with many uses
+outside it), `443` (`+5.9%`, 1,032 to 416 B), functions with a computed goto (their blocks are not moved).
+
+**Next:** `licm`, `loop_rotate` and `iv_strength_reduction` on early SSA, then the second SSA construction goes.
 
 ---
 

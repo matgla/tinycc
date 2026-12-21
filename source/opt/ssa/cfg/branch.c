@@ -1236,14 +1236,10 @@ static OPT_WALK_NOINLINE int ssa_fold_test_zero(IRSSAOptCtx *ctx, int tz_idx)
   int branch_taken = (tok == TOK_EQ) ? (val == 0) : (val != 0);
 
   ssa_opt_nop_instr(ctx, tz_idx);
-  if (branch_taken) {
-    IROperand dest = tcc_ir_op_get_dest(ir, next_q);
-    next_q->op = TCCIR_OP_JUMP;
-    tcc_ir_set_dest(ir, j, dest);
+  ssa_rewrite_jumpif(ctx, j, branch_taken);
+  if (branch_taken)
     return 1;
-  }
 
-  next_q->op = TCCIR_OP_NOP;
   /* A fall-through SETIF reads the now-NOPed flag state, so it must fold too
    * or codegen lowers it against garbage flags. */
   int k = ir_skip_nops_forward(ir, j + 1, n);

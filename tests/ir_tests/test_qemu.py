@@ -351,6 +351,7 @@ TEST_FILES = [
     ("bug_slot_fwd_values.c", 0),
     ("bug_slot_forward_unseen_paths.c", 0),
     ("bug_retired_fold_passes.c", 0),
+    ("bug_early_unroll_for_shapes.c", 0),
     ("1070_bitfield_read_back.c", 0),
     ("1071_slot_narrow_read.c", 0),
     ("1072_slot_escaped_read.c", 0),

@@ -70,7 +70,7 @@ None. `tests/ir_tests/796_zig_counter_init_clobbered_by_def.c` locks the direct 
 ## Likely fix
 
 In the scan at 222-227, refuse when A's address is taken (`tcc_ir_vreg_flag_addrtaken_get(ir, a)`, as
-`late_unroll_candidate` already does at `loop_unroll.c:596`), or when a pointer to A left the function through a call
+`mx_collect_escaped` already does for the mid-exit unroller), or when a pointer to A left the function through a call
 (`ir->captured_count`, static chain). The same test closes
 [zig-counter-header-copy-loses-pointer-write](zig-counter-header-copy-loses-pointer-write.md), which is the same blind spot
 inside the loop.

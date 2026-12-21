@@ -334,7 +334,7 @@ static const SsaPass ssa_passes[] = {
   P(stack_deref_fold, SG_O1, SM_BOTH, "ssa:stack_deref_fold", ssa_opt_stack_deref_fold),
   /* After stack_deref_fold: a field read through `t1 = &t0` is a StackLoc only now. */
   P(copy_fwd, SG_O1_SLFWD, SM_BOTH, "ssa:copy_fwd", ssa_opt_copy_fwd),
-  P(load_combine, SG_O2, SM_BOTH, "ssa:load_combine", ssa_opt_load_combine),
+  P(load_combine, SG_O2, SM_BOTH | SM_EARLY, "ssa:load_combine", ssa_opt_load_combine),
   P(deref_indexed, SG_O1, SM_BOTH, "ssa:deref_indexed", ssa_opt_deref_indexed),
   P(orphan_cmp, SG_ALWAYS, SM_MAIN | SM_EARLY, "ssa:orphan_cmp", ssa_run_orphan_cmp),
   P(dce, SG_ALWAYS, SM_BOTH | SM_EARLY, "ssa:dce", ssa_opt_dce),

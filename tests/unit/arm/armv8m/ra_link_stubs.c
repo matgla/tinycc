@@ -140,7 +140,6 @@ int tcc_ir_ssa_opt_bitop_const_fold(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int tcc_ir_ssa_opt_global_addr_hoist(TCCIRState *ir) { (void)ir; return 0; }
 int tcc_ir_ssa_opt_local_addr_cse(TCCIRState *ir) { (void)ir; return 0; }
 int tcc_ir_ssa_opt_loop_addr_hoist(TCCIRState *ir) { (void)ir; return 0; }
-int ssa_opt_slot_const(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int tcc_ir_ssa_opt_os_const_share(TCCIRState *ir) { (void)ir; return 0; }
 int ssa_opt_var_forward(IRSSAOptCtx *ctx) { (void)ctx; return 0; }
 int ssa_opt_var_to_param_forward(IRSSAOptCtx *ctx) { (void)ctx; return 0; }

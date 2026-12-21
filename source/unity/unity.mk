@@ -408,6 +408,7 @@ UNITY_MEMBERS_opt_ssa_loop = \
 	source/opt/ssa/loop/dead_loop.c \
 	source/opt/ssa/loop/decrement_carry.c \
 	source/opt/ssa/loop/decrement_to_zero.c \
+	source/opt/ssa/loop/early_unroll.c \
 	source/opt/ssa/loop/first_iter_exit.c \
 	source/opt/ssa/loop/iv_strength_reduction.c \
 	source/opt/ssa/loop/loop_bottom_test.c \

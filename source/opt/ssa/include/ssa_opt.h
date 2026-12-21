@@ -225,10 +225,11 @@ int ssa_opt_loop_const_sim(struct TCCIRState *ir);
  * ssa_opt_loop_const_sim.  Gated by opt_loop_unroll (-O2).
  * See docs/plan_legacy_loop_unroll_ssa.md. */
 int ssa_opt_loop_unroll(struct TCCIRState *ir);
-/* Tiny read-only loops after phi resolution and byte-load combining. */
-int ssa_opt_loop_unroll_late(struct TCCIRState *ir);
 /* Constant-trip unrolling of loops with a mid-body exit (Zig readInt). */
 int ssa_opt_loop_unroll_midexit(struct TCCIRState *ir);
+/* One step of all of these between two rounds of early SSA (ssa:early_unroll):
+ * the innermost loops of a nest go first, the next round folds the copies. */
+int ssa_opt_early_unroll(struct TCCIRState *ir);
 /* Partial unrolling of counted loops with a runtime trip count (ssa:loop_unroll_partial). */
 int ssa_opt_loop_unroll_partial(struct TCCIRState *ir);
 /* Combine OR-chains of consecutive zero-extended byte loads into one halfword/word load. */

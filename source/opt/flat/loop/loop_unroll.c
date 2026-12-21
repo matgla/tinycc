@@ -36,27 +36,90 @@ static int unroll_has_op4(int op)
   return ir_op_has(op, IROP_A_SLOT3);
 }
 
+/* Mark the shifts by a constant that become the operand of the one instruction
+ * reading them (`add r, r, s, lsl #6`), and both halves of a rotate; returns how
+ * many.  Early in the pipeline they are still instructions of their own. */
+static int unroll_fused_shifts(const int *ops, const IROperand *dests, const IROperand *src1s, const IROperand *src2s,
+                               int count, uint8_t *fused)
+{
+  int n = 0;
+  memset(fused, 0, count);
+#ifdef TCC_TARGET_ARM_THUMB
+  for (int r = 0; r < count; r++)
+  {
+    const int op = ops[r];
+    if (op != TCCIR_OP_ADD && op != TCCIR_OP_SUB && op != TCCIR_OP_AND && op != TCCIR_OP_OR && op != TCCIR_OP_XOR)
+      continue;
+    int def[2] = {-1, -1};
+    for (int k = 0; k < 2; k++)
+    {
+      const IROperand o = k ? src2s[r] : src1s[r];
+      const int32_t vr = irop_get_vreg(o);
+      if (vr < 0 || o.is_lval || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || irop_is_64bit(o))
+        continue;
+      int reads = 0, d = -1;
+      for (int b = 0; b < count; b++)
+      {
+        reads += irop_config[ops[b]].has_src1 && irop_get_vreg(src1s[b]) == vr;
+        reads += irop_config[ops[b]].has_src2 && irop_get_vreg(src2s[b]) == vr;
+        if (irop_config[ops[b]].has_dest && irop_get_vreg(dests[b]) == vr)
+          d = b;
+      }
+      if (reads == 1 && d >= 0 && d < r && !dests[d].is_lval &&
+          (ops[d] == TCCIR_OP_SHL || ops[d] == TCCIR_OP_SHR || ops[d] == TCCIR_OP_SAR) && irop_is_immediate(src2s[d]))
+        def[k] = d;
+    }
+    const int rotate = op == TCCIR_OP_OR && def[0] >= 0 && def[1] >= 0 &&
+                       irop_get_vreg(src1s[def[0]]) == irop_get_vreg(src1s[def[1]]) &&
+                       ops[def[0]] != ops[def[1]] &&
+                       irop_get_imm32(src2s[def[0]]) + irop_get_imm32(src2s[def[1]]) == 32;
+    if (def[1] >= 0)
+      n += !fused[def[1]], fused[def[1]] = 1;
+    if (def[0] >= 0 && (rotate || (def[1] < 0 && op != TCCIR_OP_SUB)))
+      n += !fused[def[0]], fused[def[0]] = 1;
+  }
+#else
+  (void)ops, (void)dests, (void)src1s, (void)src2s;
+#endif
+  return n;
+}
+
+/* Whether the loop only reads the register o. */
+static int unroll_loop_invariant(const int *ops, const IROperand *dests, int count, int32_t iv_vr, IROperand o)
+{
+  const int32_t vr = irop_get_vreg(o);
+  if (vr < 0 || vr == iv_vr || o.is_lval || irop_is_llocal(o))
+    return 0;
+  for (int b = 0; b < count; b++)
+    if (irop_config[ops[b]].has_dest && irop_get_vreg(dests[b]) == vr)
+      return 0;
+  return 1;
+}
+
 /* How many of a body's instructions survive once the IV is a constant: an
  * ALU op or copy computed only from immediates, frame or symbol addresses and
  * earlier foldable values folds away, and so does a load through a foldable
- * address into a const-qualified symbol (a table).  Everything else is real
- * code in every copy. */
+ * address into a const-qualified symbol (a table).  What the loop computes from
+ * values it never changes is computed once, and an address a constant away from
+ * such a value is the offset of its access.  Everything else is real code in
+ * every copy. */
 static int unroll_residual_insns(TCCIRState *ir, const int *ops, const IROperand *dests, const IROperand *src1s,
-                                 const IROperand *src2s, int count, int32_t iv_vr, int *table_loads)
+                                 const IROperand *src2s, int count, int32_t iv_vr, const uint8_t *fused, int *table_loads)
 {
 #define UNROLL_MAX_FOLD 64
   int32_t fold_vr[UNROLL_MAX_FOLD];
   uint8_t fold_tab[UNROLL_MAX_FOLD]; /* the value addresses a const table */
+  uint8_t fold_inv[UNROLL_MAX_FOLD]; /* the value is a constant away from an invariant one */
   int nfold = 0, residual = 0;
   for (int b = 0; b < count; b++)
   {
     const int op = ops[b];
-    int foldable = 0, tab = 0;
+    int foldable = 0, tab = 0, inv = 0;
     const IROperand srcs[2] = {src1s[b], src2s[b]};
     const int nsrc = irop_config[op].has_src2 ? 2 : 1;
     if (op == TCCIR_OP_ADD || op == TCCIR_OP_SUB || op == TCCIR_OP_SHL || op == TCCIR_OP_SHR || op == TCCIR_OP_SAR ||
         op == TCCIR_OP_MUL || op == TCCIR_OP_AND || op == TCCIR_OP_OR || op == TCCIR_OP_XOR ||
-        op == TCCIR_OP_ASSIGN || op == TCCIR_OP_LOAD)
+        op == TCCIR_OP_ASSIGN || op == TCCIR_OP_LOAD || op == TCCIR_OP_LEA)
     {
       foldable = 1;
       for (int k = 0; k < nsrc && foldable; k++)
@@ -64,6 +127,12 @@ static int unroll_residual_insns(TCCIRState *ir, const int *ops, const IROperand
         IROperand o = srcs[k];
         int32_t vr = irop_get_vreg(o);
         int tag = irop_get_tag(o);
+        if (op == TCCIR_OP_LEA)
+        {
+          /* The address of a frame slot; of a variable it is no constant yet. */
+          foldable = vr < 0 && tag == IROP_TAG_STACKOFF;
+          continue;
+        }
         if (vr == iv_vr && vr >= 0 && !(o.is_lval && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP))
           continue;
         if (vr < 0 && !o.is_lval && (tag == IROP_TAG_IMM32 || tag == IROP_TAG_I64 || tag == IROP_TAG_STACKOFF))
@@ -79,11 +148,24 @@ static int unroll_residual_insns(TCCIRState *ir, const int *ops, const IROperand
         for (int j = 0; j < nfold; j++)
           if (fold_vr[j] == vr)
             f = j;
+        if (f < 0 && op == TCCIR_OP_ADD && !irop_is_64bit(o) &&
+            unroll_loop_invariant(ops, dests, count, iv_vr, o))
+        {
+          foldable = !inv; /* the sum of two is new in no copy, but no offset either */
+          inv = 1;
+          continue;
+        }
         if (vr < 0 || f < 0)
         {
           foldable = 0;
           break;
         }
+        if (fold_inv[f] && (op != TCCIR_OP_ADD || inv) && !o.is_lval)
+        {
+          foldable = 0;
+          break;
+        }
+        inv |= fold_inv[f] && !o.is_lval;
         if (o.is_lval && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
         {
           /* A load through a foldable address: folds only from a table. */
@@ -101,14 +183,22 @@ static int unroll_residual_insns(TCCIRState *ir, const int *ops, const IROperand
     {
       fold_vr[nfold] = irop_get_vreg(d);
       fold_tab[nfold] = op == TCCIR_OP_LOAD ? 0 : tab;
+      fold_inv[nfold] = inv;
       nfold++;
     }
     else if ((op == TCCIR_OP_ASSIGN || op == TCCIR_OP_LOAD) && irop_get_vreg(src1s[b]) >= 0 &&
              !(src1s[b].is_lval && TCCIR_DECODE_VREG_TYPE(irop_get_vreg(src1s[b])) == TCCIR_VREG_TYPE_TEMP) &&
              !irop_is_llocal(src1s[b]))
       ; /* a register copy: coalesced or a move */
-    else
+    else if (!fused[b])
+    {
       residual++;
+      /* `x + *p`: the read is an instruction of its own on the target. */
+      if (op != TCCIR_OP_LOAD && op != TCCIR_OP_ASSIGN && op != TCCIR_OP_LEA)
+        for (int k = 0; k < nsrc; k++)
+          residual += srcs[k].is_lval && irop_get_vreg(srcs[k]) >= 0 &&
+                      TCCIR_DECODE_VREG_TYPE(irop_get_vreg(srcs[k])) == TCCIR_VREG_TYPE_TEMP;
+    }
   }
   return residual;
 #undef UNROLL_MAX_FOLD
@@ -211,13 +301,6 @@ int try_unroll_loop_ex(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_id
     return 0;
   }
 
-  return try_unroll_loop_ivs(ir, loop, loops, loop_idx, ivs, num_ivs);
-}
-
-/* The late pass supplies counters represented by resolved phi copies. */
-int try_unroll_loop_ivs(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_idx,
-                        InductionVar *ivs, int num_ivs)
-{
   /* Primary IV = the one in the exit condition; accumulators match the pattern but are body instrs. */
   int cmp_idx, jmpif_idx, limit, cond, exit_target;
   InductionVar *iv = NULL;
@@ -338,10 +421,15 @@ int try_unroll_loop_ivs(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_i
     }
   }
 
+  uint8_t fused[UNROLL_MAX_BODY_INSNS];
+  const int nfused = unroll_fused_shifts(body_ops, body_dests, body_src1s, body_src2s, body_count, fused);
   int table_loads = 0;
-  int residual =
-      unroll_residual_insns(ir, body_ops, body_dests, body_src1s, body_src2s, body_count, iv->vreg, &table_loads);
+  int residual = unroll_residual_insns(ir, body_ops, body_dests, body_src1s, body_src2s, body_count, iv->vreg, fused,
+                                       &table_loads);
   int res_cap = table_loads ? UNROLL_MAX_TOTAL_MEM_INSNS : UNROLL_MAX_RESIDUAL_INSNS;
+  /* -Os: no larger than the loop it replaces, its test, step and branch included. */
+  if (TCC_OPT(tcc_state, optimize_size) && !table_loads && res_cap > body_count - nfused + 4)
+    res_cap = body_count - nfused + 4;
   if (trip_count * residual > res_cap)
   {
     LOG_LOOP_OPT("try_unroll_loop: residual after folding too large (%d * %d > %d), giving up", trip_count, residual,

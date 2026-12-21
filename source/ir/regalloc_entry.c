@@ -2660,32 +2660,6 @@ void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
     ra_rebuild_cfg(ir, &cfg, ssa);
   }
 
-  /* SSA folding exposes small constant-trip memory loops after the early unroller. */
-  RA_FLAT_PASS(ra_ch, "ra:loop_unroll", TCC_OPT(tcc_state, opt_loop_unroll),
-               ssa_opt_loop_unroll_late(ir));
-  if (ra_ch > 0) {
-    if (TCC_OPT(tcc_state, opt_const_prop))
-      tcc_ir_opt_const_prop_tmp(ir);
-    /* The offset table the unrolled reads index is a run of plain stores now;
-     * what comes back leaves `T <- #k` feeding an index. */
-    if (TCC_OPT(tcc_state, opt_store_load_fwd) && !tcc_ir_opt_pass_disabled("ssa:slot_const")) {
-      ra_rebuild_cfg(ir, &cfg, ssa);
-      IRSSAOptCtx fwd;
-      tcc_ir_ssa_opt_init(&fwd, ir, ssa, cfg);
-      const int forwarded = ssa_opt_slot_const(&fwd);
-      tcc_ir_ssa_opt_free(&fwd);
-      if (forwarded && TCC_OPT(tcc_state, opt_const_prop))
-        tcc_ir_opt_const_prop_tmp(ir);
-    }
-    if (TCC_OPT(tcc_state, opt_dead_store)) {
-      tcc_ir_opt_dse(ir);
-      tcc_ir_opt_dead_local_slot_elim(ir);
-    }
-    tcc_ir_opt_compact_nops(ir);
-    ra_rebuild_cfg(ir, &cfg, ssa);
-    tcc_ir_dump_after_pass(ir, "ra:unroll_cleanup");
-  }
-
   /* Product + zero-extended words -> UMAAL.  Last of the IR rewrites: every
    * pass before this point is unaware of TCCIR_OP_UMAAL; the allocator and
    * everything after it read its accumulator via tcc_ir_op_is_mac. */

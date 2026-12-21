@@ -36,7 +36,7 @@
 #define UNROLL_MAX_TOTAL_MEM_INSNS 96
 #define UNROLL_MAX_RAW_MEM_INSNS 256
 /* A loop nested in another (IRLoop.depth > 1) unrolls only when this small. */
-#define UNROLL_MAX_INNER_TRIP 8
+#define UNROLL_MAX_INNER_TRIP 16
 #define UNROLL_MAX_INNER_INSNS 64
 
 typedef struct InductionVar
@@ -137,8 +137,6 @@ int try_eliminate_loop(struct TCCIRState *ir, struct IRLoop *loop);
 int try_eliminate_loop_symbolic(struct TCCIRState *ir, struct IRLoop *loop);
 int try_unroll_loop_ex(struct TCCIRState *ir, struct IRLoop *loop,
                        struct IRLoops *loops, int loop_idx);
-int try_unroll_loop_ivs(struct TCCIRState *ir, struct IRLoop *loop,
-                        struct IRLoops *loops, int loop_idx, InductionVar *ivs, int num_ivs);
 int try_rotate_loop(struct TCCIRState *ir, struct IRLoop *loop);
 /* Placement-only sibling of rotation: moves a `for` body ahead of its
  * increment so the two bridging jumps become fall-throughs. */

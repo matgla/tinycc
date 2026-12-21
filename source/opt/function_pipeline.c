@@ -317,7 +317,7 @@ static void run_ssa_prep_passes(TCCIRState *ir)
 
 /* Early target-independent SSA stage: simplify scalars, branches, loads and
  * value-numbered expressions before flat/loop cascades run. */
-static void run_early_ssa_stage(TCCIRState *ir)
+static void run_early_ssa_round(TCCIRState *ir)
 {
   IRCFG *cfg = NULL;
   IRSSAState *ssa = NULL;
@@ -345,6 +345,32 @@ static void run_early_ssa_stage(TCCIRState *ir)
     canon_loop_header_branches(ir);
   }
   DUMP_IR_AFTER_PASS(ir, "ssa:early");
+}
+
+/* Loops of few known trips are unrolled between rounds of early SSA: the copies
+ * fold like any straight code, and that is what brings the enclosing loop within
+ * the unroller's budget. */
+#define EARLY_UNROLL_LEVELS 3
+static void run_early_ssa_stage(TCCIRState *ir)
+{
+  run_early_ssa_round(ir);
+  if (!tcc_state || !TCC_OPT(tcc_state, opt_loop_unroll) || tcc_ir_opt_pass_disabled("ssa:early") ||
+      tcc_ir_opt_pass_disabled("ssa:early_unroll"))
+    return;
+  for (int level = 0; level < EARLY_UNROLL_LEVELS && ssa_opt_early_unroll(ir); level++)
+  {
+    tcc_ir_opt_compact_nops(ir);
+    DUMP_IR_AFTER_PASS(ir, "ssa:early_unroll");
+    run_early_ssa_round(ir);
+    /* The slots the copies passed values through: stores nothing reads count
+     * against the enclosing loop's budget and keep byte loads from combining. */
+    if (TCC_OPT(tcc_state, opt_dead_store) &&
+        tcc_ir_opt_sra(ir) + tcc_ir_opt_dse(ir) + tcc_ir_opt_dead_local_slot_elim(ir) > 0)
+    {
+      tcc_ir_opt_compact_nops(ir);
+      run_early_ssa_round(ir);
+    }
+  }
 }
 
 /* ================================================================== */
@@ -783,21 +809,9 @@ void tcc_ir_opt_run_pre_ssa_passes(TCCIRState *ir)
                 TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_const_prop),
                 ssa_opt_ptr_iv_exit_subst(ir));
 
+  /* Again: a loop whose calls or tests the passes since early SSA removed. */
   OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_const_sim", TCC_OPT(tcc_state, opt_loop_unroll),
                 ssa_opt_loop_const_sim(ir));
-
-  OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_unroll", TCC_OPT(tcc_state, opt_loop_unroll),
-                ssa_opt_loop_unroll(ir));
-  {
-    int unrolled = ra_ch;
-    int mid_ch = 0;
-    OPT_FLAT_PASS(ir, mid_ch, "ssa:loop_unroll_midexit", TCC_OPT(tcc_state, opt_loop_unroll),
-                  ssa_opt_loop_unroll_midexit(ir));
-    if (mid_ch)
-      OPT_FLAT_PASS(ir, ra_ch, "ssa:loop_unroll", TCC_OPT(tcc_state, opt_loop_unroll),
-                    ssa_opt_loop_unroll(ir));
-    ra_ch |= unrolled | mid_ch;
-  }
   ir->unrolled_table_loads = 0;
 
 #ifdef TCC_TARGET_X86_64

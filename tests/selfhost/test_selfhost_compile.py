@@ -418,6 +418,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/ssa/loop/first_iter_exit.c",
     "source/opt/ssa/loop/iv_strength_reduction.c",
     "source/opt/ssa/loop/loop_cand.c",
+    "source/opt/ssa/loop/early_unroll.c",
     "source/opt/ssa/loop/loop_const_sim.c",
     "source/opt/ssa/loop/loop_rotate.c",
     "source/opt/ssa/loop/loop_bottom_test.c",
