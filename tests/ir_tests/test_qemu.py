@@ -2819,6 +2819,7 @@ TEST_FILES = [
     ("1092_complex_float_div_hard_divisor_in_r0.c", 0),
     ("1093_complex_int_cmp_ternary.c", 0),
     ("1094_complex_int_const_division.c", 0),
+    ("1094_complex_const_int_cross_signedness.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

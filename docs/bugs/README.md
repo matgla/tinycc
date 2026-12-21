@@ -481,7 +481,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A call through a function pointer variable or parameter named like a library function (`printf`, `sqrt`, `strlen`, `fputs`) is rewritten as that function](fnptr-named-like-libc-rewritten.md) (every level (printf family: -O1 up))
 - [A folded math builtin or a constant-evaluated inline call drops the side effects of its arguments (`sqrt((n++, 4.0))`)](folded-call-drops-argument-side-effects.md) (every level (inline functions: -O1 up))
 - [`-freverse-funcargs` loses the imaginary part of a constant `_Complex double` argument](reverse-funcargs-complex-const-arg.md) (every level, with -freverse-funcargs)
-- [A constant `_Complex` integer source is extended with the destination's signedness](complex-int-const-source-takes-dest-signedness.md) (every level)
 - [The linear scan evicts the owner of a return-shared register, and a later temporary overwrites the returned value](ret-share-owner-evicted.md) (-O1 up)
 - [The hard-float prologue moves float parameters into s0/s1 before it reads the double parameter in d0](hardfloat-prolog-double-param-clobbered.md) (-O1 up (-mfloat-abi=hard))
 - [a cast of a weak symbol's address to `_Bool` folds to 1 even when the symbol is undefined](weak-address-cast-to-bool-folds-true.md) (every level)

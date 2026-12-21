@@ -478,6 +478,11 @@ static __attribute__((noinline)) void vstore_cplx_to_cplx(int ft, int copy_under
         return;
       }
 
+      /* Save the constant's own complex type before the pop: afterwards
+       * vtop is the destination, whose signedness may differ from the
+       * source's. */
+      CType src_type = vtop->type;
+
       /* Allocate a temp local to hold the complex constant */
       int tmp_vr;
       int tmp_loc = get_temp_local_var(src_total, src_elem_size, &tmp_vr);
@@ -535,8 +540,9 @@ static __attribute__((noinline)) void vstore_cplx_to_cplx(int ft, int copy_under
       {
         SValue src_sv;
         memset(&src_sv, 0, sizeof(src_sv));
-        src_sv.type = vtop->type; /* use dest type since they match at this point */
-        src_sv.type.t = (src_sv.type.t & ~VT_BTYPE) | src_bt | VT_COMPLEX;
+        src_sv.type = src_type; /* the constant's own complex type, saved
+                                 * before the pop: the conversion below
+                                 * reads the source signedness from it */
         src_sv.r = VT_LOCAL | VT_LVAL;
         src_sv.vr = tmp_vr;
         src_sv.c.i = tmp_loc;
@@ -561,6 +567,11 @@ static __attribute__((noinline)) void vstore_cplx_to_cplx(int ft, int copy_under
        * (a real constant converted to complex: it is 0).  `packed >> 64` is UB
        * and on an x86 host shifted by 0, copying the real part into it. */
       int64_t src_imag = shift >= 64 ? 0 : (int64_t)((packed >> shift) & mask);
+
+      /* Save the constant's own complex type before the pop: afterwards
+       * vtop is the destination, whose signedness may differ from the
+       * source's. */
+      CType src_type = vtop->type;
 
       /* Allocate a temp local to hold the complex constant */
       int tmp_vr;
@@ -613,8 +624,9 @@ static __attribute__((noinline)) void vstore_cplx_to_cplx(int ft, int copy_under
       {
         SValue src_sv;
         memset(&src_sv, 0, sizeof(src_sv));
-        src_sv.type = vtop->type; /* use dest type since they match at this point */
-        src_sv.type.t = (src_sv.type.t & ~VT_BTYPE) | src_bt | VT_COMPLEX;
+        src_sv.type = src_type; /* the constant's own complex type, saved
+                                 * before the pop: the conversion below
+                                 * reads the source signedness from it */
         src_sv.r = VT_LOCAL | VT_LVAL;
         src_sv.vr = tmp_vr;
         src_sv.c.i = tmp_loc;
