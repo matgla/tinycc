@@ -2820,6 +2820,7 @@ TEST_FILES = [
     ("1093_complex_int_cmp_ternary.c", 0),
     ("1094_complex_int_const_division.c", 0),
     ("1094_complex_const_int_cross_signedness.c", 0),
+    ("1095_bug_complex_narrow_int_unary_plus_minus.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

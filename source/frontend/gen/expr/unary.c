@@ -1417,7 +1417,10 @@ ST_FUNC HOT void unary(void)
   case '-':
     next();
     unary();
-    if (is_float(vtop->type.t) && (vtop->type.t & VT_COMPLEX))
+    /* A complex operand keeps its own complex type: gen_complex_negate
+       negates both parts in the element type, for integer and floating
+       complex alike (0 - z with an int zero gave _Complex int). */
+    if (vtop->type.t & VT_COMPLEX)
       gen_complex_negate();
     else if (is_float(vtop->type.t))
     {
@@ -1456,7 +1459,10 @@ ST_FUNC HOT void unary(void)
     unary();
     if ((vtop->type.t & VT_BTYPE) == VT_PTR)
       tcc_error("pointer not accepted for unary plus");
-    if (!is_float(vtop->type.t))
+    /* A complex operand keeps its own complex type: 0 + z would convert a
+       narrow integer complex to _Complex int (floating complex is already a
+       no-op here, as 0 + z would also turn -0.0 into +0.0). */
+    if (!(vtop->type.t & VT_COMPLEX) && !is_float(vtop->type.t))
     {
       vpushi_of_type(&vtop->type, 0);
       gen_op('+');

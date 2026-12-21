@@ -533,7 +533,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [canonicalize_zig_counter loses a value copy's final value when code placed before the loop reads it](zig-counter-value-copy-read-before-loop.md) (-O2 only)
 - [canonicalize_zig_counter lets an outside jump reach the loop header, which skips the counter init](zig-counter-jump-to-header-skips-init.md) (-O2 only)
 - [canonicalize_zig_counter deletes every write of the carrier B although a nested function reads it](zig-counter-carrier-read-by-nested-function.md) (-O2, -Os)
-- [Unary - / + on _Complex char gives _Complex int (sizeof 8, no wrap)](complex-narrow-int-unary-plus-minus-promotes-to-complex-int.md) (every level)
 - [(p->d)i on a trailing array member is bounds-checked although p->di is not](paren-flexible-member-subscript-bounds-checked.md) (every level)
 - [ir_gen_mla_fusion writes the ADD's destination at the MUL although an asm goto or a non-local goto (nested function) between them skips the ADD](mla-fusion-exit-between.md) (-O2 up (-O2, -Os))
 - [A quietly loaded module replays its c_header over its own C header: `import z;` (z #includes x.h) fails with redefinition of x's c_header function](module-quiet-replay-over-own-c-header-redefines.md) (every level (front end))
