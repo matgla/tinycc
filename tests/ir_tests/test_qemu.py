@@ -3041,6 +3041,10 @@ TEST_FILES = [
     ("1162_designator_index_then_field.c", 0),
     ("1162_diamond_store_fwd_index_redef.c", 0),
     ("1164_divsc3_scaling_overflow_nan.c", 0),
+    # dead_local_slot: a view argument through a named view variable whose
+    # address is taken (lval VAR at the call) -- the call's read must keep
+    # the array's stores (// tcc: no-ccompat: the facts need strict lifetimes)
+    ("1165_dls_yf_view_var_argument.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

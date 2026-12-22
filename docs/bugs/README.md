@@ -298,7 +298,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [an error in an inline asm statement's text is reported at the function's closing brace, not the asm line](asm-inline-text-error-reported-at-function-end.md) (every level)
 - [x86_64 asm: "+m"(*p) with p in a clobbered register is refused ("could not be satisfied") when the free registers hold live values](x86-asm-mem-operand-address-reg-refused-when-free-regs-hold-live-values.md) (-O0 (rw4.c); -O1 up with more live values (rw1.c))
 - [#pragma comment(option, "-mfloat-abi=soft") in a hard-float build: float ops become __aeabi calls the allocator does not model](pragma-float-abi-soft-after-hard-fpu-ops-become-unmodelled-calls.md) (every level)
-- [dead_local_slot: with -fyasc-facts, an array handed to a const T *view parameter through a named view variable loses its stores](dls-yf-view-var-argument-read-not-recorded.md) (-O1 up)
 - [Link without -T (x86_64): a variable named end is overwritten by the layout end, references to end/__bss_start fail with undefined symbol](link-without-script-boundary-symbols-end-bss-start.md) (every level (link step))
 - [@min/@max of a narrow unsigned bit-field and a signed int is refused as a signed/unsigned mix (bit-field extracted before promotion)](minmax-narrow-unsigned-bitfield-rejected-as-signed-mix.md) (every level (front end))
 - [A nested function reads a parent VLA's hidden size slot from its own frame (sizeof garbage, 2-D indexing faults)](nested-sizeof-parent-vla-garbage.md) (-O0 (a1.c also -O1))

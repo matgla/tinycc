@@ -953,8 +953,19 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
       if (call < 0)
         continue;
       IROperand a = tcc_ir_op_get_src1(ir, &ir->compact_instructions[i]);
+      /* An lval TEMP is a deref (its value, not an address), and an lval
+         * StackLoc operand is a read of that slot: neither is the address
+         * the use scan accepted as a tame no-escape use.  An lval VAR/PARAM
+         * is the address loaded from its home -- exactly the form the use
+         * scan marks tame -- so fall through to the vreg_slot lookup below
+         * and record the read; skipping it left the stores dead. */
       if (a.is_lval)
-        continue;
+      {
+        int avr = irop_get_vreg(a);
+        if (avr == -1 || (TCCIR_DECODE_VREG_TYPE(avr) != TCCIR_VREG_TYPE_VAR &&
+                          TCCIR_DECODE_VREG_TYPE(avr) != TCCIR_VREG_TYPE_PARAM))
+          continue;
+      }
       if (irop_get_tag(a) == IROP_TAG_STACKOFF && irop_is_local(a) && irop_get_vreg(a) == -1)
         foff = irop_get_stack_offset(a);
       else if ((vr = irop_get_vreg(a)) != -1 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP &&
