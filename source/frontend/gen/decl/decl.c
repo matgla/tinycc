@@ -1976,6 +1976,12 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
     return 0;
   TokenString *init;
   int *pack = pp_pack_snapshot(tcc_state); /* the initializer replays at the end of the TU */
+  /* The initializer's dialect as read, and its file: the token read after
+     its ';' may already be another file's, and a header that ends with it
+     is closed by then, its name freed with it. */
+  const int dialect = tcc_state->yasc;
+  const char *const data_file = file ? tcc_filename_intern(file->filename) : NULL;
+  const int file_dialect = file ? file->yasc : dialect;
   skip_save_stop_semicolon = 1; /* a ';' right in its braces ends it: no initializer holds one */
   skip_or_save_block(&init);
   skip_save_stop_semicolon = 0;
@@ -1985,6 +1991,13 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
     if (type_size(type, &align) < 0)
       tcc_error("unknown type size");
   }
+  /* A replay starts in the dialect of that file's name (tccpp_setfile_replay),
+     which a `#pragma tcc c_begin` section of a yasc file is not in, though it
+     cleared file->yasc: say the dialect the initializer was read in first,
+     as save_function_body does for a saved body. */
+  if (data_file &&
+      (dialect != file_dialect || dialect != (tcc_state->nb_yasc_files && tcc_yasc_file(tcc_state, data_file))))
+    tok_str_lead_yasc(init, dialect);
   /* Declared, not defined, until the replay: the way a tentative static
    * is (decl() marks an uninitialized one VT_EXTERN). */
   CType declared = *type;
@@ -1997,7 +2010,7 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
     patch_storage(sym, ad, NULL);
   }
   DeferredData *d = tcc_mallocz(sizeof *d);
-  d->filename = tcc_filename_intern(file->filename);
+  d->filename = data_file ? data_file : tcc_filename_intern(file->filename);
   d->anchor = tcc_state->diag_anchor;
   d->sym = sym;
   d->type = *type;
@@ -2036,10 +2049,12 @@ void define_deferred_data(DeferredData *d)
 {
   int saved_pack[PACK_STACK_SIZE + 1];
   const int anchor = tcc_diag_anchor_enter(tcc_state, d->anchor);
+  const int saved_yasc = tcc_state->yasc; /* the replay sets its own dialect */
   tccpp_setfile_replay(d->filename);
   pp_pack_enter(tcc_state, d->pack, saved_pack);
   replay_recovering(define_deferred_data_replay, d);
   pp_pack_leave(tcc_state, saved_pack);
+  tcc_state->yasc = saved_yasc;
   tcc_state->diag_anchor = anchor;
 }
 
@@ -2076,11 +2091,13 @@ void check_dropped_deferred_data(DeferredData *d, TokenString *init)
   const int saved_nocode_wanted = nocode_wanted;
   nocode_wanted = DATA_ONLY_WANTED;
   const int anchor = tcc_diag_anchor_enter(tcc_state, d->anchor);
+  const int saved_yasc = tcc_state->yasc; /* the replay sets its own dialect */
   tcc_state->check_only++;
   tccpp_setfile_replay(d->filename);
   pp_pack_enter(tcc_state, d->pack, saved_pack);
   replay_recovering(check_dropped_deferred_data_replay, &a); /* goes on after an error */
   pp_pack_leave(tcc_state, saved_pack);
+  tcc_state->yasc = saved_yasc;
   tcc_state->check_only--;
   tcc_state->diag_anchor = anchor;
   nocode_wanted = saved_nocode_wanted;

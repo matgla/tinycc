@@ -676,7 +676,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`copy_source_load_fwd`: `csf_demanded_of_result` treats `STORE_INDEXED` base as a redefinition, returning 0 demand and forwarding across an overwriting store](csf-demanded-of-result-store-indexed-base-as-redef.md) (-O1, -O2, -Os)
 - [`memmove_to_indexed_stores`: `mtis_may_touch_dst` misses `LOAD_INDEXED`/`STORE_INDEXED` with a `SYMREF` base when destination is a pointer](mtis-may-touch-dst-symref-indexed.md) (-O1, -O2, -Os)
 - [`rmw_byte_clear`: folds `ADD` of an address-taken parameter written through memory between `ADD` and `STORE`](rmw-byte-clear-addrtaken-base-written-between.md) (-O1, -O2, -Os)
-- [`defer_static_data` drops the C dialect inside `#pragma tcc c_begin` in a yasc file, rejecting valid C initializers](defer-static-data-drops-yasc-dialect.md) (-O1, -O2, -Os, yasc)
 - [`ms_feed` misclassifies yasc pointer qualifiers (`view`, `?`) and `@attr(...)` struct fields as methods](ms-feed-misclassifies-yasc-ptr-and-at-attr-as-method.md) (every level (rejects valid yasc))
 - [`yasc_export_capture` mistakes exported compound literal initializers and `enum : __typeof__(...)` for function bodies](yasc-export-capture-compound-literal-and-enum-typeof.md) (every level (rejects valid yasc))
 - [`ssa:addr_reassoc` groups the first instruction of the next basic block into the previous block (`k <= hi` off-by-one)](addr-reassoc-block-end-off-by-one.md) (-O1, -O2, -Os)
