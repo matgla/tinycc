@@ -778,7 +778,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`cmp_expr_fold`: two `isnan(*p)` calls separated by `*q = NaN` fold to equal (`ir_opt_pure_expr_equal_impl` skips memory stability for vreg derefs)](cse-eq-vreg-deref-ignores-memory-store.md) (-O1, -O2, -Os)
 - [`acf_look_through` folds a read of an address-taken single-def `VAR` after an aliasing store](acf-look-through-ignores-addrtaken-var.md) (-O1, -O2, -Os)
 - [`redundant_loop_vreg_redefined` misses a two-hop backward edge carrying a post-compare def back to the compare](redundant-loop-vreg-redefined-misses-two-hop-backedge.md) (-O1, -O2, -Os)
-- [`asm_resolve_pending_sets` adds the Thumb bit when resolving `.set alias, later_func + N`](asm-pending-set-thumb-func-off-by-one.md) (every level, integrated asm)
 - [Inline asm output to a `scalar_storage_order("big-endian")` member via `"=m"` or `asm goto` crashes with internal error](asm-output-sso-big-endian-memory-and-goto.md) (every level, inline asm)
 - [`-Wlifetime` (`tcc_ir_lt_inline_result`): inlined call borrowing from 5+ parameters drops borrow tracking](lifetime-inline-borrow-over-4-params-dropped.md) (diagnostics, -O1 up)
 - [`-Wlifetime` (`tcc_ir_lt_inline_result`): discarding an inlined `owned` return value is not reported](lifetime-inline-owned-discarded-not-reported.md) (diagnostics, -O2, -Os)

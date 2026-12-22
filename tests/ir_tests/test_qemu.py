@@ -2876,6 +2876,7 @@ TEST_FILES = [
     ("1120_alias_static_inline_never_emitted.c", 0),
     ("1121_asm_goto_plus_label_number.c", 0),
     ("1122_asm_memory_operand_global_symbol.c", 0),
+    ("1123_asm_pending_set_thumb_func_regression.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
