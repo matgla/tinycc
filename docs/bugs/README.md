@@ -784,7 +784,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`asm goto` output stubs zero `asm_save_sp_bias`, mis-storing SP-relative outputs on fall-through and later stubs](asm-goto-stubs-zero-sp-bias.md) (every level, inline asm)
 - [`asm_resolve_pending_sets` adds the Thumb bit when resolving `.set alias, later_func + N`](asm-pending-set-thumb-func-off-by-one.md) (every level, integrated asm)
 - [`.float` / `.single` rejects `inf`, `-inf`, and `nan` with `constant expected`](asm-float-inf-nan-rejected.md) (every level, integrated asm)
-- [`asm_expr_unary` rejects unary `!` (logical NOT) in assembler expressions](asm-expr-unary-logical-not-rejected.md) (every level, integrated asm)
 - [Inline asm output to a `scalar_storage_order("big-endian")` member via `"=m"` or `asm goto` crashes with internal error](asm-output-sso-big-endian-memory-and-goto.md) (every level, inline asm)
 - [`-Wlifetime` (`tcc_ir_lt_inline_result`): inlined call borrowing from 5+ parameters drops borrow tracking](lifetime-inline-borrow-over-4-params-dropped.md) (diagnostics, -O1 up)
 - [`-Wlifetime` (`tcc_ir_lt_inline_result`): discarding an inlined `owned` return value is not reported](lifetime-inline-owned-discarded-not-reported.md) (diagnostics, -O2, -Os)
