@@ -447,6 +447,33 @@ static int operand_prefers_reg_pair(ASMOperand *operands, int i)
   return asm_operand_is_64bit_const(&operands[i]);
 }
 
+/* Must a read/write bit-field operand wider than 32 bits be given a register
+ * pair?  A single register cannot hold the whole field, so the prolog would
+ * extract only the low word and the epilogue would insert only that back,
+ * losing the high bits (docs/bugs/asm-plus-r-bitfield-over-32-bits.md).  A
+ * pair holds the two halves separately, mirroring asm_bfx_extract's size>32
+ * path.  Only a value operand: a memory constraint hands the asm the object,
+ * and a write-only output has no value to extract. */
+static const char *skip_constraint_modifiers(const char *p);
+static int asm_bitfield_info(const SValue *sv, int *pos, int *size, int *container_bits);
+
+static int operand_needs_bf_pair(ASMOperand *operands, int i)
+{
+  int pos, size, bits;
+  if (!operands[i].is_rw || !operands[i].vt)
+    return 0;
+  if (strpbrk(operands[i].constraint, "mQoV<>"))
+    return 0;
+  {
+    const char *cs = skip_constraint_modifiers(operands[i].constraint);
+    if (*cs == 'p')
+      return 0;
+  }
+  if (!asm_bitfield_info(operands[i].vt, &pos, &size, &bits))
+    return 0;
+  return bits == 64 && size > 32;
+}
+
 /* Bit-field info of an asm operand's lvalue, from its SValue type (the IR
  * operand built from it keeps only the container's btype).  *container_bits
  * is the container width; 0 when the operand is not a bit-field.  The
@@ -546,6 +573,37 @@ static void asm_bfi_insert(int lo, int hi, int src, int pos, int size, int conta
                         ENFORCE_ENCODING_NONE, false));
     ot_check(th_bfi((uint32_t)hi, (uint32_t)src, 0, (uint32_t)(size - (32 - pos))));
   }
+}
+
+/* Insert one 32-bit half of a >32-bit bit-field held in a register pair:
+ * the low half (bits [pos, 32) of the field) from `src` into `lo`, and the
+ * high half (field bits [32, pos+size), shifted down to bit 0) from `src_hi`
+ * into `hi`.  The two halves are inserted independently: the asm body sees
+ * only the low register, so the high half is preserved, not shifted. */
+static void asm_bfi_insert_low_half(int lo, int src, int pos)
+{
+  ot_check(th_bfi((uint32_t)lo, (uint32_t)src, (uint32_t)pos, (uint32_t)(32 - pos)));
+}
+
+static void asm_bfi_insert_high_half(int hi, int src_hi, int pos, int size)
+{
+  ot_check(th_bfi((uint32_t)hi, (uint32_t)src_hi, 0, (uint32_t)(size - (32 - pos))));
+}
+
+/* Insert `src`'s field bits into the copy of callee-saved register
+ * `home_reg` in its asm save slot, which the epilogue's LDMIA then restores. */
+static void asm_bfi_store_save_slot(int src, int home_reg, int bf_pos, int bf_size,
+                                    uint32_t saved_regset)
+{
+  const int slot = 4 * __builtin_popcount(saved_regset & ((1u << home_reg) - 1));
+  const int bias0 = scratch_push_sp_bias();
+  ScratchRegAlloc cont = get_scratch_reg_with_save(1u << (uint32_t)src);
+  const int adj_slot = slot + (scratch_push_sp_bias() - bias0);
+  ot_check(th_ldr_imm((uint32_t)cont.reg, R_SP, (uint32_t)adj_slot, 6, ENFORCE_ENCODING_NONE));
+  ot_check(th_bfi((uint32_t)cont.reg, (uint32_t)src, (uint32_t)bf_pos, (uint32_t)bf_size));
+  gen_le16(0xf8cd);
+  gen_le16((uint16_t)((cont.reg << 12) | adj_slot));
+  restore_scratch_reg(&cont);
 }
 
 /* Extract one 32-bit piece of a bit-field: `dest` gets bits [pos, pos+size)
@@ -1210,7 +1268,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         MachineOperand half = op->vfp_double ? (h == 0 ? mach_make_lo_half(&mop) : mach_make_hi_half(&mop)) : mop;
         stores[nb_stores].op_index = i;
         stores[nb_stores].src = op->reg + h;
-        stores[nb_stores].src_hi = -1;
+        /* A register pair holding a >32-bit bit-field: the high half lives in
+         * op->reg + 1 and is inserted separately, not shifted out of src. */
+        stores[nb_stores].src_hi =
+            (!op->vfp_double && op->reg_pair && bf_bits == 64 && bf_size > 32) ? op->reg + 1 : -1;
         stores[nb_stores].dst = -1;
         stores[nb_stores].done = 0;
         stores[nb_stores].from_stack = 0;
@@ -1380,7 +1441,20 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         case ST_SLOT: {
           const int home_reg = stores[s].home.u.reg.r0;
           const int slot = 4 * __builtin_popcount(saved_regset & ((1u << home_reg) - 1));
-          if (stores[s].bf_size && stores[s].bf_bits <= 32)
+          if (stores[s].bf_size && stores[s].bf_bits == 64 && stores[s].src_hi >= 0)
+          {
+            /* Register pair holding a >32-bit bit-field: insert each half
+             * into its own save slot. */
+            const int hi_reg = stores[s].home.u.reg.r1;
+            asm_bfi_store_save_slot(stores[s].src, home_reg, stores[s].bf_pos, 32 - stores[s].bf_pos,
+                                    saved_regset);
+            if (hi_reg >= 0 && (saved_regset & (1u << hi_reg)))
+              asm_bfi_store_save_slot(stores[s].src_hi, hi_reg, 0,
+                                      stores[s].bf_size - (32 - stores[s].bf_pos), saved_regset);
+            else if (hi_reg >= 0)
+              asm_bfi_insert_high_half(hi_reg, stores[s].src_hi, stores[s].bf_pos, stores[s].bf_size);
+          }
+          else if (stores[s].bf_size && stores[s].bf_bits <= 32)
           {
             /* Bit-field whose container lives in a saved register: insert
              * into the copy in its save slot, which the restore loads. */
@@ -1411,7 +1485,15 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
             /* Register pair holding a 64-bit container. */
             const int hi_reg = stores[s].home.u.reg.r1;
             if (hi_reg >= 0)
-              asm_bfi_insert(stores[s].dst, hi_reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+            {
+              if (stores[s].src_hi >= 0)
+              {
+                asm_bfi_insert_low_half(stores[s].dst, stores[s].src, stores[s].bf_pos);
+                asm_bfi_insert_high_half(hi_reg, stores[s].src_hi, stores[s].bf_pos, stores[s].bf_size);
+              }
+              else
+                asm_bfi_insert(stores[s].dst, hi_reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+            }
             else
               tcc_gen_mach_store_from_reg(stores[s].src, &stores[s].home);
           }
@@ -1459,7 +1541,13 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
                 const uint32_t base = (uint32_t)stores[s].home.u.reg.r0;
                 load_from_base(lo.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 0, 0, base);
                 load_from_base(hi.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0, base);
-                asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+                if (stores[s].src_hi >= 0)
+                {
+                  asm_bfi_insert_low_half(lo.reg, stores[s].src, stores[s].bf_pos);
+                  asm_bfi_insert_high_half(hi.reg, stores[s].src_hi, stores[s].bf_pos, stores[s].bf_size);
+                }
+                else
+                  asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
                 th_store32_imm_or_reg_ex(lo.reg, base, 0, 0, (1u << (uint32_t)lo.reg) | (1u << base));
                 th_store32_imm_or_reg_ex(hi.reg, base, 4, 0, (1u << (uint32_t)hi.reg) | (1u << base));
               }
@@ -1469,7 +1557,13 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
                 MachineOperand hi_mop = mach_make_hi_half(&stores[s].home);
                 tcc_gen_mach_load_to_reg(lo.reg, &lo_mop);
                 tcc_gen_mach_load_to_reg(hi.reg, &hi_mop);
-                asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+                if (stores[s].src_hi >= 0)
+                {
+                  asm_bfi_insert_low_half(lo.reg, stores[s].src, stores[s].bf_pos);
+                  asm_bfi_insert_high_half(hi.reg, stores[s].src_hi, stores[s].bf_pos, stores[s].bf_size);
+                }
+                else
+                  asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
                 MachineOperand lo_src;
                 memset(&lo_src, 0, sizeof(lo_src));
                 lo_src.kind = MACH_OP_REG;
@@ -1865,7 +1959,7 @@ instruction
          * free neighbour the constraint is not satisfiable -- taking the
          * single register would load only the low word and leave the high
          * half as the neighbour's value. */
-        if (operand_needs_reg_pair(operands, j))
+        if (operand_needs_reg_pair(operands, j) || operand_needs_bf_pair(operands, j))
         {
           if (reg + 1 <= 8 && !is_reg_allocated(reg + 1))
             goto reg_found_pair;
@@ -1873,7 +1967,7 @@ instruction
         }
         goto reg_found;
       }
-      else if (operand_needs_reg_pair(operands, j))
+      else if (operand_needs_reg_pair(operands, j) || operand_needs_bf_pair(operands, j))
       {
         /* A 64-bit constant operand holds its value in (reg, reg+1) and the
          * 64-bit output stores that pair back: take a pair whose second
@@ -2072,7 +2166,7 @@ instruction
       }
       break;
     default:
-      if (operand_needs_reg_pair(operands, j))
+      if (operand_needs_reg_pair(operands, j) || operand_needs_bf_pair(operands, j))
         tcc_error("asm constraint %d ('%s'): no register pair free for its 64-bit operand", j, op->constraint);
       tcc_error("asm constraint %d ('%s') could not be satisfied", j, op->constraint);
       break;

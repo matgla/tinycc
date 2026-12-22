@@ -1251,8 +1251,11 @@ void tcc_ir_codegen_drop_return(TCCIRState *ir)
  * const_var_prop) is rebuilt from the marker.  A memory constraint is rebuilt
  * too when its saved value names the object only through a TEMP the passes
  * deleted (a member of a local struct: see the loop below); one that names a
- * frame slot, a VAR's home or a symbol keeps the saved value, as do "+"
- * operands (it is also where the result is written).  Nothing is touched unless
+ * frame slot, a VAR's home or a symbol keeps the saved value.  A "+"
+ * output is rebuilt too when its marker names the object directly (a stack
+ * slot or a still-allocated address temp) -- it is also where the result is
+ * written, and trusting the saved value there reads through a temp the
+ * passes dropped.  Nothing is touched unless
  * the markers are all where the front end put them. */
 /* The object a memory-constraint marker reads, as an operand that names it
  * directly.  Returns 0 when the marker names none.
@@ -1347,8 +1350,6 @@ static void tcc_ir_asm_inputs_from_ir(TCCIRState *ir, const TCCIRInlineAsm *ia, 
   for (int j = 0; j < nb_reads; ++j)
   {
     const int i = reads[j];
-    if (i < ia->nb_outputs)
-      continue;
     const int mark_idx = markers[nb_reads - 1 - j];
     IROperand mark = tcc_ir_op_get_src1(ir, &ir->compact_instructions[mark_idx]);
     const int is_imm = irop_is_immediate(mark);
@@ -1360,7 +1361,40 @@ static void tcc_ir_asm_inputs_from_ir(TCCIRState *ir, const TCCIRInlineAsm *ia, 
      * or slot nobody wrote. */
     const int is_sym_addr = irop_is_sym(mark) && !mark.is_lval;
     IROperand src = mark;
-    if (strpbrk(ia->operands[i].constraint, "mQoV<>"))
+    if (i < ia->nb_outputs)
+    {
+      /* A "+" output is also where the result is written, so its saved SValue
+       * used to be trusted -- but passes rewrite its ASM_INPUT marker exactly
+       * as they do an input's (a struct member lowered through an address
+       * temp folds to a direct StackLoc) and drop the temp, leaving the saved
+       * deref with no live interval: machine_op_from_ir then falls back to a
+       * spill at offset 0 and the prolog/epilogue read through [sp, #8]
+       * (docs/bugs/asm-plus-r-bitfield-over-32-bits.md).  Rebuild from the
+       * marker only when it names the object directly -- a stack slot, or a
+       * different, still-allocated address temp.  A folded immediate or
+       * symbol address is only a value, and a memory constraint's home is
+       * the object the saved SValue already names; those keep the saved
+       * value.  Only "+" outputs: an addr_read-only output's marker is its
+       * pointer, not the object it writes through. */
+      if (!ia->operands[i].is_rw || strpbrk(ia->operands[i].constraint, "mQoV<>"))
+        continue;
+      if (is_imm || is_sym_addr || vr == vals[i].vr)
+        continue;
+      if (irop_get_tag(mark) == IROP_TAG_STACKOFF && vr < 0 && mark.is_lval && !mark.is_param &&
+          !irop_is_llocal(mark))
+      {
+        /* direct stack slot: fall through to the rebuild */
+      }
+      else if (irop_get_tag(mark) == IROP_TAG_VREG && vr >= 0 && mark.is_lval)
+      {
+        const IRLiveInterval *iv = tcc_ir_try_get_live_interval(ir, vr);
+        if (!iv || (iv->allocation.r0 == PREG_NONE && iv->allocation.offset == 0))
+          continue;
+      }
+      else
+        continue;
+    }
+    else if (strpbrk(ia->operands[i].constraint, "mQoV<>"))
     {
       /* A memory constraint hands the asm the OBJECT, so its saved SValue is
        * right whenever it names one directly: a frame slot, a VAR's home, a
