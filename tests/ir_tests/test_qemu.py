@@ -2870,6 +2870,7 @@ TEST_FILES = [
     ("1000_asm_output_sso_big_endian.c", 0),
     ("1115_alias_global_ptr_select.c", 0),
     ("1116_alloca_load_fwd_nop_jump_target_variants.c", 0),
+    ("1117_alloca_pending_compare_regression.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
