@@ -27,7 +27,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [dead_vla_struct deletes a store through a temp that only one arm of a `?:` points into the dead VLA](dead-vla-struct-conditional-store-temp.md) (-O1 up)
 - [&a of a VLA gives the address of the slot holding its base pointer, so (*p)i reads garbage](vla-address-of-gives-slot-address.md) (every level)
 - [-ffortify: dynamic object size of malloc(n) is read after later arguments assign n](fortify-dynamic-object-size-read-after-later-args.md) (every level)
-- [dead_init_via_call deletes a store that the label of an asm goto reads](dead-init-via-call-ignores-asm-goto-exit.md) (-O1 up)
 - [post_type evaluates a local VLA bound's side effects in a dead ?: arm, sizeof(sizeof(...)), _Alignof and the unchosen __builtin_choose_expr arm](vla-bound-evaluated-in-unevaluated-operand.md) (every level)
 - [An inner VLA parameter bound (int an, int n) is replayed at entry and binds to the later parameter instead of the outer name](vla-param-bound-binds-later-parameter.md) (every level)
 - [A parameter array bound with a side effect (a0 * i++ + 3) folds to a constant and the side effect is never evaluated at entry](vla-param-bound-side-effect-dropped-when-folded.md) (every level)

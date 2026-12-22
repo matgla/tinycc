@@ -77,6 +77,11 @@ int tcc_ir_opt_dead_init_via_call(TCCIRState *ir)
         if (sq->op == TCCIR_OP_JUMP || sq->op == TCCIR_OP_JUMPIF || sq->op == TCCIR_OP_IJUMP ||
             sq->op == TCCIR_OP_SWITCH_TABLE || sq->op == TCCIR_OP_FUNCCALLVAL || sq->op == TCCIR_OP_FUNCCALLVOID)
           break;
+        /* Inline asm may branch to a label after the call (asm goto), so a
+         * store before it is not necessarily overwritten before the label's
+         * load; it may also read the slot through memory. Stop at any. */
+        if (sq->op == TCCIR_OP_INLINE_ASM)
+          break;
         if (sq->op != TCCIR_OP_STORE)
           continue;
         IROperand sdst = tcc_ir_op_get_dest(ir, sq);
