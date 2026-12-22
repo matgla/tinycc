@@ -499,7 +499,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
       if (owed_only && (!sym || !(sym->type.t & VT_INLINE) || !sym->c || !elfsym(sym) ||
                         elfsym(sym)->st_shndx != SHN_UNDEF))
         continue;
-      if (sym && (sym->c || !(sym->type.t & VT_INLINE) ||
+      if (sym && (sym->c || is_pending_alias_target(sym) || !(sym->type.t & VT_INLINE) ||
                   (sym->type.ref && (sym->type.ref->f.func_ctor || sym->type.ref->f.func_dtor))))
       {
         /* Skip original va_arg_pack functions - only their clones get compiled */
