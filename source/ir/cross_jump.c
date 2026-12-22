@@ -96,7 +96,11 @@ static int cj_sets_flags(int op)
 
 static int cj_has_slot3(int op)
 {
-  return ir_op_has(op, IROP_A_SLOT3);
+  /* LOAD_POSTINC / STORE_POSTINC carry their increment in
+   * pool[operand_base + 3] too, but op_props does not flag them (irverify
+   * and irexec special-case them), so name them here: without this the
+   * increment is never compared and +4 and +8 post-increments look alike. */
+  return ir_op_has(op, IROP_A_SLOT3) || op == TCCIR_OP_LOAD_POSTINC || op == TCCIR_OP_STORE_POSTINC;
 }
 
 /* Struct operands name their type by an index into a per-operand pool, so the
@@ -265,7 +269,19 @@ static IROperand cj_slot(TCCIRState *ir, IRQuadCompact *q, int s)
  * dest through a TEMP is the address it writes through, a use. */
 static int cj_defines(IRQuadCompact *q, int s, IROperand o)
 {
-  if (s != 0 || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
+  /* A post-inc writes back its base pointer: LOAD_POSTINC's src1 and
+   * STORE_POSTINC's dest.  A parameter has no defining instruction, so
+   * its sole occurrence in the tail would pass the verify occurrence
+   * checks while still being a live-in value; keep it a use. */
+  int base = (q->op == TCCIR_OP_LOAD_POSTINC && s == 1) ||
+             (q->op == TCCIR_OP_STORE_POSTINC && s == 0);
+  if (base)
+  {
+    int32_t vr = irop_get_vreg(o);
+    if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM)
+      return 0;
+  }
+  else if (s != 0 || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
     return 0;
   if (TCCIR_DECODE_VREG_TYPE(irop_get_vreg(o)) == TCCIR_VREG_TYPE_TEMP)
     return !o.is_lval;

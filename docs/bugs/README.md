@@ -761,7 +761,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`ssa:addr_reassoc` groups the first instruction of the next basic block into the previous block (`k <= hi` off-by-one)](addr-reassoc-block-end-off-by-one.md) (-O1, -O2, -Os)
 - [`ssa:diamond_store_fwd` (`dsf_expr_equal`) ignores fused barrel shifts on `ADD`/`SUB`](dsf-expr-equal-ignores-barrel-shift.md) (-O1, -O2, -Os)
 - [`ssa:diamond_store_fwd` (`dsf_foreign_edge_into`) ignores `asm goto` edges into the diamond or merge load](dsf-foreign-edge-ignores-asm-goto.md) (-O1, -O2, -Os, asm goto)
-- [`region_merge`, `cross_jump`, and `cross_jump_alloc` ignore post-increment offsets on `LOAD_POSTINC` / `STORE_POSTINC`](cross-jump-postinc-ignores-increment-slot.md) (-O1, -O2, -Os)
 - [`cmp_expr_fold`: two `isnan(*p)` calls separated by `*q = NaN` fold to equal (`ir_opt_pure_expr_equal_impl` skips memory stability for vreg derefs)](cse-eq-vreg-deref-ignores-memory-store.md) (-O1, -O2, -Os)
 - [`acf_look_through` folds a read of an address-taken single-def `VAR` after an aliasing store](acf-look-through-ignores-addrtaken-var.md) (-O1, -O2, -Os)
 - [`redundant_loop_vreg_redefined` misses a two-hop backward edge carrying a post-compare def back to the compare](redundant-loop-vreg-redefined-misses-two-hop-backedge.md) (-O1, -O2, -Os)
