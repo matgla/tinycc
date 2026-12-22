@@ -3025,6 +3025,7 @@ TEST_FILES = [
     ("1153_cse_eq_memory_stable_setjmp.c", 0),
     ("1154_csfwd_alias_symbol.c", 0),
     ("1155_dead_init_asm_goto.c", 0),
+    ("1156_dead_lea_store_overlapping_loops.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

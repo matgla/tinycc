@@ -539,6 +539,28 @@ int tcc_ir_opt_dead_lea_store_elim(TCCIRState *ir)
       continue;
     }
 
+    /* Loop-carried: a read at an earlier-or-equal position can still re-
+     * execute after this store, via a chain of back-edges. Forward steps
+     * only increase the position, so from a position p every forward-reachable
+     * position lies in [p, n). A back-edge (t,b) therefore becomes usable
+     * once b is in a reachable interval, and then extends the reachable
+     * interval down to t. Iterate that closure to its fixpoint `low`: any
+     * read at pos >= low may be reached from i (an over-approximation, so
+     * keeping the store stays sound). A single-edge test misses chains such
+     * as store -> back-edge to L1 -> forward to a back-edge to L0, where no
+     * one edge spans both the read and the store. */
+    int low = i;
+    for (int changed = 1; changed;)
+    {
+      changed = 0;
+      for (int e = 0; e < be_n; e++)
+        if (backedges[e].b >= low && backedges[e].t < low)
+        {
+          low = backedges[e].t;
+          changed = 1;
+        }
+    }
+
     int alive = 0;
     for (int r = 0; r < reads_n; r++)
     {
@@ -547,22 +569,11 @@ int tcc_ir_opt_dead_lea_store_elim(TCCIRState *ir)
       if (!(store_off < reads[r].off + reads[r].width &&
             reads[r].off < store_off + dest_w))
         continue;
-      if (reads[r].pos > i)
+      if (reads[r].pos > i || reads[r].pos >= low)
       {
-        alive = 1; /* straight-line later read */
+        alive = 1; /* later read, or loop-carried read at pos >= low */
         break;
       }
-      /* Loop-carried: a read at an earlier-or-equal position re-executes after
-       * this store if both sit inside the body of the same back-edge loop. */
-      for (int e = 0; e < be_n; e++)
-        if (backedges[e].t <= reads[r].pos && reads[r].pos <= backedges[e].b &&
-            backedges[e].t <= i && i <= backedges[e].b)
-        {
-          alive = 1;
-          break;
-        }
-      if (alive)
-        break;
     }
     if (alive)
       continue;
