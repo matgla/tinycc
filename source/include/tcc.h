@@ -4627,6 +4627,7 @@ ST_FUNC void vpop_discarded(void);
 ST_FUNC void lexpand(void);
 #endif
 ST_FUNC void gaddrof(void);
+ST_FUNC void gaddrof_user(void);
 ST_FUNC int gv(int rc);
 ST_FUNC void sso_load_operand(const SValue *sv, SValue *out);
 ST_FUNC void gv2(int rc1, int rc2);

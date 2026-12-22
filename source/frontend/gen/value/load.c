@@ -160,7 +160,7 @@ void move_reg(int r, int s, int t)
 }
 
 /* get address of vtop (vtop MUST BE an lvalue) */
-ST_FUNC void gaddrof(void)
+static void gaddrof_impl(int user_addr)
 {
   /* If the address of a tracked const-init local is being taken, the
    * subsequent operations could write through the derived pointer and
@@ -175,7 +175,7 @@ ST_FUNC void gaddrof(void)
       SymLocalFacts *f = sym_facts_peek(s);
       if (!f || !f->const_init_data || !f->const_init_valid)
         continue;
-      if (f->const_init_in_progress)
+      if (f->const_init_in_progress && !user_addr)
         continue;
       int base = (int)s->c;
       if (off >= base && off < base + f->const_init_size)
@@ -283,6 +283,16 @@ ST_FUNC void gaddrof(void)
     vtop->r = 0; /* Now it's a computed value in a vreg */
     vtop->c.i = 0;
   }
+}
+
+ST_FUNC void gaddrof(void)
+{
+  gaddrof_impl(0);
+}
+
+ST_FUNC void gaddrof_user(void)
+{
+  gaddrof_impl(!nocode_wanted && !unevaluated_operand);
 }
 
 /* Wrapper around sym_pop, that potentially also registers local bounds.  */

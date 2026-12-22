@@ -937,7 +937,7 @@ extern int const_init_subscript_decay;
 unsigned char *find_sv_const_init(const SValue *sv, int min_size);
 unsigned char *find_sv_vec_literal_init(const SValue *sv, int min_size);
 void gen_op_vector(int op);
-void gen_vec_subscript(void);
+void gen_vec_subscript(int user_addr);
 int is_vector_type(const CType *type);
 void make_vector_type(CType *out, const CType *elem_type, int vector_bytes);
 int64_t read_vec_const_elem(const unsigned char *data, int elem_size, int idx, int is_unsigned);

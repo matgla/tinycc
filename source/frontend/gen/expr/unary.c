@@ -174,7 +174,7 @@ void unary_take_address(void)
     mk_pointer(&vtop->type);
     if (!is_vla_struct_local)
     {
-      gaddrof();
+      gaddrof_user();
 #ifdef CONFIG_TCC_BCHECK
       /* -b: a local scalar is registered where its address is taken */
       if (tcc_state->do_bounds_check && vtop->sym && !(vtop->r & VT_SYM) && !was_array)
@@ -1189,7 +1189,7 @@ static __attribute__((noinline)) void unary_subscript_end(const SubscriptState *
   if (is_vector_type(&vtop[-1].type))
   {
     /* GCC vector subscript: vec[i] -> element of the vector. */
-    gen_vec_subscript();
+    gen_vec_subscript(addr_operand);
   }
   else
   {

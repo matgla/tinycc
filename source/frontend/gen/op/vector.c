@@ -927,7 +927,7 @@ void gen_op_vector(int op)
  * Called from the postfix '[]' handler when the base (vtop[-1]) is a
  * GCC vector type.  vtop[-1] = vector lvalue, vtop[0] = integer index.
  * Replaces both with a scalar lvalue of the vector's element type. */
-void gen_vec_subscript(void)
+void gen_vec_subscript(int user_addr)
 {
   CType elem_type;
   int elem_size, elem_align;
@@ -945,7 +945,10 @@ void gen_vec_subscript(void)
   /* Stack: vtop[-1] = vector lvalue, vtop[0] = byte_offset */
   /* Swap so the vector is on top, then take its address */
   vswap();
-  gaddrof();                      /* LEA: address of vector base in a vreg */
+  if (user_addr)
+    gaddrof_user();
+  else
+    gaddrof();                      /* LEA: address of vector base in a vreg */
   vtop->type = char_pointer_type; /* treat as char* for byte arithmetic */
   vswap();                        /* restore: vtop[-1]=char*, vtop[0]=byte_offset */
 
