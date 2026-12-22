@@ -3030,6 +3030,7 @@ TEST_FILES = [
     ("1157_dead_loop_guarded_addr.c", 0),
     ("1157_dead_loop_guarded_narrow_store.c", 0),
     ("1158_defer_static_data_pragma_pack.c", 0),
+    ("1158_defer_return_assignment.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

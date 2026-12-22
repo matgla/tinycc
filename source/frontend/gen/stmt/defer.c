@@ -228,7 +228,8 @@ void defer_free_entries(Sym *from, Sym *to)
 
 /* `return EXPR;` with cleanups to run (a yasc defer or a variable with
  * __attribute__((cleanup))): EXPR is the value before they run, as in Zig
- * and C.  Load an lvalue and settle compare flags into a temporary first;
+ * and C.  Load an lvalue, settle compare flags, and copy a register value
+ * naming a variable (an assignment's result) into a temporary first;
  * a struct or a _Complex lvalue is copied to a temp local (a temp holds a
  * scalar: 8 bytes of a _Complex double). */
 void defer_settle_return_value(void)
@@ -277,5 +278,29 @@ void defer_settle_return_value(void)
     tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, vtop, NULL, &load_dst);
     vtop->vr = load_dst.vr;
     vtop->r = 0;
+  }
+  else if ((vtop->r & VT_VALMASK) == 0 && vtop->vr >= 0 &&
+           TCCIR_DECODE_VREG_TYPE(vtop->vr) != TCCIR_VREG_TYPE_TEMP)
+  {
+    /* An assignment's value names the destination's vreg (`return v = y;`
+     * leaves vtop->vr on v, not on a temp), so a defer writing v would
+     * change the result.  Copy it to a fresh temp first.  A pending
+     * char/short cast must resolve before the copy: ASSIGN has no
+     * truncation, and the wide value would survive in the temp. */
+    if (vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1)))
+      force_charshort_cast();
+    if ((vtop->r & VT_VALMASK) == 0 && vtop->vr >= 0 &&
+        TCCIR_DECODE_VREG_TYPE(vtop->vr) != TCCIR_VREG_TYPE_TEMP)
+    {
+      SValue copy_dst;
+      svalue_init(&copy_dst);
+      copy_dst.type = vtop->type;
+      copy_dst.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+      copy_dst.r = 0;
+      copy_dst.c.i = 0;
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, vtop, NULL, &copy_dst);
+      vtop->vr = copy_dst.vr;
+      vtop->r = 0;
+    }
   }
 }

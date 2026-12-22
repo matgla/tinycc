@@ -90,7 +90,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ssa:loop_const_sim: a pre-loop STORE to a local VAR leaves its older constant in the VAR slot](lcs-preloop-store-to-var-keeps-old-constant.md) (-O2, -Os)
 - [A noreturn declaration through a typedef or __typeof__ function type marks the shared type Sym: other functions of that type lose the code after their calls](noreturn-attribute-written-on-shared-function-type.md) (every level (-O0 wrong output, -O1 hangs, -O2 crashes))
 - [weakref is ignored: the name becomes a new zero-filled static instead of an alias of its target](weakref-attribute-ignored.md) (every level)
-- [yasc defer: `return v = y;` returns the value the defer wrote to v](defer-return-assignment-value-reads-variable-after-defers.md) (every level (-O0 for locals; -O1 up for the inlined-parameter form))
 - [drop-unused-statics drops a static named only in a static inline function's VLA parameter bound (undefined symbol at link)](prune-drops-static-named-only-in-vla-param-bound.md) (-O1 up)
 - [Late re-optimization replays a function without its VLA parameter bound: the row size slot is never written](late-reopt-replay-drops-vla-param-bound-store.md) (-O1 up)
 - [ssa:first_iter_exit records a byte store through &V as the new value of the whole V](fie-narrow-store-through-pointer-replaces-whole-local.md) (-O1 up)
