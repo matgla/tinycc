@@ -517,7 +517,7 @@ void gen_complex_int_arith(int op)
       uint64_t val_ = (sv).c.i;                                                                        \
       int64_t part_ = (int64_t)(((comp) == 0) ? (val_ & mask_) : ((val_ >> shift_) & mask_));         \
       if (!((sv).type.t & VT_UNSIGNED) && own_ < 8)                                                    \
-        part_ = (int64_t)(((uint64_t)part_ << (64 - shift_)) >> (64 - shift_));                        \
+        part_ = (int64_t)((uint64_t)part_ << (64 - shift_)) >> (64 - shift_);                        \
       vpushi(0);                                                                                       \
       vtop->c.i = part_;                                                                               \
       vtop->type = elem_type;                                                                          \
