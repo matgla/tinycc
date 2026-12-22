@@ -2906,6 +2906,7 @@ TEST_FILES = [
     ("1150_cprop_load_redundant_block_copy.c", 0),
     ("1151_cse_eq_deref_access_width_sign.c", 0),
     ("1152_cse_eq_memory_stable_join.c", 0),
+    ("1153_cse_eq_memory_stable_setjmp.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
