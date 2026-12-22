@@ -1116,6 +1116,15 @@ void verify_assign_cast(CType *dt)
     rodata_rel_store_error();
   dbt = dt->t & VT_BTYPE;
   sbt = st->t & VT_BTYPE;
+  if (IS_BITINT_WIDE(dt->t) || IS_BITINT_WIDE(st->t))
+  {
+    if (dbt == VT_VOID && IS_BITINT_WIDE(st->t))
+      return;
+    if ((IS_BITINT_WIDE(dt->t) && (IS_BITINT(st->t) || is_integer_btype(sbt) || is_float(sbt))) ||
+        (IS_BITINT_WIDE(st->t) && (IS_BITINT(dt->t) || is_integer_btype(dbt) || is_float(dbt))))
+      return;
+    cast_error(st, dt);
+  }
   /* yasc: a view parameter's target is read-only unless it says inout or
      out -- writing it anyway is the contract broken, not a style matter */
   if ((dt->t & VT_CONSTANT) && tcc_state->yasc && !pp_in_c())

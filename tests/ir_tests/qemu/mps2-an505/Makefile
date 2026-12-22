@@ -147,7 +147,7 @@ TCC_FLAGS += -fno-pic -mno-sb-relative-got
 # base PCS (softfp), as it is with the unconfigured default.
 # ubsan: -fsanitize=undefined -fno-sanitize-trap calls its handlers (lib/Makefile has it too).  Not ssp: it seeds the
 # guard with clock_gettime, which this newlib lacks; newlib has __stack_chk_guard/__stack_chk_fail itself
-LIBTCC1_BM_MEMBERS = libtcc1 alloca armeabi armeabi_divmod va_list builtin arm_string arm_mem arm_copystub armv8m_atomic yasc fortify_printf ubsan
+LIBTCC1_BM_MEMBERS = libtcc1 alloca armeabi armeabi_divmod va_list builtin arm_string arm_mem arm_copystub armv8m_atomic yasc fortify_printf ubsan bitint
 LIBTCC1_BM_CC_SUM := $(shell sha256sum "$(CC)" 2>/dev/null | cut -c1-12)
 ifeq ($(strip $(LIBTCC1_BM_CC_SUM)),)
 LIBTCC1_BM_CC_SUM := unknowncc

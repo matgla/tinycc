@@ -976,6 +976,10 @@ the_end:
     t = (t & ~(VT_BTYPE | VT_LONG)) | (VT_DOUBLE | VT_LONG);
 #endif
   type->t = t;
+  if (IS_BITINT_WIDE(t))
+    type->ref = bitint_wide_ref(BITINT_WIDTH(t));
+  else if (IS_BITINT(t))
+    type->ref = NULL;
   if (ad->yhandle)
   {
     if (!(ad->yhandle & (YASC_OWNED | YASC_VIEW)))

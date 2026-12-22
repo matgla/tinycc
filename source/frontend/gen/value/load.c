@@ -808,6 +808,12 @@ void gv_dup(void)
 
   t = vtop->type.t;
 
+  if (IS_BITINT_WIDE(t))
+  {
+    gv_dup_multiword();
+    return;
+  }
+
   /* GCC vector types: vectors are multi-word values that don't fit in a
    * single register; see gv_dup_multiword(). */
   if (t & VT_VECTOR)

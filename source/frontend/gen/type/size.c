@@ -34,6 +34,12 @@
 int compute_aapcs_natural_alignment(const CType *type)
 {
   int bt = type->t & VT_BTYPE;
+  if (IS_BITINT_WIDE(type->t))
+  {
+    int align;
+    type_size(type, &align);
+    return align > 0 ? align : 1;
+  }
   if (bt != VT_STRUCT)
   {
     int align;

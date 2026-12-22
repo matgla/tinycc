@@ -190,7 +190,9 @@ ST_FUNC void vpushi(int v)
    result to int. */
 ST_FUNC void vpushi_of(int t, int64_t v)
 {
-  if (IS_BITINT(t))
+  if (IS_BITINT_WIDE(t))
+    wide_push_int_constant(t, v);
+  else if (IS_BITINT(t))
     vpush64(t, bitint_value((uint64_t)v, t));
   else
     vpushi((int)v);

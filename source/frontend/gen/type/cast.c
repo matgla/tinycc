@@ -79,7 +79,7 @@ void gen_bitint_reduce(void)
   CType orig_type = vtop->type;
   int t = orig_type.t;
   uint64_t mask, sign;
-  if (!IS_BITINT(t) || (vtop->r & VT_LVAL))
+  if (!IS_BITINT(t) || IS_BITINT_WIDE(t) || (vtop->r & VT_LVAL))
     return;
   if (BITINT_WIDTH(t) >= bitint_compute_bits(t))
     return;
@@ -132,7 +132,7 @@ static void gen_bitint_convert(int src)
 {
   int t = vtop->type.t;
   /* a type that fills its container: the container's bits are its value */
-  if (!IS_BITINT(t) || BITINT_WIDTH(t) >= bitint_container_bits(t))
+  if (!IS_BITINT(t) || IS_BITINT_WIDE(t) || BITINT_WIDTH(t) >= bitint_container_bits(t))
     return;
   if ((vtop->r & VT_LVAL) && !bitint_values_fit(src, t) && !(nocode_wanted & DATA_ONLY_WANTED))
     gv(RC_TYPE(t));
@@ -537,6 +537,12 @@ void gen_cast(CType *type)
 
   if (type->t & VT_RODATA_REL)
     rodata_rel_store_error();
+
+  if (IS_BITINT_WIDE(vtop->type.t) || IS_BITINT_WIDE(type->t))
+  {
+    wide_bitint_cast(type);
+    return;
+  }
 
   if (is_transparent_union_type(type))
   {

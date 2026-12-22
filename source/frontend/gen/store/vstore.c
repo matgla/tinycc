@@ -1024,7 +1024,18 @@ static __attribute__((noinline)) void vstore_value_1(void)
   sbt = vtop->type.t & VT_BTYPE;
   dbt = ft & VT_BTYPE;
 
+  if (IS_BITINT_WIDE(vtop->type.t))
+    wide_bitint_materialize();
   verify_assign_cast(&vtop[-1].type);
+  if (IS_BITINT_WIDE(vtop->type.t) || IS_BITINT_WIDE(vtop[-1].type.t))
+  {
+    /* A wide conversion changes the value category (scalar <-> aggregate).
+     * Do it before selecting the store path; sbt/dbt were captured above. */
+    gen_cast(&vtop[-1].type);
+    ft = vtop[-1].type.t;
+    sbt = vtop->type.t & VT_BTYPE;
+    dbt = ft & VT_BTYPE;
+  }
 
   /* If destination is complex but source is not, cast source to complex first
    * so the complex store path below handles both components (real + imag). */

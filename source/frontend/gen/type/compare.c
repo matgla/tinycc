@@ -830,7 +830,7 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
     if (op == CMP_OP)
       type.t = VT_SIZE_T;
   }
-  else if (bt1 == VT_STRUCT || bt2 == VT_STRUCT)
+  else if ((bt1 == VT_STRUCT || bt2 == VT_STRUCT) && !IS_BITINT_WIDE(t1) && !IS_BITINT_WIDE(t2))
   {
     if (op != '?' || !compare_types(type1, type2, 1))
       ret = 0;
@@ -904,6 +904,8 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
     /* integer operations */
     type.t = combine_std_integer_type(t1, t2);
   }
+  if (IS_BITINT_WIDE(type.t))
+    type.ref = bitint_wide_ref(BITINT_WIDTH(type.t));
   if (dest)
     *dest = type;
   return ret;

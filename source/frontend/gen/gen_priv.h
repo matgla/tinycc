@@ -1245,6 +1245,14 @@ void gen_cast(CType *type);
 void gen_cast_s(int t);
 void gen_bitint_reduce(void);
 
+/* --- multi-word _BitInt --- */
+CType bitint_type_c(int n, int uns);
+Sym *bitint_wide_ref(int n);
+void wide_push_int_constant(int t, int64_t v);
+void wide_bitint_materialize(void);
+void wide_bitint_cast(CType *type);
+int wide_bitint_binary(int op);
+
 /* --- type/compare.c --- */
 int combine_types(CType *dest, SValue *op1, SValue *op2, int op);
 int compare_types(CType *type1, CType *type2, int unqualified);

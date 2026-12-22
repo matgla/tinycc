@@ -2637,7 +2637,7 @@ TEST_FILES = [
     ("bug_half_float_types.c", 0),          # half-float-storage-types.md
     ("bug_bf16_type.c", 0),                 # bf16-type.md
     ("bug_bitint_up_to_64.c", 0),           # bitint-up-to-64.md
-    ("bug_bitint_wide.c", 0),               # bitint-wider-than-64.md
+    ("bug_bitint_wide.c", 0),               # wide _BitInt regression
     ("999_bitint_up_to_64_ops.c", 0),
     ("1000_bitint_narrow_conversion.c", 0),
     ("1000_pca_sret_copy_jump_target.c", 0), # pca-sret-copy-at-jump-target.md
@@ -3359,7 +3359,6 @@ _MATRIX_PARAMS, _MATRIX_IDS = _generate_matrix_params(TEST_FILES)
 # Features that are not written yet, each with its open report.  strict: the test
 # fails once the feature works, so the mark goes with the report.
 _UNWRITTEN = {
-    "bug_bitint_wide.c": "docs/bugs/bitint-wider-than-64.md",
     # A dict restricts the xfail to the listed opt levels (the rest pass).
     "1075_mul_add_fuse_deref_const.c": {
         "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",

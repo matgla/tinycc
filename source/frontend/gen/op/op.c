@@ -1002,6 +1002,12 @@ redo:
   bt1 = t1 & VT_BTYPE;
   bt2 = t2 & VT_BTYPE;
 
+  if (IS_BITINT_WIDE(t1) || IS_BITINT_WIDE(t2))
+  {
+    if (wide_bitint_binary(op))
+      return;
+  }
+
   /* Complex integer == and != : decompose into per-component comparisons
    * before the usual arithmetic conversions.  We do this early because the
    * runtime cast from a narrow complex type (_Complex char/short) to a wider

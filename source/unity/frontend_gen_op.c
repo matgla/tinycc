@@ -28,3 +28,5 @@
 #include "../frontend/gen/op/vector.c"
 #undef VEC_EMIT_RANGE_MAX
 #undef VEC_RECIPE_MAX
+#include "../frontend/gen/op/wide_bitint.c"
+#undef WIDE_MAX_LIMBS

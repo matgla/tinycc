@@ -259,13 +259,47 @@ tok_next:
   case TOK_CUBITINT:
   {
     /* a wb / uwb literal: the smallest bit-precise integer that holds the
-       value (C23 6.4.4.1p5).  Wider than this compiler has: docs/bugs/
-       bitint-wider-than-64.md. */
-    int n = bitint_literal_width(tokc.i, tok == TOK_CUBITINT);
+       value (C23 6.4.4.1p5).  Wide literals carry all four limbs in tokc. */
+    int uns = tok == TOK_CUBITINT;
+    int n, bits = 0;
+    uint32_t limbs[4] = {0, 0, 0, 0};
+    if (!pp_expr)
+    {
+      memcpy(limbs, &tokc.cplx, sizeof limbs);
+      for (int i = 3; i >= 0; i--)
+      {
+        uint32_t x = limbs[i];
+        if (x)
+        {
+          bits = i * 32;
+          while (x)
+          {
+            bits++;
+            x >>= 1;
+          }
+          break;
+        }
+      }
+      n = bits ? bits + (uns ? 0 : 1) : (uns ? 1 : 2);
+    }
+    else
+      n = bitint_literal_width(tokc.i, uns);
     if (n > TCC_BITINT_MAXWIDTH)
       tcc_error("_BitInt wider than %d", TCC_BITINT_MAXWIDTH);
-    type.t = bitint_type(n, tok == TOK_CUBITINT);
-    vsetc(&type, VT_CONST, &tokc);
+    type = bitint_type_c(n, uns);
+    if (n > 64)
+    {
+      int align, size = type_size(&type, &align);
+      int data_size = NOSTATIC_WANTED ? 0 : size;
+      init_params p = {rodata_section};
+      unsigned long offset = section_add(p.sec, data_size, align);
+      if (data_size)
+        memcpy(p.sec->data + offset, limbs, size);
+      vpush_ref(&type, p.sec, offset, data_size);
+      vtop->r |= VT_LVAL;
+    }
+    else
+      vsetc(&type, VT_CONST, &tokc);
     next();
     break;
   }

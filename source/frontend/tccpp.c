@@ -3007,12 +3007,14 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
 #endif
     nb_words = 2;
     break;
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+    nb_words = 5; /* token plus four 32-bit limbs */
+    break;
   case TOK_CDOUBLE:
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
-  case TOK_CBITINT:
-  case TOK_CUBITINT:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -3078,12 +3080,19 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
     len += str_words;
   }
   break;
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+  {
+    uint32_t words[4];
+    memcpy(words, &cv->cplx, sizeof words);
+    for (int i = 0; i < 4; i++)
+      str[len++] = words[i];
+    break;
+  }
   case TOK_CDOUBLE:
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
-  case TOK_CBITINT:
-  case TOK_CUBITINT:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -3212,12 +3221,19 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
     cv->str.data = (char *)p;
     p += (cv->str.size + sizeof(int) - 1) / sizeof(int);
     break;
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+  {
+    uint32_t words[4];
+    for (int i = 0; i < 4; i++)
+      words[i] = *p++;
+    memcpy(&cv->cplx, words, sizeof words);
+    break;
+  }
   case TOK_CDOUBLE:
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
-  case TOK_CBITINT:
-  case TOK_CUBITINT:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -6426,6 +6442,8 @@ static void parse_number(const char *p)
   {
     unsigned long long n, n1;
     int lcount, ucount, bcount, wb_uns, ov = 0;
+    int wide_ov = 0, wide_bits = 0, wide_needs = 0;
+    uint32_t wide[4] = {0, 0, 0, 0};
     const char *p1;
 
     /* integer number */
@@ -6456,6 +6474,19 @@ static void parse_number(const char *p)
       /* detect overflow */
       if (n1 >= 0x1000000000000000ULL && n / b != n1)
         ov = 1;
+      /* Keep a second, 128-bit accumulation for wb literals.  The suffix is
+       * not known until after the digits, so do this for every integer. */
+      {
+        uint64_t carry = (uint32_t)t;
+        for (int i = 0; i < 4; i++)
+        {
+          uint64_t x = (uint64_t)wide[i] * b + carry;
+          wide[i] = (uint32_t)x;
+          carry = x >> 32;
+        }
+        if (carry)
+          wide_ov = 1;
+      }
     }
 
     /* Determine the characteristics (unsigned and/or 64bit) the type of
@@ -6539,11 +6570,28 @@ static void parse_number(const char *p)
         ucount = 1;
     }
 
-    if (ov)
+    if (bcount)
+    {
+      for (int i = 3; i >= 0; i--)
+      {
+        uint32_t x = wide[i];
+        if (x)
+        {
+          wide_bits = i * 32;
+          while (x)
+          {
+            wide_bits++;
+            x >>= 1;
+          }
+          break;
+        }
+      }
+      wide_needs = wide_bits + (wb_uns ? 0 : 1);
+      if (wide_ov || wide_needs > TCC_BITINT_MAXWIDTH)
+        NUM_ERROR("bit-precise integer constant wider than %d", TCC_BITINT_MAXWIDTH);
+    }
+    if (ov && !bcount)
       tcc_warning("integer constant overflow");
-
-    if (bcount && ov)
-      NUM_ERROR("bit-precise integer constant wider than %d", TCC_BITINT_MAXWIDTH);
 
     if (pp_expr)
     {
@@ -6572,6 +6620,11 @@ static void parse_number(const char *p)
         ++tok; /* TOK_CU... */
     }
     tokc.i = n;
+    if (bcount && !pp_expr)
+    {
+      tokc.i = (uint64_t)wide[0] | ((uint64_t)wide[1] << 32);
+      memcpy(tokc.cplx, wide, sizeof wide);
+    }
 
     /* GNU imaginary suffix: i, I, j, J on integer constants */
     t = toup(ch);

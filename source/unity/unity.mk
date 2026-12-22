@@ -124,7 +124,8 @@ UNITY_MEMBERS_frontend_gen_op = \
 	source/frontend/gen/op/int.c \
 	source/frontend/gen/op/op.c \
 	source/frontend/gen/op/ubsan.c \
-	source/frontend/gen/op/vector.c
+	source/frontend/gen/op/vector.c \
+	source/frontend/gen/op/wide_bitint.c
 UNITY_MEMBERS_frontend_gen_stmt = \
 	source/frontend/gen/stmt/block.c \
 	source/frontend/gen/stmt/cleanup.c \

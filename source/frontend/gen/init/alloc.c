@@ -312,7 +312,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
 
     decl_initializer(p, &arr_type, c, flags, vreg);
   }
-  else if ((type->t & VT_BTYPE) == VT_STRUCT)
+  else if ((type->t & VT_BTYPE) == VT_STRUCT && !IS_BITINT_WIDE(type->t))
   {
     no_oblock = 1;
     if ((flags & DIF_FIRST) || tok == '{')

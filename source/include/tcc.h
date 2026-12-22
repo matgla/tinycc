@@ -3485,10 +3485,15 @@ static inline float tcc_bf16_bits_to_float(uint16_t b)
                                               position field's value 16, which
                                               only a type that is neither a
                                               bit-field nor a struct tag can hold */
-#define IS_BITINT(t) (((t) & (0x3fu << VT_STRUCT_SHIFT | VT_BITFIELD)) == VT_BITINT)
-#define TCC_BITINT_MAXWIDTH 64                 /* wider ones: bitint-wider-than-64.md */
-#define BITINT_BITS(t) (((t) >> (VT_STRUCT_SHIFT + 6)) & 0x3f) /* the width, minus one */
-#define BITINT_WIDTH(t) (BITINT_BITS(t) + 1)  /* N: 1..64 */
+#define VT_BITINT_WIDE (17u << VT_STRUCT_SHIFT) /* multi-word _BitInt: position
+                                                   field 17, width minus 65 in
+                                                   the following six bits */
+#define IS_BITINT_NARROW(t) (((t) & (0x3fu << VT_STRUCT_SHIFT | VT_BITFIELD)) == VT_BITINT)
+#define IS_BITINT_WIDE(t) (((t) & (0x3fu << VT_STRUCT_SHIFT | VT_BITFIELD)) == VT_BITINT_WIDE)
+#define IS_BITINT(t) (IS_BITINT_NARROW(t) || IS_BITINT_WIDE(t))
+#define TCC_BITINT_MAXWIDTH 128                /* multi-word values through 128 bits */
+#define BITINT_BITS(t) (((t) >> (VT_STRUCT_SHIFT + 6)) & 0x3f) /* narrow: N-1; wide: N-65 */
+#define BITINT_WIDTH(t) (IS_BITINT_WIDE(t) ? 65 + BITINT_BITS(t) : BITINT_BITS(t) + 1) /* N: 1..128 */
 #define BITINT_MASK(t) (BITINT_WIDTH(t) >= 64 ? ~(uint64_t)0 : ((uint64_t)1 << BITINT_WIDTH(t)) - 1)
 /* the value bits the container holds: every step of a reduction stays inside
    them, because that is what the IR says a value of this type is.  A type whose
@@ -3517,9 +3522,15 @@ static inline int bitint_compute_bits(int t)
    constants, which are not values of the bit-precise type itself */
 #define BITINT_CONTAINER(t) (((t) & (VT_BTYPE | VT_LONG)) | VT_UNSIGNED)
 
-/* the type of an N-bit bit-precise integer, for N in 1..TCC_BITINT_MAXWIDTH */
+/* the type of an N-bit bit-precise integer, for N in 1..TCC_BITINT_MAXWIDTH.
+   Narrow values keep their scalar container.  Wide values use VT_STRUCT as
+   their memory representation; bitint_type_c() attaches the shared descriptor
+   that gives that representation its size and alignment. */
 static inline int bitint_type(int n, int uns)
 {
+  if (n > 64)
+    return VT_STRUCT | VT_DEFSIGN | (uns ? VT_UNSIGNED : 0) | VT_BITINT_WIDE |
+           ((unsigned)(n - 65) << (VT_STRUCT_SHIFT + 6));
   int bt = n <= 8 ? VT_BYTE : n <= 16 ? VT_SHORT : n <= 32 ? VT_INT : VT_LLONG;
   return bt | VT_DEFSIGN | (uns ? VT_UNSIGNED : 0) | VT_BITINT |
          ((unsigned)(n - 1) << (VT_STRUCT_SHIFT + 6));
@@ -3533,7 +3544,7 @@ static inline int bitfield_bitint_type(const CType *ty)
     int w = sym_facts_get(ty->ref)->bitint_bf_width;
     if (w < 1)
       w = BIT_SIZE(ty->t);
-    if (w >= 1 && w <= TCC_BITINT_MAXWIDTH)
+    if (w >= 1 && w <= 64)
       return bitint_type(w, ty->t & VT_UNSIGNED);
   }
   return 0;
@@ -3544,7 +3555,10 @@ static inline int bitfield_bitint_type(const CType *ty)
    conversion still needs the value in range) */
 static inline uint64_t bitint_value(uint64_t v, int t)
 {
-  uint64_t m = BITINT_MASK(t);
+  uint64_t m;
+  if (IS_BITINT_WIDE(t))
+    return v; /* wide constants carry their limbs in CValue, not in c.i */
+  m = BITINT_MASK(t);
   v &= m;
   if (!(t & VT_UNSIGNED) && BITINT_WIDTH(t) < 64 && (v >> (BITINT_WIDTH(t) - 1)))
     v |= ~m;
