@@ -795,7 +795,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`tcc_ir_collect_tu_static_reads_preopt` and summary Phase 1 miss pointer uses that precede `&g` assignment in instruction order](tu-static-reads-linear-order-misses-backward-use.md) (-O1, -O2, -Os)
 - [disp fusion folds an arithmetic `VAR` definition into a `STORE_INDEXED` through its base operand](disp-fusion-store-into-var-slot.md) (-O1, -O2, -Os)
 - [`p64taut_trace_back` traces through intermediate `VAR`s overwritten by `STORE` or through their address](p64taut-trace-back-ignores-intermediate-var-writes.md) (-O1, -O2, -Os)
-- [Inline-asm `"r"` input materialization (`MACH_OP_SYMBOL`, `MACH_OP_CHAIN_REL`, large stack offset) clobbers another asm input register](asm-input-load-scratch-clobbers-earlier-input.md) (every level)
 - [`c ? a : b` on two VLAs yields the base-pointer slot addresses instead of the arrays](vla-ternary-takes-slot-address.md) (every level)
 - [`ssa:reroll` (`operand_equiv`) ignores `is_unsigned`, `is_lval`, and related operand flags on VREG/STACKOFF operands](reroll-operand-equiv-ignores-vreg-flags.md) (-O2, -Os)
 - [`arm_extract_add_imm_base` ignores barrel shifts on `ADD`, dropping the shift on fused `LOAD_INDEXED`/`STORE_INDEXED`](arm-extract-add-imm-base-ignores-barrel-shift.md) (-O1, -O2, -Os)
