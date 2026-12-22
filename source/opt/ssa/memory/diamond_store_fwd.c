@@ -62,6 +62,27 @@ static int dsf_find_def(TCCIRState *ir, int32_t vr, int before)
   return d;
 }
 
+/* Whether vr is defined anywhere in [from, to).  A definition is a dest
+ * that writes the value, not a use: STORE_INDEXED / STORE_POSTINC dests
+ * are base pointers and a lval STORE dest is a memory address, while a
+ * non-lval STORE dest (e.g. k++ on a parameter) is a definition. */
+static int dsf_vreg_defined_in_range(TCCIRState *ir, int32_t vr, int from, int to)
+{
+  for (int i = from; i < to; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    if (q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC ||
+        q->op == TCCIR_OP_FUNCPARAMVAL || q->op == TCCIR_OP_FUNCPARAMVOID)
+      continue;
+    if (q->op == TCCIR_OP_STORE && tcc_ir_op_get_dest(ir, q).is_lval)
+      continue;
+    if (tcc_ir_op_dest_vreg(ir, q) == vr)
+      return 1;
+  }
+  return 0;
+}
+
 static int dsf_vreg_single_real_def(TCCIRState *ir, int32_t vr)
 {
   int count = 0;
@@ -448,6 +469,14 @@ int ssa_opt_diamond_store_fwd_core(TCCIRState *ir)
 
     int load_idx = dsf_find_merge_load(ir, then_merge, &then_addr);
     if (load_idx < 0)
+      continue;
+
+    /* The index is matched by vreg number only, so a definition of it
+     * anywhere between the diamond's start and the load (k++ after a
+     * store, or before only one arm's store) makes the load read a
+     * different index than the stores wrote. */
+    if (!then_addr.has_imm_index &&
+        dsf_vreg_defined_in_range(ir, then_addr.index_vr, then_start, load_idx))
       continue;
 
     if (tcc_ir_instr_access_is_volatile(ir, &ir->compact_instructions[load_idx]))
