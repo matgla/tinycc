@@ -131,6 +131,10 @@ static int dsf_expr_equal(TCCIRState *ir, IROperand a, int a_use,
   IRQuadCompact *qb = &ir->compact_instructions[b_def];
   if (qa->op != qb->op)
     return 0;
+  /* A barrel shift applies to src2 only, so different shifts are different
+   * expressions and a shifted instruction is not commutative. */
+  if (tcc_ir_barrel_shift_at(ir, qa) != tcc_ir_barrel_shift_at(ir, qb))
+    return 0;
 
   int commutative;
   switch (qa->op) {
@@ -153,6 +157,8 @@ static int dsf_expr_equal(TCCIRState *ir, IROperand a, int a_use,
   default:
     return 0;
   }
+  if (tcc_ir_barrel_shift_at(ir, qa) != 0)
+    commutative = 0;
 
   IROperand a1 = tcc_ir_op_get_src1(ir, qa), a2 = tcc_ir_op_get_src2(ir, qa);
   IROperand b1 = tcc_ir_op_get_src1(ir, qb), b2 = tcc_ir_op_get_src2(ir, qb);
