@@ -1014,6 +1014,45 @@ redo:
     return;
   }
 
+  /* An integer _Complex operand with a floating operand (scalar or
+   * _Complex): the usual arithmetic conversions make the result a floating
+   * _Complex, so convert the integer operand to the _Complex of the floating
+   * operand's element type first.  The branches below take a floating base
+   * type from one operand and would otherwise read the integer operand's
+   * parts at the wrong size (and, for '/', cast the scalar to the integer
+   * element type).  For '+'/'-' gen_complex_float_arith already reads a
+   * runtime integer operand at the floating element offset, so it is
+   * correct when the two element sizes coincide (_Complex int + float,
+   * _Complex long long + double) and needs no conversion there. */
+  if ((op == '+' || op == '-' || op == '*' || op == '/') &&
+      (((t1 & VT_COMPLEX) && !is_float(bt1) && is_float(bt2)) ||
+       ((t2 & VT_COMPLEX) && !is_float(bt2) && is_float(bt1))))
+  {
+    int wide = is_float(bt1) ? bt1 : bt2;
+    if ((op == '+' || op == '-') &&
+        btype_size(is_float(bt1) ? bt2 : bt1) == CPLX_FP_ELEM_SIZE(wide))
+      goto complex_int_float_done;
+    for (int k = -1; k <= 0; k++)
+    {
+      if ((vtop[k].type.t & VT_COMPLEX) && !is_float(vtop[k].type.t & VT_BTYPE))
+      {
+        CType ct;
+        ct.t = wide | VT_COMPLEX;
+        ct.ref = NULL;
+        if (k)
+          vswap();
+        gen_cast(&ct);
+        if (k)
+          vswap();
+      }
+    }
+    t1 = vtop[-1].type.t;
+    t2 = vtop[0].type.t;
+    bt1 = t1 & VT_BTYPE;
+    bt2 = t2 & VT_BTYPE;
+  complex_int_float_done:;
+  }
+
   /* Operands of different float element sizes with a _Complex among them
    * (float + double, double + long double): convert a narrower complex
    * operand to the wider element first.  The component code below takes one

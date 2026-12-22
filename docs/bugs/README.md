@@ -58,7 +58,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [licm_global_load places a store through a pointer loaded from a global table into the table and hoists the written global](licm-global-load-confines-loaded-pointer-to-table.md) (-O1 up)
 - [lhd_drop_repeated_guards drops the second of two equal guards although an asm goto label enters between them](lhd-guard-drop-asm-goto-entry.md) (-O1 up)
 - [ssa:loop_unroll (try_eliminate_loop) deletes a user `x = i` that stands right before `i = i + 1`](loop-elim-deletes-copy-of-iv.md) (-O2, -Os)
-- [_Complex int combined with a float/double operand is not converted to the floating complex type](complex-int-with-floating-operand-not-converted.md) (every level)
 - [__builtin_{add,sub,mul}_overflow on 64-bit operands reads an operand after storing through a result pointer that aliases it](ovf-64bit-operand-reread-after-store-through-result.md) (every level)
 - [__builtin_mul_overflow with a _Bool and a signed operand into unsigned long long misses the negative-product overflow](ovf-bool-operand-unsigned-64bit-product-flag-lost.md) (every level)
 - [Linear scan shares a loop phi's register with its update although an exit block placed above the update reads the old value](loop-phi-coalesce-exit-block-reads-old-value.md) (-O1 up)
