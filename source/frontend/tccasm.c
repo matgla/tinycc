@@ -3232,6 +3232,34 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr, int i
   }
 }
 
+/* An asm output can change any tracked local whose bytes it overlaps. */
+static void asm_forget_const_init_outputs(ASMOperand *operands, int nb_outputs)
+{
+  int i;
+  if (nocode_wanted || unevaluated_operand)
+    return;
+  for (i = 0; i < nb_outputs; ++i)
+  {
+    SValue *ov = operands[i].vt;
+    int dst_off, dst_size;
+    Sym *s;
+    if ((ov->r & (VT_VALMASK | VT_LVAL)) != (VT_LOCAL | VT_LVAL))
+      continue;
+    dst_off = (int)ov->c.i;
+    dst_size = type_size(&ov->type, &(int){0});
+    for (s = local_stack; s; s = s->prev)
+    {
+      SymLocalFacts *f = sym_facts_peek(s);
+      int base;
+      if (!f || !f->const_init_data || !f->const_init_valid || f->const_init_in_progress)
+        continue;
+      base = (int)s->c;
+      if (dst_off + dst_size > base && dst_off < base + f->const_init_size)
+        f->const_init_valid = 0;
+    }
+  }
+}
+
 /* parse the GCC asm() instruction */
 ST_FUNC void asm_instr(void)
 {
@@ -3379,6 +3407,7 @@ ST_FUNC void asm_instr(void)
     }
   }
   skip(')');
+  asm_forget_const_init_outputs(operands, nb_outputs);
   /* NOTE: we do not eat the ';' so that we can restore the current
      token after the assembler parsing */
   if (tok != ';')

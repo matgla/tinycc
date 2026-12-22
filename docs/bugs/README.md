@@ -524,7 +524,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc: a variable named `inout` cannot start a statement or follow `(`](yasc-inout-name-read-as-qualifier.md) (every level)
 - [`long double int`, `long int double`, `_BitInt(32) short` are accepted without a diagnostic](long-double-int-accepted.md) (every level)
 - [A label in a statement expression of an initializer parsed twice (template probe, size pass) gives "duplicate label"](initializer-statement-expr-label-duplicate.md) (every level)
-- [An inline asm output written to a const-init local array leaves its const_init buffer valid](const-init-buffer-survives-asm-output.md) (every level)
 - [Universal character names in identifiers are rejected (`stray \`)](pp-ucn-in-identifier-rejected.md) (every level)
 
 - [Comparing a volatile float with NaN or beyond infinity drops the volatile read](nan-inf-compare-fold-drops-volatile-read.md) (every level)
