@@ -445,6 +445,37 @@ static int operand_prefers_reg_pair(ASMOperand *operands, int i)
   return asm_operand_is_64bit_const(&operands[i]);
 }
 
+/* Emit a VPUSH/VPOP for each contiguous run of callee-saved VFP registers
+ * (s16-s31) in `mask` (bit s = s-register s).  The VSTMDB/VLDMIA encoding
+ * packs one starting register and a count, so a non-contiguous set (s16 and
+ * s31) needs one transfer per run; a single transfer would save the registers
+ * after the first instead of the ones named.  A "d" clobber sets both of its
+ * s halves, so it falls out as one run of two. */
+static void asm_emit_vfp_save(uint32_t mask, int load)
+{
+  uint32_t runs[16];
+  int nruns = 0;
+  int s;
+  for (s = 16; s <= 31; s++)
+  {
+    if (!(mask & (1u << s)))
+      continue;
+    uint32_t run = 0;
+    while (s <= 31 && (mask & (1u << s)))
+    {
+      run |= 1u << s;
+      s++;
+    }
+    s--;
+    runs[nruns++] = run;
+  }
+  /* Push in ascending order; pop in reverse: each VPUSH lands below the
+   * previous one, so the last-pushed run is at the lowest address and the
+   * first VLDMIA must take it. */
+  for (int r = 0; r < nruns; r++)
+    ot_check(load ? th_vpop(runs[nruns - 1 - r], 0) : th_vpush(runs[r], 0));
+}
+
 ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs, int is_output, uint8_t *clobber_regs,
                           int out_reg)
 {
@@ -452,6 +483,17 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
   ASMOperand *op;
   int i, reg;
   uint32_t saved_regset = 0;
+  /* Callee-saved VFP registers (s16-s31) the statement clobbers, bit s =
+   * s-register s.  asm_clobber records them in clobber_regs[16+s] (a "d"
+   * clobber sets both halves).  s0-s15 are caller-saved and need no save.
+   * No save without a VFP unit, as for the 't'/'w' constraints. */
+  uint32_t vfp_saved = 0;
+  if (tcc_target_fp_reg_count() != 0 && !(tcc_state && TCC_FP_ABI_SOFT(tcc_state)))
+  {
+    for (i = 16; i <= 31; i++)
+      if (clobber_regs[16 + i])
+        vfp_saved |= 1u << i;
+  }
 
   // TODO: Check non-E ABI.
   // Note: Technically, r13 (sp) is also callee-saved--but that does not matter
@@ -479,13 +521,18 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
 
   if (!is_output)
   { // prolog
+    /* Save clobbered callee-saved VFP registers first, above the GPR save
+     * below, so the GPR save-slot offsets (measured from the SP at the
+     * bottom of the GPR area) are unchanged. */
+    if (vfp_saved)
+      asm_emit_vfp_save(vfp_saved, 0);
     /* generate reg save code */
     if (saved_regset)
     {
       gen_le16(0xe92d);       /* STMDB SP!, first halfword */
       gen_le16(saved_regset); /* register list second halfword */
     }
-    asm_save_sp_bias = 4 * __builtin_popcount(saved_regset);
+    asm_save_sp_bias = 4 * __builtin_popcount(saved_regset) + 4 * __builtin_popcount(vfp_saved);
 
     /* Sequence the operand loads.  Emitting them in declaration order is wrong
      * as soon as one operand's destination register still holds another
@@ -1081,12 +1128,15 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     }
     scratch_global_exclude &= ~store_regs;
 
-    /* generate reg restore code */
+    /* generate reg restore code: GPRs first (the VFP save sits above the
+     * GPR save area), then the VFP registers, in reverse prolog order. */
     if (saved_regset)
     {
       gen_le16(0xe8bd);       /* LDMIA SP!, first halfword */
       gen_le16(saved_regset); /* register list second halfword */
     }
+    if (vfp_saved)
+      asm_emit_vfp_save(vfp_saved, 1);
     asm_save_sp_bias = 0;
   }
 }

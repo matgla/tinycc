@@ -2828,6 +2828,7 @@ TEST_FILES = [
     ("1100_complex_select_stores.c", 0),
     ("1101_builtin_return_result_registers.c", 0),
     ("1102_builtin_apply_stack_args.c", 0),
+    ("1103_asm_vfp_clobber_preserved.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3498,6 +3499,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1056_switch_and_asm_goto_fixes.c", 0),
     ("1057_licm_field_ptr_scaled_load.c", 0),
     ("1092_complex_float_div_hard_divisor_in_r0.c", 0),
+    ("1103_asm_vfp_clobber_preserved.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

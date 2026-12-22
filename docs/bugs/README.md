@@ -544,7 +544,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A nested function's write to a const-init local array or vector leaves its const_init buffer valid](const-init-buffer-survives-nested-function-write.md) (-O0 (arrays), -O0 and -O1 (vectors))
 - [An inline asm output written to a const-init local array leaves its const_init buffer valid](const-init-buffer-survives-asm-output.md) (every level)
 - [Universal character names in identifiers are rejected (`stray \`)](pp-ucn-in-identifier-rejected.md) (every level)
-- [Inline asm: a VFP clobber is recorded as a core register; s16-s31 are not saved and s0-s15 starve the operands](asm-vfp-clobber-recorded-as-core-register.md) (every level)
 
 - [Comparing a volatile float with NaN or beyond infinity drops the volatile read](nan-inf-compare-fold-drops-volatile-read.md) (every level)
 - [A linker script with more than 32 output sections interleaves the inputs of the 32nd and later ones](linker-script-output-sections-past-32-interleaved.md) (every level (link step, ELF output))
