@@ -2831,6 +2831,7 @@ TEST_FILES = [
     ("1103_asm_vfp_clobber_preserved.c", 0),
     ("1104_atomic_aggregate_result.c", 0),
     ("1105_call_constant_address.c", 0),
+    ("1106_complex_div_pointer_operand.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3502,6 +3503,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1057_licm_field_ptr_scaled_load.c", 0),
     ("1092_complex_float_div_hard_divisor_in_r0.c", 0),
     ("1103_asm_vfp_clobber_preserved.c", 0),
+    ("1106_complex_div_pointer_operand.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

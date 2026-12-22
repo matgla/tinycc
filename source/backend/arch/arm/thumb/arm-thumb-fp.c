@@ -1084,6 +1084,140 @@ static void thumb_process_complex_mul_mop(MachineOperand src1, MachineOperand sr
   complex_pair_writeback(&d_real, R0, &d_imag, R1);
 }
 
+/* A complex-division source whose needs_deref names a pointer to the value,
+ * not the value itself: a register or spill slot holding the pointer.  Splitting
+ * such an operand with mach_make_lo/hi_half or mach_make_complex_imag is wrong:
+ * for a register it assumes a value pair (r1 is -1, hence the ICE), and for a
+ * stored pointer it steps the pointer's own storage instead of the deref
+ * offset -- the imaginary half comes out as the real half (double) or garbage
+ * (float).  Every other kind with needs_deref names the memory directly
+ * (PARAM_STACK / CHAIN_REL, SYMBOL and FRAME_ADDR of a variable, an immediate
+ * address), so stepping the offset by the component size is right there. */
+static bool thumb_complex_div_deref_pointer(const MachineOperand *op)
+{
+  return op->needs_deref && (op->kind == MACH_OP_REG || op->kind == MACH_OP_SPILL || op->kind == MACH_OP_IMM);
+}
+
+/* Exclusion mask for resolving a deref'd complex component: the load target
+ * registers plus every register holding either source (a value pair, or the
+ * pointer register itself). */
+static uint32_t thumb_complex_div_src_excl(const MachineOperand *src1, const MachineOperand *src2,
+                                           uint32_t base_excl)
+{
+  uint32_t excl = base_excl;
+  const MachineOperand *srcs[2] = { src1, src2 };
+  for (int i = 0; i < 2; i++)
+  {
+    const MachineOperand *op = srcs[i];
+    if (op->kind == MACH_OP_REG)
+    {
+      if (thumb_is_hw_reg(op->u.reg.r0))
+        excl |= 1u << (uint32_t)op->u.reg.r0;
+      if (!op->needs_deref && op->is_64bit && thumb_is_hw_reg(op->u.reg.r1))
+        excl |= 1u << (uint32_t)op->u.reg.r1;
+    }
+  }
+  return excl;
+}
+
+/* Resolve one component (real at offset 0, imaginary at +4 for float / +8 for
+ * double) of a deref'd complex source into scratch registers, holding the
+ * component as a clean MACH_OP_REG operand (a pair for double) with
+ * needs_deref=false.  The address is materialised into a register outside the
+ * load targets first, so both words are read from [address + component
+ * offset] and the pointer register itself is never clobbered by the loads.
+ * The caller must release the mctx after using the returned operand (and
+ * before any SP change or call). */
+static MachineOperand thumb_complex_div_resolve_component(MachineCodegenContext *mctx,
+                                                          const MachineOperand *src, int is_double,
+                                                          int is_imag, uint32_t excl)
+{
+  const int comp_off = is_imag ? (is_double ? 8 : 4) : 0;
+  MachineOperand addr = *src;
+  addr.needs_deref = false;
+  addr.is_64bit = false;
+  addr.is_complex = false;
+  addr.btype = IROP_BTYPE_INT32;
+  /* The address scratch lives in its own mctx and is released once both
+   * words are loaded: holding it across components would exhaust the
+   * register file (and the per-instruction scratch limit) when both sources
+   * are deref'd doubles.  The value scratches stay in mctx. */
+  MachineCodegenContext base_mctx;
+  memset(&base_mctx, 0, sizeof(base_mctx));
+  int base;
+  if (addr.kind == MACH_OP_REG)
+  {
+    /* mach_ensure_in_reg would return the pointer register itself, but the
+     * caller's load into R0/R1 overwrites it before the next component is
+     * resolved.  Copy the address into a scratch first. */
+    base = mach_alloc_scratch(&base_mctx, excl);
+    ot_check_mov_reg((uint32_t)base, (uint32_t)addr.u.reg.r0, flags_safe(), THUMB_SHIFT_DEFAULT,
+                     ENFORCE_ENCODING_NONE, false);
+  }
+  else
+    base = mach_ensure_in_reg(&base_mctx, &addr, excl);
+  if (thumb_is_hw_reg(base))
+    excl |= 1u << (uint32_t)base;
+  int lo = mach_alloc_scratch(mctx, excl);
+  excl |= 1u << (uint32_t)lo;
+  load_from_base(lo, PREG_REG_NONE, IROP_BTYPE_INT32, 0, comp_off, 0, (uint32_t)base);
+  if (is_double)
+  {
+    int hi = mach_alloc_scratch(mctx, excl);
+    load_from_base(hi, PREG_REG_NONE, IROP_BTYPE_INT32, 0, comp_off + 4, 0, (uint32_t)base);
+    mach_release_all(&base_mctx);
+    MachineOperand result = {0};
+    result.kind = MACH_OP_REG;
+    result.btype = src->btype;
+    result.is_64bit = true;
+    result.is_complex = false;
+    result.needs_deref = false;
+    result.u.reg.r0 = lo;
+    result.u.reg.r1 = hi;
+    return result;
+  }
+  mach_release_all(&base_mctx);
+  MachineOperand result = {0};
+  result.kind = MACH_OP_REG;
+  result.btype = src->btype;
+  result.is_64bit = false;
+  result.is_complex = false;
+  result.needs_deref = false;
+  result.u.reg.r0 = lo;
+  result.u.reg.r1 = -1;
+  return result;
+}
+
+/* Split a non-deref'd complex source into one component. */
+static MachineOperand thumb_complex_div_split(const MachineOperand *src, int is_double, int is_imag)
+{
+  if (is_double)
+    return is_imag ? mach_make_complex_imag(src) : mach_make_complex_real(src);
+  return is_imag ? mach_make_hi_half(src) : mach_make_lo_half(src);
+}
+
+/* Resolve both components of a deref'd complex source into scratches owned by
+ * mctx.  Both must be resolved before either is loaded into R0/R1: such a
+ * load overwrites the pointer register the other component (or the other
+ * source) still needs.  *excl accumulates every register handed out, so a
+ * later resolve cannot reuse (and save over) a register an earlier resolved
+ * component still holds -- the allocator deliberately reuses saved scratches. */
+static void thumb_complex_div_resolve_source(MachineCodegenContext *mctx, const MachineOperand *src,
+                                             int is_double, uint32_t *excl, MachineOperand *real_out,
+                                             MachineOperand *imag_out)
+{
+  *real_out = thumb_complex_div_resolve_component(mctx, src, is_double, 0, *excl);
+  if (thumb_is_hw_reg(real_out->u.reg.r0))
+    *excl |= 1u << (uint32_t)real_out->u.reg.r0;
+  if (is_double && thumb_is_hw_reg(real_out->u.reg.r1))
+    *excl |= 1u << (uint32_t)real_out->u.reg.r1;
+  *imag_out = thumb_complex_div_resolve_component(mctx, src, is_double, 1, *excl);
+  if (thumb_is_hw_reg(imag_out->u.reg.r0))
+    *excl |= 1u << (uint32_t)imag_out->u.reg.r0;
+  if (is_double && thumb_is_hw_reg(imag_out->u.reg.r1))
+    *excl |= 1u << (uint32_t)imag_out->u.reg.r1;
+}
+
 /* Process complex float division via MachineOperands.
  * Calls __divsc3 from libgcc for numerically robust division.
  *
@@ -1103,10 +1237,8 @@ static void thumb_process_complex_mul_mop(MachineOperand src1, MachineOperand sr
  */
 static void thumb_process_complex_div_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest)
 {
-  MachineOperand s1_real = mach_make_lo_half(&src1);
-  MachineOperand s1_imag = mach_make_hi_half(&src1);
-  MachineOperand s2_real = mach_make_lo_half(&src2);
-  MachineOperand s2_imag = mach_make_hi_half(&src2);
+  const MachineOperand *div_srcs[4] = { &src1, &src1, &src2, &src2 };
+  const int div_is_imag[4] = { 0, 1, 0, 1 };
 
   /* In PIC mode, save {r9, r12} BEFORE allocating the call frame so that
    * SP-relative offsets within the 16-byte area remain correct when
@@ -1121,25 +1253,49 @@ static void thumb_process_complex_div_mop(MachineOperand src1, MachineOperand sr
    * held in R0 itself must be stored BEFORE R0 becomes the staging
    * register: a divisor that is the result of a previous complex division
    * comes back in r0:r1, and loading the dividend's halves into R0 would
-   * overwrite its real part before it is stored. */
-  const MachineOperand div_words[4] = { s1_real, s1_imag, s2_real, s2_imag };
+   * overwrite its real part before it is stored.  Deref'd sources are
+   * resolved into scratches first (both components, both sources), before
+   * any staging load can clobber a pointer register. */
+  const uint32_t div_excl = thumb_complex_div_src_excl(&src1, &src2, (1u << R0) | (1u << R1));
+  const MachineOperand *div_sources[2] = { &src1, &src2 };
+  MachineOperand div_resolved[2][2]; /* [source][imag] */
+  bool div_has_resolved[2] = { false, false };
+  for (int s = 0; s < 2; s++)
+    div_has_resolved[s] = thumb_complex_div_deref_pointer(div_sources[s]);
   bool div_staged[4] = { false, false, false, false };
   for (int i = 0; i < 4; i++)
   {
-    const MachineOperand *op = &div_words[i];
-    if (op->kind == MACH_OP_REG && !op->needs_deref && op->u.reg.r0 == R0)
+    if (div_has_resolved[i / 2])
+      continue;
+    MachineOperand op = thumb_complex_div_split(div_srcs[i], 0, div_is_imag[i]);
+    if (op.kind == MACH_OP_REG && !op.needs_deref && op.u.reg.r0 == R0)
     {
       ot_check_str_imm(R0, R_SP, i * 4, 6, ENFORCE_ENCODING_NONE);
       div_staged[i] = true;
     }
   }
+  /* Resolve deref'd sources into scratches before any staging load can
+   * clobber a pointer register.  Scratch pushes depress SP, so the staging
+   * stores below are bias-corrected until the scratches are released. */
+  MachineCodegenContext div_mctx;
+  memset(&div_mctx, 0, sizeof(div_mctx));
+  uint32_t div_resolve_excl = div_excl;
+  for (int s = 0; s < 2; s++)
+  {
+    if (div_has_resolved[s])
+      thumb_complex_div_resolve_source(&div_mctx, div_sources[s], 0, &div_resolve_excl, &div_resolved[s][0],
+                                       &div_resolved[s][1]);
+  }
   for (int i = 0; i < 4; i++)
   {
     if (div_staged[i])
       continue;
-    fp_mop_load_arg(R0, &div_words[i]);
-    ot_check_str_imm(R0, R_SP, i * 4, 6, ENFORCE_ENCODING_NONE);
+    MachineOperand op = div_has_resolved[i / 2] ? div_resolved[i / 2][div_is_imag[i]]
+                                                : thumb_complex_div_split(div_srcs[i], 0, div_is_imag[i]);
+    fp_mop_load_arg(R0, &op);
+    ot_check_str_imm(R0, R_SP, i * 4 + scratch_push_sp_bias(), 6, ENFORCE_ENCODING_NONE);
   }
+  mach_release_all(&div_mctx);
 
   /* Rearrange stack for __divsc3 call:
    * Need [sp+0] = b_imag, [sp+8..15] = result buffer.
@@ -1198,10 +1354,6 @@ static void thumb_process_complex_div_mop(MachineOperand src1, MachineOperand sr
  */
 static void thumb_process_complex_div_double_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest)
 {
-  MachineOperand s1_real = mach_make_complex_real(&src1);
-  MachineOperand s1_imag = mach_make_complex_imag(&src1);
-  MachineOperand s2_real = mach_make_complex_real(&src2);
-  MachineOperand s2_imag = mach_make_complex_imag(&src2);
   MachineOperand d_real = mach_make_complex_real(&dest);
   MachineOperand d_imag = mach_make_complex_imag(&dest);
 
@@ -1214,19 +1366,47 @@ static void thumb_process_complex_div_double_mop(MachineOperand src1, MachineOpe
   /* Allocate 40 bytes (8-byte aligned). */
   ot_check(th_sub_imm(R_SP, R_SP, 40, flags_safe(), ENFORCE_ENCODING_NONE));
 
-  /* Set up __divdc3 stack args (must be at lowest sp offsets). */
-  /* [sp+16] = b_im (src2 imag). */
-  fp_mop_load_double_arg(R0, R1, &s2_imag);
-  fp_mop_save_double_to_sp(16);
-  /* [sp+8] = b_re (src2 real). */
-  fp_mop_load_double_arg(R0, R1, &s2_real);
-  fp_mop_save_double_to_sp(8);
-  /* [sp+0] = a_im (src1 imag). */
-  fp_mop_load_double_arg(R0, R1, &s1_imag);
-  fp_mop_save_double_to_sp(0);
-
-  /* R2:R3 = a_re (src1 real) — first double arg in even register pair. */
-  fp_mop_load_double_arg(R2, R3, &s1_real);
+  /* Set up __divdc3 stack args (must be at lowest sp offsets), in the order
+   * b_im, b_re, a_im, then a_re into R2:R3.  Deref'd sources are resolved
+   * into scratches first (both components, both sources), before any staging
+   * load can clobber a pointer register: the imaginary half of a register
+   * pointer would otherwise be read at +0. */
+  const MachineOperand *div_srcs[4] = { &src2, &src2, &src1, &src1 };
+  const int div_is_imag[4] = { 1, 0, 1, 0 };
+  const int div_sp_off[4] = { 16, 8, 0, -1 }; /* -1: load into R2:R3 */
+  const uint32_t div_excl = thumb_complex_div_src_excl(&src1, &src2,
+                                                       (1u << R0) | (1u << R1) | (1u << R2) | (1u << R3));
+  const MachineOperand *div_sources[2] = { &src1, &src2 };
+  MachineOperand div_resolved[2][2]; /* [source][imag] */
+  bool div_has_resolved[2] = { false, false };
+  MachineCodegenContext div_mctx;
+  memset(&div_mctx, 0, sizeof(div_mctx));
+  uint32_t div_resolve_excl = div_excl;
+  for (int s = 0; s < 2; s++)
+  {
+    if (thumb_complex_div_deref_pointer(div_sources[s]))
+    {
+      thumb_complex_div_resolve_source(&div_mctx, div_sources[s], 1, &div_resolve_excl, &div_resolved[s][0],
+                                       &div_resolved[s][1]);
+      div_has_resolved[s] = true;
+    }
+  }
+  for (int i = 0; i < 4; i++)
+  {
+    const int s = div_srcs[i] == &src1 ? 0 : 1;
+    MachineOperand part = div_has_resolved[s] ? div_resolved[s][div_is_imag[i]]
+                                              : thumb_complex_div_split(div_srcs[i], 1, div_is_imag[i]);
+    if (div_sp_off[i] >= 0)
+    {
+      fp_mop_load_double_arg(R0, R1, &part);
+      /* Scratch pushes from the resolve depress SP; bias the store until
+       * the scratches are released below. */
+      fp_mop_save_double_to_sp(div_sp_off[i] + scratch_push_sp_bias());
+    }
+    else
+      fp_mop_load_double_arg(R2, R3, &part); /* R2:R3 = a_re */
+  }
+  mach_release_all(&div_mctx);
 
   /* R0 = pointer to result buffer at [sp+24]. */
   ot_check(th_add_imm(R0, R_SP, 24, flags_safe(), ENFORCE_ENCODING_NONE));
@@ -1275,12 +1455,13 @@ static void thumb_complex_div_hard_store_part(const MachineOperand *part, int of
   if (is_double)
   {
     fp_mop_load_double_arg(R0, R1, part);
-    fp_mop_save_double_to_sp(off);
+    /* Scratch pushes from a deref resolve depress SP (see the soft paths). */
+    fp_mop_save_double_to_sp(off + scratch_push_sp_bias());
   }
   else
   {
     fp_mop_load_arg(R0, part);
-    ot_check_str_imm(R0, R_SP, off, 6, ENFORCE_ENCODING_NONE);
+    ot_check_str_imm(R0, R_SP, off + scratch_push_sp_bias(), 6, ENFORCE_ENCODING_NONE);
   }
 }
 
@@ -1295,28 +1476,21 @@ static void thumb_complex_div_hard_store_part(const MachineOperand *part, int of
 static void thumb_process_complex_div_hard_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest,
                                                int is_double)
 {
-  MachineOperand parts[4];
   MachineOperand d_real, d_imag;
   if (is_double)
   {
-    parts[0] = mach_make_complex_real(&src1);
-    parts[1] = mach_make_complex_imag(&src1);
-    parts[2] = mach_make_complex_real(&src2);
-    parts[3] = mach_make_complex_imag(&src2);
     d_real = mach_make_complex_real(&dest);
     d_imag = mach_make_complex_imag(&dest);
   }
   else
   {
-    parts[0] = mach_make_lo_half(&src1);
-    parts[1] = mach_make_hi_half(&src1);
-    parts[2] = mach_make_lo_half(&src2);
-    parts[3] = mach_make_hi_half(&src2);
     d_real = mach_make_lo_half(&dest);
     d_imag = mach_make_hi_half(&dest);
   }
   const int res_sz = is_double ? 16 : 8;
   const int word_sz = is_double ? 8 : 4;
+  const MachineOperand *part_srcs[4] = { &src1, &src1, &src2, &src2 };
+  const int part_is_imag[4] = { 0, 1, 0, 1 };
 
   /* When a part lives in R0/R1 (e.g. the divisor, the result of a previous
    * complex division returned in r0:r1), stage all four parts to the stack
@@ -1324,14 +1498,20 @@ static void thumb_process_complex_div_hard_mop(MachineOperand src1, MachineOpera
    * through R0/R1 would destroy it before it is read.  R0-resident parts are
    * stored before any load through R0 (a float word in R0 is stored
    * directly), R1-resident parts next, the rest last.  With no R0/R1-resident
-   * part the direct loop below is safe, so keep it. */
+   * part the direct loop below is safe, so keep it.  Deref'd sources are not
+   * split here; they are resolved into scratches at their load site, so
+   * they never count as R0/R1-resident. */
   bool need_stage = false;
   for (int i = 0; i < 4; i++)
   {
-    if (thumb_complex_div_hard_part_in_r0_r1(&parts[i]))
+    if (thumb_complex_div_deref_pointer(part_srcs[i]))
+      continue;
+    MachineOperand part = thumb_complex_div_split(part_srcs[i], is_double, part_is_imag[i]);
+    if (thumb_complex_div_hard_part_in_r0_r1(&part))
       need_stage = true;
   }
   const int stage_sz = need_stage ? 4 * word_sz : 0;
+  const uint32_t part_excl = thumb_complex_div_src_excl(&src1, &src2, (1u << R0) | (1u << R1));
 
   if (text_and_data_separation)
     ot_check(th_push((uint16_t)((1 << R9) | (1 << R12))));
@@ -1340,25 +1520,63 @@ static void thumb_process_complex_div_hard_mop(MachineOperand src1, MachineOpera
   if (stage_sz)
     ot_check(th_sub_imm(R_SP, R_SP, stage_sz, flags_safe(), ENFORCE_ENCODING_NONE));
 
+  /* Resolve deref'd sources into scratches first, before any staging load
+   * into R0/R1 can clobber a pointer register. */
+  MachineOperand part_resolved[2][2]; /* [source][imag] */
+  bool part_has_resolved[2] = { false, false };
+  MachineCodegenContext part_mctx;
+  memset(&part_mctx, 0, sizeof(part_mctx));
+  {
+    const MachineOperand *part_sources[2] = { &src1, &src2 };
+    uint32_t part_resolve_excl = part_excl;
+    for (int s = 0; s < 2; s++)
+    {
+      if (thumb_complex_div_deref_pointer(part_sources[s]))
+      {
+        thumb_complex_div_resolve_source(&part_mctx, part_sources[s], is_double, &part_resolve_excl,
+                                         &part_resolved[s][0], &part_resolved[s][1]);
+        part_has_resolved[s] = true;
+      }
+    }
+  }
+
   if (stage_sz)
   {
     bool staged[4] = { false, false, false, false };
     for (int i = 0; i < 4; i++)
     {
-      if (thumb_complex_div_hard_part_in_r0(&parts[i]))
+      if (thumb_complex_div_deref_pointer(part_srcs[i]))
+        continue;
+      MachineOperand part = thumb_complex_div_split(part_srcs[i], is_double, part_is_imag[i]);
+      if (thumb_complex_div_hard_part_in_r0(&part))
       {
-        if (!is_double && parts[i].u.reg.r0 == R0)
-          ot_check_str_imm(R0, R_SP, i * word_sz, 6, ENFORCE_ENCODING_NONE);
+        if (!is_double && part.u.reg.r0 == R0)
+          ot_check_str_imm(R0, R_SP, i * word_sz + scratch_push_sp_bias(), 6, ENFORCE_ENCODING_NONE);
         else
-          thumb_complex_div_hard_store_part(&parts[i], i * word_sz, is_double);
+          thumb_complex_div_hard_store_part(&part, i * word_sz, is_double);
         staged[i] = true;
       }
     }
     for (int i = 0; i < 4; i++)
     {
-      if (!staged[i] && thumb_complex_div_hard_part_in_r0_r1(&parts[i]))
+      if (staged[i] || thumb_complex_div_deref_pointer(part_srcs[i]))
+        continue;
+      MachineOperand part = thumb_complex_div_split(part_srcs[i], is_double, part_is_imag[i]);
+      if (thumb_complex_div_hard_part_in_r0_r1(&part))
       {
-        thumb_complex_div_hard_store_part(&parts[i], i * word_sz, is_double);
+        thumb_complex_div_hard_store_part(&part, i * word_sz, is_double);
+        staged[i] = true;
+      }
+    }
+    /* Deref'd sources last among the R0/R1-sensitive passes: staging them
+     * loads through R0, which would destroy an R0/R1-resident part that has
+     * not been stored yet. */
+    for (int i = 0; i < 4; i++)
+    {
+      if (!staged[i] && thumb_complex_div_deref_pointer(part_srcs[i]))
+      {
+        const int s = part_srcs[i] == &src1 ? 0 : 1;
+        thumb_complex_div_hard_store_part(&part_resolved[s][part_is_imag[i]], i * word_sz, is_double);
         staged[i] = true;
       }
     }
@@ -1366,7 +1584,8 @@ static void thumb_process_complex_div_hard_mop(MachineOperand src1, MachineOpera
     {
       if (!staged[i])
       {
-        thumb_complex_div_hard_store_part(&parts[i], i * word_sz, is_double);
+        MachineOperand part = thumb_complex_div_split(part_srcs[i], is_double, part_is_imag[i]);
+        thumb_complex_div_hard_store_part(&part, i * word_sz, is_double);
         staged[i] = true;
       }
     }
@@ -1374,12 +1593,12 @@ static void thumb_process_complex_div_hard_mop(MachineOperand src1, MachineOpera
     {
       if (is_double)
       {
-        fp_mop_load_double_from_sp(R0, R1, i * word_sz);
+        fp_mop_load_double_from_sp(R0, R1, i * word_sz + scratch_push_sp_bias());
         ot_check(th_vmov_2gp_dp(R0, R1, (uint16_t)i, 0)); /* d<i> = r0:r1 */
       }
       else
       {
-        ot_check_ldr_imm(R0, R_SP, i * word_sz, 6, ENFORCE_ENCODING_NONE);
+        ot_check_ldr_imm(R0, R_SP, i * word_sz + scratch_push_sp_bias(), 6, ENFORCE_ENCODING_NONE);
         ot_check(th_vmov_gp_sp(R0, (uint16_t)i, 0)); /* s<i> = r0 */
       }
     }
@@ -1388,18 +1607,22 @@ static void thumb_process_complex_div_hard_mop(MachineOperand src1, MachineOpera
   {
     for (int i = 0; i < 4; i++)
     {
+      const int s = part_srcs[i] == &src1 ? 0 : 1;
+      MachineOperand part = part_has_resolved[s] ? part_resolved[s][part_is_imag[i]]
+                                                 : thumb_complex_div_split(part_srcs[i], is_double, part_is_imag[i]);
       if (is_double)
       {
-        fp_mop_load_double_arg(R0, R1, &parts[i]);
+        fp_mop_load_double_arg(R0, R1, &part);
         ot_check(th_vmov_2gp_dp(R0, R1, (uint16_t)i, 0)); /* d<i> = r0:r1 */
       }
       else
       {
-        fp_mop_load_arg(R0, &parts[i]);
+        fp_mop_load_arg(R0, &part);
         ot_check(th_vmov_gp_sp(R0, (uint16_t)i, 0)); /* s<i> = r0 */
       }
     }
   }
+  mach_release_all(&part_mctx);
 
   {
     Sym *sym = external_global_sym(tok_alloc_const(is_double ? "__divdc3" : "__divsc3"), &func_old_type);
