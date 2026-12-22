@@ -1,7 +1,6 @@
 #include <stdio.h>
 
-/* docs/bugs/asm-popsection-without-pushsection-is-a-hard-error.md —
- * a `.popsection` with no `.pushsection` open: GNU as warns and keeps
+/* A `.popsection` with no `.pushsection` open: GNU as warns and keeps
  * assembling in the current section, while the compiler errored and
  * rejected the whole unit.  The stray `.popsection` below must not abort
  * the unit: `w` lands in the section `.section` switched to.  The balanced
