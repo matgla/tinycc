@@ -433,7 +433,9 @@ static int di_try(IRSSAOptCtx *ctx, int i, int side)
       continue;
     IRQuadCompact *sq = &ir->compact_instructions[d];
     IROperand amt = tcc_ir_op_get_src2(ir, sq), idx = tcc_ir_op_get_src1(ir, sq);
-    if (amt.tag != IROP_TAG_IMM32 || !di_plain_reg(idx))
+    /* An IMM32 with is_lval is a read of memory at that address, not the
+     * shift amount itself (`i << *(int *)ADDR`). */
+    if (amt.tag != IROP_TAG_IMM32 || amt.is_lval || !di_plain_reg(idx))
       continue;
     int32_t k = (int32_t)irop_get_imm64_ex(ir, amt);
     /* The indexed load reads `idx` at the ADD, not at the SHL.  di_holds only
@@ -497,7 +499,9 @@ static int di_try(IRSSAOptCtx *ctx, int i, int side)
      * register of its own: rijndael's round +1.3% there. */
     if (PTR_SIZE == 8)
       return 0;
-    if (a2.tag == IROP_TAG_IMM32 && di_base_ok(a1)) {
+    /* An IMM32 with is_lval is a read of memory at that address, not a
+     * constant displacement (`p + *(int *)ADDR`). */
+    if (a2.tag == IROP_TAG_IMM32 && !a2.is_lval && di_base_ok(a1)) {
       int32_t k = (int32_t)irop_get_imm64_ex(ir, a2);
       /* Within every target's immediate offset (Thumb-2: +4095 / -255). */
       if (k < -255 || k > 4095)

@@ -377,7 +377,9 @@ static int ssa_gen_arm_match_shl_add(IRSSAOptCtx *ctx, int shl_idx, int *out_add
   IRQuadCompact *shl_q = &ir->compact_instructions[shl_idx];
 
   IROperand shl_src2 = tcc_ir_op_get_src2(ir, shl_q);
-  if (shl_src2.tag != IROP_TAG_IMM32)
+  /* An IMM32 with is_lval is a read of memory at that address, not the
+   * shift amount itself (`i << *(int *)ADDR`). */
+  if (shl_src2.tag != IROP_TAG_IMM32 || shl_src2.is_lval)
     return 0;
   int32_t scale = (int32_t)irop_get_imm64_ex(ir, shl_src2);
   if (scale < 0 || scale > 3)
@@ -492,7 +494,7 @@ int ssa_gen_arm_fuse_shl_add_to_load_indexed(IRSSAOptCtx *ctx, int instr_idx)
   const TccIrOp load_op = load_q->op;
   if (load_op == TCCIR_OP_LOAD_INDEXED) {
     IROperand load_off = tcc_ir_op_get_src2(ir, load_q);
-    if (load_off.tag != IROP_TAG_IMM32 || irop_get_imm64_ex(ir, load_off) != 0)
+    if (load_off.tag != IROP_TAG_IMM32 || load_off.is_lval || irop_get_imm64_ex(ir, load_off) != 0)
       return 0;
   } else if (load_op != TCCIR_OP_LOAD) {
     return 0;
@@ -691,9 +693,11 @@ static int arm_extract_add_imm_base(TCCIRState *ir, IRSSAOptCtx *ctx,
 
   IROperand base_op;
   IROperand imm_op;
-  if (!is_sub && a.tag == IROP_TAG_IMM32 && b.tag != IROP_TAG_IMM32) {
+  /* An IMM32 with is_lval is a read of memory at that address, not a
+   * constant displacement (`p + *(int *)ADDR`). */
+  if (!is_sub && a.tag == IROP_TAG_IMM32 && !a.is_lval && b.tag != IROP_TAG_IMM32) {
     imm_op = a; base_op = b;
-  } else if (b.tag == IROP_TAG_IMM32 && a.tag != IROP_TAG_IMM32) {
+  } else if (b.tag == IROP_TAG_IMM32 && !b.is_lval && a.tag != IROP_TAG_IMM32) {
     imm_op = b; base_op = a;
   } else {
     return 0;
@@ -1091,10 +1095,12 @@ static int ssa_gen_arm_hoist_add_imm_load(IRSSAOptCtx *ctx, int instr_idx, IROpe
   IROperand a = tcc_ir_op_get_src1(ir, dq);
   IROperand b = tcc_ir_op_get_src2(ir, dq);
   IROperand base_op, imm_op;
-  if (a.tag == IROP_TAG_IMM32 && b.tag != IROP_TAG_IMM32) {
+  /* An IMM32 with is_lval is a read of memory at that address, not a
+   * constant displacement (`p + *(int *)ADDR`). */
+  if (a.tag == IROP_TAG_IMM32 && !a.is_lval && b.tag != IROP_TAG_IMM32) {
     imm_op = a;
     base_op = b;
-  } else if (b.tag == IROP_TAG_IMM32 && a.tag != IROP_TAG_IMM32) {
+  } else if (b.tag == IROP_TAG_IMM32 && !b.is_lval && a.tag != IROP_TAG_IMM32) {
     imm_op = b;
     base_op = a;
   } else {
@@ -1336,7 +1342,8 @@ static int arm_chain_use_disp(TCCIRState *ir, int idx, int32_t t, int *disp, int
   if (irop_get_vreg(base) != t || irop_get_tag(base) != IROP_TAG_VREG || base.is_lval || irop_is_local(base) ||
       irop_is_llocal(base))
     return 0;
-  if (irop_get_tag(index) != IROP_TAG_IMM32 || irop_get_tag(scale) != IROP_TAG_IMM32 || scale.u.imm32 != 0)
+  if (irop_get_tag(index) != IROP_TAG_IMM32 || index.is_lval || irop_get_tag(scale) != IROP_TAG_IMM32 ||
+      scale.is_lval || scale.u.imm32 != 0)
     return 0;
   /* The stored value (or the load's dest) must not be t itself. */
   if (irop_get_vreg(ops[is_store ? 1 : 0]) == t)
@@ -1372,10 +1379,13 @@ static int ssa_gen_arm_indexed_chain(IRSSAOptCtx *ctx, int instr_idx)
     return 0;
   IROperand nb;
   int k1;
-  if (irop_get_tag(b) == IROP_TAG_IMM32 && irop_get_tag(a) == IROP_TAG_VREG) {
+  /* An IMM32 with is_lval is a read of memory at that address, not a
+   * constant displacement (`p + *(int *)ADDR`). */
+  if (irop_get_tag(b) == IROP_TAG_IMM32 && !b.is_lval && irop_get_tag(a) == IROP_TAG_VREG) {
     nb = a;
     k1 = dq->op == TCCIR_OP_SUB ? -b.u.imm32 : b.u.imm32;
-  } else if (dq->op == TCCIR_OP_ADD && irop_get_tag(a) == IROP_TAG_IMM32 && irop_get_tag(b) == IROP_TAG_VREG) {
+  } else if (dq->op == TCCIR_OP_ADD && irop_get_tag(a) == IROP_TAG_IMM32 && !a.is_lval &&
+             irop_get_tag(b) == IROP_TAG_VREG) {
     nb = b;
     k1 = a.u.imm32;
   } else {

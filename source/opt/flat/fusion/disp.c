@@ -177,11 +177,14 @@ OPT_GEN_FLAT(disp, TCCIR_OP_LOAD)
 
   IROperand base_op;
   int imm;
-  if (irop_get_tag(add_src2) == IROP_TAG_IMM32 && irop_get_tag(add_src1) == IROP_TAG_VREG && irop_has_vreg(add_src1)) {
+  /* An IMM32 with is_lval is a read of memory at that address, not a
+   * constant displacement (`p + *(int *)ADDR`). */
+  if (irop_get_tag(add_src2) == IROP_TAG_IMM32 && !add_src2.is_lval &&
+      irop_get_tag(add_src1) == IROP_TAG_VREG && irop_has_vreg(add_src1)) {
     base_op = add_src1;
     imm = is_sub ? -(int)add_src2.u.imm32 : (int)add_src2.u.imm32;
-  } else if (!is_sub && irop_get_tag(add_src1) == IROP_TAG_IMM32 && irop_get_tag(add_src2) == IROP_TAG_VREG &&
-             irop_has_vreg(add_src2)) {
+  } else if (!is_sub && irop_get_tag(add_src1) == IROP_TAG_IMM32 && !add_src1.is_lval &&
+             irop_get_tag(add_src2) == IROP_TAG_VREG && irop_has_vreg(add_src2)) {
     base_op = add_src2;
     imm = (int)add_src1.u.imm32;
   } else {

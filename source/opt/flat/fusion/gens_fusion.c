@@ -448,7 +448,9 @@ static int ir_gen_indexed_memory_fusion(IROptCtx *ctx, int i)
       return 0;
 
     IROperand shl_src2 = tcc_ir_op_get_src2(ir, shl_q);
-    if (!irop_is_const(shl_src2))
+    /* An IMM32 with is_lval is a read of memory at that address, not the
+     * shift amount itself (`i << *(int *)ADDR`). */
+    if (!irop_is_const(shl_src2) || shl_src2.is_lval)
       return 0;
 
     shift_amount = shl_src2.u.imm32;
@@ -689,7 +691,9 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
         continue;
 
       IROperand shl_src2 = tcc_ir_op_get_src2(ir, shl_q);
-      if (!irop_is_const(shl_src2))
+      /* An IMM32 with is_lval is a read of memory at that address, not the
+       * shift amount itself (`i << *(int *)ADDR`). */
+      if (!irop_is_const(shl_src2) || shl_src2.is_lval)
         continue;
       scale_amount = shl_src2.u.imm32;
       if (scale_amount < 1 || scale_amount > 3)
@@ -759,12 +763,14 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
         continue;
 
       int imm_disp;
-      if (irop_get_tag(add_src2) == IROP_TAG_IMM32 && irop_get_tag(add_src1) == IROP_TAG_VREG &&
-          irop_has_vreg(add_src1)) {
+      /* An IMM32 with is_lval is a read of memory at that address, not a
+       * constant displacement (`p + *(int *)ADDR`). */
+      if (irop_get_tag(add_src2) == IROP_TAG_IMM32 && !add_src2.is_lval &&
+          irop_get_tag(add_src1) == IROP_TAG_VREG && irop_has_vreg(add_src1)) {
         base_op = add_src1;
         imm_disp = (int)add_src2.u.imm32;
-      } else if (irop_get_tag(add_src1) == IROP_TAG_IMM32 && irop_get_tag(add_src2) == IROP_TAG_VREG &&
-                 irop_has_vreg(add_src2)) {
+      } else if (irop_get_tag(add_src1) == IROP_TAG_IMM32 && !add_src1.is_lval &&
+                 irop_get_tag(add_src2) == IROP_TAG_VREG && irop_has_vreg(add_src2)) {
         base_op = add_src2;
         imm_disp = (int)add_src1.u.imm32;
       } else {
