@@ -455,19 +455,31 @@ void gen_complex_int_arith(int op)
     vswap();
   }
 
-  /* Determine promoted base type via usual arithmetic conversions.
-   * Both operands should already have the same type from gen_cast_s
-   * in the caller, but handle any remaining differences. */
-  int bt1 = t1 & VT_BTYPE;
-  int bt2 = t2 & VT_BTYPE;
+  /* Determine promoted base type via the usual arithmetic conversions
+   * of the two element types, using the same routine scalar gen_op uses.
+   * Signedness must come from that conversion, not from either operand:
+   * a narrower-than-int type (unsigned char, _Bool, a narrow unsigned
+   * bit-field) promotes to signed int, and a signed long long absorbs
+   * an unsigned int.  Strip VT_COMPLEX only, so combine_types still
+   * sees bit-field widths for its promotion. */
+  SValue elem_op1 = vtop[-1], elem_op2 = vtop[0];
+  elem_op1.type.t &= ~VT_COMPLEX;
+  elem_op2.type.t &= ~VT_COMPLEX;
+  CType comb_elem;
   int bt;
-  if (bt1 == VT_LLONG || bt2 == VT_LLONG)
-    bt = VT_LLONG;
+  int is_unsigned;
+  if (combine_types(&comb_elem, &elem_op1, &elem_op2, op))
+  {
+    bt = comb_elem.t & VT_BTYPE;
+    is_unsigned = comb_elem.t & VT_UNSIGNED;
+  }
   else
-    bt = VT_INT; /* C integer promotion: at least int */
+  {
+    bt = ((t1 & VT_BTYPE) == VT_LLONG || (t2 & VT_BTYPE) == VT_LLONG) ? VT_LLONG : VT_INT;
+    is_unsigned = 0;
+  }
   int elem_size = btype_size(bt);
   int complex_size = elem_size * 2;
-  int is_unsigned = (t1 | t2) & VT_UNSIGNED;
 
   /* Element type: promoted scalar type (no VT_COMPLEX). */
   CType elem_type;

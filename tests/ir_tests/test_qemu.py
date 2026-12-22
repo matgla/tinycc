@@ -2833,6 +2833,7 @@ TEST_FILES = [
     ("1105_call_constant_address.c", 0),
     ("1106_complex_div_pointer_operand.c", 0),
     ("1107_complex_int_arith_narrow_const_part.c", 0),
+    ("1108_complex_int_arith_unsigned_promotion.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

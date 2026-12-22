@@ -101,7 +101,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`c ? 0 : (void *)0` has type int instead of void *](cond-null-constant-and-void-null-gives-int.md) (every level)
 - [`z * (a < b)` on floating `_Complex` reuses a pending compare/jump operand twice](complex-mul-pending-compare-scalar.md) (every level)
 - [The value of `c ? a : b` on `_Complex float` is used as an address by complex `*` and `+`](complex-select-value-used-as-address.md) (every level)
-- [Complex integer arithmetic is unsigned when either operand is, before promotion (`int _Complex + unsigned char`)](complex-int-arith-result-takes-unsigned-from-either-operand.md) (every level)
 - [`__imag__` of a non-lvalue `_Complex float` (e.g. `c ? p : r`) shifts a 32-bit int by 32 and gives 0](imag-of-complex-float-rvalue-shifts-int.md) (every level (-O0 and -O1 run))
 - [SCCP takes the sign-extended lattice value of a 32-bit operand into a 64-bit OR, so a u64 loop from 0xfffffff8 runs once](sccp-64bit-op-sign-extends-word-operand.md) (-O1 up)
 - [switch_call_replace inserts replayed stores without shifting SWITCH_TABLE targets](switch-ipc-replay-stale-switch-table-targets.md) (-O2 up)
