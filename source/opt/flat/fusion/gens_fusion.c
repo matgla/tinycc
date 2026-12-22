@@ -704,7 +704,51 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
       if (add_idx >= i)
         continue;
       int32_t index_vr = irop_has_vreg(index_op) ? irop_get_vreg(index_op) : -1;
-      if (!ir_xform_indexed_operands_hold(ir, shl_idx, add_idx, -1, index_vr) ||
+      /* The indexed load reads `index` at the ADD, not at the SHL.
+       * ir_xform_indexed_operands_hold only scans linearly between them and
+       * ir_xform_same_block ignores jump targets, so a redefinition of
+       * `index` after the ADD (e.g. `i++` in a loop body) reaches the ADD
+       * again by the back edge, bypassing the SHL, and the load reads the
+       * new index.  Require the SHL and ADD in the same block when `index`
+       * can change after the SHL: a direct definition after the SHL, or an
+       * address-taken index a store through its address can change.  Every
+       * entry to the block then re-executes the SHL before the ADD. */
+      int bad_block = 0;
+      if (index_vr >= 0) {
+        int redefined_after_shl = 0;
+        for (int j = shl_idx + 1; j < ir->next_instruction_index; j++) {
+          IRQuadCompact *dq = &ir->compact_instructions[j];
+          /* A STORE_INDEXED/POSTINC dest is an address use, not a write to
+           * the named vreg, and an lval dest naming a TEMP writes through
+           * that pointer; a non-lval dest, or an lval dest naming a
+           * PARAM/VAR slot, writes `index` itself (a parameter is
+           * redefined by `P <-- ... [STORE]`, its entry value being no
+           * instruction at all).  A definition at or before the SHL is the
+           * value the SHL read; any later one can reach the ADD by the
+           * back edge. */
+          if (irop_config[dq->op].has_dest && dq->op != TCCIR_OP_STORE_INDEXED &&
+              dq->op != TCCIR_OP_STORE_POSTINC) {
+            IROperand dd = tcc_ir_op_get_dest(ir, dq);
+            if (irop_has_vreg(dd) && irop_get_vreg(dd) == index_vr &&
+                (!dd.is_lval || TCCIR_DECODE_VREG_TYPE(index_vr) != TCCIR_VREG_TYPE_TEMP)) {
+              redefined_after_shl = 1;
+              break;
+            }
+          }
+        }
+        /* An address-taken index can also change through its address,
+         * with no instruction naming it as dest. */
+        if (tcc_ir_vreg_flag_addrtaken_get(ir, index_vr) || redefined_after_shl) {
+          for (int j = shl_idx + 1; j <= add_idx; j++) {
+            if (ir->compact_instructions[j].is_jump_target) {
+              bad_block = 1;
+              break;
+            }
+          }
+        }
+      }
+      if (bad_block ||
+          !ir_xform_indexed_operands_hold(ir, shl_idx, add_idx, -1, index_vr) ||
           !ir_xform_range_preserves_memory(ir, add_idx, i))
         continue;
     } else {

@@ -3033,6 +3033,7 @@ TEST_FILES = [
     ("1158_defer_return_assignment.c", 0),
     ("1159_defer_static_data_yasc_dialect.c", 0),
     ("1160_deref_indexed_index_param_ptr.c", 0),
+    ("1161_deref_indexed_loop_index_changed_after_add.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

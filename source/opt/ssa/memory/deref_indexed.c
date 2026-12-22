@@ -436,6 +436,54 @@ static int di_try(IRSSAOptCtx *ctx, int i, int side)
     if (amt.tag != IROP_TAG_IMM32 || !di_plain_reg(idx))
       continue;
     int32_t k = (int32_t)irop_get_imm64_ex(ir, amt);
+    /* The indexed load reads `idx` at the ADD, not at the SHL.  di_holds only
+     * scans linearly between them, so a redefinition of `idx` after the ADD
+     * (e.g. `i++` in a loop body) reaches the ADD again by the back edge,
+     * bypassing the SHL, and the load reads the new index.  Refuse when
+     * `idx` can change after the SHL (a definition after the SHL,
+     * di_single_def cannot tell that for a parameter: vinfo covers TEMPs
+     * only; a phi definition; or an address-taken index a store through
+     * its address can change) and a jump target lies in (SHL, ADD]: such an
+     * entry reaches the ADD without re-executing the SHL.  Without one,
+     * every execution of the ADD falls through the SHL, and the linear
+     * scan covers the range between them. */
+    int32_t idx_vr = irop_get_vreg(idx);
+    int idx_changes = tcc_ir_vreg_flag_addrtaken_get(ir, idx_vr);
+    if (!idx_changes) {
+      IRSSAVregInfo *ivi = ssa_opt_vinfo(ctx, idx_vr);
+      if (ivi && ivi->def_phi_block >= 0)
+        idx_changes = 1;
+    }
+    if (!idx_changes) {
+      for (int j = d + 1; j < ir->next_instruction_index; j++) {
+        IRQuadCompact *dq = &ir->compact_instructions[j];
+        /* A STORE_INDEXED/POSTINC dest is an address use, not a write to
+         * the named vreg, and an lval dest naming a TEMP writes through
+         * that pointer; a non-lval dest, or an lval dest naming a
+         * PARAM/VAR slot, writes `idx` itself (a parameter is redefined
+         * by `P <-- ... [STORE]`). */
+        if (irop_config[dq->op].has_dest && dq->op != TCCIR_OP_STORE_INDEXED &&
+            dq->op != TCCIR_OP_STORE_POSTINC) {
+          IROperand dd = tcc_ir_op_get_dest(ir, dq);
+          if (irop_has_vreg(dd) && irop_get_vreg(dd) == idx_vr &&
+              (!dd.is_lval || TCCIR_DECODE_VREG_TYPE(idx_vr) != TCCIR_VREG_TYPE_TEMP)) {
+            idx_changes = 1;
+            break;
+          }
+        }
+      }
+    }
+    if (idx_changes) {
+      int bypass_entry = 0;
+      for (int j = d + 1; j <= add_idx; j++) {
+        if (ir->compact_instructions[j].is_jump_target) {
+          bypass_entry = 1;
+          break;
+        }
+      }
+      if (bypass_entry)
+        continue;
+    }
     if (k < 1 || k > 3 || !di_holds(ctx, idx, d, add_idx))
       continue;
     shl_idx = d;

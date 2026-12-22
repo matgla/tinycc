@@ -448,7 +448,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [global_store_dse removes a store read through an alias or asm label](global-store-dse-ignores-alias-symbol.md) (-O1 up)
 - [dead_global_stores removes a store that a second block-scope `extern` of the variable reads](dead-global-stores-split-undefined-extern.md) (-O1 up, plain C)
 - [deref_indexed moves a load above a direct write to an address-taken local](deref-indexed-load-moves-above-local-write.md) (-O1 up, plain C)
-- [deref_indexed reads the current index although the offset was computed before the loop](deref-indexed-loop-index-changed-after-add.md) (-O1 up, plain C)
 - [deref_indexed takes `*(int *)8` for the offset 8](deref-indexed-takes-dereferenced-constant-for-offset.md) (-O1 up, the flat pass too)
 - [global_init folds a static to its initialiser although a block-scope `extern` of it is written](global-init-ignores-write-through-block-extern.md) (-O1 up, plain C)
 - [invariant_global_load_hoist forgets the 17th stored global](iglh-written-global-limit-drops-store.md) (-O1 up)
