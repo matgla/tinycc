@@ -319,7 +319,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A static named only by a yasc default argument is dropped by -fdrop-unused-statics: undefined symbol at -O1 and up](yasc-default-arg-static-target-pruned.md) (-O1 up)
 - [A `static` local in a defer body is a separate object in each replayed copy (one per exit path)](defer-static-local-per-copy.md) (every level)
 - [-ffp-offset-cache reuses a callee-saved register that no longer holds the frame address (never invalidated at joins or writes)](fp-offset-cache-stale-register-after-join.md) (-O1 up (only with -ffp-offset-cache))
-- [A read of a `const` _Complex global folds to its real part: the imaginary part reads as 0 (expr/primary.c const-scalar fold ignores VT_COMPLEX)](const-complex-global-read-folds-to-real-part.md) (every level (front end; -O0 included))
 - [-Wlifetime: a call result that borrows(a, b) from two different owned arguments is not followed (use after free silent)](lifetime-borrows-two-owners-result-not-followed.md) (every level)
 - [ssa:reroll trusts an identity rename checked for iteration 1 only; a later iteration on another variable is dropped](reroll-identity-rename-checks-only-iteration-1.md) (-O2, -Os)
 - [aligned(N) on a VLA struct member is ignored by struct_layout: member offset and sizeof wrong](vla-struct-member-aligned-attribute-ignored-by-layout.md) (every level)

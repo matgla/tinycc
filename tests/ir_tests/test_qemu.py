@@ -2842,6 +2842,7 @@ TEST_FILES = [
     ("1113_cond_null_constant_void.c", 0),
     ("1114_cond_struct_array_member_temp_slot.c", 0),
     ("1115_const_complex_bool_cast_and_condition.c", 0),
+    ("1116_const_complex_global_read.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

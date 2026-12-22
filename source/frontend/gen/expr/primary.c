@@ -2135,6 +2135,7 @@ tok_next:
        * even at -O0 for constant-evaluation contexts such as static
        * initializers. */
       if ((s->type.t & VT_CONSTANT) && !(s->type.t & VT_VOLATILE) && !(s->type.t & VT_ARRAY) && !(s->type.t & VT_VLA) &&
+          !(s->type.t & VT_COMPLEX) &&
           (s->type.t & VT_BTYPE) != VT_FUNC && (s->type.t & VT_BTYPE) != VT_STRUCT &&
           (s->type.t & VT_BTYPE) != VT_PTR && s->c > 0 && !s->a.tentative &&
           !(MAYBE_ERRUNION(&s->type) && type_is_slice(&s->type))) /* (its pointer is a relocation) */
