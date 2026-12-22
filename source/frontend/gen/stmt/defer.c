@@ -41,6 +41,144 @@ int defer_body_active(void)
   return defer_body_level && defer_body_level == tcc_state->inline_expansion_depth + 1;
 }
 
+/* --- `static` locals in a defer body: one object across copies ---
+ *
+ * A defer body is parsed once per exit (defer_replay), so a `static`
+ * declaration in it would allocate a fresh object per copy.  The first
+ * copy's Sym is remembered, keyed by the defer's identity chain and by
+ * the declaration's offset in the token stream being read; a later copy
+ * re-binds that same Sym instead of allocating again, and its initializer
+ * (already laid out by the first copy) is skipped.  A nested defer gets
+ * a fresh entry on every replay of its enclosing body, so the chain is
+ * the top-level entry's Sym (stable, parsed once) followed by the
+ * defer_site offset of each nested level, which repeats identically. */
+
+typedef struct DeferReplayFrame
+{
+  Sym *cls;
+  struct DeferReplayFrame *prev;
+} DeferReplayFrame;
+
+static DeferReplayFrame *defer_replay_stack;
+
+typedef struct DeferStatic
+{
+  Sym *top;     /* top-level defer entry of the chain */
+  int *offsets; /* defer_site of each nested level, root first */
+  int depth;    /* number of nested levels */
+  int decl_off; /* token offset of the declaration in the current stream */
+  int v;        /* name token */
+  Sym *sym;     /* the first copy's static Sym */
+  struct DeferStatic *next;
+} DeferStatic;
+
+static DeferStatic *defer_statics;
+
+/* The identity of the defer body being replayed now, plus the current
+ * declaration's offset.  0 when not in a defer body. */
+static int defer_static_key(Sym **top_out, int **offsets_out, int *depth_out, int *decl_off_out)
+{
+  DeferReplayFrame *frame;
+  TokenString *stack;
+  int depth = 0, i;
+
+  if (!defer_replay_stack)
+    return 0;
+  for (frame = defer_replay_stack; frame; frame = frame->prev)
+    depth++;
+  stack = tok_macro_stack();
+  if (!stack || !macro_ptr)
+    return 0;
+  *offsets_out = tcc_malloc(depth * sizeof(int));
+  i = depth;
+  for (frame = defer_replay_stack; frame; frame = frame->prev)
+    (*offsets_out)[--i] = frame->cls->defer_site;
+  /* the chain is the root frame's Sym (parsed once) plus the defer_site
+   * offset of each frame below it, root first */
+  frame = defer_replay_stack;
+  while (frame->prev)
+    frame = frame->prev;
+  *top_out = frame->cls;
+  if (depth > 1)
+    memmove(*offsets_out, *offsets_out + 1, (depth - 1) * sizeof(int));
+  *depth_out = depth - 1;
+  *decl_off_out = (int)(macro_ptr - tok_str_buf(stack));
+  return 1;
+}
+
+Sym *defer_static_rebind(int v, CType *type)
+{
+  Sym *top;
+  int *offsets, depth, decl_off, i;
+  DeferStatic *entry;
+  Sym *s;
+
+  if (!defer_static_key(&top, &offsets, &depth, &decl_off))
+    return NULL;
+  for (entry = defer_statics; entry; entry = entry->next)
+  {
+    if (entry->top != top || entry->depth != depth || entry->decl_off != decl_off || entry->v != v)
+      continue;
+    for (i = 0; i < depth; i++)
+      if (entry->offsets[i] != offsets[i])
+        break;
+    if (i < depth)
+      continue;
+    tcc_free(offsets);
+    s = entry->sym;
+    if (!s || s->v != v || s->c <= 0 || (s->r & VT_VALMASK) != VT_CONST || s->type.t != type->t)
+      return NULL;
+    /* Re-bind the first copy's Sym: it outlives its scope (c != 0 keeps
+     * it from sym_pop's free), so the copies share one IR Sym, not just
+     * one ELF index.  As sym_push does for an identifier binding. */
+    s->prev = local_stack;
+    local_stack = s;
+    if (v >= TOK_IDENT && v < SYM_FIRST_ANOM)
+    {
+      TokenSym *ts = tok_ensure(v);
+      s->prev_tok = ts->sym_identifier;
+      ts->sym_identifier = s;
+    }
+    s->sym_scope = local_scope;
+    return s;
+  }
+  tcc_free(offsets);
+  return NULL;
+}
+
+void defer_static_remember(Sym *sym, int v, CType *type)
+{
+  Sym *top;
+  int *offsets, depth, decl_off, i;
+  DeferStatic *entry;
+
+  if (!sym || sym->c <= 0 || (sym->r & VT_VALMASK) != VT_CONST)
+    return;
+  if (!defer_static_key(&top, &offsets, &depth, &decl_off))
+    return;
+  for (entry = defer_statics; entry; entry = entry->next)
+    if (entry->top == top && entry->depth == depth && entry->decl_off == decl_off && entry->v == v)
+    {
+      for (i = 0; i < depth; i++)
+        if (entry->offsets[i] != offsets[i])
+          break;
+      if (i == depth)
+      {
+        tcc_free(offsets);
+        return;
+      }
+    }
+  entry = tcc_mallocz(sizeof *entry);
+  entry->top = top;
+  entry->offsets = offsets;
+  entry->depth = depth;
+  entry->decl_off = decl_off;
+  entry->v = v;
+  entry->sym = sym;
+  entry->next = defer_statics;
+  defer_statics = entry;
+}
+
 /* Save the statement after `defer`: a braced block, or one expression
  * statement up to its ';'.  The lookahead after it is read, as block()
  * expects. */
@@ -107,6 +245,12 @@ void defer_stmt(int kind)
     tcc_error("errdefer in a defer body");
 
   cls = sym_push2(&all_cleanups, SYM_FIELD | ++cur_scope->cl.n, kind, 0);
+  cls->defer_site = -1;
+  if (defer_body_active() && defer_replay_stack && tok_macro_stack() && macro_ptr)
+    /* a defer written in a defer body: name it by the enclosing replay
+     * and by where it stands in that body's token stream, so its
+     * replays from each copy of the enclosing body key alike */
+    cls->defer_site = (int)(macro_ptr - tok_str_buf(tok_macro_stack()));
   cls->defer_str = defer_capture();
   /* -Wunused-*: what the body names is used, replayed or not */
   if (tcc_state->unused_on)
@@ -192,9 +336,19 @@ void defer_replay(Sym *cls)
   if (cls->vreg++ > 0)
     tcc_state->warn_none = 1; /* the first copy reported them */
 
-  /* an error in it ends this copy (core/recover.c): the names and the
-     scope's break / continue are put back all the same */
-  replay_body_recovering(tok_str_borrow(body, body->len), NULL);
+  {
+    DeferReplayFrame *frame = tcc_mallocz(sizeof *frame);
+    frame->cls = cls;
+    frame->prev = defer_replay_stack;
+    defer_replay_stack = frame;
+
+    /* an error in it ends this copy (core/recover.c): the names and the
+       scope's break / continue are put back all the same */
+    replay_body_recovering(tok_str_borrow(body, body->len), NULL);
+
+    defer_replay_stack = frame->prev;
+    tcc_free(frame);
+  }
 
   tcc_state->warn_none = saved_warn_none;
   cleanup_error_exit = saved_error_exit;
@@ -223,6 +377,25 @@ void defer_free_entries(Sym *from, Sym *to)
       }
       tok_str_free(from->defer_str);
       from->defer_str = NULL;
+      if (from->defer_site < 0)
+      {
+        /* a top-level entry's scope ended: no copy of it will be replayed
+         * again, so its remembered statics are dead.  A nested entry's
+         * statics must stay: its enclosing body may still be replayed. */
+        DeferStatic **link = &defer_statics;
+        while (*link)
+        {
+          if ((*link)->top == from)
+          {
+            DeferStatic *dead = *link;
+            *link = dead->next;
+            tcc_free(dead->offsets);
+            tcc_free(dead);
+          }
+          else
+            link = &(*link)->next;
+        }
+      }
     }
 }
 

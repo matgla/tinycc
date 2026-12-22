@@ -668,6 +668,16 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
 #endif
   init_params p = {0};
 
+  /* A `static` local in a defer body, in a copy after the first: bind the
+   * first copy's Sym instead of allocating a second object, and skip the
+   * initializer the first copy already laid out. */
+  if (v && !global && local_stack && (r & VT_VALMASK) == VT_CONST && defer_body_active() && defer_static_rebind(v, type))
+  {
+    if (has_init)
+      skip_or_save_block(NULL);
+    return;
+  }
+
   /* Always allocate static or global variables */
   if (v && (r & VT_VALMASK) == VT_CONST)
     nocode_wanted |= DATA_ONLY_WANTED;
@@ -1160,6 +1170,12 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     }
 #endif
   }
+
+  /* A `static` local in a defer body: remember it for the later copies,
+   * but only a real allocation (a CODE_OFF / check-only first copy got
+   * no ELF symbol, and the next copy must allocate for real). */
+  if (v && !global && local_stack && defer_body_active())
+    defer_static_remember(sym, v, type);
 
   if ((type->t & VT_VLA) || ((r & VT_VALMASK) == VT_LOCAL && struct_has_vla_member(type)))
   {

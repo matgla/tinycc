@@ -867,6 +867,12 @@ struct Sym
   struct SymAttr a; /* symbol attributes */
   int vreg;
   struct Sym *prev_tok; /* previous symbol for this token */
+  /* A yasc defer entry (defer_str set): the token offset at which this
+   * defer was written in the enclosing defer body, -1 when the defer was
+   * written outside any defer body.  With the top-level entry's Sym it
+   * names the defer across its replays, when a nested defer gets a fresh
+   * entry each time its enclosing body is replayed. */
+  int defer_site;
 };
 #define SYM_SHORT_SIZE (offsetof(struct Sym, prev) + sizeof(struct Sym *))
 

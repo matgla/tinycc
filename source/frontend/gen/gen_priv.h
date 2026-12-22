@@ -1082,6 +1082,12 @@ void explicit_cast_checks(CType *dt);
 #define CLEANUP_ERRDEFER 2 /* runs only when the function returns an error */
 #define CLEANUP_BCHECK 3   /* -b: drops a local's region (op/bcheck.c, bcheck_cleanup) */
 int defer_body_active(void);
+/* A `static` local declared in a defer body: 1 when V names one seen in an
+ * earlier copy of the same body, re-binding its original Sym (the caller
+ * then skips the initializer); defer_static_remember records a freshly
+ * allocated one. */
+Sym *defer_static_rebind(int v, CType *type);
+void defer_static_remember(Sym *sym, int v, CType *type);
 void defer_stmt(int kind);
 void defer_replay(Sym *cls);
 void defer_free_entries(Sym *from, Sym *to);

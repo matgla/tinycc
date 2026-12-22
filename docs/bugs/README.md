@@ -260,7 +260,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 - [A static named only by a yasc default argument is dropped by -fdrop-unused-statics: undefined symbol at -O1 and up](yasc-default-arg-static-target-pruned.md) (-O1 up)
-- [A `static` local in a defer body is a separate object in each replayed copy (one per exit path)](defer-static-local-per-copy.md) (every level)
 - [-ffp-offset-cache reuses a callee-saved register that no longer holds the frame address (never invalidated at joins or writes)](fp-offset-cache-stale-register-after-join.md) (-O1 up (only with -ffp-offset-cache))
 - [-Wlifetime: a call result that borrows(a, b) from two different owned arguments is not followed (use after free silent)](lifetime-borrows-two-owners-result-not-followed.md) (every level)
 - [ssa:reroll trusts an identity rename checked for iteration 1 only; a later iteration on another variable is dropped](reroll-identity-rename-checks-only-iteration-1.md) (-O2, -Os)

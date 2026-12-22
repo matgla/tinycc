@@ -1,0 +1,27 @@
+cnt 1
+cnt 2
+cnt 3
+base 11
+base 12
+base 13
+h 1 101 200
+h 2 103 200
+second 1
+first 1
+second 2
+first 2
+outer defer
+nested 1
+outer defer
+nested 2
+outer defer
+nested 3
+y 1
+y 2
+loop 0 1
+loop 1 2
+loop 2 3
+single 1
+single 2
+plain 1
+plain 2
