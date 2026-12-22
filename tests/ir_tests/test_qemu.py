@@ -2887,6 +2887,7 @@ TEST_FILES = [
     ("1135_const_var_prop_neg_vreg.c", 0),
     ("1136_builtin_constant_p_address_volatile.c", 0),
     ("1137_ctor_priority.c", 0),
+    ("1138_copy_fwd_call_result_in_slot.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

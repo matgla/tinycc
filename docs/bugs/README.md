@@ -545,7 +545,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ssa:load_cse takes `(&a[i] - base) + dst` for an address inside `a`](load-cse-confines-address-difference-to-symbol.md) (-O1 up)
 - [load_cse keeps a LOAD_INDEXED over an ALU write of its slot](load-cse-slot-write-keeps-indexed-loads.md) (-O1 up)
 - [ssa:load_cse forwards a narrow constant without the load's extension](load-cse-narrow-constant-ignores-load-sign.md) (-O1 up)
-- [ssa:copy_fwd forwards a read to a slot that a call's result has overwritten](copy-fwd-ignores-call-result-in-slot.md) (-O1 up)
 - [ssa:ptr_store_dse drops a store although the root parameter's slot was written through its address or the static chain](ptr-store-dse-ignores-store-through-root-address.md) (-O1 up)
 - [ssa:ptr_store_dse drops a store that an indexed store with a memory index may cover](ptr-store-dse-indexed-store-with-lvalue-index.md) (-O1 up)
 - [ssa:vrp replaces the MUL of a 64-bit multiplication by 0](vrp-mul-in-64bit-expansion-becomes-zero.md) (-O1 up)

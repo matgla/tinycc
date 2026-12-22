@@ -542,6 +542,41 @@ static int cfw_escaped(Cfw *c, int lo, int hi)
   return 0;
 }
 
+/* Could instruction j's destination write D [dlo, dhi) or what S names? */
+static int cfw_dest_clobbers(Cfw *c, int j, int dlo, int dhi, const CfwSrc *src, int slo, int shi, int ptr_like,
+                             int ptr_frame)
+{
+  TCCIRState *ir = c->ir;
+  IRQuadCompact *q = &ir->compact_instructions[j];
+  if (!irop_config[q->op].has_dest)
+    return 0;
+  IROperand d = tcc_ir_op_get_dest(ir, q);
+  if (irop_dest_defines_vreg(d))
+  {
+    /* A variable's own slot: S's vreg redefined, or a home S may point to. */
+    const int32_t vr = irop_get_vreg(d);
+    if (vr == src->vr)
+      return 1;
+    if (!ptr_like || TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+      return 0;
+    IRLiveInterval *li = tcc_ir_get_live_interval(ir, vr);
+    return !li || li->addrtaken;
+  }
+  int off;
+  int r = cfw_frame_mem(c, d, &off);
+  if (r == 0)
+    return 0;
+  if (r < 0)
+    return ptr_like;
+  int w = cfw_width(d);
+  const int end = off + (w > 0 ? w : 4);
+  if (off < dhi && dlo < end)
+    return 1;
+  if (src->is_frame && off < shi && slo < end)
+    return 1;
+  return ptr_frame && cfw_escaped(c, off, end);
+}
+
 /* Could instruction j write D [dlo, dhi) or what S names? */
 /* -fyasc-facts: does call J write D [dlo, dhi) or frame S through a frame
    address handed to a parameter that does not escape (and may write)? */
@@ -664,6 +699,11 @@ static int cfw_clobbers(Cfw *c, int j, int dlo, int dhi, const CfwSrc *src, int 
     return ptr_like;
   case TCCIR_OP_FUNCCALLVOID:
   case TCCIR_OP_FUNCCALLVAL:
+    /* A call's result may be written straight into a frame slot (or a
+     * pointer S's home): its destination can overwrite D or S.  Check it
+     * before any early return below, the copy-helper one included. */
+    if (cfw_dest_clobbers(c, j, dlo, dhi, src, slo, shi, ptr_like, ptr_frame))
+      return 1;
     if (c->copy_len[j] > 0 && c->copy_param[3 * j] >= 0)
     {
       IROperand dst = tcc_ir_op_get_src1(ir, &ir->compact_instructions[c->copy_param[3 * j]]);
@@ -718,32 +758,7 @@ static int cfw_clobbers(Cfw *c, int j, int dlo, int dhi, const CfwSrc *src, int 
   default:
     return 1;
   }
-  if (!irop_config[op].has_dest)
-    return 0;
-  IROperand d = tcc_ir_op_get_dest(ir, q);
-  if (irop_dest_defines_vreg(d))
-  {
-    /* A variable's own slot: S's vreg redefined, or a home S may point to. */
-    const int32_t vr = irop_get_vreg(d);
-    if (vr == src->vr)
-      return 1;
-    if (!ptr_like || TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
-      return 0;
-    IRLiveInterval *li = tcc_ir_get_live_interval(ir, vr);
-    return !li || li->addrtaken;
-  }
-  int r = cfw_frame_mem(c, d, &off);
-  if (r == 0)
-    return 0;
-  if (r < 0)
-    return ptr_like;
-  int w = cfw_width(d);
-  const int end = off + (w > 0 ? w : 4);
-  if (off < dhi && dlo < end)
-    return 1;
-  if (src->is_frame && off < shi && slo < end)
-    return 1;
-  return ptr_frame && cfw_escaped(c, off, end);
+  return cfw_dest_clobbers(c, j, dlo, dhi, src, slo, shi, ptr_like, ptr_frame);
 }
 
 /* A symbol S's pool entry at `k` further. */
