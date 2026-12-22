@@ -158,6 +158,16 @@ static int cond_owned_result(const SValue *sv)
   return (type_yasc((CType *)&sv->type) & YASC_OWNED) && !(sv->r & VT_LVAL) && !yasc_cond_borrowed(sv);
 }
 
+/* Whether a complex conditional result must be selected as an object rather
+   * than as its element scalar.  The 8-byte _Complex float can use the value
+   * path; integer complex and wider floating complex cannot. */
+static int cond_complex_needs_object(const CType *type)
+{
+  int align;
+  return (type->t & VT_COMPLEX) &&
+         (!is_float(type->t) || type_size(type, &align) > 8);
+}
+
 /* Store the complex constant on vtop into a fresh temp local and leave
    that local as the (lvalue) vtop, so the address-select path below can
    take its address.  vstore() unpacks a complex constant component-wise. */
@@ -293,20 +303,21 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     If the condition is statically false (c == 0), the expression reduces to
     the selected operand and is already a proper lvalue, so skip this
     transformation (otherwise we'd call indir() on a non-pointer). */
-  /* Integer complex operands take the same address-select path: gv(RC_INT)
-   * below loads only the first word, so a value-select would drop the
-   * imaginary part before gen_complex_int_cmp (or any other consumer) sees
-   * it.  Floating complex keeps the value path (its own reports).  A
-   * constant integer-complex arm has no address yet; it is materialized
-   * to a temp local in the per-arm handling below. */
+  /* Complex operands that cannot be selected as one scalar take the same
+   * address-select path as structs: gv() below loads only the element type,
+   * so a value-select would drop the other part (or the other words) before
+   * the result is copied.  The 8-byte _Complex float keeps the value path;
+   * wider floating complex and integer complex use whole-object selection.
+   * A constant arm has no address yet; it is materialized to a temp local in
+   * the per-arm handling below. */
   {
-    int cplx_int = (type.t & VT_COMPLEX) && !is_float(type.t);
+    int cplx_obj = cond_complex_needs_object(&type);
     int false_sel = (vtop->r & VT_LVAL) ||
-                    (cplx_int && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST);
+                    (cplx_obj && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST);
     int true_sel = (sv.r & VT_LVAL) ||
-                   (cplx_int && (sv.r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST);
+                   (cplx_obj && (sv.r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST);
     islv = (c != 0) && false_sel && true_sel &&
-           (VT_STRUCT == (type.t & VT_BTYPE) || cplx_int);
+           (VT_STRUCT == (type.t & VT_BTYPE) || cplx_obj);
   }
 
   if (c != 0)
@@ -332,7 +343,7 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     gen_cast(&type);
     if (islv)
     {
-      if ((type.t & VT_COMPLEX) && !is_float(type.t) &&
+      if (cond_complex_needs_object(&type) &&
           (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
         cond_complex_const_to_temp(&type);
       mk_pointer(&vtop->type);
@@ -357,7 +368,9 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     gen_cast(&type);
   }
 
-  rc = RC_TYPE(type.t);
+  /* Address-select results are pointers even when the selected object is
+   * floating complex; load those addresses in the integer class. */
+  rc = islv ? RC_INT : RC_TYPE(type.t);
 
   tt = r2 = 0;
   int false_vreg = 0; /* Save false branch vreg for IR mode */
@@ -393,7 +406,7 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     gen_cast(&type);
     if (islv)
     {
-      if ((type.t & VT_COMPLEX) && !is_float(type.t) &&
+      if (cond_complex_needs_object(&type) &&
           (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
         cond_complex_const_to_temp(&type);
       mk_pointer(&vtop->type);
