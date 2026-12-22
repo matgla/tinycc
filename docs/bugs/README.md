@@ -225,7 +225,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [TCC_IR_SAVE writes two same-named block-scope statics as one object (static int c; twice)](tir-save-merges-same-named-statics.md) (debug tool (TCC_IR_SAVE), every level)
 - [TCC_IR_SAVE truncates operand symbol names to 63 characters (char nb64), reading another symbol](tir-save-truncates-long-symbol-names.md) (debug tool (TCC_IR_SAVE), every level)
 - [Unary - / + on a float vector or _Float16 is computed as 0 - x / 0 + x: signed zero is lost](neg-plus-float-vector-half-lose-signed-zero.md) (every level)
-- [A second struct ?: in one full expression reuses the temporary slot behind an earlier (c ? a : b).arr](cond-struct-array-member-temp-slot-reused.md) (every level)
 - [const_prop_tmp carries a VAR constant over a label that only goto *p jumps back to](const-prop-tmp-ignores-computed-goto-label.md) (-O1 up)
 - [yasc cast<bits(T)> of a bit-field stores only the field's bits into the temporary and reads a whole T (stale stack)](yasc-bits-cast-of-bitfield-reads-stale-bytes.md) (-O0 and -O1 (bf.c), every level (fl.c))
 - [yasc cast<enum(E)> accepts an unsigned value (~0u, ~0ull) that only wraps to a negative enumerator](yasc-enum-cast-check-unsigned-matches-negative-enumerator.md) (every level)

@@ -213,6 +213,12 @@ struct temp_local_variable
   int location; // offset on stack. Svalue.c.i
   short size;
   short align;
+  /* This slot has held a struct `?:` result.  Such a slot is pinned by
+   * unary_member() when a member access takes its address, unlike other
+   * temps: the access turns it into a LEA vreg, after which no vstack
+   * entry names the slot and a later allocation would reuse it while a
+   * pointer to it is still live. */
+  unsigned char cond;
 };
 
 /* init_params: threaded through the whole initializer-parsing family
@@ -1274,6 +1280,8 @@ void bcheck_addr_taken(Sym *sym);
 void bcheck_cleanup(Sym *cls);
 void bcheck_redirect_call(void);
 int get_temp_local_var(int size, int align, int *vr_out);
+int get_cond_temp_local_var(int size, int align, int *vr_out);
+void pin_cond_temp_slot(const SValue *sv);
 extern unsigned pending_call_temp_slots;
 void pin_call_arg_temp_slot(const SValue *sv);
 void gv_dup(void);

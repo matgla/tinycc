@@ -31,10 +31,15 @@
 /* find a free temporary local variable (return the offset on stack) match
    size and align. If none, add new temporary stack variable.
    The temp local index is encoded in vr_out using VR_TEMP_LOCAL(). */
-/* Temp slots named by FUNCPARAMVALs of calls still being built.  An argument
- * leaves the vstack once its FUNCPARAMVAL is emitted, but the slot is only read
- * when the call is lowered, so it must stay out of get_temp_local_var()'s reach
- * until then.  unary_funcall saves/restores this around each call. */
+/* Temp slots that must stay out of get_temp_local_var()'s reach: slots named
+ * by FUNCPARAMVALs of calls still being built (an argument leaves the vstack
+ * once its FUNCPARAMVAL is emitted, but the slot is only read when the call
+ * is lowered), and struct `?:` temp slots pin_cond_temp_slot() has pinned
+ * for a member access (the vstack entry becomes a LEA vreg, so
+ * get_temp_local_var()'s vstack scan no longer sees the slot while a
+ * pointer derived from it may still be live).
+ * unary_funcall saves/restores this around each call, releasing pins taken
+ * while building that call once it is lowered. */
 unsigned pending_call_temp_slots;
 
 void pin_call_arg_temp_slot(const SValue *sv)
@@ -92,11 +97,55 @@ int get_temp_local_var(int size, int align, int *vr_out)
     temp_var->location = loc;
     temp_var->size = size;
     temp_var->align = align;
+    temp_var->cond = 0;
     nb_temp_local_vars++;
     goto ret_tmp;
   }
   *vr_out = -1; /* No temp local slot available */
   return loc;
+}
+
+/* Like get_temp_local_var(), for the struct `?:` copy in cond.c: mark the
+ * slot as a cond slot so unary_member() pins it when a member access
+ * takes its address.  A vr_out of -1 is a fresh, unregistered frame slot,
+ * which is never reused and needs no mark. */
+int get_cond_temp_local_var(int size, int align, int *vr_out)
+{
+  int ret = get_temp_local_var(size, align, vr_out);
+  if (VR_IS_TEMP_LOCAL(*vr_out))
+    arr_temp_local_vars[VR_TEMP_LOCAL_IDX(*vr_out)].cond = 1;
+  return ret;
+}
+
+/* Pin a struct `?:` temp slot (sv) when a member access is about to turn
+ * it into an address: unary_member() calls gaddrof(), after which no
+ * vstack entry names the slot as VT_LOCAL/VT_LVAL, so
+ * get_temp_local_var()'s vstack scan would hand the slot to the next temp
+ * allocation in the same full expression and overwrite the object a live
+ * derived pointer still reads -- e.g. the second struct `?:` in
+ * `two((c ? a : b).arr, (c ? b : a).arr)`.  The pin is released by
+ * unary_funcall's save/restore once a call is lowered; with no enclosing
+ * call it lasts for the rest of the function, which is over-conservative
+ * but safe: once all 8 pool slots are pinned, get_temp_local_var() falls
+ * back to a fresh, unregistered frame slot.  Only cond-marked slots are
+ * pinned: pinning in gaddrof() itself would also pin temps whose address
+ * is taken only to be consumed at once (a store, a load), and would pin
+ * SIMD/vector temps constantly. */
+void pin_cond_temp_slot(const SValue *sv)
+{
+  int r = sv->r & VT_VALMASK;
+  if ((r == VT_LOCAL || r == VT_LLOCAL) && VR_IS_TEMP_LOCAL(sv->vr))
+  {
+    if (arr_temp_local_vars[VR_TEMP_LOCAL_IDX(sv->vr)].cond)
+      pending_call_temp_slots |= 1u << VR_TEMP_LOCAL_IDX(sv->vr);
+  }
+  else if ((sv->r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && !(sv->r & VT_SYM))
+  {
+    /* Named only by its offset (vr lost or -1): pin by location, cond slots only. */
+    for (int i = 0; i < nb_temp_local_vars; i++)
+      if (arr_temp_local_vars[i].cond && arr_temp_local_vars[i].location == (int)sv->c.i)
+        pending_call_temp_slots |= 1u << i;
+  }
 }
 
 /* move register 's' (of type 't') to 'r', and flush previous value of r to

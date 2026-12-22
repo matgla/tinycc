@@ -939,6 +939,11 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
     member_flex = arrow || (s->type.t & VT_VLA) || s->type.ref->c <= 1 ||
                   !((vtop->r & VT_LVAL) && ((vtop->r & VT_VALMASK) == VT_LOCAL ||
                                             (vtop->r & (VT_VALMASK | VT_SYM)) == (VT_CONST | VT_SYM)));
+  /* A struct `?:` temp base: pin its slot before the address below
+   * replaces the VT_LOCAL entry with a LEA vreg, so a later temp in the
+   * same full expression cannot reuse it while this member's pointer is
+   * still live. */
+  pin_cond_temp_slot(vtop);
   /* add field offset to pointer */
   if (struct_has_vla_member(&vtop->type) && (vtop->r & VT_VALMASK) == VT_LOCAL)
   {

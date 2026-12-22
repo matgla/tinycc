@@ -455,7 +455,13 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     sz = type_size(&st, &al);
     if (sz > 0)
     {
-      tloc = get_temp_local_var(sz, al > 8 ? 8 : al, &tvr);
+      /* Mark the slot as a cond slot: if a member access takes the
+       * result's address, unary_member() pins it, so the next struct
+       * `?:` in the same full expression cannot reuse the slot while a
+       * pointer to this copy is still live.  Unmarked, a later
+       * get_temp_local_var() would hand it out again once the LEA vreg
+       * replaces the VT_LOCAL entry on the vstack. */
+      tloc = get_cond_temp_local_var(sz, al > 8 ? 8 : al, &tvr);
       SValue dst;
       svalue_init(&dst);
       dst.type = st;
