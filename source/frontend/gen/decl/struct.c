@@ -1488,19 +1488,19 @@ static __attribute__((noinline)) void struct_decl_enum_body(CType *type, Sym *s,
   }
   s->c = 1;
 enum_done:
-  s->type.t = type->t = t.t | VT_ENUM;
-  if (tad.attr_mode)
+  if (tad.attr_mode && !bt)
   {
-    /* A mode in the trailing list was retyped by parse_btype_body onto
-       the declarator that follows (the enum itself keeps its type: a
-       mode on the enum is enum-mode-attribute-ignored.md). The list is
-       consumed here now, so give the declarator's type the mode the
-       same way, leaving s->type alone. */
+    /* A mode after the closing brace applies to the enum type itself:
+       give the tag (and, through this type, the declarator that follows)
+       the mode's integer type, keeping the signedness the range above
+       chose. With an explicit `enum : T` base type the mode is ignored,
+       as GCC does. */
     int m = tad.attr_mode - 1;
-    type->t = (type->t & ~(VT_BTYPE | VT_LONG)) | m;
+    t.t = (t.t & ~(VT_BTYPE | VT_LONG)) | m;
     if (m == VT_BYTE)
-      type->t |= VT_DEFSIGN;
+      t.t |= VT_DEFSIGN;
   }
+  s->type.t = type->t = t.t | VT_ENUM;
 }
 
 /* A struct or union body and the layout its members make: struct_member's

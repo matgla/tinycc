@@ -389,6 +389,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`long long` to `__bf16` rounds twice (through `double`), constant and run time](int64-to-bf16-rounds-twice.md) (every level)
 - [discarding a volatile `_Complex` reads only its real part, a volatile vector nothing](void-cast-of-volatile-complex-reads-real-part-only.md) (every level)
 - [`__attribute__((mode(..)))` written before `long` or a typedef name is lost on struct members and parameters](mode-before-long-or-typedef-name-lost.md) (every level)
+- [`enum __attribute__((mode(QI))) E {...}` does not change the enum type: `sizeof(enum E)` stays 4](enum-mode-attribute-before-tag-ignored.md) (every level)
 - [A pointer to an `aligned(N)` typedef is itself aligned to N in a struct](typedef-aligned-applies-to-pointer.md) (every level)
 - [`__typeof__(A)` of an `aligned(N)` typedef loses the alignment](typeof-typedef-loses-alignment.md) (every level)
 - [yasc: `!T` is silently `!T`, and `!T` is silently `T`](yasc-errunion-slice-prefixes-drop-each-other.md) (every level (front end, accepts invalid))

@@ -3055,6 +3055,8 @@ TEST_FILES = [
     ("1169_dy_objsize_const_ptr_while.c", 0),
     ("1170_dy_objsize_const_ptr_back_edge.c", 0),
     ("1171_empty_brace_unsized_array.c", 0),
+    ("1171_enum_mode_attribute.c", 0),
+    ("1172_enum_mode_attribute_before_tag.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3585,6 +3587,7 @@ _UNWRITTEN = {
     },
     "1108_asm_macro_arg_at_line_start.c": "docs/bugs/asm-macro-arg-at-line-start-not-substituted.md",
     "1169_dy_objsize_const_ptr_while.c": "docs/bugs/dy-objsize-const-ptr-loop-back-edge.md",
+    "1172_enum_mode_attribute_before_tag.c": "docs/bugs/enum-mode-attribute-before-tag-ignored.md",
 }
 
 
