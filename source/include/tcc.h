@@ -1887,6 +1887,7 @@ typedef struct DeferredData
   AttributeDef ad;
   int r;
   TokenString *init;
+  int *pack; /* #pragma pack state at the initializer (pp_pack_snapshot), NULL = default */
   const char *filename; /* tcc_filename_intern */
   int anchor;           /* its diagnostics' place in the unit (tcc_diag_anchor) */
 } DeferredData;

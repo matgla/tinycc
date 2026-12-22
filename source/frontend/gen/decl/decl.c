@@ -1975,6 +1975,7 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
       tok != TOK_STR && tok != TOK_LSTR && tok != '(')
     return 0;
   TokenString *init;
+  int *pack = pp_pack_snapshot(tcc_state); /* the initializer replays at the end of the TU */
   skip_save_stop_semicolon = 1; /* a ';' right in its braces ends it: no initializer holds one */
   skip_or_save_block(&init);
   skip_save_stop_semicolon = 0;
@@ -2002,6 +2003,7 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
   d->type = *type;
   d->ad = *ad;
   d->r = r;
+  d->pack = pack;
   /* As a saved body is: a 16-byte header, the tokens in the spill file. */
   init = tok_str_keep(init);
   tok_str_spill(init);
@@ -2032,9 +2034,12 @@ static void define_deferred_data_replay(void *arg)
    (core/recover.c). */
 void define_deferred_data(DeferredData *d)
 {
+  int saved_pack[PACK_STACK_SIZE + 1];
   const int anchor = tcc_diag_anchor_enter(tcc_state, d->anchor);
   tccpp_setfile_replay(d->filename);
+  pp_pack_enter(tcc_state, d->pack, saved_pack);
   replay_recovering(define_deferred_data_replay, d);
+  pp_pack_leave(tcc_state, saved_pack);
   tcc_state->diag_anchor = anchor;
 }
 
@@ -2067,12 +2072,15 @@ static void check_dropped_deferred_data_replay(void *arg)
 void check_dropped_deferred_data(DeferredData *d, TokenString *init)
 {
   DroppedDataReplay a = {d, init};
+  int saved_pack[PACK_STACK_SIZE + 1];
   const int saved_nocode_wanted = nocode_wanted;
   nocode_wanted = DATA_ONLY_WANTED;
   const int anchor = tcc_diag_anchor_enter(tcc_state, d->anchor);
   tcc_state->check_only++;
   tccpp_setfile_replay(d->filename);
+  pp_pack_enter(tcc_state, d->pack, saved_pack);
   replay_recovering(check_dropped_deferred_data_replay, &a); /* goes on after an error */
+  pp_pack_leave(tcc_state, saved_pack);
   tcc_state->check_only--;
   tcc_state->diag_anchor = anchor;
   nocode_wanted = saved_nocode_wanted;

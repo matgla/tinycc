@@ -907,8 +907,11 @@ void free_deferred_functions(TCCState *s)
   }
   dynarray_reset(&s->deferred_fns, &s->nb_deferred_fns); /* frees the entries too */
   for (int i = 0; i < s->nb_deferred_data; i++)
+  {
     if (s->deferred_data[i]->init)
       tok_str_free(s->deferred_data[i]->init);
+    tcc_free(s->deferred_data[i]->pack);
+  }
   dynarray_reset(&s->deferred_data, &s->nb_deferred_data);
   for (int i = 0; i < nb_deferred_scratch; i++)
     tcc_free(deferred_scratch[i]);
@@ -1562,8 +1565,11 @@ void free_dropped_statics(TCCState *s)
   }
   dynarray_reset(&s->dropped_fns, &s->nb_dropped_fns);
   for (int i = 0; i < s->nb_dropped_data; i++)
+  {
     if (s->dropped_data[i]->init)
       tok_str_free(s->dropped_data[i]->init);
+    tcc_free(s->dropped_data[i]->pack);
+  }
   dynarray_reset(&s->dropped_data, &s->nb_dropped_data);
   if (s->check_scratch)
   {
