@@ -464,7 +464,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [global_sl_fwd forwards a store over a write through an `alias` of the variable](global-sl-fwd-ignores-alias-symbol.md) (-O1 up)
 - [sret_nrvo merges two live objects whose addresses are compared](sret-nrvo-merged-objects-compare-equal.md) (-O1 up)
 - [The write summary claims bytes that a function reads first or never writes: the caller's initialisation goes](func-write-summary-misses-reads-and-rewrites.md) (-O1 up, plain C)
-- [dead_init_via_call deletes a store that `x[i]` reads before the call](dead-init-via-call-ignores-indexed-read.md) (-O1 up, plain C)
 - [dead_pre_inf replaces a function by `for (;;);`](dead-pre-inf-ignores-fall-off-return.md) (-O2, -Os)
 - [SSA: no phi in the entry block when it is a loop header](cfg-entry-loop-header-misses-phi.md) (-O1 up)
 - [IV strength reduction: a register limit overflows when the loop can leave early](ivsr-register-limit-early-exit.md) (-O2, -Os)

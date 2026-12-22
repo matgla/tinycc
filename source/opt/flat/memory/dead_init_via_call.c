@@ -96,13 +96,32 @@ int tcc_ir_opt_dead_init_via_call(TCCIRState *ir)
         if (!fws_range_fully_set(ps, rel_off, s_size))
           continue;
 
-        /* Only an lval (deref) reference counts as a read; addr-of is covered by the summary. */
+        /* A read is an lval (deref) reference overlapping the store, a
+         * load through a pointer value (which may alias the slot; this
+         * covers LOAD_INDEXED/LOAD whose base is an Addr[STACKOFF] or a
+         * pointer in a vreg or a global), or materialising a local
+         * STACKOFF address with ASSIGN/LEA, whose result may be derefed
+         * to reach the store. Other address uses (an ADD forming a store
+         * address, a store of the pointer, a non-lval address passed as a
+         * call argument) do not read the store: the write summary already
+         * accounts for what the callee writes through them. An lval
+         * argument, by contrast, reads the slot and is overlap-tested
+         * below. */
         int slot_read = 0;
         for (int t = s + 1; t < call_idx && !slot_read; t++)
         {
           IRQuadCompact *tq = &ir->compact_instructions[t];
           if (tq->op == TCCIR_OP_NOP)
             continue;
+          if ((tq->op == TCCIR_OP_LOAD || tq->op == TCCIR_OP_LOAD_INDEXED || tq->op == TCCIR_OP_LOAD_POSTINC) &&
+              irop_config[tq->op].has_src1 && !tcc_ir_op_get_src1(ir, tq).is_lval)
+          {
+            /* Pointer in a vreg or a global, not a direct slot/global
+             * deref: it may point at the store. Direct derefs fall
+             * through to the overlap test below. */
+            slot_read = 1;
+            continue;
+          }
           for (int k = 1; k < 3 && !slot_read; k++)
           {
             if (k == 1 && !irop_config[tq->op].has_src1)
@@ -112,6 +131,12 @@ int tcc_ir_opt_dead_init_via_call(TCCIRState *ir)
             IROperand op = tcc_ir_op_get_src1_or_2(ir, tq, k != 1);
             if (!irop_is_local(op) || irop_get_tag(op) != IROP_TAG_STACKOFF)
               continue;
+            if (tq->op == TCCIR_OP_LEA || (!op.is_lval && tq->op == TCCIR_OP_ASSIGN))
+            {
+              /* Address materialised, not a deref at a known offset. */
+              slot_read = 1;
+              continue;
+            }
             if (!op.is_lval)
               continue;
             int32_t op_off = (int32_t)irop_get_stack_offset(op);
