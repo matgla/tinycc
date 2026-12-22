@@ -769,9 +769,9 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
     }
     /* http://port70.net/~nsz/c/c99/n1256.html#6.5.15p6 */
     /* If one is a null ptr constant the result type is the other.  */
-    else if (is_null_pointer(op2))
+    else if (is_null_pointer(op2) && bt1 == VT_PTR)
       type = *type1;
-    else if (is_null_pointer(op1))
+    else if (is_null_pointer(op1) && bt2 == VT_PTR)
       type = *type2;
     else if (bt1 != bt2)
     {
