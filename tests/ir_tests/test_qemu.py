@@ -2893,6 +2893,7 @@ TEST_FILES = [
     ("1141_cprop_load_redundant_param_addr.c", 0),
     ("1142_cprop_load_redundant_two_store.c", 0),
     ("1143_cprop_var_stackoff_narrow.c", 0),
+    ("1144_creal_cimag_conj_builtin_arg.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

@@ -1148,15 +1148,18 @@ tok_next:
   case TOK_builtin_conjl:
   {
     int tok1 = tok;
+    CType param_type;
+    /* The argument is converted to the builtin's parameter type first
+     * (_Complex float/double/long double), so a scalar argument becomes
+     * a complex value with a zero imaginary part instead of being
+     * rejected, and a complex argument of another width is converted. */
+    param_type.ref = NULL;
+    param_type.t = (tok1 == TOK_builtin_conjf)   ? VT_FLOAT
+                   : (tok1 == TOK_builtin_conjl) ? VT_LDOUBLE_T
+                                                 : VT_DOUBLE;
+    param_type.t |= VT_COMPLEX;
     parse_builtin_params(0, "e");
-
-    /* Verify the argument is a complex type */
-    if (!(vtop->type.t & VT_COMPLEX))
-    {
-      tcc_error("__builtin_conj%s expects a complex argument", (tok1 == TOK_builtin_conjf)   ? "f"
-                                                               : (tok1 == TOK_builtin_conjl) ? "l"
-                                                                                             : "");
-    }
+    gen_assign_cast(&param_type);
 
     gen_complex_conjugate();
     break;
@@ -1170,25 +1173,21 @@ tok_next:
   {
     int tok1 = tok;
     int is_real = (tok1 == TOK_builtin_crealf || tok1 == TOK_builtin_creal || tok1 == TOK_builtin_creall);
+    CType param_type;
+    /* The argument is converted to the builtin's parameter type first
+     * (_Complex float/double/long double), so a scalar argument becomes
+     * a complex value with a zero imaginary part and a complex argument
+     * of another width (or an integer complex) is converted, instead of
+     * the part being taken from the argument's own type. */
+    param_type.ref = NULL;
+    param_type.t = (tok1 == TOK_builtin_crealf || tok1 == TOK_builtin_cimagf)   ? VT_FLOAT
+                   : (tok1 == TOK_builtin_creall || tok1 == TOK_builtin_cimagl) ? VT_LDOUBLE_T
+                                                                                : VT_DOUBLE;
+    param_type.t |= VT_COMPLEX;
     parse_builtin_params(0, "e");
+    gen_assign_cast(&param_type);
 
-    if (!(vtop->type.t & VT_COMPLEX))
-    {
-      if (is_real)
-      {
-        /* creal on non-complex is identity */
-      }
-      else
-      {
-        /* cimag on non-complex returns 0 */
-        vpop();
-        vpushi(0);
-      }
-    }
-    else
-    {
-      vtop_complex_extract_part(is_real);
-    }
+    vtop_complex_extract_part(is_real);
     break;
   }
   case TOK_builtin_prefetch:
