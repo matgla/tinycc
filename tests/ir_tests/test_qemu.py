@@ -3040,6 +3040,7 @@ TEST_FILES = [
     ("1164_deref_indexed_write_addrtaken_local.c", 0),
     ("1162_designator_index_then_field.c", 0),
     ("1162_diamond_store_fwd_index_redef.c", 0),
+    ("1164_divsc3_scaling_overflow_nan.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

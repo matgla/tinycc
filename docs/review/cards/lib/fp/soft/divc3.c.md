@@ -1,95 +1,5 @@
 # lib/fp/soft/divc3.c
 
-## `fabs_f`
-
-- hash: 088db39d24
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  Returns |value| by negating when value < 0; -0.0 and NaN are returned unchanged (so fabs(-0.0) is -0.0, not +0.0).
-
-**Needs.**  1. Only the magnitude in comparisons matters to callers (-0.0 compares equal to 0.0, NaN compares false either way).
-
-**Checked by.**  1. Callers in __divsc3/__divdc3 only use the result in <, >, >= tests, where the sign of zero is irrelevant: NOTHING needed for the callers; the deviation from C fabs on -0.0 is not observable there.
-
-**Tried.**  p1.c: complex division with zeros, infinities, NaNs, at all levels: same, 2 of 2 lines ran.
-
-**Open.**  nothing
-
-## `isnan_f`
-
-- hash: 6128e061b1
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  Returns 1 iff value is NaN, via value != value.
-
-**Needs.**  1. The compiler must not fold x != x to 0 (no -ffast-math semantics) and must implement NaN-unordered compare.
-
-**Checked by.**  1. Compare codegen at each level (p1.c: NaN inputs gave NaN results, matching the hosts).
-
-**Tried.**  p1.c: same.
-
-**Open.**  nothing
-
-## `isinf_f`
-
-- hash: 6c3b1616d5
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  Returns 1 iff the bit pattern is +/-infinity.
-
-**Needs.**  1. float_bits/double_bits union has the same size as the float/double with .bits unsigned of matching width.
-
-**Checked by.**  1. float_bits/double_bits typedefs in the file (not shown in this group); p1.c matched the hosts.
-
-**Tried.**  p1.c: infinite operands of both signs, same.
-
-**Open.**  nothing
-
-## `isfinite_f`
-
-- hash: c25757244f
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  Returns 1 iff the exponent field is not all ones (not inf, not NaN).
-
-**Needs.**  1. Same union layout as isinf.
-
-**Checked by.**  1. Union typedefs; p1.c matched the hosts.
-
-**Tried.**  p1.c: same.
-
-**Open.**  nothing
-
-## `copysign_f`
-
-- hash: 86721f7c41
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  Returns magnitude's magnitude with sign's sign bit, by bit operations on the unions.
-
-**Needs.**  1. Union layout as above; the sign bit mask is the top bit of .bits.
-
-**Checked by.**  1. Masks 0x7fffffff / 0x80000000 (or the 64-bit ones) at lines 113 and 274.
-
-**Tried.**  p1.c: signed zero and signed infinity divisors (-0, -inf) gave the host's signs, same.
-
-**Open.**  nothing
-
 ## `fabs_d`
 
 - hash: 2ade627959
@@ -182,13 +92,13 @@
 
 ## `__divdc3`
 
-- hash: c8d367d8c5
+- hash: 3d4704926d
 - status: draft
 - report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: fact
 
-**Says.**  Returns (a+bi)/(c+di) for doubles by Smith's method with libgcc2-style range scaling, then repairs NaN+iNaN results into the C11 Annex G infinities and zeros.
+**Says.**  Returns (a+bi)/(c+di) for doubles by Smith's method with libgcc2-style range scaling, then repairs NaN results (one NaN part is enough) into the C11 Annex G infinities and zeros.  __divsc3 widens its float operands and calls this, so the float version never evaluates Smith's algorithm in float.
 
 **Needs.**
 1. Pick the branch by |c| < |d| so |ratio| <= 1.
@@ -226,39 +136,26 @@
 
 ## `__divsc3`
 
-- hash: 01e792ff8c
+- hash: a992067c99
 - status: draft
-- report: divsc3-scaling-overflow-nan.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: fact
 
-**Says.**  Returns the float complex quotient (a+bi)/(c+di) by Smith's algorithm with libgcc-style range scaling and the Annex G NaN recovery.
+**Says.**  Returns the float complex quotient (a+bi)/(c+di) by widening the operands to double, calling __divdc3, and narrowing the result.  The float Smith implementation (scale-up by 2^23 for a tiny denominator, reassociated b/d or a/c, (b * ratio) + a for large a and b) overflowed float before the final division and turned finite quotients into inf or NaN; double's headroom over the whole float range keeps every intermediate finite whenever the quotient is.
 
 **Needs.**
-1. Scaling by 2^23 (and halving) must not overflow or underflow a finite operand into inf/0.
-2. Intermediate x, y are finite whenever the quotient is finite (ratio, denom, a*ratio+b stay in range).
-3. The reassociated branch (|ratio| <= FLT_MIN) must not form 0*inf.
-4. NaN recovery fires whenever a finite/infinite/zero case gives NaN, not only when both parts are NaN.
-5. Branch choice |c|<|d| picks the larger denominator part; ratio |.| <= 1.
-6. Halving when |c| or |d| >= FLT_MAX/2 keeps the quotient (ratio unchanged).
-7. Signs of zero and infinity are those of the exact quotient.
-8. Result goes through the union with real at offset 0, imag at 4.
+1. float -> double widening and double -> float narrowing are exact / round-to-nearest in every FP variant (soft, vfpv4-sp, vfpv5-dp, rp2350).
+2. __divdc3's own scaling never overflows for a float input: a numerator scaled by 2^52 for a denominator below DBL_EPSILON still fits double, and a float ratio is never subnormal in double.
+3. Result goes through the union with real at offset 0, imag at 4.
 
 **Checked by.**
-1. NOTHING (lines 142-145, 179-182, 150-153, 187-190 multiply without a range test)
-2. NOTHING (159-160, 196-197 overflow for FLT_MAX operands)
-3. NOTHING (201-202 and 164-165: d*(b/c) with d == 0 and b/c = inf)
-4. 206 tests isnan(x) && isnan(y) only: NOTHING for (inf, NaN) or (NaN, inf)
-5. line 129 (fabs_f(c) < fabs_f(d)), else branch 168
-6. lines 133-139, 170-176
-7. NOTHING (several sign-of-zero differences from the hosts; likely algorithm differences, not chased)
-8. lines 127-131 / 229-231 (judge ran them, outputs match on ordinary cases)
+1. Every variant provides __aeabi_f2d / __aeabi_d2f (soft/dconv.c, vfpv5-dp/conv.c, rp2350/dcp_aeabi.S, vfpv4-sp via dconv.c + f2d_stub.S); `make cross` rebuilt all four static FP libraries.
+2. By construction from __divdc3's thresholds: FLT_MAX * 2^52 = 2^180, far below DBL_MAX; smallest float ratio 2^-277, far above DBL_MIN.
+3. tests/ir_tests/1164_divsc3_scaling_overflow_nan.c: the four report reproducers and the t1..t4 example, plus ordinary, genuinely-overflowing, subnormal, nonzero/zero, finite/infinite and NaN-numerator neighbours, at -O0/-O1/-O2/-Os.
 
 **Tried.**
-- 1,2: out/b1.c (FLT_MAX,FLT_MAX)/(1,1) -> inf instead of FLT_MAX: o0 hit, see divsc3-scaling-overflow-nan.md.
-- 1,4: out/b1.c (FLT_MAX,FLT_MAX)/(FLT_MIN,FLT_MIN) -> (inf, NaN): same report.
-- 3: out/b1.c (0,1)/(0x1p-140,0) -> (NaN, inf): same report.
-- out/t1..t4.c (judge: o0): ~7000 combinations of 0, inf, NaN, FLT_MAX, FLT_MIN, subnormals, powers of two. Their inf/NaN lines are the three causes of divsc3-scaling-overflow-nan.md (verified); the rest are 1-ulp and zero-sign differences of Smith's algorithm itself (the same divc3.c built with gcc gives the same bits; the hosts are correctly rounded), not a defect.
-- 5,6: the large/small ordinary cases in t2/t4 agree up to 1 ulp.
+- tests/ir_tests/1164_divsc3_scaling_overflow_nan.c: FAIL on the unfixed compiler at every level, PASS after the fix.
+- tests/ir_tests/912_complex_div_runtime.c (direct __divsc3/__divdc3 calls, cdivchkf/cdivchkd vectors and Annex G recoveries): PASS.
 
-**Open.**  Signed-zero differences and 1-ulp differences against the hosts were not classified (hosts use a different algorithm). The hard-float path (libgcc) and __divdc3 not reviewed. Only one program is a minimal repro (b1.c); t3/t4 diffs not individually reduced.
+**Open.**  1-ulp differences against the hosts' correctly rounded results were not classified by the report (Smith's algorithm itself); computing in double reduces them but the card does not claim correct rounding.  The hard-float path (libgcc) is outside this file.

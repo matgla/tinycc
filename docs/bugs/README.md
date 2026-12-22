@@ -324,7 +324,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ssa_opt_compute_reachable_blocks follows only the fall-through of an asm goto: load_cse forwards a global over a store in the label block](reachable-blocks-ignores-asm-goto-edges.md) (-O1 up)
 - [x86_64: __tcc_strcmp/__tcc_strcpy align to 4 but load 8-byte words, read past the NUL into the next page and fault](x86-64-tcc-strcmp-word-loop-reads-past-nul-across-page.md) (every level (x86_64-tcc; runtime library))
 - [Soft-float `(float)d` of a NaN with payload only below mantissa bit 29 gives Infinity (no quiet bit)](nan-payload-low-bits-d2f-becomes-inf.md) (every level)
-- [__divsc3 turns finite or recoverable float complex quotients into inf/NaN (scaling and intermediate overflow)](divsc3-scaling-overflow-nan.md) (every level)
 - [-Wdangling-pointer: a pointer to a block-scope scalar used after its block is not reported](dangling-block-scope-scalar-not-checked.md) (every level)
 - [error inside parens within an initializer brace, ';' missing: recovery skips past the function's end (false 'declaration expected', lost errors)](recover-next-declarator-paren-before-brace-low.md) (every level (front end; -O0 false errors + lost later function error, -O1 up loses the next statement's error))
 - [After an error inside a `for (int i...)` body, error recovery keeps `i` declared after the loop: `'i' undeclared` is lost](recover-resume-for-scope-leaks.md) (every level (front end))

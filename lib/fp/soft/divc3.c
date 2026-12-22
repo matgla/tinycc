@@ -46,6 +46,16 @@
  * division happens before the multiplication instead of after.  The NaN
  * recovery afterwards restores the infinities and zeros that the scaled form
  * computes as NaN+iNaN (nonzero/zero, infinite/finite, finite/infinite).
+ *
+ * __divsc3 does not run that algorithm in float: the scale-up by 2^23 for a
+ * tiny denominator, the reassociated b/d or a/c, and (b * ratio) + a for
+ * large a and b all overflow float before the final division, turning
+ * finite quotients into inf or NaN.  Double has roughly 900 binary orders
+ * of headroom over the whole float range, so the float version widens its
+ * operands, calls __divdc3, and narrows the result: every intermediate
+ * stays finite whenever the quotient is, and __divdc3's own scaling never
+ * fires for a float input except the harmless scale-up of a denominator
+ * below DBL_EPSILON (a float numerator scaled by 2^52 still fits double).
  */
 
 #include <float.h>
@@ -54,14 +64,7 @@ float _Complex __divsc3(float a_real, float a_imag, float b_real, float b_imag);
 double _Complex __divdc3(double a_real, double a_imag, double b_real, double b_imag);
 
 /* Built here rather than taken from <math.h>: the runtime has no libc. */
-#define INFINITY_F (1.0f / 0.0f)
 #define INFINITY_D (1.0 / 0.0)
-
-typedef union
-{
-  float value;
-  unsigned int bits;
-} float_bits;
 
 typedef union
 {
@@ -89,167 +92,19 @@ typedef union
   } parts;
 } double_complex_parts;
 
-#define RBIG_F (FLT_MAX / 2)
-#define RMIN_F FLT_MIN
-#define RMIN2_F FLT_EPSILON
-#define RMINSCAL_F (1 / FLT_EPSILON)
-#define RMAX2_F (RBIG_F * RMIN2_F)
-
-static float fabs_f(float value)
-{
-  return value < 0.0f ? -value : value;
-}
-
-static int isnan_f(float value)
-{
-  return value != value;
-}
-
-static int isinf_f(float value)
-{
-  float_bits repr;
-
-  repr.value = value;
-  return (repr.bits & 0x7fffffffu) == 0x7f800000u;
-}
-
-static int isfinite_f(float value)
-{
-  float_bits repr;
-
-  repr.value = value;
-  return (repr.bits & 0x7f800000u) != 0x7f800000u;
-}
-
-static float copysign_f(float magnitude, float sign)
-{
-  float_bits m;
-  float_bits s;
-
-  m.value = magnitude;
-  s.value = sign;
-  m.bits = (m.bits & 0x7fffffffu) | (s.bits & 0x80000000u);
-  return m.value;
-}
-
 float _Complex __divsc3(float a_real, float a_imag, float b_real, float b_imag)
 {
-  float a = a_real;
-  float b = a_imag;
-  float c = b_real;
-  float d = b_imag;
-  float ratio;
-  float denom;
-  float x;
-  float y;
+  double_complex_parts q;
   float_complex_parts result;
 
-  if (fabs_f(c) < fabs_f(d))
-  {
-    /* Halve first when the denominator is near the top of the range, so the
-       scale-up below cannot overflow it. */
-    if (fabs_f(d) >= RBIG_F)
-    {
-      a = a / 2;
-      b = b / 2;
-      c = c / 2;
-      d = d / 2;
-    }
-    if (fabs_f(d) < RMIN2_F)
-    {
-      a = a * RMINSCAL_F;
-      b = b * RMINSCAL_F;
-      c = c * RMINSCAL_F;
-      d = d * RMINSCAL_F;
-    }
-    else if (((fabs_f(a) < RMIN_F) && (fabs_f(b) < RMAX2_F) && (fabs_f(d) < RMAX2_F)) ||
-             ((fabs_f(b) < RMIN_F) && (fabs_f(a) < RMAX2_F) && (fabs_f(d) < RMAX2_F)))
-    {
-      a = a * RMINSCAL_F;
-      b = b * RMINSCAL_F;
-      c = c * RMINSCAL_F;
-      d = d * RMINSCAL_F;
-    }
-    ratio = c / d;
-    denom = (c * ratio) + d;
-    if (fabs_f(ratio) > RMIN_F)
-    {
-      x = ((a * ratio) + b) / denom;
-      y = ((b * ratio) - a) / denom;
-    }
-    else
-    {
-      x = ((c * (a / d)) + b) / denom;
-      y = ((c * (b / d)) - a) / denom;
-    }
-  }
-  else
-  {
-    if (fabs_f(c) >= RBIG_F)
-    {
-      a = a / 2;
-      b = b / 2;
-      c = c / 2;
-      d = d / 2;
-    }
-    if (fabs_f(c) < RMIN2_F)
-    {
-      a = a * RMINSCAL_F;
-      b = b * RMINSCAL_F;
-      c = c * RMINSCAL_F;
-      d = d * RMINSCAL_F;
-    }
-    else if (((fabs_f(a) < RMIN_F) && (fabs_f(b) < RMAX2_F) && (fabs_f(c) < RMAX2_F)) ||
-             ((fabs_f(b) < RMIN_F) && (fabs_f(a) < RMAX2_F) && (fabs_f(c) < RMAX2_F)))
-    {
-      a = a * RMINSCAL_F;
-      b = b * RMINSCAL_F;
-      c = c * RMINSCAL_F;
-      d = d * RMINSCAL_F;
-    }
-    ratio = d / c;
-    denom = (d * ratio) + c;
-    if (fabs_f(ratio) > RMIN_F)
-    {
-      x = ((b * ratio) + a) / denom;
-      y = (b - (a * ratio)) / denom;
-    }
-    else
-    {
-      x = (a + (d * (b / c))) / denom;
-      y = (b - (d * (a / c))) / denom;
-    }
-  }
-
-  if (isnan_f(x) && isnan_f(y))
-  {
-    if (c == 0.0f && d == 0.0f && (!isnan_f(a) || !isnan_f(b)))
-    {
-      x = copysign_f(INFINITY_F, c) * a;
-      y = copysign_f(INFINITY_F, c) * b;
-    }
-    else if ((isinf_f(a) || isinf_f(b)) && isfinite_f(c) && isfinite_f(d))
-    {
-      a = copysign_f(isinf_f(a) ? 1.0f : 0.0f, a);
-      b = copysign_f(isinf_f(b) ? 1.0f : 0.0f, b);
-      x = INFINITY_F * (a * c + b * d);
-      y = INFINITY_F * (b * c - a * d);
-    }
-    else if ((isinf_f(c) || isinf_f(d)) && isfinite_f(a) && isfinite_f(b))
-    {
-      c = copysign_f(isinf_f(c) ? 1.0f : 0.0f, c);
-      d = copysign_f(isinf_f(d) ? 1.0f : 0.0f, d);
-      x = 0.0f * (a * c + b * d);
-      y = 0.0f * (b * c - a * d);
-    }
-  }
-
-  result.parts.real = x;
-  result.parts.imag = y;
+  q.value = __divdc3((double)a_real, (double)a_imag, (double)b_real, (double)b_imag);
+  result.parts.real = (float)q.parts.real;
+  result.parts.imag = (float)q.parts.imag;
   return result.value;
 }
 
-/* The double form of the scaling above; see __divsc3 for why it is needed. */
+/* Smith's algorithm with the scaling described above; __divsc3 widens to
+   double and calls this, so the float version never evaluates it in float. */
 #define RBIG_D (DBL_MAX / 2)
 #define RMIN_D DBL_MIN
 #define RMIN2_D DBL_EPSILON
@@ -380,7 +235,11 @@ double _Complex __divdc3(double a_real, double a_imag, double b_real, double b_i
     }
   }
 
-  if (isnan_d(x) && isnan_d(y))
+  /* One NaN part is enough: the scaled form also computes inf+iNaN or
+     NaN+iinf for an infinite numerator or a zero denominator, and those
+     recover the same way as NaN+iNaN.  The branches below still check
+     the operands, so a NaN that no branch explains is returned as-is. */
+  if (isnan_d(x) || isnan_d(y))
   {
     if (c == 0.0 && d == 0.0 && (!isnan_d(a) || !isnan_d(b)))
     {
