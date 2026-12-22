@@ -669,7 +669,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`ms_feed` misclassifies yasc pointer qualifiers (`view`, `?`) and `@attr(...)` struct fields as methods](ms-feed-misclassifies-yasc-ptr-and-at-attr-as-method.md) (every level (rejects valid yasc))
 - [`yasc_export_capture` mistakes exported compound literal initializers and `enum : __typeof__(...)` for function bodies](yasc-export-capture-compound-literal-and-enum-typeof.md) (every level (rejects valid yasc))
 - [`ssa:addr_reassoc` groups the first instruction of the next basic block into the previous block (`k <= hi` off-by-one)](addr-reassoc-block-end-off-by-one.md) (-O1, -O2, -Os)
-- [`ssa:diamond_store_fwd` (`dsf_foreign_edge_into`) ignores `asm goto` edges into the diamond or merge load](dsf-foreign-edge-ignores-asm-goto.md) (-O1, -O2, -Os, asm goto)
 - [`cmp_expr_fold`: two `isnan(*p)` calls separated by `*q = NaN` fold to equal (`ir_opt_pure_expr_equal_impl` skips memory stability for vreg derefs)](cse-eq-vreg-deref-ignores-memory-store.md) (-O1, -O2, -Os)
 - [`acf_look_through` folds a read of an address-taken single-def `VAR` after an aliasing store](acf-look-through-ignores-addrtaken-var.md) (-O1, -O2, -Os)
 - [`redundant_loop_vreg_redefined` misses a two-hop backward edge carrying a post-compare def back to the compare](redundant-loop-vreg-redefined-misses-two-hop-backedge.md) (-O1, -O2, -Os)

@@ -373,6 +373,12 @@ static int dsf_foreign_edge_into(TCCIRState *ir, int then_start, int else_target
       }
       continue;
     }
+    if (q->op == TCCIR_OP_INLINE_ASM) {
+      for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+        if (t > then_start && t <= load_idx && t != else_target)
+          return 1;
+      continue;
+    }
     if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
       continue;
     if (j == then_jump || j == else_jump)

@@ -3049,6 +3049,7 @@ TEST_FILES = [
     # variable, which reaches dead_local_slot as an lval VAR argument.
     ("1166_dls_yf_view_var_argument_rework.c", 0),
     ("1167_dsf_barrel_shift.c", 0),
+    ("1167_dsf_foreign_edge_asm_goto.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
