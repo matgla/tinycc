@@ -3167,7 +3167,7 @@ def bugfix_screen():
         st = inq.get(x["slug"]) or ("auto" if x["auto"] else WHY.get(x["why"].split(":")[0], x["why"][:12]))
         line = "%s [%s] %s%s%s  %-14s %-12s %-52s %s" % (">" if cur else " ", "x" if x["slug"] in BF["marked"] else " ",
                                                       sc.get(x["size"], ""), x["size"], C["x"], st, (x["task"] or "")[:12],
-                                                      x["slug"][:52], x["title"])
+                                                      x["slug"][:52], ((C["b"] + "[feature] " + C["x"]) if x.get("feature") else "") + x["title"])
         o.append(_cut((C["b"] if cur else "") + line + C["x"], W))
     o = (o + [""] * H)[:H - 2] + [C["y"] + BF["msg"][:W - 1] + C["x"]]
     return [_cut(x, W) for x in o]
@@ -3701,10 +3701,15 @@ def sess_save_hidden(h):
     os.replace(tmp, SESS_HIDDEN)
 
 
-def _q_matches_batch(item, name, tasks):
+def _q_matches_batch(item, name, tasks, created=None):
     if not item: return False
     if item.get("continue") == name or item.get("batch") == name: return True
     if not tasks: return False
+    # by shared reports only a batch made after the item started: an older batch of the same reports is not the running one
+    if not created:
+        try: created = json.load(open(os.path.join(BW, "batches", name, "batch.json"))).get("created")
+        except Exception: created = None
+    if created and item.get("started") and created < item["started"]: return False
     tset = set(tasks)
     slugs = {re.sub(r"[^a-z0-9]+", "_", s.lower())[:22].strip("_") for s in (item.get("reports") or [])}
     return bool(tset & slugs)
@@ -3857,7 +3862,7 @@ def _collect_sessions():
         run = (any(a.startswith(name) and a.endswith(".sh") for a in alive)
                or any(re.search(r"\bbatch\.py\b", c) and name in c for c in ps)
                or live_oc
-               or ((runner_act or go_act) and _q_matches_batch(q_run, name, tasks)))
+               or ((runner_act or go_act) and _q_matches_batch(q_run, name, tasks, b.get("created"))))
         ckey = (mtime, bool(C["x"]))
         if done and not run:
             chit = _BATCH_SESS_CACHE.get(bd)
@@ -3922,7 +3927,7 @@ def _collect_sessions():
             "summary": "%2d tasks %2d ok %2d fail" % (len(tasks), npass, nfail) if tasks else "0 tasks",
             "detail": detail, "detail_txt": detail_txt, "tasks": ", ".join(tasks) or "-", "gpus": bgpus,
             "approve_only": bool(ready and has_judge), "mode": mode, "backend": backend, "strata_cfg": scfg, "model": model,
-            "can_cont": can_cont, "cmd": cmd, "reports": (q_run or {}).get("reports") if _q_matches_batch(q_run, name, tasks) else [],
+            "can_cont": can_cont, "cmd": cmd, "reports": (q_run or {}).get("reports") if _q_matches_batch(q_run, name, tasks, b.get("created")) else [],
         }
         if done and not run:
             _BATCH_SESS_CACHE[bd] = (ckey, dict(row))
