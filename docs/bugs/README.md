@@ -240,7 +240,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [x86_64 inline asm rejects the SSE register constraint `x`](inline-asm-x86-x-constraint-rejected.md) (every level)
 - [x86_64 ssa:sum_idiom: a goto into the first body slot of a top-tested loop bypasses the exit test; entered with i >= bound the trip is lost](sum-idiom-jump-into-body-drops-trip.md) (-O2 only (x86_64))
 - [x86_64 ssa:sum_idiom NOPs the loop's CMP/JUMPIF although an outside goto targets the test: the loop is skipped](sum-idiom-jump-into-loop-test-skips-loop.md) (-O2 only (x86_64))
-- [A const array in an __attribute__((section)) section gets SHF_WRITE; under a script with .data AT>FLASH it reads as zero](const-array-named-section-made-writable.md) (every level)
 - [layout_sections writes past d->phdr when a linker script alternates memory regions more often than it has regions](phdr-count-short-on-alternating-memory-regions.md) (every level (link step))
 - [Code in a section the linker script does not name is placed in RAM; a direct call from .text fails with branch out of range](orphan-code-section-placed-in-ram-out-of-branch-range.md) (-O0, -O1 (at -O2 the call is gone))
 - [With a linker script, objects and top-level script assignments named end/_etext/__rodata_start__/... are overwritten by layout defaults](ld-boundary-names-override-user-definitions.md) (every level (link step))

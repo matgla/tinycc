@@ -1044,20 +1044,20 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     }
 
     /* allocate symbol in corresponding section */
+    CType *tp = type;
     sec = ad->section;
+    while ((tp->t & (VT_BTYPE | VT_ARRAY)) == (VT_PTR | VT_ARRAY))
+      tp = &tp->ref->type;
     /* a variable the program writes makes its __attribute__((section))
      * section writable, as gcc marks it (find_section creates every named
      * section read-only).  Not tcc's own sections: string literals are
      * char[] placed in .rodata this way, and a writable .rodata stops the
      * string builtins folding over them. */
-    if (sec && !(type->t & VT_CONSTANT) && sec != rodata_section && sec != data_section &&
+    if (sec && !(tp->t & VT_CONSTANT) && sec != rodata_section && sec != data_section &&
         sec != bss_section && !(sec->sh_flags & SHF_EXECINSTR))
       sec->sh_flags |= SHF_WRITE;
     if (!sec)
     {
-      CType *tp = type;
-      while ((tp->t & (VT_BTYPE | VT_ARRAY)) == (VT_PTR | VT_ARRAY))
-        tp = &tp->ref->type;
       /* A tentative one waits in COMMON, const or not (below): the
        * definition that may follow is placed where it belongs, and one
        * nothing refers to is dropped (prune_unused_statics). */
