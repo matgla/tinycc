@@ -723,15 +723,31 @@ Sym *canonical_global_sym(Sym *sym)
       break;
     sym = target;
   }
-  if (sym->c <= 0 || sym->v < TOK_IDENT || sym->v >= SYM_FIRST_ANOM)
+  if (sym->v < TOK_IDENT || sym->v >= SYM_FIRST_ANOM)
     return sym;
   TokenSym *ts = table_ident[sym->v - TOK_IDENT];
   if (!ts || SYM_IS_PARKED(ts->sym_identifier))
     return sym;
   Sym *best = sym;
   for (Sym *p = ts->sym_identifier; p; p = p->prev_tok)
-    if (p->c == sym->c && p->sym_scope == 0 && p->type.t == sym->type.t)
+  {
+    if (p->sym_scope != 0 || p->type.t != sym->type.t)
+      continue;
+    if (sym->c > 0)
+    {
+      if (p->c == sym->c)
+        best = p;
+    }
+    else if ((sym->type.t & VT_BTYPE) != VT_FUNC && (sym->type.t & VT_EXTERN))
+    {
+      /* No ELF index yet: external_sym made the file-scope Sym before
+         * copying it onto local_stack for a block-scope `extern`, so the
+         * copies share the file-scope one's name and type, not a `c`.
+         * A static local hiding the name is not VT_EXTERN and has c > 0
+         * before any use, so it never reaches this branch as `sym`. */
       best = p;
+    }
+  }
   return best;
 }
 
