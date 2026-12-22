@@ -646,6 +646,26 @@ ST_FUNC int tcc_attribute_supported(int t)
   }
 }
 
+/* constructor / destructor with an optional priority: `( constant )`.
+   Priorities below 101 are reserved (gcc warns); above 65535 is an error. */
+static void parse_ctor_dtor_priority(AttributeDef *ad, int is_ctor)
+{
+  int n;
+  if (tok != '(')
+    return;
+  next();
+  n = expr_const();
+  if (n < 0 || n > 65535)
+    tcc_error("%s priority %d is out of range (0..65535)", is_ctor ? "constructor" : "destructor", n);
+  if (n < 101)
+    tcc_warning("%s priority %d is below 101, reserved for the implementation", is_ctor ? "constructor" : "destructor", n);
+  skip(')');
+  if (is_ctor)
+    ad->ctor_prio = n, ad->has_ctor_prio = 1;
+  else
+    ad->dtor_prio = n, ad->has_dtor_prio = 1;
+}
+
 /* Apply one attribute named T to AD: the switch of __attribute__((...)),
  * shared with C23 [[gnu::T...]] -- the gnu:: namespace carries the GNU
  * attributes (docs/bugs/c23-gnu-attribute-aligned-packed-ignored.md).
@@ -683,10 +703,12 @@ static int parse_attribute_one(AttributeDef *ad, int t)
   case TOK_CONSTRUCTOR1:
   case TOK_CONSTRUCTOR2:
     ad->f.func_ctor = 1;
+    parse_ctor_dtor_priority(ad, 1);
     break;
   case TOK_DESTRUCTOR1:
   case TOK_DESTRUCTOR2:
     ad->f.func_dtor = 1;
+    parse_ctor_dtor_priority(ad, 0);
     break;
   case TOK_ALWAYS_INLINE1:
   case TOK_ALWAYS_INLINE2:
@@ -1113,10 +1135,17 @@ void attr_apply_decl_facts_at(Sym *s, AttributeDef *ad, int line)
     yasc_discardable_check(s, ad);
   if (!s || !(ad->attr_deprecated | ad->attr_yasc_unsafe | ad->attr_unimplemented | ad->attr_unused_result | ad->attr_discardable | ad->attr_fmt_kind | ad->attr_fmt_arg | ad->attr_alloc_a |
                ad->attr_malloc | ad->attr_tainted_result | ad->attr_tainted_args | ad->attr_ssp | ad->attr_ir_body | ad->attr_cstr_args |
-               ad->attr_access_n))
+               ad->attr_access_n | ad->has_ctor_prio | ad->has_dtor_prio))
     return;
   f = sym_facts(s);
   s->a.attr_facts = 1;
+  if ((s->type.t & VT_BTYPE) == VT_FUNC)
+  {
+    if (ad->has_ctor_prio)
+      f->ctor_prio = ad->ctor_prio, f->has_ctor_prio = 1;
+    if (ad->has_dtor_prio)
+      f->dtor_prio = ad->dtor_prio, f->has_dtor_prio = 1;
+  }
   /* stack_protect / no_stack_protector: no_stack_protector wins (gcc) */
   if (ad->attr_ssp && (s->type.t & VT_BTYPE) == VT_FUNC)
   {

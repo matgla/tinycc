@@ -103,6 +103,10 @@ void merge_attr(AttributeDef *ad, AttributeDef *ad1)
   ad->attr_unused |= ad1->attr_unused;
   if (ad1->vector_size)
     ad->vector_size = ad1->vector_size;
+  if (ad1->has_ctor_prio)
+    ad->ctor_prio = ad1->ctor_prio, ad->has_ctor_prio = 1;
+  if (ad1->has_dtor_prio)
+    ad->dtor_prio = ad1->dtor_prio, ad->has_dtor_prio = 1;
 }
 
 /* The function type a declaration's own declarator built (decl.c sets it

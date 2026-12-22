@@ -409,6 +409,11 @@ static int gc_root_section_name(const char *name)
   size_t k;
   if (name[0] != '.')
     return 0;
+  /* prioritized .init_array.%05d / .fini_array.%05d / .preinit_array.%05d */
+  if ((strncmp(name, ".init_array", 11) == 0 && (name[11] == '\0' || name[11] == '.')) ||
+      (strncmp(name, ".fini_array", 11) == 0 && (name[11] == '\0' || name[11] == '.')) ||
+      (strncmp(name, ".preinit_array", 14) == 0 && (name[14] == '\0' || name[14] == '.')))
+    return 1;
   switch (name[1])
   {
   case 'i': case 'f': case 'p': case 'c': case 'd': case 'g': case 'e': case 'A':

@@ -397,6 +397,57 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
   tcc_free(by_name);
 }
 
+/* Without a linker script, SHT_PREINIT_ARRAY / INIT_ARRAY / FINI_ARRAY
+   sections all share one sort class and would stay in creation order.
+   Order each run by name with the prioritized (.init_array.%05d) sections
+   first and the plain .init_array last, as SORT(.init_array.*) in a
+   script does; plain sections keep their input order. */
+static void sort_init_array_runs(TCCState *s1, int *sec_order, int *sec_cls, int nb_sections)
+{
+  int i = 1;
+  while (i < nb_sections)
+  {
+    int k = sec_cls[i], j = i, a, b;
+    if (k != 0x141 && k != 0x142 && k != 0x143)
+    {
+      i = j + 1;
+      while (i < nb_sections && sec_cls[i] == k)
+        i++;
+      continue;
+    }
+    while (j < nb_sections && sec_cls[j] == k)
+      j++;
+    if (j - i > 1)
+    {
+      int prio_len = k == 0x141 ? 14 : 11; /* ".preinit_array" / ".init_array" / ".fini_array" */
+      for (a = i + 1; a < j; a++) /* stable insertion sort */
+      {
+        int v = sec_order[a];
+        const char *vn = s1->sections[v]->name;
+        int v_prio = strlen(vn) > (size_t)prio_len && vn[prio_len] == '.';
+        for (b = a; b > i; b--)
+        {
+          int u = sec_order[b - 1];
+          const char *un = s1->sections[u]->name;
+          int u_prio = strlen(un) > (size_t)prio_len && un[prio_len] == '.';
+          int before;
+          if (v_prio != u_prio)
+            before = v_prio;
+          else if (v_prio && strcmp(vn, un) != 0)
+            before = strcmp(vn, un) < 0;
+          else
+            before = v < u;
+          if (!before)
+            break;
+          sec_order[b] = u;
+        }
+        sec_order[b] = v;
+      }
+    }
+    i = j;
+  }
+}
+
 static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
 {
   Section *s;
@@ -626,6 +677,8 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
   sec_order[0] = 0;
   if (s1->ld_script && s1->ld_script->nb_output_sections > 0)
     ld_order_within_output_sections(s1, sec_order, sec_cls, nb_sections);
+  else
+    sort_init_array_runs(s1, sec_order, sec_cls, nb_sections);
   d->shnum = 1;
 
   /* count PT_LOAD headers needed */

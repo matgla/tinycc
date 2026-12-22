@@ -1067,9 +1067,29 @@ static void gen_function_body(Sym *sym)
   put_extern_sym(sym, cur_text_section, ind + TCC_FUNC_ADDR_BIAS, 0);
 
   if (sym->type.ref->f.func_ctor)
-    add_array(tcc_state, ".init_array", sym->c);
+  {
+    const SymLocalFacts *facts = sym_facts_peek(sym);
+    if (facts && facts->has_ctor_prio)
+    {
+      char buf[32];
+      snprintf(buf, sizeof buf, ".init_array.%05d", facts->ctor_prio);
+      add_array(tcc_state, buf, sym->c);
+    }
+    else
+      add_array(tcc_state, ".init_array", sym->c);
+  }
   if (sym->type.ref->f.func_dtor)
-    add_array(tcc_state, ".fini_array", sym->c);
+  {
+    const SymLocalFacts *facts = sym_facts_peek(sym);
+    if (facts && facts->has_dtor_prio)
+    {
+      char buf[32];
+      snprintf(buf, sizeof buf, ".fini_array.%05d", facts->dtor_prio);
+      add_array(tcc_state, buf, sym->c);
+    }
+    else
+      add_array(tcc_state, ".fini_array", sym->c);
+  }
 
   tcc_debug_funcstart(tcc_state, sym);
 

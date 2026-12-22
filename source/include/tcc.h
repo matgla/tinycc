@@ -1265,6 +1265,13 @@ typedef struct SymLocalFacts
   } os_heap;
   unsigned char flags; /* SYMF_*: 1-bit facts SymAttr has no room for (sym_flag_set) */
   unsigned char bitint_bf_width; /* declared _BitInt(N) width when SYMF_BITINT_BF is set */
+  /* constructor(N) / destructor(N) priority on the function Sym, when
+     has_ctor_prio / has_dtor_prio: gen_function emits the pointer into
+     .init_array.%05d / .fini_array.%05d so the linker orders it.  Kept
+     here, not in FuncAttr: FuncAttr is 38 bits on every Sym and must
+     not grow. */
+  int ctor_prio, dtor_prio;
+  unsigned char has_ctor_prio, has_dtor_prio;
   /* yasc c_api(T) (decl/c_api.c), on a function type Sym: in a yasc
      declaration the function type C callers see; in regular C, from
      yasc_c_api(n, T) attributes, the type the yasc declaration says */
@@ -1683,6 +1690,9 @@ typedef struct AttributeDef
   unsigned char auto_storage; /* `auto` written: a block-scope function prototype is a nested function's */
   int static_line;  /* the line of a `static` written in the source (not from a macro): -Wredundant-static */
   int vector_size;  /* __attribute__((vector_size(N))) — total bytes, 0 if not a vector */
+  int ctor_prio;    /* __attribute__((constructor(N))): priority, when has_ctor_prio */
+  int dtor_prio;    /* __attribute__((destructor(N))): priority, when has_dtor_prio */
+  unsigned char has_ctor_prio, has_dtor_prio;
   /* What GCC attributes say about pointers (applied by attr_apply_pointer_facts):
      -Wnonnull reads nonnull, the yasc checks read all of them. */
   unsigned char attr_malloc;          /* malloc: a fresh block, nothing else points to it */

@@ -238,7 +238,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Code in a section the linker script does not name is placed in RAM; a direct call from .text fails with branch out of range](orphan-code-section-placed-in-ram-out-of-branch-range.md) (-O0, -O1 (at -O2 the call is gone))
 - [With a linker script, objects and top-level script assignments named end/_etext/__rodata_start__/... are overwritten by layout defaults](ld-boundary-names-override-user-definitions.md) (every level (link step))
 - [A weak undefined function that is also called gets a PLT entry in a non-static executable: its address is non-zero and the call faults](weak-undefined-called-function-gets-plt-address.md) (every level (link step))
-- [__attribute__((constructor(N))) / destructor(N) with a priority is rejected (')' expected)](constructor-destructor-priority-rejected.md) (every level (front end))
 - [`#pragma comment(option, "-g")` segfaults tcc in tcc_debug_end (debug state never allocated)](pragma-option-g-crashes-in-tcc-debug-end.md) (every level)
 - [x86_64 -O2: with the 256-entry vector constant pool full, vx_const128's fallback uses xmm14 (VX_T1) and vx_mul8 loses its odd-lane products](vpool-full-mul8-clobbers-xmm14.md) (-O2 only (x86_64))
 - [x86_64: UBFX; ZEXT; RETURNVALUE returns the unmasked input: the before-return peephole retargets the ZEXT after the UBFX wrote the old register](x86-ubfx-zext-return-retarget-stale-register.md) (-O1 up (x86_64))

@@ -1111,8 +1111,10 @@ ST_FUNC void ld_export_standard_symbols(TCCState *s1)
   addr_t data_start = 0, data_end = 0;
   addr_t text_start = 0, text_end = 0;
   addr_t end_addr = 0;
+  addr_t preinit_start = 0, preinit_end = 0, init_start = 0, init_end = 0, fini_start = 0, fini_end = 0;
   addr_t sec_end;
   int have_bss = 0, have_data = 0, have_text = 0, have_end = 0;
+  int have_preinit = 0, have_init = 0, have_fini = 0;
   int i;
 
   /* Find section addresses */
@@ -1155,6 +1157,33 @@ ST_FUNC void ld_export_standard_symbols(TCCState *s1)
         text_end = sec_end;
       have_text = 1;
     }
+    /* Match .preinit_array / .init_array / .fini_array and their
+       prioritized .<NNNNN> subsections: __*_start / __*_end span all of
+       them (sort_init_array_runs put them in priority order). */
+    else if (s->sh_type == SHT_PREINIT_ARRAY)
+    {
+      if (!have_preinit || s->sh_addr < preinit_start)
+        preinit_start = s->sh_addr;
+      if (!have_preinit || sec_end > preinit_end)
+        preinit_end = sec_end;
+      have_preinit = 1;
+    }
+    else if (s->sh_type == SHT_INIT_ARRAY)
+    {
+      if (!have_init || s->sh_addr < init_start)
+        init_start = s->sh_addr;
+      if (!have_init || sec_end > init_end)
+        init_end = sec_end;
+      have_init = 1;
+    }
+    else if (s->sh_type == SHT_FINI_ARRAY)
+    {
+      if (!have_fini || s->sh_addr < fini_start)
+        fini_start = s->sh_addr;
+      if (!have_fini || sec_end > fini_end)
+        fini_end = sec_end;
+      have_fini = 1;
+    }
   }
 
   /* Set standard symbols, updating existing ones if already defined
@@ -1187,6 +1216,21 @@ ST_FUNC void ld_export_standard_symbols(TCCState *s1)
   {
     set_or_update_global_sym(s1, "_etext", text_end);
     set_or_update_global_sym(s1, "__text_end__", text_end);
+  }
+  if (have_preinit)
+  {
+    set_or_update_global_sym(s1, "__preinit_array_start", preinit_start);
+    set_or_update_global_sym(s1, "__preinit_array_end", preinit_end);
+  }
+  if (have_init)
+  {
+    set_or_update_global_sym(s1, "__init_array_start", init_start);
+    set_or_update_global_sym(s1, "__init_array_end", init_end);
+  }
+  if (have_fini)
+  {
+    set_or_update_global_sym(s1, "__fini_array_start", fini_start);
+    set_or_update_global_sym(s1, "__fini_array_end", fini_end);
   }
   if (have_end)
   {

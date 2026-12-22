@@ -2886,6 +2886,7 @@ TEST_FILES = [
     ("1134_const_scalar_reloc_addr.c", 0),
     ("1135_const_var_prop_neg_vreg.c", 0),
     ("1136_builtin_constant_p_address_volatile.c", 0),
+    ("1137_ctor_priority.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
