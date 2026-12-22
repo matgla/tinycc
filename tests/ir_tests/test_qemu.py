@@ -2904,6 +2904,7 @@ TEST_FILES = [
     ("1148_const_var_prop_mla_accum_lea.c", 0),
     ("1149_const_prop_tmp_computed_goto_label.c", 0),
     ("1150_cprop_load_redundant_block_copy.c", 0),
+    ("1151_cse_eq_deref_access_width_sign.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

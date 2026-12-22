@@ -433,6 +433,8 @@ static int ir_opt_pure_expr_equal_impl(TCCIRState *ir, IROperand a, int a_use_id
   /* `*(V)` loads, `V` is the address: without this guard `c->size + K` folds against `&c->field0 + K` when K is the field gap. */
   if (a.is_lval != b.is_lval)
     return 0;
+  if (a.is_lval && (irop_get_btype(a) != irop_get_btype(b) || a.is_unsigned != b.is_unsigned))
+    return 0;
 
   a_vr = irop_get_vreg(a);
   b_vr = irop_get_vreg(b);
