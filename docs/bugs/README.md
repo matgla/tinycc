@@ -494,7 +494,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ssa:loop_unroll deletes an endless loop: a forward branch inside it is taken for the exit test](loop-elim-removes-endless-goto-loop.md) (-O2, -Os)
 - [ssa:loop_unroll takes `if (i < n >> 2)` or a test of an older n for the loop's zero-trip test](loop-elim-symbolic-guard-is-another-test.md) (-O2, -Os, plain C)
 - [ssa:dead_loop stores one byte of a word: a narrow variable set in a loop, stored wide](dead-loop-guarded-narrow-store.md) (-O2, -Os)
-- [ssa:dead_loop: `*a` after the loop uses the address from before it](dead-loop-guarded-address-use.md) (-O2, -Os)
 - [ssa:dead_loop deletes a `while (1)` loop that never ends](dead-loop-guarded-endless-loop.md) (-O2, -Os)
 - [ssa:dead_loop (proven and rotated arm) and useless_function_body delete endless loops](dead-loop-endless-loops-proven-and-rotated-arm.md) (-O1 up)
 - [ssa:dead_loop takes a loop that runs zero times for one that runs](dead-loop-proves-trip-of-loop-that-never-runs.md) (-O2, -Os)

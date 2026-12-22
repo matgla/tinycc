@@ -459,6 +459,44 @@ static int dl_subst_uses(TCCIRState *ir, IRQuadCompact *uq, int32_t vr, IROperan
   return hit;
 }
 
+/* dl_subst_uses rewrites only non-lval src1/src2 reads.  A post-loop use
+ * in any other position -- a dereferenced src1/src2, a STORE-family or
+ * lval dest, a MAC accumulator -- would keep naming the phi after the
+ * guarded rewrite drops its latch operand, leaving it with the
+ * preheader value.  Scan the IR directly (not the use lists, which do
+ * not record every position) for such a use outside [start, hi]. */
+static int dl_phi_has_unrewritable_post_loop_use(TCCIRState *ir, IRLoop *loop,
+                                                 int hi, int32_t vr)
+{
+  for (int idx = 0; idx < ir->next_instruction_index; idx++) {
+    if (idx >= loop->start_idx && idx <= hi)
+      continue;
+    IRQuadCompact *q = &ir->compact_instructions[idx];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (irop_config[q->op].has_src1) {
+      IROperand s = tcc_ir_op_get_src1(ir, q);
+      if (irop_get_vreg(s) == vr && s.is_lval)
+        return 1;
+    }
+    if (irop_config[q->op].has_src2) {
+      IROperand s = tcc_ir_op_get_src2(ir, q);
+      if (irop_get_vreg(s) == vr && s.is_lval)
+        return 1;
+    }
+    if (tcc_ir_op_is_mac(q->op) && tcc_ir_op_accum_vreg(ir, q) == vr)
+      return 1;
+    if (irop_config[q->op].has_dest) {
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (irop_get_vreg(d) == vr &&
+          (d.is_lval || q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
+           q->op == TCCIR_OP_STORE_POSTINC))
+        return 1;
+    }
+  }
+  return 0;
+}
+
 /* Header phi with constant latch operand and no in-loop use: all uses are post-loop. */
 static int rewrite_loop_exit_phis(IRSSAOptCtx *ctx, IRLoop *loop)
 {
@@ -710,6 +748,12 @@ static int rewrite_loop_exit_phis_guarded(IRSSAOptCtx *ctx, IRLoop *loop, LoopEn
       }
     }
     if (reject) continue;
+    /* A post-loop use dl_subst_uses cannot rewrite (address, deref,
+     * accumulator) would keep naming the phi once its latch operand
+     * is dropped -- and dropping that edge affects every header phi,
+     * so the whole rewrite must bail, not just this candidate. */
+    if (dl_phi_has_unrewritable_post_loop_use(ir, loop, hi, phi->dest_vreg))
+      return 0;
 
     if (num_cands >= MAX_CANDS) return 0;
     cands[num_cands].phi      = phi;
