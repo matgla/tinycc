@@ -287,6 +287,8 @@ OPT_GEN_SSA(cprop_load_redundant, TCCIR_OP_LOAD) {
      * through a pointer for an address-taken VAR/PARAM source. */
     if (ssa_op_is_call_barrier(pq->op))
       return 0;
+    if (pq->op == TCCIR_OP_BLOCK_COPY && src.is_lval)
+      return 0;
     if (pq->op == TCCIR_OP_STORE || pq->op == TCCIR_OP_STORE_INDEXED ||
         pq->op == TCCIR_OP_STORE_POSTINC) {
       if (src.is_lval)

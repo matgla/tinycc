@@ -429,7 +429,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc: slicing in a static initializer skips every bounds and terminator check](yasc-static-slice-init-bounds-unchecked.md) (every level (front end, missing diagnostic))
 - [IR-file loader cuts the `.init` (and `.written`) object name to 255 characters and refuses the file](tir-read-directive-name-buffer-256.md) (every level (IR loader, debug tool))
 - [Inline asm bleq/bxeq/blxne (and any conditional non-b mnemonic) outside an IT block assemble unconditionally instead of being refused](asm-conditional-bl-bx-blx-condition-dropped.md) (every level (inline asm))
-- [ssa:cprop (cprop_load_redundant) forwards a deref load over a BLOCK_COPY (strcpy fold) into the same buffer](cprop-load-redundant-over-block-copy.md) (-O1 up)
 - [-Wformat accepts printf length modifiers, flags and precision the conversion does not take (%hs, %lp, %#s, %.c, %--d ...)](format-printf-length-flag-precision-validity-unchecked.md) (every level (front end))
 - [-Wreturn-local-addr / -Wdangling-pointer: a pointer variable copied, cast or offset from one holding a local's address is not followed](dp-var-copy-not-followed.md) (every level)
 - [-Wreturn-local-addr: `int *p = k ? &x : &y; return p;` (a ?: temp set in two blocks) is not reported](dp-ternary-merge-into-var-not-followed.md) (every level)
