@@ -2868,6 +2868,7 @@ TEST_FILES = [
     ("1113_asm_input_bitfield_not_extracted.c", 0),
     ("1114_asm_regvar_live_conflict.c", 0),
     ("1000_asm_output_sso_big_endian.c", 0),
+    ("1115_alias_global_ptr_select.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

@@ -190,7 +190,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ssa:ptr_iv_exit_subst substitutes at the exit label although a path that skips the loop also lands there](ptr-iv-exit-subst-exit-target-join.md) (-O1 up)
 - [ssa:ptr_store_dse drops a store through &param although the parameter is read (as a plain PARAM operand) before the overwriting store](ptr-store-dse-misses-read-of-addrtaken-param.md) (-O1 up)
 - [ssa:dce drops a store through &param although the parameter is read before the overwriting store](dce-overwrite-stores-misses-read-of-addrtaken-param.md) (-O1 up)
-- [Pointer select between alias-declared global and target lowered as value loads at -O0; no -O pass involved](alias-global-ptr-select-wrong-frontend-lowering.md) (-O2, clang -O2, clang ASan+UBS)
 - [pure_via_sret: a pointer loaded from the result buffer counts as the buffer, so a store through it is dropped with the deleted call](pure-via-sret-loaded-pointer-taken-for-result-buffer.md) (-O1 up)
 - [pure_via_sret: a pointer with one buffer-derived definition among others counts as the buffer (may-analysis used as must)](pure-via-sret-one-derived-def-marks-pointer.md) (-O1 up)
 - [ra:redundant_cmp deletes a CMP and codegen then clobbers the surviving flags (flag-setting adds) before the SELECT that read them](redundant-cmp-deleted-flags-unprotected.md) (-O1 up)
