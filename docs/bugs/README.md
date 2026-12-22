@@ -169,7 +169,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Instructions still share an orig_index when the orig_index-keyed side tables are filled (179 in tests/ir_tests at -O2)](orig-index-still-shared-at-codegen.md) (-O1 up, latent)
 - [known_bits keeps "VAR holds &slot" after the VAR is written through memory/call/asm and folds *p from the old slot](known-bits-stale-var-addr-after-memory-write.md) (-O1 up)
 - [known_bits keeps a slot's constant over a call when the slot's address escapes later in the loop body](known-bits-escape-later-in-loop-ignored-by-call.md) (-O1 up)
-- [&a1 of a const-init local array leaves its const_init buffer valid; vector folding reads stale initializer](const-init-buffer-survives-interior-address-escape.md) (every level)
 - [#pragma comment(option, "-b") segfaults tcc on the first global, static or string literal](pragma-option-b-crashes-on-static-data.md) (every level)
 - [ssa:licm: hoisted code goes in front of a label on the preheader's closing jump, which an asm goto then skips](licm-preheader-jump-label-skips-hoist.md) (-O1 up)
 - [ssa:loop_unroll_midexit takes a volatile local's initial value as known: volatile index reads replaced by an immediate, trip count fixed](mx-walk-takes-volatile-entry-constant.md) (-O2, -Os)

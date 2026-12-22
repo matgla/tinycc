@@ -2852,6 +2852,7 @@ TEST_FILES = [
     ("1123_complex_narrow_constant_widen_sign_extension.c", 0),
     ("1124_complex_mul_pending_compare_scalar.c", 0),
     ("1125_const_init_asm_output.c", 0),
+    ("1126_const_init_interior_address_escape.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

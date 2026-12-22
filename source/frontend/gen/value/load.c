@@ -177,11 +177,9 @@ ST_FUNC void gaddrof(void)
         continue;
       if (f->const_init_in_progress)
         continue;
-      if ((int)s->c == off)
-      {
+      int base = (int)s->c;
+      if (off >= base && off < base + f->const_init_size)
         f->const_init_valid = 0;
-        break;
-      }
     }
   }
   vtop->r &= ~VT_LVAL;
