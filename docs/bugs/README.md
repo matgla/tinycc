@@ -717,7 +717,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ssa:licm_field_ptr: an `asm goto` that ends the block in front of the loop jumps past the hoisted load](licm-field-ptr-asm-goto-in-preheader.md) (-O1, -O2, -Os, asm goto)
 - [branch_tidy NOPs a JUMP that a jump it just threaded still enters](branch-tidy-stale-jump-count-after-threading.md) (-O1, -O2, -Os with `-fno-jump-threading` only)
 - [ssa:cprop (cprop_load_redundant) turns a second load of an address-taken parameter into a copy of the first over a store through its address](cprop-load-redundant-over-store-through-param-address.md) (-O1, -O2, -Os, plain C) (partially done)
-- [ssa:cprop forwards the read of a `signed char`/`short` slot as a register use of the variable: the extending load is lost](cprop-var-stackoff-forwards-narrow-slot-read.md) (-O1, -O2, -Os, plain C)
 - [ssa:gvn reuses the result of an earlier CMP+SETIF although that result is an address-taken variable that was overwritten through its address](gvn-cmp-setif-reuses-addrtaken-result.md) (-O1, -O2, -Os, plain C)
 - [ssa:gvn numbers `x = x < w` under the old x: the next `x < w` is taken for the new x](gvn-cmp-setif-dest-is-own-operand.md) (-O1, -O2, -Os, plain C)
 - [ssa:var_forward forwards a PARAM over a store through the parameter's address](var-forward-param-written-through-address.md) (-O1, -O2, -Os, plain C)

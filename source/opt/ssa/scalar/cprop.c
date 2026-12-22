@@ -687,6 +687,11 @@ static int ssa_gen_cprop_copy_var_stackoff(IRSSAOptCtx *ctx, int idx)
       return 0;
     if (src.is_unsigned != dest.is_unsigned)
       return 0;
+    /* A sub-word slot read is an extending load of the slot; forwarding V
+     * would make uses read V's home as a whole word, losing the extension
+     * when a narrower store through &V has rewritten only the low bytes. */
+    if (sb == IROP_BTYPE_INT8 || sb == IROP_BTYPE_INT16)
+      return 0;
   }
 
   IRSSAVregInfo *dvi = ssa_opt_vinfo(ctx, dest_vr);
