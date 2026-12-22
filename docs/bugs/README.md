@@ -464,7 +464,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Off ARM, a bare `.align` with no operand is refused](asm-align-no-operand-non-arm-rejected.md) (every level (non-ARM builds))
 - [A `\arg` at the start of a `.macro` body line is not substituted](asm-macro-arg-at-line-start-not-substituted.md) (every level)
 - [`.8byte` is unknown in the assembler (`':' expected`)](asm-8byte-directive-unknown.md) (every level)
-- [`__builtin_copysign` with a `float` first argument has type `float`, not `double`](copysign-float-magnitude-returns-float.md) (every level)
 - [A `_Float16` operand of signbit / isinf / isnan / islessgreater is tested as its raw 16-bit image](float16-operand-to-fp-classify-builtins-not-converted.md) (every level)
 - [`__builtin_islessgreater` of constants crashes tcc in a file-scope initializer and is refused in a local static](islessgreater-static-initializer-crashes.md) (every level (compiler crash))
 - [`__builtin_isnanl` / `__builtin_isinfl` pass an integer argument to the double helper unconverted](isnanl-isinfl-integer-argument-not-converted.md) (every level)

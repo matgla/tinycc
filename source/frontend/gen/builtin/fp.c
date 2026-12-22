@@ -520,8 +520,9 @@ void __attribute__((noinline)) unary_builtin_fp(void)
     int tok1 = tok;
     parse_builtin_params(0, "ee");
 
-    int arg_bt = vtop[-1].type.t & VT_BTYPE;
-    int is_float = (arg_bt == VT_FLOAT) || (tok1 == TOK_builtin_copysignf);
+    /* __builtin_copysign is double copysign(double, double) whatever
+     * the argument types are; only __builtin_copysignf returns float. */
+    int is_float = tok1 == TOK_builtin_copysignf;
 
     if (is_const_for_folding(&vtop[-1]) && is_const_for_folding(&vtop[0]))
     {
