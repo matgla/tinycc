@@ -218,6 +218,8 @@ static void cplx_int_const_to_double(const SValue *sv, int elem_size, double *re
  * Complex float: real at offset 0 (4B), imag at offset 4 (4B).
  * Complex double: real at offset 0 (8B), imag at offset 8 (8B).
  */
+static void gen_complex_float_materialize(void); /* defined below */
+
 void gen_complex_float_cmp(int op)
 {
   int l_cplx = (vtop[-1].type.t & VT_COMPLEX) != 0;
@@ -231,6 +233,16 @@ void gen_complex_float_cmp(int op)
 
   int l_const = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
   int r_const = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
+
+  /* The component decomposition below reads the imaginary half through
+   * incr_offset(), which takes the operand's address.  A register-value
+   * complex operand (a `?:` result, a call result) has none, so materialize
+   * each side to a held frame slot first, as gen_complex_float_arith and
+   * gen_complex_float_mul do. */
+  vswap();
+  gen_complex_float_materialize();
+  vswap();
+  gen_complex_float_materialize();
 
   /* Extract constant float/double component values.
    * Use each operand's OWN base type for extraction. */
