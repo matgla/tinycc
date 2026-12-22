@@ -833,6 +833,15 @@ again:
         uint64_t real_val = vtop->c.i & src_mask;
         /* a 64-bit constant carries no imaginary half (see complex.c) */
         uint64_t imag_val = (src_shift >= 64) ? 0 : (vtop->c.i >> src_shift) & src_mask;
+        /* Widening a signed source must extend each part, not just mask it.
+         * Otherwise -1 in a short part becomes 0xffff in an int part. */
+        if (src_shift < dst_shift && src_shift < 64 && !(vtop->type.t & VT_UNSIGNED))
+        {
+          if ((real_val >> (src_shift - 1)) & 1)
+            real_val |= ~src_mask;
+          if ((imag_val >> (src_shift - 1)) & 1)
+            imag_val |= ~src_mask;
+        }
         real_val &= dst_mask;
         imag_val &= dst_mask;
         vtop->c.i = (imag_val << dst_shift) | real_val;

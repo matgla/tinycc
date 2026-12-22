@@ -2849,6 +2849,7 @@ TEST_FILES = [
     ("1119_asm_vcvt_directed_rounding_matrix.c", 0),
     ("1120_asm_vfp_input_scratch_clobbers_earlier_input.c", 0),
     ("1121_vcvt_dp_register_h_encoding.c", 0),
+    ("1123_complex_narrow_constant_widen_sign_extension.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
