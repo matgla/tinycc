@@ -982,11 +982,26 @@ static int cmd_try_one(TCCIRState *ir, int ci)
     rel += w;
   }
 
+  /* A load inside the region reads memory that may be aliased by D: moving a
+     dest store above it would change what the load reads.  Find the last such
+     load; only slots after it are eligible for the new stores. */
+  int last_load = -1;
+  for (int i = fill_lo; i <= ci; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_LOAD_INDEXED ||
+        q->op == TCCIR_OP_LOAD_POSTINC)
+      last_load = i;
+  }
+
   /* Slots = collected fills + 3 params + call, ascending. Descriptors go into
      the LAST n_desc so the new stores stay at the original copy point. */
   int slots[CMD_MAX_BYTES + 4];
   int n_slots = 0;
-  for (int i = fill_lo; i <= ci && n_slots < (int)(sizeof(slots) / sizeof(slots[0])); i++)
+  int slot_lo = fill_lo;
+  if (last_load + 1 > slot_lo)
+    slot_lo = last_load + 1;
+  for (int i = slot_lo; i <= ci && n_slots < (int)(sizeof(slots) / sizeof(slots[0])); i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     int is_fill = 0;
