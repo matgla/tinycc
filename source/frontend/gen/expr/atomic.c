@@ -24,6 +24,9 @@
 
 #include "gen_priv.h"
 
+static CType atomic_uint_type(int size);
+static int atomic_needs_uint_type(CType *atom);
+
 #define __ATOMIC_SEQ_CST_VALUE 5 /* the memory orders as <stdatomic.h> numbers them */
 
 /* __atomic_load/__atomic_store of a 1-, 2- or 4-byte object, inline: a plain
@@ -63,7 +66,17 @@ static int inline_atomic_access(int atok, int size, CType *atom)
   const int load = atok == TOK___atomic_load || atok == TOK___atomic_load_n;
   if (load ? order != 0 && order != 1 && order != 2 : order != 0 && order != 3)
     order = __ATOMIC_SEQ_CST_VALUE;
-  if (order != 0)
+  /* A struct, union, _Complex or floating object is accessed as the
+   * unsigned integer of its size.  LDA/STL need a naturally aligned
+   * address, so an ordered access to an object whose alignment is
+   * below its size (a char-array or packed struct) takes the plain
+   * volatile access below instead -- a plain LDR/STR does not fault
+   * unaligned, and the volatile access keeps the compiler from
+   * merging or hoisting it. */
+  int atom_align;
+  type_size(atom, &atom_align);
+  CType eff = atomic_needs_uint_type(atom) ? atomic_uint_type(size) : *atom;
+  if (order != 0 && atom_align >= size)
   {
     /* __tcc_ax_lda<size>_<flags> / __tcc_ax_stl<size>_<flags>, the flags as
      * a read-modify-write's (atomic_order_flags): 1 acquire, 2 release, and
@@ -74,7 +87,7 @@ static int inline_atomic_access(int atok, int size, CType *atom)
     if (load)
     {
       snprintf(name, sizeof(name), "__tcc_ax_lda%d_%d", size, flags);
-      gen_internal_call(name, 1, atom);
+      gen_internal_call(name, 1, &eff);
       return 1;
     }
     CType void_type = {.t = VT_VOID};
@@ -83,7 +96,7 @@ static int inline_atomic_access(int atok, int size, CType *atom)
     vpop();
     return 1;
   }
-  CType vol = *atom;
+  CType vol = eff;
   vol.t |= VT_VOLATILE;
   if (load)
   {
@@ -583,6 +596,19 @@ void parse_atomic(int atok)
   else if (atok == TOK___atomic_compare_exchange_n)
     atok = TOK___atomic_compare_exchange;
 
+  /* A struct, union, _Complex or floating object has no value a return
+   * register can hold: the helpers take and return its bits as the
+   * unsigned integer of its size (as the 'l'/'v' operands already do).
+   * Operate on that integer type throughout the call, then spill the
+   * bits to a temp local and present it as an lvalue of the atomic's
+   * type, so the store into *ret (or the caller's use of a _n result)
+   * copies the object instead of treating the register value as its
+   * address.  The temp is aligned to its size, so the integer store
+   * is aligned even when the object itself is not. */
+  const int needs_uint = atom && atomic_needs_uint_type(atom);
+  CType uint_ct = needs_uint ? atomic_uint_type(size) : *atom;
+  const int result_uint = needs_uint && (ct.t & VT_BTYPE) != VT_VOID && (ct.t & VT_BTYPE) != VT_BOOL;
+
   if (inline_atomic_access(atok, size, atom))
   {
     if ((ct.t & VT_BTYPE) == VT_VOID)
@@ -598,11 +624,29 @@ void parse_atomic(int atok)
 
   /* __atomic_load_n is __atomic_load returning the value: same helper. */
   snprintf(buf, sizeof(buf), "%s_%d", get_tok_str(atok == TOK___atomic_load_n ? TOK___atomic_load : atok, 0), size);
-  gen_internal_call(buf, arg - save, &ct);
+  gen_internal_call(buf, arg - save, result_uint ? &uint_ct : &ct);
   if ((ct.t & VT_BTYPE) == VT_VOID)
     return;
 result:
-  gen_cast(&ct);
+  if (result_uint)
+  {
+    int res_vr;
+    int res_loc = get_temp_local_var(size, size > 8 ? 8 : size, &res_vr);
+    SValue dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.type = uint_ct;
+    dst.r = VT_LOCAL | VT_LVAL;
+    dst.vr = res_vr;
+    dst.c.i = res_loc;
+    vpushv(&dst);
+    vswap();
+    vstore();
+    vpop();
+    dst.type = *atom;
+    vpushv(&dst);
+  }
+  else
+    gen_cast(&ct);
   if (save)
   {
     vpush(&ct);

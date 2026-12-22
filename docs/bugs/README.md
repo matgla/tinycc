@@ -90,7 +90,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Widening a _Complex float product on assignment converts into the product's own temp slot](complex-mul-result-temp-not-held-across-widening.md) (every level)
 - [Complex division with an operand read through a pointer divides the wrong values (soft-float __divdc3 setup)](complex-div-pointer-operand-wrong.md) (every level)
 - [a++ on a floating _Complex uses the value as an address](complex-float-postincrement-value-as-address.md) (every level)
-- [__atomic_load/__atomic_exchange of a 4-byte struct or _Complex short: the helper's returned value is used as the struct's address / loses the imaginary half](atomic-aggregate-result-left-in-register.md) (every level)
 - [Inline compare-exchange: `(signed char *)&unsigned_char_local` as expected is compared with the wrong extension](inline-cas-punned-local-expected.md) (-O1 up (-minline-atomics))
 - [An inlined `main` loses its implicit `return 0`](inlined-main-loses-implicit-return-zero.md) (-O1 up)
 - [setif_paired_fuse removes a zero test that a switch case or `goto *p` enters](setif-paired-fuse-misses-switch-and-label-entries.md) (-O1 up)
