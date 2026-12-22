@@ -507,7 +507,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A quietly loaded module replays its c_header over its own C header: `import z;` (z #includes x.h) fails with redefinition of x's c_header function](module-quiet-replay-over-own-c-header-redefines.md) (every level (front end))
 - [The importer's `#pragma pack` re-lays out an imported module's structs: member offsets differ from the module's own compile](module-import-under-pragma-pack-changes-layout.md) (every level (front end))
 - [After a file-scope error inside #pragma pack(push), error recovery restores the file-start pack state: false 'out of pack stack' and wrong layouts follow](recover-file-scope-error-resets-pack-stack.md) (every level (front end, error recovery))
-- [`__builtin_apply_args` in a function with a frame over 4 KiB: ICE "received invalid opcode: 0x0" in the prologue](apply-args-prologue-offset-over-4095-ice.md) (ready to verify; ICE at every level)
 - [`packed` on a typedef, ignored by GCC, packs every member declared with it](typedef-packed-attribute-packs-members.md) (every level)
 - [A VLA with an empty initializer `= {}` is refused](vla-empty-initializer-rejected.md) (every level)
 - [yasc: a variable named `inout` cannot start a statement or follow `(`](yasc-inout-name-read-as-qualifier.md) (every level)
