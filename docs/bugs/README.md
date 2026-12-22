@@ -670,7 +670,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [tcc_ir_opt_pack64 reads the ZEXTs' source operands at the OR, after they changed](pack64-zext-source-read-at-or.md) (-O1 up)
 - [An alias of a `static inline` function whose call sites were all inlined does not compile at -O1 and up](alias-of-static-inline-never-emitted.md) (-O1 up)
 - [known_bits folds a `CMP;JUMPIF` on stack-slot known bits that survive a label only `goto *p` reaches](known-bits-ignores-computed-goto-label.md) (-O1 up)
-- [alloca_load_fwd NOP variant: a computed-goto label landing on a NOP between the SP_SAVE and the LOAD](alloca-load-fwd-nop-jump-target.md) (-O1 up, unconfirmed)
 - [SIGSEGV of the compiler on six gcc.dg files](crashes-on-gcc-dg.md)
 - [A view of a local whose block has ended is accepted](yasc-view-of-ended-block-accepted.md)
 - [-Wlifetime: `*r` of `inout char *?owned *r` is not followed](yasc-owned-target-of-parameter-not-followed.md) (double frees accepted)
