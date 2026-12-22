@@ -3060,6 +3060,7 @@ TEST_FILES = [
     ("1172_csfwd_asm_goto_label.c", 0),
     ("1173_dead_global_stores_split_undefined_extern.c", 0),
     ("1173_defer_static_local_per_copy.c", 0),
+    ("1174_cross_jump_flag_trim_before_verify_shrink_regression.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

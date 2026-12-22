@@ -621,7 +621,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [lexpand's first ASSIGN coalesces away the definition of a vreg another vstack entry still reads](lexpand-coalesce-destroys-shared-vreg.md) (every level, -O0 included, `__builtin_mul_overflow`)
 - [The ARM SHL+ADD+LOAD/STORE fusion reads the index at the access, after a store or call changed it](shl-add-load-indexed-moves-index-read.md) (-O1, -O2, -Os, plain C)
 - [tcc_gen_machine_load_mop reads a 64-bit symbol operand with LDRD without asking whether the access is 4-byte aligned](load-mop-symbol-ldrd-ignores-access-alignment.md) (-O1, -O2, -Os, packed struct)
-- [cross_jump_alloc merges a tail that begins with a flag consumer: the CMP that feeds it stays outside, and a codegen peephole fuses it with the consumer](cross-jump-flag-trim-before-verify-shrink.md) (-O1, -O2, -Os, plain C) (partially done)
 - [ssa:licm_field_ptr misses the store of a loop block that lies past the loop's last jump: an `asm goto` there closes the loop again](licm-field-ptr-asm-goto-backedge-outside-range.md) (-O1, -O2, -Os, asm goto)
 - [ssa:licm_field_ptr: an `asm goto` that ends the block in front of the loop jumps past the hoisted load](licm-field-ptr-asm-goto-in-preheader.md) (-O1, -O2, -Os, asm goto)
 - [branch_tidy NOPs a JUMP that a jump it just threaded still enters](branch-tidy-stale-jump-count-after-threading.md) (-O1, -O2, -Os with `-fno-jump-threading` only)
