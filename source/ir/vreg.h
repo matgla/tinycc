@@ -84,6 +84,9 @@ void tcc_ir_vreg_type_set_cx_ldouble(struct TCCIRState *ir, int vreg);
 /* Set original stack offset for vreg */
 void tcc_ir_vreg_offset_set(struct TCCIRState *ir, int vreg, int offset);
 
+/* Record the explicit `aligned` / `_Alignas` alignment of a local or parameter */
+void tcc_ir_vreg_align_set(struct TCCIRState *ir, int vreg, int align);
+
 /* ============================================================================
  * Virtual Register Flags
  * ============================================================================ */

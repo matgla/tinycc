@@ -149,6 +149,7 @@ typedef struct SSAInterval {
   uint8_t alive_shared : 1; /* holds a pair BORROWED from a still-live owner (ra_alive_reg_shareable proved the owner dead only across THIS interval's range) — must not be passed on */
   uint8_t loop_phi_locked : 1; /* absorbed a loop-phi partner (carries a loop-carried value across the whole loop body); must not be evicted — spilling it mid-loop would not reload the partner's uses and corrupts the IV */
   uint8_t reg_type;
+  uint8_t align;       /* home-slot alignment in bytes (explicit `aligned` / `_Alignas`); 0 = none */
   uint8_t co_member;   /* 1 if part of a graph-coalesced class (rep or member) — the in-scan transfer must leave it alone */
   uint8_t cs_ok;       /* crosses only plain calls: may live in a caller-saved register saved around them */
   uint8_t caller_save; /* got one: the call lowering saves/reloads it around every call strictly inside [start,end] */

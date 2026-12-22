@@ -63,6 +63,7 @@ typedef struct LSLiveInterval
   uint8_t lvalue;
   uint8_t co_member; /* part of a graph-coalesced class — post-RA move coalescing must not reassign it */
   uint8_t caller_save; /* crosses calls in a caller-saved register the call lowering saves around them */
+  uint8_t align;      /* home-slot alignment in bytes (explicit `aligned` / `_Alignas`); 0 = none */
 } LSLiveInterval;
 
 typedef struct LSLiveIntervalState

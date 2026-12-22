@@ -953,6 +953,11 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       }
 
       sym->a = ad->a;
+      /* An explicit alignment on the declaration (or carried by a typedef)
+       * must survive into register allocation: the home slot of a scalar
+       * local is assigned there, not by the frame allocation above. */
+      if (ad->a.aligned && vreg >= 0 && tcc_state->ir)
+        tcc_ir_vreg_align_set(tcc_state->ir, vreg, 1 << (ad->a.aligned - 1));
 
       /* For small local arrays/vectors with an initializer, allocate a
        * buffer where init_putv will capture constant scalar values.

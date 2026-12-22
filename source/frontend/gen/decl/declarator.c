@@ -392,6 +392,8 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
         s->a.param_volatile = param_volatile;
         s->a.param_array = param_array;
         s->a.aligned = ad1.a.aligned;
+        if (ad1.a.aligned && s->vreg >= 0 && tcc_state->ir)
+          tcc_ir_vreg_align_set(tcc_state->ir, s->vreg, 1 << (ad1.a.aligned - 1));
         if (yasc_capi_pending)
           yasc_capi_param(s);
         /* -Wunused-parameter and -Wparam-access leave it alone */

@@ -454,6 +454,20 @@ void tcc_ir_vreg_offset_set(TCCIRState *ir, int vreg, int offset)
   }
 }
 
+/* Record the explicit alignment (`aligned` / `_Alignas`) a local or parameter
+ * declared with: its home slot must land on such an offset, or `&var` (and a
+ * nested function reading it through the static chain) sees a misaligned
+ * address.  A natural alignment needs no record: every spill slot is at
+ * least a GPR word wide. */
+void tcc_ir_vreg_align_set(struct TCCIRState *ir, int vreg, int align)
+{
+  if (!ir || vreg < 0 || align <= 1 || TCCIR_DECODE_VREG_TYPE(vreg) == 0)
+    return;
+  IRLiveInterval *interval = tcc_ir_vreg_live_interval(ir, vreg);
+  if (interval && align > interval->align)
+    interval->align = (uint8_t)align;
+}
+
 /* ============================================================================
  * Type Queries
  * ============================================================================ */

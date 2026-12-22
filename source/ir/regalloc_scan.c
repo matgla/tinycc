@@ -1304,7 +1304,8 @@ static void ra_spill_pool_assign(RaSpillPool *p, SSAInterval *iv, int size, int 
     size = RA_GPR_SLOT;
   if (!p->no_reuse)
     for (int k = p->free_count - 1; k >= 0; k--)
-      if (p->free_slots[k].size == size && p->free_slots[k].released < iv->start)
+      if (p->free_slots[k].size == size && p->free_slots[k].released < iv->start &&
+          (!iv->align || (p->free_slots[k].off & (iv->align - 1)) == 0))
       {
         off = p->free_slots[k].off;
         p->free_slots[k] = p->free_slots[--p->free_count];
@@ -1314,6 +1315,8 @@ static void ra_spill_pool_assign(RaSpillPool *p, SSAInterval *iv, int size, int 
   if (!found)
   {
     *spill_loc -= size;
+    if (iv->align > 1)
+      *spill_loc &= -iv->align;
     off = *spill_loc;
   }
   iv->stack_location = off;
@@ -1743,10 +1746,25 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
       continue;
     }
     if (o0_mem || cur->addrtaken || cur->is_volatile) {
-      if (free_slots_4_count > 0 && !spool.no_reuse) {
-        cur->stack_location = free_slots_4[--free_slots_4_count];
-      } else {
-        spill_loc -= RA_GPR_SLOT;
+      /* An explicitly aligned local (`aligned` / `_Alignas`, including via a
+       * typedef) keeps its alignment in its home slot: `&var` names the slot,
+       * and a nested function reads it through the static chain.  A reused
+       * slot must already sit on the alignment; a fresh one is rounded down
+       * to it (the frame base is aligned to the target stack alignment). */
+      const int req_align = cur->align > RA_GPR_SLOT ? cur->align : RA_GPR_SLOT;
+      int reused = 0;
+      if (!spool.no_reuse) {
+        for (int k = free_slots_4_count - 1; k >= 0; k--) {
+          if ((free_slots_4[k] & (req_align - 1)) == 0) {
+            cur->stack_location = free_slots_4[k];
+            free_slots_4[k] = free_slots_4[--free_slots_4_count];
+            reused = 1;
+            break;
+          }
+        }
+      }
+      if (!reused) {
+        spill_loc = (spill_loc - RA_GPR_SLOT) & -req_align;
         cur->stack_location = spill_loc;
       }
       active_addrtaken[active_addrtaken_count++] = cur;
@@ -3016,6 +3034,7 @@ void ra_write_results(TCCIRState *ir, SSAInterval *intervals, int count)
     lsi->r1 = iv->r1;
     lsi->stack_location = iv->stack_location;
     lsi->co_member = iv->co_member;
+    lsi->align = iv->align;
 
     /* Also write to IRLiveInterval for codegen */
     tcc_ir_stack_reg_assign(ir, iv->vreg, iv->stack_location, iv->r0, iv->r1);

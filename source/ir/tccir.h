@@ -412,7 +412,7 @@ typedef struct IRLiveInterval
   uint8_t is_struct : 1;      // param of struct type: its vreg names memory, never a value
   uint8_t nested_home : 1;    // param captured by a nested function: it keeps a parent-frame home
   uint8_t no_remat : 1;       // reload when spilled, never rematerialise (-Os shared constant)
-  /* The sixteen flags and the two incoming regs fill one word, and the
+  /* The sixteen flags, the two incoming regs and align fill one word, and the
    * allocation's byte-wide registers sit in front of its offset: 24 bytes.
    * The per-function interval arrays (one entry per temp/var/param) are
    * alive through register allocation, at the compile's memory peak.
@@ -425,6 +425,7 @@ typedef struct IRLiveInterval
 #endif
   int8_t incoming_reg0;    // for params: which register arg arrives in (-1 if stack)
   int8_t incoming_reg1;    // for doubles: second register (-1 if not double or stack)
+  uint8_t align;           // home-slot alignment in bytes (power of two) from an explicit `aligned` / `_Alignas`; 0 = none
   IRVregReplacement allocation;
   uint32_t start;           // start instruction index
   uint32_t end;             // end instruction index
@@ -1572,6 +1573,7 @@ int tcc_ir_get_vreg_static_chain(TCCIRState *ir);
 void tcc_ir_set_float_type(TCCIRState *ir, int vreg, int is_float, int is_double);
 void tcc_ir_set_llong_type(TCCIRState *ir, int vreg);
 void tcc_ir_set_original_offset(TCCIRState *ir, int vreg, int offset);
+void tcc_ir_vreg_align_set(struct TCCIRState *ir, int vreg, int align);
 /* frame.c */
 /* `(loc - size) & mask`, recording the object in the current function's IR
  * for tcc_ir_frame_relayout. */

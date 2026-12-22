@@ -129,6 +129,7 @@ void tcc_ls_add_live_interval(LSLiveIntervalState *ls, int vreg, int start, int 
   interval->lvalue = lvalue;
   interval->co_member = 0;
   interval->caller_save = 0;
+  interval->align = 0;
   ls->next_interval_index++;
   ls->live_sweep_valid = 0;
 }
@@ -161,6 +162,7 @@ typedef struct
   int old_offset;
   int size;
   int new_offset;
+  int align; /* strictest home-slot alignment among the intervals sharing this slot */
   uint32_t weight;
 } SlotMapEntry;
 
@@ -223,6 +225,7 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
       map[map_count].old_offset = it->stack_location;
       map[map_count].size = size;
       map[map_count].new_offset = 0;
+      map[map_count].align = 0;
       map[map_count].weight = 0;
       ht[h] = map_count;
       map_count++;
@@ -230,6 +233,8 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
     SlotMapEntry *e = &map[ht[h]];
     if (size > e->size)
       e->size = size;
+    if (it->align > e->align)
+      e->align = it->align;
     if (weights)
       e->weight += weights[i];
   }
@@ -252,9 +257,13 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
   {
     SlotMapEntry *e = &map[order[k]];
     const int size = e->size;
-    loc = (loc - size) & -size;
+    /* An explicitly aligned local keeps its alignment after compaction:
+     * the slot's offset from the frame base must be a multiple of it, or
+     * `&var` (and a nested function through the static chain) misaligns. */
+    const int eff_align = e->align > size ? e->align : size;
+    loc = (loc - size) & -eff_align;
     if (loc == 0)
-      loc = -size;
+      loc = -eff_align;
     e->new_offset = loc;
   }
   tcc_free(order);

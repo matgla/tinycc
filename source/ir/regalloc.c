@@ -1158,6 +1158,7 @@ void ra_build_intervals(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
       IRLiveInterval *li = tcc_ir_vreg_live_interval(ir, vreg);
       iv->addrtaken = li->addrtaken;
       iv->is_volatile = li->is_volatile;
+      iv->align = li->align;
       iv->reg_type = tcc_ir_vreg_type_get(ir, vreg);
 #ifdef TCC_TARGET_X86_64
       if (iv->reg_type == LS_REG_TYPE_FLOAT && derefd[idx])

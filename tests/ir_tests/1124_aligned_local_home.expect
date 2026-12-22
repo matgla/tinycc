@@ -1,0 +1,5 @@
+nested jj=-20 mod=0
+nested2 jj=20 mod=0
+decl x=7 mod=0 c=97
+alignas z=9 mod=0 c=98
+typedef y=11 mod=0 c=99
