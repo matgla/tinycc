@@ -42,7 +42,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [cmp_expr_fold: `*(signed char *)p == *p` (unsigned char) folds to true; vreg deref operands compared without btype/signedness](cse-eq-deref-ignores-access-width-sign.md) (-O1 up)
 - [cmp_expr_fold: a global read before `__builtin_setjmp` equals the read after it (IR_HZ_NONLOCAL in memory_stable gap list)](cse-eq-memory-stable-ignores-builtin-setjmp.md) (-O1 up)
 - [__builtin_fabs(float) folds to a float and __builtin_fabsf(double) to an unrounded double (literals every level; inlined constant args -O1 up)](fabs-keeps-operand-fp-type.md) (-O1 up (inlined parameter); every level (literal))
-- [__builtin_copysignl passes an integer operand to copysign unconverted (garbage/NaN, every level)](copysignl-integer-operand-passed-unconverted.md) (every level)
 - [Constant folding reads unsigned int/long long operands as signed in get_const_double (copysignl(4000000000u,1.0) = 2.94967e+08)](get-const-double-ignores-unsigned.md) (every level)
 - [__builtin_isinf_sign at run time returns 1 for -inf (lowered to a 0/1 isinf call)](isinf-sign-runtime-never-negative.md) (every level)
 - [__builtin_fpclassify with a non-constant operand always yields 0 (warning only)](fpclassify-runtime-always-zero.md) (every level)

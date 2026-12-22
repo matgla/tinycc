@@ -427,24 +427,21 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
 
     /* On ARM, long double == double, so just call copysign */
 
-    /* Ensure both args are doubles */
-    if ((vtop[-1].type.t & VT_BTYPE) == VT_FLOAT)
-    {
-      SValue tmp = vtop[0];
-      vtop[0] = vtop[-1];
-      CType dt;
-      dt.t = VT_DOUBLE;
-      dt.ref = NULL;
-      gen_cast(&dt);
-      vtop[-1] = vtop[0];
-      vtop[0] = tmp;
-    }
-    if ((vtop[0].type.t & VT_BTYPE) == VT_FLOAT)
+    /* Ensure both args are long doubles (double on ARM): an integer or
+     * float operand must be converted before the call, otherwise its raw
+     * integer bits reach the double helper in r0 with a leftover high word. */
     {
       CType dt;
-      dt.t = VT_DOUBLE;
+      dt.t = VT_LDOUBLE_T;
       dt.ref = NULL;
-      gen_cast(&dt);
+      if ((vtop[-1].type.t & (VT_BTYPE | VT_LONG)) != VT_LDOUBLE_T)
+      {
+        vswap();
+        gen_cast(&dt);
+        vswap();
+      }
+      if ((vtop[0].type.t & (VT_BTYPE | VT_LONG)) != VT_LDOUBLE_T)
+        gen_cast(&dt);
     }
 
     gen_builtin_libcall(TOK___copysign, 2, VT_LDOUBLE_T);

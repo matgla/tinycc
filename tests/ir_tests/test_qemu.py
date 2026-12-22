@@ -2889,6 +2889,7 @@ TEST_FILES = [
     ("1137_ctor_priority.c", 0),
     ("1138_copy_fwd_call_result_in_slot.c", 0),
     ("1139_copysign_float_first_arg.c", 0),
+    ("1140_copysignl_integer_operand.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
