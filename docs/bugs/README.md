@@ -53,7 +53,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Static initializer confuses a string's or compound literal's address with its contents ((uintptr_t)"hello", (char *){"abc"})](static-init-anon-symbol-address-vs-contents-confused.md) (every level)
 - [static _Complex long long z = 5; stores -16 as the real part](static-init-complex-long-long-writes-frame-offset.md) (every level)
 - [Two (_Complex long long) constants in one expression share one temp slot (gen_cast pushes it with vr = -1)](complex-llong-const-cast-temp-slot-not-held.md) (every level)
-- [== / != with a constant _Complex short/char operand compares zero-extended parts](complex-narrow-const-parts-zero-extended-in-compare.md) (every level)
 - [static const int d = &&b - &&a reads as 0 (front end folds the unresolved label-diff placeholder)](label-diff-static-const-read-folds-to-zero.md) (every level)
 - [licm_global_load places a store through a pointer loaded from a global table into the table and hoists the written global](licm-global-load-confines-loaded-pointer-to-table.md) (-O1 up)
 - [lhd_drop_repeated_guards drops the second of two equal guards although an asm goto label enters between them](lhd-guard-drop-asm-goto-entry.md) (-O1 up)

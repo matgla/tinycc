@@ -37,6 +37,16 @@
  * need to unpack/repack the components).  Instead we compare each component
  * individually, promoting component types via the normal integer rules.
  */
+/* Sign-extend a masked constant part from `shift` bits when the operand's
+ * element type is signed, so a narrow negative part (e.g. -1 from a
+ * _Complex short) is not zero-extended to 65535 before comparison. */
+static uint64_t sign_extend_part(uint64_t v, int shift, int is_unsigned)
+{
+  if (is_unsigned || shift <= 0 || shift >= 64)
+    return v;
+  return (uint64_t)((int64_t)(v << (64 - shift)) >> (64 - shift));
+}
+
 void gen_complex_int_cmp(int op)
 {
   int l_cplx = (vtop[-1].type.t & VT_COMPLEX) != 0;
@@ -59,15 +69,21 @@ void gen_complex_int_cmp(int op)
   {
     int shift = r_elem * 8;
     uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
-    r_real_c = vtop[0].c.i & mask;
-    r_imag_c = (!r_cplx || shift >= 64) ? 0 : ((vtop[0].c.i >> shift) & mask);
+    int unsign = (vtop[0].type.t & VT_UNSIGNED) != 0;
+    r_real_c = sign_extend_part(vtop[0].c.i & mask, shift, unsign);
+    r_imag_c = (!r_cplx || shift >= 64)
+                   ? 0
+                   : sign_extend_part((vtop[0].c.i >> shift) & mask, shift, unsign);
   }
   if (l_const)
   {
     int shift = l_elem * 8;
     uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
-    l_real_c = vtop[-1].c.i & mask;
-    l_imag_c = (!l_cplx || shift >= 64) ? 0 : ((vtop[-1].c.i >> shift) & mask);
+    int unsign = (vtop[-1].type.t & VT_UNSIGNED) != 0;
+    l_real_c = sign_extend_part(vtop[-1].c.i & mask, shift, unsign);
+    l_imag_c = (!l_cplx || shift >= 64)
+                   ? 0
+                   : sign_extend_part((vtop[-1].c.i >> shift) & mask, shift, unsign);
   }
 
   /* Save SValues so we can push them again after popping.
