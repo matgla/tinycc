@@ -783,7 +783,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`acf_look_through` folds a read of an address-taken single-def `VAR` after an aliasing store](acf-look-through-ignores-addrtaken-var.md) (-O1, -O2, -Os)
 - [`redundant_loop_vreg_redefined` misses a two-hop backward edge carrying a post-compare def back to the compare](redundant-loop-vreg-redefined-misses-two-hop-backedge.md) (-O1, -O2, -Os)
 - [`asm goto` output stubs zero `asm_save_sp_bias`, mis-storing SP-relative outputs on fall-through and later stubs](asm-goto-stubs-zero-sp-bias.md) (every level, inline asm)
-- [`asm_expr_unary` zero-extends 32-bit `SHN_ABS` symbol values, breaking negative `.set` constants](asm-expr-shn-abs-zero-extended.md) (every level, integrated asm)
 - [`asm_resolve_pending_sets` adds the Thumb bit when resolving `.set alias, later_func + N`](asm-pending-set-thumb-func-off-by-one.md) (every level, integrated asm)
 - [`.float` / `.single` rejects `inf`, `-inf`, and `nan` with `constant expected`](asm-float-inf-nan-rejected.md) (every level, integrated asm)
 - [`asm_expr_unary` rejects unary `!` (logical NOT) in assembler expressions](asm-expr-unary-logical-not-rejected.md) (every level, integrated asm)
