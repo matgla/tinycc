@@ -2879,6 +2879,7 @@ TEST_FILES = [
     ("1123_asm_pending_set_thumb_func_regression.c", 0),
     ("1124_aligned_local_home.c", 0),
     ("1129_asm_plus_r_bitfield_over_32_bits.c", 0),
+    ("1130_bitint_wide_signed_widening.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

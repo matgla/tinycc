@@ -1,0 +1,19 @@
+w70 fffffffffffffffffffffffffffffff9
+w90 ffffffffffa9876f543210edcba98770
+lit ffffffedcba9876f543210edcba98770
+div fffffffffffffe34f370ab3fa95b21fb
+mod ffffffffffffffffffffffffffffe68d
+sar ffffffffffffffffffd4c3b7aa190876
+cmp 1 1
+dbl -1.045370e+26
+w65 fffffffffffffffffffffffffffffffd
+w100 fffffffffffffffffffffffffffffff9
+w127 fffffffffffffffffffffffffffffffb
+dbl65 -3.000000e+00
+dbl127 -5.000000e+00
+w70to90 fffffffffffffffffffffffffffffff9
+pos70 00000000000000000000000000000007
+u70 000000000000003fffffffffffffffff
+w96 fffffffffffffffffffffffffffffff7
+narrow90to70 ffffffffffffffef543210edcba98770
+narrow128to90 ffffffffffa9876f543210edcba98770

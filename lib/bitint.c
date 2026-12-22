@@ -106,6 +106,8 @@ void __tcc_bitint_convert(uint32_t *r, const uint32_t *a, int src_bits, int dst_
   (void)dst_unsigned;
   for (int i = 0; i < BI_MAX_LIMBS; i++)
     r[i] = i < sn ? a[i] : (negative ? ~0u : 0u);
+  if (dst_bits > src_bits && negative && (src_bits & 31))
+    r[sn - 1] |= ~bi_top_mask(src_bits);
   if (dn < sn)
     for (int i = dn; i < BI_MAX_LIMBS; i++)
       r[i] = 0;
