@@ -581,7 +581,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [try_inline_const_eval keeps a narrow local's initializer unconverted to the local's type](inline-eval-local-init-not-converted.md) (-O1 up)
 - [Multiplying a 64-bit value by INT64_MAX makes the compiler loop for ever](mul-const-int64-max-hangs-compiler.md) (every level, -O0 included)
 - [ra:umaal reads an address-taken PARAM after a call or store that changed it](umaal-value-stable-ignores-address-taken-param.md) (-O1 up)
-- [tcc_ir_opt_copy_source_load_fwd forwards a local copy's read to the source global over a store through an `alias` of that global](csfwd-ignores-alias-symbol.md) (-O1 up)
 - [tcc_ir_opt_copy_source_load_fwd forwards a local copy's read to the source global over a call that writes the global through an `alias`](csfwd-ignores-alias-write-in-call.md) (-O1 up)
 - [tcc_ir_opt_copy_source_load_fwd forwards a local copy's read to the source global at a label that only an `asm goto` reaches](csfwd-ignores-asm-goto-label.md) (-O1 up)
 - [tcc_ir_opt_pack64 reads the ZEXTs' source operands at the OR, after they changed](pack64-zext-source-read-at-or.md) (-O1 up)

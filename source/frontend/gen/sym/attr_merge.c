@@ -703,7 +703,27 @@ static Sym *find_global_alias_target_sym(int target_tok)
  * TU.  Installed as tcc_ir_sym_canonicalizer by tccgen_init. */
 Sym *canonical_global_sym(Sym *sym)
 {
-  if (!sym || sym->c <= 0 || sym->v < TOK_IDENT || sym->v >= SYM_FIRST_ANOM)
+  if (!sym)
+    return sym;
+  /* An alias names its target object: follow __attribute__((alias))
+   * links, recorded on the alias Sym by apply_alias_attribute, so a
+   * symref through an alias and one through the target carry the same
+   * Sym.  Only data objects: a function alias keeps its own Sym (its
+   * calls go through the adapter resolve_alias_symbol already made). */
+  for (int depth = 0; depth < 16; depth++)
+  {
+    const SymLocalFacts *f = sym_facts_get(sym);
+    Sym *target;
+    if (!f->alias_target_tok)
+      break;
+    target = f->alias_target;
+    if (!target)
+      target = find_global_alias_target_sym(f->alias_target_tok);
+    if (!target || target == sym || (target->type.t & VT_BTYPE) == VT_FUNC)
+      break;
+    sym = target;
+  }
+  if (sym->c <= 0 || sym->v < TOK_IDENT || sym->v >= SYM_FIRST_ANOM)
     return sym;
   TokenSym *ts = table_ident[sym->v - TOK_IDENT];
   if (!ts || SYM_IS_PARKED(ts->sym_identifier))
@@ -766,6 +786,11 @@ void apply_alias_attribute(Sym *alias_sym, int target_tok)
   if (alias_sym->a.regpair_ret == REGPAIR_RET_UNKNOWN)
     alias_sym->a.regpair_ret = REGPAIR_RET_NO;
   unused_alias_target(target_tok); /* named: not unused */
+  /* Record the link even when resolution is deferred (target not placed
+   * yet): canonical_global_sym resolves the token lazily, when the
+   * alias is actually used. */
+  sym_facts(alias_sym)->alias_target_tok = target_tok;
+  sym_facts(alias_sym)->alias_target = find_global_alias_target_sym(target_tok);
   if (!resolve_alias_symbol(alias_sym, target_tok, 0))
     queue_alias_symbol(alias_sym, target_tok);
 }

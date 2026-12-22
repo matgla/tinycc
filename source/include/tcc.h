@@ -1277,6 +1277,13 @@ typedef struct SymLocalFacts
      yasc_c_api(n, T) attributes, the type the yasc declaration says */
   struct Sym *c_api_ref;
   struct Sym *yasc_api_ref;
+  /* __attribute__((alias("..."))): the target token, recorded by
+   * apply_alias_attribute even when the alias is still pending (its target
+   * not placed yet), and the target Sym if one was known then.
+   * canonical_global_sym follows it, so an IR symref through an alias
+   * names the target object. */
+  int alias_target_tok;
+  struct Sym *alias_target;
 } SymLocalFacts;
 typedef struct ObjHeap ObjHeap;
 /* SymLocalFacts.flags (SYMF_x (1u << n) as they come) */
