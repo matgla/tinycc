@@ -507,7 +507,7 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [licm_global_load hoists a global's load out of a loop that an `asm goto` closes from past its last jump](licm-global-load-asm-goto-backedge-outside-range.md) (-O1 up, `asm goto`)
 - [ptr_iv_exit_subst (and const_sim) delete a user's pre-loop compare on the counter as if it were the zero-trip guard](ptr-iv-exit-subst-deletes-user-guard-on-counter.md) (-O1 up, plain C)
 - [ptr_iv_find_init scans back past a preheader that is itself a jump target and takes the init of a skipped arm](ptr-iv-find-init-scans-past-jump-target-preheader.md) (-O1 up, plain C)
-- [__builtin_dynamic_object_size of a `const` pointer from `malloc(n)` reads the later `n` after a goto back edge](dy-objsize-const-ptr-back-edge.md) (every level, -O0 included)
+- [__builtin_dynamic_object_size of a `const` pointer from `malloc(n)` reads the later `n` in a loop body](dy-objsize-const-ptr-loop-back-edge.md) (every level, -O0 included)
 - [fold_double_neg forwards `-(-b)` to `b` across a new assignment to the parameter `b`](fold-double-neg-param-redefined.md) (-O1 up, plain C)
 - [loop_unroll deletes a user's branch on the counter before an unrolled loop as if it were the zero-trip guard](loop-unroll-deletes-user-preloop-guard.md) (-O2, -Os, plain C)
 - [mem-SSA load forwarding steps over a store through a second block-scope `extern` of the same variable](mem-ssa-fwd-ignores-block-extern.md) (-O1 up, only with `TCC_MEM_SSA_FWD`)

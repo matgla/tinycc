@@ -165,6 +165,7 @@ static void heap_merge(ObjHeap *a, const ObjHeap *b)
     a->alloc_tok = b->alloc_tok, a->alloc_line = b->alloc_line;
   a->nsym = NULL; /* the dynamic size follows one allocation only */
   a->decl |= b->decl;
+  a->label_seen |= b->label_seen;
 }
 
 /* the result of the last conditional whose arms are both known (until a
@@ -344,8 +345,21 @@ void objsize_label(void)
   if (NOEVAL_WANTED)
     return;
   for (s = local_stack; s; s = s->prev)
-    if (os_local_ptr(s) && !(s->type.t & VT_CONSTANT))
-      s->a.possibly_written = 1;
+    if (os_local_ptr(s))
+    {
+      if (!(s->type.t & VT_CONSTANT))
+        s->a.possibly_written = 1;
+      else
+      {
+        /* a const pointer is only stored to by its initializer, so the
+           followed allocation survives -- but a dynamic size read from
+           nsym does not: a jump back to this label may run a later store
+           to nsym before the use.  A constant size (no nsym) is unaffected. */
+        SymLocalFacts *f = sym_facts_peek(s);
+        if (f && f->os_state && f->os_heap.nsym)
+          f->os_heap.label_seen = 1;
+      }
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -765,7 +779,7 @@ int objsize_push_dynamic(const ObjInfo *oi, int type)
   {
     Sym *n = oi->h.nsym;
     const SymLocalFacts *f = sym_facts_peek(n);
-    if (!f || f->os_stores != oi->h.nstores || n->a.addrtaken)
+    if (!f || f->os_stores != oi->h.nstores || n->a.addrtaken || oi->h.label_seen)
       return 0;
     int r = n->r;
     if ((r & VT_VALMASK) < VT_CONST && !(r & VT_PARAM))

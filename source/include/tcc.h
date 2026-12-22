@@ -1262,6 +1262,8 @@ typedef struct SymLocalFacts
     unsigned factor;              /* calloc(n, k): k */
     unsigned char known;          /* lo and hi hold */
     unsigned char decl;           /* (also) a declared object's address: lo/hi its bytes from there */
+    unsigned char label_seen;     /* a goto label was passed since the allocation: a back edge
+                                     may run a later store to nsym before the use */
   } os_heap;
   unsigned char flags; /* SYMF_*: 1-bit facts SymAttr has no room for (sym_flag_set) */
   unsigned char bitint_bf_width; /* declared _BitInt(N) width when SYMF_BITINT_BF is set */

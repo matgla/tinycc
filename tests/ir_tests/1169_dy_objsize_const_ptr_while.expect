@@ -1,0 +1,3 @@
+while_const 3
+while_nonconst 3
+while_const_constsize 3
