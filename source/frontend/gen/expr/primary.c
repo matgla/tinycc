@@ -2189,7 +2189,24 @@ tok_next:
           int btype = s->type.t & VT_BTYPE;
           int align;
           int sz = type_size(&s->type, &align);
-          if (sec && sec->data && sz > 0 && esym->st_value + sz <= sec->data_offset)
+          /* A relocation over the bytes read (e.g. an integer initialised
+           * with an address, `(uintptr_t)&x`) means sec->data holds only
+           * the relocation addend, not the value the linker writes.
+           * Refuse the fold and let the ordinary load read it. */
+          int relocated = 0;
+          if (sec && sec->reloc)
+          {
+            ElfW_Rel *rel;
+            for_each_elem(sec->reloc, 0, rel, ElfW_Rel)
+            {
+              if (rel->r_offset + 4 > esym->st_value && rel->r_offset < esym->st_value + (unsigned long)sz)
+              {
+                relocated = 1;
+                break;
+              }
+            }
+          }
+          if (sec && sec->data && sz > 0 && !relocated && esym->st_value + sz <= sec->data_offset)
           {
             const unsigned char *ptr = sec->data + esym->st_value;
             if (btype == VT_DOUBLE || btype == VT_LDOUBLE)
