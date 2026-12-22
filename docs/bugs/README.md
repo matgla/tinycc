@@ -97,7 +97,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [switch_call_replace gives every replayed store the vreg's value at return, not at the store](switch-ipc-replay-uses-final-vreg-values.md) (-O2 up)
 - [loop_const_sim: a switch-table or asm goto edge into the loop skips a pre-loop def that seeds the simulation](lcs-entry-state-ignores-switch-and-asm-goto-edges.md) (-O2 up)
 - [ssa:loop_const_sim: a pre-loop STORE to a local VAR leaves its older constant in the VAR slot](lcs-preloop-store-to-var-keeps-old-constant.md) (-O2, -Os)
-- [const_var_prop: refresh_stale_var_addrtaken misses the MLA accumulator read of a LEA and folds the address-taken local](const-var-prop-mla-accum-lea-judged-dead.md) (-O2, -Os)
 - [A noreturn declaration through a typedef or __typeof__ function type marks the shared type Sym: other functions of that type lose the code after their calls](noreturn-attribute-written-on-shared-function-type.md) (every level (-O0 wrong output, -O1 hangs, -O2 crashes))
 - [weakref is ignored: the name becomes a new zero-filled static instead of an alias of its target](weakref-attribute-ignored.md) (every level)
 - [yasc defer: `return v = y;` returns the value the defer wrote to v](defer-return-assignment-value-reads-variable-after-defers.md) (every level (-O0 for locals; -O1 up for the inlined-parameter form))
