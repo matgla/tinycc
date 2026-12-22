@@ -3035,6 +3035,8 @@ TEST_FILES = [
     ("1160_deref_indexed_index_param_ptr.c", 0),
     ("1161_deref_indexed_loop_index_changed_after_add.c", 0),
     ("1161_deref_indexed_deref_const_offset.c", 0),
+    ("1162_dce_overwrite_addrtaken_param.c", 0),
+    ("1163_dce_overwrite_addrtaken_param_single.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3568,6 +3570,11 @@ _UNWRITTEN = {
         "-O1": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
         "-O2": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
         "-Os": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
+    },
+    "1163_dce_overwrite_addrtaken_param_single.c": {
+        "-O1": "docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md",
+        "-O2": "docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md",
+        "-Os": "docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md",
     },
 }
 

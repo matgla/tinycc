@@ -1,6 +1,6 @@
 # ssa:dce drops a store through `&param` although the parameter is read before the next store
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-08 (Sonnet review of `tcc_ir_ssa_opt_ptr_store_dse`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** partially done · **Severity:** correctness (miscompile) · **Found:** 2026-12-08 (Sonnet review of `tcc_ir_ssa_opt_ptr_store_dse`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 
@@ -47,3 +47,11 @@ None.
 Treat a source operand that is an address-taken PARAM/VAR as a read that may alias any pending store.
 
 **Fix complexity:** S
+
+## Fix (partially done)
+
+- Problem: `dce_dead_overwrite_stores` only saw memory reads in `is_lval` sources and load ops, so a plain PARAM/VAR vreg read of an address-taken variable between two stores through `&var` did not kill the pending first store.
+- Change: in the source sweep of `source/opt/ssa/dce/dead_overwrite_stores.c`, a non-`is_lval` `IROP_TAG_VREG` source whose PARAM/VAR vreg is flagged addrtaken now evicts pending stores whose `base` is that same vreg and whose range overlaps offset 0 (unknown read width flushes all pending, conservatively).
+- Test: `tests/ir_tests/1162_dce_overwrite_addrtaken_param.c` (fails on the unfixed compiler at -O1, -O2 and -Os; the address is re-taken before the second store so `ssa:ptr_store_dse` does not track the pair). The report's exact single-assignment reproducer is split out as `tests/ir_tests/1163_dce_overwrite_addrtaken_param_single.c`, registered xfail at -O1/-O2/-Os against `docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md`.
+- Code size: finish.py totals unchanged at -O1 (7509956), -O2 (6411012) and -Os (6240814); no function grew.
+- Remaining: the exact reproducer above still prints `304` at -O1/-O2/-Os because `ssa:ptr_store_dse` drops the first store before `ssa:dce` runs; that is the separate open report `ptr-store-dse-misses-read-of-addrtaken-param.md`.

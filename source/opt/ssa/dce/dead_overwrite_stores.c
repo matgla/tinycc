@@ -202,8 +202,33 @@ int dce_dead_overwrite_stores(IRSSAOptCtx *ctx)
       int saw_unresolved_deref = 0;
       for (int oi = 0; oi < nops; oi++) {
         IROperand s = src_ops[oi];
-        if (!s.is_lval)
+        if (!s.is_lval) {
+          /* A plain PARAM/VAR vreg read of an address-taken variable reads
+           * its home slot: a pending store through &var (base == sv, at
+           * offset 0) may have written it.  Pending stores to other bases
+           * write other variables; direct stack slots (base -1) are not
+           * reached through a named home in this form. */
+          if (s.tag == IROP_TAG_VREG) {
+            int32_t sv = irop_get_vreg(s);
+            if (sv >= 0 &&
+                (TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_PARAM ||
+                 TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_VAR) &&
+                tcc_ir_vreg_flag_addrtaken_get(ir, sv)) {
+              int w = sl_store_byte_width(irop_get_btype(s));
+              if (w == 0)
+                npending = 0;
+              else
+                for (int k = 0; k < npending;) {
+                  if (pending[k].base == sv &&
+                      0 < pending[k].off + pending[k].width && pending[k].off < w)
+                    pending[k] = pending[--npending];
+                  else
+                    k++;
+                }
+            }
+          }
           continue;
+        }
         int eff = INT_MIN;
         int width = sl_store_byte_width(irop_get_btype(s));
         if (s.tag == IROP_TAG_STACKOFF && irop_is_local(s) && !irop_is_llocal(s)) {
