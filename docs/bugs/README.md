@@ -942,6 +942,7 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 - [`_Float16` code does not link with `-mfloat-abi=hard`](half-float-hard-abi-convert-helpers.md) (link error on FPU targets; found verifying the report above)
 - [`__builtin_*f16`, the imaginary `f16` suffix and `_Complex _Float16` are missing](half-float-builtins-complex.md) (rejects valid C23; found verifying the report above)
 - [`_BitInt(N)` wider than 64 bits](bitint-wider-than-64.md) (feature, L, after the up-to-64 one)
+- [Wide signed `_BitInt(N)`: widening does not sign-extend the partial top limb](bitint-wide-signed-widening-top-limb-not-sign-extended.md) (every level; after bitint-wider-than-64 lands)
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
