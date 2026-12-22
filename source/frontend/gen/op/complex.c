@@ -1364,10 +1364,15 @@ void gen_complex_float_mul(int op)
   vpop();
   vpop();
 
-  /* Allocate temp local for the complex result. */
-  int res_vr;
-  int res_loc = get_temp_local_var(complex_size, elem_size, &res_vr);
-  (void)res_vr;
+  /* Give the result a frame slot of its own (as complex_cast_result_slot
+   * does for conversions), not a reusable temp local: a temp slot is only
+   * kept while a value carries its vreg, so a product pushed with vr -1
+   * could be handed to the next complex operation -- a widening conversion
+   * of the product itself, or a second product in one expression -- and
+   * overwrite a half still to be read.  A frame slot is never handed out
+   * again, so the result is disjoint from both operands as well. */
+  loc = tcc_ir_frame_alloc(loc, complex_size, -elem_size);
+  int res_loc = loc;
 
 /* Push the real (comp=0) or imag (comp=1) component of sv onto the vstack.
  * If sv is scalar (was_cplx=0), real is the scalar itself; imag is 0.0.
