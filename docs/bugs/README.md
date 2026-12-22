@@ -66,7 +66,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A member's aligned(N) below its natural alignment lowers it; GCC only raises it unless packed](member-aligned-attribute-lowers-alignment.md) (every level)
 - [A long long bit-field of at most 32 bits in a union keeps type long long (struct form becomes int)](union-long-long-bitfield-not-promoted-to-int.md) (every level)
 - [A full-width bit-field loses VT_BITFIELD under #pragma pack or a packed attribute after }, so it is byte-aligned](full-width-bitfield-ignores-pragma-pack-and-trailing-packed.md) (every level)
-- [A `"+r"` inline asm output bound to a bit-field is loaded as its whole container word, not the field](asm-input-bitfield-not-extracted.md) (every level)
+- [A `"+r"` inline asm output bound to a bit-field wider than 32 bits is not handled](asm-plus-r-bitfield-over-32-bits.md) (-O1 up)
 - [#line N "name": escape sequences in the file name are kept, so __FILE__ has doubled backslashes](line-directive-filename-escapes-not-processed.md) (every level (preprocessor))
 - [tccpp: _Pragma("pop_macro") in a replacement list acts after the rest of the list is expanded (prints 2, hosts 1)](pragma-operator-in-macro-acts-after-whole-list-expanded.md) (every level)
 - [Hex floating constants are rounded twice (to double, then to float / subnormal)](hex-float-literal-double-rounding.md) (every level)

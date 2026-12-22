@@ -447,15 +447,28 @@ static int operand_prefers_reg_pair(ASMOperand *operands, int i)
   return asm_operand_is_64bit_const(&operands[i]);
 }
 
-/* Bit-field info of an asm output's lvalue, from its SValue type (the IR
+/* Bit-field info of an asm operand's lvalue, from its SValue type (the IR
  * operand built from it keeps only the container's btype).  *container_bits
- * is the container width; 0 when the operand is not a bit-field. */
+ * is the container width; 0 when the operand is not a bit-field.  The
+ * container is the field's storage unit, not necessarily its declared
+ * type: struct_layout rewrites BIT_POS to the absolute position in that
+ * unit and records a wider unit (e.g. VT_LLONG for a 10-bit field
+ * crossing the 32-bit boundary) in type.ref->auxtype, so use it when
+ * present; without it a cross-boundary field looks wider than its
+ * declared 32-bit type and is rejected below. */
 static int asm_bitfield_info(const SValue *sv, int *pos, int *size, int *container_bits)
 {
   if (!sv || !(sv->type.t & VT_BITFIELD))
     return 0;
+  int container = sv->type.t & VT_BTYPE;
+  if (sv->type.ref)
+  {
+    const int aux = sv->type.ref->auxtype;
+    if (aux == VT_BYTE || aux == VT_SHORT || aux == VT_INT || aux == VT_LLONG)
+      container = aux;
+  }
   int bits;
-  switch (sv->type.t & VT_BTYPE)
+  switch (container)
   {
   case VT_BYTE:
     bits = 8;
@@ -533,6 +546,71 @@ static void asm_bfi_insert(int lo, int hi, int src, int pos, int size, int conta
                         ENFORCE_ENCODING_NONE, false));
     ot_check(th_bfi((uint32_t)hi, (uint32_t)src, 0, (uint32_t)(size - (32 - pos))));
   }
+}
+
+/* Extract one 32-bit piece of a bit-field: `dest` gets bits [pos, pos+size)
+ * of `src`, sign-extended when `is_unsigned` is false (SBFX), else
+ * zero-extended (UBFX). */
+static void asm_bfx_one(int dest, int src, int pos, int size, int is_unsigned)
+{
+  if (is_unsigned)
+    ot_check(th_ubfx((uint32_t)dest, (uint32_t)src, (uint32_t)pos, (uint32_t)size));
+  else
+    ot_check(th_sbfx((uint32_t)dest, (uint32_t)src, (uint32_t)pos, (uint32_t)size));
+}
+
+/* Sign-extend a value in `dest` that occupies its low `size` bits
+ * (size < 32) from bit size-1, as SBFX would have. */
+static void asm_bfx_sign_extend(int dest, int size)
+{
+  const uint32_t shift = (uint32_t)(32 - size);
+  ot_check(th_mov_reg((uint32_t)dest, (uint32_t)dest, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                      (thumb_shift){THUMB_SHIFT_LSL, shift, THUMB_SHIFT_IMMEDIATE},
+                      ENFORCE_ENCODING_NONE, false));
+  ot_check(th_mov_reg((uint32_t)dest, (uint32_t)dest, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                      (thumb_shift){THUMB_SHIFT_ASR, shift, THUMB_SHIFT_IMMEDIATE},
+                      ENFORCE_ENCODING_NONE, false));
+}
+
+/* Extract a bit-field from the container held in `dest` (and `dest_hi`,
+ * for a 64-bit container) into `dest`.  A field of at most 32 bits fits
+ * in one register, so a 64-bit field crossing the word boundary is
+ * combined into `dest` (unsigned halves, then sign-extended); a wider
+ * field keeps its low half in `dest` and its high half in `dest_hi`,
+ * mirroring asm_bfi_insert.  When `dest_hi` is -1 only the low word was
+ * loaded, so a field wholly in the high word cannot be recovered here;
+ * the caller handles that case by reloading the high half first. */
+static void asm_bfx_extract(int dest, int dest_hi, int pos, int size, int container_bits,
+                            int is_unsigned)
+{
+  if (container_bits <= 32 || size <= 32)
+  {
+    if (pos + size <= 32)
+    {
+      asm_bfx_one(dest, dest, pos, size, is_unsigned);
+      return;
+    }
+    if (pos >= 32)
+    {
+      asm_bfx_one(dest, dest_hi, pos - 32, size, is_unsigned);
+      return;
+    }
+    /* Crossing the 32-bit boundary: combine the unsigned halves, then
+     * sign-extend from the field's top bit. */
+    const int low_bits = 32 - pos;
+    asm_bfx_one(dest, dest, pos, low_bits, 1);
+    asm_bfx_one(dest_hi, dest_hi, 0, size - low_bits, 1);
+    ot_check(th_orr_reg((uint32_t)dest, (uint32_t)dest, (uint32_t)dest_hi,
+                        FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                        (thumb_shift){THUMB_SHIFT_LSL, (uint32_t)low_bits, THUMB_SHIFT_IMMEDIATE},
+                        ENFORCE_ENCODING_NONE));
+    if (!is_unsigned && size < 32)
+      asm_bfx_sign_extend(dest, size);
+    return;
+  }
+  /* size > 32 in a 64-bit container: keep the halves separate. */
+  asm_bfx_one(dest, dest, pos, 32 - pos, 1);
+  asm_bfx_one(dest_hi, dest_hi, 0, size - (32 - pos), 1);
 }
 
 /* Emit a VPUSH/VPOP for each contiguous run of callee-saved VFP registers
@@ -649,6 +727,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       int from_stack2;  /* stack push sequence if high half was parked, 0 otherwise */
       int vfp_dest;     /* 't'/'w' operand: VFP register moved into after load, or -1 */
       uint8_t vfp_double;
+      int bf_pos;       /* bit-field position in its container, or -1 */
+      int bf_size;      /* bit-field width in bits, or 0 when not a bit-field */
+      int bf_bits;      /* container width in bits (8/16/32/64) */
+      uint8_t bf_unsigned;
       IROperand ir_src; /* what to load, when not from_stack */
     } loads[MAX_ASM_OPERANDS];
     int nb_loads = 0;
@@ -691,6 +773,15 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         continue; /* write-only output: nothing to load */
       }
 
+      /* A non-memory bit-field operand (a "+r" output, or an input whose
+       * frontend extraction did not run) loads its whole container; the
+       * extraction is emitted after the load below.  Memory operands hand
+       * the asm the object address and stay unextracted. */
+      int bf_pos = -1, bf_size = 0, bf_bits = 0;
+      const int bf_unsigned = op->vt && (op->vt->type.t & VT_UNSIGNED) != 0;
+      if (!op->is_memory && op->vt)
+        asm_bitfield_info(op->vt, &bf_pos, &bf_size, &bf_bits);
+
       /* Only a plain register source can be destroyed by another load: the
        * other kinds read sp/fp/r10 or an immediate, and the constraint solver
        * hands out r0-r8 only, so they cannot collide with a destination. */
@@ -711,6 +802,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       loads[nb_loads].from_stack2 = 0;
       loads[nb_loads].vfp_dest = op->vfp_reg;
       loads[nb_loads].vfp_double = op->vfp_double;
+      loads[nb_loads].bf_pos = bf_pos;
+      loads[nb_loads].bf_size = bf_size;
+      loads[nb_loads].bf_bits = bf_bits;
+      loads[nb_loads].bf_unsigned = bf_unsigned;
       loads[nb_loads].ir_src = src;
       nb_loads++;
     }
@@ -844,6 +939,79 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         {
           MachineOperand mop = machine_op_from_ir(tcc_state->ir, &loads[l].ir_src);
           tcc_gen_mach_load_to_reg(loads[l].dest, &mop);
+        }
+        if (loads[l].bf_size)
+        {
+          /* The load above brought in the whole container (or, for a
+           * parked load, the pop just did): extract the field into the
+           * destination before the asm body sees it. */
+          if (loads[l].bf_bits <= 32 || loads[l].dest_hi >= 0)
+            asm_bfx_extract(loads[l].dest, loads[l].dest_hi, loads[l].bf_pos, loads[l].bf_size,
+                            loads[l].bf_bits, loads[l].bf_unsigned);
+          else if (loads[l].bf_pos + loads[l].bf_size <= 32)
+            asm_bfx_one(loads[l].dest, loads[l].dest, loads[l].bf_pos, loads[l].bf_size,
+                        loads[l].bf_unsigned);
+          else
+          {
+            /* 64-bit container with a single destination: only the low
+             * word was loaded.  Reload the high half when its encoding
+             * can be formed safely, and extract / combine from it. */
+            MachineOperand mop = machine_op_from_ir(tcc_state->ir, &loads[l].ir_src);
+            /* The high half is at +4 for every kind except a bare register
+             * (whose high half is r1) and a VFP register. */
+            const int hi_ok = (mop.kind != MACH_OP_REG && mop.kind != MACH_OP_VFP_REG) ||
+                              (mop.kind == MACH_OP_REG && mop.needs_deref) ||
+                              (mop.kind == MACH_OP_REG && thumb_is_hw_reg(mop.u.reg.r1));
+            if (hi_ok && loads[l].bf_size <= 32)
+            {
+              if (loads[l].bf_pos >= 32)
+              {
+                if (mop.kind == MACH_OP_REG && mop.needs_deref)
+                  load_from_base(loads[l].dest, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0,
+                                 (uint32_t)mop.u.reg.r0);
+                else
+                {
+                  MachineOperand hi = mach_make_hi_half(&mop);
+                  hi.btype = IROP_BTYPE_INT32;
+                  tcc_gen_mach_load_to_reg(loads[l].dest, &hi);
+                }
+                asm_bfx_one(loads[l].dest, loads[l].dest, loads[l].bf_pos - 32, loads[l].bf_size,
+                            loads[l].bf_unsigned);
+              }
+              else
+              {
+                const int low_bits = 32 - loads[l].bf_pos;
+                /* Load the high half before extracting from dest: dest may
+                 * be the address base the high half is read through. */
+                ScratchRegAlloc hi_reg = get_scratch_reg_with_save(1u << (uint32_t)loads[l].dest);
+                if (mop.kind == MACH_OP_REG && mop.needs_deref)
+                  load_from_base(hi_reg.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0,
+                                 (uint32_t)mop.u.reg.r0);
+                else
+                {
+                  MachineOperand hi = mach_make_hi_half(&mop);
+                  hi.btype = IROP_BTYPE_INT32;
+                  tcc_gen_mach_load_to_reg(hi_reg.reg, &hi);
+                }
+                asm_bfx_one(loads[l].dest, loads[l].dest, loads[l].bf_pos, low_bits, 1);
+                asm_bfx_one(hi_reg.reg, hi_reg.reg, 0, loads[l].bf_size - low_bits, 1);
+                ot_check(th_orr_reg((uint32_t)loads[l].dest, (uint32_t)loads[l].dest,
+                                    (uint32_t)hi_reg.reg, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                                    (thumb_shift){THUMB_SHIFT_LSL, (uint32_t)low_bits,
+                                                  THUMB_SHIFT_IMMEDIATE},
+                                    ENFORCE_ENCODING_NONE));
+                restore_scratch_reg(&hi_reg);
+                if (!loads[l].bf_unsigned && loads[l].bf_size < 32)
+                  asm_bfx_sign_extend(loads[l].dest, loads[l].bf_size);
+              }
+            }
+            else if (loads[l].bf_pos < 32)
+              asm_bfx_one(loads[l].dest, loads[l].dest, loads[l].bf_pos,
+                          loads[l].bf_size < 32 - loads[l].bf_pos ? loads[l].bf_size
+                                                                   : 32 - loads[l].bf_pos,
+                          1);
+            /* else: field wholly in the unloaded high word; leave dest as loaded. */
+          }
         }
         if (loads[l].vfp_dest >= 0)
         {
@@ -1282,21 +1450,37 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
               ScratchRegAlloc lo = get_scratch_reg_with_save((1u << (uint32_t)stores[s].src) | base_excl);
               ScratchRegAlloc hi = get_scratch_reg_with_save(
                   (1u << (uint32_t)stores[s].src) | (1u << (uint32_t)lo.reg) | base_excl);
-              MachineOperand lo_mop = mach_make_lo_half(&stores[s].home);
-              MachineOperand hi_mop = mach_make_hi_half(&stores[s].home);
-              tcc_gen_mach_load_to_reg(lo.reg, &lo_mop);
-              tcc_gen_mach_load_to_reg(hi.reg, &hi_mop);
-              asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
-              MachineOperand lo_src;
-              memset(&lo_src, 0, sizeof(lo_src));
-              lo_src.kind = MACH_OP_REG;
-              lo_src.btype = IROP_BTYPE_INT32;
-              lo_src.u.reg.r0 = lo.reg;
-              lo_src.u.reg.r1 = -1;
-              MachineOperand hi_src = lo_src;
-              hi_src.u.reg.r0 = hi.reg;
-              tcc_gen_machine_store_mop(lo_mop, lo_src, TCCIR_OP_STORE);
-              tcc_gen_machine_store_mop(hi_mop, hi_src, TCCIR_OP_STORE);
+              if (stores[s].home.kind == MACH_OP_REG && stores[s].home.needs_deref &&
+                  stores[s].home.u.reg.r0 >= 0 && stores[s].home.u.reg.r0 < 16)
+              {
+                /* The container is behind a register: its halves are at
+                 * [base, #0] and [base, #4].  mach_make_hi_half would read
+                 * the (unset) r1 of a deref operand as the high register. */
+                const uint32_t base = (uint32_t)stores[s].home.u.reg.r0;
+                load_from_base(lo.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 0, 0, base);
+                load_from_base(hi.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0, base);
+                asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+                th_store32_imm_or_reg_ex(lo.reg, base, 0, 0, (1u << (uint32_t)lo.reg) | (1u << base));
+                th_store32_imm_or_reg_ex(hi.reg, base, 4, 0, (1u << (uint32_t)hi.reg) | (1u << base));
+              }
+              else
+              {
+                MachineOperand lo_mop = mach_make_lo_half(&stores[s].home);
+                MachineOperand hi_mop = mach_make_hi_half(&stores[s].home);
+                tcc_gen_mach_load_to_reg(lo.reg, &lo_mop);
+                tcc_gen_mach_load_to_reg(hi.reg, &hi_mop);
+                asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+                MachineOperand lo_src;
+                memset(&lo_src, 0, sizeof(lo_src));
+                lo_src.kind = MACH_OP_REG;
+                lo_src.btype = IROP_BTYPE_INT32;
+                lo_src.u.reg.r0 = lo.reg;
+                lo_src.u.reg.r1 = -1;
+                MachineOperand hi_src = lo_src;
+                hi_src.u.reg.r0 = hi.reg;
+                tcc_gen_machine_store_mop(lo_mop, lo_src, TCCIR_OP_STORE);
+                tcc_gen_machine_store_mop(hi_mop, hi_src, TCCIR_OP_STORE);
+              }
               restore_scratch_reg(&hi);
               restore_scratch_reg(&lo);
             }

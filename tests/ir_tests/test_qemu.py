@@ -2878,6 +2878,7 @@ TEST_FILES = [
     ("1122_asm_memory_operand_global_symbol.c", 0),
     ("1123_asm_pending_set_thumb_func_regression.c", 0),
     ("1124_aligned_local_home.c", 0),
+    ("1129_asm_plus_r_bitfield_over_32_bits.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3405,7 +3406,11 @@ _UNWRITTEN = {
         "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
     },
     "1108_asm_macro_arg_at_line_start.c": "docs/bugs/asm-macro-arg-at-line-start-not-substituted.md",
-    "1113_asm_input_bitfield_not_extracted.c": "docs/bugs/asm-input-bitfield-not-extracted.md",
+    "1129_asm_plus_r_bitfield_over_32_bits.c": {
+        "-O1": "docs/bugs/asm-plus-r-bitfield-over-32-bits.md",
+        "-O2": "docs/bugs/asm-plus-r-bitfield-over-32-bits.md",
+        "-Os": "docs/bugs/asm-plus-r-bitfield-over-32-bits.md",
+    },
 }
 
 
