@@ -824,7 +824,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [disp fusion folds an arithmetic `VAR` definition into a `STORE_INDEXED` through its base operand](disp-fusion-store-into-var-slot.md) (-O1, -O2, -Os)
 - [`p64taut_trace_back` traces through intermediate `VAR`s overwritten by `STORE` or through their address](p64taut-trace-back-ignores-intermediate-var-writes.md) (-O1, -O2, -Os)
 - [Inline-asm `"r"` input materialization (`MACH_OP_SYMBOL`, `MACH_OP_CHAIN_REL`, large stack offset) clobbers another asm input register](asm-input-load-scratch-clobbers-earlier-input.md) (every level)
-- [Constant `_Complex` cast to `_Bool` and `condition_3way` misclassify real-nonzero and integer-complex constants](const-complex-bool-cast-and-condition-3way.md) (every level)
 - [Taking `&a[0]` inside a local array's own initializer leaves its `const_init` buffer valid](const-init-buffer-survives-self-initializer-addrof.md) (every level)
 - [`c ? a : b` on two VLAs yields the base-pointer slot addresses instead of the arrays](vla-ternary-takes-slot-address.md) (every level)
 - [`ssa:reroll` (`operand_equiv`) ignores `is_unsigned`, `is_lval`, and related operand flags on VREG/STACKOFF operands](reroll-operand-equiv-ignores-vreg-flags.md) (-O2, -Os)

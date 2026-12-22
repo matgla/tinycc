@@ -833,10 +833,19 @@ again:
       }
       else if (src_complex && !dst_complex)
       {
-        /* _Complex int → int: extract real part only */
         int src_shift = btype_size(src_bt) * 8;
         uint64_t src_mask = (src_bt == VT_LLONG) ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << src_shift) - 1);
-        vtop->c.i = vtop->c.i & src_mask;
+        if (dst_bt == VT_BOOL)
+        {
+          /* _Complex int → _Bool: nonzero if either part is nonzero */
+          uint64_t imag_val = (src_shift >= 64) ? 0 : (vtop->c.i >> src_shift) & src_mask;
+          vtop->c.i = ((vtop->c.i & src_mask) != 0) || (imag_val != 0);
+        }
+        else
+        {
+          /* _Complex int → int: extract real part only */
+          vtop->c.i = vtop->c.i & src_mask;
+        }
       }
       vtop->type = *type;
       goto done;
@@ -926,6 +935,11 @@ again:
       {
         /* Pack into destination complex format */
         cplx_const_set(&vtop->c, dst_bt, src_real, src_imag);
+      }
+      else if (dst_bt == VT_BOOL)
+      {
+        /* → _Bool: nonzero if either part is nonzero */
+        vtop->c.i = (src_real != 0.0L || src_imag != 0.0L);
       }
       else
       {
