@@ -261,6 +261,19 @@ OPT_GEN_SSA(cprop_load_redundant, TCCIR_OP_LOAD) {
     return 0;
   IRBasicBlock *bb = &cfg->blocks[blk];
 
+  /* A plain (non-deref) read of a VAR/PARAM home can still be clobbered by a
+   * store through a pointer to that home when its address was taken: the
+   * home and `*q` (q == &home) are the same storage.  Unknown interval:
+   * assume address-taken. */
+  int src_addrtaken = 0;
+  {
+    int32_t src_type = TCCIR_DECODE_VREG_TYPE(src_vr);
+    if (src_type == TCCIR_VREG_TYPE_VAR || src_type == TCCIR_VREG_TYPE_PARAM) {
+      IRLiveInterval *li = tcc_ir_vreg_live_interval(ir, src_vr);
+      src_addrtaken = !li || li->addrtaken;
+    }
+  }
+
   /* Backward scan for a prior LOAD of src_vr; bail on any intervening def,
    * store, call, or VLA. */
   int prior_dest_vr = -1;
@@ -270,12 +283,35 @@ OPT_GEN_SSA(cprop_load_redundant, TCCIR_OP_LOAD) {
       continue;
 
     /* Barriers may clobber the source's storage; for deref LOADs (is_lval) any
-     * STORE may alias the read memory (no alias analysis). */
+     * STORE may alias the read memory (no alias analysis).  So may a store
+     * through a pointer for an address-taken VAR/PARAM source. */
     if (ssa_op_is_call_barrier(pq->op))
       return 0;
-    if ((pq->op == TCCIR_OP_STORE || pq->op == TCCIR_OP_STORE_INDEXED ||
-         pq->op == TCCIR_OP_STORE_POSTINC) && src.is_lval)
-      return 0;
+    if (pq->op == TCCIR_OP_STORE || pq->op == TCCIR_OP_STORE_INDEXED ||
+        pq->op == TCCIR_OP_STORE_POSTINC) {
+      if (src.is_lval)
+        return 0;
+      if (src_addrtaken) {
+        IROperand pd = tcc_ir_op_get_dest(ir, pq);
+        if (pq->op == TCCIR_OP_STORE_INDEXED || pq->op == TCCIR_OP_STORE_POSTINC)
+          return 0;
+        if (!pd.is_lval)
+          continue;
+        /* A store through a pointer proven to name a different VAR/PARAM
+         * home cannot alias src; a store through &src, or through a pointer
+         * that cannot be resolved, may. */
+        if (pd.tag == IROP_TAG_VREG) {
+          int32_t pd_vr = irop_get_vreg(pd);
+          if (pd_vr >= 0 && TCCIR_DECODE_VREG_TYPE(pd_vr) == TCCIR_VREG_TYPE_TEMP) {
+            int32_t base_vr = -1;
+            if (ssa_opt_resolve_lea_stackloc_ex(ctx, pd_vr, &base_vr) != INT_MIN &&
+                base_vr >= 0 && base_vr != src_vr)
+              continue;
+          }
+        }
+        return 0;
+      }
+    }
 
     /* Bail if anything writes src_vr, directly or via its stack slot. */
     if (irop_config[pq->op].has_dest &&

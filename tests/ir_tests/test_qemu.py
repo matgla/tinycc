@@ -2890,6 +2890,8 @@ TEST_FILES = [
     ("1138_copy_fwd_call_result_in_slot.c", 0),
     ("1139_copysign_float_first_arg.c", 0),
     ("1140_copysignl_integer_operand.c", 0),
+    ("1141_cprop_load_redundant_param_addr.c", 0),
+    ("1142_cprop_load_redundant_two_store.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3421,6 +3423,11 @@ _UNWRITTEN = {
         "-O1": "docs/bugs/asm-plus-r-bitfield-over-32-bits.md",
         "-O2": "docs/bugs/asm-plus-r-bitfield-over-32-bits.md",
         "-Os": "docs/bugs/asm-plus-r-bitfield-over-32-bits.md",
+    },
+    "1142_cprop_load_redundant_two_store.c": {
+        "-O1": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
+        "-O2": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
+        "-Os": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
     },
 }
 

@@ -1,6 +1,6 @@
 # ssa:cprop (cprop_load_redundant) turns a second load of an address-taken parameter into a copy of the first over a store through its address
 
-**Status:** open · **Severity:** correctness (miscompile, plain C) · **Found:** 2026-12-04 (found while reviewing tcc_ir_opt_struct_arg_split; the fault is in another function) · **Reported by:** claude-sonnet-5-5
+**Status:** partially done · **Severity:** correctness (miscompile, plain C) · **Found:** 2026-12-04 (found while reviewing tcc_ir_opt_struct_arg_split; the fault is in another function) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 `T4 <-- P0 [LOAD]` (a read of the home of the address-taken parameter `x`) after `T0 <-- P0 [LOAD]` becomes `T4 <-- T0` although
@@ -74,3 +74,11 @@ In the scan, before the `src.is_lval` test: look up the live interval of `src_vr
 unknown) return 0 at the first store through a pointer.
 
 **Fix complexity:** S
+
+## Fix (partially done)
+
+- Problem: `cprop_load_redundant` treated a STORE as a barrier only for `is_lval` sources, so a second load of an address-taken VAR/PARAM home was folded to the first load over a `*q` store through its address.
+- Change: in the backward scan, when the source is a VAR/PARAM whose live interval is `addrtaken` (or unknown), bail on a store through a pointer: `STORE_INDEXED`/`STORE_POSTINC` always, and a deref `STORE` unless the pointer provably resolves (`ssa_opt_resolve_lea_stackloc_ex`) to a different VAR/PARAM home.
+- Test: tests/ir_tests/1141_cprop_load_redundant_param_addr.c (fails on the unfixed compiler at -O1, -O2, -Os; passes at all four levels after the fix). The report's exact two-store `e2` is tests/ir_tests/1142_cprop_load_redundant_two_store.c, registered as strict xfail at -O1/-O2/-Os.
+- Code size: finish.py totals -O1 7420758 -> 7420756 (-2), -O2 6321930 -> 6321934 (+4), -Os 6151874 -> 6151878 (+4). The only function that grew is `AdjustSize` in tests/benchmarks/mibench/consumer/typeset/lout-3.24/z16.c (+4 at all three levels, one instruction of downstream register-allocation churn from a fold now conservatively blocked over an address-taken parameter with an intervening pointer store that cannot be proven non-aliasing); it is not a runnable test.
+- Remaining: the report's two-store `e2` still prints `408265` at -O1/-O2/-Os, because the `#99` store is independently dropped by `ssa:dce` (`dce-overwrite-stores-misses-read-of-addrtaken-param.md`) and by `ssa:ptr_store_dse` (`ptr-store-dse-misses-read-of-addrtaken-param.md`); disabling both of those passes on the fixed compiler gives `10208265`. Those two reports are already filed and are not fixed here; 1142 stays xfail until both are.
