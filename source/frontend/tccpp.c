@@ -3378,6 +3378,151 @@ ST_FUNC void pp_pack_leave(TCCState *s1, const int *saved)
   pp_pack_install(s1, saved);
 }
 
+/* The option state of a saved body, as OptSnap (tcc.h): every field a
+ * #pragma comment(option) can change that a function body's parse or its
+ * optimization reads.  opt_snap_enter saves the live state into SAVED and
+ * installs SNAP (a no-op for an invalid snapshot), opt_snap_leave puts
+ * SAVED back -- the same shape as pp_pack_enter / pp_pack_leave. */
+#define OPT_SNAP_FIELD(field) (dst)->field = (src)->field
+ST_FUNC void opt_snap_take(TCCState *s1, OptSnap *snap)
+{
+  OptSnap *dst = snap;
+  TCCState *src = s1;
+  dst->valid = 1;
+  OPT_SNAP_FIELD(char_is_unsigned);
+  OPT_SNAP_FIELD(no_strict_aliasing);
+  OPT_SNAP_FIELD(leading_underscore);
+  OPT_SNAP_FIELD(ms_extensions);
+  OPT_SNAP_FIELD(dollars_in_identifiers);
+  OPT_SNAP_FIELD(ms_bitfields);
+  OPT_SNAP_FIELD(inline_atomics);
+  OPT_SNAP_FIELD(reverse_funcargs);
+  OPT_SNAP_FIELD(gnu89_inline);
+  OPT_SNAP_FIELD(ccompat);
+  OPT_SNAP_FIELD(fortify);
+  OPT_SNAP_FIELD(cast_checks_off);
+  OPT_SNAP_FIELD(stack_protector);
+  OPT_SNAP_FIELD(fp_contract);
+  OPT_SNAP_FIELD(fp_contract_on);
+  OPT_SNAP_FIELD(optimize);
+  OPT_SNAP_FIELD(optimize_size);
+  OPT_SNAP_FIELD(opt_dce);
+  OPT_SNAP_FIELD(opt_const_prop);
+  OPT_SNAP_FIELD(opt_copy_prop);
+  OPT_SNAP_FIELD(opt_cse);
+  OPT_SNAP_FIELD(opt_bool_idempotent);
+  OPT_SNAP_FIELD(opt_bool_simplify);
+  OPT_SNAP_FIELD(opt_store_load_fwd);
+  OPT_SNAP_FIELD(opt_redundant_store);
+  OPT_SNAP_FIELD(opt_dead_store);
+  OPT_SNAP_FIELD(opt_fp_offset_cache);
+  OPT_SNAP_FIELD(opt_indexed_memory);
+  OPT_SNAP_FIELD(opt_disp_fusion);
+  OPT_SNAP_FIELD(opt_lea_fold);
+  OPT_SNAP_FIELD(opt_mla_fusion);
+  OPT_SNAP_FIELD(opt_stack_addr_cse);
+  OPT_SNAP_FIELD(opt_licm);
+  OPT_SNAP_FIELD(opt_strength_red);
+  OPT_SNAP_FIELD(opt_iv_strength_red);
+  OPT_SNAP_FIELD(opt_loop_unroll);
+  OPT_SNAP_FIELD(opt_reroll);
+  OPT_SNAP_FIELD(opt_unroll_loops);
+  OPT_SNAP_FIELD(opt_vrp);
+  OPT_SNAP_FIELD(opt_wrapv);
+  OPT_SNAP_FIELD(opt_float_narrow);
+  OPT_SNAP_FIELD(opt_peephole);
+  OPT_SNAP_FIELD(opt_jump_threading);
+  OPT_SNAP_FIELD(opt_inline_functions);
+  OPT_SNAP_FIELD(opt_inline_small);
+  OPT_SNAP_FIELD(opt_inline_called_once);
+  OPT_SNAP_FIELD(opt_drop_unused_statics);
+  OPT_SNAP_FIELD(opt_ipc);
+  OPT_SNAP_FIELD(opt_inline_limit_user);
+  OPT_SNAP_FIELD(instrument_functions);
+  OPT_SNAP_FIELD(cversion);
+  OPT_SNAP_FIELD(no_builtin_funcs);
+  OPT_SNAP_FIELD(sanitize);
+  OPT_SNAP_FIELD(sanitize_handler);
+  OPT_SNAP_FIELD(sanitize_trap);
+  OPT_SNAP_FIELD(sanitize_abort);
+  OPT_SNAP_FIELD(opt_inline_limit);
+}
+#undef OPT_SNAP_FIELD
+
+static void opt_snap_install(TCCState *s1, const OptSnap *snap)
+{
+  s1->char_is_unsigned = snap->char_is_unsigned;
+  s1->no_strict_aliasing = snap->no_strict_aliasing;
+  s1->leading_underscore = snap->leading_underscore;
+  s1->ms_extensions = snap->ms_extensions;
+  s1->dollars_in_identifiers = snap->dollars_in_identifiers;
+  s1->ms_bitfields = snap->ms_bitfields;
+  s1->inline_atomics = snap->inline_atomics;
+  s1->reverse_funcargs = snap->reverse_funcargs;
+  s1->gnu89_inline = snap->gnu89_inline;
+  s1->ccompat = snap->ccompat;
+  s1->fortify = snap->fortify;
+  s1->cast_checks_off = snap->cast_checks_off;
+  s1->stack_protector = snap->stack_protector;
+  s1->fp_contract = snap->fp_contract;
+  s1->fp_contract_on = snap->fp_contract_on;
+  s1->optimize = snap->optimize;
+  s1->optimize_size = snap->optimize_size;
+  s1->opt_dce = snap->opt_dce;
+  s1->opt_const_prop = snap->opt_const_prop;
+  s1->opt_copy_prop = snap->opt_copy_prop;
+  s1->opt_cse = snap->opt_cse;
+  s1->opt_bool_idempotent = snap->opt_bool_idempotent;
+  s1->opt_bool_simplify = snap->opt_bool_simplify;
+  s1->opt_store_load_fwd = snap->opt_store_load_fwd;
+  s1->opt_redundant_store = snap->opt_redundant_store;
+  s1->opt_dead_store = snap->opt_dead_store;
+  s1->opt_fp_offset_cache = snap->opt_fp_offset_cache;
+  s1->opt_indexed_memory = snap->opt_indexed_memory;
+  s1->opt_disp_fusion = snap->opt_disp_fusion;
+  s1->opt_lea_fold = snap->opt_lea_fold;
+  s1->opt_mla_fusion = snap->opt_mla_fusion;
+  s1->opt_stack_addr_cse = snap->opt_stack_addr_cse;
+  s1->opt_licm = snap->opt_licm;
+  s1->opt_strength_red = snap->opt_strength_red;
+  s1->opt_iv_strength_red = snap->opt_iv_strength_red;
+  s1->opt_loop_unroll = snap->opt_loop_unroll;
+  s1->opt_reroll = snap->opt_reroll;
+  s1->opt_unroll_loops = snap->opt_unroll_loops;
+  s1->opt_vrp = snap->opt_vrp;
+  s1->opt_wrapv = snap->opt_wrapv;
+  s1->opt_float_narrow = snap->opt_float_narrow;
+  s1->opt_peephole = snap->opt_peephole;
+  s1->opt_jump_threading = snap->opt_jump_threading;
+  s1->opt_inline_functions = snap->opt_inline_functions;
+  s1->opt_inline_small = snap->opt_inline_small;
+  s1->opt_inline_called_once = snap->opt_inline_called_once;
+  s1->opt_drop_unused_statics = snap->opt_drop_unused_statics;
+  s1->opt_ipc = snap->opt_ipc;
+  s1->opt_inline_limit_user = snap->opt_inline_limit_user;
+  s1->instrument_functions = snap->instrument_functions;
+  s1->cversion = snap->cversion;
+  s1->no_builtin_funcs = snap->no_builtin_funcs;
+  s1->sanitize = snap->sanitize;
+  s1->sanitize_handler = snap->sanitize_handler;
+  s1->sanitize_trap = snap->sanitize_trap;
+  s1->sanitize_abort = snap->sanitize_abort;
+  s1->opt_inline_limit = snap->opt_inline_limit;
+}
+
+ST_FUNC void opt_snap_enter(TCCState *s1, const OptSnap *snap, OptSnap *saved)
+{
+  opt_snap_take(s1, saved);
+  if (snap && snap->valid)
+    opt_snap_install(s1, snap);
+}
+
+ST_FUNC void opt_snap_leave(TCCState *s1, const OptSnap *saved)
+{
+  if (saved && saved->valid)
+    opt_snap_install(s1, saved);
+}
+
 #if 0
 #define TOK_GET(t, p, c) tok_get(t, p, c)
 #else

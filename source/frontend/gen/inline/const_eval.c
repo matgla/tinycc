@@ -89,6 +89,7 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
   jmp_buf saved_jmp_buf;
   int saved_nb_errors;
   int saved_pack[PACK_STACK_SIZE + 1];
+  OptSnap saved_snap;
   void (*saved_error_func)(void *opaque, const char *msg);
   unsigned char saved_fe_speculative, saved_spec_dropped;
   void *saved_error_opaque;
@@ -401,6 +402,7 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
   ts->allocated_len = 1; /* pretend heap so tok_str_buf returns data.str */
   ts->len = fn->func_str->len;
   pp_pack_enter(tcc_state, fn->pack, saved_pack);
+  opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
   begin_macro(ts, 2);
 
   /* Set up error recovery: expressions like x++ on a constant parameter
@@ -648,6 +650,7 @@ cleanup:
    * (e.g. string literals via decl_initializer_alloc) may push extra macro
    * stack entries (unget_tok) that aren't popped before we reach cleanup. */
   end_macro_to(ts);
+  opt_snap_leave(tcc_state, &saved_snap);
   pp_pack_leave(tcc_state, saved_pack);
 
   /* Restore state */

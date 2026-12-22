@@ -250,6 +250,8 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   inline_ts->len = inline_fn->func_str->len;
   int saved_pack[PACK_STACK_SIZE + 1];
   pp_pack_enter(tcc_state, inline_fn->pack, saved_pack);
+  OptSnap saved_snap;
+  opt_snap_enter(tcc_state, &inline_fn->opts, &saved_snap);
   const char *saved_diag_replay_file = tcc_state->diag_replay_file;
   if (inline_fn->filename)
     tcc_state->diag_replay_file = inline_fn->filename;
@@ -260,6 +262,7 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   end_macro();
   tcc_diag_parse_leave(tcc_state, saved_diag_parse);
   tcc_state->diag_replay_file = saved_diag_replay_file;
+  opt_snap_leave(tcc_state, &saved_snap);
   pp_pack_leave(tcc_state, saved_pack);
   inline_restore_label_bindings(inline_label_tokens, saved_inline_labels, nb_inline_label_tokens);
 

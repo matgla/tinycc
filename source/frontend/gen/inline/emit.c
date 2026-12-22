@@ -365,11 +365,14 @@ void gen_late_reopt_functions(TCCState *s)
     int saved_budget = called_once_budget_begin(body_len);
     tccpp_setfile_replay(fn->filename);
     pp_pack_enter(s, fn->pack, saved_pack);
+    OptSnap saved_snap;
+    opt_snap_enter(s, &fn->opts, &saved_snap);
     const int saved_anchor = tcc_diag_anchor_enter(s, fn->anchor);
     begin_macro_kept(compile_ts);
     next();
     gen_function(sym);
     end_macro();
+    opt_snap_leave(s, &saved_snap);
     s->diag_anchor = saved_anchor;
     pp_pack_leave(s, saved_pack);
     called_once_budget_end(saved_budget);
@@ -512,6 +515,8 @@ static void emit_inline_functions(TCCState *s, int owed_only)
         int saved_budget = called_once_budget_begin(fn->func_str->len);
         tccpp_setfile_replay(fn->filename);
         pp_pack_enter(s, fn->pack, saved_pack);
+        OptSnap saved_snap;
+        opt_snap_enter(s, &fn->opts, &saved_snap);
         const int saved_anchor = tcc_diag_anchor_enter(s, fn->anchor);
         begin_macro_kept(fn->func_str);
         next();
@@ -525,6 +530,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
           cur_text_section = function_text_section(s, sym);
         gen_function(sym);
         end_macro(); /* frees the tokens: the next body's ICF scan must not read them */
+        opt_snap_leave(s, &saved_snap);
         s->diag_anchor = saved_anchor;
         tok_str_release_spilled();
         sym_params_release();
@@ -1509,11 +1515,14 @@ void check_uncompiled_inline_functions(TCCState *s)
     fn->sym = NULL;
     tccpp_setfile_replay(fn->filename);
     pp_pack_enter(s, fn->pack, saved_pack);
+    OptSnap saved_snap;
+    opt_snap_enter(s, &fn->opts, &saved_snap);
     const int saved_anchor = tcc_diag_anchor_enter(s, fn->anchor);
     begin_macro_kept(body);
     next();
     gen_function_check_only(sym);
     end_macro();
+    opt_snap_leave(s, &saved_snap);
     s->diag_anchor = saved_anchor;
     pp_pack_leave(s, saved_pack);
     s->diag_flow_only = 0;
@@ -1745,6 +1754,7 @@ void gen_deferred_function_bodies(TCCState *s)
       inline_func_rare(fn)->section = d->section;
     fn->func_str = d->body;
     fn->pack = d->pack;
+    fn->opts = d->opts;
     d->body = NULL;
     d->pack = NULL;
     sym->type.t |= VT_INLINE;

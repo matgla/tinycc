@@ -102,6 +102,15 @@ void skip_or_save_block(TokenString **str)
       tok_str_add_tok(*str);
       recorded_len = (*str)->len;
     }
+    if (str && braces && level == 1 && t == '}' && tcc_state->save_body_jmp)
+    {
+      /* A function body being saved: the option state at its closing brace,
+       * before next() reads the look-ahead token past '}' (and any
+       * #pragma comment(option) between it and the next token).  Pragmas
+       * inside the body have run by now, so this is the state its replay
+       * must start from. */
+      opt_snap_take(tcc_state, &tcc_state->save_body_opts);
+    }
     next();
     /* A braced block counts its braces only: a stray ')' or ']' in a body
        is the parser's error to report (and to recover from, as at -O0,

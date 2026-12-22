@@ -624,7 +624,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [small_global_memset_to_store drops a memset call whose result is the base of a store](small-global-memset-result-written-through.md) (-O1, -O2, -Os, plain C)
 - [ssa_gen_arm_fuse_mul_add_to_mla fuses `*(T) + c` where T is the product: the load through the product is dropped](mla-fuse-ssa-drops-deref-of-product.md) (-O1, -O2, -Os, plain C)
 - [ssa_gen_arm_fuse_mul_add_to_mla fuses a MUL whose result temp has a second definition: the other arm's value is lost](mla-fuse-ssa-mul-result-two-defs.md) (-O1, -O2, -Os, label address)
-- [A body saved as tokens is compiled under the options of a later `#pragma comment(option)`](deferred-body-ignores-option-pragma.md) (-O1, -O2, -Os, `#pragma comment(option)`)
 - [The partial unroller reads a loop's bound once, although the loop writes the bound's home slot through a pointer](pu-bound-written-through-pointer.md) (-O2, plain C)
 - [A guard in front of a loop is taken for the only way in, although a switch-table entry jumps to the loop's first instruction](pu-guard-switch-entry-skips-the-guard.md) (-O2, switch into a loop)
 - [narrow_float_demote moves the read of the converted operand to the math call, after it changed](narrow-float-demote-moves-operand-read.md) (-O1, -O2, -Os, plain C)

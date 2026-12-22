@@ -1827,11 +1827,83 @@ typedef struct DiagSnap
   unsigned char w[DIAG_SNAP_SIZE];
 } DiagSnap;
 
+/* The semantic / code-generation option state of a saved body, taken at its
+ * closing brace (opt_snap_take via skip_or_save_block, falling back to the
+ * state at its opening '{').  A body saved as tokens is replayed away from
+ * its place -- at the end of the TU, at a call site, or right after the
+ * look-ahead token past its closing brace -- and a #pragma comment(option)
+ * between the definition and the replay would otherwise change the meaning
+ * of the body (plain char's signedness, -fwrapv, ...).  A replay installs
+ * its snapshot (opt_snap_enter) and puts the live state back when done
+ * (opt_snap_leave).  `valid` is 0 for a record that never took one. */
+typedef struct OptSnap
+{
+  unsigned char valid;
+  unsigned char char_is_unsigned;
+  unsigned char no_strict_aliasing;
+  unsigned char leading_underscore;
+  unsigned char ms_extensions;
+  unsigned char dollars_in_identifiers;
+  unsigned char ms_bitfields;
+  unsigned char inline_atomics;
+  unsigned char reverse_funcargs;
+  unsigned char gnu89_inline;
+  unsigned char ccompat;
+  unsigned char fortify;
+  unsigned char cast_checks_off;
+  unsigned char stack_protector;
+  unsigned char fp_contract;
+  unsigned char fp_contract_on;
+  unsigned char optimize;
+  unsigned char optimize_size;
+  unsigned char opt_dce;
+  unsigned char opt_const_prop;
+  unsigned char opt_copy_prop;
+  unsigned char opt_cse;
+  unsigned char opt_bool_idempotent;
+  unsigned char opt_bool_simplify;
+  unsigned char opt_store_load_fwd;
+  unsigned char opt_redundant_store;
+  unsigned char opt_dead_store;
+  unsigned char opt_fp_offset_cache;
+  unsigned char opt_indexed_memory;
+  unsigned char opt_disp_fusion;
+  unsigned char opt_lea_fold;
+  unsigned char opt_mla_fusion;
+  unsigned char opt_stack_addr_cse;
+  unsigned char opt_licm;
+  unsigned char opt_strength_red;
+  unsigned char opt_iv_strength_red;
+  unsigned char opt_loop_unroll;
+  unsigned char opt_reroll;
+  unsigned char opt_unroll_loops;
+  unsigned char opt_vrp;
+  unsigned char opt_wrapv;
+  unsigned char opt_float_narrow;
+  unsigned char opt_peephole;
+  unsigned char opt_jump_threading;
+  unsigned char opt_inline_functions;
+  unsigned char opt_inline_small;
+  unsigned char opt_inline_called_once;
+  unsigned char opt_drop_unused_statics;
+  unsigned char opt_ipc;
+  unsigned char opt_inline_limit_user;
+  unsigned char instrument_functions;
+  uint32_t cversion;
+  uint32_t no_builtin_funcs;
+  uint16_t sanitize;
+  uint16_t sanitize_handler;
+  uint16_t sanitize_trap;
+  uint16_t sanitize_abort;
+  int opt_inline_limit;
+} OptSnap;
+
 typedef struct InlineFunc
 {
   TokenString *func_str;
   Sym *sym;
   int *pack;        /* #pragma pack state at the body (pp_pack_snapshot), NULL = default */
+  OptSnap opts;     /* option state at the body (opt_snap_take) */
   int caller_gen;   /* expansions into the function being compiled (tcc_state->inline_caller_gen) */
   struct InlineFuncRare *rare; /* NULL but for a guard head, a nested function, a va_arg_pack clone */
   const char *filename; /* tcc_filename_intern */
@@ -1880,6 +1952,7 @@ typedef struct DeferredFunc
   Section *section;
   TokenString *body;
   int *pack; /* #pragma pack state at the body (pp_pack_snapshot), NULL = default */
+  OptSnap opts; /* option state at the body (opt_snap_take) */
   /* A static function referenced only by this many direct calls (>= 2), none
    * from itself and none from code emitted before the end of the TU; else 0. */
   int call_sites;
@@ -2703,6 +2776,12 @@ struct TCCState
      error the lexer raises, or the end of the input, cuts the body there and
      the saved part is parsed at once -- the errors come where -O0 says them */
   jmp_buf *save_body_jmp;
+  OptSnap save_body_opts;      /* option state at a body being saved, taken at its
+                                 closing brace (skip_or_save_block) before the
+                                 look-ahead token past '}' is read: in-body
+                                 #pragma comment(option) directives are in, a
+                                 pragma after '}' is not.  save_function_body
+                                 copies it to its snapshot and clears valid. */
   char *save_body_msg;         /* the lexer's error, said when the parse reaches it */
   int save_body_line;
   struct DeferredFunc *save_body_deferred; /* defer_function_body's entry while its body is
@@ -4360,6 +4439,9 @@ ST_FUNC void pp_apply_pack_replays(TCCState *s1, const int *p, const int *end);
 ST_FUNC int *pp_pack_snapshot(TCCState *s1);
 ST_FUNC void pp_pack_enter(TCCState *s1, const int *snap, int *saved);
 ST_FUNC void pp_pack_leave(TCCState *s1, const int *saved);
+ST_FUNC void opt_snap_take(TCCState *s1, OptSnap *snap);
+ST_FUNC void opt_snap_enter(TCCState *s1, const OptSnap *snap, OptSnap *saved);
+ST_FUNC void opt_snap_leave(TCCState *s1, const OptSnap *saved);
 ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg);
 ST_FUNC void define_undef(Sym *s);
 ST_FUNC void define_restore(Sym *s);

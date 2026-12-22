@@ -1032,7 +1032,7 @@ static void save_body_cut(TokenString *str, int stop, Sym *sym)
   tcc_error("unexpected end of file");
 }
 
-static void save_function_body(TokenString **str, int **pack, int compiled_now, Sym *sym)
+static void save_function_body(TokenString **str, int **pack, OptSnap *snap, int compiled_now, Sym *sym)
 {
   TCCState *s1 = tcc_state;
   int captures = pp_pack_captures;
@@ -1044,6 +1044,13 @@ static void save_function_body(TokenString **str, int **pack, int compiled_now, 
   int stop;
   tcc_diag_queue_begin(s1); /* the body may speak away from its place */
   *pack = pp_pack_snapshot(tcc_state);
+  /* Fallback option state at the definition; skip_or_save_block takes the
+   * state at the closing brace into s1->save_body_opts, which overrides it
+   * below (in-body #pragma comment(option) directives in, the look-ahead
+   * token past '}' out). */
+  if (snap)
+    opt_snap_take(tcc_state, snap);
+  s1->save_body_opts.valid = 0;
   if ((stop = setjmp(jb)) != 0)
   {
     /* what the lexer was in the middle of is abandoned with the compile */
@@ -1070,6 +1077,11 @@ static void save_function_body(TokenString **str, int **pack, int compiled_now, 
   const char *const body_file = file ? tcc_filename_intern(file->filename) : NULL;
   const int file_dialect = file ? file->yasc : dialect;
   skip_or_save_block(str);
+  if (snap && s1->save_body_opts.valid)
+  {
+    *snap = s1->save_body_opts;
+    s1->save_body_opts.valid = 0;
+  }
   s1->save_body_jmp = saved_jmp;
   /* ... and a replay starts in the dialect of that file's name
      (tccpp_setfile_replay, an inline expansion), which a `#pragma tcc
@@ -1145,7 +1157,7 @@ static void define_global_function(Sym *sym, Section *ad_section)
     if (ad_section)
       inline_func_rare(fn)->section = ad_section;
     dynarray_add(&tcc_state->inline_fns, &tcc_state->nb_inline_fns, fn);
-    save_function_body(&fn->func_str, &fn->pack, 0, sym);
+    save_function_body(&fn->func_str, &fn->pack, &fn->opts, 0, sym);
     /* -Wunused-function/-variable: the statics it names are used, whether
        or not anything ever parses the body */
     if (tcc_state->unused_on)
@@ -1312,7 +1324,7 @@ static void define_global_function(Sym *sym, Section *ad_section)
     fn->anchor = tcc_state->diag_anchor;
     fn->sym = sym;
     fn->func_str = NULL;
-    save_function_body(&fn->func_str, &fn->pack, 1, sym);
+    save_function_body(&fn->func_str, &fn->pack, &fn->opts, 1, sym);
 
     int threshold = TCC_OPT(tcc_state, opt_inline_limit) > 0 ? TCC_OPT(tcc_state, opt_inline_limit)
                                                     : (TCC_OPT(tcc_state, opt_inline_functions) ? 60 : 30);
@@ -1384,10 +1396,13 @@ static void define_global_function(Sym *sym, Section *ad_section)
       tcc_state->had_nested_funcs = 0;
       TokenString *saved_replay = tcc_state->compile_replay;
       tcc_state->compile_replay = compile_ts;
+      OptSnap saved_snap;
+      opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
       begin_macro(compile_ts, 2); /* borrowed tokens: only the header is freed */
       next();
       gen_function(sym);
       end_macro();
+      opt_snap_leave(tcc_state, &saved_snap);
       tcc_state->compile_replay = saved_replay;
       tok = saved_outer_tok;
       tcc_state->yasc = saved_outer_yasc;
@@ -1496,10 +1511,13 @@ static void define_global_function(Sym *sym, Section *ad_section)
         CValue saved_outer_tokc = tokc;
         TokenString *saved_replay = tcc_state->compile_replay;
         tcc_state->compile_replay = compile_ts;
+        OptSnap saved_snap;
+        opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
         begin_macro(compile_ts, 2); /* borrowed tokens: only the header is freed */
         next();
         gen_function(sym);
         end_macro();
+        opt_snap_leave(tcc_state, &saved_snap);
         tcc_state->compile_replay = saved_replay;
         tok = saved_outer_tok;
         tcc_state->yasc = saved_outer_yasc;
@@ -1524,10 +1542,13 @@ static void define_global_function(Sym *sym, Section *ad_section)
           compile_ts->owner = fn->func_str; /* for tok_str_release_parsed */
           TokenString *saved_replay = tcc_state->compile_replay;
           tcc_state->compile_replay = compile_ts;
+          OptSnap saved_snap;
+          opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
           begin_macro(compile_ts, 2); /* borrowed tokens: only the header is freed */
           next();
           gen_function(sym);
           end_macro();
+          opt_snap_leave(tcc_state, &saved_snap);
           tcc_state->compile_replay = saved_replay;
           if (sym->type.ref->f.func_small_leaf || sym->type.ref->f.func_inl_few_callers) {
             /* Promoted as a small straight-line leaf (see gen_function):
@@ -1564,10 +1585,13 @@ static void define_global_function(Sym *sym, Section *ad_section)
             dynarray_add(&tcc_state->inline_fns, &tcc_state->nb_inline_fns, fn);
             TokenString *saved_replay = tcc_state->compile_replay;
             tcc_state->compile_replay = compile_ts;
+            OptSnap saved_snap;
+            opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
             begin_macro(compile_ts, 2); /* borrowed tokens: only the header is freed */
             next();
             gen_function(sym);
             end_macro();
+            opt_snap_leave(tcc_state, &saved_snap);
             tcc_state->compile_replay = saved_replay;
             if (!sym->type.ref->f.tu_static_writer &&
                 !sym->type.ref->f.func_late_reopt &&
@@ -1585,10 +1609,13 @@ static void define_global_function(Sym *sym, Section *ad_section)
           } else {
             TokenString *ts = fn->func_str;
             fn->func_str = NULL;
+            OptSnap saved_snap;
+            opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
             begin_macro_kept(ts);
             next();
             gen_function(sym);
             end_macro();
+            opt_snap_leave(tcc_state, &saved_snap);
             tcc_free(fn->pack);
             inline_func_free_rare(fn);
             tcc_free(fn);
@@ -1632,7 +1659,7 @@ static void define_global_function(Sym *sym, Section *ad_section)
     fn->anchor = tcc_state->diag_anchor;
       fn->sym = sym;
       fn->func_str = NULL;
-      save_function_body(&fn->func_str, &fn->pack, 1, sym);
+      save_function_body(&fn->func_str, &fn->pack, &fn->opts, 1, sym);
       int body_len = fn->func_str ? fn->func_str->len : 0;
       if (fn->func_str && body_len > 0 && body_len <= late_reopt_cap)
       {
@@ -1645,10 +1672,13 @@ static void define_global_function(Sym *sym, Section *ad_section)
         tcc_state->had_nested_funcs = 0;
         TokenString *saved_replay = tcc_state->compile_replay;
         tcc_state->compile_replay = compile_ts;
+        OptSnap saved_snap;
+        opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
         begin_macro(compile_ts, 2); /* borrowed tokens: only the header is freed */
         next();
         gen_function(sym);
         end_macro();
+        opt_snap_leave(tcc_state, &saved_snap);
         tcc_state->compile_replay = saved_replay;
         tok = saved_outer_tok;
         tcc_state->yasc = saved_outer_yasc;
@@ -1679,10 +1709,13 @@ static void define_global_function(Sym *sym, Section *ad_section)
           CValue saved_outer_tokc2 = tokc;
           TokenString *ts = fn->func_str;
           fn->func_str = NULL;
+          OptSnap saved_snap;
+          opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
           begin_macro_kept(ts);
           next();
           gen_function(sym);
           end_macro();
+          opt_snap_leave(tcc_state, &saved_snap);
           tok = saved_outer_tok2;
           tcc_state->yasc = saved_outer_yasc2;
           tokc = saved_outer_tokc2;
@@ -1840,7 +1873,7 @@ static int defer_function_body(Sym *sym, Section *section)
   d->sym = sym;
   d->section = section;
   tcc_state->save_body_deferred = d;
-  save_function_body(&d->body, &d->pack, 0, sym);
+  save_function_body(&d->body, &d->pack, &d->opts, 0, sym);
   tcc_state->save_body_deferred = NULL;
   int unprototyped = body_calls_unprototyped(sym, d->body);
   tok_str_release(d->body);
@@ -1878,6 +1911,8 @@ void define_deferred_function(DeferredFunc *d)
   d->body = NULL;
   tccpp_setfile_replay(d->filename);
   pp_pack_enter(tcc_state, d->pack, saved_pack);
+  OptSnap saved_snap;
+  opt_snap_enter(tcc_state, &d->opts, &saved_snap);
   /* Replayed through a borrowed header, so save_function_body can adopt the
    * body itself; if nothing does, it goes here as before. */
   TokenString *saved_deferred = tcc_state->deferred_body;
@@ -1888,6 +1923,7 @@ void define_deferred_function(DeferredFunc *d)
   next();
   define_global_function(d->sym, d->section);
   end_macro();
+  opt_snap_leave(tcc_state, &saved_snap);
   if (tcc_state->deferred_adopted != 1)
     tok_str_free(body); /* not adopted, or adopted and dropped */
   tcc_state->deferred_body = saved_deferred;
@@ -2110,10 +2146,13 @@ void check_dropped_function(DeferredFunc *d, TokenString *body)
   const int anchor = tcc_diag_anchor_enter(tcc_state, d->anchor);
   tccpp_setfile_replay(d->filename);
   pp_pack_enter(tcc_state, d->pack, saved_pack);
+  OptSnap saved_snap;
+  opt_snap_enter(tcc_state, &d->opts, &saved_snap);
   begin_macro_kept(body);
   next();
   gen_function_check_only(d->sym);
   end_macro();
+  opt_snap_leave(tcc_state, &saved_snap);
   pp_pack_leave(tcc_state, saved_pack);
   tcc_state->diag_anchor = anchor;
 }
