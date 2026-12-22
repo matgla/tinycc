@@ -729,7 +729,10 @@ tok_next:
      * the array element type(s) reached through type.ref.  A volatile
      * access is not a compile-time constant, read-only section or not. */
     int sym_is_volatile = 0;
-    if (vtop->sym)
+    /* Only a VT_SYM value carries a Sym in this union: a comparison result
+     * (VT_CMP/VT_JMP/VT_JMPI) holds cmp_op/cmp_r there instead, with stale
+     * high bytes from the left operand, so vtop->sym is a wild pointer. */
+    if ((vtop->r & VT_SYM) && vtop->sym)
     {
       CType *et = &vtop->sym->type;
       while (et)
@@ -785,7 +788,7 @@ tok_next:
      * allowed, saying 1 about one that is not is not. */
     if (n == 0 && tcc_state->ir && TCC_OPT(tcc_state, optimize) && vtop->vr >= 0 &&
         (vtop->r & VT_VALMASK) != VT_CMP && (vtop->r & VT_VALMASK) != VT_JMP && (vtop->r & VT_VALMASK) != VT_JMPI &&
-        (!vtop->sym || !vtop->sym->a.addrtaken) && !cur_scope->bsym && !local_label_stack)
+        (!(vtop->r & VT_SYM) || !vtop->sym || !vtop->sym->a.addrtaken) && !cur_scope->bsym && !local_label_stack)
     {
       TCCIRState *ir = tcc_state->ir;
       int target_vr = vtop->vr;
