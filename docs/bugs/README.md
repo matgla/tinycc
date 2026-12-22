@@ -165,7 +165,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ssa:pure_call_cse takes a - (b >> 1) and a - b for the same argument: the fused barrel shift is not compared](pure-call-cse-ignores-barrel-shift-in-add-sub.md) (-O2, -Os)
 - [ssa:pure_call_cse takes a + 1 before a loop for a + 1 inside it though the loop writes a](pure-call-cse-vreg-unchanged-misses-back-edge-write.md) (-O2, -Os)
 - [&(ca2) / &(*(ca+3)) of a const array in a static initializer is &ca0: the parenthesised operand is folded and the offset lost](paren-address-of-const-element-loses-offset.md) (every level)
-- [Inline-eval fold of a big-endian scalar_storage_order const array element reads the bytes in native order](const-fold-of-big-endian-array-element-not-swapped.md) (-O1 up)
 - [Re-initializing `i.member` in a static initializer deletes the relocations of the following members](designator-index-then-field-override-deletes-neighbour-relocs.md) (every level)
 - [A GNU range designator followed by another designator (`0 ... 3.b = v`) is rejected](range-designator-followed-by-designator-rejected.md) (every level)
 - [yasc: a packed local struct with a pointer member is rejected; init_putz's byte-wise zeroing is taken as a null store](yasc-packed-local-zeroing-taken-as-null-store.md) (every level (front end, yasc only))

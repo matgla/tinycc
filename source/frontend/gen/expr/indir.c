@@ -104,8 +104,11 @@ void indir(void)
    * a folded `&arr[2]` in a static initializer became `&arr` (the restore in
    * unary() knows only the symbol).  Not for a word a relocation fills in
    * (a pointer, a __rodata_relative offset): its bytes are only the addend.
-   * Nor a self-relative word (@src()): the distance means nothing alone. */
-  if (nocode_wanted && !indir_keep_lvalue && (vtop->r & (VT_VALMASK | VT_SYM | VT_LVAL)) == (VT_CONST | VT_SYM | VT_LVAL) && vtop->sym &&
+   * Nor a self-relative word (@src()): the distance means nothing alone.
+   * Nor a byte-reversed element of a big-endian scalar_storage_order array:
+   * its bytes are swapped in memory, so the raw copy below would fold the
+   * unswapped word; the ordinary load swaps it. */
+  if (nocode_wanted && !indir_keep_lvalue && !vtop->sso_reversed && (vtop->r & (VT_VALMASK | VT_SYM | VT_LVAL)) == (VT_CONST | VT_SYM | VT_LVAL) && vtop->sym &&
       sym_is_const_object(vtop->sym) && !(vtop->type.t & VT_VOLATILE) &&
       !vtop->sym->a.possibly_written && !vtop->sym->a.tentative && !(vtop->type.t & (VT_ARRAY | VT_VLA | VT_RODATA_REL | VT_SELF_REL)))
   {
