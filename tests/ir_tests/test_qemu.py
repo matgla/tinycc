@@ -3057,6 +3057,7 @@ TEST_FILES = [
     ("1171_empty_brace_unsized_array.c", 0),
     ("1171_enum_mode_attribute.c", 0),
     ("1172_enum_mode_attribute_before_tag.c", 0),
+    ("1172_csfwd_asm_goto_label.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

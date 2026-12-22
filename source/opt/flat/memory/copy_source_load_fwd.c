@@ -689,7 +689,10 @@ int tcc_ir_opt_copy_source_load_fwd(TCCIRState *ir)
    * inside it is reached ONLY from inside it and only by a forward jump — which
    * is what makes the degenerate `JMP to <next>` markers the frontend leaves
    * around inlined bodies harmless (they are not real joins).  A target with an
-   * outside or backward predecessor is a genuine join and forbids forwarding. */
+   * outside or backward predecessor is a genuine join and forbids forwarding.
+   * An `asm goto` reaches its labels the same way, so its targets are recorded
+   * too: without them a label that only an asm goto names looks entered only by
+   * falling out of the copy, although the asm statement can skip the copy. */
   int *tgt_min = tcc_malloc(sizeof(int) * n);
   int *tgt_max = tcc_malloc(sizeof(int) * n);
   for (int i = 0; i < n; i++)
@@ -717,6 +720,23 @@ int tcc_ir_opt_copy_source_load_fwd(TCCIRState *ir)
     else if (q->op == TCCIR_OP_SWITCH_TABLE)
     {
       has_ijump = 1; /* switch targets not modeled here; bail whole function */
+    }
+    else if (q->op == TCCIR_OP_INLINE_ASM)
+    {
+      /* An asm goto can jump to any of its labels, including a target inside
+       * a copy->read region that no JUMP/JUMPIF names.  Record those targets
+       * like ordinary jumps so the region test below sees the entry.  A plain
+       * asm statement names no labels, so this records nothing for it. */
+      for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+      {
+        if (t >= 0 && t < n)
+        {
+          if (i < tgt_min[t])
+            tgt_min[t] = i;
+          if (i > tgt_max[t])
+            tgt_max[t] = i;
+        }
+      }
     }
   }
   if (has_ijump)
