@@ -3045,6 +3045,9 @@ TEST_FILES = [
     # address is taken (lval VAR at the call) -- the call's read must keep
     # the array's stores (// tcc: no-ccompat: the facts need strict lifetimes)
     ("1165_dls_yf_view_var_argument.c", 0),
+    # Corrected hidden reproducer: yasc dialect plus an address-taken view
+    # variable, which reaches dead_local_slot as an lval VAR argument.
+    ("1166_dls_yf_view_var_argument_rework.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
