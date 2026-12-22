@@ -3566,16 +3566,6 @@ _UNWRITTEN = {
         "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
     },
     "1108_asm_macro_arg_at_line_start.c": "docs/bugs/asm-macro-arg-at-line-start-not-substituted.md",
-    "1142_cprop_load_redundant_two_store.c": {
-        "-O1": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
-        "-O2": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
-        "-Os": "docs/bugs/dce-overwrite-stores-misses-read-of-addrtaken-param.md (also docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md)",
-    },
-    "1163_dce_overwrite_addrtaken_param_single.c": {
-        "-O1": "docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md",
-        "-O2": "docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md",
-        "-Os": "docs/bugs/ptr-store-dse-misses-read-of-addrtaken-param.md",
-    },
 }
 
 

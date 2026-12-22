@@ -3,9 +3,8 @@
 /* Address-taken parameter read (by its plain vreg) between two stores
  * through &param: the first store is live for that read, so dropping it
  * changes the result.  The address is re-taken before the second store,
- * so the two stores go through different pointer vregs: ssa:ptr_store_dse
- * (same hole, separate report) does not track them, leaving ssa:dce --
- * the pass this test locks -- as the one that must keep the first store. */
+ * so the two stores go through different pointer vregs; both store-DSE
+ * passes must preserve the first store across the plain read. */
 __attribute__((noinline)) int ra(int q, int a, int b)
 {
   int *p = &q;

@@ -153,6 +153,21 @@ static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int aff
   return 1;
 }
 
+/* A plain PARAM/VAR operand is a read of its home slot when that object was
+ * address-taken.  It can therefore alias a pending store through &object,
+ * even though it is not an lval memory operand. */
+static int psd_plain_addrtaken_read(IRSSAOptCtx *ctx, IROperand s)
+{
+  if (s.is_lval || s.tag != IROP_TAG_VREG)
+    return 0;
+  int32_t vr = irop_get_vreg(s);
+  if (vr < 0)
+    return 0;
+  int type = TCCIR_DECODE_VREG_TYPE(vr);
+  return (type == TCCIR_VREG_TYPE_PARAM || type == TCCIR_VREG_TYPE_VAR) &&
+         tcc_ir_vreg_flag_addrtaken_get(ctx->ir, vr);
+}
+
 int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
 {
   TCCIRState *ir = ctx->ir;
@@ -203,6 +218,23 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
     if (q->op == TCCIR_OP_NOP)
       continue;
 
+    /* Check every source, including a store's value: a plain read of an
+     * address-taken PARAM/VAR may observe a pending store through &object. */
+    IROperand read_ops[3];
+    int nread_ops = 0;
+    if (irop_config[q->op].has_src1)
+      read_ops[nread_ops++] = tcc_ir_op_get_src1(ir, q);
+    if (irop_config[q->op].has_src2)
+      read_ops[nread_ops++] = tcc_ir_op_get_src2(ir, q);
+    if (q->op == TCCIR_OP_MLA)
+      read_ops[nread_ops++] = tcc_ir_op_get_accum(ir, q);
+    for (int k = 0; k < nread_ops; k++) {
+      if (read_ops[k].is_lval || psd_plain_addrtaken_read(ctx, read_ops[k])) {
+        np = 0;
+        break;
+      }
+    }
+
     if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED) {
       IROperand src = tcc_ir_op_get_src1(ir, q);
       /* Every volatile store happens: pico-sdk's pio_sm_clear_fifos writes the
@@ -247,10 +279,6 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
       np = 0;
       continue;
     }
-    if ((irop_config[q->op].has_src1 && tcc_ir_op_src1_is_lval(ir, q)) ||
-        (irop_config[q->op].has_src2 && tcc_ir_op_src2_is_lval(ir, q)) ||
-        (q->op == TCCIR_OP_MLA && tcc_ir_op_get_accum(ir, q).is_lval))
-      np = 0;
   }
   tcc_free(param_redef);
   tcc_free(is_target);
