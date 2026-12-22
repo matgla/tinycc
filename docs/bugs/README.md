@@ -825,7 +825,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`ssa:reroll` (`operand_equiv`) ignores `is_unsigned`, `is_lval`, and related operand flags on VREG/STACKOFF operands](reroll-operand-equiv-ignores-vreg-flags.md) (-O2, -Os)
 - [`arm_extract_add_imm_base` ignores barrel shifts on `ADD`, dropping the shift on fused `LOAD_INDEXED`/`STORE_INDEXED`](arm-extract-add-imm-base-ignores-barrel-shift.md) (-O1, -O2, -Os)
 - [`arm_param_never_written` ignores `op.is_lval`, allowing `shl_add_load_indexed` to move `*param` across an overwriting store](arm-param-never-written-ignores-lval.md) (-O1, -O2, -Os)
-- [Inline asm `vcvta`/`vcvtn`/`vcvtp`/`vcvtm` clears the `D` bit, writing to `s(N-1)` for any odd destination S-register](asm-vcvt-directed-rounding-drops-d-bit.md) (every level)
 - [`noreturn_call_epilogue_suppress` omits the epilogue when a switch table, computed goto, or asm goto exits past the final noreturn call](noreturn-call-epilogue-suppress-ignores-switch-and-indirect-exits.md) (-O2, -Os)
 - [`-Wformat` accepts `_Complex char *` for `%s` and `scanf` `%hhd`/`%s`](format-complex-char-ptr-accepted.md) (diagnostics, every level)
 - [`-Wformat` accepts `_BitInt` values and pointers for standard `%d`, `%s`, `%hhd` conversions](format-bitint-argument-accepted.md) (diagnostics, every level)
