@@ -3053,6 +3053,7 @@ TEST_FILES = [
     ("1168_dup_diamond_var_rename_src1.c", 0),
     ("1168_dy_objsize_const_ptr_goto.c", 0),
     ("1169_dy_objsize_const_ptr_while.c", 0),
+    ("1170_dy_objsize_const_ptr_back_edge.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

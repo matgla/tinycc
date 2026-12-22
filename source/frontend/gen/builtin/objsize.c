@@ -31,7 +31,8 @@
  *   tracker below for when a variable is followed;
  * - __builtin_dynamic_object_size also answers at run time: a VLA, and
  *   malloc(n) / calloc(n, k) through a variable whose n is a local variable
- *   not stored to since.
+ *   not stored to since.  For a label-marked allocation, the argument value
+ *   is captured so a back edge cannot change the answer.
  *
  * Not followed: a parameter (also in an inline expansion: the caller's
  * argument is not looked at, so -O2 says what -O0 does), a pointer loaded
@@ -164,6 +165,7 @@ static void heap_merge(ObjHeap *a, const ObjHeap *b)
   else if (b->dealloc)
     a->alloc_tok = b->alloc_tok, a->alloc_line = b->alloc_line;
   a->nsym = NULL; /* the dynamic size follows one allocation only */
+  a->nvalue_valid = 0;
   a->decl |= b->decl;
   a->label_seen |= b->label_seen;
 }
@@ -209,7 +211,7 @@ int objsize_value_heap(SValue *sv, ObjHeap *h)
     h->lo = (unsigned)oi.min0;
     h->hi = (unsigned)oi.max0;
     if (oi.off || oi.off_unknown)
-      h->dealloc = -1, h->decl = 1, h->nsym = NULL; /* not its start */
+      h->dealloc = -1, h->decl = 1, h->nsym = NULL, h->nvalue_valid = 0; /* not its start */
     return 1;
   }
   if (oi.kind != OI_DECL || !oi.known0)
@@ -352,9 +354,10 @@ void objsize_label(void)
       else
       {
         /* a const pointer is only stored to by its initializer, so the
-           followed allocation survives -- but a dynamic size read from
-           nsym does not: a jump back to this label may run a later store
-           to nsym before the use.  A constant size (no nsym) is unaffected. */
+           followed allocation survives -- but, without a captured argument
+           value, a dynamic size read from nsym does not: a jump back to this
+           label may run a later store to nsym before the use.  A constant
+           size (no nsym) is unaffected. */
         SymLocalFacts *f = sym_facts_peek(s);
         if (f && f->os_state && f->os_heap.nsym)
           f->os_heap.label_seen = 1;
@@ -777,16 +780,31 @@ int objsize_push_dynamic(const ObjInfo *oi, int type)
   }
   if (oi->kind == OI_HEAP && oi->h.nsym && !oi->off_unknown && oi->off == 0)
   {
-    Sym *n = oi->h.nsym;
-    const SymLocalFacts *f = sym_facts_peek(n);
-    if (!f || f->os_stores != oi->h.nstores || n->a.addrtaken || oi->h.label_seen)
-      return 0;
-    int r = n->r;
-    if ((r & VT_VALMASK) < VT_CONST && !(r & VT_PARAM))
-      r = (r & ~VT_VALMASK) | VT_LOCAL;
-    vset(&n->type, r, n->c);
-    vtop->sym = n;
-    vtop->vr = n->vreg;
+    if (oi->h.nvalue_valid && oi->h.label_seen)
+    {
+      /* A label marked this record: the allocation argument was
+         materialized when the call was parsed.  Reuse that value even if
+         n was stored to afterwards or a back edge runs such a store before
+         this use.  Keep the structured-loop path unchanged. */
+      SValue snapshot = oi->h.nvalue;
+      vpushv(&snapshot);
+    }
+    else
+    {
+      /* Fallback for an argument parsed without code (or outside the goto
+         case): retain the old conservative check rather than reading a
+         possibly newer n. */
+      Sym *n = oi->h.nsym;
+      const SymLocalFacts *f = sym_facts_peek(n);
+      if (!f || f->os_stores != oi->h.nstores || n->a.addrtaken || oi->h.label_seen)
+        return 0;
+      int r = n->r;
+      if ((r & VT_VALMASK) < VT_CONST && !(r & VT_PARAM))
+        r = (r & ~VT_VALMASK) | VT_LOCAL;
+      vset(&n->type, r, n->c);
+      vtop->sym = n;
+      vtop->vr = n->vreg;
+    }
     gen_cast_s(VT_SIZE_T);
     if (oi->h.factor > 1)
     {
@@ -953,6 +971,8 @@ struct ObjCall
   unsigned char fixit_done; /* its bound fix-it was given (objsize_bound_fixit) */
   unsigned char overflow_seen; /* check_stringop found a sure overflow */
   Sym *nsym[2];             /* size arguments that are local variables */
+  SValue nvalue[2];         /* their values at the allocation, for back edges */
+  unsigned char nvalue_valid[2];
   Sym *dep;                 /* deprecated: reported with the arguments in */
   int dep_line;
   struct ObjCall *live_outer; /* objsize_live */
@@ -1144,13 +1164,29 @@ void objsize_call_arg(ObjCall *oc, int i)
   {
     if (last_mul.on && sv_same(vtop, &last_mul.sv))
       oc->mul_risky = last_mul.risky;
-    /* malloc(n): n, for __builtin_dynamic_object_size */
+    /* malloc(n): n, for __builtin_dynamic_object_size.  Keep the value
+       produced for this argument, not a later load of n: a goto back edge
+       can run a store to n before the builtin is used. */
+    int ni = i + 1 == oc->size_a ? 0 : 1;
     Sym *n = vtop->sym;
     if (n && n->vreg >= 0 && vtop->vr == n->vreg && !(vtop->r & VT_SYM) && is_integer_btype(n->type.t & VT_BTYPE) &&
         !(n->type.t & (VT_ARRAY | VT_BITFIELD)) && (n->type.t & VT_BTYPE) == (vtop->type.t & VT_BTYPE) &&
         !n->a.addrtaken && !(n->v & (SYM_FIELD | SYM_STRUCT)) && (n->v & ~SYM_FIELD) < SYM_FIRST_ANOM &&
         ((n->r & VT_VALMASK) == VT_LOCAL || ((n->r & VT_VALMASK) < VT_CONST && (n->r & VT_PARAM))))
-      oc->nsym[i + 1 == oc->size_a ? 0 : 1] = n;
+    {
+      oc->nsym[ni] = n;
+      if (!NOEVAL_WANTED)
+      {
+        if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
+          gv(RC_TYPE(vtop->type.t));
+        if (!(vtop->r & VT_LVAL) &&
+            ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST || TCCIR_DECODE_VREG_TYPE(vtop->vr) > 0))
+        {
+          oc->nvalue[ni] = *vtop;
+          oc->nvalue_valid[ni] = 1;
+        }
+      }
+    }
   }
   last_mul.on = 0;
   if (i < OC_MAXARGS)
@@ -1693,6 +1729,8 @@ void objsize_call_end(ObjCall *oc, int discarded)
       objsize_nb_watch = 1;
       h.nsym = oc->nsym[0];
       h.nstores = nf->os_stores;
+      h.nvalue = oc->nvalue[0];
+      h.nvalue_valid = oc->nvalue_valid[0];
       h.factor = (unsigned)b;
     }
     else if (oc->size_b && oc->nsym[1] && arg_uconst(oc, oc->size_a - 1, &a) && a < 0x10000)
@@ -1702,6 +1740,8 @@ void objsize_call_end(ObjCall *oc, int discarded)
       objsize_nb_watch = 1;
       h.nsym = oc->nsym[1];
       h.nstores = nf->os_stores;
+      h.nvalue = oc->nvalue[1];
+      h.nvalue_valid = oc->nvalue_valid[1];
       h.factor = (unsigned)a;
     }
     h.dealloc = oc->heap ? (oc->dealloc_tok ? oc->dealloc_tok : -1) : -1;
