@@ -575,11 +575,13 @@ thumb_opcode th_vcvt_convert(uint32_t vd, uint32_t vm, const char *dest_type, co
   }
   else if (strcmp(dest_type, "f64") == 0 && strcmp(src_type, "f32") == 0)
   {
-    return th_vcvt_float_to_double(vd / 2, vm);
+    /* vd/vm are 0..15 D-register numbers (thumb_vcvt_opcode parses them as
+     * such) and th_vcvt_float_to_double expects 0..15: no halving. */
+    return th_vcvt_float_to_double(vd, vm);
   }
   else if (strcmp(dest_type, "f32") == 0 && strcmp(src_type, "f64") == 0)
   {
-    return th_vcvt_double_to_float(vd, vm / 2);
+    return th_vcvt_double_to_float(vd, vm);
   }
   return (thumb_opcode){.size = 0, .opcode = 0};
 }
