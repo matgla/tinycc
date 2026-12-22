@@ -2881,6 +2881,7 @@ TEST_FILES = [
     ("1129_asm_plus_r_bitfield_over_32_bits.c", 0),
     ("1130_bitint_wide_signed_widening.c", 0),
     ("1131_complex_select_cmp_value_used_as_address.c", 0),
+    ("1132_const_real_times_complex.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

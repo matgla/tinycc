@@ -108,7 +108,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ssa:first_iter_exit misses an address-taken local when the LEA destination temp is past LD_MAX_TMPS](fie-lea-into-untracked-temp-not-marked-address-taken.md) (-O1 up)
 - [ssa:first_iter_exit keeps a local constant across a call to a nested function that writes it](fie-call-ignores-static-chain-write.md) (-O1 up)
 - [A constant NaN / 0.0 in a static initializer folds to infinity](nan-div-zero-folds-to-inf.md) (every level)
-- [A constant real * _Complex with an infinite part folds to NaN (run time gives the right value)](const-real-times-complex-folds-to-nan.md) (every level)
 - [ssa:fold fold_rev64 zero-extends a negative IMM32 operand of REV64](fold-rev64-imm32-zero-extended.md) (-O1 up)
 - [Leaving a nested VLA scope also frees an alloca block made in the enclosing VLA scope](vla-scope-exit-frees-alloca.md) (every level)
 - [strcpy from a static const char array becomes an LDM block copy from an unaligned symbol and faults](strcpy-block-copy-unaligned-source-symbol.md) (-O1 up)

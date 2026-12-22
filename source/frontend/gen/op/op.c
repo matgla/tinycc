@@ -1127,7 +1127,12 @@ redo:
   {
     int l_c = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
     int r_c = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
-    if (!(l_c && r_c))
+    /* A mixed constant pair also goes here: gen_complex_float_mul folds it
+     * component-wise, so the real operand is not first converted to (x, 0)
+     * and put through the four-product formula in gen_opif, where 0 * inf
+     * would fold the real part to NaN.  A both-complex constant pair keeps
+     * that fold, where the four-product formula is the correct one. */
+    if (!(l_c && r_c) || ((t1 ^ t2) & VT_COMPLEX))
     {
       gen_complex_float_mul(op);
       return;

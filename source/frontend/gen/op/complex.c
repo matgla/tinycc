@@ -1372,6 +1372,63 @@ void gen_complex_float_mul(int op)
   int elem_size = CPLX_FP_ELEM_SIZE(bt);
   int complex_size = elem_size * 2;
 
+  /* Mixed scalar × complex, both constant: fold component-wise
+   * (scalar * real, scalar * imag), as the runtime path below does.
+   * Converting the scalar to (scalar, 0) first would put this through
+   * the four-product formula, where 0 * inf makes the real part NaN. */
+  {
+    int l_const = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
+    int r_const = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
+    if (l_const && r_const && lhs_complex != rhs_complex)
+    {
+      int sbt = (lhs_complex ? vtop[0].type.t : vtop[-1].type.t) & VT_BTYPE;
+      int rbt = bt;
+      if (is_float(sbt) && CPLX_FP_ELEM_SIZE(sbt) > CPLX_FP_ELEM_SIZE(rbt))
+        rbt = sbt;
+      CValue l_re, l_im, r_re, r_im;
+      memset(&l_re, 0, sizeof(l_re));
+      memset(&l_im, 0, sizeof(l_im));
+      memset(&r_re, 0, sizeof(r_re));
+      memset(&r_im, 0, sizeof(r_im));
+      complex_const_components(&vtop[-1], lhs_complex, rbt, &l_re, &l_im);
+      complex_const_components(&vtop[0], rhs_complex, rbt, &r_re, &r_im);
+      long double rr, ri;
+      if (rbt == VT_FLOAT)
+      {
+        float s = lhs_complex ? r_re.f : l_re.f;
+        float cr = lhs_complex ? l_re.f : r_re.f;
+        float ci = lhs_complex ? l_im.f : r_im.f;
+        rr = (long double)(s * cr);
+        ri = (long double)(s * ci);
+      }
+      else if (TYPE_IS_X87_LDOUBLE(rbt))
+      {
+        long double s = lhs_complex ? r_re.ld : l_re.ld;
+        long double cr = lhs_complex ? l_re.ld : r_re.ld;
+        long double ci = lhs_complex ? l_im.ld : r_im.ld;
+        rr = s * cr;
+        ri = s * ci;
+      }
+      else
+      {
+        double s = lhs_complex ? r_re.d : l_re.d;
+        double cr = lhs_complex ? l_re.d : r_re.d;
+        double ci = lhs_complex ? l_im.d : r_im.d;
+        rr = (long double)(s * cr);
+        ri = (long double)(s * ci);
+      }
+      CType rt = lhs_complex ? vtop[-1].type : vtop[0].type;
+      rt.t = (rt.t & ~VT_BTYPE & ~VT_UNSIGNED & ~VT_CONSTANT & ~VT_VOLATILE) | rbt | VT_COMPLEX;
+      CValue res;
+      memset(&res, 0, sizeof(res));
+      cplx_const_set(&res, rbt, rr, ri);
+      vpop();
+      vpop();
+      vsetc(&rt, VT_CONST, &res);
+      return;
+    }
+  }
+
   CType scalar_type;
   scalar_type.t = bt;
   scalar_type.ref = NULL;

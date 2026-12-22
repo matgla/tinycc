@@ -1,0 +1,8 @@
+lhs 2.000000 +inf
+rhs 2.000000 +inf
+neg -2.000000 -inf
+zero 0.000000 nan
+float 2.000000 +inf
+static 2.000000 +inf
+cplx_cplx nan +inf
+finite 6.000000 -3.000000
