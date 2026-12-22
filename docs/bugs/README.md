@@ -443,7 +443,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`__builtin_creal/cimag/conj` use the argument's own type: garbage for an int, `__builtin_conj(2.0)` refused](creal-cimag-conj-builtin-argument-not-converted.md) (every level)
 - [`__builtin_memset/strchr/...` pass arguments unconverted: a `long long` shifts the later ones](string-builtin-args-not-converted.md) (every level)
 - [a captured array in a nested function is already a pointer: `sizeof(a)` is 4, `&a` is refused](nested-captured-array-decays-early.md) (-O0, -O1 (sizeof); every level (`&a` refused))
-- [`__builtin_constant_p` answers 1 for an array, a function and a volatile element](constant-p-of-address-answers-1.md) (every level)
 - [`__builtin_types_compatible_p(const int3, int3)` is 0](types-compatible-p-array-element-qualifiers.md) (every level)
 - [`_Generic(e, enum E: 1)` and an unnamed `enum E : 5;` bit-field are refused](enum-tag-before-colon-taken-for-underlying-type.md) (every level)
 - [A call through a function pointer variable or parameter named like a library function (`printf`, `sqrt`, `strlen`, `fputs`) is rewritten as that function](fnptr-named-like-libc-rewritten.md) (every level (printf family: -O1 up))

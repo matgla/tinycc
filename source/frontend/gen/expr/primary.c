@@ -713,13 +713,39 @@ tok_next:
   case TOK_builtin_constant_p:
     parse_builtin_params(1, "e");
     n = 1;
-    if ((vtop->r & (VT_VALMASK | VT_LVAL)) != VT_CONST || ((vtop->r & VT_SYM) && vtop->sym->a.addrtaken))
+    /* A named symbol's address (an array decaying to a pointer, a function
+     * designator, &x) is not a compile-time constant; only anonymous
+     * symbols, string literals in particular, are.  A volatile operand is
+     * not a compile-time constant either. */
+    if ((vtop->r & (VT_VALMASK | VT_LVAL)) != VT_CONST || ((vtop->r & VT_SYM) && vtop->sym->a.addrtaken) ||
+        ((vtop->r & VT_SYM) && vtop->sym && (vtop->sym->v & ~SYM_STRUCT) < SYM_FIRST_ANOM) ||
+        (vtop->type.t & VT_VOLATILE))
       n = 0;
     /* Recognize compile-time-constant lvalue accesses to read-only data.
      * For example, string literal subscript "hi"[0] is a compile-time
      * constant even though it presents as an lvalue (VT_LVAL set). */
+    /* The subscript strips the element's qualifiers from vtop->type, so
+     * volatile-ness of a named object lives in its type (scalar) or in
+     * the array element type(s) reached through type.ref.  A volatile
+     * access is not a compile-time constant, read-only section or not. */
+    int sym_is_volatile = 0;
+    if (vtop->sym)
+    {
+      CType *et = &vtop->sym->type;
+      while (et)
+      {
+        if (et->t & VT_VOLATILE)
+        {
+          sym_is_volatile = 1;
+          break;
+        }
+        if (!(et->t & VT_ARRAY) || !et->ref)
+          break;
+        et = &et->ref->type;
+      }
+    }
     if (n == 0 && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_LVAL | VT_SYM) && vtop->sym &&
-        !vtop->sym->a.tentative)
+        !vtop->sym->a.tentative && !sym_is_volatile && !(vtop->type.t & VT_VOLATILE))
     {
       ElfSym *esym = elfsym(vtop->sym);
       if (esym && esym->st_shndx > 0 && esym->st_shndx < tcc_state->nb_sections)
