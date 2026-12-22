@@ -2197,7 +2197,7 @@ static void asm_parse_directive(TCCState *s1, int global)
   {
     char sname[256];
     int old_nb_section = s1->nb_sections;
-    int flags = SHF_ALLOC;
+    int flags = SHF_ALLOC, flags_given = 0;
 
     tok1 = tok;
     /* XXX: support more options */
@@ -2214,6 +2214,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     if (tok == ',')
     {
       const char *p;
+      flags_given = 1;
       /* skip section options */
       next();
       if (tok != TOK_STR)
@@ -2252,6 +2253,13 @@ static void asm_parse_directive(TCCState *s1, int global)
         }
       }
     }
+    if (!flags_given && (strcmp(sname, ".text") == 0 ||
+                         strncmp(sname, ".text.", 6) == 0))
+      /* No flags string: GAS derives the defaults from the name, and a
+         `.text` / `.text.*` name is executable (flags "ax").  Without
+         SHF_EXECINSTR a `.balign` in the section pads with 0x0000
+         (`movs r0, r0`, which sets the flags) instead of nop. */
+      flags |= SHF_EXECINSTR;
     if (tok1 == TOK_ASMDIR_section)
     {
       last_text_section = cur_text_section;
