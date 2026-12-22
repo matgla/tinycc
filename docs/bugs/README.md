@@ -93,7 +93,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ssa:reassoc merges (x + INT_MAX) + 2 into a signed x + (INT_MIN+1) that later folds trust](reassoc-wraps-signed-add-constant.md) (-O1 up (with -fno-vrp))
 - [`if (z)` / `z ? :` / `while (z)` on a double, long long or constant `_Complex` tests only the real part (tcc_ir_codegen_test_gen)](complex-condition-test-gen-real-part-only.md) (every level (front end; judged at -O0))
 - [`c ? z : w` on `_Complex double` keeps only the real part](cond-complex-double-loses-imaginary-part.md) (every level)
-- [`z * (a < b)` on floating `_Complex` reuses a pending compare/jump operand twice](complex-mul-pending-compare-scalar.md) (every level)
 - [The value of `c ? a : b` on `_Complex float` is used as an address by `==` / `!=`](complex-select-cmp-value-used-as-address.md) (every level)
 - [`__imag__` of a non-lvalue `_Complex float` (e.g. `c ? p : r`) shifts a 32-bit int by 32 and gives 0](imag-of-complex-float-rvalue-shifts-int.md) (every level (-O0 and -O1 run))
 - [SCCP takes the sign-extended lattice value of a 32-bit operand into a 64-bit OR, so a u64 loop from 0xfffffff8 runs once](sccp-64bit-op-sign-extends-word-operand.md) (-O1 up)
