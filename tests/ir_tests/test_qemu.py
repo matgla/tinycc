@@ -2894,6 +2894,7 @@ TEST_FILES = [
     ("1142_cprop_load_redundant_two_store.c", 0),
     ("1143_cprop_var_stackoff_narrow.c", 0),
     ("1144_creal_cimag_conj_builtin_arg.c", 0),
+    ("1145_cross_jump_flag_trim_before_verify_shrink.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

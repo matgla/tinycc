@@ -5901,7 +5901,9 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         if (ir->codegen_flags_live && !a.dest.is_64bit)
         {
           int sj, scc;
-          if (tcc_ir_ifconv_match_predicated_select(ir, i, &sj, &scc))
+          if (tcc_ir_ifconv_match_predicated_select(ir, i, &sj, &scc) &&
+              !ir->compact_instructions[sj].is_jump_target &&
+              !(branch_target_reset && branch_target_reset[sj]))
           {
             IROperand s_dest = tcc_ir_op_get_dest(ir, &ir->compact_instructions[sj]);
             MachineOperand sdst = machine_op_from_ir(ir, &s_dest);
@@ -6107,7 +6109,9 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
                    ir->compact_instructions[next_j].op == TCCIR_OP_NOP)
               next_j++;
             if (next_j < ir->next_instruction_index &&
-                ir->compact_instructions[next_j].op == TCCIR_OP_SELECT) {
+                ir->compact_instructions[next_j].op == TCCIR_OP_SELECT &&
+                !ir->compact_instructions[next_j].is_jump_target &&
+                !(branch_target_reset && branch_target_reset[next_j])) {
               IRQuadCompact *sq = &ir->compact_instructions[next_j];
               int sel_cc = (int)tcc_ir_op_cond_imm(ir, sq);
               int v1 = tcc_ir_op_src1_is_imm(ir, sq) ? (int)tcc_ir_op_src1_imm(ir, sq) : -1;

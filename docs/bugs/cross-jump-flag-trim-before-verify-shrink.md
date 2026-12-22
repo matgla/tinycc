@@ -1,6 +1,6 @@
 # cross_jump_alloc merges a tail that begins with a flag consumer: the CMP that feeds it stays outside, and a codegen peephole fuses it with the consumer
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-04 (review of `tcc_ir_cross_jump_alloc`, `out/t14.c`, `out/t25.c`) · **Reported by:** claude-sonnet-5-5
+**Status:** partially done · **Severity:** correctness (miscompile) · **Found:** 2026-12-04 (review of `tcc_ir_cross_jump_alloc`, `out/t14.c`, `out/t25.c`) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 
@@ -122,3 +122,32 @@ in the tail).  Independently, the SUBS+IT and predicated-SELECT peepholes in `co
 SELECT has `is_jump_target`.
 
 **Fix complexity:** S
+
+## Fix (partially done)
+
+- Problem: a cross-jump merge could leave a flag consumer (`SELECT`) as a jump
+  target with its `CMP` outside the tail, and the codegen SUBS+IT peephole
+  fused the kept copy's `CMP`+`SELECT`, moving the jump target behind the
+  fused sequence, so the other path jumped past the select computation.
+- Change: in `source/ir/codegen.c`, the SUBS+IT peephole and the
+  predicated-SELECT fusion now refuse when the `SELECT` is a jump target
+  (`is_jump_target` or `branch_target_reset`). The merge itself is left as
+  is: an unconditional jump preserves the flags, so an unfused consumer at
+  a jump target is correct, as the pre-fix disassembly of `obj_eq` and
+  `di_ent_equal` (jumps to a shared `ite`) shows.
+- Test: tests/ir_tests/1145_cross_jump_flag_trim_before_verify_shrink.c
+  (fails on the unfixed compiler at -O1, -O2, -Os; passes at all four levels
+  with the fix, including the return-tail shape).
+- Code size: `python3 bench/finish.py` — no function grew at -O1, -O2 or
+  -Os. (Re-running the flag trim after the verify/call shrink in
+  `cross_jump.c` was tried first: it also fixes the test, but grows six
+  functions, e.g. `obj_eq` 484 -> 490 and `di_ent_equal` 142 -> 150, whose
+  pre-fix code was correct, so it was dropped in favour of the peephole
+  guard.)
+- Remaining: the trim ordering itself — `cj_trim_flags` (now inline in
+  `tcc_ir_cross_jump` / `tcc_ir_cross_jump_alloc`) still runs before
+  `cj_verify` / `cjl_verify` / `cjl_calls_whole`, so a merged tail can
+  still begin with a flag consumer whose producer lies outside it. That
+  is safe only while every codegen fusion that consumes the next
+  instruction respects jump targets; a future fusion must check
+  `is_jump_target` / `branch_target_reset` as the two guarded ones do.
