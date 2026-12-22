@@ -837,7 +837,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Wconversion` misses precision loss when converting 64-bit integer constants to `double` or `float`](wconversion-int64-const-to-float-unchecked.md) (diagnostics, every level)
 - [`-Wconversion` ignores all conversions involving `_Float16`](wconversion-float16-conversions-unchecked.md) (diagnostics, every level)
 - [`-Wconversion` false-warns on local initializations from comparisons, `& C`, and narrow arithmetic](wconversion-local-init-loses-narrow-and-cmp.md) (diagnostics, every level)
-- [`th_vcvt_convert` halves double-precision register numbers in `vcvt.f64.f32` and `vcvt.f32.f64`](asm-vcvt-dp-register-halved.md) (every level)
 - [`inline_body_writes_ident` ignores `TOK_LINENUM` between a parameter and `=`/`++`/`--`/`&`, substituting the constant argument into inline-asm operands](inline-body-writes-ident-ignores-linenum.md) (every level)
 - [A `static inline` function loses its `__attribute__((section(...)))` attribute at every optimization level](static-inline-loses-section.md) (every level)
 - [A `static inline __attribute__((used))` function is never emitted when all calls are inlined or none appear in C](static-inline-used-never-emitted.md) (every level)
