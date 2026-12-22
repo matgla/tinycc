@@ -2902,6 +2902,7 @@ TEST_FILES = [
     ("1114_asm_popsection_without_pushsection.c", 0),
     ("1114_asm_section_text_name.c", 0),
     ("1148_const_var_prop_mla_accum_lea.c", 0),
+    ("1149_const_prop_tmp_computed_goto_label.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
