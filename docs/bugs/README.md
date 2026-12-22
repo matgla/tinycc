@@ -441,7 +441,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wreturn-local-addr: a local's address stored in a struct member and returned from there (`s.p = &x; return s.p;`) is not reported](dp-frame-address-in-local-memory-not-followed.md) (every level)
 - [`__extension__ -z` on a `_Complex` and `__extension__ &ca2` use stale copies of the prefix operators](extension-prefix-op-stale-copies.md) (every level)
 - [reading a `static const uintptr_t` initialised with an address gives the unrelocated bytes](const-scalar-fold-reads-unrelocated-address.md) (every level)
-- [a folded `const` scalar loses `signed` and `_BitInt(N)` from its type](const-scalar-fold-drops-type-bits.md) (every level)
 - [`__builtin_creal/cimag/conj` use the argument's own type: garbage for an int, `__builtin_conj(2.0)` refused](creal-cimag-conj-builtin-argument-not-converted.md) (every level)
 - [`__builtin_memset/strchr/...` pass arguments unconverted: a `long long` shifts the later ones](string-builtin-args-not-converted.md) (every level)
 - [a captured array in a nested function is already a pointer: `sizeof(a)` is 4, `&a` is refused](nested-captured-array-decays-early.md) (-O0, -O1 (sizeof); every level (`&a` refused))

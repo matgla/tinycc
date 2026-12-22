@@ -2172,8 +2172,10 @@ tok_next:
        * and the initializer data is available in the section, replace the
        * lvalue reference with the compile-time constant value. This is needed
        * even at -O0 for constant-evaluation contexts such as static
-       * initializers. */
-      if ((s->type.t & VT_CONSTANT) && !(s->type.t & VT_VOLATILE) && !(s->type.t & VT_ARRAY) && !(s->type.t & VT_VLA) &&
+       * initializers.  Not in an unevaluated operand (sizeof/typeof/
+       * _Generic/__auto_type): there the declared type, qualifiers included,
+       * is what is being asked for. */
+      if (!unevaluated_operand && (s->type.t & VT_CONSTANT) && !(s->type.t & VT_VOLATILE) && !(s->type.t & VT_ARRAY) && !(s->type.t & VT_VLA) &&
           !(s->type.t & VT_COMPLEX) &&
           (s->type.t & VT_BTYPE) != VT_FUNC && (s->type.t & VT_BTYPE) != VT_STRUCT &&
           (s->type.t & VT_BTYPE) != VT_PTR && s->c > 0 && !s->a.tentative &&
@@ -2203,7 +2205,7 @@ tok_next:
               }
 #endif
               vtop->r = VT_CONST;
-              vtop->type.t = (s->type.t & ~(VT_CONSTANT | VT_VOLATILE)) & (VT_BTYPE | VT_UNSIGNED | VT_LONG);
+              vtop->type.t = s->type.t & ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
               /* Preserve sym so &var can restore lvalue form if needed */
               vtop->vr = -1;
             }
@@ -2213,7 +2215,7 @@ tok_next:
               memcpy(&val, ptr, sizeof(float));
               vtop->c.f = val;
               vtop->r = VT_CONST;
-              vtop->type.t = VT_FLOAT;
+              vtop->type.t = s->type.t & ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
               /* Preserve sym so &var can restore lvalue form if needed */
               vtop->vr = -1;
             }
@@ -2223,7 +2225,7 @@ tok_next:
               memcpy(&val, ptr, sizeof(int64_t));
               vtop->c.i = val;
               vtop->r = VT_CONST;
-              vtop->type.t = (s->type.t & VT_UNSIGNED) ? (VT_LLONG | VT_UNSIGNED) : VT_LLONG;
+              vtop->type.t = s->type.t & ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
               /* Preserve sym so &var can restore lvalue form if needed */
               vtop->vr = -1;
             }
@@ -2239,7 +2241,7 @@ tok_next:
               }
               vtop->c.i = val;
               vtop->r = VT_CONST;
-              vtop->type.t = (s->type.t & ~(VT_CONSTANT | VT_VOLATILE)) & (VT_BTYPE | VT_UNSIGNED | VT_LONG);
+              vtop->type.t = s->type.t & ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
               /* Preserve sym so &var can restore lvalue form if needed */
               vtop->vr = -1;
             }
