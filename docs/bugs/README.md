@@ -396,7 +396,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [goto to a grandparent's __label__ from a doubly nested function is rejected: "label used but not defined"](nested-goto-from-depth2-nested-fn-label-undefined.md) (every level)
 - [__builtin_prefetch of a stack-passed pointer parameter is refused at -O0 (MACH_OP_PARAM_STACK has no case)](prefetch-stack-param-unsupported-operand.md) (-O0 only)
 
-- [Call through a constant address is a PC-relative BL (bl here+val); far addresses ICE 'invalid opcode'](call-constant-address-emitted-pc-relative.md) (every level)
 - [A gnu89 extern inline body that a later definition replaced is still inlined at -O1 and up](gnu89-extern-inline-replaced-body-still-inlined.md) (-O1 up)
 - [ssa_opt_compute_reachable_blocks follows only the fall-through of an asm goto: load_cse forwards a global over a store in the label block](reachable-blocks-ignores-asm-goto-edges.md) (-O1 up)
 - [x86_64: __tcc_strcmp/__tcc_strcpy align to 4 but load 8-byte words, read past the NUL into the next page and fault](x86-64-tcc-strcmp-word-loop-reads-past-nul-across-page.md) (every level (x86_64-tcc; runtime library))

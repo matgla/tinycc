@@ -2830,6 +2830,7 @@ TEST_FILES = [
     ("1102_builtin_apply_stack_args.c", 0),
     ("1103_asm_vfp_clobber_preserved.c", 0),
     ("1104_atomic_aggregate_result.c", 0),
+    ("1105_call_constant_address.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

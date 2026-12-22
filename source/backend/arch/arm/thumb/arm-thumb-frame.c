@@ -1263,9 +1263,11 @@ ST_FUNC void tcc_gen_machine_store_to_sp_ex(int reg, int offset, uint32_t extra_
  * Called from func_call_mop after argument setup is complete.
  *
  * MACH_OP_SYMBOL  → direct call via BL + relocation
- * MACH_OP_IMM     → relative call (rare)
- * MACH_OP_REG     → indirect call: BLX through register
  * Other kinds     → load to scratch via mach_ensure_in_reg, then BLX
+ *                   (a MACH_OP_IMM target is an absolute address, not a
+ *                   displacement from the call site: materialising it
+ *                   with mach_ensure_in_reg and calling through BLX/BX
+ *                   is the only correct form)
  *
  * For btype=FUNC + needs_deref: the register already holds the function
  * pointer value (not an address to load through), so needs_deref is cleared.
@@ -1325,22 +1327,7 @@ void gcall_or_jump_mop(int is_jmp, MachineOperand target)
     return;
   }
 
-  if (target.kind == MACH_OP_IMM)
-  {
-    /* Relative call (rare). */
-    uint32_t imm = th_encbranch(ind, ind + (int32_t)target.u.imm.val);
-    TRACE("gcall_or_jmp_mop(imm): %d, ind: 0x%x, 0x%x", is_jmp, ind, imm);
-    if (imm)
-    {
-      if (is_jmp)
-        ot_check(th_b_t4((int32_t)imm));
-      else
-        ot_check(th_bl_t1(imm));
-    }
-    return;
-  }
-
-  /* Indirect call through register/spill/frame/param.
+  /* Indirect call through register/spill/frame/param/immediate.
    *
    * For btype=FUNC with needs_deref: the register already holds the function
    * pointer value, not an address to dereference.  Clear needs_deref to avoid
