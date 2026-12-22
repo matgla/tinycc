@@ -85,7 +85,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A non-ASCII narrow literal concatenated after a wide one is widened byte by byte](wide-concat-narrow-piece-widened-bytewise.md) (every level)
 - [Assignment to a char or short parameter is not truncated (vstore resolves the delayed cast only for ASSIGN to locals)](narrow-param-assign-not-truncated.md) (every level)
 - [global_base_share stores through &X+off into a neighbour static that -fdrop-unused-statics then erases](gbs-store-into-dropped-static.md) (-O1 up)
-- [a++ on a floating _Complex uses the value as an address](complex-float-postincrement-value-as-address.md) (every level)
 - [Inline compare-exchange: `(signed char *)&unsigned_char_local` as expected is compared with the wrong extension](inline-cas-punned-local-expected.md) (-O1 up (-minline-atomics))
 - [An inlined `main` loses its implicit `return 0`](inlined-main-loses-implicit-return-zero.md) (-O1 up)
 - [setif_paired_fuse removes a zero test that a switch case or `goto *p` enters](setif-paired-fuse-misses-switch-and-label-entries.md) (-O1 up)

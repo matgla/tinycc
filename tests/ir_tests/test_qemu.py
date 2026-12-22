@@ -2837,6 +2837,7 @@ TEST_FILES = [
     ("1109_complex_int_with_float.c", 0),
     ("1110_complex_mul_result_temp_held.c", 0),
     ("1111_complex_narrow_const_cmp.c", 0),
+    ("1106_complex_postincr_value_as_address.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

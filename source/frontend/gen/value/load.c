@@ -717,6 +717,39 @@ ST_FUNC void gv2(int rc1, int rc2)
     }
   }
 }
+/* Duplicate a multi-word value (a GCC vector or a _Complex) that does not
+   fit in a single register: copy the whole value from vtop to a temp stack
+   slot (struct copy), then replace vtop with that slot as an lvalue and
+   duplicate it.  The scalar gv_dup path below would copy only the first
+   word with one ASSIGN, leaving the consumer to read the remaining halves
+   through the copied value used as an address (gen_op_vector for vectors,
+   the complex + reading the imaginary half at operand+elem_size). */
+ST_FUNC void gv_dup_multiword(void)
+{
+  int size, align, res_vr, res_loc;
+  CType multi_type = vtop->type;
+  size = type_size(&multi_type, &align);
+  res_loc = get_temp_local_var(size, align > 8 ? 8 : align, &res_vr);
+
+  /* Build destination: temp stack slot lvalue */
+  SValue dst;
+  memset(&dst, 0, sizeof(dst));
+  dst.type = multi_type;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = res_vr;
+  dst.c.i = res_loc;
+
+  /* Copy the value from source (vtop) to the temp slot (struct store) */
+  vpushv(&dst); /* push destination lvalue */
+  vswap();      /* stack: dst, src */
+  vstore();     /* struct copy: src → dst */
+  vpop();       /* pop assigned value */
+
+  /* Replace vtop with temp slot lvalue and duplicate */
+  vpushv(&dst);
+  vdup();
+}
+
 /* convert stack entry to register and duplicate its value in another
    register */
 void gv_dup(void)
@@ -727,35 +760,10 @@ void gv_dup(void)
   t = vtop->type.t;
 
   /* GCC vector types: vectors are multi-word values that don't fit in a
-   * single register.  Duplicate by copying the entire vector to a temp
-   * stack slot via memcpy (struct copy), then push the temp as an lvalue.
-   * Without this, the scalar ASSIGN below would only copy the first 4
-   * bytes and gen_op_vector would misinterpret the loaded data as a
-   * pointer when accessing individual elements. */
+   * single register; see gv_dup_multiword(). */
   if (t & VT_VECTOR)
   {
-    int size, align, res_vr, res_loc;
-    CType vec_type = vtop->type;
-    size = type_size(&vec_type, &align);
-    res_loc = get_temp_local_var(size, align > 8 ? 8 : align, &res_vr);
-
-    /* Build destination: temp stack slot lvalue */
-    SValue dst;
-    memset(&dst, 0, sizeof(dst));
-    dst.type = vec_type;
-    dst.r = VT_LOCAL | VT_LVAL;
-    dst.vr = res_vr;
-    dst.c.i = res_loc;
-
-    /* Copy vector from source (vtop) to temp slot via struct store (memcpy) */
-    vpushv(&dst); /* push destination lvalue */
-    vswap();      /* stack: dst, src */
-    vstore();     /* struct copy: src → dst */
-    vpop();       /* pop assigned value */
-
-    /* Replace vtop with temp slot lvalue and duplicate */
-    vpushv(&dst);
-    vdup();
+    gv_dup_multiword();
     return;
   }
 

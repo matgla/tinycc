@@ -1277,6 +1277,7 @@ int get_temp_local_var(int size, int align, int *vr_out);
 extern unsigned pending_call_temp_slots;
 void pin_call_arg_temp_slot(const SValue *sv);
 void gv_dup(void);
+void gv_dup_multiword(void);
 void incr_bf_adr(int o);
 void incr_offset(int offset);
 void move_reg(int r, int s, int t);

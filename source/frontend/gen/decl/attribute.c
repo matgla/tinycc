@@ -31,7 +31,15 @@ ST_FUNC void inc(int post, int c)
   vdup(); /* save lvalue */
   if (post)
   {
-    gv_dup(); /* duplicate value */
+    if (vtop->type.t & VT_COMPLEX)
+      /* _Complex is a multi-word value: gv_dup's scalar ASSIGN would copy
+       * only the real word, and the complex + below would then read the
+       * imaginary half as memory at operand+elem_size -- the copied real
+       * value used as an address. Copy the whole value to a temp frame slot
+       * and duplicate the slot as an lvalue instead. */
+      gv_dup_multiword();
+    else
+      gv_dup(); /* duplicate value */
     vrotb(3);
     vrotb(3);
   }
