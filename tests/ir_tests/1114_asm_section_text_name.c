@@ -1,7 +1,6 @@
 #include <stdio.h>
 
-/* docs/bugs/asm-section-text-name-not-executable-align-zero-pad.md: a new
- * section opened by `.section .text.NAME` with no flags argument got
+/* A new section opened by `.section .text.NAME` with no flags argument got
  * `sh_flags = SHF_ALLOC` only, so `.balign` in it padded with 0x0000
  * (`movs r0, r0`, which sets N and Z from r0) instead of nop (0xbf00), and
  * flags living across the directive were lost. GAS gives a `.text` /
@@ -31,12 +30,18 @@ __asm__(".section .text.myfn\n"
         "is5_push:\n cmp r0, #5\n .balign 4\n beq 1f\n movs r0, #0\n bx lr\n"
         "1: movs r0, #1\n bx lr\n"
         ".popsection\n"
-        ".text\n");
+        /* neighbouring case: the exact `.text` name already has executable
+         * defaults; keep that spelling covered too */
+        ".section .text\n"
+        ".globl is5_text\n.type is5_text, %function\n.thumb_func\n"
+        "is5_text:\n cmp r0, #5\n .balign 4\n beq 1f\n movs r0, #0\n bx lr\n"
+        "1: movs r0, #1\n bx lr\n");
 #else
 /* host gcc: the expected results, so the .expect is the fixed behaviour */
 int is5(int v) { return v == 5; }
 int is5_ax(int v) { return v == 5; }
 int is5_push(int v) { return v == 5; }
+int is5_text(int v) { return v == 5; }
 int is5_noexec(int v) { (void)v; return 0; }
 #endif
 
@@ -45,6 +50,7 @@ int main(void)
     printf("%d %d\n", is5(5), is5(6));
     printf("%d %d\n", is5_ax(5), is5_ax(6));
     printf("%d %d\n", is5_push(5), is5_push(6));
+    printf("%d %d\n", is5_text(5), is5_text(6));
     printf("%d %d\n", is5_noexec(5), is5_noexec(6));
     return 0;
 }
