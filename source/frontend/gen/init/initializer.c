@@ -951,6 +951,10 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
       next();
       l = tok;
     struct_field:
+      /* A preceding [i] set elem_size to the whole array element; the
+         designator now ends at this member, so its size must be
+         recomputed below, not inherited from the element. */
+      elem_size = 0;
       next();
       f = ovr_find_field(p, type, l, &cumofs, c);
       if (cur_field)
