@@ -2874,6 +2874,7 @@ TEST_FILES = [
     ("1118_apply_args_prologue_large_frame_variants.c", 0),
     ("1119_asm_expr_shn_abs_zero.c", 0),
     ("1120_alias_static_inline_never_emitted.c", 0),
+    ("1121_asm_goto_plus_label_number.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

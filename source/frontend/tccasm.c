@@ -2977,7 +2977,90 @@ ST_FUNC int find_constraint(ASMOperand *operands, int nb_operands, const char *n
   return index;
 }
 
-static void subst_asm_operands(ASMOperand *operands, int nb_operands, CString *out_str, const char *str)
+/* The explicit operands are stored first, followed by the goto labels.  GCC
+ * additionally numbers one hidden input for each '+' output, after all the
+ * explicit inputs and before the labels.  Keep that numbering out of the
+ * operand array, but account for it when resolving a numeric reference. */
+static int asm_plus_outputs(ASMOperand *operands, int nb_outputs, int *indices)
+{
+  int n = 0;
+
+  for (int i = 0; i < nb_outputs; i++)
+  {
+    const char *p = operands[i].constraint;
+    int is_rw = 0;
+
+    while (*p == '=' || *p == '&' || *p == '+' || *p == '%')
+    {
+      if (*p == '+')
+        is_rw = 1;
+      p++;
+    }
+    if (is_rw)
+    {
+      if (indices)
+        indices[n] = i;
+      n++;
+    }
+  }
+  return n;
+}
+
+/* Resolve a reference in an asm template.  nb_operands is the number of
+ * explicit outputs and inputs; the labels follow them in the array.  A
+ * numeric reference to a hidden '+' input names that output, while a numeric
+ * %l reference names a label after all hidden inputs. */
+static int find_asm_operand(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
+                            const char *name, const char **pp, int modifier)
+{
+  int plus_outputs[MAX_ASM_OPERANDS];
+  int nplus = asm_plus_outputs(operands, nb_outputs, plus_outputs);
+  int label_start = nb_operands + nplus;
+  int index;
+
+  if (isnum(*name))
+  {
+    const char *p = name;
+
+    index = 0;
+    while (isnum(*p))
+    {
+      index = index * 10 + (*p) - '0';
+      p++;
+    }
+    if (pp)
+      *pp = p;
+
+    if (modifier == 'l')
+    {
+      if (index < label_start || index >= label_start + nb_labels)
+        index = -1;
+      else
+        index = nb_operands + index - label_start;
+    }
+    else if (index >= nb_operands && index < label_start)
+    {
+      /* A hidden input is the input half of its '+' output. */
+      index = plus_outputs[index - nb_operands];
+    }
+    else if (index >= nb_operands)
+    {
+      /* A label is only a value through its 'l' modifier. */
+      index = -1;
+    }
+  }
+  else
+  {
+    index = find_constraint(operands, nb_operands + nb_labels, name, pp);
+    if (index >= 0 && ((modifier == 'l' && index < nb_operands) ||
+                       (modifier != 'l' && index >= nb_operands)))
+      index = -1;
+  }
+  return index;
+}
+
+static void subst_asm_operands(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
+                               CString *out_str, const char *str)
 {
   int c, index, modifier;
   ASMOperand *op;
@@ -3003,7 +3086,7 @@ static void subst_asm_operands(ASMOperand *operands, int nb_operands, CString *o
              and make literal operands not be decorated with '$'.  */
           *str == 'P')
         modifier = *str++;
-      index = find_constraint(operands, nb_operands, str, &str);
+      index = find_asm_operand(operands, nb_operands, nb_outputs, nb_labels, str, &str, modifier);
       if (index < 0)
         tcc_error("invalid operand reference after %%");
       op = &operands[index];
@@ -3051,6 +3134,8 @@ static void asm_check_operands(ASMOperand *operands, int nb_operands, int nb_out
   asm_check_constraints(operands, nb_operands, nb_outputs);
   for (; *str; str++)
   {
+    int modifier = 0;
+
     if (*str != '%')
       continue;
     if (str[1] == '%')
@@ -3065,8 +3150,8 @@ static void asm_check_operands(ASMOperand *operands, int nb_operands, int nb_out
         *str == 'z' ||
 #endif
         *str == 'P')
-      str++;
-    if (find_constraint(operands, nb_operands + nb_labels, str, NULL) < 0)
+      modifier = *str++;
+    if (find_asm_operand(operands, nb_operands, nb_outputs, nb_labels, str, NULL, modifier) < 0)
       tcc_error("invalid operand reference after %%");
     str--;
   }
@@ -3077,10 +3162,13 @@ static void asm_check_operands(ASMOperand *operands, int nb_operands, int nb_out
    does not name cannot be reached from the asm: no output store is missing on
    such an edge, and no stub is laid out for it (asm_out_edge_stubs).  The walk
    is the one asm_check_operands does, stopped at the operand it resolves to. */
-static int asm_text_reaches_label(ASMOperand *operands, const char *str, int idx)
+static int asm_text_reaches_label(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
+                                  const char *str, int idx)
 {
   for (; *str; str++)
   {
+    int modifier = 0;
+
     if (*str != '%')
       continue;
     if (str[1] == '%')
@@ -3095,8 +3183,8 @@ static int asm_text_reaches_label(ASMOperand *operands, const char *str, int idx
         *str == 'z' ||
 #endif
         *str == 'P')
-      str++;
-    if (find_constraint(operands, idx + 1, str, NULL) == idx)
+      modifier = *str++;
+    if (find_asm_operand(operands, nb_operands, nb_outputs, nb_labels, str, NULL, modifier) == idx)
       return 1;
     str--;
   }
@@ -3221,7 +3309,7 @@ ST_FUNC void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_o
     cstr_new_s(&astr1);
     cstr_cat(&astr1, astr.data, astr.size);
     cstr_reset(&astr);
-    subst_asm_operands(operands, nb_operands + nb_labels, &astr, astr1.data);
+    subst_asm_operands(operands, nb_operands, nb_outputs, nb_labels, &astr, astr1.data);
     cstr_free_s(&astr1);
   }
 
@@ -3504,7 +3592,9 @@ ST_FUNC void asm_instr(void)
               if (!csym->c)
                 csym->c = ASM_CHECK_LABEL_ID(++asmgoto_check_n);
             }
-            else if (nb_outputs && asm_text_reaches_label(operands, astr.data, nb_operands + nb_labels - 1))
+            else if (nb_outputs &&
+                     asm_text_reaches_label(operands, nb_operands, nb_outputs, nb_labels, astr.data,
+                                            nb_operands + nb_labels - 1))
             {
               /* The asm's branch to this label must not land on the label:
                  the outputs have to be stored on that edge first, and the
@@ -3777,7 +3867,7 @@ ST_FUNC void asm_instr(void)
     cstr_reset(astr1);
     cstr_cat(astr1, astr.data, astr.size);
     cstr_reset(&astr);
-    subst_asm_operands(operands, nb_operands + nb_labels, &astr, astr1->data);
+    subst_asm_operands(operands, nb_operands, nb_outputs, nb_labels, &astr, astr1->data);
   }
 
 #ifdef ASM_DEBUG
