@@ -451,12 +451,24 @@ static void dd_rename_var_reads(IRSSAOptCtx *ctx, DDMatch *m, DDiamond *d2)
     for (int k = 0; k < m->nvar; k++) {
       int32_t off = ir->variables_live_intervals[TCCIR_DECODE_VREG_POSITION(m->v[k])].original_offset;
       IROperand *slots[4] = {0};
-      if (irop_config[q->op].has_dest)
+      /* Pool layout is dest (if any), src1, src2, then the SLOT3 word:
+       * src1/src2 are shifted left when there is no destination. */
+      if (irop_config[q->op].has_dest && q->operand_base < (uint32_t)ir->iroperand_pool_count)
         slots[0] = &ir->iroperand_pool[q->operand_base];
-      for (int s = 1; s < dd_slot_count(q->op); s++)
-        if ((s == 1 && irop_config[q->op].has_src1) || (s == 2 && irop_config[q->op].has_src2) ||
-            (s == 3 && ir_op_has(q->op, IROP_A_SLOT3)))
-          slots[s] = &ir->iroperand_pool[q->operand_base + s];
+      if (irop_config[q->op].has_src1 &&
+          q->operand_base + irop_config[q->op].has_dest < (uint32_t)ir->iroperand_pool_count)
+        slots[1] = &ir->iroperand_pool[q->operand_base + irop_config[q->op].has_dest];
+      if (irop_config[q->op].has_src2 &&
+          q->operand_base + irop_config[q->op].has_dest + irop_config[q->op].has_src1 <
+              (uint32_t)ir->iroperand_pool_count)
+        slots[2] = &ir->iroperand_pool[q->operand_base + irop_config[q->op].has_dest +
+                                       irop_config[q->op].has_src1];
+      if (ir_op_has(q->op, IROP_A_SLOT3) &&
+          q->operand_base + irop_config[q->op].has_dest + irop_config[q->op].has_src1 +
+                  irop_config[q->op].has_src2 <
+              (uint32_t)ir->iroperand_pool_count)
+        slots[3] = &ir->iroperand_pool[q->operand_base + irop_config[q->op].has_dest +
+                                       irop_config[q->op].has_src1 + irop_config[q->op].has_src2];
       for (int s = 0; s < 4; s++) {
         if (!slots[s] || irop_get_vreg(*slots[s]) != m->w[k])
           continue;
