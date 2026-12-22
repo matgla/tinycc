@@ -2864,6 +2864,8 @@ TEST_FILES = [
     ("1109_asm_macro_default_backslash.c", 0),
     ("1110_asm_macro_vararg.c", 0),
     ("1111_asm_nonglobal_label_extern.c", 0),
+    ("1112_asm_output_narrow_lvalue.c", 0),
+    ("1113_asm_input_bitfield_not_extracted.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3384,6 +3386,7 @@ _UNWRITTEN = {
         "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
     },
     "1108_asm_macro_arg_at_line_start.c": "docs/bugs/asm-macro-arg-at-line-start-not-substituted.md",
+    "1113_asm_input_bitfield_not_extracted.c": "docs/bugs/asm-input-bitfield-not-extracted.md",
 }
 
 

@@ -57,6 +57,8 @@
 #include "source/backend/arch/arm/thumb/thumb.h"
 #include "tcc.h"
 #include "tccir.h"
+#include "source/backend/arch/arm/thumb/arm-thumb-gen.h"
+#include "source/backend/arch/arm/thumb/thop_bitfield.h"
 
 /* Frame offsets as the IR backend computes them (arm-thumb-gen.c). */
 int fp_adjust_local_offset(int frame_offset, int is_param);
@@ -443,6 +445,94 @@ static int operand_needs_reg_pair(ASMOperand *operands, int i)
 static int operand_prefers_reg_pair(ASMOperand *operands, int i)
 {
   return asm_operand_is_64bit_const(&operands[i]);
+}
+
+/* Bit-field info of an asm output's lvalue, from its SValue type (the IR
+ * operand built from it keeps only the container's btype).  *container_bits
+ * is the container width; 0 when the operand is not a bit-field. */
+static int asm_bitfield_info(const SValue *sv, int *pos, int *size, int *container_bits)
+{
+  if (!sv || !(sv->type.t & VT_BITFIELD))
+    return 0;
+  int bits;
+  switch (sv->type.t & VT_BTYPE)
+  {
+  case VT_BYTE:
+    bits = 8;
+    break;
+  case VT_SHORT:
+    bits = 16;
+    break;
+  case VT_INT:
+    bits = 32;
+    break;
+  case VT_LLONG:
+    bits = 64;
+    break;
+  default:
+    return 0;
+  }
+  *pos = BIT_POS(sv->type.t);
+  *size = BIT_SIZE(sv->type.t);
+  if (*size < 1 || *pos < 0 || *pos + *size > bits)
+  {
+    *pos = -1;
+    *size = 0;
+    *container_bits = 0;
+    return 0;
+  }
+  *container_bits = bits;
+  return 1;
+}
+
+/* Store a register value to a memory home at the home's own width.
+ * tcc_gen_mach_store_from_reg stores a word for every memory kind except a
+ * narrow local spill slot, so a char/short output through a pointer, to a
+ * global, a parameter or a struct member overwrote its neighbours.  The
+ * STORE path (tcc_gen_machine_store_mop) stores by dest.btype -- narrow
+ * for INT8/INT16, word-extended for a private spill slot -- so use it for
+ * narrow homes.  VFP homes keep the old path (assign_mop there is not the
+ * deref store this is replacing). */
+static void asm_store_reg_mop(int src_reg, const MachineOperand *home)
+{
+  if ((home->btype == IROP_BTYPE_INT8 || home->btype == IROP_BTYPE_INT16) && home->kind != MACH_OP_VFP_REG)
+  {
+    MachineOperand src;
+    memset(&src, 0, sizeof(src));
+    src.kind = MACH_OP_REG;
+    src.btype = home->btype;
+    src.is_unsigned = home->is_unsigned;
+    src.u.reg.r0 = src_reg;
+    src.u.reg.r1 = -1;
+    tcc_gen_machine_store_mop(*home, src, TCCIR_OP_STORE);
+  }
+  else
+    tcc_gen_mach_store_from_reg(src_reg, home);
+}
+
+/* Insert the low `size` bits of src into the container held in lo (and hi,
+ * for a 64-bit container) at bit `pos`: BFI clears the field first, so the
+ * other fields survive.  A field crossing the 32-bit boundary is inserted
+ * in two halves, shifting src after the low half has read it. */
+static void asm_bfi_insert(int lo, int hi, int src, int pos, int size, int container_bits)
+{
+  if (container_bits <= 32)
+  {
+    ot_check(th_bfi((uint32_t)lo, (uint32_t)src, (uint32_t)pos, (uint32_t)size));
+    return;
+  }
+  if (pos + size <= 32)
+    ot_check(th_bfi((uint32_t)lo, (uint32_t)src, (uint32_t)pos, (uint32_t)size));
+  else if (pos >= 32)
+    ot_check(th_bfi((uint32_t)hi, (uint32_t)src, (uint32_t)(pos - 32), (uint32_t)size));
+  else
+  {
+    ot_check(th_bfi((uint32_t)lo, (uint32_t)src, (uint32_t)pos, (uint32_t)(32 - pos)));
+    ot_check(th_mov_reg((uint32_t)src, (uint32_t)src, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                        (thumb_shift){THUMB_SHIFT_LSR, (uint32_t)(32 - pos), THUMB_SHIFT_IMMEDIATE},
+                        ENFORCE_ENCODING_NONE, false));
+    ot_check(th_bfi((uint32_t)hi, (uint32_t)src, 0, (uint32_t)(size - (32 - pos))));
+  }
 }
 
 /* Emit a VPUSH/VPOP for each contiguous run of callee-saved VFP registers
@@ -867,6 +957,9 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       int done;        /* already emitted */
       int from_stack;  /* the source was parked; satisfy the store with a pop */
       uint8_t is_64bit;/* true for ST_LLOCAL/ST_PTR64 storing 2 words */
+      int bf_pos;      /* bit-field position in its container, or -1 */
+      int bf_size;     /* bit-field width in bits, or 0 when not a bit-field */
+      int bf_bits;     /* container width in bits (8/16/32/64) */
       MachineOperand home; /* the destination, for ST_SLOT / ST_MOVE / ST_HOME / ST_PTR64 */
     } stores[MAX_ASM_OPERANDS * 2];
     int nb_stores = 0;
@@ -876,6 +969,8 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       op = &operands[i];
       if (op->reg < 0)
         continue;
+      int bf_pos = -1, bf_size = 0, bf_bits = 0;
+      asm_bitfield_info(op->vt, &bf_pos, &bf_size, &bf_bits);
 
       if ((op->vt->r & VT_VALMASK) == VT_LLOCAL)
       {
@@ -894,6 +989,9 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         stores[nb_stores].done = 0;
         stores[nb_stores].from_stack = 0;
         stores[nb_stores].is_64bit = op->vfp_double;
+        stores[nb_stores].bf_pos = bf_pos;
+        stores[nb_stores].bf_size = bf_size;
+        stores[nb_stores].bf_bits = bf_bits;
         memset(&stores[nb_stores].home, 0, sizeof(stores[nb_stores].home));
         nb_stores++;
         continue;
@@ -908,6 +1006,9 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         stores[nb_stores].done = 0;
         stores[nb_stores].from_stack = 0;
         stores[nb_stores].is_64bit = 0;
+        stores[nb_stores].bf_pos = bf_pos;
+        stores[nb_stores].bf_size = bf_size;
+        stores[nb_stores].bf_bits = bf_bits;
         memset(&stores[nb_stores].home, 0, sizeof(stores[nb_stores].home));
         nb_stores++;
         continue;
@@ -927,6 +1028,9 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         stores[nb_stores].done = 0;
         stores[nb_stores].from_stack = 0;
         stores[nb_stores].is_64bit = 1;
+        stores[nb_stores].bf_pos = -1;
+        stores[nb_stores].bf_size = 0;
+        stores[nb_stores].bf_bits = 0;
         stores[nb_stores].home = mop;
         nb_stores++;
         continue;
@@ -943,6 +1047,9 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         stores[nb_stores].done = 0;
         stores[nb_stores].from_stack = 0;
         stores[nb_stores].is_64bit = 0;
+        stores[nb_stores].bf_pos = (h == 0 && !op->vfp_double) ? bf_pos : -1;
+        stores[nb_stores].bf_size = (h == 0 && !op->vfp_double) ? bf_size : 0;
+        stores[nb_stores].bf_bits = (h == 0 && !op->vfp_double) ? bf_bits : 0;
         stores[nb_stores].home = half;
         const int is_reg_home =
             half.kind == MACH_OP_REG && !half.needs_deref && half.u.reg.r1 < 0 && half.u.reg.r0 >= 0 &&
@@ -1043,6 +1150,36 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
           MachineOperand addr_mop = machine_op_from_ir(tcc_state->ir, &addr);
           tcc_gen_mach_load_to_reg(out_reg, &addr_mop);
 
+          if (stores[s].bf_size && !stores[s].is_64bit)
+          {
+            /* Bit-field through the pointer: read-modify-write the container. */
+            const int cbtype = irop_get_btype(ir_op);
+            ScratchRegAlloc cont = get_scratch_reg_with_save((1u << (uint32_t)stores[s].src) | (1u << (uint32_t)out_reg));
+            if (stores[s].bf_bits <= 32)
+            {
+              load_from_base(cont.reg, PREG_REG_NONE, cbtype, (int)ir_op.is_unsigned, 0, 0, (uint32_t)out_reg);
+              asm_bfi_insert(cont.reg, cont.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, stores[s].bf_bits);
+              if (cbtype == IROP_BTYPE_INT8)
+                th_store8_imm_or_reg(cont.reg, (uint32_t)out_reg, 0, 0);
+              else if (cbtype == IROP_BTYPE_INT16)
+                th_store16_imm_or_reg(cont.reg, (uint32_t)out_reg, 0, 0);
+              else
+                th_store32_imm_or_reg_ex(cont.reg, (uint32_t)out_reg, 0, 0, (1u << (uint32_t)cont.reg));
+            }
+            else
+            {
+              ScratchRegAlloc hi = get_scratch_reg_with_save(
+                  (1u << (uint32_t)stores[s].src) | (1u << (uint32_t)out_reg) | (1u << (uint32_t)cont.reg));
+              load_from_base(cont.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 0, 0, (uint32_t)out_reg);
+              load_from_base(hi.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0, (uint32_t)out_reg);
+              asm_bfi_insert(cont.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+              th_store32_imm_or_reg_ex(cont.reg, (uint32_t)out_reg, 0, 0, (1u << (uint32_t)cont.reg));
+              th_store32_imm_or_reg_ex(hi.reg, (uint32_t)out_reg, 4, 0, (1u << (uint32_t)hi.reg));
+              restore_scratch_reg(&hi);
+            }
+            restore_scratch_reg(&cont);
+            break;
+          }
           /* Store the source register(s) through the pointer now in out_reg */
           MachineOperand store_mop;
           memset(&store_mop, 0, sizeof(store_mop));
@@ -1052,7 +1189,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
           store_mop.u.reg.r0 = out_reg;
           store_mop.u.reg.r1 = -1;
           store_mop.needs_deref = true;
-          tcc_gen_mach_store_from_reg(stores[s].src, &store_mop);
+          asm_store_reg_mop(stores[s].src, &store_mop);
           if (stores[s].is_64bit)
             ot_check(th_str_imm((uint32_t)stores[s].src_hi, (uint32_t)out_reg, 4, 0x6, ENFORCE_ENCODING_NONE));
           break;
@@ -1075,17 +1212,99 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         case ST_SLOT: {
           const int home_reg = stores[s].home.u.reg.r0;
           const int slot = 4 * __builtin_popcount(saved_regset & ((1u << home_reg) - 1));
-          gen_le16(0xf8cd);
-          gen_le16((uint16_t)((stores[s].src << 12) | slot));
+          if (stores[s].bf_size && stores[s].bf_bits <= 32)
+          {
+            /* Bit-field whose container lives in a saved register: insert
+             * into the copy in its save slot, which the restore loads. */
+            const int bias0 = scratch_push_sp_bias();
+            ScratchRegAlloc cont = get_scratch_reg_with_save(1u << (uint32_t)stores[s].src);
+            const int adj_slot = slot + (scratch_push_sp_bias() - bias0);
+            ot_check(th_ldr_imm((uint32_t)cont.reg, R_SP, (uint32_t)adj_slot, 6, ENFORCE_ENCODING_NONE));
+            asm_bfi_insert(cont.reg, cont.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, stores[s].bf_bits);
+            gen_le16(0xf8cd);
+            gen_le16((uint16_t)((cont.reg << 12) | adj_slot));
+            restore_scratch_reg(&cont);
+          }
+          else
+          {
+            gen_le16(0xf8cd);
+            gen_le16((uint16_t)((stores[s].src << 12) | slot));
+          }
           break;
         }
 
         case ST_MOVE:
-        case ST_HOME:
           if (stores[s].from_stack)
             ot_check(th_pop((uint16_t)((1u << (uint32_t)stores[s].dst) | (1u << R_LR))));
+          else if (stores[s].bf_size && stores[s].bf_bits <= 32)
+            asm_bfi_insert(stores[s].dst, stores[s].dst, stores[s].src, stores[s].bf_pos, stores[s].bf_size, stores[s].bf_bits);
+          else if (stores[s].bf_size && stores[s].bf_bits == 64)
+          {
+            /* Register pair holding a 64-bit container. */
+            const int hi_reg = stores[s].home.u.reg.r1;
+            if (hi_reg >= 0)
+              asm_bfi_insert(stores[s].dst, hi_reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+            else
+              tcc_gen_mach_store_from_reg(stores[s].src, &stores[s].home);
+          }
           else
             tcc_gen_mach_store_from_reg(stores[s].src, &stores[s].home);
+          break;
+
+        case ST_HOME:
+          if (stores[s].bf_size && stores[s].home.kind != MACH_OP_VFP_REG)
+          {
+            if (stores[s].bf_bits <= 32)
+            {
+              uint32_t excl = 1u << (uint32_t)stores[s].src;
+              if ((stores[s].home.kind == MACH_OP_REG || stores[s].home.kind == MACH_OP_VFP_REG) &&
+                  stores[s].home.needs_deref && stores[s].home.u.reg.r0 >= 0 && stores[s].home.u.reg.r0 < 16)
+                excl |= 1u << (uint32_t)stores[s].home.u.reg.r0;
+              ScratchRegAlloc cont = get_scratch_reg_with_save(excl);
+              tcc_gen_mach_load_to_reg(cont.reg, &stores[s].home);
+              asm_bfi_insert(cont.reg, cont.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, stores[s].bf_bits);
+              MachineOperand src_mop;
+              memset(&src_mop, 0, sizeof(src_mop));
+              src_mop.kind = MACH_OP_REG;
+              src_mop.btype = stores[s].home.btype;
+              src_mop.is_unsigned = stores[s].home.is_unsigned;
+              src_mop.u.reg.r0 = cont.reg;
+              src_mop.u.reg.r1 = -1;
+              tcc_gen_machine_store_mop(stores[s].home, src_mop, TCCIR_OP_STORE);
+              restore_scratch_reg(&cont);
+            }
+            else if (stores[s].bf_bits == 64)
+            {
+              uint32_t base_excl = 0;
+              if ((stores[s].home.kind == MACH_OP_REG || stores[s].home.kind == MACH_OP_VFP_REG) &&
+                  stores[s].home.needs_deref && stores[s].home.u.reg.r0 >= 0 && stores[s].home.u.reg.r0 < 16)
+                base_excl = 1u << (uint32_t)stores[s].home.u.reg.r0;
+              ScratchRegAlloc lo = get_scratch_reg_with_save((1u << (uint32_t)stores[s].src) | base_excl);
+              ScratchRegAlloc hi = get_scratch_reg_with_save(
+                  (1u << (uint32_t)stores[s].src) | (1u << (uint32_t)lo.reg) | base_excl);
+              MachineOperand lo_mop = mach_make_lo_half(&stores[s].home);
+              MachineOperand hi_mop = mach_make_hi_half(&stores[s].home);
+              tcc_gen_mach_load_to_reg(lo.reg, &lo_mop);
+              tcc_gen_mach_load_to_reg(hi.reg, &hi_mop);
+              asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+              MachineOperand lo_src;
+              memset(&lo_src, 0, sizeof(lo_src));
+              lo_src.kind = MACH_OP_REG;
+              lo_src.btype = IROP_BTYPE_INT32;
+              lo_src.u.reg.r0 = lo.reg;
+              lo_src.u.reg.r1 = -1;
+              MachineOperand hi_src = lo_src;
+              hi_src.u.reg.r0 = hi.reg;
+              tcc_gen_machine_store_mop(lo_mop, lo_src, TCCIR_OP_STORE);
+              tcc_gen_machine_store_mop(hi_mop, hi_src, TCCIR_OP_STORE);
+              restore_scratch_reg(&hi);
+              restore_scratch_reg(&lo);
+            }
+            else
+              tcc_gen_mach_store_from_reg(stores[s].src, &stores[s].home);
+          }
+          else
+            asm_store_reg_mop(stores[s].src, &stores[s].home);
           break;
         }
 
