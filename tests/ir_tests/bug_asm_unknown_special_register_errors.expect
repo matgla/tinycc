@@ -1,0 +1,15 @@
+[MRS_BOGUSREG]
+bug_asm_unknown_special_register_errors.c:12: error: unknown special register 'bogusreg'
+bug_asm_unknown_special_register_errors.c:44: error: expression expected before ';'
+
+[MSR_BOGUSREG]
+bug_asm_unknown_special_register_errors.c:19: error: unknown special register 'bogusreg'
+bug_asm_unknown_special_register_errors.c:44: error: expression expected before ';'
+
+[MRS_CONTROL_SUBSTRING]
+bug_asm_unknown_special_register_errors.c:28: error: unknown special register 'foo_control_bar'
+bug_asm_unknown_special_register_errors.c:44: error: expression expected before ';'
+
+[MSR_CONTROL_SUBSTRING]
+bug_asm_unknown_special_register_errors.c:35: error: unknown special register 'foo_control_bar'
+bug_asm_unknown_special_register_errors.c:44: error: expression expected before ';'

@@ -3116,6 +3116,9 @@ TAGGED_TEST_FILES = [
     # xpsr_junk, apsr_nzcvq_junk) instead of exactly
     # (asm-special-register-substring-match.md)
     "bug_asm_special_register_substring_errors.c",
+    # unknown mrs/msr special-register names must be diagnosed, not encoded as SYSm 0xff
+    # (asm-unknown-special-register.md)
+    "bug_asm_unknown_special_register_errors.c",
 ]
 
 
