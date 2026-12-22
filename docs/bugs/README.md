@@ -68,7 +68,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [sizeof(struct After) wrong at -O1+: #pragma pack state leaks through _Pragma restart in next()](pack-state-leak-through-pragma-restart.md) (-O1 up)
 - [`_Pragma("pack(push,1)")` inside a saved function body is applied immediately instead of deferred as a `TOK_PACK_REPLAY` marker, causing pack-stack underflow at file scope (tccpp / handle_pragma_operator)](pragma-pack-push-in-saved-body-not-deferred.md) (-O1 up)
 - [The .rodata template of a large local array misses range-designator copies and override clearing](local-array-template-misses-range-and-override.md) (every level)
-- [`int a = {};` gets one element instead of zero](empty-brace-unsized-array-has-one-element.md) (every level)
 - [A positional initializer after a nested designator goes to the next outer element](positional-after-nested-designator-skips-subobject.md) (every level)
 - [A non-ASCII narrow literal concatenated after a wide one is widened byte by byte](wide-concat-narrow-piece-widened-bytewise.md) (every level)
 - [Assignment to a char or short parameter is not truncated (vstore resolves the delayed cast only for ASSIGN to locals)](narrow-param-assign-not-truncated.md) (every level)

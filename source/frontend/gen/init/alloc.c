@@ -245,8 +245,9 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
       len = 0;
       /* GNU extension: if the initializer is empty for a flex array,
          it's size is zero.  We won't enter the loop, so set the size
-         now.  */
-      decl_design_flex(p, s, len);
+         now.  decl_design_flex takes an element index, so len - 1
+         (no element yet) sets an unsized array's count to zero.  */
+      decl_design_flex(p, s, len - 1);
       while (tok != '}' || (flags & DIF_HAVE_ELEM))
       {
         len = decl_designator(p, type, c, &f, flags, len);
