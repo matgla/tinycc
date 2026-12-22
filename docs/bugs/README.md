@@ -659,7 +659,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [A designated-initializer store through an anonymous-union member is alias-marked, against the union_member contract](anon-union-designator-store-not-marked-union.md) (latent; not a miscompile today)
 - [rmw_byte_clear removes the ADD that computes an address when only an SSA phi still reads it](rmw-byte-clear-ignores-phi-operand-use.md) (-O1 up)
 - [try_inline_const_eval keeps a narrow local's initializer unconverted to the local's type](inline-eval-local-init-not-converted.md) (-O1 up)
-- [An inline asm memory operand naming a global symbol links as a PC12 load of that symbol and fails past ±4 KB](asm-memory-operand-global-symbol-out-of-pc12-range.md) (every level, -O0 included)
 - [Multiplying a 64-bit value by INT64_MAX makes the compiler loop for ever](mul-const-int64-max-hangs-compiler.md) (every level, -O0 included)
 - [ra:umaal reads an address-taken PARAM after a call or store that changed it](umaal-value-stable-ignores-address-taken-param.md) (-O1 up)
 - [tcc_ir_opt_copy_source_load_fwd forwards a local copy's read to the source global over a store through an `alias` of that global](csfwd-ignores-alias-symbol.md) (-O1 up)

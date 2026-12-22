@@ -1866,9 +1866,13 @@ instruction
           }
           tcc_error("asm memory operand %d: no register for its address outside the clobbers", j);
         }
-        if ((op->vt->r & VT_VALMASK) == VT_LLOCAL)
+        const int is_symbol_memory = (op->vt->r & VT_VALMASK) == VT_CONST && (op->vt->r & VT_LVAL) &&
+                                     (op->vt->r & VT_SYM);
+        if ((op->vt->r & VT_VALMASK) == VT_LLOCAL || (c == 'm' && is_symbol_memory))
         {
-          /* any general register */
+          /* A spilled pointer or a direct global symbol needs its address in
+           * a register.  The symbol form otherwise prints as a PC-relative
+           * literal of the object itself, which cannot reach a distant global. */
           for (reg = 0; reg <= 8; reg++)
           {
             if (!(regs_allocated[reg] & REG_IN_MASK))
