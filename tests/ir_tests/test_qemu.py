@@ -3028,6 +3028,7 @@ TEST_FILES = [
     ("1156_dead_lea_store_overlapping_loops.c", 0),
     ("1156_dead_init_via_call_indexed_read.c", 0),
     ("1157_dead_loop_guarded_addr.c", 0),
+    ("1157_dead_loop_guarded_narrow_store.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

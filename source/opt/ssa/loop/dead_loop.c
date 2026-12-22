@@ -438,21 +438,23 @@ static int dl_uses_confined(IRSSAVregInfo *vi, int start, int hi, int header_blo
   return 1;
 }
 
-/* Replace non-lval src1/src2 reads of vr in uq with repl; adopt_width takes the use-site width (a narrower phi must not shrink a word store). */
-static int dl_subst_uses(TCCIRState *ir, IRQuadCompact *uq, int32_t vr, IROperand repl, int adopt_width)
+/* Replace non-lval src1/src2 reads of vr in uq with repl, taking the
+ * width and sign from the replaced operand (a narrower phi must not
+ * shrink a word store). */
+static int dl_subst_uses(TCCIRState *ir, IRQuadCompact *uq, int32_t vr, IROperand repl)
 {
   int hit = 0;
   if (irop_config[uq->op].has_src1) {
     IROperand s = tcc_ir_op_get_src1(ir, uq);
     if (irop_get_vreg(s) == vr && !s.is_lval) {
-      tcc_ir_op_set_src1(ir, uq, adopt_width ? ssa_cprop_imm_for_use(repl, s) : repl);
+      tcc_ir_op_set_src1(ir, uq, ssa_cprop_imm_for_use(repl, s));
       hit = 1;
     }
   }
   if (irop_config[uq->op].has_src2) {
     IROperand s = tcc_ir_op_get_src2(ir, uq);
     if (irop_get_vreg(s) == vr && !s.is_lval) {
-      tcc_ir_op_set_src2(ir, uq, adopt_width ? ssa_cprop_imm_for_use(repl, s) : repl);
+      tcc_ir_op_set_src2(ir, uq, ssa_cprop_imm_for_use(repl, s));
       hit = 1;
     }
   }
@@ -578,7 +580,7 @@ static int rewrite_loop_exit_phis(IRSSAOptCtx *ctx, IRLoop *loop)
       }
       int uidx = use->idx;
       IRQuadCompact *uq = &ir->compact_instructions[uidx];
-      int rewritten_here = dl_subst_uses(ir, uq, phi->dest_vreg, imm_op, 1);
+      int rewritten_here = dl_subst_uses(ir, uq, phi->dest_vreg, imm_op);
       if (rewritten_here) {
         vi->uses[u] = vi->uses[--vi->use_count];
         rewrote++;
@@ -907,7 +909,7 @@ static int rewrite_loop_exit_phis_guarded(IRSSAOptCtx *ctx, IRLoop *loop, LoopEn
       IRSSAUse use = old_vi->uses[u];
       if (use.kind != SSA_USE_INSTR) { u++; continue; }
       IRQuadCompact *uq = &ir->compact_instructions[use.idx];
-      int rewrote = dl_subst_uses(ir, uq, cands[i].phi->dest_vreg, new_op, 0);
+      int rewrote = dl_subst_uses(ir, uq, cands[i].phi->dest_vreg, new_op);
       if (rewrote) {
         old_vi->uses[u] = old_vi->uses[--old_vi->use_count];
         if (new_vi)
