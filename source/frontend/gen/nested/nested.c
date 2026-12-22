@@ -831,6 +831,22 @@ void compile_nested_functions(Sym *parent_sym)
  * This is needed for multi-level nesting to establish parent-child links. */
 static NestedFunc *prescan_current_nf = NULL;
 
+/* A nested function reaches a parent local through the static chain, so a
+ * store to it never passes through vstore/gaddrof on the parent's
+ * local_stack, and its body is compiled only after the parent's code.  A
+ * captured variable may therefore be written behind its const_init
+ * buffer's back.  Forget the buffer here, at definition time, before any
+ * later parent statement can fold from the initializer bytes.  Any
+ * capture, not just a write: a child may capture it read-only while a
+ * grandchild writes it, and this prescan is the only point that still
+ * sees the parent's local_stack. */
+static void nested_forget_const_init(Sym *s)
+{
+  SymLocalFacts *f = sym_facts_peek(s);
+  if (f && f->const_init_data && f->const_init_valid && !f->const_init_in_progress)
+    f->const_init_valid = 0;
+}
+
 /* Pre-scan a nested function's token stream to identify captured parent variables.
  * This is called during parsing of the parent function, before the parent's block
  * generates IR, so that captured variables can be marked address-taken early.
@@ -957,6 +973,7 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
       Sym *s = !is_shadowed ? sym_find2(parent_local_stack, t) : NULL;
       if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_PARAM)))
       {
+        nested_forget_const_init(s);
         /* Mark as address-taken to force stack allocation */
         s->a.addrtaken = 1;
         s->ymod |= SYM_UNUSED_REF | SYM_UNUSED_READ; /* -Wunused-*: captured */
@@ -1180,6 +1197,7 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
       Sym *s = sym_find2(parent_local_stack, t);
       if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_PARAM)))
       {
+        nested_forget_const_init(s);
         s->a.addrtaken = 1;
         s->ymod |= SYM_UNUSED_REF | SYM_UNUSED_READ; /* -Wunused-*: captured */
         if (tcc_state->ir && s->vreg >= 0)

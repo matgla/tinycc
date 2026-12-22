@@ -2844,6 +2844,7 @@ TEST_FILES = [
     ("1115_const_complex_bool_cast_and_condition.c", 0),
     ("1116_const_complex_global_read.c", 0),
     ("1117_sso_be_const_array_element_fold.c", 0),
+    ("1118_const_init_nested_write.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
