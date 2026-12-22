@@ -753,7 +753,8 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
       }
       if (bad_block ||
           !ir_xform_indexed_operands_hold(ir, shl_idx, add_idx, -1, index_vr) ||
-          !ir_xform_range_preserves_memory(ir, add_idx, i))
+          !ir_xform_range_preserves_memory(ir, add_idx, i) ||
+          ir_xform_range_writes_addrtaken(ir, add_idx, i))
         continue;
     } else {
       /* Constant displacement: base + #imm -> LOAD_INDEXED [base, #imm].  Here
@@ -793,9 +794,11 @@ static int ir_gen_deref_indexed_fusion(IROptCtx *ctx, int i)
         continue;
 
       /* LOAD_INDEXED sits at add_idx so base_op is still read there; only
-       * memory stability across (add_idx, i) is needed for hoisting the load. */
+       * memory stability across (add_idx, i) is needed for hoisting the load --
+       * and no write to an address-taken local the pointer may name. */
       if (!ir_xform_same_block(ir, add_idx, i) ||
-          !ir_xform_range_preserves_memory(ir, add_idx, i))
+          !ir_xform_range_preserves_memory(ir, add_idx, i) ||
+          ir_xform_range_writes_addrtaken(ir, add_idx, i))
         continue;
 
       index_op = irop_make_imm32(0, imm_disp, IROP_BTYPE_INT32);

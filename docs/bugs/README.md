@@ -445,7 +445,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 
 - [global_store_dse removes a store read through an alias or asm label](global-store-dse-ignores-alias-symbol.md) (-O1 up)
 - [dead_global_stores removes a store that a second block-scope `extern` of the variable reads](dead-global-stores-split-undefined-extern.md) (-O1 up, plain C)
-- [deref_indexed moves a load above a direct write to an address-taken local](deref-indexed-load-moves-above-local-write.md) (-O1 up, plain C)
 - [Flat fusion ADD `#imm` interposers take `*(int *)ADDR` for the offset](flat-fusion-add-imm-takes-dereferenced-constant.md) (unconfirmed, found by reading)
 - [global_init folds a static to its initialiser although a block-scope `extern` of it is written](global-init-ignores-write-through-block-extern.md) (-O1 up, plain C)
 - [invariant_global_load_hoist forgets the 17th stored global](iglh-written-global-limit-drops-store.md) (-O1 up)

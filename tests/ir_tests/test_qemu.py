@@ -3037,6 +3037,7 @@ TEST_FILES = [
     ("1161_deref_indexed_deref_const_offset.c", 0),
     ("1162_dce_overwrite_addrtaken_param.c", 0),
     ("1163_dce_overwrite_addrtaken_param_single.c", 0),
+    ("1164_deref_indexed_write_addrtaken_local.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

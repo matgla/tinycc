@@ -38,8 +38,10 @@
  * and the register form `T <- a ADD b` -> `L <- a LOAD_INDEXED b, #0`.
  *
  * The load moves from the consumer up to the ADD, so nothing between them may
- * write memory, branch, or join (ir_range_safe), and the ADD's operands must
- * still hold their values there.  Target independent: the indexed forms are
+ * write memory, branch, or join (ir_range_safe), no instruction between them
+ * may define an address-taken vreg (a direct write to a local a pointer can
+ * name is not a range hazard), and the ADD's operands must still hold their
+ * values there.  Target independent: the indexed forms are
  * LDR [Rn, Rm, LSL #s] / [Rn, #imm] on ARM and (base,index,scale) / disp(base)
  * on x86_64. */
 
@@ -517,8 +519,12 @@ static int di_try(IRSSAOptCtx *ctx, int i, int side)
   }
 
   /* The load now happens at the ADD: nothing in between may store, call,
-   * branch, join, or touch volatile memory; reading memory is fine. */
-  if (!ir_range_safe(ir, add_idx, i, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL | IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ)))
+   * branch, join, or touch volatile memory; reading memory is fine.  A direct
+   * write to an address-taken local is invisible to the range check (its
+   * destination is the VAR vreg, the opcode reads), but the pointer may name
+   * that local, so the moved load would read its old value. */
+  if (!ir_range_safe(ir, add_idx, i, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL | IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ)) ||
+      ir_xform_range_writes_addrtaken(ir, add_idx, i))
     return 0;
 
   int32_t lvr = tcc_ir_vreg_alloc_temp(ir);
