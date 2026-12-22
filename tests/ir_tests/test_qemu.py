@@ -2884,6 +2884,7 @@ TEST_FILES = [
     ("1132_const_real_times_complex.c", 0),
     ("1133_const_scalar_fold_drops_type_bits.c", 0),
     ("1134_const_scalar_reloc_addr.c", 0),
+    ("1135_const_var_prop_neg_vreg.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

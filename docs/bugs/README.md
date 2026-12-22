@@ -628,7 +628,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [A written 64-bit parameter is moved into r0:r1 before the earlier parameter in r0 is last read](wide-param-home-overlaps-live-param.md) (-O1 up)
 - [cmp_expr_fold: `g + 1` before and after a call that changes the global `g` is taken for equal](global-reload-add-fold.md) (-O1 up)
 - [known_bits: a call that gets `&local + variable index` does not invalidate the slots' known values](known-bits-call-ignores-indexed-stack-address.md) (-O1 up)
-- [const_var_prop phase 4 replaces `&temp_slot` by the constant stored into the slot](const-var-prop-neg-vreg-replaces-address-of-temp-slot.md) (-O1 up)
 - [dead_lea_store removes a store that a read reaches over two overlapping backward jumps](dead-lea-store-overlapping-loops.md) (-O1 up)
 - [dead_local_slot_elim bounds a non-tame slot by the next recorded offset, which need not start an object: a BLOCK_COPY into the rest of the object is deleted](dls-nontame-extent-ends-at-next-slot-offset.md) (-O1 up)
 - [dead_local_slot_elim: a pointer derived by `&a[3] - k` is taken to reach only bytes from the seed up; the store of a[2] before `memcpy(dst, q, 8)` is deleted](dls-vreg-slot-offset-below-seed.md) (-O1 up)
