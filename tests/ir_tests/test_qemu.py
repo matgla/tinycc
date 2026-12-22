@@ -2847,6 +2847,7 @@ TEST_FILES = [
     ("1118_const_init_nested_write.c", 0),
     ("1118_const_memcpy_aliasing_load.c", 0),
     ("1119_asm_vcvt_directed_rounding_matrix.c", 0),
+    ("1120_asm_vfp_input_scratch_clobbers_earlier_input.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
@@ -3520,6 +3521,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1103_asm_vfp_clobber_preserved.c", 0),
     ("1106_complex_div_pointer_operand.c", 0),
     ("1119_asm_vcvt_directed_rounding_matrix.c", 0),
+    ("1120_asm_vfp_input_scratch_clobbers_earlier_input.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 

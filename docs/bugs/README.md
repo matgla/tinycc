@@ -336,7 +336,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [unsigned_pred(0x80000000u,3) returns 3 at -O0; no optimizer pass implicated, code-gen path not shown](unsigned-cmp-codegen-ignores-u-suffix.md) (-O1 up)
 - [asm: unknown special register name in mrs/msr is accepted and encoded as SYSm 0xff](asm-unknown-special-register.md) (every level)
 - [Inline asm `vmrs APSR_nzcv, fpscr` is refused: "first operand must be a general-purpose register"](vmrs-apsr-nzcv-rejected.md) (every level)
-- [Hard float: an inline-asm "r" input held in an S register is moved through a scratch GPR that is an earlier input's register](asm-vfp-input-scratch-clobbers-earlier-input.md) (every level)
 - [TCC_IR_SAVE writes the typedef name of an anonymous enum inside a function-pointer (or array of them) declaration: the saved file does not load](tir-save-enum-typedef-in-function-pointer-type.md) (every level (-O0, -O1, -O2, -Os saves))
 - [TCC_IR_SAVE writes a const table of addresses as zero bytes: the IR file compiled back loads from address 0](tir-init-address-table-written-as-zero.md) (-O1 up (IR file round trip))
 - [-fsanitize=null: `&*p` with a null p (no access) traps at run time](ubsan-null-check-on-address-of-deref.md) (every level)
