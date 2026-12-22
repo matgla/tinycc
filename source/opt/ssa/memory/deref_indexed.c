@@ -130,9 +130,20 @@ static int di_redefined(TCCIRState *ir, int lo, int hi, int32_t vr)
 /* May the load read `o` at `at` instead of where it was read, at `from`? */
 static int di_holds(IRSSAOptCtx *ctx, IROperand o, int from, int at)
 {
+  int32_t vr = irop_has_vreg(o) ? irop_get_vreg(o) : -1;
+  /* An address-taken operand can also be written through a pointer (or by a
+   * call) between the two reads, with no instruction naming it as dest:
+   * `di_redefined` alone misses `*p = v` for `p == &i`.  Refuse if anything
+   * that can write memory runs in between.  A non-address-taken operand
+   * changes only by a direct definition, which di_redefined covers. */
+  if (vr >= 0 && tcc_ir_vreg_flag_addrtaken_get(ctx->ir, vr) &&
+      !ir_range_safe(ctx->ir, from, at,
+                     IR_HZ_CALL | IR_HZ_ASM | IR_HZ_MEM_WRITE | IR_HZ_CHAIN |
+                         IR_HZ_NONLOCAL | IR_HZ_DEST_LVAL | IR_HZ_DEST_STACKOFF))
+    return 0;
   if (di_single_def(ctx, o))
     return 1;
-  return !di_redefined(ctx->ir, from, at, irop_has_vreg(o) ? irop_get_vreg(o) : -1);
+  return !di_redefined(ctx->ir, from, at, vr);
 }
 
 static int di_valid_deref_op(IROperand deref)
