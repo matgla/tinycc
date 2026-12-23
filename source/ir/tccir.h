@@ -698,13 +698,16 @@ typedef struct IRLtSlot
 } IRLtSlot;
 
 /* A local struct whose values borrow (`struct T borrows(text)`): followed
- * by -Wlifetime by frame offset, its pointer members' words in pmask */
+ * by -Wlifetime by frame offset, its pointer members' words in pmask.  A
+ * view member of any other local struct is an entry of its own (member_of):
+ * what is stored there is borrowed like a pointer variable's value. */
 typedef struct IRLtSobj
 {
   int32_t off, size;
   int tok;
   uint8_t silent; /* declared in an inlined body */
   uint64_t pmask; /* bit w: the word at off + 4 * w holds a pointer */
+  int32_t member_of, member_size; /* a member's entry: its whole object (size 0: not one) */
 } IRLtSobj;
 
 #define LT_MEMBER_OWNED 1  /* IRLtMember.owned: owns its target */

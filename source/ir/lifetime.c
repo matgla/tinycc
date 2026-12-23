@@ -432,6 +432,7 @@ void tcc_ir_lt_inline_sresult(TCCIRState *ir, int loc, Sym *ftype, Sym *callee)
     ir->lt_sobjs = lt_grow(ir->lt_sobjs, ir->lt_nb_sobjs, sizeof(IRLtSobj));
     IRLtSobj *o = &ir->lt_sobjs[ir->lt_nb_sobjs++];
     o->off = loc, o->size = size, o->tok = 0, o->pmask = mask, o->silent = 1;
+    o->member_of = o->member_size = 0;
   }
   ir->lt_sres = lt_grow(ir->lt_sres, ir->lt_nb_sres, 7 * sizeof(int32_t));
   r = &ir->lt_sres[7 * ir->lt_nb_sres++];
@@ -1370,6 +1371,36 @@ static void lt_sobj_pmask(CType *t, int off, uint64_t *mask, int depth)
   }
 }
 
+/* an entry per view pointer member of the local struct at ADDR, named
+   `v.member`; kept below the cap, which borrowing structs need too */
+static void lt_member_views(TCCIRState *ir, int addr, int size, CType *t, int off, const char *name, int depth)
+{
+  if (depth > 3 || !t->ref || (t->t & (VT_BTYPE | VT_ARRAY)) != VT_STRUCT)
+    return;
+  for (Sym *f = sym_first(t->ref); f; f = f->next)
+  {
+    char sub[40];
+    int q = type_yasc(&f->type);
+    if (f->type.t & VT_BITFIELD)
+      continue;
+    snprintf(sub, sizeof sub, "%s.%s", name, get_tok_str(f->v & ~SYM_FIELD, NULL));
+    if ((f->type.t & VT_BTYPE) == VT_STRUCT)
+      lt_member_views(ir, addr, size, &f->type, off + f->c, sub, depth + 1);
+    else if ((f->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && !(q & (YASC_OWNED | YASC_UNCHECKED)) &&
+             (f->type.ref->type.t & VT_BTYPE) != VT_FUNC && ir->lt_nb_sobjs < 24)
+    {
+      IRLtSobj *o;
+      ir->lt_sobjs = lt_grow(ir->lt_sobjs, ir->lt_nb_sobjs, sizeof(IRLtSobj));
+      o = &ir->lt_sobjs[ir->lt_nb_sobjs++];
+      memset(o, 0, sizeof *o);
+      o->off = addr + off + f->c, o->size = PTR_SIZE, o->pmask = 1;
+      o->tok = tok_alloc_const(sub);
+      o->silent = tcc_state->in_inline_expansion != 0;
+      o->member_of = addr, o->member_size = size;
+    }
+  }
+}
+
 void tcc_ir_lt_note_slot(TCCIRState *ir, int addr, CType *type, int tok, int obj_dealloc)
 {
   int al, size = type_size(type, &al);
@@ -1387,8 +1418,11 @@ void tcc_ir_lt_note_slot(TCCIRState *ir, int addr, CType *type, int tok, int obj
       o = &ir->lt_sobjs[ir->lt_nb_sobjs++];
       o->off = addr, o->size = size, o->tok = tok, o->pmask = mask;
       o->silent = tcc_state->in_inline_expansion != 0;
+      o->member_of = o->member_size = 0;
     }
   }
+  if (!yasc_borrowing_struct(type) && !obj_dealloc)
+    lt_member_views(ir, addr, size, type, 0, get_tok_str(tok, NULL), 0);
   if (obj_dealloc && (type->t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT && ir->lt_nb_slots < 64)
   {
     /* `regex_t owned(regfree) re`: the whole object is one owned item */
@@ -3838,6 +3872,7 @@ static void lt_sobj_prepare(LtCtx *c)
         ir->lt_sobjs = lt_grow(ir->lt_sobjs, ir->lt_nb_sobjs, sizeof(IRLtSobj));
         o = &ir->lt_sobjs[ir->lt_nb_sobjs++];
         o->off = base, o->size = call->ssize, o->tok = 0, o->pmask = call->spmask, o->silent = 1;
+        o->member_of = o->member_size = 0;
       }
       (void)w;
     }
@@ -3869,19 +3904,30 @@ static void lt_sobj_prepare(LtCtx *c)
       if (n == 1 && once && (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_ASSIGN) &&
           (a = lt_so_mem(c, ops[1])) != LT_NOADDR && (k = lt_so_at(c, a, &w)) >= 0)
         c->so_tld[dpos] = k;
-      if ((a = lt_so_addr(c, q, ops[n], n == 1)) == LT_NOADDR || (k = lt_so_at(c, a, &w)) < 0)
+      if ((a = lt_so_addr(c, q, ops[n], n == 1)) == LT_NOADDR)
         continue;
       /* an object's address: into a temp (a copy, plus a constant), or an
          argument -- anything else and the object is not followed */
       if (n == 1 && once && (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA))
+      {
         c->so_tfa[dpos] = a;
-      else if (n == 1 && once && (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && irop_is_immediate(ops[2]) &&
-               !ops[2].is_lval)
+        continue;
+      }
+      if (n == 1 && once && (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && irop_is_immediate(ops[2]) &&
+          !ops[2].is_lval)
       {
         int64_t dlt = irop_get_imm64_ex(ir, ops[2]);
         c->so_tfa[dpos] = a + (int32_t)(q->op == TCCIR_OP_ADD ? dlt : -dlt);
+        continue;
       }
-      else if (n == 1 && q->op == TCCIR_OP_FUNCPARAMVAL)
+      /* a member's object's address going anywhere else: the member may be
+         written through it */
+      for (k = 0; k < c->nsobj; k++)
+        if (a >= ir->lt_sobjs[k].member_of && a < ir->lt_sobjs[k].member_of + ir->lt_sobjs[k].member_size)
+          c->so_untracked[k] = 1;
+      if ((k = lt_so_at(c, a, &w)) < 0)
+        continue;
+      if (n == 1 && q->op == TCCIR_OP_FUNCPARAMVAL)
       {
         int64_t enc = irop_get_imm64_ex(ir, ops[2]);
         int call_id = TCCIR_DECODE_CALL_ID(enc);
