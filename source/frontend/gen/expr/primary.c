@@ -1450,7 +1450,9 @@ tok_next:
     }
     else
     {
-      va_size = type_size(&type, &va_align);
+      int decl_align;
+      va_size = type_size(&type, &decl_align);
+      va_align = decl_align;
       /* Use AAPCS natural alignment for va_arg — only the alignment
        * coming from fundamental member types counts for double-word
        * alignment, not __attribute__((aligned)) on the struct.  Cap at 8:
@@ -1460,6 +1462,9 @@ tok_next:
        * only be rounded to 8.  Rounding to the type's full alignment
        * (_Alignas(256) struct) would skip bytes the caller never reserved. */
       va_align = compute_aapcs_natural_alignment(&type);
+      /* a struct the caller placed with the smaller of the two (#pragma pack, packed): params.c, callsite */
+      if ((type.t & VT_BTYPE) == VT_STRUCT && decl_align < va_align)
+        va_align = decl_align;
       if (va_align > 8)
         va_align = 8;
     }

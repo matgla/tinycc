@@ -125,7 +125,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [and64_narrow turns a volatile 64-bit read into a 32-bit ldr](and64-narrow-shrinks-volatile-64bit-load.md) (-O1 up)
 - [x86_64-tcc does not link when built at -O0: fp2.c calls the PTR_SIZE==4-only lbuild](x86-64-build-at-o0-references-arm-only-lbuild.md) (build)
 - [lifetime.c: gcc -Og warns 'addr' may be used uninitialized, an -Og -Werror build stops](lifetime-c-maybe-uninitialized-addr-at-og.md) (build)
-- [va_arg aligns a pack(4) / aligned(4)-member struct with a long long to 8; the caller passes it 4-aligned](va-arg-struct-alignment-differs-from-caller.md) (every level)
 - [-mfloat-abi=hard: a call through a pointer to a variadic function passes doubles in d0/d1](hardfloat-indirect-variadic-call-uses-vfp.md) (every level (-mfloat-abi=hard only))
 - [A stack-passed struct or `_Complex` parameter captured by a nested function is only partly copied into its frame home](nested-captured-stack-composite-param-partly-copied.md) (every level)
 - [`+`/`-` on `long double _Complex` (or `double _Complex` with a `long double`) gives a `double _Complex` result](complex-add-result-drops-long-double-type.md) (every level)
