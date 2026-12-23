@@ -2040,7 +2040,8 @@ static void unary_funcall_body(void)
    * `import string: strlen;` calls strlen as much as `#include` of a C
    * header does. */
   int call_name_tok = 0;
-  if (call_func_sym && call_func_sym->v >= TOK_IDENT)
+  /* a direct call of a function: a pointer variable or parameter that happens to be called `sqrt` is no library call */
+  if (call_func_sym && call_func_sym->v >= TOK_IDENT && (call_func_sym->type.t & VT_BTYPE) == VT_FUNC)
   {
     call_name_tok = yasc_ns_plain_tok(call_func_sym->v);
     if (!call_name_tok)

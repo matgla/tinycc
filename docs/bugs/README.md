@@ -429,7 +429,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [a captured array in a nested function is already a pointer: `sizeof(a)` is 4, `&a` is refused](nested-captured-array-decays-early.md) (-O0, -O1 (sizeof); every level (`&a` refused))
 - [`__builtin_types_compatible_p(const int3, int3)` is 0](types-compatible-p-array-element-qualifiers.md) (every level)
 - [`_Generic(e, enum E: 1)` and an unnamed `enum E : 5;` bit-field are refused](enum-tag-before-colon-taken-for-underlying-type.md) (every level)
-- [A call through a function pointer variable or parameter named like a library function (`printf`, `sqrt`, `strlen`, `fputs`) is rewritten as that function](fnptr-named-like-libc-rewritten.md) (every level (printf family: -O1 up))
 - [A folded math builtin or a constant-evaluated inline call drops the side effects of its arguments (`sqrt((n++, 4.0))`)](folded-call-drops-argument-side-effects.md) (every level (inline functions: -O1 up))
 - [`-freverse-funcargs` loses the imaginary part of a constant `_Complex double` argument](reverse-funcargs-complex-const-arg.md) (every level, with -freverse-funcargs)
 - [The linear scan evicts the owner of a return-shared register, and a later temporary overwrites the returned value](ret-share-owner-evicted.md) (-O1 up)
