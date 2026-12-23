@@ -3173,6 +3173,8 @@ TAGGED_TEST_FILES = [
     "../tests2/96_nodata_wanted.c",
     # cast to union from a type no member has is an error, as in gcc
     "bug_union_cast_member_type_errors.c",
+    # long double int / long int double / _BitInt(N) short: too many basic types
+    "bug_long_double_int_rejected.c",
     # initializing a struct member's flexible array through a union is rejected
     "bug_union_fam_init_shared_struct_type_errors.c",
     # `o.v` on an int: an error, not SIGSEGV (member-access-on-non-struct-segfault.md)

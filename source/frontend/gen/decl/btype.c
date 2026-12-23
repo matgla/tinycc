@@ -315,6 +315,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
         tcc_error("too many basic types");
       u = bitint_type(nb, t & VT_UNSIGNED) & (VT_BTYPE | VT_LONG);
       bt = u;
+      st = VT_INT; /* the width is the whole size: `_BitInt(32) short` is an error */
       /* the width is recorded here; the container is chosen at the_end, where
          the signedness is final: `unsigned` may come after the width */
       t = (t & ~(VT_BTYPE | VT_LONG)) | bitint_type(nb, t & VT_UNSIGNED);
@@ -349,6 +350,9 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
     case TOK_DOUBLE:
       if ((t & (VT_BTYPE | VT_LONG)) == VT_LONG)
       {
+        if (bt != -1) /* `long int double`, `int long double` */
+          tcc_error("too many basic types");
+        bt = VT_DOUBLE; /* `long double int` then fails the check on `int` */
         t = (t & ~(VT_BTYPE | VT_LONG)) | VT_LDOUBLE;
       }
       else

@@ -1,0 +1,14 @@
+[BAD1]
+bug_long_double_int_rejected.c:16: error: too many basic types
+
+[BAD2]
+bug_long_double_int_rejected.c:18: error: too many basic types
+
+[BAD3]
+bug_long_double_int_rejected.c:20: error: too many basic types
+
+[BAD4]
+bug_long_double_int_rejected.c:22: error: too many basic types
+
+[OK]
+1 2 3 4 5 6 7 8

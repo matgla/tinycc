@@ -472,7 +472,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`packed` on a typedef, ignored by GCC, packs every member declared with it](typedef-packed-attribute-packs-members.md) (every level)
 - [A VLA with an empty initializer `= {}` is refused](vla-empty-initializer-rejected.md) (every level)
 - [yasc: a variable named `inout` cannot start a statement or follow `(`](yasc-inout-name-read-as-qualifier.md) (every level)
-- [`long double int`, `long int double`, `_BitInt(32) short` are accepted without a diagnostic](long-double-int-accepted.md) (every level)
 - [A label in a statement expression of an initializer parsed twice (template probe, size pass) gives "duplicate label"](initializer-statement-expr-label-duplicate.md) (every level)
 - [Universal character names in identifiers are rejected (`stray \`)](pp-ucn-in-identifier-rejected.md) (every level)
 
