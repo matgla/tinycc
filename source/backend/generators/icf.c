@@ -233,6 +233,11 @@ static int icf_address_may_be_taken(TCCState *s1, Sym *sym)
  * `return g;` differ only in the addend on their section's symbol. */
 static int icf_reloc_skips_bytes(int type)
 {
+  /* Conditional/wide Thumb branches carry condition/link bits inside the
+   * relocated word, so comparing raw bytes distinguishes beq vs bne and
+   * b.w vs bl. */
+  if (type == R_ARM_THM_JUMP19 || type == R_ARM_THM_PC22)
+    return 0;
   return icf_reloc_is_call(type);
 }
 
@@ -419,6 +424,17 @@ int tcc_icf_try_fold(TCCState *s1, Sym *sym, Section *sec, addr_t start, addr_t 
   ElfSym *esym = elfsym(sym);
   if (!esym || esym->st_shndx != sec->sh_num)
     return 0;
+  /* Another symbol at the same address is an alias whose address may be
+   * observed independently of this static function. */
+  if (s1->symtab && s1->symtab->data)
+  {
+    int ns = (int)(s1->symtab->data_offset / sizeof(ElfW(Sym)));
+    const ElfW(Sym) *syms = (const ElfW(Sym) *)s1->symtab->data;
+    for (int i = 1; i < ns; i++)
+      if (i != sym->c && syms[i].st_shndx == esym->st_shndx &&
+          syms[i].st_value == esym->st_value)
+        return 0;
+  }
 
   const ElfW_Rel *rel = NULL;
   int nrel = 0;

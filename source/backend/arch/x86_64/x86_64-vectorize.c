@@ -2509,6 +2509,12 @@ int tcc_ir_opt_x86_vectorize(TCCIRState *ir)
 
     /* [scalars] r = __tcc_vloop#idx(i, bound, ...); [acc OP= (int)r;
      * r >>= 32;] i = r; [CMP i,bound; JUMPIF exit if >=S] -- before the loop */
+    IROperand old_iv = irop_make_none();
+    if (exit_to >= 0)
+    {
+      old_iv = irop_make_vreg(vz_new_temp(ir, ivo.btype), ivo.btype);
+      nq[n++] = vz_quad(ir, TCCIR_OP_ASSIGN, old_iv, ivo, irop_make_none());
+    }
     const int call_id = ir->next_call_id++;
     for (int a = 0; a < z->nargs; a++)
     {
@@ -2580,9 +2586,16 @@ int tcc_ir_opt_x86_vectorize(TCCIRState *ir)
       nq[n++] = vz_quad(ir, TCCIR_OP_ASSIGN, z->iv_dest, r, irop_make_none());
     if (exit_to >= 0)
     {
+      /* A bottom-tested (do-while) loop must run its body at least once even
+       * when i >= bound on entry.  Only take the early exit if the vector call
+       * actually advanced the induction variable. */
+      nq[n++] = vz_quad(ir, TCCIR_OP_CMP, irop_make_none(), ivo, old_iv);
+      nq[n++] = vz_quad(ir, TCCIR_OP_JUMPIF, irop_make_imm32(-1, h, IROP_BTYPE_INT32),
+                        irop_make_imm32(-1, TOK_EQ, IROP_BTYPE_INT32), irop_make_none());
       nq[n++] = vz_quad(ir, TCCIR_OP_CMP, irop_make_none(), ivo, bound);
       nq[n++] = vz_quad(ir, TCCIR_OP_JUMPIF, irop_make_imm32(-1, exit_to, IROP_BTYPE_INT32),
                         irop_make_imm32(-1, TOK_GE, IROP_BTYPE_INT32), irop_make_none());
+      ir->compact_instructions[h].is_jump_target = 1;
       ir->compact_instructions[exit_to].is_jump_target = 1;
     }
     tcc_ir_insert_instructions_before(ir, h, nq, n);

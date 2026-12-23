@@ -263,6 +263,25 @@ int tcc_ir_opt_lea_fold(TCCIRState *ir)
       continue;
     if (TCCIR_DECODE_VREG_TYPE(lea_vr) != TCCIR_VREG_TYPE_TEMP)
       continue;
+    /* A second definition of lea_vr anywhere in the function (e.g. the other
+     * arm of a ternary meeting at a join label) would be dropped if this
+     * LEA were folded directly into the use. */
+    {
+      int def_cnt = 0;
+      LfCursor dcur;
+      lf_cursor_init(&dcur, &occ, lea_vr, -1, n);
+      for (int k = lf_cursor_next(&dcur); k >= 0 && def_cnt < 2; k = lf_cursor_next(&dcur))
+      {
+        IRQuadCompact *dq = &ir->compact_instructions[k];
+        if (dq->op == TCCIR_OP_NOP || !irop_config[dq->op].has_dest)
+          continue;
+        IROperand dd = tcc_ir_op_get_dest(ir, dq);
+        if (irop_dest_defines_vreg(dd) && irop_get_vreg(dd) == lea_vr)
+          def_cnt++;
+      }
+      if (def_cnt != 1)
+        continue;
+    }
     /* ir_opt_du_uses records STORE's dest slot as a definition, not a use, so
      * it undercounts real uses of T (a STORE derefs through T) and once folded
      * `LEA T; *T read; *T write` into a dangling `*T write`. Count uses by an

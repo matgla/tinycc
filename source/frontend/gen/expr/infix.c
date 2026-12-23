@@ -406,9 +406,15 @@ int fe_span_same(const FeSpan *a, const FeSpan *b)
 static void check_same_operands(int op, const OperandStart *ls, const OperandStart *le, const OperandStart *rs)
 {
   OperandStart re;
+  FeSpan l, r;
   operand_start(&re);
-  if (re.effects != ls->effects || le->n - ls->n != re.n - rs->n || le->n == ls->n ||
-      tokfp_span(ls, le) != tokfp_span(rs, &re))
+  if (re.effects != ls->effects)
+    return;
+  l.h = tokfp_span(ls, le);
+  l.n = le->n - ls->n;
+  r.h = tokfp_span(rs, &re);
+  r.n = re.n - rs->n;
+  if (!fe_span_same(&l, &r))
     return;
   fe_check_same_operands(op);
 }

@@ -1433,7 +1433,9 @@ static int lcse_join_filter_globals(IRSSAOptCtx *ctx, int b, GLoadState *st)
       return 0; /* unreachable from the dominator side: give up */
     for (int pi = 0; pi < rb->num_preds; pi++) {
       int p = rb->preds[pi];
-      if (p == idom || p == b)
+      if (p == b)
+        return 0; /* irreducible loop re-enters join block b */
+      if (p == idom)
         continue;
       int seen = 0;
       for (int k = 0; k < nr; k++)

@@ -121,7 +121,7 @@ void tcc_ir_analyze_pure_via_sret(TCCIRState *ir, Sym *func_sym)
           continue;
         }
         int32_t src_vr = irop_get_vreg(src);
-        if (src_vr >= 0 && SRET_TEST(src_vr))
+        if (!src.is_lval && src_vr >= 0 && SRET_TEST(src_vr))
         {
           SRET_MARK(dest_vr);
           changes++;

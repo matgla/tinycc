@@ -120,6 +120,20 @@ static int tcc_ir_opt_global_sl_fwd__timed(TCCIRState *ir)
       if (tg >= 0 && tg < n)
         actual_targets[tg / 8] |= (1 << (tg % 8));
     }
+    else if (jq->op == TCCIR_OP_SWITCH_TABLE)
+    {
+      int tid = (int)tcc_ir_op_src2_imm(ir, jq);
+      if (tid >= 0 && tid < ir->num_switch_tables)
+      {
+        TCCIRSwitchTable *tbl = &ir->switch_tables[tid];
+        for (int s = -1; s < tbl->num_entries; s++)
+        {
+          int tg = s < 0 ? tbl->default_target : tbl->targets[s];
+          if (tg >= 0 && tg < n)
+            actual_targets[tg / 8] |= (1 << (tg % 8));
+        }
+      }
+    }
   }
 
   for (int i = 0; i < n; i++)

@@ -897,16 +897,26 @@ static void fe_conv_type_str(char *buf, int size, int t)
     snprintf(buf + strlen(buf), size - strlen(buf), ":%d", BIT_SIZE(t));
 }
 
+static int fe_conv_is_float(int bt)
+{
+  return is_float(bt) || bt == VT_HALF || bt == VT_BF16;
+}
+
 static int fe_float_const(const SValue *sv)
 {
   int bt = sv->type.t & VT_BTYPE;
-  return (sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && (bt == VT_FLOAT || bt == VT_DOUBLE) &&
+  return (sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && fe_conv_is_float(bt) &&
          !(sv->type.t & (VT_COMPLEX | VT_VECTOR));
 }
 
 static double fe_float_value(const SValue *sv)
 {
-  return (sv->type.t & VT_BTYPE) == VT_FLOAT ? sv->c.f : sv->c.d;
+  int bt = sv->type.t & VT_BTYPE;
+  if (bt == VT_HALF)
+    return (double)tcc_half_bits_to_float((uint16_t)sv->c.i);
+  if (bt == VT_BF16)
+    return (double)tcc_bf16_bits_to_float((uint16_t)sv->c.i);
+  return bt == VT_FLOAT ? sv->c.f : sv->c.d;
 }
 
 /* the value bits of an integer type a float mantissa must hold */
@@ -917,6 +927,10 @@ static int fe_value_bits(int t)
 
 static int fe_mantissa_bits(int bt)
 {
+  if (bt == VT_HALF)
+    return 11;
+  if (bt == VT_BF16)
+    return 8;
   return bt == VT_FLOAT ? 24 : 53;
 }
 
@@ -944,7 +958,7 @@ static void fe_check_conversion(CType *dt, const SValue *sv)
   int dtt = dt->t, stt = sv->type.t, dbt = dtt & VT_BTYPE, sbt = stt & VT_BTYPE;
   int dint = is_integer_btype(dbt) && dbt != VT_BOOL, sint = is_integer_btype(sbt);
   char ds[64], ss[64], where[128];
-  if (((dtt | stt) & (VT_COMPLEX | VT_VECTOR)) || (!dint && !is_float(dbt)) || (!sint && !is_float(sbt)))
+  if (((dtt | stt) & (VT_COMPLEX | VT_VECTOR)) || (!dint && !fe_conv_is_float(dbt)) || (!sint && !fe_conv_is_float(sbt)))
     return;
   fe_conv_type_str(ds, sizeof ds, dtt);
   fe_conv_type_str(ss, sizeof ss, stt);
@@ -987,24 +1001,57 @@ static void fe_check_conversion(CType *dt, const SValue *sv)
   }
   if (!s1->warn_conversion && !s1->warn_sign_conversion)
     return;
-  if (fe_float_const(sv) || (fe_int_const(sv) && is_float(dbt)))
+  if (fe_float_const(sv) || (fe_int_const(sv) && fe_conv_is_float(dbt)))
   {
     /* a constant: only when the value changes */
-    int big;
-    double v = fe_float_const(sv) ? fe_float_value(sv) : (double)fe_const_value(sv, &big);
-    if (fe_int_const(sv) && big)
-      v = (double)(uint64_t)fe_const_value(sv, &big);
+    int big = 0;
+    int is_ic = fe_int_const(sv);
+    int64_t iv = is_ic ? fe_const_value(sv, &big) : 0;
+    double v = fe_float_const(sv) ? fe_float_value(sv) : (big ? (double)(uint64_t)iv : (double)iv);
     if (dint)
     {
       int n = fe_int_bits(dtt), du = fe_int_unsigned(dtt);
-      double lo = du ? 0.0 : -ldexp(1.0, n - 1), hi = ldexp(1.0, n - du);
-      if (v != (double)(int64_t)v || v < lo || v >= hi)
-        FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' changes value from '%.17g' to '%lld'", ss, ds,
-                         v, (long long)(v < lo || v >= hi ? 0 : (int64_t)v));
+      double lo = du ? 0.0 : -ldexp(1.0, n - 1), hi = ldexp(1.0, n - !du);
+      int oor = (v != v) || v < lo || v >= hi;
+      int frac = !oor && (du && n == 64 ? v != (double)(uint64_t)v : v != (double)(int64_t)v);
+      if (oor || frac)
+      {
+        if (du)
+          FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' changes value from '%.17g' to '%llu'", ss, ds,
+                       v, (unsigned long long)(oor ? 0 : (uint64_t)v));
+        else
+          FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' changes value from '%.17g' to '%lld'", ss, ds,
+                       v, (long long)(oor ? 0 : (int64_t)v));
+      }
+    }
+    else if (is_ic && (dbt == VT_FLOAT || dbt == VT_DOUBLE || dbt == VT_LDOUBLE))
+    {
+      double fv = dbt == VT_FLOAT ? (double)(float)v : v;
+      int lost = 0;
+      if (big)
+      {
+        if (fv >= ldexp(1.0, 64) || fv < 0.0 || (uint64_t)fv != (uint64_t)iv)
+          lost = 1;
+      }
+      else
+      {
+        if (fv >= ldexp(1.0, 63) || fv < -ldexp(1.0, 63) || (int64_t)fv != iv)
+          lost = 1;
+      }
+      if (lost)
+        FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' changes value from '%s' to '%.17g'", ss, ds,
+                     big ? "integer" : "integer", fv);
     }
     else if (dbt == VT_FLOAT && v == v && (float)v != v) /* a NaN stays a NaN */
       FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' changes value from '%.17g' to '%.9g'", ss, ds, v,
                        (double)(float)v);
+    else if ((dbt == VT_HALF || dbt == VT_BF16) && v == v)
+    {
+      double rv = dbt == VT_HALF ? (double)tcc_half_bits_to_float(tcc_float_to_half_bits((float)v))
+                                 : (double)tcc_bf16_bits_to_float(tcc_float_to_bf16_bits((float)v));
+      if (rv != v)
+        FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' changes value from '%.17g' to '%.9g'", ss, ds, v, rv);
+    }
     return;
   }
   if (fe_int_const(sv))
@@ -1036,11 +1083,11 @@ static void fe_check_conversion(CType *dt, const SValue *sv)
   }
   if (!s1->warn_conversion)
     return;
-  if (is_float(sbt) && dint)
+  if (fe_conv_is_float(sbt) && dint)
     FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' may change value", ss, ds);
-  else if (sint && is_float(dbt) && fe_value_bits(stt) > fe_mantissa_bits(dbt))
+  else if (sint && fe_conv_is_float(dbt) && fe_value_bits(stt) > fe_mantissa_bits(dbt))
     FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' may change value", ss, ds);
-  else if (is_float(sbt) && sbt != VT_FLOAT && dbt == VT_FLOAT) /* double (and long double, also 8 bytes here) to float */
+  else if (fe_conv_is_float(sbt) && fe_conv_is_float(dbt) && fe_mantissa_bits(sbt) > fe_mantissa_bits(dbt))
     FE_CONV_WARN(warn_conversion, "conversion from '%s' to '%s' may change value", ss, ds);
 }
 

@@ -551,7 +551,10 @@ tok_next:
      * width of the formula follows the prototype, not the argument. */
     get_builtin_abs_param_type(TOK_builtin_abs, &param_type);
     gen_assign_cast(&param_type);
-    /* vtop now holds the argument x */
+    /* vtop now holds the argument x; load an lvalue once before vdup()
+     * so a volatile object is not read twice. */
+    if (vtop->r & VT_LVAL)
+      gv(RC_INT);
     /* Generate: sign = x >> 31 */
     vdup();          /* Stack: x x */
     vpushi(31);      /* Stack: x x 31 */

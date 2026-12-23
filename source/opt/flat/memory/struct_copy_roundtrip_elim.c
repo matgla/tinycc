@@ -329,10 +329,13 @@ int tcc_ir_opt_struct_copy_roundtrip_elim(TCCIRState *ir)
         i2 = k;
         break;
       }
-      /* Any memory write between the two copies invalidates the "A unchanged"
-       * premise. */
+      /* Any memory write or second-entry op between the two copies invalidates
+       * the "A unchanged" premise. */
       if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
-          q->op == TCCIR_OP_STORE_POSTINC)
+          q->op == TCCIR_OP_STORE_POSTINC || q->op == TCCIR_OP_INLINE_ASM ||
+          q->op == TCCIR_OP_ASM_OUTPUT || q->op == TCCIR_OP_SETJMP ||
+          q->op == TCCIR_OP_NL_SETJMP || q->op == TCCIR_OP_BLOCK_COPY ||
+          q->op == TCCIR_OP_BUILTIN_APPLY || q->op == TCCIR_OP_VLA_ALLOC)
       {
         ok = 0;
         break;

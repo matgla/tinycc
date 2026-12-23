@@ -338,6 +338,8 @@ static int pu_invariant(TCCIRState *ir, const PuLoop *L, IROperand o)
   int32_t vr = irop_get_vreg(o);
   int last;
   return vr >= 0 && irop_is_vreg_value(o) && !o.is_complex && !tcc_ir_operand_names_volatile_var(ir, o) &&
+         !ir_opt_vreg_address_taken_between(ir, vr, L->start, L->end) &&
+         !tcc_ir_vreg_flag_addrtaken_get(ir, vr) &&
          pu_defs_in(ir, vr, L->start, L->end, &last) == 0;
 }
 
@@ -520,6 +522,13 @@ static int pu_has_guard(TCCIRState *ir, const PuLoop *L)
         (int)tcc_ir_op_dest_imm(ir, q) == L->start)
       return 0;
   }
+  for (int t = 0; t < ir->num_switch_tables; t++)
+  {
+    const TCCIRSwitchTable *tbl = &ir->switch_tables[t];
+    for (int j = -1; j < tbl->num_entries; j++)
+      if ((j < 0 ? tbl->default_target : tbl->targets[j]) == L->start)
+        return 0;
+  }
   return 1;
 }
 
@@ -620,6 +629,12 @@ static int pu_match(TCCIRState *ir, IRCFG *cfg, int header_b, LcsSpan *sp, PuLoo
   IROperand cb = cq->op == TCCIR_OP_TEST_ZERO ? pu_imm(0, bt) : tcc_ir_op_get_src2(ir, cq);
   if (!pu_int_btype_ok(bt) || (!irop_is_immediate(cb) && irop_get_btype(cb) != bt))
     return 0;
+  if (irop_is_immediate(cb))
+  {
+    int64_t cv = irop_get_imm64_ex(ir, cb);
+    if (cv != (int32_t)cv)
+      return 0;
+  }
   for (int i = L->body_lo; i <= L->body_hi && L->nbiv < PU_MAX_BIV; i++)
   {
     if (ir->compact_instructions[i].op == TCCIR_OP_NOP || pu_ctl_insn(L, i))
@@ -689,6 +704,16 @@ static int pu_init_const(TCCIRState *ir, const PuLoop *L, int64_t *val)
     int t = (int)tcc_ir_op_dest_imm(ir, q);
     if (t > init && t <= L->start)
       return 0;
+  }
+  for (int t = 0; t < ir->num_switch_tables; t++)
+  {
+    const TCCIRSwitchTable *tbl = &ir->switch_tables[t];
+    for (int j = -1; j < tbl->num_entries; j++)
+    {
+      int tg = j < 0 ? tbl->default_target : tbl->targets[j];
+      if (tg > init && tg <= L->start)
+        return 0;
+    }
   }
   *val = tcc_ir_op_src1_imm(ir, &ir->compact_instructions[init]);
   return 1;

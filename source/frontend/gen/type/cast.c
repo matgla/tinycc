@@ -612,7 +612,8 @@ void gen_cast(CType *type)
    * This includes different integer widths: the generic scalar machinery
    * would otherwise treat a complex pair as one scalar or pass the source
    * data as a pointer. */
-  if (((vtop->type.t | type->t) & VT_COMPLEX) &&
+  if ((type->t & VT_BTYPE) != VT_VOID &&
+      ((vtop->type.t | type->t) & VT_COMPLEX) &&
       (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST &&
       (!((vtop->type.t & VT_COMPLEX) && (type->t & VT_COMPLEX)) || sbt != dbt))
   {
@@ -713,10 +714,7 @@ again:
       /* `(void)*p` on volatile storage is a mandated read, and this cast is
        * where the type that says so disappears — so perform the load here,
        * before the operand becomes an untyped discard. */
-      if ((vtop->r & VT_LVAL) && !nocode_wanted && sbt_bt != VT_STRUCT &&
-          ((vtop->type.t & VT_VOLATILE) || vtop->volatile_access ||
-           (vtop->sym && (vtop->sym->type.t & VT_VOLATILE))))
-        gv(RC_TYPE(vtop->type.t));
+      gv_discarded_volatile();
       goto done;
     }
     if (sbt_bt == VT_VOID)

@@ -711,10 +711,10 @@ int __tcc_strcmp(const char *s1, const char *s2)
   p2++;
 
   /* Try word-at-a-time if both pointers share the same alignment */
-  if (((unsigned long)p1 & 3) == ((unsigned long)p2 & 3))
+  if (((unsigned long)p1 & (sizeof(unsigned long) - 1)) == ((unsigned long)p2 & (sizeof(unsigned long) - 1)))
   {
     /* Byte-compare to reach word alignment */
-    while ((unsigned long)p1 & 3)
+    while ((unsigned long)p1 & (sizeof(unsigned long) - 1))
     {
       if (*p1 != *p2 || *p1 == 0)
         return (int)*p1 - (int)*p2;
@@ -986,10 +986,10 @@ char *__tcc_strcpy(char *d, const char *s)
   char *r = d;
 
   /* Align both pointers if they share the same alignment offset */
-  if (((unsigned long)d & 3) == ((unsigned long)s & 3))
+  if (((unsigned long)d & (sizeof(unsigned long) - 1)) == ((unsigned long)s & (sizeof(unsigned long) - 1)))
   {
-    /* Copy up to 3 bytes to reach word alignment */
-    while ((unsigned long)d & 3)
+    /* Copy bytes to reach word alignment */
+    while ((unsigned long)d & (sizeof(unsigned long) - 1))
     {
       char c = *s;
       *d = c;

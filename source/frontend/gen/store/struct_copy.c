@@ -169,6 +169,8 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst,
 
   if (size <= 0 || size > (int)sizeof(cut))
     return; /* caller gates size <= 16; defensive against overflow */
+  int stype_align = 4;
+  type_size(stype, &stype_align);
   memset(cut, 0, sizeof(cut));
   for (f = sym_first(stype->ref); f; f = f->next)
   {
@@ -225,7 +227,7 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst,
       s.volatile_access = src->volatile_access;
       /* The unit-chunk type hides the packed container the side lives in;
        * same sticky-mark rule as small_copy_lval. */
-      s.underaligned = src->underaligned || (p & 3);
+      s.underaligned = src->underaligned || stype_align < 4 || (p & 3);
 
       svalue_init(&tmp);
       tmp.type = ct;
@@ -240,7 +242,7 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst,
       d.sym = dst->sym;
       d.c.i = dst->c.i + p;
       d.volatile_access = dst->volatile_access;
-      d.underaligned = dst->underaligned || (p & 3);
+      d.underaligned = dst->underaligned || stype_align < 4 || (p & 3);
       tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp, NULL, &d);
     }
     p += w;

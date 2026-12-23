@@ -504,7 +504,10 @@ void sso_store_reversed(void)
   type.t &= ~(VT_CONSTANT | VT_VOLATILE);
   gen_cast(&type);
   gv(RC_TYPE(type.t)); /* evaluated once: both stored and the result */
-  vdup();
+  if (is_float(type.t))
+    gv_dup();
+  else
+    vdup();
   vrott(3); /* value dst value */
   if (is_float(type.t))
     sso_reinterpret(&utype);

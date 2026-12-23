@@ -117,6 +117,17 @@ int tcc_ir_opt_shl32_or_chain(TCCIRState *ir)
         continue;
       if (tcc_ir_op_dest_btype(ir, shl_q) != IROP_BTYPE_INT64)
         continue;
+      if (keep_cand.is_lval)
+        continue;
+      if (tcc_ir_instr_access_is_volatile(ir, shl_q))
+        continue;
+      if (irop_has_vreg(keep_cand))
+      {
+        int32_t kvr = irop_get_vreg(keep_cand);
+        int kty = TCCIR_DECODE_VREG_TYPE(kvr);
+        if (kty == TCCIR_VREG_TYPE_VAR || kty == TCCIR_VREG_TYPE_PARAM)
+          continue;
+      }
       chosen = s;
       shl1_def = def;
       keep_op = keep_cand;

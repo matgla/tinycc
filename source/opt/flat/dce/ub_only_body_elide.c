@@ -257,8 +257,9 @@ int tcc_ir_opt_ub_only_body_elide(TCCIRState *ir)
         continue;
       if (TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_TEMP)
         continue;
-      /* dest with is_lval is an address, not a new TEMP value — skip. */
-      if (tcc_ir_op_dest_is_lval(ir, q))
+      /* dest with is_lval (or STORE-family base) is an address, not a new TEMP value — skip. */
+      if (tcc_ir_op_dest_is_lval(ir, q) ||
+          q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
         continue;
       int dpos = TCCIR_DECODE_VREG_POSITION(dvr);
       if (dpos < 0 || dpos >= UB_ELIDE_MAX_TEMPS)

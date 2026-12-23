@@ -266,9 +266,13 @@ static int arm_operand_addrtaken(TCCIRState *ir, IROperand op)
  * no storage an aliasing write could reach. */
 static int arm_operand_single_def(IRSSAOptCtx *ctx, IROperand op)
 {
+  if (irop_is_none(op))
+    return 1;
+  if (op.is_lval && !irop_is_local(op))
+    return 0;
   int32_t vr = irop_get_vreg(op);
   if (vr < 0)
-    return 1;
+    return !op.is_lval;
   if (arm_operand_addrtaken(ctx->ir, op))
     return 0;
   IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
@@ -506,7 +510,7 @@ int ssa_gen_arm_fuse_shl_add_to_load_indexed(IRSSAOptCtx *ctx, int instr_idx)
   if (load_op == TCCIR_OP_LOAD && !load_src.is_lval)
     return 0;
 
-  if (!arm_indexed_operands_hold(ctx, instr_idx, load_idx, shl_src1, base))
+  if (shl_src1.is_lval || !arm_indexed_operands_hold(ctx, instr_idx, load_idx, shl_src1, base))
     return 0;
 
   IROperand load_dest = tcc_ir_op_get_dest(ir, load_q);
@@ -558,7 +562,7 @@ int ssa_gen_arm_fuse_shl_add_to_store_indexed(IRSSAOptCtx *ctx, int instr_idx)
   if (irop_get_vreg(store_dest) != add_vr)
     return 0;
 
-  if (!arm_indexed_operands_hold(ctx, instr_idx, store_idx, shl_src1, base))
+  if (shl_src1.is_lval || !arm_indexed_operands_hold(ctx, instr_idx, store_idx, shl_src1, base))
     return 0;
 
   IROperand store_src = tcc_ir_op_get_src1(ir, store_q);

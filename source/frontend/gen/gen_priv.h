@@ -540,12 +540,18 @@ extern int objsize_ab_watch;
 #define OS_FOR_COND 2
 #define OS_FOR_STEP 3
 #define OS_FOR_BODY 4
-void objsize_for_begin(void);
+typedef struct AbOpHook
+{
+  SValue a, b;
+  int op, inc_vr;
+} AbOpHook;
+int objsize_for_begin(void);
 void objsize_for_phase(int phase);
 void objsize_for_end(void);
 void objsize_branch(void);
 void objsize_branch_stmt(int t);
-void objsize_ab_op(int op, int after);
+int objsize_ab_op_begin(AbOpHook *h, int op);
+void objsize_ab_op_end(const AbOpHook *h, int op);
 void objsize_ab_inc(const SValue *lv);
 void objsize_ab_store(SValue *dst, SValue *src);
 int objsize_ab_subscript_begin(AbSub *ix, int flex);

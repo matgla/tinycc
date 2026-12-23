@@ -1261,6 +1261,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       case TOK_ASMDIR_balign:
         n = 1;
         break;
+      case TOK_ASMDIR_align:
       case TOK_ASMDIR_p2align:
       case TOK_ASMDIR_skip:
       case TOK_ASMDIR_space:
@@ -1358,6 +1359,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       {
         if (nop_pad)
         {
+#if defined(TCC_TARGET_ARM_THUMB)
           int i = 0;
           if (size > 0 && (ind & 1))
             ptr[i++] = 0;  /* keep the nops halfword aligned */
@@ -1366,6 +1368,22 @@ static void asm_parse_directive(TCCState *s1, int global)
             ptr[i] = 0x00;
             ptr[i + 1] = 0xbf;
           }
+#elif defined(TCC_TARGET_X86_64)
+          memset(ptr, 0x90, size);
+#elif defined(TCC_TARGET_ARM)
+          int i = 0;
+          while (i + 3 < size)
+          {
+            ptr[i++] = 0x00;
+            ptr[i++] = 0x00;
+            ptr[i++] = 0xa0;
+            ptr[i++] = 0xe1;
+          }
+          if (i < size)
+            memset(ptr + i, 0, size - i);
+#else
+          memset(ptr, 0, size);
+#endif
         }
         else
           memset(ptr, v, size);

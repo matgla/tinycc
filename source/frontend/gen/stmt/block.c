@@ -1134,12 +1134,12 @@ again:
   }
   else if (t == TOK_FOR)
   {
-    int saved_line_num;
+    int saved_line_num, ab_for;
     new_scope(&o);
     o.kind = SCOPE_FOR;
 
     skip('(');
-    objsize_for_begin(); /* -Warray-bounds on the loop's last trip (objsize.c) */
+    ab_for = objsize_for_begin(); /* -Warray-bounds on the loop's last trip (objsize.c) */
     if (tok != ';')
     {
       /* c99 for-loop init decl? */
@@ -1156,20 +1156,20 @@ again:
     a = b = -1; /* Initialize break/continue chains with -1 sentinel */
     c = d = gind();
     const_init_forget_all();
-    if (objsize_ab_watch)
+    if (ab_for)
       objsize_for_phase(OS_FOR_COND);
     if (tok != ';')
     {
       objsize_loop_hdr++;
       gexpr();
       objsize_loop_hdr--;
-      if (objsize_ab_watch)
+      if (ab_for)
         objsize_for_phase(OS_FOR_STEP);
       check_cond_assign(line0);
       check_nonvoid_value();
       a = tcc_ir_codegen_test_gen(tcc_state->ir, 1, -1);
     }
-    else if (objsize_ab_watch)
+    else if (ab_for)
       objsize_for_phase(OS_FOR_STEP);
     skip(';');
     if (tok != ')')
@@ -1195,10 +1195,10 @@ again:
     /* Save line number before loop body for backward jump */
     saved_line_num = file->line_num;
     stmt_ft = FT_FALLS;
-    if (objsize_ab_watch)
+    if (ab_for)
       objsize_for_phase(OS_FOR_BODY);
     lblock(&a, &b);
-    if (objsize_ab_watch)
+    if (ab_for)
       objsize_for_end();
     dangling = stmt_dangling;
     /* Temporarily restore line number for backward jump instruction */

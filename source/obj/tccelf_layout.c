@@ -354,6 +354,7 @@ int ld_section_matches_output(TCCState *s1, const char *name, int os_idx)
  * -fdata-sections inputs). */
 static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *sec_cls, int nb_sections)
 {
+  int *os_idx = tcc_malloc(nb_sections * sizeof(int));
   int *pat = tcc_malloc(nb_sections * sizeof(int));
   unsigned char *by_name = tcc_mallocz(nb_sections);
   int i = 1;
@@ -368,6 +369,7 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
       {
         int sec = sec_order[a], p = -1;
         int os = ld_find_output_section_idx(s1, s1->sections[sec]->name, &p);
+        os_idx[sec] = os >= 0 ? os : 1 << 30;
         pat[sec] = os >= 0 ? p : 1 << 30; /* an orphan placed here goes last */
         by_name[sec] = os >= 0 && p >= 0 && p < s1->ld_script->output_sections[os].nb_patterns &&
                        s1->ld_script->output_sections[os].patterns[p].sort;
@@ -378,7 +380,9 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
         for (b = a; b > i; b--)
         {
           int u = sec_order[b - 1], before;
-          if (pat[v] != pat[u])
+          if (os_idx[v] != os_idx[u])
+            before = os_idx[v] < os_idx[u];
+          else if (pat[v] != pat[u])
             before = pat[v] < pat[u];
           else if (by_name[v] && strcmp(s1->sections[v]->name, s1->sections[u]->name) != 0)
             before = strcmp(s1->sections[v]->name, s1->sections[u]->name) < 0;
@@ -393,6 +397,7 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
     }
     i = j;
   }
+  tcc_free(os_idx);
   tcc_free(pat);
   tcc_free(by_name);
 }

@@ -1818,7 +1818,8 @@ static int sra_forward_const_vars(TCCIRState *ir, int first_sra_var)
       int32_t avr = irop_get_vreg(a);
       if (avr >= 0 && TCCIR_DECODE_VREG_TYPE(avr) == TCCIR_VREG_TYPE_VAR && TCCIR_DECODE_VREG_POSITION(avr) < nv)
         st[TCCIR_DECODE_VREG_POSITION(avr)] = 2;
-      continue;
+      if (q->op != TCCIR_OP_LEA)
+        continue;
     }
     if (!irop_config[q->op].has_dest)
       continue;

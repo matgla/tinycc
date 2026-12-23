@@ -287,8 +287,10 @@ int try_relayout_loop(TCCIRState *ir, IRLoop *loop)
       RJ("exit-inside-region");
   }
 
-  /* an IJUMP anywhere in the region has un-enumerable targets that cannot be
-   * remapped */
+  /* an IJUMP or asm goto label anywhere in the region has targets that
+   * relayout does not remap */
+  if (ir->func_has_asm_goto)
+    RJ("asm-goto");
   for (int i = region_start; i <= region_end; i++)
     if (ir->compact_instructions[i].op == TCCIR_OP_IJUMP)
       RJ("ijump");

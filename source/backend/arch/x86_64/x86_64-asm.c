@@ -1224,6 +1224,7 @@ static inline int constraint_priority(const char *str)
             pr = 1;
             break;
         case 'q':
+        case 'Q':
             pr = 2;
             break;
         case 't':
@@ -1458,6 +1459,7 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
             op->x87_slot = c == 't' ? 1 : 2;
             break;
         case 'q':
+        case 'Q':
             if (op->reg >= 0) {
                 if ((reg = op->reg) < 4)
                     goto reg_found;
@@ -1968,6 +1970,8 @@ ST_FUNC void asm_clobber(uint8_t *clobber_regs, const char *str)
         reg -= TOK_ASM_ax;
     } else if (reg >= TOK_ASM_rax && reg <= TOK_ASM_rdi) {
         reg -= TOK_ASM_rax;
+    } else if (reg >= TOK_ASM_al && reg <= TOK_ASM_bh) {
+        reg = (reg - TOK_ASM_al) & 3;
     } else if ((reg = asm_parse_numeric_reg(reg, &type)) >= 0) {
         ;
     } else {

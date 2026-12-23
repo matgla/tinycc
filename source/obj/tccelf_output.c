@@ -1597,6 +1597,8 @@ static int elf_output_file(TCCState *s1, const char *filename)
     relocate_sections(s1);
     if (s1->do_bench)
       s1->bench_output_reloc_us += tcc_getclock_us() - t;
+    if (s1->nb_errors != 0)
+      goto the_end;
   }
   if (dynamic)
   {

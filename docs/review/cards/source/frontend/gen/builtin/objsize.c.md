@@ -969,7 +969,7 @@
 **Tried.**  out/p5.c (verifier): same, all lines ran.
 **Open.**  nothing
 
-## `objsize_ab_op`
+## `objsize_ab_op_begin`
 
 - hash: 4b7065807e
 - status: draft

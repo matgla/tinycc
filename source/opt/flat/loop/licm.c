@@ -511,6 +511,16 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
         if (ref->sym->a.weak || glh_writes_sym(&writes, ref->sym))
           continue;
         int bt = irop_get_btype(op);
+        /* Do not speculate a constant-offset global read outside the object. */
+        if (ref->addend != 0)
+        {
+          int align = 0;
+          int symsz = type_size(&ref->sym->type, &align);
+          int accsz = (bt == IROP_BTYPE_INT8) ? 1 : (bt == IROP_BTYPE_INT16) ? 2 :
+                      (bt == IROP_BTYPE_INT64 || bt == IROP_BTYPE_FLOAT64) ? 8 : 4;
+          if (ref->addend < 0 || symsz <= 0 || (int64_t)ref->addend + accsz > symsz)
+            continue;
+        }
         int seen = 0;
         for (int c = 0; c < ncand; c++)
           if (cand[c].sym == ref->sym && cand[c].addend == ref->addend && cand[c].btype == bt && cand[c].is_unsigned == op.is_unsigned) {
@@ -1329,7 +1339,7 @@ static int fph_loop_def(TCCIRState *ir, IRLoop *loop, int32_t vr, int *def_idx)
       continue;
     if (!IR_SLOT_HOLDS(dest, ir, q, vr, real))
       continue;
-    if (tcc_ir_op_dest_is_lval(ir, q))
+    if (!irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, q)))
       continue;
     {
       *def_idx = idx;

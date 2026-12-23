@@ -169,13 +169,13 @@ static int64_t eval_vec_const_op(int op, int64_t a, int64_t b, int is_unsigned)
   case TOK_NE:
     return (a != b) ? (int64_t)-1 : 0;
   case TOK_LT:
-    return (a < b) ? (int64_t)-1 : 0;
+    return (is_unsigned ? (uint64_t)a < (uint64_t)b : a < b) ? (int64_t)-1 : 0;
   case TOK_GT:
-    return (a > b) ? (int64_t)-1 : 0;
+    return (is_unsigned ? (uint64_t)a > (uint64_t)b : a > b) ? (int64_t)-1 : 0;
   case TOK_LE:
-    return (a <= b) ? (int64_t)-1 : 0;
+    return (is_unsigned ? (uint64_t)a <= (uint64_t)b : a <= b) ? (int64_t)-1 : 0;
   case TOK_GE:
-    return (a >= b) ? (int64_t)-1 : 0;
+    return (is_unsigned ? (uint64_t)a >= (uint64_t)b : a >= b) ? (int64_t)-1 : 0;
   case TOK_ULT:
     return ((uint64_t)a < (uint64_t)b) ? (int64_t)-1 : 0;
   case TOK_UGT:
@@ -379,13 +379,10 @@ static int vec_ir_op_is_pure(TCCIRState *ir, IRQuadCompact *q)
   case TCCIR_OP_SHR:
   case TCCIR_OP_PDIV:
   case TCCIR_OP_UDIV:
-  case TCCIR_OP_CMP:
   case TCCIR_OP_SETIF:
-  case TCCIR_OP_TEST_ZERO:
   case TCCIR_OP_SELECT:
   case TCCIR_OP_LOAD:
   case TCCIR_OP_LOAD_INDEXED:
-  case TCCIR_OP_LOAD_POSTINC:
   case TCCIR_OP_LEA:
   case TCCIR_OP_UBFX:
   case TCCIR_OP_SBFX:
@@ -477,7 +474,7 @@ static int vec_recipe_elem_type_ok(const CType *t, int elem_size)
 
 /* Find the recipe describing `sv`, or -1.  `sv` must be the untouched result
  * SValue a previous gen_op_vector pushed. */
-static int vec_recipe_lookup(const SValue *sv, int elem_count, int elem_size)
+static int vec_recipe_lookup(const SValue *sv, int elem_count, int elem_size, CType elem_type)
 {
   int k;
   if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_LOCAL | VT_LVAL))
@@ -492,6 +489,8 @@ static int vec_recipe_lookup(const SValue *sv, int elem_count, int elem_size)
     if (r->res_vr != sv->vr || r->res_loc != (int)sv->c.i)
       continue;
     if (r->elem_count != elem_count || r->elem_size != elem_size)
+      continue;
+    if (((elem_type.t ^ r->res_elem_type.t) & (VT_UNSIGNED | VT_BTYPE)) != 0)
       continue;
     if (!vec_range_is_noppable(r->ir_start, r->ir_end))
       continue;
@@ -753,9 +752,9 @@ void gen_op_vector(int op)
   if (!nocode_wanted && vec_recipe_elem_type_ok(&elem_type, elem_size))
   {
     if (!scalar_left)
-      left_node = vec_recipe_lookup(&left_sv, elem_count, elem_size);
+      left_node = vec_recipe_lookup(&left_sv, elem_count, elem_size, elem_type);
     if (!scalar_right)
-      right_node = vec_recipe_lookup(&right_sv, elem_count, elem_size);
+      right_node = vec_recipe_lookup(&right_sv, elem_count, elem_size, elem_type);
   }
 
   /* Allocate a temp stack slot for the result vector */

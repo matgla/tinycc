@@ -237,11 +237,13 @@ void tcc_ir_backend_fold_pure_forward(TCCIRState *ir, Sym *sym)
   if (call < 0 || (ret >= 0 && ret < call) || nparams != np)
     return;
   IRQuadCompact *cq = &ir->compact_instructions[call];
-  if (ret >= 0 && ir->compact_instructions[ret].op == TCCIR_OP_RETURNVALUE &&
-      (cq->op != TCCIR_OP_FUNCCALLVAL ||
-       irop_get_vreg(tcc_ir_op_get_src1(ir, &ir->compact_instructions[ret])) !=
-           irop_get_vreg(tcc_ir_op_get_dest(ir, cq))))
-    return;
+  if (ret >= 0 && ir->compact_instructions[ret].op == TCCIR_OP_RETURNVALUE)
+  {
+    const int32_t dv = irop_get_vreg(tcc_ir_op_get_dest(ir, cq));
+    IROperand rs = tcc_ir_op_get_src1(ir, &ir->compact_instructions[ret]);
+    if (cq->op != TCCIR_OP_FUNCCALLVAL || dv < 0 || irop_get_tag(rs) != IROP_TAG_VREG || irop_get_vreg(rs) != dv)
+      return;
+  }
 
   /* The callee: a direct function of an ABI-identical signature. */
   IROperand fn = tcc_ir_op_get_src1(ir, cq);

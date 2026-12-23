@@ -139,11 +139,60 @@ ST_FUNC void gv_discarded_volatile(void)
   if (!(vtop->r & VT_LVAL))
     return;
   int bt = vtop->type.t & VT_BTYPE;
-  if (bt == VT_STRUCT || bt == VT_VOID || (vtop->type.t & (VT_ARRAY | VT_VLA)))
+  if (bt == VT_VOID || (vtop->type.t & (VT_ARRAY | VT_VLA)))
     return;
   if (!((vtop->type.t & VT_VOLATILE) || vtop->volatile_access ||
         (vtop->sym && (vtop->sym->type.t & VT_VOLATILE))))
     return;
+  if (vtop->type.t & VT_COMPLEX)
+  {
+    /* Load both real and imaginary parts as separate volatile reads when an
+     * element is wider than 4 bytes (an 8-byte complex float already loads
+     * whole via a single LDRD / L8). */
+    SValue base = *vtop;
+    CType elem_type = base.type;
+    elem_type.t &= ~VT_COMPLEX;
+    int elem_align;
+    int elem_sz = type_size(&elem_type, &elem_align);
+    if (elem_sz > 4)
+    {
+      for (int comp = 0; comp < 2; comp++)
+      {
+        SValue part = base;
+        part.type = elem_type;
+        vpushv(&part);
+        if (comp)
+          incr_offset(elem_sz);
+        gv(RC_TYPE(elem_type.t));
+        vpop();
+      }
+      return;
+    }
+  }
+  if (bt == VT_STRUCT)
+  {
+    if (!is_vector_type(&vtop->type))
+      return;
+    /* Load every word of a discarded volatile vector. */
+    SValue base = *vtop;
+    int align;
+    int sz = type_size(&base.type, &align);
+    int p = 0;
+    while (p < sz)
+    {
+      int w = (sz - p >= 4) ? 4 : (sz - p >= 2) ? 2 : 1;
+      SValue part = base;
+      part.type.ref = NULL;
+      part.type.t = (w == 4 ? VT_INT : w == 2 ? (VT_SHORT | VT_UNSIGNED) : (VT_BYTE | VT_UNSIGNED)) | VT_VOLATILE;
+      vpushv(&part);
+      if (p)
+        incr_offset(p);
+      gv(RC_INT);
+      vpop();
+      p += w;
+    }
+    return;
+  }
   gv(RC_TYPE(vtop->type.t));
 }
 

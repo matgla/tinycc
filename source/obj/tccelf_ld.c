@@ -1055,10 +1055,9 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
   {
     LDSymbol *sym = &ld->symbols[j];
 
-    /* Assigned inside an output section, the first pass placed it from the
-     * real layout; these name-based guesses would undo that (__data_start__
-     * at the first .data input left .time_critical out of the RAM copy). */
-    if (sym->section_idx >= 0)
+    /* Assigned by the linker script (inside a section or at top level):
+     * keep the script's value instead of overriding with a layout guess. */
+    if (sym->section_idx >= 0 || sym->defined)
       continue;
 
     /* Update standard section symbols - these ALWAYS use computed values */

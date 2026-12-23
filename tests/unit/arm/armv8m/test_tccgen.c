@@ -794,9 +794,14 @@ void objsize_op_end(ObjOpHook *h)
 {
   (void)h;
 }
-void objsize_ab_op(int op, int after)
+int objsize_ab_op_begin(AbOpHook *h, int op)
 {
-  (void)op, (void)after;
+  (void)h, (void)op;
+  return 0;
+}
+void objsize_ab_op_end(const AbOpHook *h, int op)
+{
+  (void)h, (void)op;
 }
 void objsize_store(SValue *dst, SValue *src)
 {

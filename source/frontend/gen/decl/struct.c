@@ -1028,16 +1028,12 @@ static void struct_member(void *arg)
     return;
   }
   btype_no_auto(ad1);
-  /* `deprecated` in the specifiers is every declarator's, after a
-     declarator only its own */
-  const unsigned char dep_spec = ad1->attr_deprecated;
-  const int dep_spec_msg = ad1->attr_deprecated_msg;
-  const unsigned char yptr_spec = ad1->attr_yasc_ptr; /* yasc_view: the same */
+  /* Specifier attributes apply to every declarator; attributes after one
+     declarator apply only to that declarator. */
+  AttributeDef ad_spec = *ad1;
   while (1)
   {
-    ad1->attr_deprecated = dep_spec;
-    ad1->attr_deprecated_msg = dep_spec_msg;
-    ad1->attr_yasc_ptr = yptr_spec;
+    *ad1 = ad_spec;
     /* a mode after one declarator is that declarator's alone (a mode in
        the specifiers is already in btype, so it needs no re-applying) */
     ad1->attr_mode = 0;

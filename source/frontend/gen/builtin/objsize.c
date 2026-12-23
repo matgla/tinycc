@@ -1815,7 +1815,7 @@ typedef struct AbPending
 typedef struct AbLoop
 {
   struct AbLoop *prev;
-  unsigned char phase, ok, branchy, step_ok, nstep;
+  unsigned char phase, ok, branchy, step_ok, step_branchy, nstep;
   int depth;          /* the inline expansion it is parsed in */
   int ivr;            /* i's vreg */
   Sym *isym;
@@ -1864,6 +1864,8 @@ static int ab_const(const SValue *sv, long long *v)
 /* V as an integer of type T holds it */
 static long long ab_in_type(long long v, int t)
 {
+  if (IS_BITINT(t))
+    return (long long)bitint_value((uint64_t)v, t);
   int bt = t & VT_BTYPE, bits = bt == VT_BYTE ? 8 : bt == VT_SHORT ? 16 : bt == VT_LLONG ? 64 : 32;
   if (bits == 64)
     return v;
@@ -1876,31 +1878,56 @@ static long long ab_in_type(long long v, int t)
 /* the comparison of A and B is unsigned (the usual arithmetic conversions) */
 static int ab_cmp_unsigned(const SValue *a, const SValue *b)
 {
-  int la = (a->type.t & VT_BTYPE) == VT_LLONG, lb = (b->type.t & VT_BTYPE) == VT_LLONG;
-  int ua = (a->type.t & VT_UNSIGNED) && ((a->type.t & VT_BTYPE) == VT_INT || la);
-  int ub = (b->type.t & VT_UNSIGNED) && ((b->type.t & VT_BTYPE) == VT_INT || lb);
-  if (la != lb)
-    return la ? ua : ub;
+  int ta = a->type.t, tb = b->type.t;
+  int wa = IS_BITINT(ta) ? BITINT_WIDTH(ta) : (ta & VT_BTYPE) == VT_LLONG ? 64 : 32;
+  int wb = IS_BITINT(tb) ? BITINT_WIDTH(tb) : (tb & VT_BTYPE) == VT_LLONG ? 64 : 32;
+  int ua = (ta & VT_UNSIGNED) && (IS_BITINT(ta) || (ta & VT_BTYPE) == VT_INT || (ta & VT_BTYPE) == VT_LLONG);
+  int ub = (tb & VT_UNSIGNED) && (IS_BITINT(tb) || (tb & VT_BTYPE) == VT_INT || (tb & VT_BTYPE) == VT_LLONG);
+  if (wa != wb)
+    return wa > wb ? ua : ub;
   return ua || ub;
+}
+
+/* Maximum representable value of integer type T (capped at INT32_MAX). */
+static long long ab_type_max(int t)
+{
+  int bits;
+  if (IS_BITINT(t))
+    bits = BITINT_WIDTH(t);
+  else
+  {
+    int bt = t & VT_BTYPE;
+    bits = bt == VT_BYTE ? 8 : bt == VT_SHORT ? 16 : bt == VT_LLONG ? 64 : 32;
+  }
+  if (!(t & VT_UNSIGNED))
+    bits--;
+  if (bits >= 31)
+    return 0x7fffffff;
+  if (bits <= 0)
+    return 0;
+  return (1LL << bits) - 1;
 }
 
 /* inc(): LV++ is about to add 1 to LV's loaded copy */
 void objsize_ab_inc(const SValue *lv)
 {
+  if (nocode_wanted)
+    return;
   ab_inc_vr = ab_int_local(lv) ? lv->vr : -1;
 }
 
-void objsize_for_begin(void)
+int objsize_for_begin(void)
 {
   AbLoop *l;
   if (!tcc_warn_wanted(warn_array_bounds) || NOEVAL_WANTED || pp_expr)
-    return;
+    return 0;
   l = tcc_mallocz(sizeof *l);
   l->prev = ab_top;
   l->phase = AB_INIT;
   l->depth = tcc_state->in_inline_expansion;
   ab_top = l;
   objsize_ab_watch++;
+  return 1;
 }
 
 /* the for statement's next part begins (AB_COND, AB_STEP, AB_BODY) */
@@ -1945,12 +1972,12 @@ void objsize_for_phase(int phase)
     if (i == l->ninit || !l->init_const[i] || (l->isym->type.t & VT_BTYPE) == VT_BOOL)
       goto out;
     c0 = ab_in_type(l->init_val[i], l->isym->type.t);
-    if (c0 > l->max || l->max > 0x7fffffff || c0 < -0x7fffffff ||
+    if (c0 > l->max || l->max > ab_type_max(l->isym->type.t) || c0 < -0x7fffffff ||
         (c0 < 0 && (op == TOK_ULT || op == TOK_ULE || ab_cmp_unsigned(&l->cmp_a, &l->cmp_b))))
       goto out;
     l->ok = 1;
   }
-  else if (phase == AB_BODY && l->ok && !l->step_ok)
+  else if (phase == AB_BODY && l->ok && (!l->step_ok || l->step_branchy))
     l->ok = 0;
 out:
   l->phase = phase;
@@ -1982,8 +2009,12 @@ void objsize_for_end(void)
 void objsize_branch(void)
 {
   for (AbLoop *l = ab_top; l; l = l->prev)
+  {
     if (l->phase == AB_BODY && l->depth == tcc_state->in_inline_expansion)
       l->branchy = 1;
+    else if (l->phase == AB_STEP && l == ab_top && l->depth == tcc_state->in_inline_expansion)
+      l->step_branchy = 1;
+  }
 }
 
 void objsize_branch_stmt(int t)
@@ -1994,34 +2025,34 @@ void objsize_branch_stmt(int t)
 }
 
 /* gen_op is about to apply OP to vtop[-1], vtop (a loop is watched) */
-void objsize_ab_op(int op, int after)
+int objsize_ab_op_begin(AbOpHook *h, int op)
 {
   AbLoop *l = ab_top;
-  static SValue a, b;
-  static int pending_op, inc_vr;
-  if (!l)
-    return;
-  if (!after)
+  if (!l || nocode_wanted)
+    return 0;
+  h->op = 0;
+  if ((l->phase == AB_COND && TOK_ISCOND(op)) || op == '+')
   {
-    pending_op = 0;
-    if ((l->phase == AB_COND && TOK_ISCOND(op)) || op == '+')
-    {
-      a = vtop[-1], b = vtop[0];
-      pending_op = op;
-      inc_vr = op == '+' ? ab_inc_vr : -1;
-    }
-    ab_inc_vr = -1;
-    return;
+    h->a = vtop[-1];
+    h->b = vtop[0];
+    h->op = op;
+    h->inc_vr = op == '+' ? ab_inc_vr : -1;
   }
-  if (!pending_op || pending_op != op)
+  ab_inc_vr = -1;
+  return h->op != 0;
+}
+
+void objsize_ab_op_end(const AbOpHook *h, int op)
+{
+  AbLoop *l = ab_top;
+  if (!l || !h->op || h->op != op)
     return;
-  pending_op = 0;
   if (op == '+')
   {
-    ab_add.res = *vtop, ab_add.a = a, ab_add.b = b, ab_add.inc_vr = inc_vr, ab_add.on = 1;
+    ab_add.res = *vtop, ab_add.a = h->a, ab_add.b = h->b, ab_add.inc_vr = h->inc_vr, ab_add.on = 1;
     return;
   }
-  l->cmp_res = *vtop, l->cmp_a = a, l->cmp_b = b, l->cmp_op = op, l->have_cmp = 1;
+  l->cmp_res = *vtop, l->cmp_a = h->a, l->cmp_b = h->b, l->cmp_op = op, l->have_cmp = 1;
 }
 
 /* vstore: DST was given SRC (a loop is watched) */
@@ -2029,7 +2060,7 @@ void objsize_ab_store(SValue *dst, SValue *src)
 {
   AbLoop *l;
   long long v = 0;
-  if (dst->vr < 0)
+  if (nocode_wanted || dst->vr < 0)
     return;
   for (l = ab_top; l; l = l->prev)
   {
@@ -2046,6 +2077,12 @@ void objsize_ab_store(SValue *dst, SValue *src)
       l->init_const[n] = ab_const(src, &v);
       l->init_val[n] = v;
       l->ninit += n == l->ninit;
+    }
+    else if (l->phase == AB_COND && l == ab_top)
+    {
+      for (int n = 0; n < l->ninit; n++)
+        if (l->init_vr[n] == dst->vr)
+          l->init_const[n] = 0;
     }
     else if (l->phase == AB_STEP && l == ab_top && dst->vr == l->ivr)
     {

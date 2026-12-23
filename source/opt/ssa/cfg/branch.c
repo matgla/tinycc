@@ -1375,7 +1375,14 @@ static int ssa_vreg_is_nonneg(IRSSAOptCtx *ctx, int32_t vreg, int use_idx, int *
   int var_pos = TCCIR_DECODE_VREG_POSITION(vreg);
   for (int k = use_idx - 1; k >= 0; k--) {
     IRQuadCompact *kq = &ir->compact_instructions[k];
+    if (kq->is_jump_target)
+      return 0;
     if (kq->op == TCCIR_OP_NOP) continue;
+    if (kq->op == TCCIR_OP_FUNCCALLVAL || kq->op == TCCIR_OP_FUNCCALLVOID ||
+        kq->op == TCCIR_OP_INLINE_ASM || kq->op == TCCIR_OP_JUMP ||
+        kq->op == TCCIR_OP_JUMPIF || kq->op == TCCIR_OP_IJUMP ||
+        kq->op == TCCIR_OP_SWITCH_TABLE)
+      return 0;
     if (irop_config[kq->op].has_dest) {
       IROperand kd = tcc_ir_op_get_dest(ir, kq);
       int32_t kdv = irop_get_vreg(kd);

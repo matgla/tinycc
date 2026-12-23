@@ -424,9 +424,12 @@ static int sb_apply(TCCIRState *ir, int idx, int base_off, uint8_t *bytes, uint8
     if (ir_opt_is_memset_like_name(name))
     {
       uint64_t fill;
+      int size_idx, fill_idx;
+      if (!ir_opt_memset_params(name, &size_idx, &fill_idx))
+        return 0;
       if (!ir_opt_get_call_param_operand(ir, idx, 0, &dst) ||
-          !ir_opt_get_call_param_operand(ir, idx, 1, &src) ||
-          !ir_opt_get_call_param_operand(ir, idx, 2, &len_op))
+          !ir_opt_get_call_param_operand(ir, idx, fill_idx, &src) ||
+          !ir_opt_get_call_param_operand(ir, idx, size_idx, &len_op))
         return 0;
       if (!ir_opt_stack_addr_offset(dst, &dst_off) ||
           !ir_opt_eval_const_u64(ir, src, idx, &fill, 0) ||

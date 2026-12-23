@@ -473,6 +473,42 @@ int tcc_ir_opt_x86_sum_idiom(TCCIRState *ir)
     if (!si_plain_int_var(ir, ivo) || !si_invariant(ir, bound, lo, hi) || irop_is_none(bound) ||
         (bound.tag == IROP_TAG_VREG && bound.btype != IROP_BTYPE_INT32))
       continue;
+    if (exit_to < 0)
+    {
+      /* Bottom-tested shape requires a matching entry guard before h so a
+       * do-while entered with i >= bound keeps its first trip. */
+      const int gj = si_skip_nops(ir, h - 1, -1);
+      const int gc = gj > 0 ? si_skip_nops(ir, gj - 1, -1) : -1;
+      const IROperand gb = tcc_ir_op_get_src2(ir, &ir->compact_instructions[gc]);
+      const int same_bound = irop_is_immediate(bound)
+                                 ? (irop_is_immediate(gb) && irop_get_imm64_ex(ir, gb) == irop_get_imm64_ex(ir, bound))
+                                 : (irop_get_vreg(gb) == irop_get_vreg(bound));
+      if (gc < 0 || ir->compact_instructions[gj].op != TCCIR_OP_JUMPIF ||
+          ir->compact_instructions[gc].op != TCCIR_OP_CMP ||
+          tcc_ir_op_src1_imm(ir, &ir->compact_instructions[gj]) != TOK_GE ||
+          (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[gj]) <= j ||
+          irop_get_vreg(tcc_ir_op_get_src1(ir, &ir->compact_instructions[gc])) != irop_get_vreg(ivo) ||
+          !same_bound)
+        continue;
+      /* No jump may enter at the CMP / back-branch slots we overwrite. */
+      int bad_entry = 0;
+      for (int k = hi + 1; k <= last_slot && !bad_entry; k++)
+        if (ir->compact_instructions[k].is_jump_target)
+          bad_entry = 1;
+      if (bad_entry)
+        continue;
+    }
+    else
+    {
+      /* No jump may enter the first body slot, bypassing the entry guard. */
+      const int body_first = si_skip_nops(ir, lo, 1);
+      int bad_entry = 0;
+      for (int k = lo; k <= body_first && k <= hi && !bad_entry; k++)
+        if (ir->compact_instructions[k].is_jump_target)
+          bad_entry = 1;
+      if (bad_entry)
+        continue;
+    }
     const int32_t iv = irop_get_vreg(ivo);
     int32_t acc;
     IROperand acc_op, iv_op, base;

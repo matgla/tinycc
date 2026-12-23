@@ -143,7 +143,7 @@ static int ld_is_name_start(int c)
 
 static int ld_is_name_char(int c)
 {
-  return isalnum(c) || c == '_' || c == '.' || c == '*' || c == '$' || c == '-';
+  return isalnum(c) || c == '_' || c == '.' || c == '*' || c == '?' || c == '$' || c == '-';
 }
 
 static int ld_next_token(LDParser *p)
@@ -236,7 +236,7 @@ static int ld_next_token(LDParser *p)
     if (c == '.')
       starts_name = ld_is_name_char(c2);
     else
-      starts_name = (c2 == '.' || c2 == '_' || c2 == '$' || c2 == '-' || c2 == '*' || isalpha(c2));
+      starts_name = (c2 == '.' || c2 == '_' || c2 == '$' || c2 == '-' || c2 == '*' || c2 == '?' || isalpha(c2));
 
     if (!starts_name)
     {
@@ -411,11 +411,26 @@ static addr_t ld_parse_primary(LDParser *p)
     /* Function call or symbol */
     if (!strcmp(p->tok_buf, "ALIGN"))
     {
+      addr_t base = p->ld->location_counter;
       ld_next_token(p);
       ld_expect(p, '(');
-      align = ld_parse_expr(p);
+      /* ld_parse_or, not ld_parse_expr: a nested expression must not reset
+         the enclosing expression's LOADADDR / '.' state. */
+      align = ld_parse_or(p);
+      if (p->expr_coef)
+        p->expr_loadaddr_nonlinear = 1;
+      if (p->tok == ',')
+      {
+        base = align;
+        ld_next_token(p);
+        align = ld_parse_or(p);
+        if (p->expr_coef)
+          p->expr_loadaddr_nonlinear = 1;
+      }
       ld_expect(p, ')');
-      val = (p->ld->location_counter + align - 1) & ~(align - 1);
+      if (align == 0)
+        align = 1;
+      val = (base + align - 1) & ~(align - 1);
     }
     else if (!strcmp(p->tok_buf, "ORIGIN"))
     {
@@ -445,18 +460,20 @@ static addr_t ld_parse_primary(LDParser *p)
     }
     else if (!strcmp(p->tok_buf, "SIZEOF"))
     {
+      TCCState *s1 = p->s1;
       ld_next_token(p);
       ld_expect(p, '(');
-      /* TODO: implement SIZEOF */
+      tcc_error_noabort("linker script: SIZEOF() is not supported");
       while (p->tok != ')' && p->tok != LDTOK_EOF)
         ld_next_token(p);
       ld_expect(p, ')');
     }
     else if (!strcmp(p->tok_buf, "ADDR"))
     {
+      TCCState *s1 = p->s1;
       ld_next_token(p);
       ld_expect(p, '(');
-      /* TODO: implement ADDR */
+      tcc_error_noabort("linker script: ADDR() is not supported");
       while (p->tok != ')' && p->tok != LDTOK_EOF)
         ld_next_token(p);
       ld_expect(p, ')');
@@ -535,6 +552,19 @@ static addr_t ld_parse_primary(LDParser *p)
     val = ~ld_parse_primary(p);
     if (p->expr_coef)
       p->expr_loadaddr_nonlinear = 1;
+  }
+  else if (p->tok == '!')
+  {
+    ld_next_token(p);
+    val = !ld_parse_primary(p);
+    if (p->expr_coef)
+      p->expr_loadaddr_nonlinear = 1;
+  }
+  else if (p->tok == '+')
+  {
+    ld_next_token(p);
+    val = ld_parse_primary(p);
+    coef = p->expr_coef;
   }
   else if (p->tok == '-')
   {
@@ -941,12 +971,12 @@ static int ld_parse_section_pattern(LDParser *p, LDOutputSection *os, int keep)
         sort_depth--;
         ld_next_token(p);
       }
-      else if (p->tok == LDTOK_NAME || p->tok == '.')
+      else if (p->tok == LDTOK_NAME || p->tok == '.' || p->tok == '*')
       {
         pat = ld_add_pattern(os, keep);
         if (pat) {
           pstrcpy(pat->pattern, sizeof(pat->pattern), p->tok_buf);
-          pat->type = (strchr(pat->pattern, '*') != NULL) ? LD_PAT_GLOB : LD_PAT_EXACT;
+          pat->type = (strpbrk(pat->pattern, "*?") != NULL) ? LD_PAT_GLOB : LD_PAT_EXACT;
           pat->sort = sort_depth > 0;
           pat->prefix_len = (int)strcspn(pat->pattern, "*?");
         }
@@ -1365,6 +1395,36 @@ int ld_script_parse(TCCState *s1, LDScript *ld, int fd)
           }
         }
       }
+      else if (!strcmp(parser.tok_buf, "PROVIDE") || !strcmp(parser.tok_buf, "PROVIDE_HIDDEN"))
+      {
+        int hidden = !strcmp(parser.tok_buf, "PROVIDE_HIDDEN");
+        ld_next_token(&parser);
+        ld_expect(&parser, '(');
+        if (parser.tok == LDTOK_NAME)
+        {
+          int idx = ld_script_find_or_create_symbol(ld, parser.tok_buf);
+          if (idx >= 0)
+          {
+            ld->symbols[idx].visibility = hidden ? LD_SYM_PROVIDE_HIDDEN : LD_SYM_PROVIDE;
+            ld_next_token(&parser);
+            if (parser.tok == '=')
+            {
+              ld_next_token(&parser);
+              addr_t val = ld_parse_expr(&parser);
+              ld->symbols[idx].value = val;
+              if (ld_symbol_set_loadaddr(&parser, &ld->symbols[idx], val))
+              {
+                ret = -1;
+                break;
+              }
+              ld->symbols[idx].defined = 1;
+            }
+          }
+        }
+        ld_expect(&parser, ')');
+        if (parser.tok == ';')
+          ld_next_token(&parser);
+      }
       else
       {
         /* Unknown command - might be top-level symbol assignment */
@@ -1690,7 +1750,9 @@ int ld_script_add_standard_symbols(TCCState *s1, LDScript *ld)
 
   for (int i = 0; standard_syms[i]; i++)
   {
-    ld_script_find_or_create_symbol(ld, standard_syms[i]);
+    int idx = ld_script_find_or_create_symbol(ld, standard_syms[i]);
+    if (idx >= 0 && !ld->symbols[idx].defined)
+      ld->symbols[idx].visibility = LD_SYM_PROVIDE;
   }
 
   return 0;

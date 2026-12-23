@@ -346,7 +346,8 @@ int iv_limit_reg_invariant(TCCIRState *ir, IRLoop *loop, IROperand r)
   int32_t vr = irop_get_vreg(r);
   if (vr < 0)
     return 0;
-  if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR &&
+  int vty = TCCIR_DECODE_VREG_TYPE(vr);
+  if ((vty == TCCIR_VREG_TYPE_VAR || vty == TCCIR_VREG_TYPE_PARAM) &&
       (tcc_ir_vreg_flag_addrtaken_get(ir, vr) ||
        ir_opt_vreg_address_taken_between(ir, vr, 0, ir->next_instruction_index - 1)))
     return 0;

@@ -1115,6 +1115,10 @@ static int v2pf_forward_one(IRSSAOptCtx *ctx, int pos, int def_idx, int n)
   /* A VAR-typed value would create cross-VAR dependence chains. */
   if (stored_vr >= 0 && TCCIR_DECODE_VREG_TYPE(stored_vr) == TCCIR_VREG_TYPE_VAR)
     return 0;
+  /* An address-taken PARAM may be overwritten through its address. */
+  if (stored_vr >= 0 && TCCIR_DECODE_VREG_TYPE(stored_vr) == TCCIR_VREG_TYPE_PARAM &&
+      tcc_ir_vreg_flag_addrtaken_get(ir, stored_vr))
+    return 0;
   /* A TEMP holding a stack address fanned out lets SCCP fold a stale
    * stack-init value through the new chain (test 20000605-2). */
   if (stored_vr >= 0 &&
@@ -1353,6 +1357,14 @@ int ssa_opt_var_forward(IRSSAOptCtx *ctx)
     IRQuadCompact *def_q = &ir->compact_instructions[def_idx];
     if (def_q->op != TCCIR_OP_STORE && def_q->op != TCCIR_OP_ASSIGN)
       continue;
+    /* Do not forward a PARAM whose address is taken (or written by a store). */
+    {
+      IROperand sv = tcc_ir_op_get_src1(ir, def_q);
+      int32_t svr = irop_get_vreg(sv);
+      if (svr >= 0 && TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_PARAM &&
+          tcc_ir_vreg_flag_addrtaken_get(ir, svr))
+        continue;
+    }
 
     IROperand stored_val = tcc_ir_op_get_src1(ir, def_q);
     if (stored_val.is_lval)

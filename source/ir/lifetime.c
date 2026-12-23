@@ -8135,6 +8135,10 @@ static void ua_block(UnAggCtx *c, const IRCFG *cfg, int b)
     }
     if (ua_derives(c, q, dest))
       continue;
+    /* A difference of two addresses is an integer: it neither derives an
+     * address nor lets either object escape. */
+    if (q->op == TCCIR_OP_SUB && ua_addr(c, NULL, src[0]) >= 0 && ua_addr(c, NULL, src[1]) >= 0)
+      continue;
     for (int k = 0; k < 2; k++)
     {
       if ((a = ua_mem(c, src[k])) >= 0)
@@ -8194,8 +8198,8 @@ static void un_agg_check(TCCIRState *ir, const LtCalls *calls)
         else if ((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && rc->has_src1 && rc->has_src2)
         {
           int a1 = ua_addr(&c, NULL, tcc_ir_op_get_src1(ir, q));
-          int a2 = q->op == TCCIR_OP_ADD ? ua_addr(&c, NULL, tcc_ir_op_get_src2(ir, q)) : -1;
-          a = a1 >= 0 && a2 < 0 ? a1 : a2 >= 0 && a1 < 0 ? a2 : -1;
+          int a2 = ua_addr(&c, NULL, tcc_ir_op_get_src2(ir, q));
+          a = a1 >= 0 && a2 < 0 ? a1 : (q->op == TCCIR_OP_ADD && a2 >= 0 && a1 < 0) ? a2 : -1;
         }
         if (a >= 0 && ndef[t] == 1)
           c.tagg[t] = a;
@@ -12784,7 +12788,7 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
     }
   }
   /* the loops over each index; their results get a state entry each */
-  if (c.nvit)
+  if (c.nvit && ntouch < SC_MAX_TOUCH)
   {
     c.pair = tcc_mallocz(SC_MAX_PAIR * sizeof(ScPair));
     for (int x = nslot; x < nslot + c.nvit; x++)

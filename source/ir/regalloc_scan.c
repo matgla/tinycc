@@ -139,6 +139,15 @@ static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterv
   for (int j = def_pos + 1; j <= partner_end; j++) {
     IRQuadCompact *q = &ir->compact_instructions[j];
     if (q->op == TCCIR_OP_NOP) continue;
+    /* A branch leaving to a block placed above def_pos can still read
+     * partner's old value after cur overwrote the shared register. */
+    if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF) {
+      int jt = (int)tcc_ir_op_dest_imm(ir, q);
+      if (jt >= 0 && jt < def_pos)
+        return 0;
+    } else if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE) {
+      return 0;
+    }
     if ((q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_FUNCCALLVAL) &&
         ra_call_deferred_param_conflict(ir, j, cur_vreg, partner_vreg, def_pos))
       return 0;
@@ -2869,11 +2878,10 @@ void ra_linear_scan(TCCIRState *ir, SSAInterval *intervals, int count,
     }
 
     if (cur->reg_shared) {
-      /* Return-block share: cur->r0 was set in the pref_reg path.
-       * Don't touch int_free (partner still owns hr) and don't add cur
-       * to active (cur's expire would otherwise hit the !reg_shared
-       * guard but adding it is just bookkeeping; the simpler invariant
-       * is "shared cur never enters active"). */
+      /* Return-block share: cur->r0 was set in the pref_reg path.  Add cur to
+       * active so eviction/donor scans see it as a second holder of hr; the
+       * expiry path already refuses to free hr for reg_shared intervals. */
+      active[active_count++] = cur;
     } else if (coalesced_loop_phi) {
       /* Partner was removed from active above; transfer R's ownership
        * to cur. int_free stays unchanged (R was taken via partner,

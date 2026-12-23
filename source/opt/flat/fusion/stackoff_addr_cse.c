@@ -220,16 +220,8 @@ static int32_t sib_find_prologue_addr_temp(TCCIRState *ir, int prologue_end, int
       IRQuadCompact *dq = &ir->compact_instructions[j];
       if (dq->op == TCCIR_OP_NOP || !irop_config[dq->op].has_dest)
         continue;
-      /* A store's dest slot holds the ADDRESS it writes through, not a vreg it
-       * defines -- counting it as a def is what made the base temp look
-       * multiply-defined and blocked every reuse (`arr[i] = v` in the same
-       * function is enough). */
-      if (dq->op == TCCIR_OP_STORE || dq->op == TCCIR_OP_STORE_INDEXED ||
-          dq->op == TCCIR_OP_STORE_POSTINC)
-        continue;
-      if (tcc_ir_op_dest_is_lval(ir, dq))
-        continue;
-      if (tcc_ir_op_dest_vreg(ir, dq) == vr)
+      IROperand dd = tcc_ir_op_get_dest(ir, dq);
+      if (irop_dest_defines_vreg(dd) && irop_get_vreg(dd) == vr)
         defs++;
     }
     if (defs == 1)

@@ -453,6 +453,11 @@ void gen_inline_abs_from_vtop(int shift_amount, int is_unsigned)
     return;
   }
 
+  /* Load an lvalue operand once before duplicating it for the abs formula,
+   * so a volatile object is read only once. */
+  if (vtop->r & VT_LVAL)
+    gv(RC_INT);
+
   /* Generate: sign = x >> (N-1) */
   vdup();               /* Stack: ... x x */
   vpushi(shift_amount); /* Stack: ... x x shift */

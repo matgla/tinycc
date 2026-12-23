@@ -175,6 +175,8 @@ int tcc_ir_opt_null_store_dom_return(TCCIRState *ir)
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->is_jump_target)
+      break;
     if (q->op == TCCIR_OP_NOP)
       continue;
 
@@ -257,8 +259,10 @@ int tcc_ir_opt_null_store_dom_return(TCCIRState *ir)
       }
     }
 
-    /* Stop at any op that ends linear forward flow. */
-    if (q->op == TCCIR_OP_JUMP)
+    /* Stop at any op that ends linear forward flow or join point. */
+    if (q->is_jump_target)
+      break;
+    if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF || q->op == TCCIR_OP_IJUMP)
       break;
     if (q->op == TCCIR_OP_RETURNVOID || q->op == TCCIR_OP_RETURNVALUE)
       break;

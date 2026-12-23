@@ -85,7 +85,8 @@ int tcc_ir_ssa_opt_guard_collapse_ex(IRSSAOptCtx *ctx, int idle_cleanup, int kno
       int fallthrough_jmp = 0;
       for (int i = 0; i < n; i++) {
         IRQuadCompact *q = &ir->compact_instructions[i];
-        if (q->op == TCCIR_OP_JUMPIF) {
+        if (q->op == TCCIR_OP_JUMPIF || q->op == TCCIR_OP_SWITCH_TABLE ||
+            q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_INLINE_ASM) {
           fallthrough_jmp = 0;
           break;
         }

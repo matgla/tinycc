@@ -120,6 +120,14 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
       pstrcat(buf, buf_size, "double _Complex");
     else if (bt == VT_LDOUBLE)
       pstrcat(buf, buf_size, "long double _Complex");
+    else if (bt == VT_BYTE)
+      pstrcat(buf, buf_size, "char _Complex");
+    else if (bt == VT_SHORT)
+      pstrcat(buf, buf_size, "short _Complex");
+    else if (bt == VT_INT)
+      pstrcat(buf, buf_size, (t & VT_LONG) ? "long _Complex" : "int _Complex");
+    else if (bt == VT_LLONG)
+      pstrcat(buf, buf_size, (t & VT_LONG) ? "long _Complex" : "long long _Complex");
     else
       pstrcat(buf, buf_size, "_Complex");
   }
@@ -200,6 +208,7 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
       }
       pstrcat(buf1, buf_size, "(");
       sa = sym_first(s);
+      int has_param = (sa != NULL);
       while (sa != NULL)
       {
         char buf2[256];
@@ -210,7 +219,7 @@ void type_to_str(char *buf, int buf_size, CType *type, const char *varstr)
           pstrcat(buf1, sizeof(buf1), ", ");
       }
       if (s->f.func_type == FUNC_ELLIPSIS)
-        pstrcat(buf1, sizeof(buf1), ", ...");
+        pstrcat(buf1, sizeof(buf1), has_param ? ", ..." : "...");
       pstrcat(buf1, sizeof(buf1), ")");
       type_to_str(buf, buf_size, &s->type, buf1);
       goto no_var;

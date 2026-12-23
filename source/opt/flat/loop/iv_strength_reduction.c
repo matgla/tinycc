@@ -947,6 +947,24 @@ int try_eliminate_iv_counter(TCCIRState *ir, IRLoop *loop, InductionVar *iv, Der
       LOG_IV_SR("IV_SR_ELIM: register limit for IV VAR%d not in a supported shape", TCCIR_DECODE_VREG_POSITION(iv_vr));
       return 0;
     }
+    /* An early exit lets the caller pass a huge limit (e.g. SIZE_MAX) whose
+     * scaled end pointer wraps before the loop finishes. */
+    for (int bi = 0; bi < loop->num_body_instrs; bi++)
+    {
+      int idx = loop->body_instrs[bi];
+      if (idx == hdr_jmpif_idx || idx == be_jmpif_idx)
+        continue;
+      IRQuadCompact *bq = &ir->compact_instructions[idx];
+      if (bq->op == TCCIR_OP_RETURNVOID || bq->op == TCCIR_OP_RETURNVALUE ||
+          bq->op == TCCIR_OP_IJUMP || bq->op == TCCIR_OP_SWITCH_TABLE)
+        return 0;
+      if (bq->op == TCCIR_OP_JUMP || bq->op == TCCIR_OP_JUMPIF)
+      {
+        int jt = (int)tcc_ir_op_dest_imm(ir, bq);
+        if (jt < adj_header || jt > adj_end)
+          return 0;
+      }
+    }
   }
 
   /* Step 3: Compute end_ptr = base + limit * element_size

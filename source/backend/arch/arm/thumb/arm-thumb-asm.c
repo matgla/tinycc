@@ -2115,6 +2115,21 @@ instruction
     case 's': // immediate integer operand whose value is not an explicit integer
       if (!((op->vt->r & (VT_VALMASK | VT_LVAL)) == VT_CONST))
         goto try_next;
+      if ((c == 'I' || c == 'J' || c == 'K' || c == 'L') && !(op->vt->r & VT_SYM))
+      {
+        int32_t imm = (int32_t)op->vt->c.i;
+        int ok = 1;
+        if (c == 'I')
+          ok = (imm == 0 || th_pack_const((uint32_t)imm) != 0);
+        else if (c == 'J')
+          ok = (imm >= -4095 && imm <= 4095);
+        else if (c == 'K')
+          ok = (imm == -1 || th_pack_const(~(uint32_t)imm) != 0);
+        else if (c == 'L')
+          ok = (imm == 0 || th_pack_const((uint32_t)(-imm)) != 0);
+        if (!ok)
+          goto try_next;
+      }
       break;
     case 'M': // integer in the range 0 to 32
       if (!((op->vt->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST))

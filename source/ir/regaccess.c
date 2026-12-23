@@ -320,7 +320,7 @@ static int ra_word(RaCtx *c, const IRW1cNote *n, int i, IROperand d)
   a.is_lval = 0;
   intptr_t base = ra_addr(c, i, a, &off);
   if (!base)
-    return 0;
+    return -1;
   for (int j = n->from; j < n->to; j++)
   {
     IRQuadCompact *q = &ir->compact_instructions[j];
@@ -438,10 +438,15 @@ static void ra_instr(RaCtx *c, uint32_t *st, int i, int report)
     return;
   }
   /* through a pointer not followed: it may rewrite any local whose address
-     was taken, which then may no longer hold what it read */
-  for (int l = 0; l < c->nloc; l++)
-    if (c->lkind[l] == 0 && st[l] && ra_addr_taken(ir, c->loc[l]))
-      st[l] = 0;
+     was taken, which then may no longer hold what it read.  A store through
+     a parameter pointer cannot overwrite this function's own locals. */
+  if (!(irop_has_vreg(d) && !irop_is_sym(d) &&
+        TCCIR_DECODE_VREG_TYPE(irop_get_vreg(d)) == TCCIR_VREG_TYPE_PARAM))
+  {
+    for (int l = 0; l < c->nloc; l++)
+      if (c->lkind[l] == 0 && st[l] && ra_addr_taken(ir, c->loc[l]))
+        st[l] = 0;
+  }
   if (!report || !v)
     return;
   for (int k = 0; k < ir->nb_w1c_notes; k++)
@@ -478,6 +483,24 @@ void tcc_ir_w1c_check(TCCIRState *ir)
   RaCtx c;
   memset(&c, 0, sizeof c);
   c.ir = ir, c.cfg = cfg;
+  /* Collect noted objects first so unrelated frame words cannot starve them
+     when RA_MAX_LOCS fills up. */
+  for (int k = 0; k < ir->nb_w1c_notes; k++)
+    for (int i = ir->w1c_notes[k].from; i < ir->w1c_notes[k].to && i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op != TCCIR_OP_FUNCPARAMVAL)
+        continue;
+      IROperand a = tcc_ir_op_get_src1(ir, q);
+      int32_t lo, hi, fw;
+      if (irop_is_none(a) || a.is_lval)
+        continue;
+      a.is_lval = 1;
+      if ((fw = ra_frame_word(&c, i, a)) == -1 || !ra_frame_obj(ir, fw, &lo, &hi))
+        continue;
+      for (int32_t w = lo & ~3; w < hi && w < (lo & ~3) + 4 * IR_W1C_WORDS; w += 4)
+        ra_loc(&c, 0, w, 1);
+    }
   /* temps and locations */
   for (int i = 0; i < n; i++)
   {
@@ -498,24 +521,6 @@ void tcc_ir_w1c_check(TCCIRState *ir)
         ra_loc(&c, 0, fw, 1);
     }
   }
-  /* every word of a local a register struct is copied into or out of
-     through memmove (a noted range's frame address argument) */
-  for (int k = 0; k < ir->nb_w1c_notes; k++)
-    for (int i = ir->w1c_notes[k].from; i < ir->w1c_notes[k].to && i < n; i++)
-    {
-      IRQuadCompact *q = &ir->compact_instructions[i];
-      if (q->op != TCCIR_OP_FUNCPARAMVAL)
-        continue;
-      IROperand a = tcc_ir_op_get_src1(ir, q);
-      int32_t lo, hi, fw;
-      if (irop_is_none(a) || a.is_lval)
-        continue;
-      a.is_lval = 1;
-      if ((fw = ra_frame_word(&c, i, a)) == -1 || !ra_frame_obj(ir, fw, &lo, &hi))
-        continue;
-      for (int32_t w = lo & ~3; w < hi && w < (lo & ~3) + 4 * IR_W1C_WORDS; w += 4)
-        ra_loc(&c, 0, w, 1);
-    }
   c.tt = tcc_mallocz((c.ntemp + 1) * sizeof *c.tt);
   int nb = cfg->num_blocks, nl = c.nloc > 0 ? c.nloc : 1;
   uint32_t *in = tcc_mallocz((size_t)nb * nl * sizeof *in), *cur = tcc_malloc(nl * sizeof *cur);

@@ -446,8 +446,13 @@ static void tir_write_op(TirWriter *w, IROperand op, int kind)
       w->unsupported++;
       return;
     }
-    tir_sym_name(w, f.sym, nb, sizeof nb);
-    fprintf(o, "sym(%s", nb);
+    if (!tir_is_anon(f.sym))
+      fprintf(o, "sym(%s", get_tok_str(f.sym->v, NULL));
+    else
+    {
+      tir_sym_name(w, f.sym, nb, sizeof nb);
+      fprintf(o, "sym(%s", nb);
+    }
     if (f.val)
       fprintf(o, "%+lld", (long long)f.val);
     fprintf(o, "%s)", vb);
@@ -626,26 +631,29 @@ static void tir_emit_struct(TirWriter *w, int i)
   if (pack)
     fprintf(w->out, "#pragma pack(%d)\n", pack);
   fprintf(w->out, "%s\n{\n", tb);
-  int nanon = 0, npad = 0, cur = 0;
+  int nanon = 0, npad = 0, cur = 0, last_is_flex = 0;
   for (Sym *m = s->next; m; m = m->next)
   {
     char mb[512], an[32];
     if ((m->type.t & VT_BTYPE) == VT_VOID)
       continue;
+    last_is_flex = (m->type.t & VT_ARRAY) && m->type.ref && m->type.ref->c < 0;
     const int anon = (m->v & ~SYM_FIELD) >= SYM_FIRST_ANOM;
     snprintf(an, sizeof an, "__tir_m%d", nanon++);
     CType mt = m->type;
-    int bits = 0;
+    int bits = 0, is_bf = 0;
     if (mt.t & VT_BITFIELD)
     {
+      is_bf = 1;
       bits = BIT_SIZE(mt.t);
       mt.t &= ~(VT_STRUCT_MASK);
     }
-    /* an anonymous member gets a name: its type has one now (__tir_sN) */
-    tir_decl_str(&mt, anon ? an : get_tok_str(m->v & ~SYM_FIELD, NULL), mb, sizeof mb);
+    /* an anonymous member gets a name: its type has one now (__tir_sN);
+       a zero-width bitfield stays unnamed. */
+    tir_decl_str(&mt, (is_bf && bits == 0) ? NULL : anon ? an : get_tok_str(m->v & ~SYM_FIELD, NULL), mb, sizeof mb);
     if (!natural && !IS_UNION(s->type.t) && (int)m->c > cur)
       fprintf(w->out, "  char __tir_pad%d[%d];\n", npad++, (int)m->c - cur);
-    if (bits)
+    if (is_bf)
       fprintf(w->out, "  %s : %d;\n", mb, bits);
     else
       fprintf(w->out, "  %s;\n", mb);
@@ -660,7 +668,7 @@ static void tir_emit_struct(TirWriter *w, int i)
     /* packed, with the padding written out: each member where it was */
     if (IS_UNION(s->type.t))
       fprintf(w->out, "  char __tir_pad%d[%d];\n", npad++, (int)s->c);
-    else if ((int)s->c > cur)
+    else if (!last_is_flex && (int)s->c > cur)
       fprintf(w->out, "  char __tir_pad%d[%d];\n", npad++, (int)s->c - cur);
     fprintf(w->out, "} __attribute__((packed, aligned(%d)));\n", s->r > 0 ? (int)s->r : 1);
   }
@@ -847,8 +855,13 @@ static void tir_write_written(TirWriter *w, Sym *fsym)
     Sym *s = w->syms[i];
     if (s == fsym || (s->type.t & VT_BTYPE) == VT_FUNC || !s->a.possibly_written)
       continue;
-    tir_sym_name(w, s, nb, sizeof nb);
-    fprintf(w->out, "  .written %s;\n", nb);
+    if (!tir_is_anon(s))
+      fprintf(w->out, "  .written %s;\n", get_tok_str(s->v, NULL));
+    else
+    {
+      tir_sym_name(w, s, nb, sizeof nb);
+      fprintf(w->out, "  .written %s;\n", nb);
+    }
   }
 }
 
@@ -895,7 +908,17 @@ static void tir_write_decls(TirWriter *w, Sym *fsym)
   for (int i = 0; i < w->nstructs; i++)
   {
     Sym *s = w->structs[i];
-    if ((s->v & ~SYM_STRUCT) >= SYM_FIRST_ANOM)
+    int dup = (s->v & ~SYM_STRUCT) >= SYM_FIRST_ANOM;
+    if (!dup)
+    {
+      for (int j = 0; j < i; j++)
+        if (w->structs[j]->v == s->v)
+        {
+          dup = 1;
+          break;
+        }
+    }
+    if (dup)
     {
       char nb[32];
       snprintf(nb, sizeof nb, "__tir_s%d", i);
@@ -947,14 +970,14 @@ static void tir_write_decls(TirWriter *w, Sym *fsym)
       fprintf(o, ";\n");
       continue;
     }
-    char lb[300] = "";
-    if (s->asm_label)
-      snprintf(lb, sizeof lb, " __asm__(\"%s\")", get_tok_str(s->asm_label, NULL));
     if (!sec)
     {
       /* a static function is this module's: no R9 reload after a call (thumb_sym_in_this_module) */
       const int sfn = (s->type.t & VT_BTYPE) == VT_FUNC && (s->type.t & VT_STATIC);
-      fprintf(o, "%s %s%s%s;\n", sfn ? "static" : "extern", db, lb, tir_fn_attrs(&s->type));
+      fprintf(o, "%s %s", sfn ? "static" : "extern", db);
+      if (s->asm_label)
+        fprintf(o, " __asm__(\"%s\")", get_tok_str(s->asm_label, NULL));
+      fprintf(o, "%s;\n", tir_fn_attrs(&s->type));
       continue;
     }
     /* defined here: so it is in the IR file, its bytes by .init */
@@ -962,7 +985,10 @@ static void tir_write_decls(TirWriter *w, Sym *fsym)
     const char *std = sec->sh_type == SHT_NOBITS ? ".bss" : (sec->sh_flags & SHF_WRITE) ? ".data" : ".rodata";
     const int local = ELFW(ST_BIND)(es->st_info) == STB_LOCAL;
     /* used: an unused static is defined at the end of the unit (defer_static_data), after .init */
-    fprintf(o, "%s%s%s%s", local ? "static " : "", db, lb, local && sec->sh_type != SHT_NOBITS ? " __attribute__((used))" : "");
+    fprintf(o, "%s%s", local ? "static " : "", db);
+    if (s->asm_label)
+      fprintf(o, " __asm__(\"%s\")", get_tok_str(s->asm_label, NULL));
+    fprintf(o, "%s", local && sec->sh_type != SHT_NOBITS ? " __attribute__((used))" : "");
     if (strcmp(sec->name, std))
       fprintf(o, " __attribute__((section(\"%s\")))", sec->name);
     if (sec->sh_type == SHT_NOBITS)

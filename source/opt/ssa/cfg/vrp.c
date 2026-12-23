@@ -2766,6 +2766,9 @@ static int sv_try_fold_regreg(IRSSAOptCtx *ctx, int block, int cmp_idx, int jmp_
    * first one's value, and folding it would delete the second read. */
   if (tcc_ir_instr_access_is_volatile(ir, cq) || tcc_ir_instr_access_is_volatile(ir, pcq))
     return 0;
+  /* A CMP's fused barrel shift lives in the side table, not in its operands. */
+  if (tcc_ir_barrel_shift_at(ir, cq) || tcc_ir_barrel_shift_at(ir, pcq))
+    return 0;
 
   int eff = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_src1(ir, &ir->compact_instructions[jmp_idx]));
   if (sv_same_operand(a_op, pa_op) && sv_same_operand(b_op, pb_op))
@@ -2953,6 +2956,13 @@ static void sv_enter_and_test(SVState *s, int cmp_idx, int eff_tok)
   int64_t k;
   if (!sv_read_const32(ir, kop, &k) || k == 0)
     return;
+  /* and64_narrow can narrow the AND operand to INT32 while keeping the 64-bit vreg.
+   * A 32-bit range derived from the low word must not be written to a 64-bit slot. */
+  {
+    IRLiveInterval *xli = tcc_ir_vreg_live_interval(ir, irop_get_vreg(x));
+    if (xli && xli->is_llong)
+      return;
+  }
   int64_t xlo = INT32_MIN, xhi = INT32_MAX;
   if (s->ranges[xslot].valid)
   {

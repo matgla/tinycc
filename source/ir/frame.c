@@ -1466,21 +1466,27 @@ static void frame_ev_add(FrameEvents *ev, int i, int s, int kind, int off, int w
 /* Bytes an access of this operand's type moves, or 0 if unknown. */
 static int frame_btype_width(IROperand op)
 {
+  int w;
   switch (irop_get_btype(op))
   {
   case IROP_BTYPE_INT8:
-    return 1;
+    w = 1;
+    break;
   case IROP_BTYPE_INT16:
-    return 2;
+    w = 2;
+    break;
   case IROP_BTYPE_INT32:
   case IROP_BTYPE_FLOAT32:
-    return 4;
+    w = 4;
+    break;
   case IROP_BTYPE_INT64:
   case IROP_BTYPE_FLOAT64:
-    return 8;
+    w = 8;
+    break;
   default:
     return 0;
   }
+  return op.is_complex ? w * 2 : w;
 }
 
 /* The event for operand `opnd` (classified `kind`, naming segment `t`) of

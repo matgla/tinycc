@@ -283,9 +283,12 @@ static int cj_defines(IRQuadCompact *q, int s, IROperand o)
   }
   else if (s != 0 || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
     return 0;
-  if (TCCIR_DECODE_VREG_TYPE(irop_get_vreg(o)) == TCCIR_VREG_TYPE_TEMP)
+  int32_t dvr = irop_get_vreg(o);
+  if (dvr < 0)
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(dvr) == TCCIR_VREG_TYPE_TEMP)
     return !o.is_lval;
-  return !irop_is_llocal(o); /* a VAR is written through its slot operand */
+  return !(o.is_lval && !irop_is_local(o)) && !irop_is_llocal(o); /* a VAR is written through its slot operand */
 }
 
 /* How many of the tail instructions, counted from the end, can be merged:
@@ -321,7 +324,9 @@ static int cj_verify(TCCIRState *ir, const int *ta, const int *tb, int k, const 
         }
         if (va == vb)
           continue; /* the same value in both */
-        if (va < 0 || vb < 0 || !cj_defines(qa, s, oa) || !cj_defines(qb, s, ob))
+        if (va < 0 || vb < 0 || !cj_defines(qa, s, oa) || !cj_defines(qb, s, ob) ||
+            TCCIR_DECODE_VREG_TYPE(irop_get_vreg(oa)) == TCCIR_VREG_TYPE_PARAM ||
+            TCCIR_DECODE_VREG_TYPE(irop_get_vreg(ob)) == TCCIR_VREG_TYPE_PARAM)
         {
           fail = m;
           continue;
@@ -678,7 +683,8 @@ static int cjl_verify(TCCIRState *ir, int *ta, int *tb, int k, int ra, int rb, c
           fail = m;
           continue;
         }
-        int da = cj_defines(qa, s, oa), db = cj_defines(qb, s, ob);
+        int da = cj_defines(qa, s, oa) && TCCIR_DECODE_VREG_TYPE(irop_get_vreg(oa)) != TCCIR_VREG_TYPE_PARAM;
+        int db = cj_defines(qb, s, ob) && TCCIR_DECODE_VREG_TYPE(irop_get_vreg(ob)) != TCCIR_VREG_TYPE_PARAM;
         if (da && db)
         {
           pa[np] = va, pb[np] = vb, ca[np] = 1, cb[np] = 1, live_in[np] = 0;
@@ -1526,7 +1532,10 @@ static int rm_match(RMState *st, int a, int b)
       int paired = rm_map_find(&st->vm_a, va, st->gen) || rm_map_find(&st->vm_b, vb, st->gen);
       if (!paired && va == vb)
         continue; /* the same value in both */
-      if (!rm_vpair(st, va, vb, cj_defines(qa, s, oa) && cj_defines(qb, s, ob)))
+      if (!rm_vpair(st, va, vb,
+                    cj_defines(qa, s, oa) && cj_defines(qb, s, ob) &&
+                    TCCIR_DECODE_VREG_TYPE(irop_get_vreg(oa)) != TCCIR_VREG_TYPE_PARAM &&
+                    TCCIR_DECODE_VREG_TYPE(irop_get_vreg(ob)) != TCCIR_VREG_TYPE_PARAM))
         return 0;
     }
   }

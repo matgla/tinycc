@@ -588,7 +588,7 @@ typedef struct FeNarrow
 {
   SValue *at;
   SValue sv;
-  unsigned char narrow, ubits, sbits, has_k, has_and, and_uns;
+  unsigned char narrow, ubits, sbits, has_k, has_and, and_uns, maybe_neg;
   int64_t kmin, kmax;
   uint64_t and_c;
 } FeNarrow;
@@ -641,6 +641,8 @@ static int fe_narrow_operand_at(FeNarrow *n, const SValue *sv, const SValue *at)
   }
   if ((r = fe_narrow_find_at(sv, at)) && r->narrow)
   {
+    if (r->maybe_neg)
+      n->maybe_neg = 1;
     if (r->ubits > n->ubits)
       n->ubits = r->ubits;
     if (r->sbits > n->sbits)
@@ -701,6 +703,8 @@ static int fe_narrow_begin(int op, FeNarrow *n)
       }
     }
   n->narrow = fe_narrow_operand(n, vtop - 1) && fe_narrow_operand(n, vtop);
+  if (op == '-' && !(fe_int_const(vtop - 1) && fe_int_const(vtop)))
+    n->maybe_neg = 1;
   return 1;
 }
 
@@ -778,7 +782,7 @@ static int fe_narrow_nonneg(const SValue *sv)
     return 0;
   if (r->has_and)
     return 1;
-  return r->narrow && !r->sbits && (!r->has_k || r->kmin >= 0) && r->ubits < 31;
+  return r->narrow && !r->sbits && !r->maybe_neg && (!r->has_k || r->kmin >= 0) && r->ubits < 31;
 }
 
 /* the value SV converted to the integer type DTT: does its known range fit? */
@@ -975,14 +979,14 @@ ST_FUNC HOT void gen_op(int op)
     /* __builtin_object_size: pointer +/- an integer moves in the object;
        -Warray-bounds in loops: the condition, the step, a[i + k] */
     ObjOpHook oh;
+    AbOpHook abh;
     const int on = objsize_ctx && objsize_op_begin(&oh, op);
-    if (objsize_ab_watch)
-      objsize_ab_op(op, 0);
+    const int ab_on = objsize_ab_watch && objsize_ab_op_begin(&abh, op);
     gen_op_impl(op);
     if (on)
       objsize_op_end(&oh);
-    if (objsize_ab_watch)
-      objsize_ab_op(op, 1);
+    if (ab_on)
+      objsize_ab_op_end(&abh, op);
   }
   else
     gen_op_impl(op);

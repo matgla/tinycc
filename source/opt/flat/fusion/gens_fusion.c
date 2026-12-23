@@ -37,12 +37,14 @@ static int rot_source_stable(TCCIRState *ir, IROperand v, int from, int to)
   int kind = TCCIR_DECODE_VREG_TYPE(vr);
   if (kind != TCCIR_VREG_TYPE_VAR && kind != TCCIR_VREG_TYPE_PARAM)
     return !v.is_lval;
+  IRLiveInterval *li = tcc_ir_get_live_interval(ir, vr);
   if (v.is_lval) {
     if (!irop_is_local(v) || irop_is_llocal(v))
       return 0;
-    IRLiveInterval *li = tcc_ir_get_live_interval(ir, vr);
     if (!li || li->addrtaken || li->is_volatile)
       return 0;
+  } else if (li && (li->addrtaken || li->is_volatile)) {
+    return 0;
   }
   for (int k = from; k < to; k++) {
     IRQuadCompact *kq = &ir->compact_instructions[k];

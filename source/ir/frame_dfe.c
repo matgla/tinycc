@@ -1676,7 +1676,9 @@ static int dfe_undef_stores(TCCIRState *ir)
       if (t >= ntemp)
         continue;
       if (q->op == TCCIR_OP_STORE && k == 1 && irop_get_tag(op) == IROP_TAG_VREG && !op.is_lval && !irop_is_llocal(op) &&
-          !irop_is_local(op) && op.btype != IROP_BTYPE_STRUCT)
+          !irop_is_local(op) && op.btype != IROP_BTYPE_STRUCT &&
+          dfe_width(ir->iroperand_pool[q->operand_base]) > 0 &&
+          dfe_width(ir->iroperand_pool[q->operand_base]) <= dfe_width(op))
         stores[t] = 1;
       else
         other[t] = 1;
@@ -1765,7 +1767,9 @@ static int dfe_undef_loads(Dfe *d)
         if (t < 0)
           continue;
         if (q->op == TCCIR_OP_STORE && k == 1 && irop_get_tag(op) == IROP_TAG_VREG && !op.is_lval && !irop_is_llocal(op) &&
-            !irop_is_local(op) && op.btype != IROP_BTYPE_STRUCT)
+            !irop_is_local(op) && op.btype != IROP_BTYPE_STRUCT &&
+            dfe_width(ir->iroperand_pool[q->operand_base]) > 0 &&
+            dfe_width(ir->iroperand_pool[q->operand_base]) <= dfe_width(op))
           stores[t] = 1;
         else
           other[t]++;

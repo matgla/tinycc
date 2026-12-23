@@ -51,7 +51,9 @@ int ir_opt_memset_params(const char *name, int *size_idx, int *fill_idx)
     *fill_idx = 1;
     return 1;
   }
-  if (strcmp(name, "__aeabi_memset") == 0)
+  if (strcmp(name, "__aeabi_memset") == 0 ||
+      strcmp(name, "__aeabi_memset4") == 0 ||
+      strcmp(name, "__aeabi_memset8") == 0)
   {
     *size_idx = 1;
     *fill_idx = 2;

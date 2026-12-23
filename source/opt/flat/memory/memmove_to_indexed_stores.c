@@ -196,7 +196,7 @@ static int mtis_may_touch_dst(TCCIRState *ir, IRQuadCompact *sq, int dst_is_stac
         return 1;
       continue;
     }
-    if (irop_is_sym(o) && o.is_lval && !dst_is_stackoff)
+    if (irop_is_sym(o) && (o.is_lval || si == base_slot) && !dst_is_stackoff)
       return 1; /* a global the pointer may point to */
   }
   return 0;
@@ -242,6 +242,15 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
           IRQuadCompact *sq = &ir->compact_instructions[j];
           if (sq->op == TCCIR_OP_NOP)
             continue;
+          if (irop_config[sq->op].has_dest)
+          {
+            IROperand d = tcc_ir_op_get_dest(ir, sq);
+            if (irop_has_vreg(d) && irop_get_vreg(d) == ret_vr && !irop_dest_defines_vreg(d))
+            {
+              has_reader = 1;
+              break;
+            }
+          }
           if (irop_config[sq->op].has_src1)
           {
             if (tcc_ir_op_src1_has_vreg(ir, sq) && tcc_ir_op_src1_vreg(ir, sq) == ret_vr)
