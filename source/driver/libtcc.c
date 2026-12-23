@@ -5464,9 +5464,16 @@ LIBTCCAPI int tcc_set_options(TCCState *s, const char *r)
 ST_FUNC int tcc_set_options_midfile(TCCState *s, const char *r)
 {
   int ret;
+#if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
+  int fpu = s->fpu_type;
+#endif
   options_midfile = 1;
   ret = tcc_set_options(s, r);
   options_midfile = 0;
+#if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
+  if (s->fpu_type != fpu)
+    arm_fpu_option_changed(s);
+#endif
   return ret;
 }
 

@@ -87,3 +87,21 @@ def test_pragma_option_still_takes_ordinary_options(tcc, tmp_path):
     src = '#pragma comment(option, "-Wall -O1")\nint main(void) { return 0; }\n'
     r = run(tcc, ["-c", "-o", "t.o"], src, tmp_path)
     assert r.returncode == 0, r.stderr
+
+
+def test_pragma_option_mfpu_reaches_the_assembler(tcc, tmp_path):
+    body = ('unsigned f(unsigned b);\nunsigned f(unsigned b)\n{\n  unsigned r;\n'
+            '  __asm__("vmov s0, %1\\n\\tvmov %0, s0" : "=r"(r) : "r"(b) : "s0");\n  return r;\n}\n')
+    r = run(tcc, ["-c", "-mfpu=none", "-o", "t.o"], body, tmp_path)
+    assert r.returncode != 0 and "vfp_sp" in r.stderr, r.stderr
+    r = run(tcc, ["-c", "-mfpu=none", "-o", "t.o"], '#pragma comment(option, "-mfpu=fpv5-sp-d16")\n' + body, tmp_path)
+    assert r.returncode == 0, r.stderr
+
+
+def test_pragma_option_mfpu_saves_the_clobbered_vfp_registers(tcc, tmp_path):
+    src = ('#pragma comment(option, "-mfloat-abi=hard -mfpu=fpv5-sp-d16")\nvoid f(void);\n'
+           'void f(void) { __asm__ volatile("vmov s16, %0" : : "r"(0) : "s16"); }\n')
+    r = run(tcc, ["-c", "-mfpu=none", "-o", "t.o"], src, tmp_path)
+    assert r.returncode == 0, r.stderr
+    asm = subprocess.run(["arm-none-eabi-objdump", "-d", str(tmp_path / "t.o")], capture_output=True, text=True).stdout
+    assert "vpush\t{s16}" in asm and "vpop\t{s16}" in asm, asm

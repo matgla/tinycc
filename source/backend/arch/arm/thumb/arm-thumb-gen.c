@@ -3484,6 +3484,17 @@ ST_FUNC void arm_get_eabi_attrs(struct TCCState *s, ArmEabiAttrs *out)
     out->vfp_args = 1; /* FP arguments/results in VFP registers */
 }
 
+/* -mfpu= from `#pragma comment(option)`: arm_init resolved the target before
+ * the file was read, so the assembler would refuse the unit's instructions.
+ * As the .fpu directive: its encodings are added, the code generator keeps the
+ * unit and the float ABI the file started with. */
+ST_FUNC void arm_fpu_option_changed(struct TCCState *s)
+{
+  const char *mfpu = arm_fpu_type_to_mfpu_str(s->fpu_type);
+  if (mfpu)
+    tcc_asm_set_fpu(mfpu);
+}
+
 ST_FUNC void arm_init(struct TCCState *s)
 {
   tcc_ir_ssa_opt_arm_register();

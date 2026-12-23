@@ -712,9 +712,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
   /* Callee-saved VFP registers (s16-s31) the statement clobbers, bit s =
    * s-register s.  asm_clobber records them in clobber_regs[16+s] (a "d"
    * clobber sets both halves).  s0-s15 are caller-saved and need no save.
-   * No save without a VFP unit, as for the 't'/'w' constraints. */
+   * Asked of the encodings, not of the unit the file started with: an option
+   * pragma or .fpu lets the body use s16-s31 later (arm_fpu_option_changed). */
   uint32_t vfp_saved = 0;
-  if (tcc_target_fp_reg_count() != 0 && !(tcc_state && TCC_FP_ABI_SOFT(tcc_state)))
+  if (tcc_target_has(TCC_CAP_HW_FP_SP) && !(tcc_state && TCC_FP_ABI_SOFT(tcc_state)))
   {
     for (i = 16; i <= 31; i++)
       if (clobber_regs[16 + i])

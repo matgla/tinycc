@@ -5199,6 +5199,7 @@ ST_FUNC void x86_64_init(struct TCCState *s); /* x86_64.c: the allocator's regis
 PUB_FUNC const char *default_elfinterp(struct TCCState *s);
 #endif
 ST_FUNC void arm_init(struct TCCState *s);
+ST_FUNC void arm_fpu_option_changed(struct TCCState *s);
 ST_FUNC void arm_deinit(struct TCCState *s);
 ST_FUNC void gen_increment_tcov(SValue *sv);
 
