@@ -1662,6 +1662,28 @@ ST_FUNC Sym *label_push(Sym **ptop, int v, int flags)
   return s;
 }
 
+/* Discard labels pushed onto *ptop since slast without emitting errors,
+   warnings, or ELF symbols (used when unwinding a throw-away parse). */
+ST_FUNC void label_discard(Sym **ptop, Sym *slast)
+{
+  Sym *s, *prev;
+  for (s = *ptop; s != slast; s = prev)
+  {
+    TokHead *th = tok_head_slot(&label_heads, s->v, 0);
+    prev = s->prev;
+    if (th)
+    {
+      Sym **ps = &th->head;
+      while (*ps && *ps != s)
+        ps = &(*ps)->prev_tok;
+      if (*ps == s)
+        *ps = s->prev_tok;
+    }
+    sym_free(s);
+  }
+  *ptop = slast;
+}
+
 /* pop labels until element last is reached. Look if any labels are
    undefined. Define symbols if '&&label' was used. */
 ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep)

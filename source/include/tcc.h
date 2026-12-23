@@ -4735,6 +4735,7 @@ ST_INLN Sym *sym_find(int v);
 ST_FUNC Sym *label_find(int v);
 ST_FUNC Sym *label_push(Sym **ptop, int v, int flags);
 ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep);
+ST_FUNC void label_discard(Sym **ptop, Sym *slast);
 ST_INLN Sym *struct_find(int v);
 /* yasc modules (frontend/gen/decl/module.c): -fmodule-deps */
 ST_FUNC void yasc_module_scan(TCCState *s1);

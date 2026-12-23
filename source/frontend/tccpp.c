@@ -5442,6 +5442,8 @@ pragma_err:
   tcc_error("malformed #pragma directive");
 }
 
+static void parse_escape_string(CString *outstr, const uint8_t *buf, int len, int is_long);
+
 /* Set the reported filename to one already resolved -- a name saved from
  * file->filename, as the deferred/inline body replays do.  Going through
  * tccpp_putfile would prepend the directory again on every replay. */
@@ -5711,8 +5713,19 @@ redo:
     parse_flags |= PARSE_FLAG_TOK_STR;
     if (tok == TOK_PPSTR && tokc.str.data[0] == '"')
     {
-      tokc.str.data[tokc.str.size - 2] = 0;
-      tccpp_setfile(tokc.str.data + 1);
+      if (tokc.str.size >= 3)
+      {
+        CString fname;
+        cstr_new(&fname);
+        parse_escape_string(&fname, (const uint8_t *)tokc.str.data + 1, tokc.str.size - 3, 0);
+        cstr_ccat(&fname, '\0');
+        tccpp_setfile((const char *)fname.data);
+        cstr_free(&fname);
+      }
+      else
+      {
+        tccpp_setfile("");
+      }
       if (linemarker)
         pp_line_marker(s1, n);
       /* Pop exhausted macros before skip_to_eol advances past '\n', so

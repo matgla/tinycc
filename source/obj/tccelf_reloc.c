@@ -1301,6 +1301,39 @@ ST_FUNC void resolve_common_syms(TCCState *s1)
 {
   ElfW(Sym) * sym;
 
+#ifdef TCC_TARGET_ARM
+  /* Place SHN_COMMON symbols referenced by R_ARM_RODATA_OFF (const tentative
+     objects reached by __rodata_relative pointers) in zero-filled .rodata
+     instead of .bss so the relocation check accepts them. */
+  {
+    int i;
+    for (i = 1; i < s1->nb_sections; i++)
+    {
+      Section *sr = s1->sections[i];
+      ElfW(Rel) * rel;
+      if (sr->sh_type != SHT_RELX)
+        continue;
+      for_each_elem(sr, 0, rel, ElfW(Rel))
+      {
+        if (ELFW(R_TYPE)(rel->r_info) == R_ARM_RODATA_OFF)
+        {
+          int sym_index = ELFW(R_SYM)(rel->r_info);
+          ElfW(Sym) *rsym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
+          if (rsym->st_shndx == SHN_COMMON)
+          {
+            unsigned long align = rsym->st_value ? rsym->st_value : 1;
+            unsigned long off = section_add(rodata_section, rsym->st_size, align);
+            if (rsym->st_size)
+              memset(rodata_section->data + off, 0, rsym->st_size);
+            rsym->st_value = off;
+            rsym->st_shndx = rodata_section->sh_num;
+          }
+        }
+      }
+    }
+  }
+#endif
+
   /* Allocate common symbols in BSS.  */
   for_each_elem(symtab_section, 1, sym, ElfW(Sym))
   {

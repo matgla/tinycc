@@ -498,7 +498,31 @@ ST_FUNC void finalize_tentative_definitions(TCCState *s1)
       continue;
     const unsigned long size = esym->st_size;
     const int align = (int)esym->st_value;
-    put_extern_sym(sym, bss_section, section_add(bss_section, size, align), size);
+    Section *sec = bss_section;
+#ifdef TCC_TARGET_ARM
+    /* Const tentative objects reached by __rodata_relative pointers
+       (R_ARM_RODATA_OFF) must live in zero-filled .rodata, not .bss. */
+    for (int si = 1; si < s1->nb_sections && sec == bss_section; si++)
+    {
+      Section *sr = s1->sections[si];
+      ElfW(Rel) * rel;
+      if (sr->sh_type != SHT_RELX)
+        continue;
+      for_each_elem(sr, 0, rel, ElfW(Rel))
+      {
+        if (ELFW(R_TYPE)(rel->r_info) == R_ARM_RODATA_OFF &&
+            ELFW(R_SYM)(rel->r_info) == sym->c)
+        {
+          sec = rodata_section;
+          break;
+        }
+      }
+    }
+#endif
+    unsigned long off = section_add(sec, size, align);
+    if (sec == rodata_section && size)
+      memset(sec->data + off, 0, size);
+    put_extern_sym(sym, sec, off, size);
   }
   nocode_wanted = saved_nocode_wanted;
   free_tentative_definitions(s1);
@@ -545,9 +569,13 @@ static __attribute__((noinline)) int decl_init_template(init_params *p, CType *t
   pp.flex_array_ref = p->flex_array_ref;
   pp.flex_array_bounded = p->flex_array_bounded;
   pp.flex_array_max = p->flex_array_max;
+  Sym *saved_glstk = global_label_stack;
   nocode_wanted++;
   decl_initializer(&pp, type, addr, DIF_FIRST, -1);
   nocode_wanted--;
+  /* Discard labels defined inside statement expressions during the probe so
+     the real pass does not reject them as duplicate labels. */
+  label_discard(&global_label_stack, saved_glstk);
   /* the probe reported what the designators override: the per-element
      pass below, if it runs, parses the same list again */
   const int probe_checked = pp.ovr != NULL;
@@ -781,7 +809,9 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     /* compute size */
     begin_macro(init_str, 1);
     next();
+    Sym *saved_glstk = global_label_stack;
     decl_initializer(&p, type, 0, DIF_FIRST | DIF_SIZE_ONLY, vreg);
+    label_discard(&global_label_stack, saved_glstk);
     /* prepare second initializer parsing */
     macro_ptr = tok_str_buf(init_str);
     next();

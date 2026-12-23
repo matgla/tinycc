@@ -636,16 +636,15 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
       /* Stack: res_ptr  a  b */
       /* The checks below read a and b again AFTER the store through res_ptr,
        * which may point at either (`__builtin_add_overflow(a, b, &a)`, gcc
-       * PR85095/PR108789).  Widening to long long loaded them; a cast to the
-       * same 32-bit type does not, so load them here -- nor does the cast of
-       * an LP64 long, already 64-bit (gcc PR64006). */
-      if (fits32 || PTR_SIZE == 8)
-      {
+       * PR85095/PR108789).  Load both operands unconditionally when they are
+       * still lvalues, regardless of type width or target pointer size
+       * (gcc PR64006). */
+      if (vtop->r & VT_LVAL)
         gv(RC_INT);
-        vswap();
+      vswap();
+      if (vtop->r & VT_LVAL)
         gv(RC_INT);
-        vswap();
-      }
+      vswap();
 
       /* Save copies of a and b for the overflow check. */
       vpushv(vtop);     /* Stack: res_ptr  a  b  b2 */
