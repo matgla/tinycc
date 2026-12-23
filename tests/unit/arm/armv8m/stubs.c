@@ -871,3 +871,23 @@ int type_is_errunion(struct CType *type)
 void yasc_errunion_misuse(void)
 {
 }
+
+/* global_init_prop.c and const_eval.c ask these of a section before they read
+ * a constant out of it; the unit tests build no label differences and no
+ * relocations there. */
+struct Section;
+int label_diff_pending(struct Section *sec, unsigned long off, int size)
+{
+  (void)sec;
+  (void)off;
+  (void)size;
+  return 0;
+}
+
+int section_range_relocated(struct Section *sec, unsigned off, unsigned len) /* addr_t: 32 bits */
+{
+  (void)sec;
+  (void)off;
+  (void)len;
+  return 0;
+}

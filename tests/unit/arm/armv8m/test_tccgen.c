@@ -750,6 +750,15 @@ SValue svalue_call_id_argc(int call_id, int argc)
   (void)argc;
   return sv;
 }
+/* no relocations in the sections these tests build */
+int section_range_relocated(Section *sec, addr_t off, addr_t len)
+{
+  (void)sec;
+  (void)off;
+  (void)len;
+  return 0;
+}
+
 size_t section_add(Section *sec, addr_t size, int align)
 {
   (void)sec;
