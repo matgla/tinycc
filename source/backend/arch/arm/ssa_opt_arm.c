@@ -121,7 +121,7 @@ int ssa_gen_arm_fuse_mul_add_to_mla(IRSSAOptCtx *ctx, int instr_idx)
     return 0;
 
   IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, mul_vr);
-  if (!vi || vi->use_count != 1)
+  if (!vi || vi->use_count != 1 || ssa_opt_def_total(vi) != 1)
     return 0;
 
   IRSSAUse *use = &vi->uses[0];
@@ -142,12 +142,12 @@ int ssa_gen_arm_fuse_mul_add_to_mla(IRSSAOptCtx *ctx, int instr_idx)
   IROperand add_src2 = tcc_ir_op_get_src2(ir, add_q);
   IROperand accum;
 
-  if (irop_get_vreg(add_src1) == mul_vr)
+  if (irop_get_vreg(add_src1) == mul_vr && !add_src1.is_lval && !irop_is_llocal(add_src1))
     accum = add_src2;
-  else if (irop_get_vreg(add_src2) == mul_vr)
+  else if (irop_get_vreg(add_src2) == mul_vr && !add_src2.is_lval && !irop_is_llocal(add_src2))
     accum = add_src1;
   else
-    return 0;
+    return 0; /* a lvalue use loads through the product */
 
   /* If the accumulator is defined by a SHL/SHR, the ARM backend can fold the
    * shift into the ADD's barrel-shifter operand (e.g. `add Rd, Rn, Rm, lsl

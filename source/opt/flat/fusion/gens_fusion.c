@@ -213,6 +213,33 @@ static int ir_gen_operand_derived_from_memory(IROptCtx *ctx, IROperand op, int u
   return 0;
 }
 
+/* The MLA moves the sum up to the MUL at FROM.  Between there and LAST (the
+ * ADD, or the store back of a long one) every run must fall through once: no
+ * join, no asm or call that may leave; nothing may name the result's vreg DEST,
+ * which is now written early, nor redefine the accumulator ACCUM. */
+static int mla_gap_clear(TCCIRState *ir, int from, int add, int last, int32_t dest, int32_t accum)
+{
+  for (int k = from + 1; k <= last; k++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[k];
+    if (q->is_jump_target)
+      return 0;
+    if (k == add || k == last || q->op == TCCIR_OP_NOP)
+      continue;
+    if (q->op == TCCIR_OP_INLINE_ASM || q->op == TCCIR_OP_ASM_INPUT || q->op == TCCIR_OP_ASM_OUTPUT ||
+        q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID)
+      return 0;
+    if (irop_config[q->op].has_dest && accum >= 0 && tcc_ir_op_dest_vreg(ir, q) == accum)
+      return 0;
+    if (dest >= 0 && ((irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == dest) ||
+                      (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == dest) ||
+                      (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == dest) ||
+                      (q->op == TCCIR_OP_MLA && tcc_ir_op_accum_vreg(ir, q) == dest)))
+      return 0;
+  }
+  return 1;
+}
+
 static int ir_gen_mla_fusion(IROptCtx *ctx, int i)
 {
   TCCIRState *ir = ctx->ir;
@@ -314,6 +341,15 @@ static int ir_gen_mla_fusion(IROptCtx *ctx, int i)
       return 0;
   }
 
+  /* A lvalue operand of the ADD is a load through the product, not the
+   * product; an address-taken accumulator changes through memory too. */
+  IROperand mul_use = irop_get_vreg(add_src1) == mul_result_vr ? add_src1 : add_src2;
+  if (mul_use.is_lval || irop_is_llocal(mul_use))
+    return 0;
+  if (accum_vr >= 0 && tcc_ir_vreg_flag_addrtaken_get(ir, accum_vr) &&
+      !ir_xform_range_preserves_memory(ir, mul_idx, i))
+    return 0;
+
   /* The MLA lands at the MUL's position, hoisting the accumulator read up to
    * it: a memory-read accumulator must not skip stores between the MUL and the
    * ADD. */
@@ -331,7 +367,7 @@ static int ir_gen_mla_fusion(IROptCtx *ctx, int i)
         !ir->compact_instructions[next].is_jump_target && ir_xform_same_block(ir, i, next)) {
       IRQuadCompact *sq = &ir->compact_instructions[next];
       IROperand st_dest = tcc_ir_op_get_dest(ir, sq);
-      if (tcc_ir_op_src1_vreg(ir, sq) == irop_get_vreg(add_dest) && irop_get_vreg(st_dest) == accum_vr) {
+      if (tcc_ir_op_src1_vreg(ir, sq) == irop_get_vreg(add_dest) && accum_vr >= 0 && irop_get_vreg(st_dest) == accum_vr) {
         final_dest = st_dest;
         store_idx = next;
       }
@@ -343,6 +379,8 @@ static int ir_gen_mla_fusion(IROptCtx *ctx, int i)
    * final_dest is a fresh temp that cannot be lowered; leave as SMULL/UMULL +
    * 64-bit ADD. */
   if (long_mla && store_idx < 0)
+    return 0;
+  if (!mla_gap_clear(ir, mul_idx, i, store_idx >= 0 ? store_idx : i, irop_get_vreg(final_dest), accum_vr))
     return 0;
 
   if (long_mla)

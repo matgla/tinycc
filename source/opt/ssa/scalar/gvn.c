@@ -1398,6 +1398,10 @@ int ssa_opt_gvn(IRSSAOptCtx *ctx)
 static int pcse_instr_clean(TCCIRState *ir, int k, int forward)
 {
   IRQuadCompact *q = &ir->compact_instructions[k];
+  /* A write to an address-taken variable's own slot is a memory write. */
+  if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest &&
+      tcc_ir_vreg_flag_addrtaken_get(ir, tcc_ir_op_dest_vreg(ir, q)))
+    return 0;
   uint32_t hz = ir_q_hazards(ir, q, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL | IR_HZ_FLAGS_SET |
                                                   IR_HZ_FLAGS_READ | IR_HZ_CALL_PARAM | IR_HZ_HINT |
                                                   (forward ? IR_HZ_JOIN : 0)));
@@ -1456,6 +1460,16 @@ static int pcse_vreg_unchanged(IRSSAOptCtx *ctx, int32_t vr, int a, int b)
   TCCIRState *ir = ctx->ir;
   int lo = a < b ? a : b;
   int hi = a < b ? b : a;
+  /* Positions are not execution order: a variable written anywhere may change
+   * on a back edge between two blocks. */
+  if (!pcse_single_temp(ctx, vr) && ctx->cfg->instr_to_block[lo] != ctx->cfg->instr_to_block[hi])
+    for (int k = 0; k < ir->next_instruction_index; k++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[k];
+      if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest && !tcc_ir_op_dest_is_lval(ir, q) &&
+          tcc_ir_op_dest_vreg(ir, q) == vr)
+        return 0;
+    }
   for (int block = ctx->cfg->instr_to_block[lo] + 1;
        block <= ctx->cfg->instr_to_block[hi]; block++)
     for (IRPhiNode *phi = ctx->ssa->block_phis[block]; phi; phi = phi->next)
@@ -1505,7 +1519,15 @@ static int pcse_same_value(IRSSAOptCtx *ctx, IROperand a, int apos, IROperand b,
     if (va < 0 || vb < 0)
       return 0;
     if (va == vb)
+    {
+      /* A variable's value holds only as far as the memory writes allow. */
+      if (!pcse_single_temp(ctx, va))
+      {
+        *lo = apos < *lo ? apos : *lo;
+        *lo = bpos < *lo ? bpos : *lo;
+      }
       return pcse_vreg_unchanged(ctx, va, apos, bpos);
+    }
     if (!pcse_single_temp(ctx, va) || !pcse_single_temp(ctx, vb))
       return 0;
     int da = ssa_opt_vinfo(ctx, va)->def_instr, db = ssa_opt_vinfo(ctx, vb)->def_instr;
@@ -1516,7 +1538,8 @@ static int pcse_same_value(IRSSAOptCtx *ctx, IROperand a, int apos, IROperand b,
     if (!tcc_ir_opt_pass_disabled("ssa:pure_call_cse:forward") &&
         qa->op == qb->op && (qa->op == TCCIR_OP_ADD || qa->op == TCCIR_OP_SUB) &&
         irop_get_btype(tcc_ir_op_get_dest(ir, qa)) == irop_get_btype(tcc_ir_op_get_dest(ir, qb)) &&
-        !tcc_ir_instr_access_is_volatile(ir, qa) && !tcc_ir_instr_access_is_volatile(ir, qb))
+        !tcc_ir_instr_access_is_volatile(ir, qa) && !tcc_ir_instr_access_is_volatile(ir, qb) &&
+        tcc_ir_barrel_shift_at(ir, qa) == tcc_ir_barrel_shift_at(ir, qb))
     {
       IROperand x1 = tcc_ir_op_get_src1(ir, qa), x2 = tcc_ir_op_get_src1(ir, qb);
       IROperand y1 = tcc_ir_op_get_src2(ir, qa), y2 = tcc_ir_op_get_src2(ir, qb);

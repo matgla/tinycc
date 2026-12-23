@@ -3137,6 +3137,9 @@ TEST_FILES = [
     ("bug_lcs_int_cmp_after_float.c", 0),
     ("bug_lcs_preloop_store.c", 0),
     ("bug_ptr_iv_exit_join.c", 0),
+    ("bug_pure_call_cse_stale.c", 0),
+    ("bug_mla_fuse_ssa.c", 0),
+    ("bug_mla_gap.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
