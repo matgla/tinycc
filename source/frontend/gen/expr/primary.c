@@ -207,6 +207,7 @@ tok_next:
     next();
     break;
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   {
     /* GNU extension: integer imaginary constant (e.g., 200i).
      * Creates a _Complex int constant with real=0, imag=value.
@@ -214,11 +215,16 @@ tok_next:
     CValue cv;
     memset(&cv, 0, sizeof(cv));
     cv.i = (uint64_t)(uint32_t)tokc.i << 32;
-    type.t = VT_INT | VT_COMPLEX;
+    type.t = VT_INT | VT_COMPLEX | (tok == TOK_CUINT_I ? VT_UNSIGNED : 0);
     vsetc(&type, VT_CONST, &cv);
     next();
     break;
   }
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
+    gen_imaginary_llong(tok == TOK_CULLONG_I);
+    next();
+    break;
   case TOK_CFLOAT_I:
   {
     /* GNU extension: float imaginary constant (e.g., 1.0fi).

@@ -76,6 +76,74 @@ static void opif_fold_cmp(int result, SValue *other)
   vpushi(result);
 }
 
+static double cplx_abs1(double x) { return x < 0 ? -x : x; }
+static double cplx_sign1(double x, double s)
+{
+  union { double d; uint64_t u; } v = {x}, w = {s};
+  v.u = (v.u & ~(1ULL << 63)) | (w.u & (1ULL << 63));
+  return v.d;
+}
+
+/* (a+bi)/(c+di) of constants, as __divdc3 computes it: Smith's algorithm with
+ * libgcc's scaling, then C Annex G's recovery of infinities and zeros. */
+static __attribute__((noinline)) void cplx_const_divide(double a, double b, double c, double d, long double *re,
+                                                        long double *im)
+{
+  const double big = 1.7976931348623157e308 / 2, min = 2.2250738585072014e-308, min2 = 2.220446049250313e-16;
+  const double up = 1 / min2, max2 = big * min2;
+  double denom, ratio, x, y;
+  /* c is the larger part of the divisor below; swapping the parts of both
+   * sides negates the imaginary part of the quotient */
+  const int swapped = cplx_abs1(c) < cplx_abs1(d);
+  double p = a, q = b, r = c, s = d;
+  if (swapped)
+    p = b, q = a, r = d, s = c;
+  if (cplx_abs1(r) >= big)
+    p /= 2, q /= 2, r /= 2, s /= 2;
+  if (cplx_abs1(r) < min2 || (cplx_abs1(p) < min && cplx_abs1(q) < max2 && cplx_abs1(r) < max2) ||
+      (cplx_abs1(q) < min && cplx_abs1(p) < max2 && cplx_abs1(r) < max2))
+    p *= up, q *= up, r *= up, s *= up;
+  ratio = s / r;
+  denom = s * ratio + r;
+  if (cplx_abs1(ratio) > min)
+  {
+    x = (q * ratio + p) / denom;
+    y = (q - p * ratio) / denom;
+  }
+  else
+  {
+    x = (p + s * (q / r)) / denom;
+    y = (q - s * (p / r)) / denom;
+  }
+  if (swapped)
+    y = -y;
+  if (x != x && y != y)
+  {
+    const double inf = 1.0 / 0.0;
+    if (c == 0.0 && d == 0.0 && (a == a || b == b))
+    {
+      x = cplx_sign1(inf, c) * a;
+      y = cplx_sign1(inf, c) * b;
+    }
+    else if ((cplx_abs1(a) == inf || cplx_abs1(b) == inf) && ieee_finite(c) && ieee_finite(d))
+    {
+      a = cplx_sign1(cplx_abs1(a) == inf, a);
+      b = cplx_sign1(cplx_abs1(b) == inf, b);
+      x = inf * (a * c + b * d);
+      y = inf * (b * c - a * d);
+    }
+    else if ((cplx_abs1(c) == inf || cplx_abs1(d) == inf) && ieee_finite(a) && ieee_finite(b))
+    {
+      c = cplx_sign1(cplx_abs1(c) == inf, c);
+      d = cplx_sign1(cplx_abs1(d) == inf, d);
+      x = 0.0 * (a * c + b * d);
+      y = 0.0 * (b * c - a * d);
+    }
+  }
+  *re = x;
+  *im = y;
+}
+
 /* generate a floating point operation with constant propagation */
 void gen_opif(int op)
 {
@@ -149,6 +217,13 @@ void gen_opif(int op)
     case '/':
     {
       long double denom;
+      if (CONST_WANTED && !TYPE_IS_X87_LDOUBLE(bt))
+      {
+        cplx_const_divide((double)r1, (double)i1, (double)r2, (double)i2, &rr, &ri);
+        if (bt == VT_FLOAT)
+          rr = (float)rr, ri = (float)ri;
+        break;
+      }
       if (bt == VT_DOUBLE)
       {
         double dr1 = (double)r1, di1 = (double)i1, dr2 = (double)r2, di2 = (double)i2;

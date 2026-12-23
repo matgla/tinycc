@@ -997,6 +997,7 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
     case TOK_CFLOAT:
     case TOK_CFLOAT_I:
     case TOK_CINT_I:
+    case TOK_CUINT_I:
 #if LONG_SIZE == 4
     case TOK_CLONG:
     case TOK_CULONG:
@@ -1007,6 +1008,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
     case TOK_CDOUBLE_I:
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CLLONG_I:
+    case TOK_CULLONG_I:
     case TOK_CBITINT:
     case TOK_CUBITINT:
 #if LONG_SIZE == 8
@@ -1241,6 +1244,7 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     case TOK_CFLOAT:
     case TOK_CFLOAT_I:
     case TOK_CINT_I:
+    case TOK_CUINT_I:
 #if LONG_SIZE == 4
     case TOK_CLONG:
     case TOK_CULONG:
@@ -1251,6 +1255,8 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     case TOK_CDOUBLE_I:
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CLLONG_I:
+    case TOK_CULLONG_I:
     case TOK_CBITINT:
     case TOK_CUBITINT:
 #if LONG_SIZE == 8

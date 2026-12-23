@@ -56,7 +56,7 @@ static void tokfp_add(void)
   uint64_t v = (unsigned)tok + 1;
   if (TOK_HAS_VALUE(tok))
   {
-    if (tok <= TOK_CULONG || tok == TOK_CINT_I || (tok >= TOK_CBITINT && tok <= TOK_CUBITINT))
+    if (tok <= TOK_CULONG || tok == TOK_CINT_I || tok >= TOK_CUINT_I || (tok >= TOK_CBITINT && tok <= TOK_CUBITINT))
       v ^= tokc.i * 0x9E3779B97F4A7C15ull;
     else if (tok == TOK_CFLOAT || tok == TOK_CFLOAT_I)
     {
@@ -1558,6 +1558,9 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
   case TOK_CLDOUBLE_I:
     return strcpy(p, "<imaginary long double>");
   case TOK_CINT_I:
+  case TOK_CUINT_I:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
     return strcpy(p, "<imaginary int>");
   case TOK_LINENUM:
     return strcpy(p, "<linenumber>");
@@ -2880,6 +2883,7 @@ static int tok_str_word_count(const int *p)
   case TOK_LCHAR:
   case TOK_CCHAR16:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -2900,6 +2904,8 @@ static int tok_str_word_count(const int *p)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
   case TOK_CBITINT:
   case TOK_CUBITINT:
 #if LONG_SIZE == 8
@@ -3105,6 +3111,7 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -3121,6 +3128,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -3165,6 +3174,7 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -3204,6 +3214,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -3311,6 +3323,7 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
   case TOK_LCHAR:
   case TOK_CCHAR16:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
     cv->i = *p++;
@@ -3348,6 +3361,8 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -6281,6 +6296,47 @@ static void hexfloat_digit(unsigned int *bn, int shift, int t, int is_frac, int 
     *sticky = 1;
 }
 
+/* m * 2^e (plus something below m's last bit when `sticky`), rounded once to
+   `prec` significant bits and no finer than 2^emin, ties to even.  A double
+   holds the result exactly. */
+static double hexfloat_round(uint64_t m, int sticky, int e, int prec, int emin)
+{
+  int lsb, drop;
+  if (!m)
+    return 0.0;
+  lsb = e + 64 - __builtin_clzll(m) - prec;
+  if (lsb < emin)
+    lsb = emin;
+  drop = lsb - e;
+  if (drop > 0)
+  {
+    const uint64_t half = drop <= 64 ? (m >> (drop - 1)) & 1 : 0;
+    const uint64_t below = drop <= 64 ? m & ((1ULL << (drop - 1)) - 1) : m;
+    m = drop < 64 ? m >> drop : 0;
+    if (half && (below || sticky || (m & 1)))
+      m++;
+    e = lsb;
+  }
+  return ldexp((double)m, e);
+}
+
+/* The hex constant m * 2^e in the format its suffix names (`suffix` is its
+   first letter, `rest` what follows). */
+static double hexfloat_value(uint64_t m, int sticky, int e, int suffix, const char *rest)
+{
+  int prec = 53, emin = -1074;
+  if (suffix == 'F')
+  {
+    if (rest[0] == '1' && rest[1] == '6')
+      prec = 11, emin = -24;
+    else if (!(rest[0] == '6' && rest[1] == '4') && !(rest[0] == '3' && rest[1] == '2' && toup(rest[2]) == 'X'))
+      prec = 24, emin = -149;
+  }
+  else if (suffix == 'B')
+    prec = 8, emin = -133;
+  return hexfloat_round(m, sticky, e, prec, emin);
+}
+
 /* parse number in null terminated string 'p' and return it in the
    current token */
 /* A number's error: in a body being saved, a marker said where the parse
@@ -6470,13 +6526,8 @@ static void parse_number(const char *p)
 
       /* now we can generate the number */
       /* XXX: should patch directly float number */
-      /* dropped digits sit far below the double's last bit (the mantissa
-         is full), so a sticky low bit is enough to round them correctly */
-      if (sticky)
-        bn[0] |= 1;
-      d = (double)bn[1] * 4294967296.0 + (double)bn[0];
-      d = ldexp(d, exp_val + exp_extra - frac_bits);
       t = toup(ch);
+      d = hexfloat_value((uint64_t)bn[1] << 32 | bn[0], sticky, exp_val + exp_extra - frac_bits, t, p);
       if (t == 'F')
       {
         ch = *p++;
@@ -6972,8 +7023,16 @@ static void parse_number(const char *p)
     {
       ch = *p++;
       /* Integer imaginary: keep the integer value, mark as imaginary.
-       * The value is the magnitude of the imaginary part. */
-      tok = TOK_CINT_I;
+       * The value is the magnitude of the imaginary part, of the type the
+       * integer constant has (long as int or long long, by its size). */
+      if (tok == TOK_CLONG)
+        tok = LONG_SIZE == 8 ? TOK_CLLONG : TOK_CINT;
+      else if (tok == TOK_CULONG)
+        tok = LONG_SIZE == 8 ? TOK_CULLONG : TOK_CUINT;
+      tok = tok == TOK_CUINT      ? TOK_CUINT_I
+            : tok == TOK_CLLONG   ? TOK_CLLONG_I
+            : tok == TOK_CULLONG  ? TOK_CULLONG_I
+                                  : TOK_CINT_I;
       tokc.i = n;
     }
   }

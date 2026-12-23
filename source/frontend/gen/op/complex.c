@@ -785,6 +785,38 @@ static void complex_const_components(const SValue *sv, int is_complex, int bt, C
 /* __builtin_complex: vtop[-1] the real part, vtop the imaginary part, of
    one real floating type (primary.c checked).  Leaves the complex value: a
    constant when both parts are, else a temporary local. */
+/* `5000000000LLi`: a _Complex long long is 16 bytes, more than a constant
+ * holds, so the two parts are stored into a slot. */
+void gen_imaginary_llong(int is_unsigned)
+{
+  const uint64_t value = tokc.i;
+  CType elem = {0};
+  SValue dst;
+  int loc, vr, k;
+
+  elem.t = VT_LLONG | (is_unsigned ? VT_UNSIGNED : 0);
+  loc = get_temp_local_var(16, 8, &vr);
+  for (k = 0; k < 2; k++)
+  {
+    memset(&dst, 0, sizeof dst);
+    dst.type = elem;
+    dst.r = VT_LOCAL | VT_LVAL;
+    dst.vr = vr;
+    dst.c.i = loc + k * 8;
+    vpushv(&dst);
+    vpush64(elem.t, k ? value : 0);
+    vstore();
+    vpop();
+  }
+  memset(&dst, 0, sizeof dst);
+  dst.type = elem;
+  dst.type.t |= VT_COMPLEX;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = vr;
+  dst.c.i = loc;
+  vpushv(&dst);
+}
+
 void gen_complex_from_parts(void)
 {
   CType elem = vtop->type, ct;

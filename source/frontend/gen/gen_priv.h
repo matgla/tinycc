@@ -563,6 +563,7 @@ int block_declared_in_loop(Sym *s);
 /* --- builtin/fp.c --- */
 void unary_builtin_alloca(void);
 void unary_builtin_fp(void);
+void fp_classify_int_operand(void);
 void unary_builtin_modf(void);
 
 /* --- builtin/fp2.c --- */
@@ -924,6 +925,7 @@ void nested_emit_set_chain(int level);
 /* --- op/complex.c --- */
 void gen_complex_conjugate(void);
 void gen_complex_from_parts(void);
+void gen_imaginary_llong(int is_unsigned);
 void gen_complex_negate(void);
 void gen_complex_float_arith(int op);
 void gen_complex_float_cmp(int op);

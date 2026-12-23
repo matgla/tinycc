@@ -512,6 +512,61 @@ static void gen_cvt_bf16_runtime(CType *type)
   gen_cast(type);
 }
 
+static void cplx_part_set(CValue *cv, int bt, long double v)
+{
+  memset(cv, 0, sizeof *cv);
+  if (bt == VT_LDOUBLE)
+    cv->ld = v;
+  else
+    cv->d = (double)v;
+}
+
+/* A constant floating complex on vtop to the integer _Complex `type`: each
+ * part converts as a real constant of type `part_bt` does.  A _Complex long
+ * long is 16 bytes: it is left on vtop as a slot. */
+static __attribute__((noinline)) void cplx_const_to_int_complex(CType *type, int part_bt, long double re, long double im)
+{
+  CType elem = *type, part = {0};
+  uint64_t v[2];
+  elem.t &= ~VT_COMPLEX;
+  part.t = part_bt;
+  for (int i = 0; i < 2; i++)
+  {
+    CValue cv;
+    cplx_part_set(&cv, part_bt, i ? im : re);
+    vsetc(&part, VT_CONST, &cv);
+    gen_cast(&elem);
+    v[i] = vtop->c.i;
+    vpop();
+  }
+  if ((type->t & VT_BTYPE) == VT_LLONG)
+  {
+    const int loc = complex_cast_result_slot(16, 8);
+    SValue sv;
+    memset(&sv, 0, sizeof(sv));
+    sv.r = VT_LOCAL | VT_LVAL;
+    sv.vr = -1;
+    vpop();
+    for (int i = 0; i < 2; i++)
+    {
+      sv.type = elem;
+      sv.c.i = loc + i * 8;
+      vpushv(&sv);
+      vpush64(elem.t, v[i]);
+      vstore();
+      vpop();
+    }
+    sv.type = *type;
+    sv.c.i = loc;
+    vpushv(&sv);
+    return;
+  }
+  const int shift = btype_size(type->t & VT_BTYPE) * 8;
+  const uint64_t mask = (1ULL << shift) - 1;
+  vtop->c.i = (v[1] & mask) << shift | (v[0] & mask);
+  vtop->type = *type;
+}
+
 /* cast 'vtop' to 'type'. Casting to bitfields is forbidden. */
 void gen_cast(CType *type)
 {
@@ -979,7 +1034,22 @@ again:
         src_imag = 0.0;
       }
 
-      if (dst_complex)
+      if (!is_float(dst_bt) && dst_bt != VT_BOOL)
+      {
+        const int part_bt = TYPE_IS_X87_LDOUBLE(src_bt) ? VT_LDOUBLE : VT_DOUBLE;
+        if (dst_complex)
+        {
+          cplx_const_to_int_complex(type, part_bt, src_real, src_imag);
+          goto done;
+        }
+        /* The real part, converted as a real constant of the source is */
+        vtop->type.t = part_bt;
+        vtop->type.ref = NULL;
+        cplx_part_set(&vtop->c, part_bt, src_real);
+        sbt = part_bt;
+        goto again;
+      }
+      else if (dst_complex)
       {
         /* Pack into destination complex format */
         cplx_const_set(&vtop->c, dst_bt, src_real, src_imag);

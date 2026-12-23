@@ -175,6 +175,18 @@ void nop_or_rollback_call_params(int call_id, int ir_idx_before_first_param, int
   }
 }
 
+/* A call folded or evaluated at compile time keeps the code that computed its
+ * arguments -- `(n++, 4.0)` leaves a constant behind -- and loses its PARAMs,
+ * the sret pointer emitted ahead of them included. */
+static __attribute__((noinline)) void funcall_drop_folded_call(int call_id, int ir_idx_before_first_param,
+                                                              int ir_idx_before_args, int sret_param_idx)
+{
+  if (sret_param_idx >= 0 && sret_param_idx < tcc_state->ir->next_instruction_index &&
+      tcc_state->ir->compact_instructions[sret_param_idx].op == TCCIR_OP_FUNCPARAMVAL)
+    tcc_state->ir->compact_instructions[sret_param_idx].op = TCCIR_OP_NOP;
+  nop_or_rollback_call_params(call_id, ir_idx_before_first_param, ir_idx_before_args);
+}
+
 /* ---- __multi3: the 128-bit multiply, expanded at the call -------------------
  * zig.h without __int128 (tcc) multiplies zig_u128/zig_i128 -- two 64-bit
  * halves, low first -- through compiler-rt's __multi3: 32 bytes of arguments,
@@ -2473,7 +2485,6 @@ static void unary_funcall_body(void)
       /* Result is on vtop; move over function pointer and roll back IR */
       vtop[-1] = vtop[0];
       --vtop;
-      tcc_state->ir->next_instruction_index = ir_idx_before_args;
       if (call_nf && call_nf->nb_real_calls > 0)
         call_nf->nb_real_calls--;
       inline_evaled = 1;
@@ -2527,6 +2538,8 @@ static void unary_funcall_body(void)
         unary_funcall_opt_string_builtins(call_name_tok, func_name, saved_args, nb_real_args,
                                           call_id, ir_idx_before_first_param, ir_idx_before_args, &saved_scratch->ret.type);
   }
+  if (folded || inline_evaled) /* the call itself goes, its arguments' code stays */
+    funcall_drop_folded_call(call_id, ir_idx_before_first_param, ir_idx_before_args, sret_param_idx);
   if (folded)
   {
     /* Constant folding succeeded – skip IR emission.
@@ -2535,9 +2548,6 @@ static void unary_funcall_body(void)
      * Move the result over the function pointer and pop the dup. */
     vtop[-1] = vtop[0];
     --vtop;
-    /* Roll back the IR stream to discard the orphaned FUNCPARAMVAL
-     * ops that were emitted for the (now-folded) arguments. */
-    tcc_state->ir->next_instruction_index = ir_idx_before_args;
   }
   else if (inlined || inline_evaled || sprintf_family_optimized || printf_family_optimized || fputs_family_optimized ||
            string_builtin_optimized)

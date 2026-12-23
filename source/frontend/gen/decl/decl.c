@@ -1284,6 +1284,7 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CFLOAT:
         case TOK_CFLOAT_I:
         case TOK_CINT_I:
+        case TOK_CUINT_I:
         case TOK_LINENUM:
         case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -1296,6 +1297,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CDOUBLE_I:
         case TOK_CLLONG:
         case TOK_CULLONG:
+        case TOK_CLLONG_I:
+        case TOK_CULLONG_I:
         case TOK_CBITINT:
         case TOK_CUBITINT:
 #if LONG_SIZE == 8

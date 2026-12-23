@@ -292,7 +292,7 @@ static int fp_is_nonnative_real(const SValue *sv)
           bt == VT_BF16);
 }
 
-static void fp_classify_int_operand(void)
+void fp_classify_int_operand(void)
 {
   if (fp_is_nonnative_real(vtop))
   {

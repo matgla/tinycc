@@ -5527,6 +5527,7 @@ static void yasc_ymi_tokens(YBuf *strings, uint32_t *nb_strings, YBuf *words, ui
     case TOK_LCHAR:
     case TOK_CCHAR16:
     case TOK_CINT_I:
+    case TOK_CUINT_I:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
       yb_u32(words, (uint32_t)cv.i), count++;
@@ -5541,6 +5542,8 @@ static void yasc_ymi_tokens(YBuf *strings, uint32_t *nb_strings, YBuf *words, ui
 #endif
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CLLONG_I:
+    case TOK_CULLONG_I:
     case TOK_CBITINT:
     case TOK_CUBITINT:
       yb_u32(words, (uint32_t)cv.i), yb_u32(words, (uint32_t)(cv.i >> 32)), count += 2;
@@ -5987,6 +5990,9 @@ static void yasc_c_token(CString *cs, int t, CValue *cv)
   case TOK_CDOUBLE_I:
   case TOK_CLDOUBLE_I:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
     tcc_error("-fmodule-header: an imaginary constant in an export");
   default:
     if (t >= TOK_IDENT && t < SYM_FIRST_ANOM)
@@ -7999,6 +8005,7 @@ static TokenString *yr_tokens(YRead *r, int *ids, uint32_t nb_ids)
     case TOK_LCHAR:
     case TOK_CCHAR16:
     case TOK_CINT_I:
+    case TOK_CUINT_I:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
     {
@@ -8016,6 +8023,8 @@ static TokenString *yr_tokens(YRead *r, int *ids, uint32_t nb_ids)
 #endif
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CLLONG_I:
+    case TOK_CULLONG_I:
     case TOK_CBITINT:
     case TOK_CUBITINT:
     {

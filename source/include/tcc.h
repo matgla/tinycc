@@ -3912,7 +3912,12 @@ static inline int bitint_literal_width(uint64_t v, int uns)
 #define TOK_STR16 0xd8   /* u"...": char16_t elements */
 #define TOK_STR32 0xd9   /* U"...": char32_t elements */
 
-#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_STR32)
+/* imaginary integer constants of the other types (TOK_CINT_I: int) */
+#define TOK_CUINT_I 0xda
+#define TOK_CLLONG_I 0xdb
+#define TOK_CULLONG_I 0xdc
+
+#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_CULLONG_I)
 #define TOK_IS_STR(t) ((t) == TOK_STR || (t) == TOK_LSTR || (t) == TOK_STR16 || (t) == TOK_STR32)
 
 #define TOK_EOF (-1)    /* end of file */
