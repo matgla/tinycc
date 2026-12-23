@@ -1,5 +1,7 @@
 # -Wlifetime: a move into or out of a member forgets that the value is null
 
+**Status:** closed (fixed in `source/ir/lifetime.c`: `sc_block` `STORE` preserves `SC_OWN`/`SC_NULL` from source item instead of forcing `SC_OWN`)
+
 Found by `tests/formal/lifetime_core.py --shape member` against the exact oracle. False positive: a correct program is
 rejected. No wrong acceptance was found in any shape.
 

@@ -12016,9 +12016,12 @@ static void sc_loop_edge(ScCtx *c, int b, int t, uint8_t *st)
   }
 }
 
-/* is x's scope ending at sel (-1: it lasts to the function's end) */
+/* is x's scope ending at sel (-1: it lasts to the function's end; -2: every
+   item, when returning from the function) */
 static int sc_sel(ScCtx *c, int x, int sel)
 {
+  if (sel == -2)
+    return 1;
   return sel >= 0 ? c->end[x] == sel : c->end[x] < 0 || c->end[x] >= c->n;
 }
 
@@ -12231,14 +12234,18 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
         }
         else
         {
+          uint8_t own = SC_OWN;
           if (from >= 0 && from != to)
           {
+            uint8_t fo = c->cur[from] & SC_OWNBITS;
+            if (fo & (SC_OWN | SC_NULL))
+              own = fo & (SC_OWN | SC_NULL);
             nb = c->cur[from] & (SC_N_NULL | SC_N_SET);
             sc_move(c, from, 0, line);
           }
           else if (pos >= 0 && c->tcid[pos] >= 0 && c->tcid[pos] < ir->lt_nb_calls && ir->lt_calls[c->tcid[pos]].ret_maybe)
             nb = SC_N_NULL | SC_N_SET;
-          c->cur[to] = SC_OWN | nb;
+          c->cur[to] = own | nb;
         }
         if (c->kind[to] == SC_K_VIT)
           c->cur[to] |= SC_VIA;
@@ -12378,6 +12385,32 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
     for (int s = 0; s < bb->num_succs; s++)
       sc_loop_edge(c, b, bb->succs[s], out + s * c->ni);
 
+  /* leaving the scope of an item by jumping past its end (break, goto) */
+  if (lq->op == TCCIR_OP_JUMP || lq->op == TCCIR_OP_JUMPIF)
+  {
+    for (int s = 0; s < bb->num_succs; s++)
+    {
+      int t = c->cfg->blocks[bb->succs[s]].start_idx;
+      if (t <= bb->end_idx)
+        continue;
+      uint8_t *save = c->cur;
+      c->cur = out + s * c->ni;
+      for (int x = 0; x < c->ni; x++)
+      {
+        int ex = c->end[x];
+        if (ex > last && ex < t)
+        {
+          int seen = 0;
+          for (int y = 0; y < x; y++)
+            if (c->end[y] == ex)
+              seen = 1;
+          if (!seen)
+            sc_leak_point(c, lq->line_num, "at the end of its scope", ex, 1);
+        }
+      }
+      c->cur = save;
+    }
+  }
   /* leaving the function */
   if (lq->op == TCCIR_OP_RETURNVALUE || lq->op == TCCIR_OP_RETURNVOID ||
       ((lq->op == TCCIR_OP_JUMP || lq->op == TCCIR_OP_JUMPIF) && target >= c->n) ||
@@ -12388,9 +12421,9 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
     if (c->npair)
       sc_loop_edge(c, b, -1, c->cur);
     if (lq->op == TCCIR_OP_RETURNVALUE || lq->op == TCCIR_OP_RETURNVOID)
-      sc_leak_point(c, lq->line_num, "at return", -1, 0);
+      sc_leak_point(c, lq->line_num, "at return", -2, 0);
     else
-      sc_leak_point(c, ir->lt_end_line ? ir->lt_end_line : lq->line_num, "at the end of its scope", -1, 0);
+      sc_leak_point(c, ir->lt_end_line ? ir->lt_end_line : lq->line_num, "at the end of its scope", -2, 0);
     c->cur = save;
   }
 }
