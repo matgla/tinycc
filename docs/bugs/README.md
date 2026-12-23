@@ -294,7 +294,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [ssa:reroll trusts an identity rename checked for iteration 1 only; a later iteration on another variable is dropped](reroll-identity-rename-checks-only-iteration-1.md) (-O2, -Os)
 - [-fstack-usage/-fcallgraph-info: tcc segfaults (NULL tcc_state in error1) when the .su/.ci file cannot be written](stack-usage-unwritable-su-file-segfault.md) (every level (driver crash, not codegen))
 - [Linking more than 256 members of an archive with <= 2048 symbols hangs: loaded_members open-addressing table never grows](alacarte-loaded-members-table-full-hang.md) (every level (linker, host side))
-- [Redefining a macro with another kind or parameter list but the same body gives no 'redefined' warning](macro-redef-kind-params-not-compared.md) (every level (-O0 included; preprocessor))
 - [__ARM_FEATURE_DSP/__ARM_FEATURE_SIMD32 predefined for -mcpu=cortex-m0/m3/m23 (predef_march_has_dsp reads only -march)](predef-arm-feature-dsp-ignores-mcpu.md) (every level (preprocessor))
 - [-Wimplicit-fallthrough: a second comment cut by the 8192-byte I/O buffer end loses the fall-through mark (false warning)](ft-label-after-split-comment-at-buffer-end.md) (every level (-O0 included; preprocessor))
 - [In a struct with a VLA member, every bit-field adds a whole storage unit to the runtime member offsets and sizeof](vla-struct-bitfields-each-add-a-unit-at-runtime.md) (every level)

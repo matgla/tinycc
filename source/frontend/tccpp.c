@@ -3407,6 +3407,20 @@ static int macro_is_equal(const int *a, const int *b)
   return !(*a || *b);
 }
 
+/* C11 6.10.3p2: a redefinition must also keep the kind (object-like or
+   function-like) and the number, spelling and variadic-ness of the parameters. */
+static int macro_params_equal(const Sym *a, const Sym *b)
+{
+  const Sym *pa, *pb;
+
+  if ((a->type.t & MACRO_FUNC) != (b->type.t & MACRO_FUNC))
+    return 0;
+  for (pa = a->next, pb = b->next; pa && pb; pa = pa->next, pb = pb->next)
+    if (pa->v != pb->v || pa->type.t != pb->type.t)
+      return 0;
+  return !pa && !pb;
+}
+
 /* defines handling */
 /* The macro of each name that has one (TokenSym.has_define): open-addressed,
  * at most half full; an undefined name keeps its slot with a NULL macro. */
@@ -3496,7 +3510,7 @@ ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg)
      __LINE__ etc., or a #define of a builtin name) — ensure its slot. */
   define_set(tok_ensure(v), s);
 
-  if (o && !macro_is_equal(o->d, s->d))
+  if (o && !(macro_is_equal(o->d, s->d) && macro_params_equal(o, s)))
   {
     if ((o->type.t & MACRO_CONSTEXPR) && pp_unit_is_yasc()) /* C: C's warning (see TOK_UNDEF) */
       tcc_error("'%s' is a 'constexpr' constant: it cannot be redefined with a different value (or spelling: "
