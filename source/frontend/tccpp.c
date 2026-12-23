@@ -7564,11 +7564,24 @@ static void yg_fill(void)
   memcpy(file->buf_ptr, left, n);
 }
 
+/* a `\` at a line's end joins the next line: taken out before the bytes that
+   follow are looked at (after yg_fill) */
+static void yg_skip_splices(void)
+{
+  while (file->buf_ptr[0] == '\\' &&
+         (file->buf_ptr[1] == '\n' || (file->buf_ptr[1] == '\r' && file->buf_ptr[2] == '\n')))
+  {
+    file->buf_ptr += file->buf_ptr[1] == '\r' ? 3 : 2;
+    file->line_num++;
+  }
+}
+
 /* the source goes on with WORD, a whole identifier */
 static int yg_at_word(const char *word)
 {
   size_t n = strlen(word);
   yg_fill();
+  yg_skip_splices();
   const uint8_t *p = file->buf_ptr;
   return !memcmp(p, word, n) && !(isidnum_table[p[n] - CH_EOF] & (IS_ID | IS_NUM));
 }
@@ -7697,7 +7710,10 @@ static int yasc_glue(int glued)
     break;
   case '@':
     if (yg_state == YG_STAR || yg_state == YG_MAYBE)
+    {
       yg_fill();
+      yg_skip_splices();
+    }
     if ((yg_state == YG_STAR || yg_state == YG_MAYBE) && *file->buf_ptr == '(')
     {
       if (!glued)
@@ -8968,6 +8984,25 @@ ST_FUNC long long pp_error_name(void)
     return tokc.i;
   if (tok >= TOK_IDENT)
     return macro_number(define_find(tok));
+  if (tok == '(')
+  {
+    /* a saved body's: `#define EZZTOP (250)` came expanded */
+    int depth = 0;
+    long long v;
+    for (; tok == '('; depth++)
+      next();
+    if (tok != TOK_CINT && tok != TOK_CUINT && tok != TOK_CLONG && tok != TOK_CULONG && tok != TOK_CLLONG &&
+        tok != TOK_CULLONG)
+      return -1;
+    v = tokc.i;
+    for (; depth; depth--)
+    {
+      next();
+      if (tok != ')')
+        return -1;
+    }
+    return v;
+  }
   return -1;
 }
 
@@ -9101,11 +9136,12 @@ ST_FUNC void yasc_const_define_c(int v, const char *spelling, const char *c_text
         p = q;
         continue;
       }
-      if (isnum(*p))
+      if (isnum(*p) || (*p == '.' && isnum(p[1])))
       {
+        /* a pp-number: `1.5`, `.5`, `2.5e-1`, `0x1p+3` */
         const char *q = p;
         CString num;
-        while (isnum(*q) || isid(*q))
+        while (isnum(*q) || isid(*q) || *q == '.' || ((*q == '+' || *q == '-') && q > p && strchr("eEpP", q[-1])))
           q++;
         cstr_new(&num);
         cstr_cat(&num, p, q - p);

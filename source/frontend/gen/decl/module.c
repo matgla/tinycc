@@ -432,6 +432,8 @@ static void yasc_star_add(YascLoaded *m);
 static void yasc_only_add(YascLoaded *m, const char *name);
 
 
+static void yasc_constant_clash(void);
+
 /* `import NAME;` (its exports are NAME.x), `import NAME as ID;` (ID.x),
    `import NAME *;` (plain x) or `import NAME: x, y;`: qualified as NAME.x
    as always, plus only the listed names by plain names.  REEXPORT: the
@@ -557,6 +559,7 @@ static void yasc_import_decl(int reexport)
   else
     for (i = 0; i < nb_names; i++)
       yasc_only_add(m, names[i]);
+  yasc_constant_clash();
   tcc_free(names);
   tcc_free(name);
   tcc_free(alias);
@@ -933,7 +936,7 @@ static void yasc_check_type(CType *t, int v, int by_value)
   int bt = t->t & VT_BTYPE;
   Sym *s;
 
-  if (IS_ENUM(t->t))
+  if (IS_ENUM(t->t) || ((t->t & VT_BITFIELD) && t->ref && IS_ENUM(t->ref->type.t)))
   {
     s = t->ref;
     if (s && yasc_private_tag(s))
@@ -1330,15 +1333,32 @@ static int yasc_cif_typedef(void)
   CString text;
   int depth = 0, prev = 0;
   cstr_new(&text);
+  int word_depth = -1; /* inside `owned(f)`, `borrows(p)`: at its depth */
   while (tok != TOK_EOF && (tok != ';' || depth))
   {
+    /* what yasc says of a pointer is no C: `?`, `view`, `owned(f)` stay out
+       of the header's text */
+    int word = tok == TOK_maybe || tok == TOK_view || tok == TOK_owned || tok == TOK_borrows || tok == TOK_takes;
     if (tok == '(' || tok == '{' || tok == '[')
+    {
+      if (word_depth < 0 && (prev == TOK_owned || prev == TOK_borrows || prev == TOK_takes))
+        word_depth = depth;
       depth++;
+    }
     else if (tok == ')' || tok == '}' || tok == ']')
       depth--;
-    if (text.size && prev != '(' && prev != '[' && tok != ')' && tok != ']' && tok != '[' && tok != ',')
-      cstr_ccat(&text, ' ');
-    cstr_cat(&text, get_tok_str(tok, &tokc), -1);
+    if (word_depth >= 0)
+    {
+      word = 1;
+      if (depth == word_depth)
+        word_depth = -1;
+    }
+    if (!word)
+    {
+      if (text.size && prev != '(' && prev != '[' && tok != ')' && tok != ']' && tok != '[' && tok != ',')
+        cstr_ccat(&text, ' ');
+      cstr_cat(&text, get_tok_str(tok, &tokc), -1);
+    }
     tok_str_add2(ts, tok, &tokc);
     prev = tok;
     next();
@@ -2151,13 +2171,32 @@ ST_FUNC void yasc_lit_read(unsigned long long n, int ov, int suffixed)
 }
 
 /* decl.c: a function that is not constexpr has no `literal` parameter */
-void yasc_literal_params_check(CType *type)
+static void yasc_literal_walk(CType *type, int level, int own_ok)
 {
   Sym *pa;
-  for (pa = type->ref ? sym_first(type->ref) : NULL; pa; pa = pa->next)
-    if (pa->yasc & YASC_PARAM_LITERAL)
-      tcc_error("'literal' is only a constexpr function's parameter: its argument is pasted into the function's "
-                "C macro");
+  const int bt = type->t & VT_BTYPE;
+  if (level > 8 || !type->ref)
+    return;
+  if (bt == VT_PTR)
+    yasc_literal_walk(&type->ref->type, level + 1, 0);
+  else if (bt == VT_FUNC)
+  {
+    yasc_literal_walk(&type->ref->type, level + 1, 0);
+    for (pa = sym_first(type->ref); pa; pa = pa->next)
+    {
+      if (!own_ok && (pa->yasc & YASC_PARAM_LITERAL))
+        tcc_error("'literal' is only a constexpr function's parameter: its argument is pasted into the function's "
+                  "C macro");
+      yasc_literal_walk(&pa->type, level + 1, 0);
+    }
+  }
+}
+
+/* TYPE, declared; CONSTEXPR: a constexpr function, whose own parameters may
+   say `literal` */
+void yasc_literal_params_check(CType *type, int is_constexpr)
+{
+  yasc_literal_walk(type, 0, is_constexpr);
 }
 
 /* ARG, a `literal` parameter's (number K of NAME): an integer literal, maybe
@@ -2217,15 +2256,40 @@ static int yasc_is_cfn(int t)
 static int yasc_cfn_arg_effects(TokenString *arg)
 {
   const int *p = tok_str_buf(arg), *stop = p + arg->len;
-  int t, prev = 0;
+  /* for each open parenthesis, whether it starts with a type: a cast's, whose
+     ')' a '(' may follow without calling anything */
+  char cast[32];
+  int t, prev = 0, depth = 0, after_cast = 0;
   CValue cv;
   while (p < stop)
   {
     tok_get(&t, &p, &cv);
+    if (t == TOK_LINENUM)
+      continue;
     if (t == '=' || t == TOK_INC || t == TOK_DEC || TOK_ASSIGN(t))
       return 1;
-    if (t == '(' && prev >= TOK_UIDENT && !yasc_is_cfn(prev))
+    if (t == '(' && (prev >= TOK_UIDENT ? !yasc_is_cfn(prev) && prev != TOK___yasc_alias_arg
+                                        : prev == ']' || (prev == ')' && !after_cast)))
       return 1;
+    if (prev == '(' && depth > 0 && depth <= (int)sizeof cast)
+    {
+      Sym *ts = t >= TOK_UIDENT ? sym_find(t) : NULL;
+      cast[depth - 1] = t == TOK_INT || t == TOK_CHAR || t == TOK_SHORT || t == TOK_LONG || t == TOK_UNSIGNED ||
+                        t == TOK_SIGNED1 || t == TOK_VOID || t == TOK_FLOAT || t == TOK_DOUBLE || t == TOK_BOOL ||
+                        t == TOK_STRUCT || t == TOK_UNION || t == TOK_ENUM || t == TOK_CONST1 ||
+                        t == TOK_VOLATILE1 || (ts && (ts->type.t & VT_TYPEDEF));
+    }
+    if (t == '(')
+    {
+      if (depth < (int)sizeof cast)
+        cast[depth] = 0;
+      depth++;
+    }
+    else if (t == ')' && depth > 0)
+    {
+      depth--;
+      after_cast = depth < (int)sizeof cast && cast[depth];
+    }
     prev = t;
   }
   return 0;
@@ -3545,6 +3609,26 @@ static int yasc_ns_lookup(YascLoaded *m, int x)
   return 0;
 }
 
+/* a loaded module's constant is a macro of its plain name: it would replace
+   another module's export that an import brought by that name */
+static void yasc_constant_clash(void)
+{
+  int i, j;
+  for (i = 0; i < nb_yasc_loaded; i++)
+  {
+    YascLoaded *n = yasc_loaded[i];
+    for (j = 0; j < n->nb_cx; j++)
+    {
+      const int x = n->cx[j];
+      const int q = x - TOK_IDENT < yasc_star_len ? yasc_star_map[x - TOK_IDENT] : 0;
+      if (q > 0 && (sym_find(q) || sym_tag_head(q)) && q != yasc_ns_lookup(n, x))
+        tcc_error("'%s' is exported by more than one module: '%s' has a constant of that name, which a use of "
+                  "it would read",
+                  get_tok_str(x, NULL), n->name);
+    }
+  }
+}
+
 /* M re-exported by the plain NAMES only: those by their plain names */
 static void yasc_star_add_only(YascLoaded *m, const int *names, int nb)
 {
@@ -3595,6 +3679,8 @@ ST_FUNC int yasc_tags_one_type(Sym *s1, Sym *s2)
   if (!nb_yasc_loaded && !tcc_state->yasc_module)
     return 0;
   if (!s1 || !s2 || (s1->c >= 0 && s2->c >= 0))
+    return 0;
+  if ((s1->type.t & (VT_BTYPE | VT_STRUCT_MASK)) != (s2->type.t & (VT_BTYPE | VT_STRUCT_MASK)))
     return 0;
   if ((s1->v & ~SYM_STRUCT) < TOK_IDENT || (s2->v & ~SYM_STRUCT) < TOK_IDENT ||
       (s1->v & ~SYM_STRUCT) >= SYM_FIRST_ANOM || (s2->v & ~SYM_STRUCT) >= SYM_FIRST_ANOM)
@@ -3995,7 +4081,7 @@ static void yasc_export_capture(void)
   TCCState *s1 = tcc_state;
   TokenString *saved_capture = pp_pragma_capture;
   TokenString *str = tok_str_alloc();
-  int level = 0, prev = 0, tag_waits = 0, is_inline = 0, end = YASC_END_DECL, len;
+  int level = 0, prev = 0, tag_waits = 0, is_inline = 0, end = YASC_END_DECL, len, seen_eq = 0;
 
   if (*s1->pack_stack_ptr)
     tcc_error("'export' under #pragma pack is not supported yet: use __attribute__((packed))");
@@ -4016,9 +4102,11 @@ static void yasc_export_capture(void)
         tag_waits = 1;
       else if (yasc_is_inline_kw(t) || t == TOK_constexpr)
         is_inline = 1; /* a constexpr function's body is its interface too */
+      else if (t == '=')
+        seen_eq = 1; /* an initializer: `(int){ 1 }` is no function's body */
       else if (t == '{')
       {
-        if (!tag_waits && prev == ')')
+        if (!tag_waits && !seen_eq && prev == ')')
         {
           end = YASC_END_HEAD;
           break;
@@ -4030,7 +4118,9 @@ static void yasc_export_capture(void)
         /* an attribute's, a yasc qualifier's (`struct tok borrows(text) {`)
            or a tagged union's (`union(k) {`) parentheses: still the tag */
         if (prev != TOK_ATTRIBUTE1 && prev != TOK_ATTRIBUTE2 && prev != TOK_borrows && prev != TOK_takes &&
-            prev != TOK_owned && prev != TOK_UNION && prev != '@')
+            prev != TOK_owned && prev != TOK_UNION && prev != '@' && prev != TOK_TYPEOF1 && prev != TOK_TYPEOF2 &&
+            prev != TOK_TYPEOF3 && prev != TOK_ALIGNOF1 && prev != TOK_ALIGNOF2 && prev != TOK_ALIGNOF3 &&
+            prev != TOK_SIZEOF)
           tag_waits = 0;
       }
       else if (t < TOK_IDENT && t != ')' && t != ':')

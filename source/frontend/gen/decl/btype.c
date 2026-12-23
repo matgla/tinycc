@@ -806,7 +806,8 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
          written through (else it is read-only on every level when it
          points into static memory; a result from parameters is as
          writable as what the call passed for them) */
-      if (tcc_state->yasc && tok == TOK_inout && !typespec_found && func_param_decl_depth == 0 && !pp_in_c())
+      if (tcc_state->yasc && tok == TOK_inout && !typespec_found && func_param_decl_depth == 0 && !pp_in_c() &&
+          !sym_find(TOK_inout))
       {
         ad->yasc |= YASC_INOUT;
         next();

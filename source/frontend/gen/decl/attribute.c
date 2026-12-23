@@ -1056,7 +1056,8 @@ void attr_apply_member_facts(CType *type, AttributeDef *ad, int v)
     return;
   if ((type->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR)
   {
-    tcc_warning_c(warn_ignored_attributes)("yasc_view on '%s', which is not a pointer: ignored", name);
+    tcc_warning_c(warn_ignored_attributes)("%s on '%s', which is not a pointer: ignored",
+                                           (q & YASC_VIEW) ? "yasc_view" : "yasc_maybe", name);
     return;
   }
   if (!(q & YASC_VIEW))

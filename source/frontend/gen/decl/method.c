@@ -188,9 +188,16 @@ static int ym_tag_tok(const Sym *tag)
 
 static int ym_method_symbol(int tag, int name)
 {
-  char buf[512];
-  snprintf(buf, sizeof buf, "%s__%s", get_tok_str(tag, NULL), get_tok_str(name, NULL));
-  return tok_alloc(buf, strlen(buf))->tok;
+  CString buf;
+  int t;
+  cstr_new(&buf);
+  /* one after the other: get_tok_str has one buffer */
+  cstr_cat(&buf, get_tok_str(tag, NULL), -1);
+  cstr_cat(&buf, "__", 2);
+  cstr_cat(&buf, get_tok_str(name, NULL), -1);
+  t = tok_alloc(buf.data, buf.size)->tok;
+  cstr_free(&buf);
+  return t;
 }
 
 /* ------------------------------------------------------------------------- */

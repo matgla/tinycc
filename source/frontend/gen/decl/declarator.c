@@ -1023,8 +1023,10 @@ static void yasc_result_sources(Sym *f, const int *names, int nb, int st)
       tcc_error("borrows(%s): '%s' is not a pointer", get_tok_str(names[i], NULL), get_tok_str(names[i], NULL));
     if (type_yasc(&pa->type) & YASC_OWNED)
       tcc_error("borrows(%s): an owned parameter is consumed, it is never a source", get_tok_str(names[i], NULL));
-    if (k < YASC_BORROWS_MAX)
-      code |= 1 << k;
+    if (k >= YASC_BORROWS_MAX)
+      tcc_error("a view result borrows from the first %d parameters only: borrows(%s) names parameter %d",
+                YASC_BORROWS_MAX, get_tok_str(names[i], NULL), k + 1);
+    code |= 1 << k;
   }
   if (nb < 0 && !st)
   {
@@ -1032,10 +1034,15 @@ static void yasc_result_sources(Sym *f, const int *names, int nb, int st)
     {
       int pq = type_yasc(&pa->type);
       /* a slice is a view and its length: a source too */
-      if ((((pa->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (pq & YASC_VIEW) && !(pq & YASC_UNCHECKED)) ||
-           type_is_slice(&pa->type)) &&
-          i < YASC_BORROWS_MAX)
+      if (((pa->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (pq & YASC_VIEW) && !(pq & YASC_UNCHECKED)) ||
+          type_is_slice(&pa->type))
+      {
+        if (i >= YASC_BORROWS_MAX)
+          tcc_error("a view result borrows from the first %d parameters only: parameter %d is a view too, write "
+                    "borrows(...)",
+                    YASC_BORROWS_MAX, i + 1);
         code |= 1 << i;
+      }
     }
     if (!code)
       tcc_error("a view result needs a source: write borrows(static), or take a view parameter");

@@ -2729,7 +2729,7 @@ int decl(int l)
       }
       if ((type.t & VT_BTYPE) == VT_FUNC)
       {
-        yasc_literal_params_check(&type);
+        yasc_literal_params_check(&type, ad.yasc_constexpr);
         if ((type.t & VT_STATIC) && (l != VT_CONST))
           tcc_error("function without file scope cannot be static");
         /* if old style function prototype, we accept a

@@ -1034,7 +1034,7 @@ char *yasc_blank_comments(char *src);
 const char *yasc_contract_diff(CType *a, CType *b);
 int yasc_word_alias_target(int t);
 void yasc_const_fn_decl(CType *type, int v, int exported, int in_module);
-void yasc_literal_params_check(CType *type);
+void yasc_literal_params_check(CType *type, int is_constexpr);
 void yasc_member_alias_decl(Sym *st);
 void yasc_member_alias_use(CType *t);
 extern int yasc_nb_member_aliases;

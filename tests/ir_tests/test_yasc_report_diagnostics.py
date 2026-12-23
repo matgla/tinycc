@@ -42,3 +42,71 @@ def test_refused(tmp_path, body, says):
 def test_storing_an_int_into_an_error_union_is_no_sign_conversion(tmp_path):
     proc = _cc(tmp_path, "int f(int v);\nint f(int v) { !int r = v; return r catch 0; }\n", "-Wsign-conversion")
     assert proc.returncode == 0 and "may change the sign" not in proc.stderr, proc.stderr
+
+
+def _params(n):
+    return ", ".join(f"char *a{i}" for i in range(1, n + 1))
+
+
+@pytest.mark.parametrize("body, says", [
+    (f"char *borrows(a28) pick({_params(28)});\n", "first 27 parameters"),
+    ("constexpr int sq(int x) { return x * x; }\nint bump(void);\nint run(void) { return sq(bump\n  ()); }\n",
+     "no side effects"),
+    ("constexpr int sq(int x) { return x * x; }\nint bump(void);\nint run(void) { int (*f)(void) = bump; "
+     "return sq((*f)()); }\n", "no side effects"),
+    ("void (*h(void))(literal int x);\n", "literal"),
+    ("void g(void (*cb)(literal int x));\n", "literal"),
+    ("module m;\nenum PrivE { A = 1 };\nexport public { struct Pub { enum PrivE e : 3; }; }\n", "private"),
+])
+def test_refused_more(tmp_path, body, says):
+    proc = _cc(tmp_path, body)
+    assert proc.returncode != 0 and says in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("body", [
+    "constexpr int sq(int x) { return x * x; }\nint f(int y) { return sq((y) + 1); }\n",
+    "int f(void) { int inout = 0; inout = 5; return (inout) + 1; }\n",
+    "static void set(?\\\nout int *p) { if (p) *p = 1; }\nvoid f(void) { int x; set(&x); }\n",
+    "int f(const char *@\\\n(const, view) s) { return s[0]; }\n",
+    "#define EZZB (251)\nint f(void) { return cast<as(int)>(error.EZZB); }\n",
+    "#define EZZC ((3))\nstatic inline int g(void) { return cast<as(int)>(error.EZZC); }\nint f(void) { return g(); }\n",
+])
+def test_accepted(tmp_path, body):
+    for level in ("-O0", "-O2"):
+        proc = _cc(tmp_path, body, level)
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_exports_with_initializers_and_typeof(tmp_path):
+    proc = _cc(tmp_path, "module m;\nexport {\n  int cl_val = (int){ 42 };\n"
+                         "  const int *cl_ptr = (const int[]){ 10, 20 };\n"
+                         "  enum E : __typeof__(1) { EA = 1, EB = 2 };\n}\n")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_the_header_of_a_constexpr_if_typedef_is_c(tmp_path):
+    body = ("module m;\nexport public {\n  typedef int (*?fn_t)(int);\n  constexpr if (__arm__) {\n"
+            "    typedef int (*?cfn_t)(int);\n  }\n  int m_f(void);\n}\nint m_f(void) { return 1; }\n")
+    proc = _cc(tmp_path, body, f"-fmodule-header={tmp_path / 'inc'}")
+    assert proc.returncode == 0, proc.stderr
+    header = (tmp_path / "inc" / "d.h").read_text() if (tmp_path / "inc" / "d.h").exists() else \
+        (tmp_path / "inc" / "m.h").read_text()
+    assert "?" not in header, header
+
+
+def test_an_import_is_no_other_modules_constant(tmp_path):
+    (tmp_path / "me.yc").write_text("module me export public { enum { LIMIT = 77 }; }\n")
+    (tmp_path / "ma.yc").write_text("module ma export public { constexpr int LIMIT = 10; int a_get(void); }\n"
+                                    "int a_get(void) { return 1; }\n")
+    proc = _cc(tmp_path, "import me: LIMIT;\nimport ma as other;\nint rd(void) { return LIMIT; }\n",
+               f"-I{tmp_path}")
+    assert proc.returncode != 0 and "more than one module" in proc.stderr, proc.stderr
+
+
+def test_a_struct_and_a_union_tag_are_two(tmp_path):
+    (tmp_path / "moda.yc").write_text("module moda;\nexport public { struct Foo; void takes_foo(struct Foo *p); }\n"
+                                      "struct Foo { int x; };\nvoid takes_foo(struct Foo *p) { unused(p); }\n")
+    (tmp_path / "modb.yc").write_text("module modb;\nexport public { union Foo { int a; }; }\n")
+    proc = _cc(tmp_path, "import moda *;\nimport modb *;\nvoid test(struct Foo *p) { takes_foo(p); }\n",
+               f"-I{tmp_path}")
+    assert "redeclaration" not in proc.stderr, proc.stderr

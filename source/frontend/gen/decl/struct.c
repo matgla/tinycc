@@ -1600,6 +1600,9 @@ void struct_decl(CType *type, int u)
         tcc_error("duplicate member '%s'", get_tok_str(dup, NULL));
     }
     merge_symattr(&type->ref->a, &d->ad.a);
+    /* before the layout: it rewrites a bit-field's type, and its enum */
+    if (s->ymod & YASC_EXPORT)
+      yasc_check_export_members(s);
     struct_layout(type, &d->ad);
     if (yasc_ntagged && u == VT_STRUCT)
       yasc_tagged_resolve(s);
@@ -1609,8 +1612,6 @@ void struct_decl(CType *type, int u)
     fb = NULL;
     nfb = 0;
     yasc_methods_struct_done(s);
-    if (s->ymod & YASC_EXPORT)
-      yasc_check_export_members(s);
     if (debug_modes)
       tcc_debug_fix_anon(tcc_state, type);
     else
