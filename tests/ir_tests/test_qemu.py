@@ -3064,6 +3064,7 @@ TEST_FILES = [
     ("1175_cse_eq_vreg_deref_memory_store.c", 0),
     ("1176_cse_eq_vreg_back_edge.c", 0),
     ("1177_csf_changed_mask_read_width.c", 0),
+    ("1178_csf_demanded_result.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

@@ -656,7 +656,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`ssa:decrement_to_zero` misses post-loop counter reads at or past the first post-loop redefinition (`live_end`)](dtz-live-end-post-loop-use-missed.md) (-O1, -O2, -Os)
 - [`ssa:decrement_to_zero` rewrites a counter captured by a nested function, changing the values read through the static chain](dtz-ignores-nested-function-capture.md) (-O1, -O2, -Os, nested functions)
 - [`ssa:pure_call_cse` drops a second pure call on `p + 1` when `*(&p) = v` writes `p` before the first call](pure-call-cse-add-param-written-before-first-call.md) (-O1, -O2, -Os)
-- [`copy_source_load_fwd`: `csf_demanded_of_result` treats `STORE_INDEXED` base as a redefinition, returning 0 demand and forwarding across an overwriting store](csf-demanded-of-result-store-indexed-base-as-redef.md) (-O1, -O2, -Os)
 - [`memmove_to_indexed_stores`: `mtis_may_touch_dst` misses `LOAD_INDEXED`/`STORE_INDEXED` with a `SYMREF` base when destination is a pointer](mtis-may-touch-dst-symref-indexed.md) (-O1, -O2, -Os)
 - [`rmw_byte_clear`: folds `ADD` of an address-taken parameter written through memory between `ADD` and `STORE`](rmw-byte-clear-addrtaken-base-written-between.md) (-O1, -O2, -Os)
 - [`ms_feed` misclassifies yasc pointer qualifiers (`view`, `?`) and `@attr(...)` struct fields as methods](ms-feed-misclassifies-yasc-ptr-and-at-attr-as-method.md) (every level (rejects valid yasc))

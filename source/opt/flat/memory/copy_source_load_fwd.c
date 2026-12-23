@@ -354,15 +354,19 @@ static uint64_t csf_demanded_of_result(TCCIRState *ir, int idx, int depth, int *
     IRQuadCompact *uq = &ir->compact_instructions[j];
     if (uq->op == TCCIR_OP_NOP)
       continue;
+    int redefines = 0;
     if (irop_config[uq->op].has_dest && tcc_ir_op_dest_vreg(ir, uq) == vr)
     {
       /* An lval dest is a store THROUGH the temp — a use of every bit. */
-      if (tcc_ir_op_dest_is_lval(ir, uq))
+      if (uq->op == TCCIR_OP_STORE_INDEXED || uq->op == TCCIR_OP_STORE_POSTINC ||
+          tcc_ir_op_dest_is_lval(ir, uq) ||
+          !irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, uq)))
         return CSF_ALL64;
-      break; /* redefined: later uses read a different value */
+      redefines = 1;
     }
-    /* MLA's accumulator and SELECT's condition live outside src1/src2. */
-    if ((uq->op == TCCIR_OP_MLA && tcc_ir_op_accum_vreg(ir, uq) == vr) ||
+    /* MLA/UMAAL's accumulator and SELECT's condition live outside src1/src2. */
+    if (((uq->op == TCCIR_OP_MLA || uq->op == TCCIR_OP_UMAAL) &&
+         tcc_ir_op_accum_vreg(ir, uq) == vr) ||
         (uq->op == TCCIR_OP_SELECT && irop_get_vreg(tcc_ir_op_get_cond(ir, uq)) == vr))
       return CSF_ALL64;
     for (int s = 0; s < 2; s++)
@@ -382,6 +386,8 @@ static uint64_t csf_demanded_of_result(TCCIRState *ir, int idx, int depth, int *
     }
     if (acc == CSF_ALL64)
       return acc;
+    if (redefines)
+      break; /* redefined: later uses read a different value */
   }
   return acc;
 }
