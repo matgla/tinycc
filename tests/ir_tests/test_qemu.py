@@ -252,6 +252,12 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # see the bug_half_round_carry_into_exponent header
+    ("bug_half_round_carry_into_exponent.c", 0),
+    # see the bug_overflow_builtin_result_is_bool header
+    ("bug_overflow_builtin_result_is_bool.c", 0),
+    # see the bug_preinc_narrow_array_element_value header
+    ("bug_preinc_narrow_array_element_value.c", 0),
     # raw NUL byte inside a string literal.
     ("bug_raw_nul_in_string_literal.c", 0),
     # non-identifier token reaches a symbol lookup.

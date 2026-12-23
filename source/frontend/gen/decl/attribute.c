@@ -61,6 +61,15 @@ ST_FUNC void inc(int post, int c)
   int captured_preinc = 0;
   if (!post && tcc_state->ir && (vtop[-1].r & VT_VALMASK) == VT_LOCAL && vtop[-1].vr == -1 && (vtop[-1].r & VT_LVAL))
   {
+    /* gen_op promoted a narrow operand to int; the expression's value is the
+       one converted back to the operand's type (++uc[0] on 255 is 0, not 256) */
+    const int dbt = vtop[-1].type.t & VT_BTYPE;
+    if (!(vtop[-1].type.t & VT_BITFIELD) && (dbt == VT_BYTE || dbt == VT_SHORT || dbt == VT_BOOL))
+    {
+      CType dt = vtop[-1].type;
+      dt.t &= ~(VT_CONSTANT | VT_VOLATILE);
+      gen_cast(&dt);
+    }
     saved_new_value = *vtop; /* save computed new value (N+1 / N-1) */
     captured_preinc = 1;
   }

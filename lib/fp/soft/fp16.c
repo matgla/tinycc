@@ -106,12 +106,10 @@ unsigned short __gnu_f2h_ieee(float f)
     rem = mant & 0x1FFF;
     halfway = 0x1000;
     if (rem > halfway || (rem == halfway && (kept & 1)))
-    {
       kept++;
-      if (kept == 0x400)
-        return sign | HALF_INF; /* the carry overflows to infinity */
-    }
-    return sign | (unsigned short)(exp << 10) | (unsigned short)kept;
+    /* added, not or-ed: a carry out of the mantissa (kept == 0x400) bumps the
+       exponent, and from the largest one it makes 0x7c00, the infinity */
+    return sign | (unsigned short)((exp << 10) + kept);
   }
 
   if (exp < -10)
@@ -168,12 +166,8 @@ unsigned short __truncdfhf2(double d)
     rem = mant & ((1ULL << 42) - 1);
     halfway = 1ULL << 41;
     if (rem > halfway || (rem == halfway && (kept & 1)))
-    {
       kept++;
-      if (kept == 0x400)
-        return sign | HALF_INF;
-    }
-    return sign | (unsigned short)(e << 10) | (unsigned short)kept;
+    return sign | (unsigned short)((e << 10) + kept);
   }
 
   if (e < -10)

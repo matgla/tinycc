@@ -1002,6 +1002,9 @@ tok_next:
   case TOK_builtin_sub_overflow_p:
   case TOK_builtin_mul_overflow_p:
     unary_builtin_overflow();
+    /* the flag is a _Bool (gcc, clang), not the int a compare leaves; its value is 0 or 1 */
+    vtop->type.t = VT_BOOL;
+    vtop->type.ref = NULL;
     break;
   case TOK_builtin_shuffle:
   case TOK_builtin_shufflevector:
