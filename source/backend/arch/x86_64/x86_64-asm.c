@@ -882,6 +882,15 @@ again:
 		opcode = tok_alloc(ts->str, ts->len-1)->tok;
 		goto again;
 	    }
+	    if ((ts->len == 6 && !memcmp(ts->str, "movabs", 6)) ||
+		(ts->len == 7 && !memcmp(ts->str, "movabs", 6) && strchr("bwlq", ts->str[6]))) {
+		char mname[5] = "mov";
+		int mlen = 3;
+		if (ts->len == 7)
+		    mname[mlen++] = ts->str[6];
+		opcode = tok_alloc(mname, mlen)->tok;
+		goto again;
+	    }
             tcc_error("unknown opcode '%s'", ts->str);
         }
     }

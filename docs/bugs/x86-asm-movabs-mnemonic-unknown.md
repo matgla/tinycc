@@ -1,6 +1,6 @@
 # x86_64 asm: `movabs` / `movabsq` is an unknown opcode
 
-**Status:** open · **Severity:** rejects-valid · **Found:** 2026-12-11 (Sonnet review of `subst_asm_operand`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** closed (fixed 2026-12-24: `asm_opcode` in `x86_64-asm.c` aliases `movabs[bwlq]` to `mov[bwlq]`; verified `movabsq $0x123456789abcdef, %0` prints `123456789abcdef`) · **Severity:** rejects-valid · **Found:** 2026-12-11 (Sonnet review of `subst_asm_operand`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 x86_64-tcc's assembler has no `movabs` mnemonic (GNU as: `mov` with a 64-bit immediate or a 64-bit absolute

@@ -1968,10 +1968,37 @@ static void asm_parse_directive(TCCState *s1, int global)
     do
     {
       Sym *sym;
+      int sym_tok;
       next();
-      if (tok < TOK_IDENT)
-        expect("identifier");
-      sym = gfunc_regpair_asm_sym(get_asm_sym(tok, NULL),
+      if (tok == '$' || tok == '.')
+      {
+        /* GAS permits symbol names starting with '$' or '.$' (e.g. .global $g,
+           .global .$g.c); fold consecutive identifier/dot/'$' pieces. */
+        char sbuf[256];
+        size_t slen = 0;
+        while (tok == '$' || tok == '.' || tok >= TOK_IDENT)
+        {
+          const char *part = tok == '$' ? "$" : tok == '.' ? "." : get_tok_str(tok, NULL);
+          size_t plen = strlen(part);
+          if (slen + plen >= sizeof sbuf)
+            break;
+          memcpy(sbuf + slen, part, plen);
+          slen += plen;
+          next();
+          if (tok != '$' && tok != '.' && tok < TOK_IDENT)
+            break;
+        }
+        sbuf[slen] = '\0';
+        sym_tok = tok_alloc(sbuf, (int)slen)->tok;
+      }
+      else
+      {
+        if (tok < TOK_IDENT)
+          expect("identifier");
+        sym_tok = tok;
+        next();
+      }
+      sym = gfunc_regpair_asm_sym(get_asm_sym(sym_tok, NULL),
                                   tok1 == TOK_ASMDIR_hidden ? REGPAIR_ASM_MENTION : REGPAIR_ASM_DEFINE);
       if (tok1 != TOK_ASMDIR_hidden)
         sym->type.t &= ~VT_STATIC;
@@ -1980,7 +2007,6 @@ static void asm_parse_directive(TCCState *s1, int global)
       else if (tok1 == TOK_ASMDIR_hidden)
         sym->a.visibility = STV_HIDDEN, sym->a.vis_explicit = 1;
       update_storage(sym);
-      next();
     } while (tok == ',');
     break;
   case TOK_ASMDIR_local:

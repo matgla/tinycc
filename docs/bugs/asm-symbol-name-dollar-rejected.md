@@ -1,6 +1,6 @@
 # Inline asm symbol names cannot contain a leading `$` or `.$`: `.global $g` is rejected
 
-**Status:** open · **Severity:** low (rejects valid gas input with a diagnostic, no crash) · **Found:** 2026-12-23 (while closing asm-global-non-identifier-segfault) · **Reported by:** Claude Sonnet 5.5
+**Status:** closed (fixed 2026-12-24: `asm_parse_directive` folds leading `$`/`.` and following identifier parts for `.global`/`.globl`/`.weak`/`.hidden`; `.global $g`, `.global .$g`, `.global .$g.c` accepted) · **Severity:** low (rejects valid gas input with a diagnostic, no crash) · **Found:** 2026-12-23 (while closing asm-global-non-identifier-segfault) · **Reported by:** Claude Sonnet 5.5
 
 ## Summary
 `.global $g`, `.global .$g` and `.global .$g.c` (the newlib `cris/libcdtor.c` case) crashed the compiler; that is fixed: `asm_parse_directive` now says `identifier expected`. gas accepts all three, because `$` is an identifier character there. tcc's asm lexer does not start an identifier at `$`, so these inputs are still refused.

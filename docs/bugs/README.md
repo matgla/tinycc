@@ -154,7 +154,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Cortex-M23 (armv8-m.base) / armv6-m: a&b, a<<b, a*b (-O0) and a/b, a*3 (every level) stop with thop_emit: no variant matched](armv8m-base-v6m-codegen-refuses-basic-int-ops.md) (-O0 for and/lsl/mul, every level for sdiv and mul-by-3)
 - [-Wtainted-format: a shadowing block-scope struct tag prints like the file-scope one (ts_type), so a call through a pointer is joined with an unrelated function: false warning](taint-shape-shadowed-struct-tag-false-warning.md) (every level)
 - [-Wtainted-format: int (*) / int (*)n and int (*)3 parameters give different call shapes, so a call through a compatible pointer misses the warning](taint-shape-array-dimension-missed-warning.md) (every level)
-- [x86_64 asm: movabs / movabsq is an unknown opcode](x86-asm-movabs-mnemonic-unknown.md) (every level)
 - [yasc cast<bits(T)> of a struct lvalue re-types the place as T: a 1-aligned (packed) place is loaded with ldrd/vldr and faults](yasc-bits-cast-lvalue-struct-misaligned-load.md) (every level)
 - [yasc slice index: a 64-bit index is cut to 32 bits before the bounds check (no trap)](yasc-slice-index-64bit-index-truncated.md) (every level)
 - [yasc: slicing in a static initializer skips every bounds and terminator check](yasc-static-slice-init-bounds-unchecked.md) (every level (front end, missing diagnostic))
@@ -292,7 +291,6 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
-- [asm symbol names cannot contain `$` (`.global $g` is rejected, gas accepts it)](asm-symbol-name-dollar-rejected.md) (inline asm)
 - [A nested function defined after a plain block-scope prototype with `deprecated` is not deprecated](nested-definition-after-plain-block-prototype-loses-deprecated.md) (front end)
 - [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
 - [`-Walloc-mul-overflow` is silent for malloc/realloc from the yasc libc module](alloc-mul-overflow-misses-module-libc.md) (missing diagnostic)
