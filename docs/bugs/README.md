@@ -246,7 +246,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`_Thread_local` / `thread_local` is not implemented](thread-local-not-implemented.md) (rejects correct code)
 - [yasc: a member's non-null fact is lost when the callee that re-checks it is inlined](yasc-null-fact-lost-after-inlined-null-check.md) (false positive)
 - [noreturn_collapse marks the function type Sym noreturn: every call through a type taken from that function loses its code after the call](noreturn-collapse-publishes-noreturn-on-shared-function-type.md) (-O1, -O2, -Os, plain C)
-- [lexpand's first ASSIGN coalesces away the definition of a vreg another vstack entry still reads](lexpand-coalesce-destroys-shared-vreg.md) (every level, -O0 included, `__builtin_mul_overflow`)
 - [`-o /dev/null` with a module header](module-interface-written-next-to-dev-null.md) (rejects correct code)
 - [a tagged compile-error test passes when the compiler crashes after the expected diagnostic](tagged-compile-error-tests-ignore-compiler-crash.md) (test harness)
 - [A 64-bit inline-asm input operand that is a value, not a constant, has only its low word loaded](asm-input-int64-register-value-loses-high-word.md) (-O0 up, inline asm; left open by the fix above)

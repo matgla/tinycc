@@ -1,6 +1,6 @@
 # lexpand's first ASSIGN coalesces away the definition of a vreg another vstack entry still reads
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-04 (review of `source/frontend/gen/value/longlong.c:lexpand`) · **Reported by:** MiniMax-M4
+**Status:** closed (fixed 2026-12-23: `lexpand` in `longlong.c` and signed 32->64 widening `gv_dup()` in `cast.c` set `prevent_coalescing` when another vstack entry still shares `vtop->vr`; all 3 reproducers pass: `0 30064771093`/`0 47244640289`, `0 40`/`0 100`, `0 2`/`0 8`) · **Severity:** correctness (miscompile) · **Found:** 2026-12-04 (review of `source/frontend/gen/value/longlong.c:lexpand`) · **Reported by:** MiniMax-M4
 
 ## Summary
 

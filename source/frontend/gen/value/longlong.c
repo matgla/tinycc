@@ -134,8 +134,22 @@ ST_FUNC void lexpand(void)
       full.r = 0;
       if ((full.type.t & VT_BTYPE) == VT_LLONG)
         tcc_ir_set_llong_type(tcc_state->ir, full.vr);
-      /* Force a value-producing vreg (loads from lvalues if needed). */
+      /* Force a value-producing vreg (loads from lvalues if needed).
+       * Do not coalesce away the producer's vreg if another vstack entry
+       * still references it (e.g. __builtin_mul_overflow duplicates operands). */
+      int vtop_shared = 0;
+      if (vtop->vr >= 0)
+        for (const SValue *sv = vstack; sv < vtop; sv++)
+          if (sv->vr == vtop->vr)
+          {
+            vtop_shared = 1;
+            break;
+          }
+      int old_pc_full = tcc_state->ir->prevent_coalescing;
+      if (vtop_shared)
+        tcc_state->ir->prevent_coalescing = 1;
       int assign_pos = tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, vtop, NULL, &full);
+      tcc_state->ir->prevent_coalescing = old_pc_full;
 
       /* If coalescing happened, update full.vr to match the coalesced instruction's dest */
       if (assign_pos < tcc_state->ir->next_instruction_index)

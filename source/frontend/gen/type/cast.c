@@ -1308,7 +1308,17 @@ again:
       }
       else
       {
+        int old_pc = tcc_state->ir ? tcc_state->ir->prevent_coalescing : 0;
+        if (tcc_state->ir && vtop->vr >= 0)
+          for (const SValue *sv = vstack; sv < vtop; sv++)
+            if (sv->vr == vtop->vr)
+            {
+              tcc_state->ir->prevent_coalescing = 1;
+              break;
+            }
         gv_dup();
+        if (tcc_state->ir)
+          tcc_state->ir->prevent_coalescing = old_pc;
         vpushi(31);
         gen_op(TOK_SAR);
       }
