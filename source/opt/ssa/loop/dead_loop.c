@@ -1330,7 +1330,7 @@ static int try_kill_rotated_loop(IRSSAOptCtx *ctx, IRLoop *loop)
       continue;
     if (!irop_is_immediate(step_op) || !dl_operand_is_int(step_op))
       continue;
-    if (irop_get_imm64_ex(ir, step_op) <= 0)
+    if (irop_get_imm64_ex(ir, step_op) != 1)
       continue;
 
     going_up = (dq->op == TCCIR_OP_ADD);

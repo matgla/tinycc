@@ -1,6 +1,6 @@
 # sret_nrvo merges two live objects whose addresses are compared
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (verifying the card of `nrvo_uses`) · **Reported by:** claude-opus-5-5
+**Status:** closed (fixed 2026-12-24: `nrvo_uses` marks inspecting instructions whose operands carry addresses of two or more tracked objects (`val & (val - 1)`) as escapes when `borrow_calls` is set) · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (verifying the card of `nrvo_uses`) · **Reported by:** claude-opus-5-5
 
 ## Summary
 

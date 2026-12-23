@@ -1,5 +1,7 @@
 # ssa:loop_const_sim computes 0 for a loop that adds conditionally
 
+**Status:** closed (already fixed on HEAD: reproducer folds to `movw r0, #925; bx lr` and prints `925` at -O0/-O1/-O2/-Os, verified 2026-12-24)
+
 Found by the IR interpreter (`docs/ir_checks.md`) on `gcc.dg/graphite/isl-ast-gen-if-2.c`. Wrong code, -O2 and -Os.
 
 ## Reproducer
