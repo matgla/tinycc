@@ -110,6 +110,22 @@ int tcc_ir_opt_noreturn_collapse(TCCIRState *ir)
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
+    /* (a switch whose values became data has no targets to read) */
+    if (q->op == TCCIR_OP_SWITCH_LOAD)
+      return 0;
+    if (q->op == TCCIR_OP_SWITCH_TABLE)
+    {
+      const int id = (int)tcc_ir_op_src2_imm(ir, q);
+      if (id < 0 || id >= ir->num_switch_tables)
+        return 0;
+      const TCCIRSwitchTable *table = &ir->switch_tables[id];
+      if (nc_jump_exits(ir, n, last_idx, table->default_target))
+        return 0;
+      for (int j = 0; j < table->num_entries; j++)
+        if (nc_jump_exits(ir, n, last_idx, table->targets[j]))
+          return 0;
+      continue;
+    }
     if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
       continue;
     int jt = (int)tcc_ir_op_dest_imm(ir, q);

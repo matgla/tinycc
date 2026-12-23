@@ -1960,6 +1960,16 @@ static int frame_word_access(FrameLive *fl, int x, int s, int d, int *seg, int *
   return *width > 0 && *rel >= 0 && *rel + *width <= fl->seg[id].size;
 }
 
+/* The call at X gets object OBJ through an argument, pushed wherever. */
+static int frame_call_gets(FrameLive *fl, int x, int obj, const int *param_call)
+{
+  for (int j = 0; j < x; j++)
+    if (fl->ir->compact_instructions[j].op == TCCIR_OP_FUNCPARAMVAL && param_call[j] == x &&
+        frame_insn_touches(fl, j, obj, -1, param_call))
+      return 1;
+  return 0;
+}
+
 /* Whether S and D may share their bytes with the moves mv[0..nmv) deleted:
  * [lo, hi] is straight-line code (one block, no edge back to itself) where
  * S's lifetime ends and D's begins.  Both are run symbolically, as two objects
@@ -1989,7 +1999,8 @@ static int frame_word_copy_sound(FrameLive *fl, int s, int d, int lo, int hi, co
     IRQuadCompact *q = &ir->compact_instructions[x];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    if (fl->seg[d].escaped && (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID))
+    if ((q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID) &&
+        (fl->seg[d].escaped || frame_call_gets(fl, x, s, param_call) || frame_call_gets(fl, x, d, param_call)))
       ok = 0;
     else if (member[x])
     {

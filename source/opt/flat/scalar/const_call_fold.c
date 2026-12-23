@@ -897,6 +897,8 @@ static int switch_insert_before(TCCIRState *ir, int before_idx, const IRQuadComp
   for (int k = ir->next_instruction_index; k > before_idx; k--)
     ir->compact_instructions[k] = ir->compact_instructions[k - 1];
   ir->compact_instructions[before_idx] = *new_q;
+  /* its own: labels anchor on it and side tables are keyed by it */
+  ir->compact_instructions[before_idx].orig_index = tcc_ir_fresh_orig_index(ir);
   ir->next_instruction_index++;
   for (int k = 0; k < ir->next_instruction_index; k++)
   {
@@ -910,6 +912,15 @@ static int switch_insert_before(TCCIRState *ir, int before_idx, const IRQuadComp
         tcc_ir_op_set_dest(ir, q, new_dest);
       }
     }
+  }
+  for (int t = 0; t < ir->num_switch_tables; t++)
+  {
+    TCCIRSwitchTable *table = &ir->switch_tables[t];
+    if (table->default_target >= before_idx)
+      table->default_target++;
+    for (int j = 0; j < table->num_entries; j++)
+      if (table->targets[j] >= before_idx)
+        table->targets[j]++;
   }
   tcc_ir_frame_scope_insert(ir, before_idx);
   return 1;
