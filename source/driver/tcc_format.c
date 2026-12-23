@@ -923,6 +923,15 @@ static void ft_newline(FmtState *st, int blank)
   st->line_indent = 0;
 }
 
+/* the columns N bytes take: code points, as fw_scan counts them */
+static int ft_width(const char *s, int n)
+{
+  int w = 0;
+  for (int k = 0; k < n; k++)
+    w += (s[k] & 0xC0) != 0x80;
+  return w;
+}
+
 static void ft_indent(FmtState *st, int n)
 {
   if (n < 0)
@@ -973,7 +982,7 @@ static void ft_write_tok(FmtState *st, int i)
       int j = st->sink->size;
       while (j > 0 && st->sink->data[j - 1] != '\n')
         j--;
-      st->col = st->sink->size - j;
+      st->col = ft_width(st->sink->data + j, st->sink->size - j);
     }
     return;
   }
@@ -996,7 +1005,7 @@ static void ft_write_tok(FmtState *st, int i)
     return;
   }
   ft_cat(st->sink, s, n);
-  st->col += n;
+  st->col += ft_width(s, n);
 }
 
 static void ft_copy_lines(FmtState *st, int from_line, int to_line)

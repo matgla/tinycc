@@ -142,6 +142,9 @@ static void fmt_call_free(FmtCheck *fc)
   tcc_free(fc->fmts);
   tcc_free(fc->args);
   tcc_free(fc->fa_str);
+  for (int i = 0; i < fc->fa_narms; i++)
+    tcc_free(fc->fa_arms[i]);
+  tcc_free(fc->fa_arms);
   memset(fc, 0, sizeof *fc);
 }
 
@@ -348,8 +351,23 @@ static struct
   } res;
   SValue *res_at;
   SValue res_sv;
+  /* a format_arg function given such a conditional: its arms, until the
+     call's result is pushed */
+  char **fa_arms;
+  int fa_narms;
+  unsigned char fa_nonlit;
 } fmt_cap;
+
+static void fmt_pending_arms_free(void)
+{
+  for (int i = 0; i < fmt_cap.fa_narms; i++)
+    tcc_free(fmt_cap.fa_arms[i]);
+  tcc_free(fmt_cap.fa_arms);
+  fmt_cap.fa_arms = NULL;
+  fmt_cap.fa_narms = fmt_cap.fa_nonlit = 0;
+}
 typedef struct FmtArms FmtArms;
+static void fmt_arms_free(FmtArms *a);
 #define FMT_COND_DEPTH 16
 /* the conditionals being parsed inside a format argument */
 static FmtArms fmt_arms_pool[FMT_COND_DEPTH];
@@ -398,6 +416,18 @@ void attr_call_result(Sym *fsym)
     fmt_cap.fa_pending = NULL;
     fmt_cap.fa_at = vtop;
     fmt_cap.fa_sv = *vtop;
+  }
+  else if (fmt_cap.fa_narms || fmt_cap.fa_nonlit)
+  {
+    /* `printf(_(c ? "%s" : "%d"))`: the result is that conditional */
+    fmt_arms_free(&fmt_cap.res);
+    fmt_cap.res.s = fmt_cap.fa_arms;
+    fmt_cap.res.n = fmt_cap.res.cap = fmt_cap.fa_narms;
+    fmt_cap.res.nonlit = fmt_cap.fa_nonlit;
+    fmt_cap.fa_arms = NULL;
+    fmt_cap.fa_narms = fmt_cap.fa_nonlit = 0;
+    fmt_cap.res_at = vtop;
+    fmt_cap.res_sv = *vtop;
   }
   if (!(tcc_state->warn_unused_result & WARN_ON) || (vtop->type.t & VT_BTYPE) == VT_VOID)
     return;
@@ -609,6 +639,74 @@ static int fmt_conv_class(int kind, int c)
   return 0;
 }
 
+/* printf: the flags, width, precision and length modifier a conversion
+ * takes (gcc's print_char_table).  FLAGS: the NF flags as written, LEN: the
+ * modifier's NLEN characters at MOD. */
+static void fmt_printf_check(int conv, const char *flags, int nf, int width, int prec, const char *mod, int nlen,
+                             int line)
+{
+  const char *ok = "-";
+  int lengths = 0; /* 0 none, 1 `l`, 2 `l` or `L`, 3 every integer one */
+  switch (conv)
+  {
+  case 'd': case 'i':
+    ok = "-0 +'I", lengths = 3;
+    break;
+  case 'o': case 'x': case 'X': case 'b': case 'B':
+    ok = "-0#", lengths = 3;
+    break;
+  case 'u':
+    ok = "-0'I", lengths = 3;
+    break;
+  case 'n':
+    ok = "", lengths = 3;
+    break;
+  case 'f': case 'F': case 'g': case 'G':
+    ok = "-0 +#'I", lengths = 2;
+    break;
+  case 'e': case 'E':
+    ok = "-0 +#I", lengths = 2;
+    break;
+  case 'a': case 'A':
+    ok = "-0 +#", lengths = 2;
+    break;
+  case 'c': case 's':
+    lengths = 1;
+    break;
+  case 'm':
+    ok = "-#";
+    break;
+  }
+  int minus = 0, zero = 0, plus = 0, space = 0;
+  for (int i = 0; i < nf; i++)
+  {
+    const char f = flags[i];
+    if (memchr(flags, f, i))
+    {
+      attr_warn(ATTR_OPT(warn_format), line, "repeated '%c' flag in format", f);
+      continue;
+    }
+    if (!strchr(ok, f))
+      attr_warn(ATTR_OPT(warn_format), line, "'%c' flag used with '%%%c' printf format", f, conv);
+    else
+      minus |= f == '-', zero |= f == '0', plus |= f == '+', space |= f == ' ';
+  }
+  if (space && plus)
+    attr_warn(ATTR_OPT(warn_format), line, "' ' flag ignored with '+' flag in printf format");
+  if (zero && minus)
+    attr_warn(ATTR_OPT(warn_format), line, "'0' flag ignored with '-' flag in printf format");
+  else if (zero && prec && strchr("diouxXbB", conv))
+    attr_warn(ATTR_OPT(warn_format), line, "'0' flag ignored with precision and '%%%c' printf format", conv);
+  if (width && conv == 'n')
+    attr_warn(ATTR_OPT(warn_format), line, "field width used with '%%%c' printf format", conv);
+  if (prec && strchr("cCpn", conv))
+    attr_warn(ATTR_OPT(warn_format), line, "precision used with '%%%c' printf format", conv);
+  if (nlen && lengths != 3 && !(lengths && nlen == 1 && (*mod == 'l' || (lengths == 2 && *mod == 'L'))))
+    attr_warn(ATTR_OPT(warn_format), line,
+              "use of '%.*s' length modifier with '%c' type character has either no effect or undefined behavior", nlen,
+              mod, conv);
+}
+
 /* strftime: each conversion with the flags, width and E / O modifier it
  * takes (gcc's time_char_table; 'w' is a width) */
 static const char *const strftime_convs[][2] = {
@@ -782,6 +880,8 @@ static int fmt_directive(FmtRun *r)
 {
   const char *p = r->fmt + r->pos, *start;
   int main_n, nstar = 0, star_n[2], suppress = 0, m = 0, lm = LM_NONE, cls, i;
+  const char *flags = NULL, *mod;
+  int nflags = 0, width = 0, prec = 0;
   while (*p && *p != '%')
     p++;
   if (!*p)
@@ -826,8 +926,10 @@ static int fmt_directive(FmtRun *r)
   }
   else if (r->kind == ATTR_FMT_PRINTF)
   {
+    flags = p;
     while (*p && strchr("-+ #0'I", *p))
       p++;
+    nflags = p - flags;
     /* the width, then the precision: a number, '*' or '*N$' */
     for (i = 0; i < 2; i++)
     {
@@ -836,6 +938,10 @@ static int fmt_directive(FmtRun *r)
         p--;
         break;
       }
+      if (i)
+        prec = 1;
+      else if (*p == '*' || (*p >= '0' && *p <= '9'))
+        width = 1;
       if (*p == '*')
       {
         int n;
@@ -860,6 +966,7 @@ static int fmt_directive(FmtRun *r)
     if (*p == 'm') /* allocate: char ** / wchar_t ** */
       m = 1, p++;
   }
+  mod = p;
   switch (r->kind == ATTR_FMT_STRFMON ? 0 : *p)
   {
   case 'h':
@@ -887,6 +994,7 @@ static int fmt_directive(FmtRun *r)
     lm = LM_T, p++;
     break;
   }
+  const int nlen = p - mod;
   if (!*p)
   {
     attr_warn(ATTR_OPT(warn_format), r->line, "spurious trailing '%%' in format");
@@ -918,6 +1026,8 @@ static int fmt_directive(FmtRun *r)
     if (m && cls != 's')
       attr_warn(ATTR_OPT(warn_format), r->line, "'m' flag used with '%%%c' in scanf format", *p);
   }
+  if (r->kind == ATTR_FMT_PRINTF)
+    fmt_printf_check(*p, flags, nflags, width, prec, mod, nlen, r->line);
   if (cls == 'n' && r->kind == ATTR_FMT_PRINTF)
     attr_warn(ATTR_OPT(warn_format_n), r->line, "'%%n' in format writes through its argument");
   r->pos = p + 1 - r->fmt;
@@ -1277,7 +1387,16 @@ void attr_format_arg(FmtCheck *fc, int argno)
 {
   if (fc->fa_idx == argno + 1)
   {
-    if (fmt_vtop_literal())
+    if (fmt_vtop_cond())
+    {
+      fc->fa_arms = fmt_cap.res.s;
+      fc->fa_narms = fmt_cap.res.n;
+      fc->fa_nonlit = fmt_cap.res.nonlit;
+      fmt_cap.res.s = NULL;
+      fmt_cap.res.n = fmt_cap.res.cap = fmt_cap.res.nonlit = 0;
+      fmt_cap.res_at = NULL;
+    }
+    else if (fmt_vtop_literal())
       fc->fa_str = tcc_strdup(fmt_cap.str.data ? fmt_cap.str.data : "");
     fmt_cap.fa_at = NULL;
     fmt_cap.seen |= fc->fa_saved_seen;
@@ -1337,6 +1456,12 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     tcc_free(fmt_cap.fa_pending);
     fmt_cap.fa_pending = fc->fa_str;
     fc->fa_str = NULL;
+    fmt_pending_arms_free();
+    fmt_cap.fa_arms = fc->fa_arms;
+    fmt_cap.fa_narms = fc->fa_narms;
+    fmt_cap.fa_nonlit = fc->fa_nonlit;
+    fc->fa_arms = NULL;
+    fc->fa_narms = fc->fa_nonlit = 0;
   }
   if (fc->state == 1)
   {
@@ -1399,6 +1524,7 @@ void attr_checks_reset(void)
   tcc_free(fmt_cap.fa_pending);
   fmt_cap.fa_pending = NULL;
   fmt_cap.fa_at = NULL;
+  fmt_pending_arms_free();
   fmt_cond_reset();
   while (fmt_ncalls)
     fmt_call_free(&fmt_calls[--fmt_ncalls]);

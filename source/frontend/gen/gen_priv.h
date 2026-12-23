@@ -1003,6 +1003,9 @@ typedef struct FmtCheck
   unsigned char fa_idx, fa_saved_seen;
   Sym *fa_saved_sym;
   char *fa_str;
+  char **fa_arms; /* or the arms of a conditional given to it */
+  int fa_narms;
+  unsigned char fa_nonlit;
 } FmtCheck;
 extern int attr_deprecated_suppress;
 void attr_deprecated_use(Sym *s);
