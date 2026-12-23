@@ -340,6 +340,57 @@ int ir_opt_pure_def_equal(TCCIRState *ir, int a_def_idx, int b_def_idx, int dept
   }
 }
 
+/* Whether two reads are separated by a loop entry or a back-edge.  Reads in
+ * one iteration remain comparable even when the function has a loop later in
+ * the text; a later definition can only invalidate the comparison when the
+ * reads can belong to different iterations. */
+static int ir_opt_pure_uses_cross_backedge(TCCIRState *ir, int a_use_idx, int b_use_idx)
+{
+  int lo = a_use_idx < b_use_idx ? a_use_idx : b_use_idx;
+  int hi = a_use_idx < b_use_idx ? b_use_idx : a_use_idx;
+
+  if (lo == hi)
+    return 0;
+  if (lo < 0 || hi < 0)
+    return tcc_ir_cfg_flat_has_backedge(ir);
+  if (!tcc_ir_cfg_flat_has_backedge(ir))
+    return 0;
+
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    int target = -1;
+
+    if (q->op == TCCIR_OP_INLINE_ASM)
+    {
+      for (int k = 0; (target = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+        if (target <= i &&
+            ((target > lo && target <= hi) ||
+             (i >= lo && i < hi && target <= lo)))
+          return 1;
+      continue;
+    }
+    if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE || q->op == TCCIR_OP_SWITCH_LOAD)
+    {
+      /* The target is not available here.  A jump between the reads can
+       * always be a back-edge; leave jumps outside that interval to the
+       * direct-edge cases above. */
+      if (i >= lo && i < hi)
+        return 1;
+      continue;
+    }
+    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+      continue;
+
+    target = (int)tcc_ir_op_dest_imm(ir, q);
+    if (target >= 0 && target <= i &&
+        ((target > lo && target <= hi) ||
+         (i >= lo && i < hi && target <= lo)))
+      return 1;
+  }
+  return 0;
+}
+
 /* Recognize `T` where T's only def is `T <- [A] LOAD`, yielding the address
  * operand A and the index at which the read actually happens.  Used to compare a
  * value read through an explicit LOAD temp against the same memory named
@@ -453,6 +504,13 @@ static int ir_opt_pure_expr_equal_impl(TCCIRState *ir, IROperand a, int a_use_id
   {
     if (a_vr != b_vr || a_def_idx != b_def_idx)
       return 0;
+    /* A definition after both uses can be reached by a back-edge.  In
+     * particular, a parameter's entry value and an explicit definition are
+     * different values.  When the reads cross a back-edge, do not treat a
+     * def-less read as the entry value if any explicit definition exists. */
+    if (tcc_ir_find_defining_instruction(ir, a_vr, ir->next_instruction_index) >= 0 &&
+        ir_opt_pure_uses_cross_backedge(ir, a_use_idx, b_use_idx))
+      return 0;
     /* The same def-less VAR/PARAM read at two positions.  Only a write through
      * its address can change it, so with the address not taken the two reads are
      * one value; with the address taken (`&p`), a store or call between the uses
@@ -466,9 +524,22 @@ static int ir_opt_pure_expr_equal_impl(TCCIRState *ir, IROperand a, int a_use_id
   }
 
   if (a_def_idx == b_def_idx)
+  {
+    /* Across a back-edge, a parameter also has its entry definition.  For
+     * other vregs, the same textual definition is sufficient only when it is
+     * the sole definition. */
+    if ((TCCIR_DECODE_VREG_TYPE(a_vr) == TCCIR_VREG_TYPE_PARAM ||
+         !tcc_ir_vreg_has_single_def(ir, a_vr)) &&
+        ir_opt_pure_uses_cross_backedge(ir, a_use_idx, b_use_idx))
+      return 0;
     return 1;
+  }
 
   if (!tcc_ir_vreg_has_single_def(ir, a_vr) || !tcc_ir_vreg_has_single_def(ir, b_vr))
+    return 0;
+  if ((TCCIR_DECODE_VREG_TYPE(a_vr) == TCCIR_VREG_TYPE_PARAM ||
+       TCCIR_DECODE_VREG_TYPE(b_vr) == TCCIR_VREG_TYPE_PARAM) &&
+      ir_opt_pure_uses_cross_backedge(ir, a_use_idx, b_use_idx))
     return 0;
 
   return ir_opt_pure_def_equal(ir, a_def_idx, b_def_idx, depth + 1);

@@ -34,7 +34,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [int (a2)3 is built as int a32: the outer suffix wraps a parenthesised array](paren-declarator-array-suffix-wraps-inner-array.md) (every level)
 - [Parameter int (*v)n: the VLA row size is never computed; sizeof *v / vi read an unwritten stack slot](vla-pointer-parameter-row-size-never-computed.md) (every level)
 - [inline_param_copy's matched_var path deletes a conditional copy store inside a loop](inline-param-copy-forwards-conditional-store.md) (-O1 up)
-- [cmp_expr_fold: `x + 1` before a loop equals `x + 1` at the loop head although the loop changes x (ir_opt_pure_expr_equal_impl textual def)](cse-eq-vreg-redefined-by-back-edge.md) (-O1 up)
 - [__builtin_fabs(float) folds to a float and __builtin_fabsf(double) to an unrounded double (literals every level; inlined constant args -O1 up)](fabs-keeps-operand-fp-type.md) (-O1 up (inlined parameter); every level (literal))
 - [Constant folding reads unsigned int/long long operands as signed in get_const_double (copysignl(4000000000u,1.0) = 2.94967e+08)](get-const-double-ignores-unsigned.md) (every level)
 - [__builtin_isinf_sign at run time returns 1 for -inf (lowered to a 0/1 isinf call)](isinf-sign-runtime-never-negative.md) (every level)
