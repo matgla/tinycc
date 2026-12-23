@@ -356,6 +356,31 @@ ST_FUNC void tcc_gen_machine_store_mop(MachineOperand dest, MachineOperand src, 
       int a3 = adj + 12;
       th_store32_imm_or_reg_ex(r3, base, a3 < 0 ? -a3 : a3, a3 < 0 ? 1 : 0, excl | (1u << base));
     }
+    else if (dest.kind == MACH_OP_SYMBOL || dest.kind == MACH_OP_FRAME_ADDR)
+    {
+      /* a global, or the address of a frame object: its address in a scratch,
+       * then the four words at the offsets from it */
+      int32_t off = 0;
+      int addr_r;
+      if (dest.kind == MACH_OP_SYMBOL)
+      {
+        Sym *sym = dest.u.sym.sym ? validate_sym_for_reloc(dest.u.sym.sym) : NULL;
+        addr_r = mach_alloc_scratch_for_sym(&ctx, excl, sym, 0);
+        tcc_machine_load_constant(addr_r, PREG_REG_NONE, 0, 0, sym);
+        off = dest.u.sym.addend;
+      }
+      else
+      {
+        addr_r = mach_alloc_scratch(&ctx, excl);
+        tcc_machine_addr_of_stack_slot(addr_r, dest.u.frame.offset, 0 /* not param */);
+      }
+      const int regs[4] = {r0, r1, r2, r3};
+      for (int w = 0; w < 4; w++)
+      {
+        const int32_t o = off + 4 * w;
+        th_store32_imm_or_reg_ex(regs[w], (uint32_t)addr_r, o < 0 ? -o : o, o < 0 ? 1 : 0, excl | (1u << addr_r));
+      }
+    }
     else
     {
       tcc_ice("store_mop: unhandled dest kind %d for complex double store", (int)dest.kind);

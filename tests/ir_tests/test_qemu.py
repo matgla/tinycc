@@ -252,6 +252,10 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # complex double division stored to a global
+    ("bug_complex_double_div_store_global.c", 0),
+    # complex constants cast from/to half
+    ("bug_complex_const_half_bf16_cast.c", 0),
     # prefetch of a stack-passed pointer parameter
     ("bug_prefetch_stack_parameter.c", 0),
     # ovf_p constant expr 64-bit

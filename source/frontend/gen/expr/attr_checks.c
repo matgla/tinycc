@@ -1070,9 +1070,16 @@ static void fmt_expected(FmtRun *fc, char *buf, int size)
  * leaves it to -Wformat-signedness) */
 static int fmt_int_match(int t, int want)
 {
-  if (t & (VT_VECTOR | VT_COMPLEX))
-    return 0;
+  if ((t & (VT_VECTOR | VT_COMPLEX)) || IS_BITINT(t))
+    return 0; /* _BitInt(N) is no standard integer, whatever its width */
   return (t & (VT_BTYPE | VT_LONG)) == want;
+}
+
+/* A plain char / signed char / unsigned char: what %s and %hhd name (not a
+ * _Complex char, a vector of chars or a _BitInt(8)) */
+static int fmt_char_type(int t)
+{
+  return (t & VT_BTYPE) == VT_BYTE && !(t & (VT_VECTOR | VT_COMPLEX)) && !IS_BITINT(t);
 }
 
 /* Does an argument of type TYPE suit the current conversion? */
@@ -1095,7 +1102,7 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
       t = VT_DOUBLE; /* promoted */
     return lm == LM_BIGL ? is_long_double(t) : (t & (VT_BTYPE | VT_LONG)) == VT_DOUBLE;
   }
-  if (fc->kind == ATTR_FMT_PRINTF && !(t & (VT_VECTOR | VT_COMPLEX)))
+  if (fc->kind == ATTR_FMT_PRINTF && !(t & (VT_VECTOR | VT_COMPLEX)) && !IS_BITINT(t))
   {
     /* default argument promotions */
     if (bt == VT_BYTE || bt == VT_SHORT || bt == VT_BOOL)
@@ -1118,7 +1125,7 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
     case 's':
       if (lm == LM_L || fc->cur_conv == 'S')
         return pt && fmt_int_match(pt->t, wchar_bt);
-      return pt && (pt->t & VT_BTYPE) == VT_BYTE;
+      return pt && fmt_char_type(pt->t);
     case 'p':
       return is_ptr;
     case 'f':
@@ -1135,7 +1142,7 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
       if (!pt)
         return 0;
       if (lm == LM_HH)
-        return (pt->t & VT_BTYPE) == VT_BYTE;
+        return fmt_char_type(pt->t);
       return fmt_int_match(pt->t, fmt_lm_int(lm));
     case 's':
       if (fc->cur_m)
@@ -1146,7 +1153,7 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
       }
       if (lm == LM_L || fc->cur_conv == 'S' || fc->cur_conv == 'C')
         return pt && fmt_int_match(pt->t, wchar_bt);
-      return pt && (pt->t & VT_BTYPE) == VT_BYTE;
+      return pt && fmt_char_type(pt->t);
     case 'p':
       return pt && (pt->t & VT_BTYPE) == VT_PTR;
     case 'f':

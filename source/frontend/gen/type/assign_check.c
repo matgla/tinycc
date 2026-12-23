@@ -580,6 +580,15 @@ static void cast_qual_check(CType *dt, CType *st)
   char b1[256], b2[256];
   for (int lvl = 0;; lvl++)
   {
+    /* an array is no pointer level: `char (*)[4]` -> `const char (*)[4]`
+       adds const to the elements, which no pointer could store through */
+    if ((t1->t & VT_ARRAY) && (t2->t & VT_ARRAY))
+    {
+      t1 = pointed_type(t1);
+      t2 = pointed_type(t2);
+      lvl--;
+      continue;
+    }
     int drop = t2->t & ~t1->t & (VT_CONSTANT | VT_VOLATILE);
     if (drop)
     {

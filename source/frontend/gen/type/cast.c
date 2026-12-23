@@ -735,6 +735,31 @@ again:
       c = 0;
 #endif
 
+    /* A half or bfloat16 constant beside a complex type.  Its stored image is
+     * 16 bits no complex-constant path below reads as such (they take it for
+     * an integer, or write a float where the image goes): a source becomes
+     * the float it stands for, and a complex source for a half destination
+     * gives its real part first; the half blocks further down finish. */
+    if (c && !(vtop->type.t & type->t & VT_COMPLEX) && ((vtop->type.t | type->t) & VT_COMPLEX))
+    {
+      const int src_half = sbt_bt == VT_HALF || sbt_bt == VT_BF16;
+      const int dst_half = dbt_bt == VT_HALF || dbt_bt == VT_BF16;
+      if (src_half && !(vtop->type.t & VT_COMPLEX))
+      {
+        vtop->c.f = sbt_bt == VT_HALF ? tcc_half_bits_to_float((uint16_t)vtop->c.i)
+                                      : tcc_bf16_bits_to_float((uint16_t)vtop->c.i);
+        vtop->type.t = (vtop->type.t & ~(VT_BTYPE | VT_UNSIGNED | VT_LONG)) | VT_FLOAT;
+        sbt = VT_FLOAT;
+        goto again;
+      }
+      if (dst_half && (vtop->type.t & VT_COMPLEX))
+      {
+        gen_cast_s(vtop->type.t & ~VT_COMPLEX); /* the real part */
+        sbt = vtop->type.t & (VT_BTYPE | VT_UNSIGNED);
+        goto again;
+      }
+    }
+
     /* Handle complex integer constant casts */
     if (c && ((vtop->type.t & VT_COMPLEX) || (type->t & VT_COMPLEX)) && !is_float(vtop->type.t & VT_BTYPE) &&
         !is_float(type->t & VT_BTYPE))
