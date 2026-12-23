@@ -163,13 +163,14 @@ static int ir_ifconv_arm_value_safe(TCCIRState *ir, const IRQuadCompact *q)
 /* A then-arm compute may be speculated (run unconditionally before the SELECT)
  * only if it is a pure, non-faulting integer ALU op: no division (traps on
  * zero), no carry-dependent/multi-result forms (they read/produce flags), no
- * memory or calls.  The compute is the first then-block instruction so its
- * operands are already available before the diamond — hoisting cannot read an
+ * memory or calls -- nor an operand that reads memory (`T <- P***DEREF*** AND
+ * #1`, what copy propagation makes of `p ? p->n & 1 : 0`).
+ * The compute is the first then-block instruction so its operands are already available before the diamond — hoisting cannot read an
  * undefined value.  The resulting `sub.w`/`add.w` is emitted flags-safe (the
  * CMP's flags stay live to the SELECT). */
-static int ir_ifconv_is_safe_compute(TccIrOp op)
+static int ir_ifconv_is_safe_compute(TCCIRState *ir, const IRQuadCompact *q)
 {
-  switch (op)
+  switch (q->op)
   {
   case TCCIR_OP_ADD:
   case TCCIR_OP_SUB:
@@ -180,7 +181,7 @@ static int ir_ifconv_is_safe_compute(TccIrOp op)
   case TCCIR_OP_SHL:
   case TCCIR_OP_SAR:
   case TCCIR_OP_SHR:
-    return 1;
+    return !irop_op_is_lval(tcc_ir_op_get_src1(ir, q)) && !irop_op_is_lval(tcc_ir_op_get_src2(ir, q));
   default:
     return 0;
   }
@@ -602,7 +603,7 @@ int tcc_ir_opt_select(TCCIRState *ir)
      * merge-assign as `Tm <- SELECT(Tc, Vel, then_cond)`.  The compute stays
      * between the CMP and the SELECT but is emitted flags-safe (non-flag
      * `sub.w`), so the CMP's condition still reaches the SELECT. */
-    if (ir_ifconv_is_safe_compute(then_q1->op))
+    if (ir_ifconv_is_safe_compute(ir, then_q1))
     {
       IROperand tc = tcc_ir_op_get_dest(ir, then_q1);
       int32_t tc_vr = irop_get_vreg(tc);
