@@ -330,7 +330,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`yasc_maybe` alone on a non-pointer struct member is reported as "yasc_view on '...', which is not a pointer"](yasc-maybe-on-non-pointer-member-warns-yasc-view.md) (every level (front end, diagnostic text))
 - [strlen of a frame buffer folds although a pointer to a higher element of the same array (buf+8) writes it](strlen-fold-ignores-frame-addr-above-range.md) (-O1 up)
 - [yasc default argument on a function returning a function pointer is refused (own_functype names the returned type's list)](yasc-default-arg-rejected-on-fn-returning-fnptr.md) (every level (compile error))
-- [ssa:diamond_store_fwd takes a STORE_INDEXED's access width from the base pointer, so a byte store answers a word load](dsf-indexed-store-width-from-pointer.md) (-O1 up)
 - [-Wdangling-pointer: a block-local address stored in a struct member, array element, global or through &q is not followed](dangling-block-address-stored-in-memory-not-followed.md) (every level)
 - [-Wdangling-pointer: a block-local address that passes through ?: (a temp set in two blocks) is not followed](dangling-block-address-through-ternary-temp-not-followed.md) (every level)
 - [-Wreturn-local-addr: `if (p == &z)` clears p's frame address although p holds another local's](dp-compare-clears-on-any-frame-address.md) (every level)

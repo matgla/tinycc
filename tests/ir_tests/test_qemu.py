@@ -3074,6 +3074,7 @@ TEST_FILES = [
     ("1183_deferred_param_loop_phi_coalesce.c", 0),
     ("1184_disp_copy_into_multidef_base.c", 0),
     ("1185_disp_store_into_var_slot.c", 0),
+    ("1186_dsf_indexed_store_width.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

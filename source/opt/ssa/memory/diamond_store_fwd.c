@@ -227,6 +227,8 @@ static int dsf_decompose_store_addr(TCCIRState *ir, int store_idx, DsfAddr *out)
     }
     out->base = dest;
     out->shift = shift;
+    /* dest is the base pointer here; the stored value carries the width */
+    out->btype = irop_get_btype(tcc_ir_op_get_src1(ir, sq));
     return 1;
   }
 
