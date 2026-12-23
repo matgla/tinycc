@@ -562,3 +562,132 @@ def test_across_units_pragma_at_the_sink(tmp_path):
     _xobjects(tmp_path)
     proc, out = _xtcc(tmp_path, "-Wtainted-format", "a.o", "b.o", "c.o", "st.o", "-nostdlib", "-o", "out")
     assert out == [l.replace("b.c:11:", "b.c:14:").replace("b.c:16:", "b.c:19:") for l in X_WARN[2:]]
+
+
+# docs/bugs batch: what each case's `// hit` lines say is reported, and only they
+REPORTS = {
+    "a_builtin_copy": """\
+char *strcpy(char *, const char *);
+int main(void)
+{
+  char out[8];
+  strcpy(out, getenv("B"));
+  printf(out); // hit
+  return 0;
+}
+""",
+    "address_of_a_pointer": """\
+int main(void)
+{
+  char *p = 0;
+  char **q = &p;
+  *q = getenv("X");
+  printf(p); // hit
+  return 0;
+}
+""",
+    "address_passed_to_a_setter": """\
+static void set(char **o, char *s) { *o = s; }
+int main(void)
+{
+  char *p = 0;
+  set(&p, getenv("X"));
+  printf(p); // hit
+  return 0;
+}
+""",
+    "clean_stores_of_a_callee_replace": """\
+__attribute__((tainted_result, noinline)) static char *src(void) { static char b[4] = "x"; return b; }
+static char *gp, *gq;
+struct S { char *q; };
+__attribute__((noinline)) void set(void) { gp = src(); gq = src(); }
+__attribute__((noinline)) void clr(void) { gp = "safe"; }
+__attribute__((noinline)) void maybe(int k) { if (k) gq = "safe"; }
+__attribute__((noinline)) void g(struct S *s) { s->q = src(); }
+__attribute__((noinline)) void h(struct S *s) { s->q = "safe"; }
+int main(int argc, char **argv)
+{
+  struct S s;
+  set();
+  clr();
+  maybe(argc);
+  printf(gp);
+  printf(gq); // hit
+  g(&s);
+  h(&s);
+  printf(s.q);
+  return 0;
+}
+""",
+    "a_reassigned_parameter_is_the_callees_own": """\
+char *strcpy(char *, const char *);
+__attribute__((tainted_result, noinline)) static char *src(void) { static char b[4] = "x"; return b; }
+__attribute__((noinline)) void f(char *p) { p = src(); if (p) printf("%s", p); }
+__attribute__((noinline)) void g(char *p) { strcpy(p, src()); }
+int main(void)
+{
+  char buf[8] = "hi", out[8] = "hi";
+  f(buf);
+  printf(buf);
+  g(out);
+  printf(out); // hit
+  return 0;
+}
+""",
+    "many_parameters": """\
+int f(int a, int b, int c, int d, int e, int g, int h, char *s) { return printf(s); } // hit
+int f2(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l, int m, int n, int o, int p,
+       int q, int r, char *s) { return printf(s); } // hit
+int main(void)
+{
+  return f(1, 2, 3, 4, 5, 6, 7, getenv("X")) +
+         f2(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, getenv("Y"));
+}
+""",
+    "array_dimensions_are_compatible": """\
+static void say(const char *s, int (*a)[]) { printf(s); } // hit
+int main(int argc, char **argv)
+{
+  void (*fp)(const char *, int (*)[3]) = say;
+  fp(argv[1], 0);
+  return 0;
+}
+""",
+    "a_shadowing_struct_is_another_type": """\
+struct S { int a; };
+__attribute__((noinline)) static void say(const char *s, struct S *p) { printf(s); }
+int main(int argc, char **argv)
+{
+  void (*keep)(const char *, struct S *) = say;
+  struct S s1 = {0};
+  keep("x", &s1);
+  {
+    struct S { char c; };
+    struct S s2 = {0};
+    void (*fp)(const char *, struct S *) = 0;
+    if (fp)
+      fp(argv[1], &s2);
+  }
+  return 0;
+}
+""",
+    "the_hidden_result_pointer": """\
+struct S { int a; int b; char *f; };
+static struct S mk(char *f) { struct S s; s.a = 0; s.b = 0; s.f = f; return s; }
+int main(void)
+{
+  struct S s = mk(getenv("X"));
+  printf(s.f); // hit
+  return 0;
+}
+""",
+}
+
+
+@pytest.mark.parametrize("name", sorted(REPORTS))
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+def test_reports(tmp_path, name, opt):
+    body = REPORTS[name]
+    proc = _run(tmp_path, body, "-Wtainted-format", opt)
+    assert proc.returncode == 0, proc.stderr
+    assert _lines(proc) == [i for i, line in enumerate(body.splitlines(), 1) if "// hit" in line], proc.stderr
