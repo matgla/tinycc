@@ -252,6 +252,10 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # backtick is a pp token
+    ("bug_backtick_preprocessing_token.c", 0),
+    # complex +/- type, real operand, int const
+    ("bug_complex_add_type_and_real_operand.c", 0),
     # empty () after attribute names
     ("bug_attribute_empty_parentheses.c", 0),
     # half/int operands of classify builtins

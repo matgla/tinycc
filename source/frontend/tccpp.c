@@ -7331,6 +7331,10 @@ redo_no_start:
     }
 #endif
     goto parse_simple;
+  case '`':
+    /* a preprocessing token (C 6.4p1, in C23's basic source characters): only
+       an error if it reaches the parser, not while it is stringized or skipped */
+    goto parse_simple;
   default:
     if (c >= 0x80 && c <= 0xFF) /* utf8 identifiers */
       goto parse_ident_fast;
