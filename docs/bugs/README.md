@@ -86,7 +86,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [try_inline_multi3 stores the 128-bit product with STRD into a misaligned (packed) result](multi3-store-misaligned-result.md) (-O1 up)
 - [`c ? x : (b = v)` writes x into b when c is true (merge vreg is the assigned variable)](ternary-false-arm-assignment-clobbered.md) (every level)
 - [ssa:reassoc merges (x + INT_MAX) + 2 into a signed x + (INT_MIN+1) that later folds trust](reassoc-wraps-signed-add-constant.md) (-O1 up (with -fno-vrp))
-- [`if (z)` / `z ? :` / `while (z)` on a double, long long or constant `_Complex` tests only the real part (tcc_ir_codegen_test_gen)](complex-condition-test-gen-real-part-only.md) (every level (front end; judged at -O0))
 - [`__imag__` of a non-lvalue `_Complex float` (e.g. `c ? p : r`) shifts a 32-bit int by 32 and gives 0](imag-of-complex-float-rvalue-shifts-int.md) (every level (-O0 and -O1 run))
 - [SCCP takes the sign-extended lattice value of a 32-bit operand into a 64-bit OR, so a u64 loop from 0xfffffff8 runs once](sccp-64bit-op-sign-extends-word-operand.md) (-O1 up)
 - [switch_call_replace inserts replayed stores without shifting SWITCH_TABLE targets](switch-ipc-replay-stale-switch-table-targets.md) (-O2 up)

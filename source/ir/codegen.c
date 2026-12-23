@@ -1032,6 +1032,12 @@ int tcc_ir_codegen_cond_nonconst(void)
          !(vtop->type.t & VT_BITFIELD);
 }
 
+/* vtop is a floating or complex value: its truth is `!= 0` by value, not a test of its bit pattern or first word */
+static int tcc_ir_codegen_cond_by_value(void)
+{
+  return is_float(vtop->type.t) || (vtop->type.t & VT_COMPLEX);
+}
+
 int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
 {
   int v;
@@ -1117,7 +1123,7 @@ int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
   else
   {
     if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !tcc_ir_codegen_cond_nonconst() &&
-        !is_float(vtop->type.t))
+        !tcc_ir_codegen_cond_by_value())
     {
       if ((vtop->c.i != 0) != invert)
       {
@@ -1136,10 +1142,11 @@ int tcc_ir_codegen_test_gen(TCCIRState *ir, int invert, int test)
           nocode_wanted |= 0x20000000;
       }
     }
-    else if (is_float(vtop->type.t))
+    else if (tcc_ir_codegen_cond_by_value())
     {
-      /* A floating condition is tested by value: -0.0 is false (its bit pattern is not zero), NaN is true.
-       * The operand is compared with 0 (what condition_3way's cast to _Bool does); a constant folds. */
+      /* A floating condition is tested by value: -0.0 is false (its bit pattern is not zero), NaN is true; a
+       * complex one is false only when both parts are zero.  The operand is compared with 0 (what condition_3way's
+       * cast to _Bool does); a constant folds. */
       vpushi(0);
       gen_op(TOK_NE);
       return tcc_ir_codegen_test_gen(ir, invert, test);
