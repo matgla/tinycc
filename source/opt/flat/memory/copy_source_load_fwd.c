@@ -144,6 +144,8 @@ static uint32_t csf_ones_mask(TCCIRState *ir, IROperand op, int at_idx, int dept
   }
 }
 
+static uint64_t csf_width_mask(int bytes);
+
 /* Does `op` compute `<read of (sym, addend)> & imm`?  Returns the kept mask. */
 static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
                                     Sym *sym, int32_t addend, uint32_t *keep)
@@ -159,7 +161,7 @@ static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
     return 0;
   IROperand s1 = tcc_ir_op_get_src1(ir, dq);
   IROperand s2 = tcc_ir_op_get_src2(ir, dq);
-  IROperand mem, imm;
+  IROperand mem, imm, read_op;
   if (irop_is_immediate(s2) && !irop_is_sym(s2))
   {
     mem = s1;
@@ -176,6 +178,7 @@ static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
    * or through a LOAD temp.  Record where that read happens so the caller can
    * check nothing rewrote the location in between. */
   int read_at = d;
+  read_op = mem;
   MemLoc m = memloc_of(ir, mem, d);
   if (m.kind != MEMLOC_GLOBAL || m.sym != sym || m.off != addend)
   {
@@ -185,7 +188,8 @@ static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
     int md = tcc_ir_find_defining_instruction(ir, mv, d);
     if (md < 0 || ir->compact_instructions[md].op != TCCIR_OP_LOAD)
       return 0;
-    MemLoc lm = memloc_of(ir, tcc_ir_op_get_src1(ir, &ir->compact_instructions[md]), md);
+    read_op = tcc_ir_op_get_src1(ir, &ir->compact_instructions[md]);
+    MemLoc lm = memloc_of(ir, read_op, md);
     if (lm.kind != MEMLOC_GLOBAL || lm.sym != sym || lm.off != addend)
       return 0;
     read_at = md;
@@ -201,7 +205,14 @@ static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
         jq->op == TCCIR_OP_INLINE_ASM)
       return 0;
   }
-  *keep = (uint32_t)irop_get_imm64_ex(ir, imm);
+  /* A narrow read is extended before the AND.  Bits above its own width are
+   * extension bits, not bits preserved from the old word (sign extension can
+   * rewrite them), so do not count them as kept. */
+  int read_bytes = ir_opt_store_btype_size_bytes(irop_get_btype(read_op));
+  uint32_t kept = (uint32_t)irop_get_imm64_ex(ir, imm);
+  if (read_bytes > 0 && read_bytes < 4)
+    kept &= (uint32_t)csf_width_mask(read_bytes);
+  *keep = kept;
   return 1;
 }
 
