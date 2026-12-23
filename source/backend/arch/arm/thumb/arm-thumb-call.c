@@ -2371,7 +2371,7 @@ int thumb_callee_noreturn(const MachineOperand *func_mop)
   Sym *sym;
   if (func_mop->kind != MACH_OP_SYMBOL || !(sym = func_mop->u.sym.sym) || (sym->v & SYM_FIELD))
     return 0;
-  return (sym->type.t & VT_BTYPE) == VT_FUNC && sym->type.ref && sym->type.ref->f.func_noreturn;
+  return (sym->type.t & VT_BTYPE) == VT_FUNC && sym_func_noreturn(sym);
 }
 
 ST_FUNC int tcc_gen_machine_callee_in_this_module(Sym *sym)

@@ -1329,6 +1329,8 @@ typedef struct ObjHeap ObjHeap;
                               frontend/gen/type/size.c) to count the field
                               as doubleword-aligned for parameter passing. */
 #define SYMF_TYPEDEF_ALIGNED 256u /* a member whose alignment is its typedef's: it may lower */
+#define SYMF_NORETURN_FOUND 512u  /* the optimizer saw this function's body never return: the
+                                     function's, not its type's, which others may share */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */
@@ -1363,6 +1365,11 @@ static inline void sym_flag_set(struct Sym *s, unsigned flag)
 static inline int sym_flag(const struct Sym *s, unsigned flag)
 {
   return s->a.attr_facts && (sym_facts_get(s)->flags & flag);
+}
+/* a call of the function symbol `s` does not come back: declared so, or seen */
+static inline int sym_func_noreturn(const struct Sym *s)
+{
+  return (s->type.ref && s->type.ref->f.func_noreturn) || sym_flag(s, SYMF_NORETURN_FOUND);
 }
 
 #include "source/ir/machine_op.h"
@@ -1743,7 +1750,9 @@ typedef struct AttributeDef
      pointer is `view` (YASC_VIEW), `view maybe` with YASC_MAYBE
      (attr_apply_member_facts) */
   unsigned char attr_yasc_ptr;
-  unsigned char typedef_aligned; /* SymAttr.aligned of the typedef that was named */
+  unsigned char typedef_aligned; /* SymAttr.aligned of the typedef that was named: apart from a.aligned
+                                    until the declarator says whether the type is still that one */
+  unsigned char own_aligned;     /* ... then: the declaration's own, which an object takes over it */
   /* Attributes the frontend checks at uses (decl/attribute.c, expr/attr_checks.c);
      attr_apply_decl_facts moves them into the declared Sym's SymLocalFacts. */
   unsigned char attr_deprecated;      /* deprecated; attr_deprecated_msg its text (a token), or 0 */

@@ -691,7 +691,7 @@ void tcc_ir_collect_tu_func_summary(TCCIRState *ir, Sym *func_sym)
       if (callee)
       {
         tu_symset_add(&s->calls, callee);
-        if (callee->type.ref && callee->type.ref->f.func_noreturn)
+        if (sym_func_noreturn(callee))
           tu_symset_add(&s->noreturn_known, callee);
       }
       else

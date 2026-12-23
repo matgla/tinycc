@@ -706,6 +706,16 @@ extern int unary_addr_operand;
 int fe_subscript_bounds(int64_t *idx, char *tbuf, int tsize);
 
 extern int indir_keep_lvalue;
+/* the last constant element read at compile time (expr/indir.c): `&` of the
+   same value, through parentheses or _Generic, is the element's address */
+typedef struct IndirFolded
+{
+  const SValue *at;
+  const Sym *sym;
+  long long offset;
+  CType type;
+} IndirFolded;
+extern IndirFolded indir_folded;
 void unary_generic(void);
 int unary_paren(void);
 

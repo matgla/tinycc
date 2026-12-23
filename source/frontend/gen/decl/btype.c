@@ -928,9 +928,10 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
          clang ignore it on a typedef of a scalar or an array, and one that
          was written on a struct already shaped that struct's layout */
       {
-        const int packed = ad->a.packed;
+        const int packed = ad->a.packed, aligned = ad->a.aligned;
         sym_to_attr(ad, s);
         ad->a.packed = packed;
+        ad->a.aligned = aligned;
         ad->typedef_aligned = s->a.aligned;
       }
       if (s->a.attr_facts)

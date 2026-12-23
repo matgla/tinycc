@@ -2442,6 +2442,22 @@ RecoverDeclResume recover_decl_resume;
    unwinds past them (decl_list_unwind). */
 static RecoverDeclList *decl_list_free;
 
+/* A function type Sym of one declaration's own, its parameter list shared. */
+static Sym *sym_func_type_private(Sym *ref)
+{
+  Sym *s = sym_push2(&global_stack, SYM_FIELD, ref->type.t, ref->c);
+  Sym *const prev = s->prev;
+  *s = *ref;
+  s->prev = prev;
+  s->prev_tok = NULL;
+  if (ref->a.attr_facts)
+  {
+    const SymLocalFacts facts = *sym_facts_get(ref);
+    *sym_facts(s) = facts;
+  }
+  return s;
+}
+
 static __attribute__((noinline)) RecoverDeclList *decl_list_push(CType *btype, AttributeDef *adbase, int l)
 {
   RecoverDeclList *dl = decl_list_free;
@@ -2662,6 +2678,10 @@ int decl(int l)
       const int gb_decl = (yasc_global_decl == 1 && l == VT_CONST) || yasc_global_decl == 2;
       yasc_gborrow_clear_pending();
       type_decl(&type, &ad, &v, TYPE_DIRECT);
+      /* `A16 x __attribute__((aligned(4)))`: a variable's own alignment, and a
+         typedef's, replaces the named typedef's, lower too */
+      if (ad.own_aligned && (type.t & VT_BTYPE) != VT_FUNC)
+        ad.a.aligned = ad.own_aligned;
       yasc_global_decl = 0;
       yasc_alias_params = 0; /* an alias's parameter list is over (btype_no_auto) */
       recover_decl.l = 0;
@@ -2679,6 +2699,11 @@ int decl(int l)
         decl_auto_infer(&type, &btype, &ad, v, ndecl == 0);
       /* this declarator built the function type itself, not a typedef or typeof */
       const int own_functype = (type.t & VT_BTYPE) == VT_FUNC && type.ref && type.ref == declarator_last_functype;
+      /* `F die;`: the function's attributes (noreturn) are merged into its
+         type's Sym, now or by a later redeclaration -- not the typedef's */
+      if (!own_functype && (type.t & VT_BTYPE) == VT_FUNC && type.ref &&
+          (!(type.t & VT_TYPEDEF) || ad.f.func_noreturn))
+        type.ref = sym_func_type_private(type.ref);
       /* yasc default arguments go to the function's name (default_arg.c) */
       yasc_default_bind(v, &type);
       if (!(type.t & VT_TYPEDEF) && (type.t & VT_BTYPE) != VT_FUNC)

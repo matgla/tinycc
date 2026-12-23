@@ -106,7 +106,7 @@ int tcc_ir_opt_infinite_self_recursion(TCCIRState *ir, Sym *func_sym)
   ir->noreturn = 1;
   /* A weak body may be replaced by a strong one that returns. */
   if (func_sym && func_sym->type.ref && !func_sym->a.weak)
-    func_sym->type.ref->f.func_noreturn = 1;
+    sym_flag_set(func_sym, SYMF_NORETURN_FOUND);
 
   return 1;
 }

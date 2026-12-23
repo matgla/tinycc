@@ -148,7 +148,7 @@ int tcc_ir_opt_noreturn_collapse(TCCIRState *ir)
   /* Publish func_noreturn to callers only when the body had a real STORE (genuine work in an infinite loop). */
   if (has_store && tcc_state && tcc_state->cur_func_sym &&
       tcc_state->cur_func_sym->type.ref && !tcc_state->cur_func_sym->a.weak)
-    tcc_state->cur_func_sym->type.ref->f.func_noreturn = 1;
+    sym_flag_set(tcc_state->cur_func_sym, SYMF_NORETURN_FOUND);
 
   return 1;
 }

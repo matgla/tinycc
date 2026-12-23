@@ -152,9 +152,13 @@ void indir(void)
               val = (int64_t)((uint64_t)val << shift) >> shift;
             }
           }
+          /* Preserve sym so a later & operator can restore the lvalue form. */
+          indir_folded.at = vtop;
+          indir_folded.sym = vtop->sym;
+          indir_folded.offset = vtop->c.i;
+          indir_folded.type = vtop->type;
           vtop->c.i = val;
           vtop->r = VT_CONST;
-          /* Preserve sym so a later & operator can restore the lvalue form. */
         }
       }
     }
@@ -277,6 +281,8 @@ void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee)
 
 /* parse an expression and return its type without any side effect. */
 int vla_sizeof_operands;
+
+IndirFolded indir_folded;
 
 void expr_type(CType *type, void (*expr_fn)(void))
 {

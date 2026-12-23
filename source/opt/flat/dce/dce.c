@@ -35,7 +35,7 @@ int tcc_ir_callee_is_noreturn(Sym *callee)
 {
   if (!callee)
     return 0;
-  if (callee->type.ref && callee->type.ref->f.func_noreturn)
+  if (sym_func_noreturn(callee))
     return 1;
 
   /* The name says what the C library's function does: not a static function

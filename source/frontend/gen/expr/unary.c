@@ -140,9 +140,10 @@ void unary_take_address(void)
   {
     if (!(vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) == VT_CONST && vtop->sym != NULL)
     {
+      const int folded = indir_folded.at == vtop && indir_folded.sym == vtop->sym;
       vtop->r = VT_LVAL | VT_CONST | VT_SYM;
-      vtop->c.i = 0;
-      vtop->type = vtop->sym->type;
+      vtop->c.i = folded ? indir_folded.offset : 0;
+      vtop->type = folded ? indir_folded.type : vtop->sym->type;
       vtop->vr = -1;
     }
     test_lvalue();
@@ -564,6 +565,9 @@ static __attribute__((noinline)) void array_member_note(CType *struct_type, int 
 /* Set by '&' for the unary() that parses its operand (see unary()). */
 int unary_addr_operand;
 /* indir() must leave its result an lvalue: the operand of '&' is built. */
+/* the array type of the last member access that was flexible-like */
+static const Sym *flex_member_ref;
+
 int indir_keep_lvalue;
 
 /* The postfix '.' / '->' of unary(): a member access (or a yasc method
@@ -1376,6 +1380,7 @@ ST_FUNC HOT void unary(void)
      folds no load into a constant, a __rodata_relative pointer stays a word.
      The flag is the caller's: the expressions nested in this one get 0. */
   const int addr_operand = unary_addr_operand;
+  int paren_flex = 0;
   const int saved_keep_lvalue = indir_keep_lvalue;
   unary_addr_operand = 0;
   indir_keep_lvalue = addr_operand;
@@ -1523,6 +1528,7 @@ ST_FUNC HOT void unary(void)
   case '(':
     if (unary_paren())
       goto done;
+    paren_flex = (vtop->type.t & VT_ARRAY) && vtop->type.ref == flex_member_ref;
     goto postfix; /* `(*p)`: what the expression inside left */
   default:
     break;
@@ -1550,7 +1556,7 @@ ST_FUNC HOT void unary(void)
 
 postfix:
   /* post operations */
-  int member_flex = 0; /* -Warray-bounds: the last '.'/'->' named a flexible-like array */
+  int member_flex = paren_flex; /* -Warray-bounds: the last '.'/'->' named a flexible-like array */
   while (1)
   {
     const int flex = member_flex;
@@ -1587,6 +1593,7 @@ postfix:
       if (mf < 0)
         continue;
       member_flex = mf;
+      flex_member_ref = mf && (vtop->type.t & VT_ARRAY) ? vtop->type.ref : NULL;
     }
     else if (tok == '[')
     {

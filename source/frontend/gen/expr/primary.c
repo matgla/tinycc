@@ -634,11 +634,14 @@ tok_next:
     skip('(');
     c = expr_const64();
     skip(',');
+    IndirFolded chosen = indir_folded; /* the other operand's element is not `&`'s */
     if (!c)
     {
       nocode_wanted++;
     }
     expr_eq();
+    if (c)
+      chosen = indir_folded;
     if (!c)
     {
       vpop();
@@ -650,11 +653,14 @@ tok_next:
       nocode_wanted++;
     }
     expr_eq();
+    if (!c)
+      chosen = indir_folded;
     if (c)
     {
       vpop();
       nocode_wanted--;
     }
+    indir_folded = chosen;
     skip(')');
   }
   break;
