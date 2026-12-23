@@ -1404,6 +1404,39 @@ int nested_callee_captures_reachable(TCCState *s, Sym *call_func_sym, NestedFunc
  * writes or takes their address).  When true, token-replay inlining is safe:
  * the inlined body will reference the parent's locals directly, and since it
  * only reads them the "VAR-to-VAR IR pattern" concern does not apply. */
+/* The next token of a body, line-number markers skipped: they sit between the
+ * tokens of a statement split over lines (`x\n= 7;`).  0 at the end. */
+static int inline_write_scan_next(const int **pp)
+{
+  int tv;
+  CValue cv;
+  do
+  {
+    if (!**pp)
+      return 0;
+    tok_get(&tv, pp, &cv);
+  } while (tv == TOK_LINENUM);
+  return tv == TOK_EOF ? 0 : tv;
+}
+
+/* Is the identifier just read (PREVS[0] is the token before it, [1] the one
+ * before that, ...; TP follows it) written or has its address taken?
+ * Parentheses around it are looked through: `(x) = 7`, `++(x)`, `&(x)`. */
+static int inline_ident_is_written(const int *tp, const int prevs[4])
+{
+  int m = 0, nx;
+  for (;;)
+  {
+    nx = inline_write_scan_next(&tp);
+    if (nx != ')' || m >= 3 || prevs[m] != '(')
+      break;
+    m++;
+  }
+  if (nx == '=' || TOK_ASSIGN(nx) || nx == TOK_INC || nx == TOK_DEC)
+    return 1; /* x = e, x += e, x++, x-- */
+  return prevs[m] == TOK_INC || prevs[m] == TOK_DEC || prevs[m] == '&'; /* ++x, --x, &x */
+}
+
 int nested_capture_is_read_only(NestedFunc *nf)
 {
   if (nf->nb_captured == 0)
@@ -1451,39 +1484,20 @@ int nested_capture_is_read_only(NestedFunc *nf)
    *   capture++  capture-- ++capture  --capture
    *   &capture            (address taken — could be used for indirect write) */
   const int *tp = tok_str_buf(nf->func_str);
-  int prev = 0;
-  while (*tp) {
-    int tv;
-    CValue tcv;
-    tok_get(&tv, &tp, &tcv);
-    if (tv == TOK_EOF || tv == 0)
+  int prevs[4] = {0, 0, 0, 0};
+  for (;;)
+  {
+    const int tv = inline_write_scan_next(&tp);
+    if (!tv)
       break;
-
-    for (int g = 0; g < ng; g++) {
-      if (tv != genuine.data[g])
-        continue;
-      /* This token is a genuine capture.  Peek at the next token. */
-      const int *peek = tp;
-      int next_tv = 0;
-      if (*peek) {
-        CValue dummy;
-        tok_get(&next_tv, &peek, &dummy);
+    for (int g = 0; g < ng; g++)
+      if (tv == genuine.data[g])
+      {
+        if (inline_ident_is_written(tp, prevs))
+          return 0;
+        break;
       }
-      /* Write: capture = expr, capture += expr, ... */
-      if (next_tv == '=' || TOK_ASSIGN(next_tv))
-        return 0;
-      /* Post-increment/decrement: capture++, capture-- */
-      if (next_tv == TOK_INC || next_tv == TOK_DEC)
-        return 0;
-      /* Pre-increment/decrement: ++capture, --capture */
-      if (prev == TOK_INC || prev == TOK_DEC)
-        return 0;
-      /* Address-of: &capture */
-      if (prev == '&')
-        return 0;
-      break;
-    }
-    prev = tv;
+    prevs[3] = prevs[2], prevs[2] = prevs[1], prevs[1] = prevs[0], prevs[0] = tv;
   }
   return 1;
 }
@@ -1500,37 +1514,15 @@ int inline_body_writes_ident(TokenString *func_str, int ident_tok)
   if (!func_str || ident_tok < TOK_UIDENT)
     return 0;
   const int *tp = tok_str_buf(func_str);
-  int prev = 0;
-  while (*tp)
+  int prevs[4] = {0, 0, 0, 0};
+  for (;;)
   {
-    int tv;
-    CValue tcv;
-    tok_get(&tv, &tp, &tcv);
-    if (tv == TOK_EOF || tv == 0)
+    const int tv = inline_write_scan_next(&tp);
+    if (!tv)
       break;
-    if (tv == ident_tok)
-    {
-      const int *peek = tp;
-      int next_tv = 0;
-      if (*peek)
-      {
-        CValue dummy;
-        tok_get(&next_tv, &peek, &dummy);
-      }
-      /* capture = expr, capture += expr, ... */
-      if (next_tv == '=' || TOK_ASSIGN(next_tv))
-        return 1;
-      /* capture++ capture-- */
-      if (next_tv == TOK_INC || next_tv == TOK_DEC)
-        return 1;
-      /* ++capture --capture */
-      if (prev == TOK_INC || prev == TOK_DEC)
-        return 1;
-      /* &capture (address taken -- could be written indirectly) */
-      if (prev == '&')
-        return 1;
-    }
-    prev = tv;
+    if (tv == ident_tok && inline_ident_is_written(tp, prevs))
+      return 1;
+    prevs[3] = prevs[2], prevs[2] = prevs[1], prevs[1] = prevs[0], prevs[0] = tv;
   }
   return 0;
 }
