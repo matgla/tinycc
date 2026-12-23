@@ -1015,6 +1015,8 @@ static Sym *set_symbol(TCCState *s1, int label)
   }
   sym = asm_new_label1(s1, label, 2, esym ? esym->st_shndx : SHN_ABS, n);
   elfsym(sym)->st_other |= ST_ASM_SET;
+  if (esym && ELFW(ST_TYPE)(esym->st_info) == STT_FUNC)
+    elfsym(sym)->st_info = ELFW(ST_INFO)(ELFW(ST_BIND)(elfsym(sym)->st_info), STT_FUNC);
   pending_sets_cancel(sym->v);
   return sym;
 }

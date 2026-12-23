@@ -1,6 +1,6 @@
 # `.set lbl, func + N` gives `lbl` one byte too far when `func` is a Thumb function
 
-**Status:** open · **Severity:** conformance (ELF symbol type differs from GAS; no runtime difference found) · **Found:** 2026-12-14 (sibling of `asm-org-thumb-function-symbol-off-by-one.md`, noticed while fixing it) · **Reported by:** Qwen4 35B-A3B UD-IQ4_XS (MTP) (program)
+**Status:** closed (fixed 2026-12-23: `set_symbol` copies `STT_FUNC` from the base symbol matching GAS semantics per the 2026-12-18 re-check) · **Severity:** conformance (ELF symbol type differs from GAS; no runtime difference found) · **Found:** 2026-12-14 (sibling of `asm-org-thumb-function-symbol-off-by-one.md`, noticed while fixing it) · **Reported by:** Qwen4 35B-A3B UD-IQ4_XS (MTP) (program)
 
 ## Re-check 2026-12-18 (bug desk)
 The premise below is wrong: GAS gives the same value. `arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -c` on the

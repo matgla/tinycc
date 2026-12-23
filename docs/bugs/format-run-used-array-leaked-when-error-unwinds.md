@@ -1,6 +1,6 @@
 # `attr_format_end` leaks the `$`-operand table when a `-Werror=format` error ends the compilation inside `fmt_run`
 
-**Status:** open · **Severity:** minor (memory leak on a fatal-error path) · **Found:** 2026-12-21 (fixing the double free of the format strings in the same function) · **Reported by:** Claude Sonnet 5.5, 2026-12-21
+**Status:** closed (fixed 2026-12-23: tracked `r.used` in `fmt_active_used` and freed it in `attr_checks_recover` / `attr_checks_reset` so fatal errors unwinding out of `fmt_run` do not leak it) · **Severity:** minor (memory leak on a fatal-error path) · **Found:** 2026-12-21 (fixing the double free of the format strings in the same function) · **Reported by:** Claude Sonnet 5.5, 2026-12-21
 
 ## Summary
 `attr_format_end` runs each of a call's format strings through `fmt_run(&r)` with a stack-local `FmtRun r` and frees `r.used` (the table of operand numbers seen, `realloc`ed in the `$` handling, `attr_checks.c` ~line 719) only after `fmt_run` returns. When a diagnostic inside `fmt_run` is an error that ends the compilation (`-Werror=format` with `-fmax-errors=N`, or a plain `error()`), the error unwinds to `attr_checks_recover` and the pointer in `r` is lost: `fmt_call_free` frees `fc->fmts[]`, `fc->fmts`, `fc->args` and `fc->fa_str`, never `r.used`.

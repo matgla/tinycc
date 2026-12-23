@@ -829,7 +829,10 @@ static int ovr_anon_holds(const CType *type, const Sym *f)
    loop, not two (the parser's stack budget). */
 static __attribute__((noinline)) Sym *ovr_find_field(init_params *p, CType *type, int v, tcc_size_t *cumofs, unsigned long c)
 {
-  Sym *f = find_field(type, v, cumofs, NULL);
+  int via_anon_union = 0;
+  Sym *f = find_field(type, v, cumofs, &via_anon_union);
+  if ((via_anon_union & 1) || IS_UNION(type->t))
+    p->union_member = 1;
   if (p->ovr)
   {
     CType cur = *type;
@@ -938,6 +941,7 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
   /* an array element keeps the byte order of its array; a member takes its
      own (big-endian scalar_storage_order marks every member) */
   int sso_be = p->sso_be;
+  int via_union = p->union_member;
 
   elem_size = 0;
   nb_elems = 1;
@@ -991,7 +995,11 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
          recomputed below, not inherited from the element. */
       elem_size = 0;
       next();
+      const int saved_um = p->union_member;
+      p->union_member = via_union;
       f = ovr_find_field(p, type, l, &cumofs, c);
+      via_union = p->union_member;
+      p->union_member = saved_um;
       if (cur_field)
         *cur_field = f;
       type = &f->type;
@@ -1039,6 +1047,8 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
         tcc_error("too many initializers");
       if (OVR_ON)
         ovr_field(p, type, c, f);
+      if (IS_UNION(type->t))
+        via_union = 1;
       type = &f->type;
       c += f->c;
       sso_be = f->a.sso_be;
@@ -1074,12 +1084,15 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
     ovr_before(p, type, c, elem_size * nb_elems);
 
   const int sso_be_outer = p->sso_be;
+  const int um_outer = p->union_member;
   Sym *const yf_outer = yasc_init_field;
   p->sso_be = sso_be;
+  p->union_member = via_union;
   yasc_init_field = yf;
   decl_initializer(p, type, c, flags & ~DIF_FIRST, -1);
   yasc_init_field = yf_outer;
   p->sso_be = sso_be_outer;
+  p->union_member = um_outer;
 
   if (OVR_ON)
     ovr_after(p);
@@ -1580,6 +1593,8 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
       }
     }
     vtop->sso_reversed = sso_size != 0;
+    if (p->union_member)
+      vtop->union_member = 1;
     fe_narrow_swap(vtop, vtop - 1);
     vswap();
     vstore();

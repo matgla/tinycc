@@ -134,6 +134,9 @@ static void dep_fixit(Sym *s, const char *name, int line, ObjCall *oc)
 #define FMT_CALL_DEPTH 32
 static FmtCheck fmt_calls[FMT_CALL_DEPTH], fmt_off;
 static int fmt_ncalls;
+/* Owned across fmt_run so a fatal diagnostic unwinding to attr_checks_reset
+ * does not leak the '$'-operand table. */
+static unsigned char *fmt_active_used;
 
 static void fmt_call_free(FmtCheck *fc)
 {
@@ -154,6 +157,8 @@ void attr_checks_recover(void)
   attr_deprecated_suppress = 0;
   dep_call.s = NULL;
   fmt_cond_reset();
+  tcc_free(fmt_active_used);
+  fmt_active_used = NULL;
   while (fmt_ncalls)
     fmt_call_free(&fmt_calls[--fmt_ncalls]);
 }
@@ -720,6 +725,7 @@ static int fmt_dollar(FmtRun *r, const char **pp, int needed)
   {
     int cap = n < 16 ? 16 : 2 * n;
     r->used = tcc_realloc(r->used, cap);
+    fmt_active_used = r->used;
     memset(r->used + r->used_cap, 0, cap - r->used_cap);
     r->used_cap = cap;
   }
@@ -1362,6 +1368,8 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     r.dollar = -1;
     fmt_run(&r);
     tcc_free(r.used);
+    r.used = NULL;
+    fmt_active_used = NULL;
     tcc_free(fc->fmts[i]);
     fc->fmts[i] = NULL; /* an error after this point reaches fmt_call_free: no second free */
     if (r.extra && !extra_line)
@@ -1400,6 +1408,8 @@ void attr_checks_reset(void)
   fmt_cap.fa_pending = NULL;
   fmt_cap.fa_at = NULL;
   fmt_cond_reset();
+  tcc_free(fmt_active_used);
+  fmt_active_used = NULL;
   while (fmt_ncalls)
     fmt_call_free(&fmt_calls[--fmt_ncalls]);
   fmt_arms_free(&fmt_cap.res);

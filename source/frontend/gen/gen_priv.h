@@ -259,6 +259,9 @@ typedef struct
    * init_putv writes its scalars byte-reversed.  Set per member by
    * decl_designator from the field's own mark. */
   int sso_be;
+  /* Nonzero when the current designator path crossed a union (named or
+   * anonymous), so init_putv clears alias-class marks on its store. */
+  int union_member;
   /* -Woverride-init: the bits each designator has initialized so far
    * (decl_designator), allocated on first use; init_ovr_free releases it. */
   struct InitOvr *ovr;

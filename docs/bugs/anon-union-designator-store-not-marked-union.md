@@ -1,6 +1,6 @@
 # A designated-initializer store through an anonymous-union member is alias-marked, against the union_member contract
 
-**Status:** open · **Severity:** hardening (latent contract violation, not currently a miscompile) · **Found:** 2026-12-10 (sibling check while fixing anon-union-member-not-marked-union.md) · **Reported by:** claude-sonnet-5-5
+**Status:** closed (fixed 2026-12-23: `ovr_find_field` passes `&via_anon_union` to `find_field`, `decl_designator` propagates `union_member` in `init_params` mirroring `sso_be`, and `init_putv` marks the destination SValue before `vstore()`) · **Severity:** hardening (latent contract violation, not currently a miscompile) · **Found:** 2026-12-10 (sibling check while fixing anon-union-member-not-marked-union.md) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 
