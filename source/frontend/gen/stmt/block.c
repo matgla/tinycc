@@ -74,6 +74,9 @@ static void new_scope(struct scope *o)
   o->llstk = local_label_stack;
   o->kind = 0;
   o->mserial = tok_macro_serial;
+  o->enter_bsym = o->bsym;
+  o->enter_loop = loop_scope;
+  o->enter_switch = cur_switch;
   {
     TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
     o->first_obj = ir ? ir->frame_obj_count : 0;

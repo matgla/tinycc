@@ -114,8 +114,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc: assigning to an error-union variable as a statement is rejected as "an error union is discarded"](yasc-errunion-assignment-statement-rejected-as-discard.md) (every level)
 - [yasc: storing an int into a !int warns "conversion to 'unsigned long long' from 'int' may change the sign"](yasc-errunion-store-int-warns-sign-conversion-to-u64.md) (every level)
 - [-fmodule-header: an error in an exported piece names the next declaration's line; in the export block's last piece a false "the export block has no closing '}'" follows](module-header-piece-error-next-line-and-false-no-closing-brace.md) (every level (front end diagnostic))
-- [error recovery applies the error's loop/switch context to every resumed level: lost break/continue/case errors, false "too many 'default'"](recover-resume-loop-switch-context-on-every-level.md) (every level)
-- [an error in an unsized local array initializer loses the following errors (at -O0 also the next function's)](recover-unsized-array-init-error-loses-later-errors.md) (every level (-O0 loses more))
 - [x86_64 asm: "+m"(*p) with p in a clobbered register is refused ("could not be satisfied") when the free registers hold live values](x86-asm-mem-operand-address-reg-refused-when-free-regs-hold-live-values.md) (-O0 (rw4.c); -O1 up with more live values (rw1.c))
 - [#pragma comment(option, "-mfloat-abi=soft") in a hard-float build: float ops become __aeabi calls the allocator does not model](pragma-float-abi-soft-after-hard-fpu-ops-become-unmodelled-calls.md) (every level)
 - [Link without -T (x86_64): a variable named end is overwritten by the layout end, references to end/__bss_start fail with undefined symbol](link-without-script-boundary-symbols-end-bss-start.md) (every level (link step))
@@ -130,7 +128,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [-Wdangling-pointer: a pointer to a block-scope scalar used after its block is not reported](dangling-block-scope-scalar-not-checked.md) (every level)
 - [error inside parens within an initializer brace, ';' missing: recovery skips past the function's end (false 'declaration expected', lost errors)](recover-next-declarator-paren-before-brace-low.md) (every level (front end; -O0 false errors + lost later function error, -O1 up loses the next statement's error))
-- [After an error inside a `for (int i...)` body, error recovery keeps `i` declared after the loop: `'i' undeclared` is lost](recover-resume-for-scope-leaks.md) (every level (front end))
 - ["label 'x' used but not defined" is reported at the function's closing brace, not at the `goto`](undefined-label-error-reported-at-function-end.md) (every level (front end))
 - [The .rodata template of a large local array drops the side effect of a constant-valued element (`({ g = k; 5; })`)](template-probe-drops-statement-expr-side-effect.md) (every level)
 - [A cross-region `bl sym+N` is redirected to a range veneer that ignores the addend: the branch lands inside the veneer](range-veneer-drops-branch-addend.md) (every level (linker))
