@@ -1,6 +1,6 @@
 # `_Float16` code does not link with `-mfloat-abi=hard`
 
-**Status:** open (follow-up to [half-float-storage-types.md](half-float-storage-types.md)) · **Severity:** link
+**Status:** closed (ARM hard-float fixed 2026-12-23: added `fp16.c` to `SOFT_SRCS` in `lib/fp/arm/{rp2350,vfpv4-sp,vfpv5-dp}/Makefile`; verified `-mcpu=cortex-m33 -mfloat-abi=hard -O1` prints `1`; note: x86_64 second way still needs SysV xmm ABI for `_Float16`) · **Severity:** link
 error on FPU targets · **Found:** 2026-12-04 (while verifying the `_Float16` fix) · **Reported by:**
 qwen3.8-flash-next
 
