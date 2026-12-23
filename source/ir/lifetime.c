@@ -3506,7 +3506,8 @@ static int lt_src_bvar(LtCtx *c, const IRQuadCompact *q, IROperand src1, IROpera
     v = lt_pointer_var(c, src1);
   else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
     v = lt_pointer_var(c, src1) >= 0 ? lt_pointer_var(c, src1) : lt_pointer_var(c, src2);
-  if (v < 0 || v >= c->nvars || lt_owned(c, v) || c->borrow[v] != -2 || !c->vbcnt ||
+  if (v < 0 || v >= c->nvars || lt_owned(c, v) ||
+      !(c->borrow[v] == -2 || (c->collect && c->vbcnt && (c->vbcnt[v] & LT_BOWN_VIA))) || !c->vbcnt ||
       (c->vbcnt[v] & ~LT_BOWN_VIA) < 1)
     return -1;
   return v;
@@ -3710,7 +3711,7 @@ static void lt_sobj_instr(LtCtx *c, int i, IRQuadCompact *q, IROperand dest, IRO
       ; /* the call writes its result here */
     else if (call && call->noted && (pk -= call->implicit) >= 0 && pk < call->nparams && ((call->keep >> pk) & 1))
       lt_so_use(c, k, q->line_num);
-    else
+    else if (lt_so_word_ptr(c, k, w))
       lt_so_set(c, k, -1, 0, -1);
   }
   /* an argument where a call's struct result borrows from: the owner it
@@ -5310,6 +5311,8 @@ static void lt_exit(LtCtx *c, int at_end, int line)
   for (int k = 0; k < c->npaths && c->ir->lt_nb_selfp; k++)
   {
     int v = c->nvars + k, b = c->pbase[k], drop = -1;
+    while (b >= c->nvars && b - c->nvars < c->npaths)
+      b = c->pbase[b - c->nvars];
     if (b < 0 || b >= c->nvars || !lt_owned(c, v) || lt_silent(c, v) ||
         lt_tagged_tok(c->ir->lt_vars[v].tok) || c->ir->lt_vars[b].no_leak)
       continue;
@@ -7661,8 +7664,49 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
     /* an address that only goes to `out` / `?out` parameters (or is stored
        through) needs no value; an `= undefined` one that only goes to
        parameters is checked where it goes */
-    if ((bit = un_var_bit(c, v)) && (c->tuse[t] & (c->ir->un_vars[v].yundef ? 2 : ~(1 | 8))))
-      un_addr(c, bit, v, q->line_num);
+    if ((bit = un_var_bit(c, v)))
+    {
+      if (c->tuse[t] & (c->ir->un_vars[v].yundef ? 2 : ~(1 | 8)))
+      {
+        const IRLtVar *var = &c->ir->un_vars[v];
+        if (var->yundef)
+        {
+          if ((c->u & bit) && c->report && !var->silent)
+            tcc_warning_c(warn_lifetime)("%i:the address of '%s' is taken where it may have no value: set it first or "
+                                         "pass it to an 'out' parameter",
+                                         q->line_num, get_tok_str(var->tok, NULL));
+          c->u &= ~bit;
+          c->s |= bit;
+        }
+        else
+          un_addr(c, bit, v, q->line_num);
+      }
+      else if (c->ir->un_vars[v].yundef && (c->tuse[t] & 16))
+        c->u &= ~bit, c->s |= bit;
+    }
+    return 1;
+  }
+  /* p = &v (direct to a pointer variable): an `= undefined` v escaped without
+     going to a yasc parameter */
+  if ((q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ASSIGN) && !irop_is_none(dest) && irop_dest_defines_vreg(dest) &&
+      irop_get_vreg(dest) >= 0 && TCCIR_DECODE_VREG_TYPE(irop_get_vreg(dest)) == TCCIR_VREG_TYPE_VAR &&
+      !un_out_bind(c, q, dest) && !un_bind_kind(c, q, dest, 1) && (v = un_addr_var(c, q, src1, q->op == TCCIR_OP_LEA)) >= 0)
+  {
+    if ((bit = un_var_bit(c, v)))
+    {
+      const IRLtVar *var = &c->ir->un_vars[v];
+      if (var->yundef)
+      {
+        if ((c->u & bit) && c->report && !var->silent)
+          tcc_warning_c(warn_lifetime)("%i:the address of '%s' is taken where it may have no value: set it first or "
+                                       "pass it to an 'out' parameter",
+                                       q->line_num, get_tok_str(var->tok, NULL));
+        c->u &= ~bit;
+        c->s |= bit;
+      }
+      else
+        un_addr(c, bit, v, q->line_num);
+    }
     return 1;
   }
   /* *t = value with t = &v (__builtin_add_overflow's result): a store to v */
@@ -7899,7 +7943,8 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
         int callee, argno;
         /* 1: it only goes to `out` parameters, or is stored through; 4: to a
            parameter that may read it (checked there for an `= undefined` one);
-           8: to a `?out` one (maybe set there) */
+           8: to a `?out` one (maybe set there); 16: to a varargs or regular C
+           parameter (where `= undefined` vouches) */
         c.tuse[t] |= (k == 0 && cfg->has_src1 && !ops[k].is_lval && (un_out_arg(&c, q) || un_out_bind(&c, q, d))) ||
                              (k == nops - 1 && q->op == TCCIR_OP_STORE && !irop_is_none(d) && !irop_dest_defines_vreg(d) &&
                               ops[k].is_lval)
@@ -7909,6 +7954,8 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
                      : k == 0 && cfg->has_src1 && !ops[k].is_lval &&
                              (un_param_kind(ir, calls, q, &callee, &argno) == 3 || un_bind_kind(&c, q, d, 1))
                          ? 8
+                     : k == 0 && cfg->has_src1 && !ops[k].is_lval && q->op == TCCIR_OP_FUNCPARAMVAL
+                         ? 16
                          : 2;
       }
     }
@@ -13283,29 +13330,37 @@ static uint32_t tg_live_own(TgCtx *t, const uint32_t *st, int x)
 }
 
 /* memory key K is owned item *ITEM of tag key (returned), -1 none */
-static int tg_item_at(TgCtx *t, const TgKey *k, int *item)
+static int tg_item_at(TgCtx *t, const uint32_t *st, const TgKey *k, int *item)
 {
   for (int x = 0; x < t->nkeys; x++)
   {
     const YascTagged *y = &yasc_tagged[t->ktu[x]];
+    int first = -1;
     if (!y->nown || !tg_same_base(&t->keys[x], k))
       continue;
     for (int j = 0; j < y->nown; j++)
       if (t->keys[x].off - y->tag_rel + y->own_off[j] == k->off)
-        return *item = j, x;
+      {
+        if (st && (y->own_mask[j] & st[x]))
+          return *item = j, x;
+        if (first < 0)
+          first = j;
+      }
+    if (first >= 0)
+      return *item = first, x;
   }
   return -1;
 }
 
 /* the owned item (key * YASC_TAG_MAXOWN + item + 1) the value of OP at I was read from, 0 */
-static int tg_value_item(TgCtx *t, int i, IROperand op)
+static int tg_value_item(TgCtx *t, const uint32_t *st, int i, IROperand op)
 {
   TgKey k;
   int item, x;
   if (irop_is_none(op))
     return 0;
   if (op.is_lval)
-    return tg_mem(t->ir, t->cfg, i, op, &k) && (x = tg_item_at(t, &k, &item)) >= 0 ? x * YASC_TAG_MAXOWN + item + 1 : 0;
+    return tg_mem(t->ir, t->cfg, i, op, &k) && (x = tg_item_at(t, st, &k, &item)) >= 0 ? x * YASC_TAG_MAXOWN + item + 1 : 0;
   int32_t vr = irop_get_vreg(op);
   if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || !t->titem)
     return 0;
@@ -13370,7 +13425,7 @@ static void tg_instr(TgCtx *t, uint32_t *st, int i)
     lt_arg_galias(ir, t->cfg, i, call, pk, s1);
     int keep = call && call->noted && pk >= 0 && pk < call->nparams && ((call->keep >> pk) & 1);
     /* free(v->u.s), take(move(v->u.s)): the owned item is released */
-    int it = call && call->noted && pk >= 0 && pk < 32 && ((call->owned >> pk) & 1) ? tg_value_item(t, i, s1) : 0;
+    int it = call && call->noted && pk >= 0 && pk < 32 && ((call->owned >> pk) & 1) ? tg_value_item(t, st, i, s1) : 0;
     if (it)
       tg_released(t, st, it);
     if (!keep && tg_addr(ir, t->cfg, i, s1, &k))
@@ -13389,9 +13444,15 @@ static void tg_instr(TgCtx *t, uint32_t *st, int i)
     /* `char * owned p = move(v->u.s);`: the local owns it now */
     if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR && (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD))
     {
-      int it = tg_value_item(t, i, s1);
+      int it = tg_value_item(t, st, i, s1);
       if (it)
         tg_released(t, st, it);
+    }
+    if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP && (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD))
+    {
+      int p = TCCIR_DECODE_VREG_POSITION(vr), it = tg_value_item(t, st, i, s1);
+      if (t->titem && p < t->ntemp && it)
+        t->titem[p] = it;
     }
     int jt = vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP ? tg_vl(t, vr) : -1;
     if (jt >= 0)
@@ -13429,7 +13490,7 @@ static void tg_instr(TgCtx *t, uint32_t *st, int i)
     if (!irop_is_none(s1) && irop_is_immediate(s1) && !s1.is_lval)
       st[j] = tg_bit(t->ktu[j], irop_get_imm64_ex(ir, s1));
   }
-  else if ((j = tg_item_at(t, &k, &item)) >= 0)
+  else if ((j = tg_item_at(t, st, &k, &item)) >= 0)
   {
     /* an owned member (or what shares its place) written over */
     tg_own_said(t, tg_live_own(t, st, j) & (1u << item), j, q->line_num,
@@ -13630,7 +13691,7 @@ void tcc_ir_tag_check(TCCIRState *ir)
       int32_t vr = irop_get_vreg(d);
       if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
         continue;
-      int p = TCCIR_DECODE_VREG_POSITION(vr), it = tg_value_item(&t, i, tcc_ir_op_get_src1(ir, q));
+      int p = TCCIR_DECODE_VREG_POSITION(vr), it = tg_value_item(&t, NULL, i, tcc_ir_op_get_src1(ir, q));
       if (p < t.ntemp && it)
         t.titem[p] = t.titem[p] == 0 || t.titem[p] == it ? it : -1;
     }
@@ -14745,7 +14806,9 @@ static void gb_check(TCCIRState *ir, Sym *func)
   {
     tcc_ir_cfg_compute_rpo(c.cfg);
     const int nb = c.cfg->num_blocks;
+    const int ncw = c.ncalls + 1;
     uint64_t *in = tcc_mallocz((size_t)nb * GB_W * sizeof(uint64_t));
+    uint64_t *pend_in = tcc_mallocz((size_t)nb * ncw * sizeof(uint64_t));
     uint8_t *reached = tcc_mallocz(nb);
     reached[0] = 1;
     for (int changed = 1; changed;)
@@ -14758,18 +14821,20 @@ static void gb_check(TCCIRState *ir, Sym *func)
         if (!reached[b])
           continue;
         gb_load_state(&c, in + (size_t)b * GB_W);
-        memset(c.pend, 0, (c.ncalls + 1) * sizeof(uint64_t));
+        memcpy(c.pend, pend_in + (size_t)b * ncw, (size_t)ncw * sizeof(uint64_t));
         gb_block(&c, b);
         for (int s = 0; s < bb->num_succs; s++)
         {
           int t = bb->succs[s];
           uint64_t *ti = in + (size_t)t * GB_W;
+          uint64_t *tp = pend_in + (size_t)t * ncw;
           if (!reached[t])
           {
             /* the first path in: its state */
             ti[0] = c.dead, ti[1] = c.detached, ti[2] = c.lost, ti[3] = c.alias;
             for (int j = 0; j < GB_MAX; j++)
               ti[4 + j] = (uint64_t)c.kline[j], ti[4 + GB_MAX + j] = (uint64_t)c.kown[j];
+            memcpy(tp, c.pend, (size_t)ncw * sizeof(uint64_t));
             reached[t] = 1, changed = 1;
             continue;
           }
@@ -14785,6 +14850,9 @@ static void gb_check(TCCIRState *ir, Sym *func)
           for (int j = 0; j < c.nb; j++)
             if (((c.dead >> j) & 1) && (uint64_t)c.kline[j] > ti[4 + j])
               ti[4 + j] = (uint64_t)c.kline[j], ti[4 + GB_MAX + j] = (uint64_t)c.kown[j], changed = 1;
+          for (int id = 0; id < ncw; id++)
+            if ((tp[id] | c.pend[id]) != tp[id])
+              tp[id] |= c.pend[id], changed = 1;
         }
       }
     }
@@ -14794,7 +14862,7 @@ static void gb_check(TCCIRState *ir, Sym *func)
       if (reached[b])
       {
         gb_load_state(&c, in + (size_t)b * GB_W);
-        memset(c.pend, 0, (c.ncalls + 1) * sizeof(uint64_t));
+        memcpy(c.pend, pend_in + (size_t)b * ncw, (size_t)ncw * sizeof(uint64_t));
         gb_block(&c, b);
       }
     /* nothing past the tables is followed: say so rather than pass it */
@@ -14804,6 +14872,7 @@ static void gb_check(TCCIRState *ir, Sym *func)
                                    ir->compact_instructions[0].line_num, c.fname, GB_MAX, GB_OMAX);
     tcc_state->diag_noabort--;
     tcc_free(in);
+    tcc_free(pend_in);
     tcc_free(reached);
     tcc_ir_cfg_free(c.cfg);
   }
