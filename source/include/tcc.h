@@ -1714,6 +1714,7 @@ typedef struct AttributeDef
   unsigned char ytakes_ok; /* ... `takes(p, ok: 0)` (1) or `ok: >= 0` (2): an int status result */
   unsigned char attr_unused; /* unused / maybe_unused: no -Wunused-* for it */
   unsigned char auto_storage; /* `auto` written: a block-scope function prototype is a nested function's */
+  unsigned char thread_storage; /* `_Thread_local` / `__thread` written (decl.c checks its place) */
   int static_line;  /* the line of a `static` written in the source (not from a macro): -Wredundant-static */
   int vector_size;  /* __attribute__((vector_size(N))) — total bytes, 0 if not a vector */
   int ctor_prio;    /* __attribute__((constructor(N))): priority, when has_ctor_prio */

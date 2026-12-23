@@ -2439,6 +2439,19 @@ RecoverDeclResume recover_decl_resume;
    unwinds past them (decl_list_unwind). */
 static RecoverDeclList *decl_list_free;
 
+/* C11 6.7.1: where `_Thread_local` may stand. */
+static __attribute__((noinline)) void thread_storage_check(int t, const AttributeDef *ad, int l)
+{
+  if (t & VT_TYPEDEF)
+    tcc_error("'_Thread_local' used with 'typedef'");
+  if (ad->auto_storage)
+    tcc_error("'_Thread_local' used with 'auto'");
+  if ((t & VT_BTYPE) == VT_FUNC)
+    tcc_error("'_Thread_local' on a function");
+  if (l == VT_LOCAL && !(t & (VT_STATIC | VT_EXTERN)))
+    tcc_error("'_Thread_local' at block scope needs 'static' or 'extern'");
+}
+
 static __attribute__((noinline)) RecoverDeclList *decl_list_push(CType *btype, AttributeDef *adbase, int l)
 {
   RecoverDeclList *dl = decl_list_free;
@@ -2727,6 +2740,8 @@ int decl(int l)
         yasc_const_decl(&type, v, l, in_module && this_exported);
         goto constexpr_done;
       }
+      if (ad.thread_storage)
+        thread_storage_check(type.t, &ad, l);
       if ((type.t & VT_BTYPE) == VT_FUNC)
       {
         yasc_literal_params_check(&type, ad.yasc_constexpr);

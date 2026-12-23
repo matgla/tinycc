@@ -235,7 +235,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [-Wtainted-format misses a tainted format passed as the 8th or later parameter](taint-param-past-7.md) (false negative)
 - [-Wtainted-format misses a pointer local filled through its own address (char **q = &p; *q = getenv(..))](taint-addr-of-pointer-local.md) (false negative)
 - [-Wtainted-format: struct returned by value loses taint at -O0 but not at -O1 (sret pointer lives in a frame slot)](taint-sret-copy-o0.md) (differs by -O)
-- [`_Thread_local` / `thread_local` is not implemented](thread-local-not-implemented.md) (rejects correct code)
 - [yasc: a member's non-null fact is lost when the callee that re-checks it is inlined](yasc-null-fact-lost-after-inlined-null-check.md) (false positive)
 - [noreturn_collapse marks the function type Sym noreturn: every call through a type taken from that function loses its code after the call](noreturn-collapse-publishes-noreturn-on-shared-function-type.md) (-O1, -O2, -Os, plain C)
 - [`-o /dev/null` with a module header](module-interface-written-next-to-dev-null.md) (rejects correct code)

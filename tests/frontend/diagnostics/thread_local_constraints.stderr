@@ -1,0 +1,4 @@
+'_Thread_local' used with 'typedef'
+'_Thread_local' on a function
+'_Thread_local' is for an object with static storage
+'_Thread_local' at block scope needs 'static' or 'extern'
