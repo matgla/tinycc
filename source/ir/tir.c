@@ -887,6 +887,7 @@ static void tir_write_inits(TirWriter *w, Sym *fsym)
         if (rel->r_offset >= es->st_value && rel->r_offset < es->st_value + es->st_size)
         {
           fprintf(w->out, "  /* tir: %s holds addresses: they are not written */\n", get_tok_str(s->v, NULL));
+          w->unsupported++;
           break;
         }
       }
@@ -1321,9 +1322,13 @@ static int64_t tir_num(void)
 
 static char *tir_ident(char *buf, int size)
 {
+  const char *s;
   if (tok < TOK_IDENT)
     tir_err("a name expected");
-  snprintf(buf, size, "%s", get_tok_str(tok, NULL));
+  s = get_tok_str(tok, NULL);
+  if ((int)strlen(s) >= size)
+    tir_err("name is too long");
+  memcpy(buf, s, strlen(s) + 1);
   next();
   return buf;
 }

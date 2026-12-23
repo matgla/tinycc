@@ -396,19 +396,12 @@ void tcc_ir_lt_inline_result(TCCIRState *ir, int32_t vreg, Sym *ftype)
     return;
   if (var < 0)
     var = lt_result_var(ir, vreg, 0);
-  ir->lt_pres = lt_grow(ir->lt_pres, ir->lt_nb_pres, 6 * sizeof(int32_t));
-  int32_t *r = &ir->lt_pres[6 * ir->lt_nb_pres++];
+  ir->lt_pres = lt_grow(ir->lt_pres, ir->lt_nb_pres, (2 + YASC_BORROWS_MAX_PARAMS) * sizeof(int32_t));
+  int32_t *r = &ir->lt_pres[(2 + YASC_BORROWS_MAX_PARAMS) * ir->lt_nb_pres++];
   r[0] = var;
   for (int k = 0; k < YASC_BORROWS_MAX_PARAMS; k++)
     if ((bw >> k) & 1)
-    {
-      if (n == 4)
-      {
-        n = -1;
-        break;
-      }
       r[2 + n++] = ir->lt_ip_var[k];
-    }
   r[1] = n;
 }
 
@@ -3431,7 +3424,7 @@ static int lt_pres_owner(LtCtx *c, int v)
   const TCCIRState *ir = c->ir;
   for (int e = 0; e < ir->lt_nb_pres; e++)
   {
-    const int32_t *r = &ir->lt_pres[6 * e];
+    const int32_t *r = &ir->lt_pres[(2 + YASC_BORROWS_MAX_PARAMS) * e];
     int o = -1;
     if (r[0] != v)
       continue;
@@ -6750,7 +6743,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
         }
       }
     for (int pos = 0; pos < c.nalias; pos++)
-      if (tdef[pos] == -2 && c.nglob < 1024)
+      if (tdef[pos] == -2)
         c.tglob[pos] = c.nglob++;
     tcc_free(tdef);
     if (!c.nglob)
