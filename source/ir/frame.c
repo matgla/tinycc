@@ -435,6 +435,26 @@ void tcc_ir_keep_label_ahead(TCCIRState *ir, int pos)
   }
 }
 
+/* The instruction at `pos` was copied elsewhere and is about to become a NOP:
+ * the labels it anchored stay here.  The copy keeps its orig_index, which the
+ * backend's side tables are keyed by, so the NOP takes a new one. */
+void tcc_ir_labels_stay(TCCIRState *ir, int pos)
+{
+  IRQuadCompact *q = &ir->compact_instructions[pos];
+  const int old = q->orig_index;
+  int fresh = -1;
+  for (int k = 0; k < ir->label_count; k++)
+  {
+    int32_t *l = &ir->label_pos[IR_LABEL_WORDS * k];
+    if (l[2] != old)
+      continue;
+    if (fresh < 0)
+      fresh = q->orig_index = tcc_ir_fresh_orig_index(ir);
+    l[1] = pos;
+    l[2] = fresh;
+  }
+}
+
 /* One instruction was inserted before `before_idx`: an end at or after it
  * moves up, so an insertion right before the end counts as inside the body.
  * Label positions move the same way (as jump targets do). */

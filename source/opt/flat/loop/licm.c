@@ -653,6 +653,14 @@ static void licm_move_jump_target_off_nop(TCCIRState *ir, int nop_pos)
     t++;
   if (t >= n)
     return;
+  /* `t` is another block when something already jumps there, an inner loop's
+   * header say: what a later hoist puts in front of it must not be skipped. */
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if ((q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF) && (int)tcc_ir_op_dest_imm(ir, q) == t)
+      return;
+  }
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -2200,6 +2208,7 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
       if (!locs[c].alive || locs[c].form_a_idx < 0)
         continue;
       int nop_pos = locs[c].form_a_idx + (locs[c].form_a_idx >= insert_at ? k : 0);
+      tcc_ir_labels_stay(ir, nop_pos);
       ir->compact_instructions[nop_pos].op = TCCIR_OP_NOP;
       licm_move_jump_target_off_nop(ir, nop_pos);
     }
@@ -3152,6 +3161,7 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
               } else {
                 nop_pos = adj_ii;
               }
+              tcc_ir_labels_stay(ir, nop_pos);
               ir->compact_instructions[nop_pos].op = TCCIR_OP_NOP;
               licm_move_jump_target_off_nop(ir, nop_pos);
               hoisted++;
@@ -3190,7 +3200,8 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
                 IROperand c = tcc_ir_op_get_accum(ir, q);
                 IRQuadCompact mul_q = {0};
                 mul_q.op = TCCIR_OP_MUL;
-                mul_q.orig_index = q->orig_index;
+                /* the ADD stays with the MLA's index and its labels */
+                mul_q.orig_index = tcc_ir_fresh_orig_index(ir);
                 mul_q.line_num = q->line_num;
                 mul_q.operand_base = tcc_ir_pool_add(ir, t_op);
                 tcc_ir_pool_add(ir, a);
