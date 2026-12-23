@@ -5616,16 +5616,17 @@ the_end:
 }
 
 /* evaluate escape codes in a string. */
-static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long)
+static void parse_escape_string(CString *outstr, const uint8_t *buf, int len, int is_long)
 {
   int c, n, i;
-  const uint8_t *p;
+  const uint8_t *p, *end;
 
   p = buf;
+  end = buf + len; /* a raw NUL byte inside the literal is data; buf[len] is the sentinel */
   for (;;)
   {
     c = *p;
-    if (c == '\0')
+    if (p >= end)
       break;
     if (c == '\\')
     {
@@ -5874,7 +5875,7 @@ __attribute__((noinline)) static void parse_string(const char *s, int len)
   p[len] = 0;
 
   cstr_reset(&tokcstr);
-  parse_escape_string(&tokcstr, p, is_long);
+  parse_escape_string(&tokcstr, p, len, is_long);
   if (p != buf)
     tcc_free(p);
 

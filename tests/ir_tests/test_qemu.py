@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # raw NUL byte inside a string literal.
+    ("bug_raw_nul_in_string_literal.c", 0),
     # non-identifier token reaches a symbol lookup.
     ("bug_attribute_mode_non_identifier.c", 0),
     # non-identifier token reaches a symbol lookup.

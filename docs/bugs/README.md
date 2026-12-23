@@ -202,7 +202,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A full-width 64-bit bit-field in a packed struct is rejected (field width 64 not implemented)](packed-64-bit-full-width-bitfield-rejected.md) (every level (compile error))
 - [Front-end inline expansion binds a volatile parameter without VT_VOLATILE (param_volatile not restored), volatile accesses vanish](inline-expansion-drops-volatile-parameter.md) (-O2 up)
 - [A bad escape in a `.macro` body string is diagnosed where the macro is invoked, not where the body is written](asm-macro-body-string-bad-escape-diagnosed-at-invocation.md) (every level (integrated assembler; diagnostics))
-- [A raw 0x00 byte inside a string literal silently ends the literal](raw-nul-truncates-string-literal.md) (every level)
 - [`"a" L"b"` (narrow piece first) is rejected with "unhandled string literal merging"](narrow-first-wide-concat-rejected.md) (every level)
 - [TCC_IR_SAVE writes two same-named block-scope statics as one object (static int c; twice)](tir-save-merges-same-named-statics.md) (debug tool (TCC_IR_SAVE), every level)
 - [TCC_IR_SAVE truncates operand symbol names to 63 characters (char nb64), reading another symbol](tir-save-truncates-long-symbol-names.md) (debug tool (TCC_IR_SAVE), every level)
