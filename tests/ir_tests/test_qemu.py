@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # enum tag followed by colon
+    ("bug_enum_tag_before_colon_not_underlying_type.c", 0),
     # backtick is a pp token
     ("bug_backtick_preprocessing_token.c", 0),
     # complex +/- type, real operand, int const

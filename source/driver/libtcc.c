@@ -3996,23 +3996,33 @@ static void tcc_safe_defaults(TCCState *s)
    parameters. */
 static void tcc_implied_warnings(TCCState *s)
 {
-  int no_extra = 0;
-  for (const FlagDef *p = options_W; p->name; ++p)
-    if (p->offset == offsetof(TCCState, warn_extra))
-      no_extra = warn_user_test(s, p - options_W) && !(s->warn_extra & WARN_ON);
+  int no_extra = 0, no_unused = 0;
   for (const FlagDef *p = options_W; p->name; ++p)
   {
-    if (warn_user_test(s, p - options_W))
+    if (p->offset == offsetof(TCCState, warn_extra))
+      no_extra = warn_user_test(s, p - options_W) && !(s->warn_extra & WARN_ON);
+    /* -Wno-unused: -Wall does not bring the unused parameters back */
+    if (p->offset == offsetof(TCCState, warn_unused))
+      no_unused = warn_user_test(s, p - options_W) && !(s->warn_unused & WARN_ON);
+  }
+  for (const FlagDef *p = options_W; p->name; ++p)
+  {
+    unsigned char *f = (unsigned char *)s + p->offset;
+    /* -Wno-error=x says only how x is reported: it does not turn x off, so what
+       implies x still switches it on (and it stays no error) */
+    const int severity_only = warn_user_test(s, p - options_W) && *f == WARN_NOE;
+    if (warn_user_test(s, p - options_W) && !severity_only)
       continue;
     /* -Wno-extra: the unused parameters go too (the safe default has them) */
     if ((p->flags & WD_EXTRA_UNUSED) && no_extra)
-      *((unsigned char *)s + p->offset) = 0;
+      *f = 0;
     if (p->offset == offsetof(TCCState, warn_sign_conversion) && (s->warn_conversion & WARN_ON))
-      s->warn_sign_conversion = s->warn_conversion;
+      s->warn_sign_conversion = severity_only ? (*f | WARN_ON) : s->warn_conversion;
     /* -Wextra with -Wunused or -Wall: the unused parameters, wherever the
        options came */
-    if ((p->flags & WD_EXTRA_UNUSED) && (s->warn_extra & WARN_ON) && ((s->warn_unused | s->warn_all) & WARN_ON))
-      *((unsigned char *)s + p->offset) = s->warn_extra;
+    if ((p->flags & WD_EXTRA_UNUSED) && (s->warn_extra & WARN_ON) &&
+        (s->warn_unused & WARN_ON || (s->warn_all & WARN_ON && !no_unused)))
+      *f = severity_only ? (*f | WARN_ON) : s->warn_extra;
   }
   unused_options_changed(s);
 }

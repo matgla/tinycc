@@ -72,9 +72,15 @@ Sym *find_field(CType *type, int v, tcc_size_t *cumofs, int *via_anon_union)
   return s;
 }
 
-static void check_fields(CType *type, int check)
+/* Pass 1 marks each member's token (SYM_FIELD toggles) and finds a name that is
+   already marked; pass 0 toggles the marks back.  A duplicate is reported after
+   the whole pass: an error raised in the middle left the marks of the members
+   after it unset, and pass 0 then left the duplicated name marked (the next
+   struct declaring it was rejected). */
+static int check_fields_walk(CType *type, int check)
 {
   Sym *s = type->ref;
+  int dup = 0;
   sym_first(s); /* the loop steps from the struct Sym to its members */
 
   while ((s = s->next) != NULL)
@@ -83,13 +89,18 @@ static void check_fields(CType *type, int check)
     if (v < SYM_FIRST_ANOM)
     {
       TokenSym *ts = table_ident[v - TOK_IDENT];
-      if (check && (ts->tok & SYM_FIELD))
-        tcc_error("duplicate member '%s'", get_tok_str(v, NULL));
+      if (check && (ts->tok & SYM_FIELD) && !dup)
+        dup = v;
       ts->tok ^= SYM_FIELD;
     }
     else if ((s->type.t & VT_BTYPE) == VT_STRUCT)
-      check_fields(&s->type, check);
+    {
+      int d = check_fields_walk(&s->type, check);
+      if (d && !dup)
+        dup = d;
+    }
   }
+  return dup;
 }
 
 /* scalar_storage_order("big-endian"): convert the bitfields [g0, stop) of one
@@ -1162,7 +1173,14 @@ static __attribute__((noinline)) int struct_decl_enum_base(void)
   CType btype;
   AttributeDef ad1;
   next();
-  if (!parse_btype(&btype, &ad1, 0) || !is_integer_btype(btype.t & VT_BTYPE))
+  if (!parse_btype(&btype, &ad1, 0))
+  {
+    /* no type after the ':' -- it belongs to the enclosing syntax (`_Generic(e,
+       enum E: 1)`, an unnamed bit-field `enum E : 5;`): leave it for it */
+    unget_tok(':');
+    return -1;
+  }
+  if (!is_integer_btype(btype.t & VT_BTYPE))
     expect("enum type");
   return btype.t & (VT_BTYPE | VT_LONG | VT_UNSIGNED | VT_DEFSIGN);
 }
@@ -1267,7 +1285,11 @@ static __attribute__((noinline)) StructDef *struct_decl_head(CType *type, int u)
   {
     ut = VT_INT;
     if (tok == ':') /* C2x enum : <type> ... */
-      bt = ut = struct_decl_enum_base();
+    {
+      const int base = struct_decl_enum_base();
+      if (base >= 0)
+        bt = ut = base;
+    }
   }
 
   if (v)
@@ -1552,8 +1574,12 @@ void struct_decl(CType *type, int u)
     {
       tcc_warning("attribute '__cleanup__' ignored on type");
     }
-    check_fields(type, 1);
-    check_fields(type, 0);
+    {
+      const int dup = check_fields_walk(type, 1);
+      check_fields_walk(type, 0);
+      if (dup)
+        tcc_error("duplicate member '%s'", get_tok_str(dup, NULL));
+    }
     merge_symattr(&type->ref->a, &d->ad.a);
     struct_layout(type, &d->ad);
     if (yasc_ntagged && u == VT_STRUCT)
