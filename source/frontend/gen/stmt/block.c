@@ -85,8 +85,34 @@ static void new_scope(struct scope *o)
   o->level = ++local_scope;
 }
 
+/* The value of a statement expression is an rvalue read at its end: still an
+ * lvalue (`({ int x __attribute__((cleanup(f))) = v; x; })`, `({ g++; g; })`),
+ * it would be read after the cleanups ran and after the rest of the enclosing
+ * expression (`({ g++; g; }) + h()`), not where the braces end. */
+static void stmt_expr_settle_value(void)
+{
+  const int bt = vtop->type.t & VT_BTYPE;
+  if ((vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) < VT_CMP && bt != VT_VOID && bt != VT_STRUCT && bt != VT_FUNC &&
+      !(vtop->type.t & (VT_ARRAY | VT_COMPLEX)) && !nocode_wanted)
+  {
+    gv(RC_TYPE(vtop->type.t));
+    /* a variable's register is not a copy: its later writes would show in the value */
+    if (vtop->vr >= 0 && TCCIR_DECODE_VREG_TYPE(vtop->vr) != TCCIR_VREG_TYPE_TEMP)
+    {
+      SValue src = *vtop, dest;
+      svalue_init(&dest);
+      dest.type = vtop->type;
+      dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, &src, NULL, &dest);
+      vtop->vr = dest.vr;
+    }
+  }
+}
+
 static void prev_scope(struct scope *o, int is_expr)
 {
+  if (is_expr)
+    stmt_expr_settle_value();
   vla_leave(o->prev);
 
   if (o->cl.s != o->prev->cl.s)

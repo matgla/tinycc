@@ -213,7 +213,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc: `return c ? a : b;` of two errors in a `!T` function is a normal exit with the error number as the value](yasc-ternary-of-errors-returned-as-success.md) (every level)
 - [yasc: a :0 slice's terminator store check is lost when the right side indexes another :0 slice (single sentinel_note overwritten)](yasc-sentinel-store-check-lost-after-rhs-index.md) (every level)
 - [Inline atomic (-minline-atomics): an operand's saved scratch is the result register, and its restore after the LDREX/STREX loop overwrites the old value](inline-atomic-scratch-restore-clobbers-result.md) (-O1 up (-minline-atomics))
-- [The value of a statement expression is read after its block's cleanups ran](stmt-expr-value-read-after-cleanup.md) (every level)
 - [A block's VLAs are released before its cleanups run at the closing brace](vla-freed-before-block-end-cleanups.md) (every level)
 - [dead_vla_struct deletes volatile loads folded into ADD/AND next to a dead VLA](dead-vla-orphan-sweep-drops-volatile-load.md) (-O1 up)
 - [lbuild ORs a signed 32-bit low word into a 64-bit value; known_bits, ssa:fold and ssa:guard_collapse sign-extend it](lbuild-signed-low-word-sign-extended-by-folders.md) (-O1 up)
