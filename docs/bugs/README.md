@@ -847,7 +847,7 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
-- [`.global $g` in inline asm crashes the compiler](asm-global-non-identifier-segfault.md) (every level)
+- [asm symbol names cannot contain `$` (`.global $g` is rejected, gas accepts it)](asm-symbol-name-dollar-rejected.md) (inline asm)
 - [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
 - [`-Walloc-mul-overflow` is silent for malloc/realloc from the yasc libc module](alloc-mul-overflow-misses-module-libc.md) (missing diagnostic)
 

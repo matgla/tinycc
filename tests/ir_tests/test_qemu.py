@@ -252,6 +252,12 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # non-identifier token reaches a symbol lookup.
+    ("bug_attribute_mode_non_identifier.c", 0),
+    # non-identifier token reaches a symbol lookup.
+    ("bug_asm_global_non_identifier.c", 0),
+    # non-identifier token reaches a symbol lookup.
+    ("bug_attribute_cleanup_non_identifier.c", 0),
     # isnanl/isinfl of an integer read its bit pattern.
     ("bug_isnanl_isinfl_integer_argument.c", 0),
     # __builtin_islessgreater of constants crashed at file scope.

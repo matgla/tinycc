@@ -1938,6 +1938,8 @@ static void asm_parse_directive(TCCState *s1, int global)
     {
       Sym *sym;
       next();
+      if (tok < TOK_IDENT)
+        expect("identifier");
       sym = gfunc_regpair_asm_sym(get_asm_sym(tok, NULL),
                                   tok1 == TOK_ASMDIR_hidden ? REGPAIR_ASM_MENTION : REGPAIR_ASM_DEFINE);
       if (tok1 != TOK_ASMDIR_hidden)

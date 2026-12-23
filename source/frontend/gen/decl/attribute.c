@@ -685,6 +685,8 @@ static int parse_attribute_one(AttributeDef *ad, int t)
     Sym *s;
 
     skip('(');
+    if (tok < TOK_IDENT)
+      tcc_error("cleanup argument not an identifier");
     s = sym_find(tok);
     if (!s)
     {
@@ -885,7 +887,7 @@ static int parse_attribute_one(AttributeDef *ad, int t)
       ad->attr_mode = VT_INT + 1;
       break;
     default:
-      tcc_warning("__mode__(%s) not supported\n", get_tok_str(tok, NULL));
+      tcc_warning("__mode__(%s) not supported\n", get_tok_str(tok, &tokc));
       break;
     }
     next();
