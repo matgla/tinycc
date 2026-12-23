@@ -4254,6 +4254,25 @@ static void lt_sel_return(LtCtx *c, int i, IROperand rop, int line)
   }
 }
 
+static void lt_check_moved_members(LtCtx *c, int v, int line, const char *how)
+{
+  if (!c->report || v < 0 || v >= c->nvars || lt_silent(c, v))
+    return;
+  for (int k = 0; k < c->npaths; k++)
+  {
+    int pv = c->nvars + k;
+    uint8_t st = c->cur[pv] & LT_OWNBITS;
+    if (c->pbase[k] != v || !lt_owned(c, pv) || lt_silent(c, pv) ||
+        lt_tagged_tok(c->ir->lt_vars[pv].tok) || !(st & LT_MOVED) ||
+        (lt_maybe(c, pv) && (c->cur[pv] & LT_NULLBITS) == LT_N_NULL))
+      continue;
+    tcc_warning_c(warn_lifetime)("%i:'%s' %s %s where '%s' %s", line, lt_name(c, pv),
+                                 st == LT_MOVED ? "is" : "may be",
+                                 c->move_drop[pv] ? lt_freed(c, pv) : "moved", lt_name(c, v), how);
+    lt_note_move(c, pv);
+  }
+}
+
 static void lt_instr(LtCtx *c, int i)
 {
   TCCIRState *ir = c->ir;
@@ -4704,6 +4723,8 @@ static void lt_instr(LtCtx *c, int i)
       if (k >= 0 && k < 32 && (call->owned & (1u << k)))
       {
         uint8_t was = c->cur[v] & LT_OWNBITS;
+        if (!((call->drop >> k) & 1))
+          lt_check_moved_members(c, v, line, "is handed on");
         lt_move(c, v, (call->drop >> k) & 1, line);
         moved = v;
         /* takes(p), the result maybe: p is the caller's again if it is null;
@@ -4728,6 +4749,7 @@ static void lt_instr(LtCtx *c, int i)
                                    funcname);
     if (c->ret_owned && (v = lt_read_value(c, src1)) >= 0 && lt_owned(c, v))
     {
+      lt_check_moved_members(c, v, line, "is returned");
       lt_move(c, v, 0, line);
       moved = v;
     }
@@ -4742,6 +4764,7 @@ static void lt_instr(LtCtx *c, int i)
       (!defines || (v = lt_map(c, irop_get_vreg(dest))) < 0 || !lt_owned(c, v)) && (v = lt_read_value(c, src1)) >= 0 &&
       lt_owned(c, v))
   {
+    lt_check_moved_members(c, v, line, "is stored");
     lt_move(c, v, 0, line);
     moved = v;
   }
@@ -4750,6 +4773,7 @@ static void lt_instr(LtCtx *c, int i)
   if (moved < 0 && q->op == TCCIR_OP_STORE && !defines && !src1.is_lval && (v = lt_read_var(c, src1)) >= 0 &&
       lt_owned(c, v) && lt_owned_store(ir, i))
   {
+    lt_check_moved_members(c, v, line, "is stored");
     lt_move(c, v, 0, line);
     moved = v;
   }

@@ -224,7 +224,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [-Wlifetime: owned members of local structs beyond the 64th in a function are silently not checked](lifetime-owned-member-slots-cap-64.md) (false negative)
 - [-Wlifetime slot check: a local's address copied to a variable or stored: not followed, and not said](slot-address-to-variable-unfollowed.md) (false negative)
 - [-Wlifetime slot check: a local struct moved out by value (return, `*r = b`, by-value argument) is reported as leaking](slot-struct-move-out-leak.md) (false positive)
-- [-Wlifetime: an owned local returned, stored or handed on after one of its owned members was freed is accepted](owned-local-returned-with-freed-member.md) (false negative)
 - [-Wtainted-format misses a tainted format passed as the 8th or later parameter](taint-param-past-7.md) (false negative)
 - [-Wtainted-format misses a pointer local filled through its own address (char **q = &p; *q = getenv(..))](taint-addr-of-pointer-local.md) (false negative)
 - [-Wtainted-format: struct returned by value loses taint at -O0 but not at -O1 (sret pointer lives in a frame slot)](taint-sret-copy-o0.md) (differs by -O)

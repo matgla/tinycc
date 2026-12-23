@@ -1,6 +1,6 @@
 # -Wlifetime: an owned local returned, stored or handed on after one of its owned members was freed is accepted
 
-**Status:** open · **Severity:** correctness (false negative: dangling owned member escapes) · **Found:** 2026-12-03 (review of ve_block) · **Reported by:** claude-sonnet-5-5
+**Status:** closed (fixed in `source/ir/lifetime.c`: `lt_check_moved_members` checks tracked owned member paths before returning, storing, or passing an owned local to a non-drop `owned` parameter) · **Severity:** correctness (false negative: dangling owned member escapes) · **Found:** 2026-12-03 (review of ve_block) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 `free(b->buf)` on a local `struct box *owned b`, then `return b` (or `return move(b)`, `keep = move(b)`, `take(move(b))`),
