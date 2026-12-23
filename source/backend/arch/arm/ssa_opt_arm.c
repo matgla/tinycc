@@ -121,7 +121,7 @@ int ssa_gen_arm_fuse_mul_add_to_mla(IRSSAOptCtx *ctx, int instr_idx)
     return 0;
 
   IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, mul_vr);
-  if (!vi || vi->use_count != 1 || ssa_opt_def_total(vi) != 1)
+  if (!vi || vi->use_count != 1 || ssa_opt_def_total(vi) > 1)
     return 0;
 
   IRSSAUse *use = &vi->uses[0];

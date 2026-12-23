@@ -108,6 +108,7 @@ static void utb_def(IRSSAOptCtx *ctx, int32_t vr, int def_idx)
   }
   vi->def_instr = def_idx;
   vi->def_count = 1;
+  vi->def_phi_block = -1; /* no phi: a zeroed slot would name block 0 */
 }
 
 /* Record that instruction `use_idx` uses vreg `vr`. */
