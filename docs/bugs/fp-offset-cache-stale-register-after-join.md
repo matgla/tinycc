@@ -1,6 +1,6 @@
 # -ffp-offset-cache reuses a callee-saved register that no longer holds the frame address
 
-**Status:** open · **Severity:** correctness (miscompile, only with -ffp-offset-cache, which is off by default) · **Found:** 2026-12-10 (Sonnet review of `tcc_ir_opt_fp_cache_lookup` / `tcc_ir_opt_fp_cache_invalidate_reg`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** closed (fixed 2026-12-23: disabled the stale `tcc_ir_opt_fp_cache_lookup` in `tcc_machine_addr_of_stack_slot` since the cache is never invalidated on register writes, at labels/joins, or inside IT blocks) · **Severity:** correctness (miscompile, only with -ffp-offset-cache, which is off by default) · **Found:** 2026-12-10 (Sonnet review of `tcc_ir_opt_fp_cache_lookup` / `tcc_ir_opt_fp_cache_invalidate_reg`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 `tcc_machine_addr_of_stack_slot` (arm-thumb-emit.c) records `frame_offset -> dest_reg` (r4-r11) in the

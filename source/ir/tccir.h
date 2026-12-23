@@ -1607,6 +1607,7 @@ int tcc_ir_frame_addr_extent(TCCIRState *ir, int off, int *lo, int *hi);
 /* Recorded size of the frame object starting exactly at `start`, or -1
  * (before frame relayout only). */
 int tcc_ir_frame_object_size_at(TCCIRState *ir, int start);
+int tcc_ir_frame_object_overaligned(TCCIRState *ir, int start);
 /* The object just allocated at `off` has C type `type`: note the bytes of it
  * no member covers. */
 void tcc_ir_frame_note_type(int off, CType *type);

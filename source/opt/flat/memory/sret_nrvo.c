@@ -1054,7 +1054,24 @@ void tcc_ir_analyze_param_nocapture(TCCIRState *ir, Sym *sym)
     u.at = vector_data(&escapes);
   }
   nrvo_uses(ir, NULL, 0, &u);
-  uint32_t valid = ir->next_parameter >= 32 ? ~0u : (1u << ir->next_parameter) - 1;
+  uint32_t valid = 0;
+  Sym *fs = sym->type.ref;
+  if (fs && fs->f.func_type != FUNC_ELLIPSIS && !func_vc)
+  {
+    int idx = 0, shifted = 0;
+    for (Sym *p = fs->next; p && idx < 32; p = p->next, idx++)
+    {
+      int bt = p->type.t & VT_BTYPE;
+      if (bt == VT_STRUCT || (p->type.t & VT_COMPLEX))
+      {
+        shifted = 1;
+        break; /* PARAM vreg positions may differ from argument indices from here on */
+      }
+      valid |= 1u << idx;
+    }
+    if (!shifted && idx != ir->next_parameter)
+      valid = 0;
+  }
   uint32_t mask = u.bad ? 0 : (uint32_t)~u.esc & valid;
   if (mask || sym_facts_peek(sym))
     sym_facts(sym)->param_nocapture = mask;
@@ -2177,7 +2194,8 @@ static void nrvo_merge(TCCIRState *ir, NrvoObj *obj, int *pnobj, int32_t p0, int
       for (int k = 0; k < nobj; k++)
         clash |= slo < obj[k].lo + obj[k].size && shi > obj[k].lo;
       const int B = obj[od].base + d - obj[od].lo - (s - slo);
-      if (clash || (slo & 3) || B < 0 || B + (shi - slo) > obj[0].base + obj[0].size || (B & 3) || buf_align < 4)
+      if (clash || (slo & 3) || B < 0 || B + (shi - slo) > obj[0].base + obj[0].size || (B & 3) || buf_align < 4 ||
+          (buf_align < 8 && tcc_ir_frame_object_overaligned(ir, slo)))
         continue;
       NrvoObj cand = {.lo = slo, .size = shi - slo, .base = B};
       budget--;
@@ -2255,6 +2273,8 @@ int tcc_ir_opt_sret_nrvo(TCCIRState *ir)
         best = s, best_n = c;
     }
     if (best < 0)
+      NRVO_FAIL();
+    if (buf_align < 8 && tcc_ir_frame_object_overaligned(ir, site_off[best]))
       NRVO_FAIL();
     obj[nobj++] = (NrvoObj){.lo = site_off[best], .size = size, .base = 0};
   }

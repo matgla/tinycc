@@ -2357,26 +2357,11 @@ ST_FUNC void tcc_machine_addr_of_stack_slot(int dest_reg, int frame_offset, int 
   }
 
   /* Check FP offset cache for existing computation
-   * Only use cache for callee-saved registers (r4-r11) since scratch registers
-   * like ip (r12) can be overwritten at any time without invalidating the cache. */
+   * Disabled: the cache is never invalidated on register writes, at CFG joins
+   * / labels, or inside IT blocks, so a hit can reuse a stale register or
+   * elide an instruction inside an IT block. */
   TCCIRState *ir = tcc_state->ir;
-  int cached_reg = -1;
   int is_callee_saved = (dest_reg >= R4 && dest_reg <= R11);
-
-  if (ir && is_callee_saved && tcc_ir_opt_fp_cache_lookup(ir, frame_offset, &cached_reg))
-  {
-    /* Cache hit! Verify the cached register is also callee-saved */
-    if (cached_reg >= R4 && cached_reg <= R11)
-    {
-      if (cached_reg != dest_reg)
-      {
-        ot_check_mov_reg(dest_reg, cached_reg, flags_safe(), THUMB_SHIFT_DEFAULT,
-                         ENFORCE_ENCODING_NONE, false);
-      }
-      return;
-    }
-    /* Cached in scratch register - don't use it */
-  }
 
   const int neg = (frame_offset < 0);
   int abs_off = neg ? -frame_offset : frame_offset;

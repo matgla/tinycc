@@ -1,6 +1,6 @@
 # param_home_fwd forwards a parameter word over an indexed write through a derived pointer
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (review of `tcc_ir_opt_param_home_fwd`, reducing the open `gcc.dg/20020607-1.c` IR-check alarm) · **Reported by:** Kimi (exact model version unavailable)
+**Status:** closed (already fixed on HEAD: `source/opt/flat/memory/param_home_fwd.c` uses `tcc_ir_frame_object_at` for address operands; all 3 reproducers pass at `-O2` in QEMU: `1 0 0 0 0 0`, `9 6`, `2099`) · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (review of `tcc_ir_opt_param_home_fwd`, reducing the open `gcc.dg/20020607-1.c` IR-check alarm) · **Reported by:** Kimi (exact model version unavailable)
 
 ## Summary
 

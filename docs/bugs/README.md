@@ -106,7 +106,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 - [A static named only by a yasc default argument is dropped by -fdrop-unused-statics: undefined symbol at -O1 and up](yasc-default-arg-static-target-pruned.md) (-O1 up)
-- [-ffp-offset-cache reuses a callee-saved register that no longer holds the frame address (never invalidated at joins or writes)](fp-offset-cache-stale-register-after-join.md) (-O1 up (only with -ffp-offset-cache))
 - [-Wlifetime: a call result that borrows(a, b) from two different owned arguments is not followed (use after free silent)](lifetime-borrows-two-owners-result-not-followed.md) (every level)
 - [-Wimplicit-fallthrough: a second comment cut by the 8192-byte I/O buffer end loses the fall-through mark (false warning)](ft-label-after-split-comment-at-buffer-end.md) (every level (-O0 included; preprocessor))
 - [In a struct with a VLA member, every bit-field adds a whole storage unit to the runtime member offsets and sizeof](vla-struct-bitfields-each-add-a-unit-at-runtime.md) (every level)
@@ -200,8 +199,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 
 - [global_init folds a static to its initialiser although a block-scope `extern` of it is written](global-init-ignores-write-through-block-extern.md) (-O1 up, plain C)
 - [invariant_global_load_hoist reuses a value over a store through an alias or asm label](iglh-ignores-alias-symbol.md) (-O1 up)
-- [param_nocapture: bits numbered by PARAM vreg, read by argument index](nocapture-param-bit-is-vreg-position.md) (-O1 up)
-- [param_home_fwd forwards a parameter word over an indexed write through a derived pointer](param-home-fwd-ignores-derived-pointer-store.md) (-O1 up)
 - [global_sl_fwd forwards a store over a write through an `alias` of the variable](global-sl-fwd-ignores-alias-symbol.md) (-O1 up)
 - [sret_nrvo merges two live objects whose addresses are compared](sret-nrvo-merged-objects-compare-equal.md) (-O1 up)
 - [The write summary claims bytes that a function reads first or never writes: the caller's initialisation goes](func-write-summary-misses-reads-and-rewrites.md) (-O1 up, plain C)
@@ -227,7 +224,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [A written 64-bit parameter is moved into r0:r1 before the earlier parameter in r0 is last read](wide-param-home-overlaps-live-param.md) (-O1 up)
 - [known_bits forwards a stored constant over a call that gets `&a[3] - k` in a VAR](known-bits-var-address-lost-over-call.md) (-O1 up)
 - [`&&L != &&M` is 0: dce drops the unreachable block of an address-taken label](label-addresses-of-dropped-blocks-compare-equal.md) (-O1 up, low)
-- [sret_nrvo builds an over-aligned local in the caller's buffer, which has only the return type's alignment](nrvo-overaligned-local-loses-alignment.md) (-O1 up)
 - [A designated-initializer store through an anonymous-union member is alias-marked, against the union_member contract](anon-union-designator-store-not-marked-union.md) (latent; not a miscompile today)
 - [known_bits folds a `CMP;JUMPIF` on stack-slot known bits that survive a label only `goto *p` reaches](known-bits-ignores-computed-goto-label.md) (-O1 up)
 - [SIGSEGV of the compiler on six gcc.dg files](crashes-on-gcc-dg.md)

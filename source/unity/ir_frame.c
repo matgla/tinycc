@@ -11,6 +11,7 @@
 #include "../ir/frame.c"
 #undef FRAME_LIVE_MAX_WORDS
 #undef FRAME_OBJ_ARG_COPY
+#undef FRAME_OBJ_OVERALIGN
 #undef FRAME_OBJ_RET_TEMP
 #undef FRAME_PAD_MAX
 #undef TAINT_MULTI

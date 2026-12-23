@@ -1,6 +1,6 @@
 # sret_nrvo builds an over-aligned local in the caller's buffer, which has only the return type's alignment
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (review of `tcc_ir_opt_sret_nrvo`) · **Reported by:** claude-sonnet-5-5
+**Status:** closed (fixed 2026-12-23: `frame_record` sets `FRAME_OBJ_OVERALIGN` when `mask < -4`; `tcc_ir_opt_sret_nrvo` and `nrvo_merge` refuse over-aligned objects when `buf_align < 8`) · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (review of `tcc_ir_opt_sret_nrvo`) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 

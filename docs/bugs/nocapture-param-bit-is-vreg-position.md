@@ -1,6 +1,6 @@
 # param_nocapture numbers its bits by PARAM vreg, the caller reads them by argument index
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (card of `nrvo_uses`) · **Reported by:** claude-sonnet-5-5
+**Status:** closed (fixed 2026-12-23: `tcc_ir_analyze_param_nocapture` excludes variadic functions and parameters from the first `struct`/`_Complex` onwards so `PARAM` vreg positions match caller argument indices) · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (card of `nrvo_uses`) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 

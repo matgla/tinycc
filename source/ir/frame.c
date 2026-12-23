@@ -66,8 +66,9 @@
 #include "opt_utils.h"
 #include <limits.h>
 
-#define FRAME_OBJ_ARG_COPY 1 /* a by-value argument's copy, never user-visible */
-#define FRAME_OBJ_RET_TEMP 2 /* a call's struct result */
+#define FRAME_OBJ_ARG_COPY 1   /* a by-value argument's copy, never user-visible */
+#define FRAME_OBJ_RET_TEMP 2   /* a call's struct result */
+#define FRAME_OBJ_OVERALIGN 4  /* requested alignment > 4 bytes */
 
 static int frame_record(int loc, int size, int mask, int flags)
 {
@@ -95,7 +96,7 @@ static int frame_record(int loc, int size, int mask, int flags)
     o[0] = off;
     o[1] = loc - off;
     o[2] = size > 0 ? size : 1;
-    o[3] = flags;
+    o[3] = flags | (mask < -4 ? FRAME_OBJ_OVERALIGN : 0);
     o[4] = 0;
   }
   return off;
@@ -572,6 +573,16 @@ int tcc_ir_frame_object_size_at(TCCIRState *ir, int start)
     if (ir->frame_objs[FRAME_OBJ_WORDS * k] == start)
       return ir->frame_objs[FRAME_OBJ_WORDS * k + 2];
   return -1;
+}
+
+int tcc_ir_frame_object_overaligned(TCCIRState *ir, int start)
+{
+  if (!ir || ir->frame_relaid)
+    return 0;
+  for (int k = 0; k < ir->frame_obj_count; k++)
+    if (ir->frame_objs[FRAME_OBJ_WORDS * k] == start)
+      return (ir->frame_objs[FRAME_OBJ_WORDS * k + 3] & FRAME_OBJ_OVERALIGN) != 0;
+  return 0;
 }
 
 int tcc_ir_frame_object_at(TCCIRState *ir, int off, int *lo, int *hi)
