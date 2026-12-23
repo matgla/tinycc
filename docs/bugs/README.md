@@ -246,7 +246,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wsign-compare is silent for `(a - b) < 5u`, `(1 - a) < 5u`, `(-a) < 5u` of unsigned char operands when -Wconversion is on](wsign-compare-narrow-sub-and-neg-taken-nonneg.md) (every level (front end), only with -Wconversion/-Wsign-conversion)
 - [-Wsign-compare / -Wextra warns for `u < (c & 0x7f)`: the non-negative fact of `x & C` exists only under -Wconversion](sign-compare-mask-nonneg-needs-wconversion.md) (every level (front end diagnostic))
 - [-Wconversion: `(a + b) + c` of unsigned char operands into unsigned char gets no warning (nested result keeps the operand width)](wconversion-nested-narrow-sum-keeps-operand-width.md) (every level (front end))
-- [A VLA declared __attribute__((aligned(N))), N > 8, gets only 8-byte alignment: alloc.c passes the type alignment to VLA_ALLOC, not the declared one](vla-aligned-attribute-ignored.md) (every level)
 - [A float struct with an over-aligned member (padding) is passed as an HFA: the callee reads the padded member from the wrong offset (hard-float)](hfa-padded-aligned-member-passed-as-hfa.md) (every level (hard-float))
 - [-Wlifetime: a store to e->arrj.b does not forget a checked e->arri.b (or arr1.b): possible null dereference not reported](lifetime-forget-aliases-ignores-index-paths.md) (every level)
 - [asm_compute_constraints: non-early-clobber `"=b"` output clobbers the base register of an `"m"` memory input](asm-mem-base-clobbered-by-non-early-b-output.md) (-O1 up)

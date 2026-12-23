@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # aligned(N) on a VLA was ignored.
+    ("bug_vla_aligned_attribute.c", 0),
     # A VLA arm of ?: gave the frame slot's address.
     ("bug_vla_ternary_decays_to_pointer.c", 0),
     # A block's VLA stack was released before the block's cleanups ran.

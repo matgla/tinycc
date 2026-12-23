@@ -1201,6 +1201,8 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     }
 
     vpush_type_size(type, &a);
+    if (ad->a.aligned && (1 << (ad->a.aligned - 1)) > a)
+      a = 1 << (ad->a.aligned - 1); /* aligned(N) on the variable raises the allocation's alignment */
 #ifdef CONFIG_TCC_BCHECK
     /* -b: a byte more, so the VLA's one-past-the-end address is not the next
        object's (bcheck_vla registers its own size) */
@@ -1277,6 +1279,8 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
 
     /* Compute total runtime struct size: fixed_component + sum of VLA sizes */
     vpush_type_size(type, &a);
+    if (ad->a.aligned && (1 << (ad->a.aligned - 1)) > a)
+      a = 1 << (ad->a.aligned - 1); /* aligned(N) on the variable raises the allocation's alignment */
 #ifdef CONFIG_TCC_BCHECK
     if (bcheck && v)
     {
