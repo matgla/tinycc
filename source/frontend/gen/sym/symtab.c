@@ -1439,7 +1439,8 @@ ST_FUNC Sym *sym_push(int v, CType *type, int r, tcc_size_t c)
   }
   else
   {
-    if (((valmask == VT_LOCAL) || (valmask == VT_LLOCAL)) && (r & VT_LVAL) && ((type->t & VT_BTYPE) != VT_STRUCT) &&
+    /* VT_LLOCAL (an over-aligned object, gen/init/alloc.c) is memory only */
+    if (valmask == VT_LOCAL && (r & VT_LVAL) && ((type->t & VT_BTYPE) != VT_STRUCT) &&
         !(type->t & (VT_ARRAY | VT_VLA | VT_COMPLEX)) && !TYPE_IS_X87_LDOUBLE(type->t))
     {
       vreg = tcc_ir_get_vreg_var(tcc_state->ir);

@@ -91,7 +91,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A tentative re-declaration's `__attribute__((section(...)))` is ignored: the object keeps the first declaration's section](tentative-redecl-section-attr-ignored.md) (every level (front end))
 - [The inline-asm prolog parks a permuted input on the stack as raw halfwords outside ot(): the register-content caches keep believing the popped register holds what an earlier operand load left there](asm-input-load-park-pop-outside-ot.md) (every level (no reproducer yet, found by reading))
 - [-Wlifetime: a store to e->arrj.b does not forget a checked e->arri.b (or arr1.b): possible null dereference not reported](lifetime-forget-aliases-ignores-index-paths.md) (every level)
-- [A local declared _Alignas(16) / aligned(16) is only 4-byte aligned: the frame never realigns past AAPCS 8 bytes](overaligned-local-slot-not-aligned.md) (every level)
 - [yasc: a parameter array bound that is one global or enum constant name (`int aN`) is rejected as "'N' undeclared"](yasc-param-bound-constant-rejected-undeclared.md) (every level (front end))
 - [-Wlifetime: `= undefined` declared at the start of a do-while body is not re-declared on the back edge, a read before any write is not reported; also a declaration at the start of a `switch` case, plain C -Wuninitialized included](ua-decl-not-reapplied-on-loop-back-edge.md) (every level (IR check))
 - [-Wlifetime: a `?:` with an arm that points elsewhere is accepted into a `borrows(member)` member](lifetime-field-borrow-ternary-wrong-arm-accepted.md) (every level)
@@ -376,3 +375,5 @@ any hand-written report.
 
 When fixed: flip any `_bug` unit-test lock the report names, add an IR test,
 and delete the report in the fixing commit (git history keeps it).
+- [A block-scope compound literal of an over-aligned type is not aligned to it](compound-literal-over-aligned-type-not-aligned.md) (every level)
+- [A captured variable's folded address used directly as an ALU operand is loaded instead of computed](chain-rel-address-alu-operand-loaded.md) (latent)

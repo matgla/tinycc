@@ -502,8 +502,10 @@ tok_next:
                             object: derived expressions (&g, g.m0, ga + 0)
                             keep VT_SYM and the sym backpointer, but their
                             type is the expression's, not the object's. */
-      else if (((vtop[1].r & VT_VALMASK) == VT_LOCAL || (vtop[1].r & (VT_VALMASK | VT_PARAM)) == VT_PARAM) &&
-               vtop[1].sym && vtop[1].type.t == vtop[1].sym->type.t && vtop[1].type.ref == vtop[1].sym->type.ref)
+      else if (vtop[1].sym &&
+               ((vtop[1].r & VT_VALMASK) == VT_LOCAL || (vtop[1].r & (VT_VALMASK | VT_PARAM)) == VT_PARAM ||
+                (vtop[1].sym->r & VT_VALMASK) == VT_LLOCAL) &&
+               vtop[1].type.t == vtop[1].sym->type.t && vtop[1].type.ref == vtop[1].sym->type.ref)
         s = vtop[1].sym; /* the local object itself: its _Alignas / aligned attribute counts
                             too, with or without VT_LVAL -- a local array's value is VT_LOCAL
                             without VT_LVAL (the array-to-pointer decay only runs for an lvalue
@@ -2031,6 +2033,11 @@ tok_next:
             /* The capture's own offset range in this frame (gen_function);
              * codegen maps it onto the parent's offset through the chain. */
             s->c = tcc_state->ir && i < tcc_state->ir->captured_count ? tcc_state->ir->captures[i].vbase : nf->captured_offsets[i];
+            if (nf->captured_overalign[i])
+            {
+              s->r = VT_LLOCAL | VT_LVAL;
+              s->a.aligned = nf->captured_overalign[i];
+            }
             s->vreg = -1;                    /* No vreg in nested function's IR — pure stack offset via chain */
             s->sym_scope = 0;
             nested_track_captured_sym(s);
@@ -2082,7 +2089,9 @@ tok_next:
                              LT_MEMBER_OWNED | LT_MEMBER_WHOLE | (type_is_handle(&s->type) ? LT_MEMBER_HANDLE : 0) |
                                  (!(type_yasc(&s->type) & YASC_MAYBE) ? LT_MEMBER_NOTMAYBE : 0),
                              0, 0);
-    if (objsize_ctx)
+    if ((r & VT_VALMASK) == VT_LLOCAL)
+      overaligned_local_lvalue(s);
+    else if (objsize_ctx)
       objsize_ident(s); /* a followed allocation, a VLA (builtin/objsize.c) */
     /* An old-style definition with a prototype in scope is called (and its
      * address typed) as the prototype says. */

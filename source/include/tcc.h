@@ -1996,6 +1996,7 @@ typedef struct NestedFunc
   int *captured_vregs;          /* vreg IDs of captured parent vars (for offset resolution) */
   CType *captured_types;        /* full type of captured vars */
   int *captured_chain_depth;    /* 1 = parent, 2 = grandparent, ... */
+  int *captured_overalign;      /* SymAttr.aligned of a VT_LLOCAL capture, else 0 */
   struct NestedFunc *parent_nf; /* parent nested function (for multi-level nesting) */
   int nb_captured;              /* number of captured parent variables */
   int cap_captured;

@@ -1193,6 +1193,7 @@ int switch_can_use_jump_table(struct switch_t *sw);
 void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst, const CType *stype, int size);
 int struct_has_bitfield_member(const CType *type);
 int struct_has_vla_member(const CType *type);
+void overaligned_local_lvalue(Sym *s);
 int struct_is_single_1byte_scalar_member(const CType *type);
 int struct_is_single_2byte_scalar_member(const CType *type);
 int struct_is_small_bitfield_word(const CType *type);

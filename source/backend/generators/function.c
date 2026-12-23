@@ -1152,6 +1152,8 @@ static void gen_function_body(Sym *sym)
     {
       int align;
       int size = type_size(&tcc_state->current_nested_func->captured_types[j], &align);
+      if (tcc_state->current_nested_func->captured_overalign[j]) /* its buffer (gen/init/alloc.c) */
+        size += (1 << (tcc_state->current_nested_func->captured_overalign[j] - 1)) - 1;
       if (size < 4)
         size = 4;
       cursor += (ir->captures[j].chain_off - cursor) & 7;
