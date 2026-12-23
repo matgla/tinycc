@@ -252,6 +252,10 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # packed on a typedef is not inherited
+    ("bug_typedef_packed_not_inherited.c", 0),
+    # skipped-group stray / and backslash keep start of line
+    ("bug_pp_skip_stray_token_before_directive.c", 0),
     # see the bug_half_round_carry_into_exponent header
     ("bug_half_round_carry_into_exponent.c", 0),
     # see the bug_overflow_builtin_result_is_bool header

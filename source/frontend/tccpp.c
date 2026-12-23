@@ -2176,7 +2176,10 @@ redo_start:
       if (c == CH_EOF)
         expect("#endif");
       if (c == '\\')
+      {
         ++p;
+        start_of_line = 0; /* a stray backslash is a token, not a line splice */
+      }
       continue;
     /* skip strings */
     case '\"':
@@ -2198,6 +2201,8 @@ redo_start:
       {
         p = parse_line_comment(p);
       }
+      else
+        start_of_line = 0; /* a lone '/' is a token; only a comment is blank */
       continue;
     case '#':
       p++;

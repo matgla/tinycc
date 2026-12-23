@@ -933,8 +933,14 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       if (t)
         parse_btype_qualify(type, t);
       t = type->t;
-      /* get attributes from typedef */
-      sym_to_attr(ad, s);
+      /* get attributes from typedef; its `packed` is not one of them: gcc and
+         clang ignore it on a typedef of a scalar or an array, and one that
+         was written on a struct already shaped that struct's layout */
+      {
+        const int packed = ad->a.packed;
+        sym_to_attr(ad, s);
+        ad->a.packed = packed;
+      }
       if (s->a.attr_facts)
         attr_deprecated_use(s);
       s->ymod |= SYM_UNUSED_REF | SYM_UNUSED_READ; /* -Wunused-local-typedefs */
