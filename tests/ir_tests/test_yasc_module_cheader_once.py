@@ -45,3 +45,12 @@ def test_import_of_a_module_that_includes_another_ones_header(tmp_path):
 def test_plain_c_still_gets_the_blocks_from_the_header(tmp_path):
     _cc(tmp_path, "f.yc", _module("f", BLOCK + "export public { constexpr int fk = 1; }\n"))
     _cc(tmp_path, "w.c", "#include <f.h>\nint u(void) { return f_fn() + fk; }\n")
+
+
+def test_constants_of_a_module_first_loaded_through_another_ones_header(tmp_path):
+    """m's export section includes c.h, so m's importer loads c quietly and then
+    opens c.h: the text is not read again, the names c exports still are."""
+    _cc(tmp_path, "c.yc", _module("c", "export public { constexpr int CMAX = 32; }\n"))
+    _cc(tmp_path, "m.yc", _module("m", "export public\n{\n#include <c.h>\n  typedef int mt;\n}\n"))
+    _cc(tmp_path, "a.yc", _module("a", "export public { import m: mt; }\nimport c: CMAX;\nint f(void) { return CMAX; }\n"))
+    _cc(tmp_path, "b.yc", _module("b", "export public { import m: mt; }\nimport c;\nint g(void) { return c.CMAX; }\n"))

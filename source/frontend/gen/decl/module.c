@@ -7730,6 +7730,24 @@ static char *yasc_cycle_text(const char *name, const char *via)
   return buf;
 }
 
+/* the constexpr names scanned since yasc_cx_pending held FROM of them are M's */
+static __attribute__((noinline)) void yasc_cx_take(YascLoaded *m, int from)
+{
+  const int n = yasc_cx_pending.n - from;
+  if (n)
+  {
+    m->cx = tcc_realloc(m->cx, (m->nb_cx + n) * sizeof(int));
+    memcpy(m->cx + m->nb_cx, yasc_cx_pending.v + from, n * sizeof(int));
+    m->nb_cx += n;
+  }
+  yasc_cx_pending.n = from;
+  if (!from)
+  {
+    tcc_free(yasc_cx_pending.v);
+    yasc_cx_pending.v = NULL;
+  }
+}
+
 /* Load module NAME's interface.  VIA: the module whose interface depends on
    it, "" for `#pragma yasc import` (a module's C header), NULL for the unit's
    own `import`. */
@@ -7764,15 +7782,17 @@ static void yasc_replay_c_header(TCCState *s1, YascLoaded *m)
   file->line_num--;
   tok = saved_tok;
   tokc = saved_tokc;
-  if (yasc_cx_pending.n)
-  {
-    m->cx = tcc_realloc(m->cx, (m->nb_cx + yasc_cx_pending.n) * sizeof(int));
-    memcpy(m->cx + m->nb_cx, yasc_cx_pending.v, yasc_cx_pending.n * sizeof(int));
-    m->nb_cx += yasc_cx_pending.n;
-    tcc_free(yasc_cx_pending.v);
-    yasc_cx_pending.v = NULL;
-    yasc_cx_pending.n = 0;
-  }
+  yasc_cx_take(m, 0);
+}
+
+/* M, loaded quietly, met again through its own C header: the header just gave
+   the c_header text, so only the constexpr names in it are still to be taken */
+static __attribute__((noinline)) void yasc_own_header_read(YascLoaded *m)
+{
+  const int from = yasc_cx_pending.n;
+  m->quiet = 0;
+  yasc_cx_scan(m->c_header);
+  yasc_cx_take(m, from);
 }
 
 /* One import's own memory while it reads its interface (see yasc_hold) */
@@ -7830,7 +7850,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   {
     YascLoaded *m = yasc_loaded_find(name);
     if (m && m->quiet && via && !via[0])
-      m->quiet = 0; /* from its own header, which just gave the text */
+      yasc_own_header_read(m);
     else if (m && m->quiet && !yasc_import_quiet)
       yasc_replay_c_header(s1, m);
     return m;
@@ -7998,7 +8018,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
       cstr_cat(&blocks, block, -1);
       c_header_end = tcc_realloc(c_header_end, (i + 1) * sizeof(int));
       c_header_end[i] = blocks.size;
-      if (yasc_import_quiet)
+      if (yasc_import_quiet && !(via && !via[0]))
       {
         tcc_free(block);
         continue;
