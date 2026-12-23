@@ -415,6 +415,63 @@ static void ovf_convert_operands(const CType *type)
 }
 
 /* Extracted from unary() to reduce stack frame size. */
+/* An integer constant operand's value as an int64 (a 64-bit unsigned one above INT64_MAX is not one). */
+static int ovf_const_operand(const SValue *sv, int64_t *out)
+{
+  const int bt = sv->type.t & VT_BTYPE;
+  int bits;
+  uint64_t v;
+  if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST || (sv->type.t & VT_BITFIELD))
+    return 0;
+  bits = bt == VT_BYTE ? 8 : bt == VT_SHORT ? 16 : bt == VT_INT ? 32 : bt == VT_LLONG ? 64 : bt == VT_BOOL ? 8 : 0;
+  if (!bits)
+    return 0;
+  v = (uint64_t)sv->c.i;
+  if (bits < 64)
+  {
+    v &= ((uint64_t)1 << bits) - 1;
+    if (!(sv->type.t & VT_UNSIGNED) && (v >> (bits - 1)))
+      v |= ~(uint64_t)0 << bits;
+  }
+  else if ((sv->type.t & VT_UNSIGNED) && v > (uint64_t)INT64_MAX)
+    return 0;
+  *out = (int64_t)v;
+  return 1;
+}
+
+/* `__builtin_op_overflow_p(a, b, dummy)` of two integer constants, result type of W bits: whether it
+ * overflows, as 0 or 1 in *FLAG.  0 returned when the operands are not constants that fit (the run-time
+ * path then handles it).  A constant expression needs this: the run-time path keeps its operands in
+ * temporaries. */
+static int ovf_const_fold(int arith_tok, int res_unsigned, int w, int *flag)
+{
+  int64_t x, y, r;
+  uint64_t mask = w >= 64 ? ~(uint64_t)0 : ((uint64_t)1 << w) - 1;
+  int ov;
+  if (!ovf_const_operand(&vtop[-1], &x) || !ovf_const_operand(&vtop[0], &y))
+    return 0;
+  ov = arith_tok == '+' ? __builtin_add_overflow(x, y, &r)
+       : arith_tok == '-' ? __builtin_sub_overflow(x, y, &r) : __builtin_mul_overflow(x, y, &r);
+  if (!res_unsigned)
+  {
+    const int64_t hi = (int64_t)(mask >> 1);
+    *flag = ov || r > hi || r < -hi - 1;
+    return 1;
+  }
+  if (ov)
+  {
+    uint64_t u;
+    if (x < 0 || y < 0 || arith_tok == '-')
+      return 0;
+    ov = arith_tok == '+' ? __builtin_add_overflow((uint64_t)x, (uint64_t)y, &u)
+                          : __builtin_mul_overflow((uint64_t)x, (uint64_t)y, &u);
+    *flag = ov || u > mask;
+    return 1;
+  }
+  *flag = r < 0 || (uint64_t)r > mask;
+  return 1;
+}
+
 void __attribute__((noinline)) unary_builtin_overflow(void)
 {
   switch (tok)
@@ -1018,6 +1075,9 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     convert_parameter_type(&vtop->type);
     skip(',');
     expr_eq();
+    /* only its type is used, but a volatile object named there is still read (gcc evaluates it);
+       before the conversion drops the qualifier */
+    gv_discarded_volatile();
     convert_parameter_type(&vtop->type);
     skip(')');
 
@@ -1051,6 +1111,14 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     {
       int sa = !(vtop[-1].type.t & VT_UNSIGNED), sb = !(vtop[0].type.t & VT_UNSIGNED);
       int w = res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1;
+      int folded;
+      if (ovf_const_fold(arith_tok, is_unsigned, w, &folded))
+      {
+        vpop();
+        vpop();
+        vpushi(folded); /* a constant expression: a static initializer, an enumerator */
+        break;
+      }
       vpushi(0);
       vrott(3); /* dummy  a  b */
       ovf_exact(arith_tok, sa, sb, &dummy_type, is_unsigned, w, 0);

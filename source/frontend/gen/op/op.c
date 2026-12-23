@@ -811,7 +811,9 @@ ST_FUNC void gen_op_checked(int op)
 {
   if (TOK_ISCOND(op) && tcc_state->yasc)
     yasc_null_pair(vtop - 1, vtop); /* `p == 0`: nullptr */
-  if ((tcc_state->warn_conversion || tcc_state->warn_sign_conversion) && fe_eval_checks_wanted())
+  /* the ranges also say which operands are never negative (-Wsign-compare: `u < (c & 0x7f)`) */
+  if ((tcc_state->warn_conversion || tcc_state->warn_sign_conversion || tcc_state->warn_sign_compare) &&
+      fe_eval_checks_wanted())
     gen_op_checked_narrow(op);
   else
     gen_op_checked_1(op);

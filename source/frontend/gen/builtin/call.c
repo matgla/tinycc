@@ -746,7 +746,10 @@ static void fe_memaccess_arg(FeMemAccess *m, int i, int started_sizeof, int seq0
     return;
   if (i == m->fn->n)
   {
-    m->have_size = started_sizeof && fe_sizeof_seq == seq0 + 1 && (tok == ',' || tok == ')');
+    /* the argument is the sizeof alone: its tokens are the operator and its operand (`sizeof p + 1` and
+       `sizeof p * n` start with one, and are not the size of p) */
+    m->have_size = started_sizeof && fe_sizeof_seq == seq0 + 1 && (tok == ',' || tok == ')') &&
+                   (!fe_tokfp_on || span->n == fe_sizeof_span.n + 1);
     m->size_sym = fe_sizeof_sym;
     m->size_type = fe_sizeof_type;
     m->size_span = fe_sizeof_span;
