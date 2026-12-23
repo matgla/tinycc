@@ -864,6 +864,28 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
     {
       int pat_idx = -1;
       int ld_idx = ld_find_output_section_idx(s1, s->name, &pat_idx);
+      /* Match sort_sections' writable-orphan placement: writable non-NOBITS
+         orphans share the data output section's LMA group even when a flag
+         change (e.g. .data.ramfunc) splits them into a separate PT_LOAD. */
+      if (ld_idx < 0 &&
+          (s->sh_flags & (SHF_WRITE | SHF_TLS)) == SHF_WRITE && s->sh_type != SHT_NOBITS)
+      {
+        int data_os = -1, k;
+        for (k = 1; k < s1->nb_sections; k++)
+        {
+          int p = -1;
+          Section *ds = s1->sections[k];
+          if ((ds->sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_TLS)) == (SHF_ALLOC | SHF_WRITE) &&
+              ds->sh_type != SHT_NOBITS && ds->sh_size)
+          {
+            int os = ld_find_output_section_idx(s1, ds->name, &p);
+            if (os > data_os && os <= 31)
+              data_os = os;
+          }
+        }
+        if (data_os >= 0)
+          ld_idx = data_os;
+      }
       if (ld_idx >= 0 && ld_idx < ld->nb_output_sections)
       {
         addr_t align = s->sh_addralign ? s->sh_addralign : 1;

@@ -5553,11 +5553,14 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
   /* The duplication below is what lets `adds Rd, #imm` and friends name an
      implicit destination.  It also hands a third operand to the encoder as the
      source register, which is wrong for a mnemonic with a fixed operand list:
-     neg{,s} and cpy are GNU as aliases spelled `Rd, Rm` and nothing else, so
-     `neg r0, r1, r2` would assemble `rsb r0, r2, #0` and `cpy r0, r1, r2`
-     `mov r1, r2` -- both silently another instruction, and the output of the
-     cpy one never written.  GAS refuses them ("garbage following instruction"). */
-  if (nb_ops > 2 && (token == TOK_ASM_neg || token == TOK_ASM_negs || token == TOK_ASM_cpy))
+     neg{,s}, cpy, and mov{,s,w} are spelled `Rd, Rm` (or `Rd, #imm`) and
+     nothing else, so `neg r0, r1, r2` would assemble `rsb r0, r2, #0` and
+     `cpy r0, r1, r2` / `mov r0, r1, r2` would emit `mov r1, r2` -- silently
+     another instruction, with the destination never written.  GAS refuses
+     them ("garbage following instruction"). */
+  if (nb_ops > 2 &&
+      (token == TOK_ASM_neg || token == TOK_ASM_negs || token == TOK_ASM_cpy ||
+       token == TOK_ASM_mov || token == TOK_ASM_movs || token == TOK_ASM_movw))
     tcc_error("'%s' takes two operands", get_tok_str(token, NULL));
   else if (nb_ops == 2)
   {
