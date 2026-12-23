@@ -454,6 +454,9 @@ int tcc_ir_opt_select(TCCIRState *ir)
         continue;
       if (else_tag != IROP_TAG_SYMREF && else_tag != IROP_TAG_IMM32)
         continue;
+      /* an lvalue one reads memory: it stays behind the branch */
+      if (then_val.is_lval || else_val.is_lval)
+        continue;
       if (!irop_btype_select_lowerable(irop_get_btype(then_val)) ||
           !irop_btype_select_lowerable(irop_get_btype(else_val)))
         continue;
@@ -779,6 +782,8 @@ int tcc_ir_opt_select(TCCIRState *ir)
       IROperand else_val = tcc_ir_op_get_src1(ir, else_q);
       int else_tag = irop_get_tag(else_val);
       if (else_tag != IROP_TAG_IMM32 && else_tag != IROP_TAG_SYMREF)
+        continue;
+      if (then_val.is_lval || else_val.is_lval)
         continue;
 
       if (!irop_btype_select_lowerable(irop_get_btype(then_val)) ||

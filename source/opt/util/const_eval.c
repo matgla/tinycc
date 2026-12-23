@@ -412,3 +412,11 @@ int ir_softfp_cmp3(int is_double, int64_t a0, int64_t a1, int *is_nan)
   *is_nan = (a != a) || (b != b);
   return (a > b) - (a < b);
 }
+
+int ir_opt_symref_word_aligned(const IRPoolSymref *sr)
+{
+  const ElfSym *es = sr->sym ? elfsym(sr->sym) : NULL;
+  if (!es || es->st_shndx == SHN_UNDEF || es->st_shndx >= SHN_LORESERVE || ELFW(ST_BIND)(es->st_info) == STB_WEAK)
+    return 0; /* another definition's alignment is not known */
+  return tcc_state->sections[es->st_shndx]->sh_addralign >= 4 && !((es->st_value + sr->addend) & 3);
+}

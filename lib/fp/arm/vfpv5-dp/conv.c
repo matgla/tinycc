@@ -115,11 +115,13 @@ double __aeabi_f2d(float a)
 float __aeabi_d2f(double a)
 {
   float result;
+  uint32_t a_lo = *(uint32_t *)&a;
+  uint32_t a_hi = *((uint32_t *)&a + 1);
   __asm__ volatile("vmov    d0, %1, %2    \n\t"
                    "vcvt.f32.f64 s0, d0   \n\t"
                    "vmov    %0, s0        \n\t"
                    : "=r"(result)
-                   : "r"(a), "r"(a));
+                   : "r"(a_lo), "r"(a_hi));
   return result;
 }
 

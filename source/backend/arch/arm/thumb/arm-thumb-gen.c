@@ -3216,6 +3216,8 @@ int decode_strd_ldrd_imm(thumb_opcode op, int *is_str_out, int *rn_out, int *imm
   uint16_t hi = (uint16_t)((op.opcode >> 16) & 0xFFFF);
   if ((hi & 0xFE40) != 0xE840)
     return 0;
+  if (!(hi & 0x0120))
+    return 0; /* P = W = 0: the exclusives and TBB, not LDRD/STRD */
   int rn = hi & 0xF;
   if (rn == 0xF)
     return 0; /* PC-relative literal form. */

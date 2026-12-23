@@ -110,7 +110,7 @@ static int th_su_sp_delta(thumb_opcode op, int *reset, int *dyn)
   if (h1 == 0xE8BD) /* POP.W (LDMIA SP!) */
     return -4 * __builtin_popcount(h2 & 0xDFFF);
   /* STR/LDR{,B,H} Rt, [SP, #+-imm]! / [SP], #+-imm */
-  if ((h1 & 0xFE0F) == 0xF80D && (h2 & 0x0900) == 0x0900)
+  if ((h1 & 0xFE8F) == 0xF80D && (h2 & 0x0900) == 0x0900)
     return (h2 & 0x0200) ? -(int)(h2 & 0xFF) : (int)(h2 & 0xFF);
   /* STRD/LDRD with write-back to SP */
   if ((h1 & 0xFE4F) == 0xE84D && (h1 & 0x0020))
@@ -348,7 +348,7 @@ int ot(thumb_opcode op)
           imm_cache_invalidate_reg(mv_rd);
         }
         else if (op.size == 4 &&
-                 (((op.opcode >> 16) & 0xFE40) == 0xE840))
+                 (((op.opcode >> 16) & 0xFE40) == 0xE840) && ((op.opcode >> 16) & 0x0120))
         {
           /* LDRD/STRD (Thumb-2): encoded as 1110 100P U1W0 nnnn (STRD) or
            * 1110 100P U1W1 nnnn (LDRD).  Bit 20 (high-halfword bit 4)

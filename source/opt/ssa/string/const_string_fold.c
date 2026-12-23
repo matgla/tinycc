@@ -310,12 +310,11 @@ static int strcpy_prepare(const StrFoldCtx *c, IROperand *out_dst, IROperand *ou
   if (len < 0)
     return 0;
 
-  /* BLOCK_COPY reads the source with LDM, which faults on an unaligned base.
-   * String literals are word-aligned (tccgen), but a non-word addend (a
-   * substring, e.g. "abc"+1) would still land unaligned -- decline those. */
+  /* BLOCK_COPY reads the source with LDM, which faults on an unaligned base: a
+   * substring ("abc"+1) and a named char array need not be word aligned. */
   {
     IRPoolSymref *sr = irop_get_symref_ex(c->ir, src_sym);
-    if (!sr || (sr->addend & 3) != 0)
+    if (!sr || !ir_opt_symref_word_aligned(sr))
       return 0;
   }
 

@@ -1242,7 +1242,7 @@ static int dfe_rewrite(Dfe *d, int *deleted, int *shrunk)
     {
       IRPoolSymref *sr = irop_get_symref_ex(ir, ir->iroperand_pool[cp->spool]);
       int doff = irop_get_stack_offset(ir->iroperand_pool[cp->dpool]);
-      if (!sr || (sr->addend & 3) || (doff & 3))
+      if (!sr || !ir_opt_symref_word_aligned(sr) || (doff & 3))
         nn = cp->n - by < TCCIR_BLOCK_COPY_MEMCPY_MIN_BYTES ? cp->n - by : TCCIR_BLOCK_COPY_MEMCPY_MIN_BYTES;
     }
     if (!dfe_lower_off() && (dfe_plan_words(d, cp, nn) || dfe_plan_const(d, cp, nn)))

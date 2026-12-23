@@ -60,6 +60,14 @@ CURRENT_DIR = Path(__file__).parent
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
     # docs/bugs batch of 100 (fix/bugfix-100b)
+    ("bug_strexb_not_strd.c", 0),
+    ("bug_subs_eq_deref_const.c", 0),
+    ("bug_select_call_deref_arm.c", 0),
+    ("bug_mul_add_fuse_both.c", 0),
+    ("bug_imm_cache_tail_call.c", 0),
+    ("bug_inline_atomic_result_scratch.c", 0),
+    ("bug_thm_pc12_thumb_bit.c", 0),
+    ("bug_strcpy_unaligned_source.c", 0),
     ("bug_ms_feed_yasc_fnptr.c", 0),
     ("bug_yasc_alias_static_kept.c", 0),
     ("bug_put_got_local_abs_branch.c", 0),
@@ -3670,9 +3678,6 @@ _MATRIX_PARAMS, _MATRIX_IDS = _generate_matrix_params(TEST_FILES)
 # fails once the feature works, so the mark goes with the report.
 _UNWRITTEN = {
     # A dict restricts the xfail to the listed opt levels (the rest pass).
-    "1075_mul_add_fuse_deref_const.c": {
-        "-O0": "docs/bugs/mul-const-add-fuse-deref-imm.md",
-    },
     "1108_asm_macro_arg_at_line_start.c": "docs/bugs/asm-macro-arg-at-line-start-not-substituted.md",
     "1169_dy_objsize_const_ptr_while.c": "docs/bugs/dy-objsize-const-ptr-loop-back-edge.md",
     "1172_enum_mode_attribute_before_tag.c": "docs/bugs/enum-mode-attribute-before-tag-ignored.md",
@@ -3835,6 +3840,7 @@ HARD_FLOAT_TEST_FILES = [
     ("1119_asm_vcvt_directed_rounding_matrix.c", 0),
     ("1120_asm_vfp_input_scratch_clobbers_earlier_input.c", 0),
     ("1121_vcvt_dp_register_h_encoding.c", 0),
+    ("bug_hardfloat_double_param.c", 0),
 ]
 HARD_FLOAT_CFLAGS = "-mfloat-abi=hard -mfpu=fpv5-sp-d16"
 
