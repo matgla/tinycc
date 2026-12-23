@@ -393,100 +393,6 @@ tok_next:
     if (unary_paren())
       return 1;
     break;
-  case '*':
-    next();
-    unary();
-    indir();
-    break;
-  case '&':
-    next();
-    unary();
-    /* functions names must be treated as function pointers,
-       except for unary '&' and sizeof. Since we consider that
-       functions are not lvalues, we only have to handle it
-       there and in function calls. */
-    /* arrays can also be used although they are not lvalues */
-    if ((vtop->type.t & VT_BTYPE) != VT_FUNC && !(vtop->type.t & (VT_ARRAY | VT_VLA)))
-    {
-      /* If a const global was folded to an immediate (r=VT_CONST, no VT_LVAL),
-       * but the symbol is still available, restore the original lvalue form so
-       * that '&var' correctly takes the address of the global. This handles
-       * cases like 'if (tcc_state->optimize > 0) return &const_global;' where the read is folded
-       * but the address-of must still be valid. (Only VT_SYM is not in r
-       * because we preserved sym without setting the VT_SYM flag in r.) */
-      if (!(vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) == VT_CONST && vtop->sym != NULL)
-      {
-        vtop->r = VT_LVAL | VT_CONST | VT_SYM;
-        vtop->c.i = 0;
-        vtop->type = vtop->sym->type;
-        vtop->vr = -1;
-      }
-      test_lvalue();
-    }
-    if (vtop->sym && ((vtop->r & VT_SYM) || (vtop->r & VT_LOCAL) || (vtop->r & VT_PARAM)))
-    {
-      vtop->sym->a.addrtaken = 1;
-      /* Mark vreg as address-taken in IR so it gets spilled to stack */
-      tcc_ir_set_addrtaken(tcc_state->ir, vtop->sym->vreg);
-
-      /* Check if this is a nested function - need trampoline for address-of.
-       * Note: setup_nested_func_trampoline replaces vtop->sym with the
-       * trampoline symbol, so after this call vtop->sym no longer points
-       * to the nested function symbol. */
-      if (vtop->sym->a.nested_func)
-        setup_nested_func_trampoline(vtop->sym);
-    }
-    {
-      /* Check for VLA struct local BEFORE mk_pointer changes the type.
-       * VLA struct locals store a pointer to the actual data in their
-       * stack slot.  &a must return that data pointer (by loading it),
-       * not the address of the pointer slot itself. */
-      int is_vla_struct_local = struct_has_vla_member(&vtop->type) && (vtop->r & VT_VALMASK) == VT_LOCAL;
-      mk_pointer(&vtop->type);
-      if (is_vla_struct_local)
-      {
-        /* Leave VT_LVAL set so the pointer value stored in the
-         * stack slot is loaded when the result is materialized. */
-      }
-      else
-      {
-        gaddrof();
-      }
-    }
-    break;
-  case '!':
-    next();
-    unary();
-    gen_test_zero(TOK_EQ);
-    break;
-  case '~':
-    next();
-    unary();
-    if (vtop->type.t & VT_COMPLEX)
-    {
-      /* GCC extension: ~ on complex types means complex conjugate */
-      gen_complex_conjugate();
-    }
-    else
-    {
-      vpushi_of_type(&vtop->type, -1);
-      gen_op('^');
-    }
-    break;
-  case '+':
-    next();
-    unary();
-    if ((vtop->type.t & VT_BTYPE) == VT_PTR)
-      tcc_error("pointer not accepted for unary plus");
-    /* In order to force cast, we add zero, except for floating point
-       where we really need an noop (otherwise -0.0 will be transformed
-       into +0.0).  */
-    if (!is_float(vtop->type.t))
-    {
-      vpushi_of_type(&vtop->type, 0);
-      gen_op('+');
-    }
-    break;
   case TOK_REAL:
   case TOK_REAL_GCC:
   case TOK_IMAG:
@@ -1921,34 +1827,6 @@ tok_next:
     uv_effects++, uv_last = UV_EFFECT; /* -Wunused-value */
     break;
 
-  /* pre operations */
-  case TOK_INC:
-  case TOK_DEC:
-  {
-    Sym *lhs;
-    t = tok;
-    next();
-    unary();
-    lhs = unused_lhs();
-    inc(0, t);
-    unused_assigned_to(lhs);
-    uv_last = UV_INCDEC;
-    break;
-  }
-  case '-':
-    next();
-    unary();
-    if (is_float(vtop->type.t))
-    {
-      gen_opif(TOK_NEG);
-    }
-    else
-    {
-      vpushi(0);
-      vswap();
-      gen_op('-');
-    }
-    break;
   case TOK_LAND:
     if (!gnu_ext)
       goto tok_identifier;

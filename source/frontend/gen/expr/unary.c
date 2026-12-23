@@ -1355,6 +1355,9 @@ int fe_lval_kind, fe_lval_tok;
 
 ST_FUNC HOT void unary(void)
 {
+  /* `__extension__ -z`, `__extension__ &a[1]`: the operator is the one after it, handled by the arms below */
+  while (tok == TOK_EXTENSION)
+    next();
   /* yasc `alias f = __builtin_x`: a use of F reads as the builtin, a call of
      `alias f(a, b) = g(b, a)` as `g((b), (a))` (decl/module.c) */
   if (yasc_nb_tok_aliases && tok >= TOK_IDENT)
