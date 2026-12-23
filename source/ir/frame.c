@@ -2737,7 +2737,9 @@ static int frame_lifetimes(FrameLive *fl)
         int c = frame_call_id(ir, enc);
         int idx = TCCIR_DECODE_PARAM_IDX((uint32_t)irop_get_imm64_ex(ir, enc));
         int sret = idx == 0 && c < ir->sret_calls_size && ir->sret_calls[c];
-        if (!fl->seg[t].kind && !sret && !(param_call[i] != i && nocapture[param_call[i]]))
+        /* only a by-value copy is never seen by the callee: `f(g().arr)` passes
+         * the temporary's own address, which may be kept for the full expression */
+        if (fl->seg[t].kind != FRAME_OBJ_ARG_COPY && !sret && !(param_call[i] != i && nocapture[param_call[i]]))
           frame_escape(fl, t);
       }
       break;

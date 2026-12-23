@@ -907,6 +907,12 @@ static void lcse_count_defs(TCCIRState *ir, const LcseDefCounts *dc)
   }
 }
 
+/* A VAR or PARAM a store through its address can change */
+static int lcse_addrtaken(TCCIRState *ir, int32_t vr)
+{
+  return vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP && tcc_ir_vreg_flag_addrtaken_get(ir, vr);
+}
+
 static int lcse_base_stable(const LcseDefCounts *dc, int32_t vr)
 {
   int type = TCCIR_DECODE_VREG_TYPE(vr);
@@ -2335,7 +2341,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
     if (src1.is_lval && !irop_is_sym(src1) && !irop_is_local(src1) && !irop_is_llocal(src1) &&
         src1.tag == IROP_TAG_VREG) {
       int32_t ptr_vr = irop_get_vreg(src1);
-      if (ptr_vr >= 0) {
+      if (ptr_vr >= 0 && !lcse_addrtaken(ir, ptr_vr)) {
         int32_t canon_base = -1, canon_off = 0;
         /* unresolvable pointer def: key by the raw vreg (zero-hop, per-def invalidation keeps it sound) */
         if (!ssa_opt_resolve_temp_to_base_off(ctx, ptr_vr, &canon_base, &canon_off) ||
@@ -2344,7 +2350,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
           canon_off = 0;
         }
         /* base stability: TEMP single-def; VAR/PARAM need <=1 textual def; zero-hop form reads the current value */
-        if (canon_base == ptr_vr || lcse_base_stable(dc, canon_base)) {
+        if (canon_base == ptr_vr || (lcse_base_stable(dc, canon_base) && !lcse_addrtaken(ir, canon_base))) {
           int found = iload_find(st, canon_base, canon_off, -1, 0, acc_btype, acc_sx);
           if (found >= 0) {
             int32_t earlier_vr = st->iloads[found].result_vr;

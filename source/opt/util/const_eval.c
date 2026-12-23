@@ -128,7 +128,8 @@ int ir_opt_eval_const_u64(TCCIRState *ir, IROperand op, int use_idx, uint64_t *o
   if (tcc_ir_operand_names_volatile_var(ir, op))
     return 0;
 
-  if (ir_opt_vreg_address_taken_between(ir, vr, 0, use_idx))
+  /* anywhere: round a loop, an address taken further down has been used */
+  if (ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index))
     return 0;
 
   /* Multi-def vregs are unsound to trace: a back-edge def the linear scan never sees may be the one reaching use_idx. */
@@ -308,7 +309,8 @@ int ir_opt_eval_const_string(TCCIRState *ir, IROperand op, int use_idx, const ch
   if (tcc_ir_operand_names_volatile_var(ir, op))
     return 0;
 
-  if (ir_opt_vreg_address_taken_between(ir, vr, 0, use_idx))
+  /* anywhere: round a loop, an address taken further down has been used */
+  if (ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index))
     return 0;
 
   if (!tcc_ir_vreg_has_single_def(ir, vr))

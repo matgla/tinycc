@@ -60,6 +60,22 @@ CURRENT_DIR = Path(__file__).parent
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
     # docs/bugs batch of 100 (fix/bugfix-100b)
+    ("bug_gsd_alias.c", 0),
+    ("bug_ret_temp_arg_escapes.c", 0),
+    ("bug_stack_string_overwrite.c", 0),
+    ("bug_const_u64_addr_later.c", 0),
+    ("bug_strlen_strchr_write.c", 0),
+    ("bug_kb_indexed_stack_addr.c", 0),
+    ("bug_memset_result_written.c", 0),
+    ("bug_gbs_dropped_static.c", 0),
+    ("bug_global_init_alias.c", 0),
+    ("bug_umaal_addrtaken_param.c", 0),
+    ("bug_load_cse_addrtaken_param.c", 0),
+    ("bug_psd_lvalue_index.c", 0),
+    ("bug_psd_param_slot_written.c", 0),
+    ("bug_deref_idx_unsigned_short.c", 0),
+    ("bug_deref_idx_index_redefined.c", 0),
+    ("bug_deref_idx_call_between.c", 0),
     ("bug_setjmp_store_through_ptr.c", 0),
     ("bug_gbs_setjmp.c", 0),
     ("bug_tail_rec_setjmp.c", 0),

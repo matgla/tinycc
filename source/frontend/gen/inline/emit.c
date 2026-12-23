@@ -1400,6 +1400,10 @@ void gc_unreferenced_statics(TCCState *s)
     if (gc_n_ >= 0 && !live[gc_n_])                                                                                    \
       live[gc_n_] = 1, work[nw++] = gc_n_;                                                                             \
   } while (0)
+  for (int k = 0; k < s->nb_gc_keep; k++)
+    for (int i = 0; i < nn; i++)
+      if (nodes[i].sec == s->gc_keep[k].sec && nodes[i].start < s->gc_keep[k].hi && nodes[i].end > s->gc_keep[k].lo)
+        GC_MARK(i);
   for (int r = 0; r < nr; r++)
   {
     if (rel_from[r] < 0)

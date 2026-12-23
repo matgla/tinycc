@@ -990,6 +990,14 @@ static int kb_dest_track_tmp_addr(KBState *st, TCCIRState *ir, int op, int dpos,
       }
     }
   }
+  /* A frame address moved by an amount not followed: whatever gets the result
+   * may write any slot */
+  if ((op == TCCIR_OP_ADD || op == TCCIR_OP_SUB) &&
+      (kb_value_is_stack_addr(ir, s1_raw, st->tmp_kb, st->max_tmp_pos, st->var_addr, st->max_var_pos,
+                              st->current_gen) ||
+       kb_value_is_stack_addr(ir, s2_raw, st->tmp_kb, st->max_tmp_pos, st->var_addr, st->max_var_pos,
+                              st->current_gen)))
+    st->stack_addr_escaped = 1;
   return 0;
 }
 

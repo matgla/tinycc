@@ -2765,6 +2765,7 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_typesig_reset();
   tcc_taint_link_free(s1);
   tcc_stack_usage_free(s1);
+  tcc_free(s1->gc_keep);
   /* free target-specific backend state */
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
   arm_deinit(s1);

@@ -190,6 +190,22 @@ int tcc_ir_opt_global_base_share(TCCIRState *ir)
     if (cluster_size < 2)
       continue;
 
+    int64_t lo = 0, hi = 0;
+    for (int k = 0; k < cluster_size; k++)
+    {
+      lo = cluster_deltas[k] < lo ? cluster_deltas[k] : lo;
+      hi = cluster_deltas[k] > hi ? cluster_deltas[k] : hi;
+    }
+    if (tcc_state->opt_drop_unused_statics && lo != hi)
+    {
+      TCCState *s = tcc_state;
+      s->gc_keep = tcc_realloc(s->gc_keep, (s->nb_gc_keep + 1) * sizeof *s->gc_keep);
+      s->gc_keep[s->nb_gc_keep].sec = anchor_esym->st_shndx;
+      s->gc_keep[s->nb_gc_keep].lo = anchor_base + lo;
+      s->gc_keep[s->nb_gc_keep].hi = anchor_base + hi + 1;
+      s->nb_gc_keep++;
+    }
+
     int32_t base_vreg = tcc_ir_vreg_alloc_temp(ir);
     if (base_vreg < 0)
       continue;

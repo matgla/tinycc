@@ -2553,6 +2553,14 @@ struct TCCState
                                            TU and inline each static function called from one place there */
   unsigned char opt_drop_unused_statics; /* -fdrop-unused-statics: defer static functions and initialized static
                                             objects to the end of the TU and emit only those something live refers to */
+  /* Data global_base_share addresses as one symbol plus an offset: no
+   * relocation names the neighbours, so it stays whole */
+  struct TCCGcKeep
+  {
+    int sec;
+    addr_t lo, hi;
+  } *gc_keep;
+  int nb_gc_keep;
   unsigned char opt_ipc;              /* interprocedural constant propagation */
   int opt_inline_limit;               /* -finline-limit=N: token-stream word threshold (default 0=use level default) */
   unsigned char opt_inline_limit_user; /* -finline-limit=N given explicitly: -O levels must not override it */
