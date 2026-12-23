@@ -279,7 +279,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 Found while recovering the bench code-size corpus (`optdiff.py`). The four type features are a USER DECISION
 (2026-12-04: add them); `__bf16` needs `_Float16` first, wide `_BitInt` needs the up-to-64 one first.
 
-- [The 32-bit type macros are `int`, but arm-none-eabi-gcc predefines them as `long int`](int32-type-macros-differ-from-gcc.md) (gcc compatibility, type identity only; found fixing the report above)
 - [`__builtin_*f16`, the imaginary `f16` suffix and `_Complex _Float16` are missing](half-float-builtins-complex.md) (rejects valid C23; found verifying the report above)
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
