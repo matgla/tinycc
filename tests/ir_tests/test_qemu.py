@@ -3185,6 +3185,7 @@ TEST_FILES = [
     ("bug_typeof_typedef_align.c", 0),
     ("bug_pack_replay_after_pragma_operator.c", 0),
     ("bug_pragma_operator_pack_in_body.c", 0),
+    ("bug_packed_full_width_bitfield.c", 0),
     ("bug_returns_twice_attr.c", 0),
     ("bug_asm_label_string_redirect.c", 0),
     ("bug_builtin_libcall_args.c", 0),

@@ -194,6 +194,27 @@ static void sso_flush_group(Sym *g0, Sym *stop, int start_off, int unit_bits, in
   }
 }
 
+/* A full-width field of a packed record is a bit-field still: it starts at the
+   next bit.  A bit-field's width has 6 bits in the type, so one of 64 stays a
+   plain member, which only a byte boundary can take. */
+static void full_width_bitfield(Sym *f, int bit_pos)
+{
+  int align;
+  const int width = type_size(&f->type, &align) * 8;
+  if (width == 64)
+  {
+    if (bit_pos & 7)
+      tcc_error("field width 64 not implemented");
+    return;
+  }
+  if (IS_BITINT(f->type.t))
+  {
+    sym_flag_set(f, SYMF_BITINT_BF);
+    sym_facts(f)->bitint_bf_width = (unsigned char)BITINT_WIDTH(f->type.t);
+  }
+  f->type.t = (f->type.t & ~VT_STRUCT_MASK) | VT_BITFIELD | ((unsigned)width << (VT_STRUCT_SHIFT + 6));
+}
+
 void struct_layout(CType *type, AttributeDef *ad)
 {
   tcc_size_t size, offset, c; /* 64-bit on LP64: a struct may pass 2 GB */
@@ -239,6 +260,9 @@ void struct_layout(CType *type, AttributeDef *ad)
       continue;
     }
 
+    const int bit_packed = pcc && sym_flag(f, SYMF_FULL_BF) && (pragma_pack || f->a.packed || ad->a.packed);
+    if (bit_packed)
+      full_width_bitfield(f, bit_pos);
     if (f->type.t & VT_BITFIELD)
       bit_size = BIT_SIZE(f->type.t);
     else
@@ -266,6 +290,13 @@ void struct_layout(CType *type, AttributeDef *ad)
         /* in pcc mode pragma pack also overrides individual align */
         if (pcc && pragma_pack < a)
           a = 0;
+      }
+      if (bit_packed && bit_size < 0)
+      {
+        /* 64 bits: at the next byte, as its bit offset is one; the record
+           is still aligned for it, as #pragma pack allows */
+        maxalign = align > maxalign ? align : maxalign;
+        align = 1;
       }
     }
     /* some individual align was specified */
@@ -1102,7 +1133,7 @@ static void struct_member(void *arg)
       yasc_reg_qualifier(sb->s, v);
     attr_apply_member_facts(&type1, ad1, v); /* a C header's yasc_view */
     size = type_size(&type1, &align);
-    int is_bitint_bf = 0;
+    int is_bitint_bf = 0, full_bf = 0;
     if (bit_size >= 0)
     {
       bt = type1.t & VT_BTYPE;
@@ -1113,10 +1144,10 @@ static void struct_member(void *arg)
       {
         tcc_error("width of '%s' exceeds its type", get_tok_str(v, NULL));
       }
-      else if (bit_size == bsize && !sb->ad->a.packed && !ad1->a.packed)
+      else if (bit_size == bsize && (bit_size == 64 || (!sb->ad->a.packed && !ad1->a.packed)))
       {
-        /* no need for bit fields */
-        ;
+        /* no need for bit fields, unless packed (struct_layout) */
+        full_bf = 1;
       }
       else if (bit_size == 64)
       {
@@ -1146,6 +1177,8 @@ static void struct_member(void *arg)
       ss->a = ad1->a;
       if (ad1->typedef_aligned && ad1->typedef_aligned == ad1->a.aligned)
         sym_flag_set(ss, SYMF_TYPEDEF_ALIGNED);
+      if (full_bf)
+        sym_flag_set(ss, SYMF_FULL_BF);
       if (is_bitint_bf)
       {
         sym_flag_set(ss, SYMF_BITINT_BF);

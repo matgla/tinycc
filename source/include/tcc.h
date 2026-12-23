@@ -1332,6 +1332,10 @@ typedef struct ObjHeap ObjHeap;
 #define SYMF_TYPEDEF_ALIGNED 256u /* a member whose alignment is its typedef's: it may lower */
 #define SYMF_NORETURN_FOUND 512u  /* the optimizer saw this function's body never return: the
                                      function's, not its type's, which others may share */
+#define SYMF_FULL_BF 1024u /* a member declared `T x : N` with N all of T's bits: kept a
+                              plain member, made a bit-field by struct_layout where
+                              the record turns out packed (#pragma pack, or an
+                              attribute not parsed yet at the member) */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */

@@ -18,7 +18,6 @@ cannot run, e.g. with a computed goto).
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
 
 - [__builtin_{add,sub,mul}_overflow on 64-bit operands reads an operand after storing through a result pointer that aliases it](ovf-64bit-operand-reread-after-store-through-result.md) (every level)
-- [A full-width bit-field loses VT_BITFIELD under #pragma pack or a packed attribute after }, so it is byte-aligned](full-width-bitfield-ignores-pragma-pack-and-trailing-packed.md) (every level)
 - [#line N "name": escape sequences in the file name are kept, so __FILE__ has doubled backslashes](line-directive-filename-escapes-not-processed.md) (every level (preprocessor))
 - [select pass folds CMP/SELECT when a VAR-held global address's diamond def misses a later control-flow entry](select-diamond-var-addr-reentry-misfold.md) (-O1 up)
 - [A non-ASCII narrow literal concatenated after a wide one is widened byte by byte](wide-concat-narrow-piece-widened-bytewise.md) (every level)
@@ -50,7 +49,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [The end-of-TU static GC erases a block-scope static marked used (linker-set entry made inside a function)](gc-drops-used-static-local.md) (-O1 up)
 - [A struct copy split into int chunks is marked as a non-pointer write, so ssa:licm_field_ptr hoists a pointer load over it](struct-copy-int-chunks-marked-nonpointer-writes.md) (-O1 up)
 - [vector_size after the declarator is ignored on a struct member](vector-size-after-declarator-ignored-on-member.md) (every level (front end; judged at -O0))
-- [A full-width 64-bit bit-field in a packed struct is rejected (field width 64 not implemented)](packed-64-bit-full-width-bitfield-rejected.md) (every level (compile error))
 - [A bad escape in a `.macro` body string is diagnosed where the macro is invoked, not where the body is written](asm-macro-body-string-bad-escape-diagnosed-at-invocation.md) (every level (integrated assembler; diagnostics))
 - [Unary - / + on a float vector or _Float16 is computed as 0 - x / 0 + x: signed zero is lost](neg-plus-float-vector-half-lose-signed-zero.md) (every level)
 - [yasc cast<bits(T)> of a bit-field stores only the field's bits into the temporary and reads a whole T (stale stack)](yasc-bits-cast-of-bitfield-reads-stale-bytes.md) (-O0 and -O1 (bf.c), every level (fl.c))
