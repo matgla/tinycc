@@ -66,6 +66,11 @@ int find_induction_vars_ex(TCCIRState *ir, IRLoop *loop, InductionVar *ivs, int 
     if (tcc_ir_operand_names_volatile_var(ir, dest))
       continue;
 
+    /* Nor is one whose address is taken or which a nested function captures:
+     * stores through a pointer and calls write it, and read it. */
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, dest_vr))
+      continue;
+
     /* Pattern: V = V + const  OR  V = T + const where T := V (copy-through) */
     int effective_src_vr = src1_vr;
     if (allow_copy_through && src1_vr != dest_vr && src1_vr >= 0 && irop_is_immediate(src2))

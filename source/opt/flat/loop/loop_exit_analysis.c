@@ -29,6 +29,19 @@
 #include "opt_loop_utils.h"
 
 
+/* The JUMPIF at JI, going to TARGET, ends the loop: it jumps back and its
+ * fall-through leaves.  A forward branch inside the body -- `if (i < 100) goto
+ * x; continue; x: i++;` -- is no exit test. */
+static int loop_jumpif_is_bottom_test(TCCIRState *ir, const IRLoop *loop, int ji, int target)
+{
+  if (target < loop->start_idx || target > ji)
+    return 0;
+  int next = ji + 1;
+  while (next < ir->next_instruction_index && ir->compact_instructions[next].op == TCCIR_OP_NOP)
+    next++;
+  return next > loop->end_idx;
+}
+
 int find_loop_exit_condition(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *out_cmp_idx, int *out_jmpif_idx,
                                     int *out_limit, int *out_cond, int *out_exit_target)
 {
@@ -105,7 +118,7 @@ int find_loop_exit_condition(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *out
       }
 
       /* Bottom-tested (rotated): JUMPIF is the back-edge, exit is fall-through; invert cond. */
-      if (jmp_target >= loop->start_idx && jmp_target <= loop->end_idx)
+      if (loop_jumpif_is_bottom_test(ir, loop, ji, jmp_target))
       {
         int exit_target = ji + 1; /* fall-through past the JUMPIF */
         int inv_cond;
@@ -398,7 +411,7 @@ int find_loop_exit_condition_op(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *
         *out_exit_target = jmp_target;
         return 1;
       }
-      if (jmp_target >= loop->start_idx && jmp_target <= loop->end_idx)
+      if (loop_jumpif_is_bottom_test(ir, loop, i + 1, jmp_target))
       {
         int exit_target = i + 2;
         int inv_cond;

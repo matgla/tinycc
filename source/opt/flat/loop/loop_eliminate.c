@@ -29,6 +29,120 @@
 #include "opt_loop_utils.h"
 
 
+/* The ASSIGN at I is the copy-through of an IV update: `T = V` ahead of
+ * `V = T + step`, T read by that ADD alone.  `x = i` there is the loop's own
+ * work, not part of the update. */
+static int loop_is_iv_copy(TCCIRState *ir, int i, const InductionVar *ivs, int num_ivs)
+{
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  int32_t dest_vr = tcc_ir_op_dest_vreg(ir, q);
+  if (q->op != TCCIR_OP_ASSIGN || tcc_ir_op_dest_is_lval(ir, q) || dest_vr < 0 ||
+      TCCIR_DECODE_VREG_TYPE(dest_vr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  for (int k = 0; k < num_ivs; k++)
+  {
+    if (i == ivs[k].def_idx - 1 && tcc_ir_op_src1_vreg(ir, q) == ivs[k].vreg &&
+        tcc_ir_op_src1_vreg(ir, &ir->compact_instructions[ivs[k].def_idx]) == dest_vr)
+      return tcc_ir_vreg_has_single_use(ir, dest_vr, -1);
+  }
+  return 0;
+}
+
+/* One trip count serves every IV only if, in execution order from the header,
+ * all their updates come before the exit test or all after it: an update on
+ * each side runs once more than the other. */
+static int loop_updates_one_side(TCCIRState *ir, IRLoop *loop, int cmp_idx, int jmpif_idx, const InductionVar *ivs,
+                                 int num_ivs)
+{
+  int before = 0, after = 0, tested = 0;
+  int pos = loop->header_idx;
+  for (int steps = loop->end_idx - loop->start_idx + 1; steps > 0; steps--)
+  {
+    if (pos < loop->start_idx || pos > loop->end_idx)
+      break;
+    IRQuadCompact *q = &ir->compact_instructions[pos];
+    int next = pos + 1;
+    if (pos == cmp_idx)
+      tested = 1;
+    for (int k = 0; k < num_ivs; k++)
+    {
+      if (pos == ivs[k].def_idx)
+      {
+        if (tested)
+          after++;
+        else
+          before++;
+      }
+    }
+    if (q->op == TCCIR_OP_JUMP)
+      next = (int)tcc_ir_op_dest_imm(ir, q);
+    else if (pos == jmpif_idx)
+    {
+      int target = (int)tcc_ir_op_dest_imm(ir, q);
+      if (target >= loop->start_idx && target <= loop->end_idx)
+        next = target;
+    }
+    pos = next;
+    if (pos == loop->header_idx)
+      return before + after == num_ivs && (!before || !after);
+  }
+  return 0;
+}
+
+/* Does the code fall from the emptied loop region straight to EXIT_TARGET? */
+static int loop_falls_to_exit(TCCIRState *ir, const IRLoop *loop, int exit_target)
+{
+  int n = ir->next_instruction_index;
+  int ft = loop->end_idx + 1;
+  while (ft < n && ir->compact_instructions[ft].op == TCCIR_OP_NOP)
+    ft++;
+  int et = exit_target;
+  while (et < n && ir->compact_instructions[et].op == TCCIR_OP_NOP)
+    et++;
+  return ft == et;
+}
+
+static void loop_write_exit_jump(TCCIRState *ir, int pos, int exit_target)
+{
+  IROperand exit_dest = irop_make_imm32(-1, exit_target, IROP_BTYPE_INT32);
+  write_instr_at_nop(ir, pos, TCCIR_OP_JUMP, exit_dest, (IROperand){0}, (IROperand){0});
+  if (exit_target >= 0 && exit_target < ir->next_instruction_index)
+    ir->compact_instructions[exit_target].is_jump_target = 1;
+}
+
+/* The closed form `limit * step` holds only where the loop is entered with a
+ * positive trip count: behind `CMP iv, limit; JUMPIF >= past-the-loop`, with
+ * LIMIT not written between that test and the loop. */
+static int loop_guarded_by_own_test(TCCIRState *ir, IRLoop *loop, const InductionVar *iv, IROperand limit_op)
+{
+  int32_t limit_vr = irop_get_vreg(limit_op);
+  if (limit_vr < 0 || limit_op.is_lval || irop_is_sym(limit_op) || limit_op.is_complex ||
+      tcc_ir_vreg_flag_addrtaken_get(ir, limit_vr))
+    return 0;
+  for (int g = iv->init_idx + 1; g + 1 < loop->start_idx; g++)
+  {
+    IRQuadCompact *gq = &ir->compact_instructions[g];
+    IRQuadCompact *gjq = &ir->compact_instructions[g + 1];
+    if (gq->op != TCCIR_OP_CMP || gjq->op != TCCIR_OP_JUMPIF || tcc_ir_barrel_shift_at(ir, gq))
+      continue;
+    IROperand gsrc1 = tcc_ir_op_get_src1(ir, gq);
+    IROperand gsrc2 = tcc_ir_op_get_src2(ir, gq);
+    if (irop_get_vreg(gsrc1) != iv->vreg || gsrc1.is_lval || gsrc2.is_lval || irop_is_sym(gsrc2) ||
+        gsrc2.is_complex || irop_get_vreg(gsrc2) != limit_vr || (int)tcc_ir_op_src1_imm(ir, gjq) != TOK_GE ||
+        (int)tcc_ir_op_dest_imm(ir, gjq) <= loop->end_idx)
+      continue;
+    for (int j = g + 2; j < loop->start_idx; j++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[j];
+      if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest && !tcc_ir_op_dest_is_lval(ir, q) &&
+          tcc_ir_op_dest_vreg(ir, q) == limit_vr)
+        return 0;
+    }
+    return 1;
+  }
+  return 0;
+}
+
 int try_eliminate_loop_symbolic(TCCIRState *ir, IRLoop *loop)
 {
   LOG_LOOP_OPT("try_eliminate_loop_symbolic: header=%d start=%d end=%d preheader=%d", loop->header_idx,
@@ -85,182 +199,57 @@ int try_eliminate_loop_symbolic(TCCIRState *ir, IRLoop *loop)
     {
       if (i == ivs[k].def_idx) { is_iv_def = 1; break; }
     }
-    if (is_iv_def)
+    if (is_iv_def || loop_is_iv_copy(ir, i, ivs, num_ivs))
       continue;
-    if (q->op == TCCIR_OP_ASSIGN)
-    {
-      int is_iv_copy = 0;
-      for (int k = 0; k < num_ivs; k++)
-      {
-        if (i == ivs[k].def_idx - 1)
-        {
-          int32_t src1_vr = tcc_ir_op_src1_vreg(ir, q);
-          if (src1_vr == ivs[k].vreg) { is_iv_copy = 1; break; }
-        }
-      }
-      if (is_iv_copy)
-        continue;
-    }
     LOG_LOOP_OPT("try_eliminate_loop_symbolic: BLOCKED by instr [%d] op=%d", i, q->op);
     return 0;
   }
 
-  /* Compute slots needed; bail if we won't fit in the loop region. */
-  int slots_avail = loop->end_idx - loop->start_idx + 1;
+  if (!loop_updates_one_side(ir, loop, cmp_idx, jmpif_idx, ivs, num_ivs) ||
+      !loop_guarded_by_own_test(ir, loop, counter_iv, limit_op))
+    return 0;
+
+  /* The guard and the inits stay; the final values go into the emptied body,
+   * reached only when the loop runs. */
   int slots_needed = 0;
-  int per_iv_writes[MAX_IV] = {0};
   for (int k = 0; k < num_ivs; k++)
   {
-    int used_after = 0;
-    for (int j = exit_target; j < ir->next_instruction_index && !used_after; j++)
-    {
-      IRQuadCompact *q = &ir->compact_instructions[j];
-      if (q->op == TCCIR_OP_NOP)
-        continue;
-      if (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == ivs[k].vreg)
-        used_after = 1;
-      if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == ivs[k].vreg)
-        used_after = 1;
-    }
-    if (!used_after)
-      continue;
-    if (&ivs[k] == counter_iv)
-    {
-      per_iv_writes[k] = 1; /* ASSIGN V_iv = limit */
-      slots_needed += 1;
-    }
-    else
-    {
-      /* Accumulator: MUL + optional ADD */
-      per_iv_writes[k] = (ivs[k].init_val == 0) ? 1 : 2;
-      slots_needed += per_iv_writes[k];
-    }
+    if (ivs[k].vreg == irop_get_vreg(limit_op))
+      return 0;
+    slots_needed += &ivs[k] == counter_iv || ivs[k].init_val == 0 ? 1 : 2;
   }
-  if (slots_needed > slots_avail)
+  const int need_exit_jump = !loop_falls_to_exit(ir, loop, exit_target);
+  if (slots_needed + need_exit_jump > loop->end_idx - loop->header_idx + 1)
   {
-    LOG_LOOP_OPT("try_eliminate_loop_symbolic: needs %d slots, only %d avail", slots_needed, slots_avail);
+    LOG_LOOP_OPT("try_eliminate_loop_symbolic: needs %d slots", slots_needed + need_exit_jump);
     return 0;
   }
 
-  LOG_IR_GEN("[LOOP-ELIM-SYM] Eliminating loop header=%d num_ivs=%d slots_needed=%d", loop->header_idx, num_ivs,
-             slots_needed);
+  LOG_IR_GEN("[LOOP-ELIM-SYM] Eliminating loop header=%d num_ivs=%d", loop->header_idx, num_ivs);
 
-  /* Look for the pre-loop entry guard CMP iv,limit / JUMPIF in the preheader. */
-  int guard_cmp = -1, guard_jmpif = -1;
-  for (int g = counter_iv->init_idx + 1; g < loop->start_idx; g++)
-  {
-    IRQuadCompact *gq = &ir->compact_instructions[g];
-    if (gq->op == TCCIR_OP_CMP)
-    {
-      IROperand gsrc1 = tcc_ir_op_get_src1(ir, gq);
-      IROperand gsrc2 = tcc_ir_op_get_src2(ir, gq);
-      if (irop_get_vreg(gsrc1) == counter_iv->vreg && g + 1 < loop->start_idx &&
-          !gsrc2.is_lval && !irop_is_sym(gsrc2) && !gsrc2.is_complex && irop_get_vreg(gsrc2) == irop_get_vreg(limit_op))
-      {
-        IRQuadCompact *gjq = &ir->compact_instructions[g + 1];
-        /* Must be the zero-trip guard: skip the loop when i >= n. */
-        if (gjq->op == TCCIR_OP_JUMPIF && (int)irop_get_imm64_ex(ir, tcc_ir_op_get_src1(ir, gjq)) == TOK_GE &&
-            (int)irop_get_imm64_ex(ir, tcc_ir_op_get_dest(ir, gjq)) > loop->end_idx)
-        {
-          guard_cmp = g;
-          guard_jmpif = g + 1;
-          break;
-        }
-      }
-    }
-  }
-
-  /* Count used-after accumulators (non-counter) and detect the simple case. */
-  int num_acc_used = 0;
-  int single_acc_idx = -1;
-  int counter_used_after = 0;
-  for (int k = 0; k < num_ivs; k++)
-  {
-    if (per_iv_writes[k] == 0)
-      continue;
-    if (&ivs[k] == counter_iv)
-      counter_used_after = 1;
-    else
-    {
-      num_acc_used++;
-      single_acc_idx = k;
-    }
-  }
-
-  int use_select_path =
-      (guard_cmp >= 0 && guard_jmpif >= 0 && num_acc_used == 1 && !counter_used_after &&
-       ivs[single_acc_idx].init_val == 0);
-
-  /* Fallback writes unconditional final IVs — wrong for a symbolic limit's zero-trip case; only the SELECT path guards it, so bail before NOPing the body. */
-  if (!use_select_path)
-  {
-    LOG_LOOP_OPT("try_eliminate_loop_symbolic: bail — fallback can't guard the zero-trip case for a symbolic limit");
-    return 0;
-  }
-
-  /* NOP the loop body in both paths. */
   for (int i = loop->start_idx; i <= loop->end_idx; i++)
     ir->compact_instructions[i].op = TCCIR_OP_NOP;
 
-  if (use_select_path)
-  {
-    InductionVar *acc_iv = &ivs[single_acc_idx];
-    IROperand step_imm = irop_make_imm32(-1, acc_iv->step, IROP_BTYPE_INT32);
-    IROperand zero_imm = irop_make_imm32(-1, 0, IROP_BTYPE_INT32);
-    IROperand acc_dest = irop_make_vreg(acc_iv->vreg, IROP_BTYPE_INT32);
-
-    /* Layout CMP->MUL->SELECT; CMP before MUL frees the limit reg so V_acc can reuse it. */
-    ir->compact_instructions[counter_iv->init_idx].op = TCCIR_OP_NOP;
-    write_instr_at_nop(ir, counter_iv->init_idx, TCCIR_OP_CMP, (IROperand){0}, limit_op, zero_imm);
-
-    {
-      IRQuadCompact *gq = &ir->compact_instructions[guard_cmp];
-      gq->op = TCCIR_OP_MUL;
-      /* MUL needs a dest; CMP only set src1/src2, so re-add a dest slot. */
-      int new_base = tcc_ir_pool_add(ir, acc_dest);
-      tcc_ir_pool_add(ir, limit_op);
-      tcc_ir_pool_add(ir, step_imm);
-      gq->operand_base = new_base;
-    }
-
-    if (acc_iv->init_idx >= 0 && acc_iv->init_idx != counter_iv->init_idx &&
-        acc_iv->init_idx != guard_cmp)
-      ir->compact_instructions[acc_iv->init_idx].op = TCCIR_OP_NOP;
-
-    ir->compact_instructions[guard_jmpif].op = TCCIR_OP_NOP;
-    write_select_at_nop(ir, guard_jmpif, acc_dest, acc_dest, zero_imm, TOK_GT);
-
-    return 1;
-  }
-
-  /* Fallback: ASSIGN-based closed form for cases the SELECT path doesn't cover. */
-  int write_pos = loop->start_idx;
+  int write_pos = loop->header_idx;
   for (int k = 0; k < num_ivs; k++)
   {
-    if (per_iv_writes[k] == 0)
-      continue;
     InductionVar *iv = &ivs[k];
-    IROperand acc_dest = irop_make_vreg(iv->vreg, IROP_BTYPE_INT32);
+    IROperand dest = irop_make_vreg(iv->vreg, IROP_BTYPE_INT32);
     if (iv == counter_iv)
     {
-      write_instr_at_nop(ir, write_pos++, TCCIR_OP_ASSIGN, acc_dest, limit_op, (IROperand){0});
+      write_instr_at_nop(ir, write_pos++, TCCIR_OP_ASSIGN, dest, limit_op, (IROperand){0});
+      continue;
     }
-    else
+    IROperand step_imm = irop_make_imm32(-1, iv->step, IROP_BTYPE_INT32);
+    write_instr_at_nop(ir, write_pos++, TCCIR_OP_MUL, dest, limit_op, step_imm);
+    if (iv->init_val != 0)
     {
-      IROperand step_imm = irop_make_imm32(-1, iv->step, IROP_BTYPE_INT32);
-      if (iv->init_val == 0)
-      {
-        write_instr_at_nop(ir, write_pos++, TCCIR_OP_MUL, acc_dest, limit_op, step_imm);
-      }
-      else
-      {
-        write_instr_at_nop(ir, write_pos++, TCCIR_OP_MUL, acc_dest, limit_op, step_imm);
-        IROperand init_imm = irop_make_imm32(-1, iv->init_val, IROP_BTYPE_INT32);
-        IROperand acc_src = irop_make_vreg(iv->vreg, IROP_BTYPE_INT32);
-        write_instr_at_nop(ir, write_pos++, TCCIR_OP_ADD, acc_dest, acc_src, init_imm);
-      }
+      IROperand init_imm = irop_make_imm32(-1, iv->init_val, IROP_BTYPE_INT32);
+      write_instr_at_nop(ir, write_pos++, TCCIR_OP_ADD, dest, dest, init_imm);
     }
   }
+  if (need_exit_jump)
+    loop_write_exit_jump(ir, write_pos, exit_target);
 
   return 1;
 }
@@ -327,25 +316,8 @@ int try_eliminate_loop(TCCIRState *ir, IRLoop *loop)
     if (is_iv_def)
       continue;
 
-    /* Copy-through temp: ASSIGN of an IV vreg immediately before that IV's def. */
-    if (q->op == TCCIR_OP_ASSIGN)
-    {
-      int is_iv_copy = 0;
-      for (int k = 0; k < num_ivs; k++)
-      {
-        if (i == ivs[k].def_idx - 1)
-        {
-          int32_t src1_vr = tcc_ir_op_src1_vreg(ir, q);
-          if (src1_vr == ivs[k].vreg)
-          {
-            is_iv_copy = 1;
-            break;
-          }
-        }
-      }
-      if (is_iv_copy)
-        continue;
-    }
+    if (loop_is_iv_copy(ir, i, ivs, num_ivs))
+      continue;
 
     /* Any other instruction — loop has side effects, can't eliminate */
     LOG_LOOP_OPT("try_eliminate_loop: BLOCKED by instr [%d] op=%d (not IV/NOP/JUMP/CMP)", i, q->op);
@@ -365,96 +337,29 @@ int try_eliminate_loop(TCCIRState *ir, IRLoop *loop)
     }
   }
 
+  if (!loop_updates_one_side(ir, loop, cmp_idx, jmpif_idx, ivs, num_ivs))
+    return 0;
+
+  const int need_exit_jump = !loop_falls_to_exit(ir, loop, exit_target);
+  if (num_ivs + need_exit_jump > loop->end_idx - loop->header_idx + 1)
+    return 0;
+
   LOG_IR_GEN("[LOOP-ELIM] Eliminating loop header=%d trip_count=%d num_ivs=%d", loop->header_idx, trip_count, num_ivs);
 
   for (int i = loop->start_idx; i <= loop->end_idx; i++)
     ir->compact_instructions[i].op = TCCIR_OP_NOP;
 
-  /* Write final value assignments for all IVs used after the loop */
-  int write_pos = loop->start_idx;
+  /* The final values replace the loop.  The inits and whatever stands between
+   * them and the loop stay: other paths leave from there, and read the IV. */
+  int write_pos = loop->header_idx;
   for (int k = 0; k < num_ivs; k++)
   {
-    int iv_final = ivs[k].init_val + trip_count * ivs[k].step;
-
-    int used_after = 0;
-    for (int j = exit_target; j < ir->next_instruction_index; j++)
-    {
-      IRQuadCompact *q = &ir->compact_instructions[j];
-      if (q->op == TCCIR_OP_NOP)
-        continue;
-      if (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == ivs[k].vreg)
-      {
-        used_after = 1;
-        break;
-      }
-      if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == ivs[k].vreg)
-      {
-        used_after = 1;
-        break;
-      }
-    }
-
-    if (used_after && write_pos <= loop->end_idx)
-    {
-      IROperand dest = irop_make_vreg(ivs[k].vreg, IROP_BTYPE_INT32);
-      IROperand val = irop_make_imm32(-1, iv_final, IROP_BTYPE_INT32);
-      write_instr_at_nop(ir, write_pos++, TCCIR_OP_ASSIGN, dest, val, (IROperand){0});
-    }
-
-    /* NOP the initialization too */
-    if (ivs[k].init_idx >= 0)
-    {
-      ir->compact_instructions[ivs[k].init_idx].op = TCCIR_OP_NOP;
-
-      /* Bottom-tested loops: NOP the dead pre-loop guard (trip_count>0) so it doesn't read the NOP'd IV init. */
-      for (int g = ivs[k].init_idx + 1; g < loop->start_idx; g++)
-      {
-        IRQuadCompact *gq = &ir->compact_instructions[g];
-        if (gq->op == TCCIR_OP_CMP)
-        {
-          int32_t gsrc1_vr = tcc_ir_op_src1_vreg(ir, gq);
-          if (gsrc1_vr == ivs[k].vreg && g + 1 < loop->start_idx)
-          {
-            IRQuadCompact *gjq = &ir->compact_instructions[g + 1];
-            if (gjq->op == TCCIR_OP_JUMPIF)
-            {
-              LOG_LOOP_OPT("NOP'ing pre-loop guard CMP@%d + JUMPIF@%d", g, g + 1);
-              gq->op = TCCIR_OP_NOP;
-              gjq->op = TCCIR_OP_NOP;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  /* If fall-through doesn't reach exit_target, restore the exit edge with a JUMP (seed 198468 else-arm wrong-code). */
-  int need_exit_jump = 0;
-  {
-    int n2 = ir->next_instruction_index;
-    int ft = loop->end_idx + 1;
-    while (ft < n2 && ir->compact_instructions[ft].op == TCCIR_OP_NOP)
-      ft++;
-    int et = exit_target;
-    while (et < n2 && ir->compact_instructions[et].op == TCCIR_OP_NOP)
-      et++;
-    if (ft != et)
-      need_exit_jump = 1;
+    IROperand dest = irop_make_vreg(ivs[k].vreg, IROP_BTYPE_INT32);
+    IROperand val = irop_make_imm32(-1, ivs[k].init_val + trip_count * ivs[k].step, IROP_BTYPE_INT32);
+    write_instr_at_nop(ir, write_pos++, TCCIR_OP_ASSIGN, dest, val, (IROperand){0});
   }
   if (need_exit_jump)
-  {
-    for (int i = write_pos; i <= loop->end_idx; i++)
-    {
-      if (ir->compact_instructions[i].op == TCCIR_OP_NOP)
-      {
-        IROperand exit_dest = irop_make_imm32(-1, exit_target, IROP_BTYPE_INT32);
-        write_instr_at_nop(ir, i, TCCIR_OP_JUMP, exit_dest, (IROperand){0}, (IROperand){0});
-        if (exit_target >= 0 && exit_target < ir->next_instruction_index)
-          ir->compact_instructions[exit_target].is_jump_target = 1;
-        break;
-      }
-    }
-  }
+    loop_write_exit_jump(ir, write_pos, exit_target);
 
   return 1;
 }

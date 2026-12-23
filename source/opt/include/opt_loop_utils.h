@@ -125,10 +125,6 @@ void tcc_ir_copy_orig_annotations(struct TCCIRState *ir, int from, int to);
 void write_instr_at_nop(struct TCCIRState *ir, int pos, TccIrOp op,
                         IROperand dest, IROperand src1, IROperand src2);
 
-void write_select_at_nop(struct TCCIRState *ir, int pos, IROperand dest,
-                         IROperand then_val, IROperand else_val,
-                         int cond_tok);
-
 /* Loop transforms */
 int try_eliminate_loop(struct TCCIRState *ir, struct IRLoop *loop);
 int try_eliminate_loop_symbolic(struct TCCIRState *ir, struct IRLoop *loop);

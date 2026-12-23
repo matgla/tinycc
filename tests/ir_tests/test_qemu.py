@@ -3120,6 +3120,14 @@ TEST_FILES = [
     ("bug_licm_preheader_positions.c", 0),
     ("bug_licm_captured_array_slot.c", 0),
     ("bug_licm_asm_goto_edges.c", 0),
+    ("bug_loop_elim_copy_of_iv.c", 0),
+    ("bug_loop_elim_user_branches.c", 0),
+    ("bug_loop_iv_address_taken.c", 0),
+    ("bug_loop_elim_symbolic_guard.c", 0),
+    ("bug_loop_elim_test_between_updates.c", 0),
+    ("bug_loop_exit_forward_branch.c", 0),
+    ("bug_loop_unroll_user_guard.c", 0),
+    ("bug_loop_unroll_final_counter.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

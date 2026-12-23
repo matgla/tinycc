@@ -168,19 +168,3 @@ void tcc_ir_copy_orig_annotations(TCCIRState *ir, int from, int to)
     ir->bfi_params[to] = ir->bfi_params[from];
   }
 }
-
-/* Write a SELECT into a NOP slot; 4 pool entries: dest, then, else, cond at base+3. */
-void write_select_at_nop(TCCIRState *ir, int pos, IROperand dest, IROperand then_val,
-                                IROperand else_val, int cond_tok)
-{
-  IRQuadCompact *q = &ir->compact_instructions[pos];
-  q->op = TCCIR_OP_SELECT;
-  q->orig_index = tcc_ir_fresh_orig_index(ir);
-  q->is_jump_target = 0;
-  IROperand cond_op = irop_make_imm32(-1, cond_tok, IROP_BTYPE_INT32);
-  int base = tcc_ir_pool_add(ir, dest);
-  tcc_ir_pool_add(ir, then_val);
-  tcc_ir_pool_add(ir, else_val);
-  tcc_ir_pool_add(ir, cond_op);
-  q->operand_base = base;
-}

@@ -259,17 +259,14 @@ static int unroll_const_symbol_temp(TCCIRState *ir, IROperand op, IROperand *sym
 }
 
 /* Something between the IV's init and the loop reads the IV -- `int i = 1;
- * int s = i + c; for (; i < 4; i++)` -- other than the pre-loop guard
- * `CMP iv; JUMPIF` that the unroll deletes with it. */
+ * int s = i + c; for (; i < 4; i++)` -- or branches on it: `if (i < k) goto
+ * out;` */
 static int unroll_init_read_before_loop(TCCIRState *ir, const InductionVar *iv, int start)
 {
   for (int k = iv->init_idx + 1; k < start; k++)
   {
     IRQuadCompact *q = &ir->compact_instructions[k];
     if (q->op == TCCIR_OP_NOP)
-      continue;
-    if (q->op == TCCIR_OP_CMP && tcc_ir_op_src1_vreg(ir, q) == iv->vreg && k + 1 < start &&
-        ir->compact_instructions[k + 1].op == TCCIR_OP_JUMPIF)
       continue;
     if ((irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == iv->vreg) ||
         (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == iv->vreg) ||
@@ -543,29 +540,6 @@ int try_unroll_loop_ex(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_id
   if (iv->init_idx >= 0 && !unroll_init_read_before_loop(ir, iv, loop->start_idx))
     ir->compact_instructions[iv->init_idx].op = TCCIR_OP_NOP;
 
-  /* Rotated loops have a dead pre-loop guard CMP+JUMPIF; NOP it since the IV init is now gone. */
-  if (iv->init_idx >= 0)
-  {
-    for (int g = iv->init_idx + 1; g < loop->start_idx; g++)
-    {
-      IRQuadCompact *gq = &ir->compact_instructions[g];
-      if (gq->op == TCCIR_OP_CMP)
-      {
-        int32_t gsrc1_vr = tcc_ir_op_src1_vreg(ir, gq);
-        if (gsrc1_vr == iv->vreg && g + 1 < loop->start_idx)
-        {
-          IRQuadCompact *gjq = &ir->compact_instructions[g + 1];
-          if (gjq->op == TCCIR_OP_JUMPIF)
-          {
-            LOG_LOOP_OPT("NOP'ing pre-loop guard CMP@%d + JUMPIF@%d", g, g + 1);
-            gq->op = TCCIR_OP_NOP;
-            gjq->op = TCCIR_OP_NOP;
-          }
-        }
-      }
-    }
-  }
-
   /* Rename body-local TEMPs per iteration; otherwise reused TEMP positions make global use-count passes bail. */
 #define UNROLL_MAX_RENAME 16
   int rename_old_pos[UNROLL_MAX_RENAME];
@@ -741,48 +715,20 @@ int try_unroll_loop_ex(TCCIRState *ir, IRLoop *loop, IRLoops *loops, int loop_id
   }
 #undef UNROLL_MAX_RENAME
 
-  /* If the IV is used after the loop, materialize its final value. */
+  /* The IV's exit value.  Its readers need not stand behind the loop -- the
+   * next round of an enclosing loop reads it too -- so it is always written;
+   * DCE drops a dead one. */
   {
-    int iv_used_after = 0;
-    for (int i = exit_target; i < ir->next_instruction_index; i++)
-    {
-      IRQuadCompact *q = &ir->compact_instructions[i];
-      if (q->op == TCCIR_OP_NOP)
-        continue;
-      if (irop_config[q->op].has_src1)
-      {
-        int32_t s1_vr = tcc_ir_op_src1_vreg(ir, q);
-        if (s1_vr == iv->vreg)
-        {
-          iv_used_after = 1;
-          break;
-        }
-      }
-      if (irop_config[q->op].has_src2)
-      {
-        int32_t s2_vr = tcc_ir_op_src2_vreg(ir, q);
-        if (s2_vr == iv->vreg)
-        {
-          iv_used_after = 1;
-          break;
-        }
-      }
-    }
+    IROperand iv_dest = irop_make_vreg(iv->vreg, IROP_BTYPE_INT32);
+    IROperand iv_val_op = irop_make_imm32(-1, iv->init_val + trip_count * iv->step, IROP_BTYPE_INT32);
 
-    if (iv_used_after)
+    for (int i = write_pos; i <= loop_end; i++)
     {
-      int iv_final = iv->init_val + trip_count * iv->step;
-      IROperand iv_dest = irop_make_vreg(iv->vreg, IROP_BTYPE_INT32);
-      IROperand iv_val_op = irop_make_imm32(-1, iv_final, IROP_BTYPE_INT32);
-
-      for (int i = write_pos; i <= loop_end; i++)
+      if (ir->compact_instructions[i].op == TCCIR_OP_NOP)
       {
-        if (ir->compact_instructions[i].op == TCCIR_OP_NOP)
-        {
-          write_instr_at_nop(ir, i, TCCIR_OP_ASSIGN, iv_dest, iv_val_op, (IROperand){0});
-          write_pos = i + 1;
-          break;
-        }
+        write_instr_at_nop(ir, i, TCCIR_OP_ASSIGN, iv_dest, iv_val_op, (IROperand){0});
+        write_pos = i + 1;
+        break;
       }
     }
   }
