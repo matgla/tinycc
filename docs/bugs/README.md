@@ -16,13 +16,11 @@ cannot run, e.g. with a computed goto).
 ## Open reports — local review pipeline (2026-12-06)
 
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
-- [tccpp: _Pragma pack push in saved function body underflows file-scope pack pop at -O1/-O2/-Os](tccpp-pragma-pack-push-saved-body-pop-underflow.md) (-O1 up)
 
 - [__builtin_{add,sub,mul}_overflow on 64-bit operands reads an operand after storing through a result pointer that aliases it](ovf-64bit-operand-reread-after-store-through-result.md) (every level)
 - [A full-width bit-field loses VT_BITFIELD under #pragma pack or a packed attribute after }, so it is byte-aligned](full-width-bitfield-ignores-pragma-pack-and-trailing-packed.md) (every level)
 - [#line N "name": escape sequences in the file name are kept, so __FILE__ has doubled backslashes](line-directive-filename-escapes-not-processed.md) (every level (preprocessor))
 - [select pass folds CMP/SELECT when a VAR-held global address's diamond def misses a later control-flow entry](select-diamond-var-addr-reentry-misfold.md) (-O1 up)
-- [sizeof(struct After) wrong at -O1+: #pragma pack state leaks through _Pragma restart in next()](pack-state-leak-through-pragma-restart.md) (-O1 up)
 - [A non-ASCII narrow literal concatenated after a wide one is widened byte by byte](wide-concat-narrow-piece-widened-bytewise.md) (every level)
 - [switch_call_replace gives every replayed store the vreg's value at return, not at the store](switch-ipc-replay-uses-final-vreg-values.md) (-O2 up)
 - [drop-unused-statics drops a static named only in a static inline function's VLA parameter bound (undefined symbol at link)](prune-drops-static-named-only-in-vla-param-bound.md) (-O1 up)
