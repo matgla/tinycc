@@ -562,6 +562,9 @@ redo:
         {
           if (sym->st_value == 0) /* from tcc_add_btstub() */
             continue;
+          /* a branch to a local absolute address goes there: no PLT slot */
+          if (gotplt_entry == AUTO_GOTPLT_ENTRY && ELFW(ST_BIND)(sym->st_info) == STB_LOCAL)
+            continue;
 #ifndef TCC_TARGET_ARM
           if (PTR_SIZE != 8)
             continue;
@@ -1255,6 +1258,9 @@ static void tcc_add_linker_symbols(TCCState *s1)
           goto next_sec;
         p++;
       }
+      /* `.data` gives way to a section of the input named `data` */
+      if (p0 != s->name && have_section(s1, p0))
+        goto next_sec;
       snprintf(buf, sizeof(buf), "__start_%s", p0);
       set_default_linker_sym(s1, buf, s, 0);
       snprintf(buf, sizeof(buf), "__stop_%s", p0);

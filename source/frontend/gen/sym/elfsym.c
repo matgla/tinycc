@@ -367,6 +367,38 @@ ST_FUNC void gfunc_regpair_emit_adapters(TCCState *s1)
   }
 }
 
+/* Record the identifiers of one asm string. */
+static void regpair_note_asm_string(TCCState *s1, const char *str, int n)
+{
+  for (int i = 0; i < n;)
+  {
+    int c = (unsigned char)str[i];
+    if (!(isid(c) || isnum(c) || c == '$'))
+    {
+      i++;
+      continue;
+    }
+    int j = i;
+    while (j < n && (isid((unsigned char)str[j]) || isnum((unsigned char)str[j]) || str[j] == '$'))
+      j++;
+    if (!isnum(c))
+    {
+      int k = 0;
+      while (k < s1->nb_regpair_asm_names &&
+             (strncmp(s1->regpair_asm_names[k], str + i, j - i) || s1->regpair_asm_names[k][j - i]))
+        k++;
+      if (k == s1->nb_regpair_asm_names)
+      {
+        char *name = tcc_malloc(j - i + 1);
+        memcpy(name, str + i, j - i);
+        name[j - i] = 0;
+        dynarray_add(&s1->regpair_asm_names, &s1->nb_regpair_asm_names, name);
+      }
+    }
+    i = j;
+  }
+}
+
 /* Record the names the asm statements of BODY, a function body saved to be
  * generated after the TU is parsed, spell out.  Asm runs only when its body
  * is generated, and a deferred body's runs after functions are decided r0/r1;
@@ -381,10 +413,25 @@ ST_FUNC void gfunc_regpair_note_asm_names(TokenString *body)
   const int *p = tok_str_buf(body), *end = p + body->len;
   int depth = -1; /* inside an asm statement's parentheses: their depth */
   CValue cv;
+  /* adjacent literals are one string: a name can be cut between two */
+  CString run;
+  cstr_new(&run);
   while (p < end)
   {
     int t;
     tok_get(&t, &p, &cv);
+    if (t == TOK_STR && depth > 0)
+    {
+      cstr_cat(&run, cv.str.data, cv.str.size - 1);
+      continue;
+    }
+    if (t == TOK_LINENUM || t == TOK_LINEFEED)
+      continue;
+    if (run.size)
+    {
+      regpair_note_asm_string(s1, run.data, run.size);
+      cstr_reset(&run);
+    }
     if (t == TOK_ASM1 || t == TOK_ASM2 || t == TOK_ASM3)
     {
       if (depth < 0)
@@ -397,38 +444,9 @@ ST_FUNC void gfunc_regpair_note_asm_names(TokenString *body)
       depth++;
     else if (t == ')' && --depth <= 0)
       depth = -1;
-    else if (t == TOK_STR && depth > 0)
-    {
-      const char *str = cv.str.data;
-      for (int i = 0, n = cv.str.size; i < n;)
-      {
-        int c = (unsigned char)str[i];
-        if (!(isid(c) || isnum(c) || c == '$'))
-        {
-          i++;
-          continue;
-        }
-        int j = i;
-        while (j < n && (isid((unsigned char)str[j]) || isnum((unsigned char)str[j]) || str[j] == '$'))
-          j++;
-        if (!isnum(c))
-        {
-          int k = 0;
-          while (k < s1->nb_regpair_asm_names &&
-                 (strncmp(s1->regpair_asm_names[k], str + i, j - i) || s1->regpair_asm_names[k][j - i]))
-            k++;
-          if (k == s1->nb_regpair_asm_names)
-          {
-            char *name = tcc_malloc(j - i + 1);
-            memcpy(name, str + i, j - i);
-            name[j - i] = 0;
-            dynarray_add(&s1->regpair_asm_names, &s1->nb_regpair_asm_names, name);
-          }
-        }
-        i = j;
-      }
-    }
   }
+  regpair_note_asm_string(s1, run.data, run.size);
+  cstr_free(&run);
 }
 
 /* Whether a saved body's asm names FN (gfunc_regpair_note_asm_names). */

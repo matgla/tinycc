@@ -386,6 +386,9 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     if (!(hi & 0x0080))
       addend = -addend;
 
+    /* the load addresses data: not the Thumb bit of a function */
+    if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC)
+      val &= ~1;
     addr &= -4;
     x = (int)val + addend - (int)addr - 4;
     if (x < -0xfff || x > 0xfff)
@@ -422,6 +425,8 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     if (!(hi & 0x0080))
       addend = -addend;
 
+    if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC)
+      val &= ~1;
     addr &= -4;
     x = (int)val + addend - (int)addr - 4;
     if (x < -0x3fc || x > 0x3fc || (x & 3))

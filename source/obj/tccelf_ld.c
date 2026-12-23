@@ -439,6 +439,15 @@ redo:
   case CH_EOF:
     c = LD_TOK_EOF;
     break;
+  case '"':
+  {
+    int n = 0;
+    while ((ch = ld_inp(s1)) != '"' && ch != CH_EOF)
+      if (n < name_size - 1)
+        name[n++] = ch;
+    name[n] = '\0';
+    return LD_TOK_NAME;
+  }
   default:
     c = ch;
     break;
@@ -562,7 +571,19 @@ lib_parse_error:
 
 /* interpret a subset of GNU ldscripts to handle the dummy libc.so
    files */
+static int ld_read_script(TCCState *s1, int fd);
+
+/* A script may name another: the reader's place in this one survives it. */
 ST_FUNC int tcc_load_ldscript(TCCState *s1, int fd)
+{
+  const int outer_fd = s1->fd, outer_cc = s1->cc;
+  const int ret = ld_read_script(s1, fd);
+  s1->fd = outer_fd;
+  s1->cc = outer_cc;
+  return ret;
+}
+
+static int ld_read_script(TCCState *s1, int fd)
 {
   char cmd[64];
   char filename[1024];

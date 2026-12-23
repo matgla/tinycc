@@ -1639,6 +1639,15 @@ static int yasc_alias_type_tok(int v, int k, CType *t)
   return tt;
 }
 
+/* the target of the token alias NAME, else 0 */
+int yasc_alias_target_of(int name)
+{
+  for (int i = 0; i < yasc_nb_tok_aliases; i++)
+    if (yasc_tok_alias_name[i] == name)
+      return yasc_tok_alias_target[i];
+  return 0;
+}
+
 /* T, a name at the start of an expression: its entry when it is a file-scope
    alias read as its target (a local of that name hides it), else -1 */
 int yasc_tok_alias_find(int t)
@@ -5653,6 +5662,15 @@ bad:
    -Wunknown-pragmas would say each - so they go together at the end, once a
    name, under one `#ifdef __TINYC__`; an importer's replay keeps them in
    place (tcc reads that) */
+/* the macro that says module NAME's c_header blocks are in the unit */
+static void yasc_blocks_guard(CString *cs, const char *name)
+{
+  cstr_cat(cs, "YASC_MODULE_", -1);
+  for (; *name; name++)
+    cstr_ccat(cs, *name == '.' ? '_' : toupper((unsigned char)*name));
+  cstr_cat(cs, "_BLOCKS", -1);
+}
+
 static void yasc_header_blocks(CString *cs, const char *text, int len)
 {
   static const char mark[] = "#pragma tcc yasc_constexpr ";
@@ -6818,7 +6836,15 @@ static void yasc_header_write_kind(TCCState *s1, int kind)
         cstr_cat(&blocks, pm->c_header, -1);
     }
     yasc_own_blocks(s1, &blocks, YASC_CH_BEFORE, "\n");
-    yasc_header_blocks(&cs, blocks.data, blocks.size);
+    if (blocks.size)
+    {
+      /* an import pastes the same text into its unit: not again from here */
+      cstr_cat(&cs, "\n#ifndef ", -1);
+      yasc_blocks_guard(&cs, s1->yasc_module);
+      cstr_ccat(&cs, '\n');
+      yasc_header_blocks(&cs, blocks.data, blocks.size);
+      cstr_cat(&cs, "#endif\n", -1);
+    }
     cstr_free(&blocks);
   }
   /* yasc code including the header imports the module instead: the
@@ -7704,6 +7730,24 @@ static char *yasc_cycle_text(const char *name, const char *via)
   return buf;
 }
 
+/* the constexpr names scanned since yasc_cx_pending held FROM of them are M's */
+static __attribute__((noinline)) void yasc_cx_take(YascLoaded *m, int from)
+{
+  const int n = yasc_cx_pending.n - from;
+  if (n)
+  {
+    m->cx = tcc_realloc(m->cx, (m->nb_cx + n) * sizeof(int));
+    memcpy(m->cx + m->nb_cx, yasc_cx_pending.v + from, n * sizeof(int));
+    m->nb_cx += n;
+  }
+  yasc_cx_pending.n = from;
+  if (!from)
+  {
+    tcc_free(yasc_cx_pending.v);
+    yasc_cx_pending.v = NULL;
+  }
+}
+
 /* Load module NAME's interface.  VIA: the module whose interface depends on
    it, "" for `#pragma yasc import` (a module's C header), NULL for the unit's
    own `import`. */
@@ -7738,15 +7782,17 @@ static void yasc_replay_c_header(TCCState *s1, YascLoaded *m)
   file->line_num--;
   tok = saved_tok;
   tokc = saved_tokc;
-  if (yasc_cx_pending.n)
-  {
-    m->cx = tcc_realloc(m->cx, (m->nb_cx + yasc_cx_pending.n) * sizeof(int));
-    memcpy(m->cx + m->nb_cx, yasc_cx_pending.v, yasc_cx_pending.n * sizeof(int));
-    m->nb_cx += yasc_cx_pending.n;
-    tcc_free(yasc_cx_pending.v);
-    yasc_cx_pending.v = NULL;
-    yasc_cx_pending.n = 0;
-  }
+  yasc_cx_take(m, 0);
+}
+
+/* M, loaded quietly, met again through its own C header: the header just gave
+   the c_header text, so only the constexpr names in it are still to be taken */
+static __attribute__((noinline)) void yasc_own_header_read(YascLoaded *m)
+{
+  const int from = yasc_cx_pending.n;
+  m->quiet = 0;
+  yasc_cx_scan(m->c_header);
+  yasc_cx_take(m, from);
 }
 
 /* One import's own memory while it reads its interface (see yasc_hold) */
@@ -7803,7 +7849,9 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   case 'D':
   {
     YascLoaded *m = yasc_loaded_find(name);
-    if (m && m->quiet && !yasc_import_quiet)
+    if (m && m->quiet && via && !via[0])
+      yasc_own_header_read(m);
+    else if (m && m->quiet && !yasc_import_quiet)
       yasc_replay_c_header(s1, m);
     return m;
   }
@@ -7970,7 +8018,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
       cstr_cat(&blocks, block, -1);
       c_header_end = tcc_realloc(c_header_end, (i + 1) * sizeof(int));
       c_header_end[i] = blocks.size;
-      if (yasc_import_quiet)
+      if (yasc_import_quiet && !(via && !via[0]))
       {
         tcc_free(block);
         continue;
@@ -7989,7 +8037,12 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
       tcc_free(block);
     }
     if (opened)
-      cstr_cat(&fr->text, "\n#pragma tcc c_end\n", -1);
+    {
+      /* this module's C header, included later, leaves the blocks out */
+      cstr_cat(&fr->text, "\n#pragma tcc c_end\n#define ", -1);
+      yasc_blocks_guard(&fr->text, name);
+      cstr_ccat(&fr->text, '\n');
+    }
   }
   nb_c_header = n;
   c_header = tcc_mallocz(blocks.size + 1); /* CString data has no NUL of its own */
@@ -8055,7 +8108,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   loaded->nb_pieces_priv = nb_pieces_priv;
   loaded->reexp_only = reexp_only;
   loaded->notice = notice;
-  loaded->quiet = yasc_import_quiet && c_header[0];
+  loaded->quiet = yasc_import_quiet && c_header[0] && !(via && !via[0]);
   loaded->nb_reexp_only = nb_reexp_only;
   loaded->cx = yasc_cx_pending.v;
   loaded->nb_cx = yasc_cx_pending.n;

@@ -128,7 +128,8 @@ int ir_opt_eval_const_u64(TCCIRState *ir, IROperand op, int use_idx, uint64_t *o
   if (tcc_ir_operand_names_volatile_var(ir, op))
     return 0;
 
-  if (ir_opt_vreg_address_taken_between(ir, vr, 0, use_idx))
+  /* anywhere: round a loop, an address taken further down has been used */
+  if (ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index))
     return 0;
 
   /* Multi-def vregs are unsound to trace: a back-edge def the linear scan never sees may be the one reaching use_idx. */
@@ -308,7 +309,8 @@ int ir_opt_eval_const_string(TCCIRState *ir, IROperand op, int use_idx, const ch
   if (tcc_ir_operand_names_volatile_var(ir, op))
     return 0;
 
-  if (ir_opt_vreg_address_taken_between(ir, vr, 0, use_idx))
+  /* anywhere: round a loop, an address taken further down has been used */
+  if (ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index))
     return 0;
 
   if (!tcc_ir_vreg_has_single_def(ir, vr))
@@ -411,4 +413,12 @@ int ir_softfp_cmp3(int is_double, int64_t a0, int64_t a1, int *is_nan)
   float a = ir_bits_to_f(a0), b = ir_bits_to_f(a1);
   *is_nan = (a != a) || (b != b);
   return (a > b) - (a < b);
+}
+
+int ir_opt_symref_word_aligned(const IRPoolSymref *sr)
+{
+  const ElfSym *es = sr->sym ? elfsym(sr->sym) : NULL;
+  if (!es || es->st_shndx == SHN_UNDEF || es->st_shndx >= SHN_LORESERVE || ELFW(ST_BIND)(es->st_info) == STB_WEAK)
+    return 0; /* another definition's alignment is not known */
+  return tcc_state->sections[es->st_shndx]->sh_addralign >= 4 && !((es->st_value + sr->addend) & 3);
 }

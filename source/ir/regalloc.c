@@ -81,7 +81,9 @@ int *ra_build_call_prefix(TCCIRState *ir)
     IRQuadCompact *q = &ir->compact_instructions[i];
     TccIrOp op = q->op;
     int is_call = ((op == TCCIR_OP_FUNCCALLVOID || op == TCCIR_OP_FUNCCALLVAL) && !tcc_ir_call_clobbers_nothing(ir, q)) ||
-                  op == TCCIR_OP_BUILTIN_APPLY || ir_op_is_implicit_call_ra(op);
+                  op == TCCIR_OP_BUILTIN_APPLY || ir_op_is_implicit_call_ra(op) ||
+                  /* a longjmp back here restores only the callee-saved registers */
+                  op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP;
     /* A large BLOCK_COPY lowers to a memcpy() call in the backend, clobbering
      * the caller-saved registers.  The (small) lowering saves/restores
      * everything it touches, so only the memcpy-sized copies count as calls. */
@@ -111,7 +113,7 @@ static int *ra_build_real_call_prefix(TCCIRState *ir)
     IRQuadCompact *q = &ir->compact_instructions[i];
     TccIrOp op = q->op;
     int is_call = ((op == TCCIR_OP_FUNCCALLVOID || op == TCCIR_OP_FUNCCALLVAL) && !tcc_ir_call_clobbers_nothing(ir, q)) ||
-                  op == TCCIR_OP_BUILTIN_APPLY;
+                  op == TCCIR_OP_BUILTIN_APPLY || op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP;
     if (!is_call && op == TCCIR_OP_BLOCK_COPY) {
       int bc_size = (int)tcc_ir_op_src2_imm(ir, q);
       if (bc_size >= TCCIR_BLOCK_COPY_MEMCPY_MIN_BYTES)

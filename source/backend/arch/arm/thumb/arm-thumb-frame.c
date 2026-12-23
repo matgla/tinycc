@@ -318,6 +318,9 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
   /* MOV-coalescing cache is per-function: register live ranges don't
    * cross function boundaries. */
   mov_equiv_reset_all();
+  /* a function that ends in a tail call leaves these filled */
+  imm_cache_reset_all();
+  tcc_gen_machine_strldr_cache_reset();
   pool_flush_it_pending = 0;
   TCCIRState *ir = tcc_state->ir;
 
@@ -677,6 +680,12 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
     } DoubleUnpack;
     DoubleUnpack dbl_unpack[8];
     int dbl_unpack_count = 0;
+    /* float parameters moving to another S register: after every d<n> is read */
+    struct
+    {
+      int dst, src;
+    } vfp_moves[16];
+    int vfp_move_count = 0;
 
     /* Build a bitmask of ALL incoming argument registers (R0-R3) that need
      * to be saved.  When storing a spilled parameter to the stack at a large
@@ -836,7 +845,12 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
         if (is_vfp_reg(incoming_r0))
         {
           if (incoming_r0 != alloc_r0)
-            ot_check(th_vmov_register((uint16_t)vfp_num(alloc_r0), (uint16_t)vfp_num(incoming_r0), 0));
+          {
+            if (vfp_move_count >= (int)(sizeof(vfp_moves) / sizeof(vfp_moves[0])))
+              tcc_ice("too many prolog VFP parameter moves");
+            vfp_moves[vfp_move_count].dst = vfp_num(alloc_r0);
+            vfp_moves[vfp_move_count++].src = vfp_num(incoming_r0);
+          }
         }
         else
         {
@@ -971,6 +985,48 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
     for (int i = 0; i < dbl_unpack_count; ++i)
       ot_check(th_vmov_2gp_dp((uint16_t)dbl_unpack[i].lo, (uint16_t)dbl_unpack[i].hi,
                               (uint16_t)dbl_unpack[i].dreg, 1));
+
+    /* A parallel move: first the ones whose destination no other move reads.
+     * A cycle is broken through r0, saved around it (source -1). */
+    int r0_saved = 0;
+    while (vfp_move_count)
+    {
+      int pick = -1;
+      for (int i = 0; i < vfp_move_count && pick < 0; ++i)
+      {
+        int read = 0;
+        for (int k = 0; k < vfp_move_count; ++k)
+          read |= k != i && vfp_moves[k].src == vfp_moves[i].dst;
+        if (!read)
+          pick = i;
+      }
+      if (pick < 0)
+      {
+        const int blocked = vfp_moves[0].dst;
+        if (r0_saved)
+          tcc_ice("prolog VFP parameter moves: two cycles at once");
+        ot_check(th_push(1 << R0));
+        ot_check(th_vmov_gp_sp(R0, (uint16_t)blocked, 1));
+        r0_saved = 1;
+        for (int k = 0; k < vfp_move_count; ++k)
+          if (vfp_moves[k].src == blocked)
+            vfp_moves[k].src = -1;
+        continue;
+      }
+      if (vfp_moves[pick].src < 0)
+        ot_check(th_vmov_gp_sp(R0, (uint16_t)vfp_moves[pick].dst, 0));
+      else
+        ot_check(th_vmov_register((uint16_t)vfp_moves[pick].dst, (uint16_t)vfp_moves[pick].src, 0));
+      vfp_moves[pick] = vfp_moves[--vfp_move_count];
+      int uses_r0 = 0;
+      for (int k = 0; k < vfp_move_count; ++k)
+        uses_r0 |= vfp_moves[k].src < 0;
+      if (r0_saved && !uses_r0)
+      {
+        ot_check(th_pop(1 << R0));
+        r0_saved = 0;
+      }
+    }
 
     for (int i = 0; i < stack_load_count; ++i)
       prologue_load_stack_param(stack_loads[i].lo, stack_loads[i].hi, stack_loads[i].off);

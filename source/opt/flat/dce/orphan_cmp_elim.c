@@ -85,6 +85,20 @@ static int orphan_cmp_scan(TCCIRState *ir, int from_idx, uint8_t *visited, int *
   return 1;
 }
 
+/* A compare helper's PARAM can be the volatile object itself. */
+static int flag_cmp_param_is_volatile(TCCIRState *ir, int call_idx)
+{
+  int call_id = TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, &ir->compact_instructions[call_idx]));
+  for (int i = call_idx - 1; i >= 0; --i)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_FUNCPARAMVAL && TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, q)) == call_id &&
+        (tcc_ir_instr_access_is_volatile(ir, q) || tcc_ir_operand_names_volatile_var(ir, tcc_ir_op_get_src1(ir, q))))
+      return 1;
+  }
+  return 0;
+}
+
 int tcc_ir_opt_orphan_cmp_elim_ex(TCCIRState *ir, void (*nop)(void *, int), void *opaque)
 {
   int n = ir->next_instruction_index;
@@ -116,7 +130,7 @@ int tcc_ir_opt_orphan_cmp_elim_ex(TCCIRState *ir, void (*nop)(void *, int), void
       continue;
 
     /* Dead flags can still require volatile operand reads. */
-    if (tcc_ir_instr_access_is_volatile(ir, q))
+    if (tcc_ir_instr_access_is_volatile(ir, q) || (is_flag_cmp_call && flag_cmp_param_is_volatile(ir, i)))
       continue;
 
     if (!dirty)

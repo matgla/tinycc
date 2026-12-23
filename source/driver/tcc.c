@@ -735,7 +735,7 @@ redo:
         tcc_init_stamp("write output");
         /* -fstack-usage / -fcallgraph-info: x.su / x.ci beside x.o */
         if (!ret && s->output_type == TCC_OUTPUT_OBJ && (s->stack_usage || s->callgraph_info))
-          tcc_stack_usage_write(s, s->outfile);
+          ret = tcc_stack_usage_write(s, s->outfile);
       }
       if (!ret && s->gen_deps)
         gen_makedeps(s, s->outfile, s->deps_outfile);

@@ -1,0 +1,23 @@
+[BAD_MLA]
+bug_asm_operand_kinds.c:16: error: register expected
+
+[BAD_DSP]
+bug_asm_operand_kinds.c:21: error: register other than sp or pc expected
+
+[BAD_UDF]
+bug_asm_operand_kinds.c:26: error: udf: immediate must be in range 0..65535
+
+[BAD_VMOV64]
+bug_asm_operand_kinds.c:31: error: vmov: suffix '.f64' does not match the registers
+
+[BAD_VMOV32]
+bug_asm_operand_kinds.c:36: error: vmov: suffix '.f32' does not match the registers
+
+[BAD_VMOV16]
+bug_asm_operand_kinds.c:41: error: vmov: unsupported suffix '.f16'
+
+[BAD_VMRS_SP]
+bug_asm_operand_kinds.c:46: error: vmrs: first operand must be APSR_nzcv or a general-purpose register (not sp or pc)
+
+[OK]
+1 0 17

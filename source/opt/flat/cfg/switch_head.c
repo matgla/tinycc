@@ -148,6 +148,7 @@ int tcc_ir_opt_switch_head(TCCIRState *ir)
     sh_count++;
     const int n = ir->next_instruction_index;
     int ld = e - d;
+    tcc_ir_frame_scope_rotate(ir, b, d, e);
     /* Does the dispatch end by falling through to E? */
     int last = e - 1;
     while (last >= d && ir->compact_instructions[last].op == TCCIR_OP_NOP)

@@ -1249,7 +1249,9 @@ int ssa_opt_loop_header_dup(TCCIRState *ir)
 {
   if (!ir || ir->next_instruction_index == 0)
     return 0;
-  if (ir->func_has_label_addr)
+  /* an asm goto's labels are anchored on instructions this rewrites, and its
+   * edges are not among the jump targets the guards are checked against */
+  if (ir->func_has_label_addr || ir->func_has_asm_goto)
     return 0;
   for (int i = 0; i < ir->next_instruction_index; i++)
     if (ir->compact_instructions[i].op == TCCIR_OP_IJUMP)

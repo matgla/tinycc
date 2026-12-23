@@ -990,6 +990,14 @@ static int kb_dest_track_tmp_addr(KBState *st, TCCIRState *ir, int op, int dpos,
       }
     }
   }
+  /* A frame address moved by an amount not followed: whatever gets the result
+   * may write any slot */
+  if ((op == TCCIR_OP_ADD || op == TCCIR_OP_SUB) &&
+      (kb_value_is_stack_addr(ir, s1_raw, st->tmp_kb, st->max_tmp_pos, st->var_addr, st->max_var_pos,
+                              st->current_gen) ||
+       kb_value_is_stack_addr(ir, s2_raw, st->tmp_kb, st->max_tmp_pos, st->var_addr, st->max_var_pos,
+                              st->current_gen)))
+    st->stack_addr_escaped = 1;
   return 0;
 }
 
@@ -1652,6 +1660,9 @@ OPT_GEN_FLAT(kb_barrier, TCCIR_OP_IJUMP)
    * can mutate any local through the static chain: mark the address escaped so
    * the next CALL is treated as fully aliasing. */
   if (op == TCCIR_OP_SET_CHAIN)
+    st->stack_addr_escaped = 1;
+  /* so can an asm: it may keep, or hand back, any address it was given */
+  if (op == TCCIR_OP_INLINE_ASM)
     st->stack_addr_escaped = 1;
   stack_kb_invalidate_all(st->stack_slots, st->n_stack_slots);
   st->stack_dirty_since_split = 1;

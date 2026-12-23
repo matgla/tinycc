@@ -492,6 +492,8 @@ typedef struct NestedEnv
   int nb_idents;
   Sym **static_prev;
   Sym **tag_prev;
+  int *static_scope; /* the parent's sym_scope of each, restored at unlink */
+  int *tag_scope;
 } NestedEnv;
 static NestedEnv *nested_env; /* the body being compiled */
 
@@ -512,9 +514,15 @@ static void nested_env_enter(NestedEnv *e, NestedFunc *nf)
   if (nf->nb_parent_typedefs + nf->nb_parent_enums)
     e->idents = tcc_malloc((size_t)(nf->nb_parent_typedefs + nf->nb_parent_enums) * sizeof(Sym *));
   if (nf->nb_parent_statics)
+  {
     e->static_prev = tcc_malloc((size_t)nf->nb_parent_statics * sizeof(Sym *));
+    e->static_scope = tcc_malloc((size_t)nf->nb_parent_statics * sizeof(int));
+  }
   if (nf->nb_parent_struct_tags)
+  {
     e->tag_prev = tcc_malloc((size_t)nf->nb_parent_struct_tags * sizeof(Sym *));
+    e->tag_scope = tcc_malloc((size_t)nf->nb_parent_struct_tags * sizeof(int));
+  }
 
   /* parent addr-taken labels, so &&label in the body finds them */
   for (int j = 0; j < nf->nb_addr_labels; j++)
@@ -563,6 +571,8 @@ static void nested_env_enter(NestedEnv *e, NestedFunc *nf)
   {
     Sym *ss = nf->parent_static_syms[j];
     e->static_prev[j] = ss->prev_tok;
+    e->static_scope[j] = ss->sym_scope;
+    ss->sym_scope = -1; /* below every scope of the body: it may be shadowed */
     nested_ident_link(ss);
   }
 
@@ -573,6 +583,8 @@ static void nested_env_enter(NestedEnv *e, NestedFunc *nf)
     Sym *tag = nf->parent_struct_tag_syms[j];
     int tv = tag->v & ~SYM_STRUCT;
     e->tag_prev[j] = NULL;
+    e->tag_scope[j] = tag->sym_scope;
+    tag->sym_scope = -1;
     if ((unsigned)(tv - TOK_IDENT) < (unsigned)(tok_ident - TOK_IDENT))
     {
       e->tag_prev[j] = sym_tag_head(tv);
@@ -595,6 +607,7 @@ static void nested_env_unlink(NestedEnv *e)
     int tv = tag->v & ~SYM_STRUCT;
     if ((unsigned)(tv - TOK_IDENT) < (unsigned)(tok_ident - TOK_IDENT) && sym_tag_head(tv) == tag)
       sym_set_tag_head(tv, e->tag_prev[j]);
+    tag->sym_scope = e->tag_scope[j];
   }
   for (int j = nf->nb_parent_statics - 1; j >= 0; j--)
   {
@@ -603,6 +616,7 @@ static void nested_env_unlink(NestedEnv *e)
     if (tsi->sym_identifier == ss)
       tsi->sym_identifier = ss->prev_tok;
     ss->prev_tok = e->static_prev[j];
+    ss->sym_scope = e->static_scope[j];
   }
   for (int j = e->nb_idents - 1; j >= 0; j--)
   {
@@ -633,6 +647,9 @@ static void nested_env_leave(NestedEnv *e)
   tcc_free(e->idents);
   tcc_free(e->static_prev);
   tcc_free(e->tag_prev);
+  tcc_free(e->static_scope);
+  tcc_free(e->tag_scope);
+  e->static_scope = e->tag_scope = NULL;
   e->idents = e->static_prev = e->tag_prev = NULL;
   e->nb_idents = 0;
 }

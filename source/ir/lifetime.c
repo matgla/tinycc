@@ -9684,6 +9684,15 @@ static int ve_fstore(TCCIRState *ir, int i)
   return -1;
 }
 
+/* VR is the result of `c ? a : b` read after the arms' blocks: where it
+   points is not known here */
+static int ve_joined(const VeCtx *c, int32_t vr)
+{
+  int pos = TCCIR_DECODE_VREG_POSITION(vr);
+  return vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP && pos < c->ntemps && c->tmulti[pos] &&
+         c->tgen[pos] != c->gen;
+}
+
 /* the value stored into member entry E at address (db, doff) points into a
    member it names, of the same object (or is null / static) */
 static int ve_field_ok(VeCtx *c, YascFieldBorrows *e, IROperand val, int32_t db, int32_t doff)
@@ -9691,6 +9700,8 @@ static int ve_field_ok(VeCtx *c, YascFieldBorrows *e, IROperand val, int32_t db,
   int32_t vr = irop_is_none(val) ? -1 : irop_get_vreg(val), pos;
   if (irop_is_none(val) || !irop_is_vreg_value(val) || vr < 0)
     return 1; /* a constant: null, or an address of static storage */
+  if (ve_joined(c, vr))
+    return 1;
   pos = TCCIR_DECODE_VREG_POSITION(vr);
   int32_t ab, ao, lb, lo;
   if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
@@ -10323,7 +10334,9 @@ static void ve_block(VeCtx *c, int b)
       /* a load folded into the arithmetic: `s->name + 1` */
       val = lt_ptr_temp(ir, vreg) ? ve_vreg(c, irop_get_vreg(src1)) & VE_SRC : 0;
     else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
-      val = (v1 & VE_SRC ? v1 : (q->op == TCCIR_OP_ADD ? v2 : 0)) & ~VE_DIRECT;
+      /* the difference of two pointers is a length: it points nowhere */
+      val = q->op == TCCIR_OP_SUB && (v2 & VE_SRC) ? 0
+                                                   : (v1 & VE_SRC ? v1 : (q->op == TCCIR_OP_ADD ? v2 : 0)) & ~VE_DIRECT;
     else if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2 && (call = ve_call(c, src2, &call_id, &k)))
     {
       val = c->callarg[call_id];
@@ -10397,7 +10410,8 @@ static void ve_block(VeCtx *c, int b)
       if (s1temp)
         lb = c->tlb[sp], lo = c->tlo[sp] != VE_OFF_ANY && irop_get_tag(src2) == IROP_TAG_IMM32 ? c->tlo[sp] : VE_OFF_ANY;
     }
-    else if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD) && s1 >= 0 && irop_is_vreg_value(src1))
+    else if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD) && s1 >= 0 && irop_is_vreg_value(src1) &&
+             !ve_joined(c, s1))
     {
       /* a copy (a pointer local in its frame slot at -O0 is a load) */
       ve_addr(c, s1, &ab, &ao);
@@ -10522,7 +10536,7 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
     if (!seen && c.nfent < 16)
       c.fent[c.nfent++] = e;
   }
-  c.ret_owned = (func->type.ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR &&
+  c.ret_owned = ((func->type.ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR || type_is_handle(&func->type.ref->type)) &&
                 (type_yasc(&func->type.ref->type) & YASC_OWNED);
   {
     CType *rt = &func->type.ref->type;

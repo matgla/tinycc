@@ -265,7 +265,8 @@ static int ms_feed(MemberScan *m, int t, int *name_now)
          c_api(char *) name`: c_api(T) after a '*' is the C type, always */
       int qualifier = (m->prev == TOK_borrows && m->prev2 != TOK_view && m->prev2 != TOK_owned) ||
                       (m->prev == TOK_takes && m->prev2 != TOK_view) || m->prev == TOK_owned ||
-                      m->prev == TOK_c_api;
+                      m->prev == TOK_c_api || m->prev == TOK_view || m->prev == TOK_maybe ||
+                      m->prev == TOK_maybe_gone || m->prev2 == '@';
       if (!m->no_name && !m->name && !qualifier && m->prev >= TOK_UIDENT && m->prev2 != TOK_STRUCT &&
           m->prev2 != TOK_UNION && m->prev2 != TOK_ENUM && !ms_type_name(m->prev))
       {

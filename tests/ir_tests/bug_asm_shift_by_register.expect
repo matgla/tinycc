@@ -8,7 +8,7 @@ bug_asm_shift_by_register.c:19: error: a shift by a register is only for mov
 bug_asm_shift_by_register.c:24: error: a shift by a register is only for mov
 
 [BAD4]
-bug_asm_shift_by_register.c:30: error: a shift by a register is only for mov
+bug_asm_shift_by_register.c:29: error: a shift by a register is only for mov
 
 [OK]
 ok

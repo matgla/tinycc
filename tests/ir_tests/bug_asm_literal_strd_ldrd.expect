@@ -1,8 +1,8 @@
 [BAD1]
-bug_asm_literal_strd_ldrd.c:15: error: strd has no pc-relative form
+bug_asm_literal_strd_ldrd.c:14: error: strd has no pc-relative form
 
 [BAD2]
-bug_asm_literal_strd_ldrd.c:20: error: second operand must be a register expected
+bug_asm_literal_strd_ldrd.c:19: error: second operand must be a register expected
 
 [BAD3]
 bug_asm_literal_strd_ldrd.c:24: error: a pc-relative load needs a label

@@ -1497,6 +1497,13 @@ ST_FUNC HOT void unary(void)
       vpushi_of_type(&vtop->type, 0);
       gen_op('+');
     }
+    else if (!(vtop->type.t & VT_COMPLEX))
+    {
+      /* no arithmetic (-0.0 stays), but still an unqualified rvalue */
+      if (vtop->r & VT_LVAL)
+        gv(RC_TYPE(vtop->type.t));
+      vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
+    }
     uv_last = UV_VALUE;
     goto postfix;
   case '&':

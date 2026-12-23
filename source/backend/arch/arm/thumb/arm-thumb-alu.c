@@ -2727,7 +2727,7 @@ ST_FUNC void tcc_gen_machine_cmp_eq64_mop(MachineOperand src1, MachineOperand sr
  * Returns 1 if emitted, 0 if the SUBS immediate didn't encode (caller falls back). */
 ST_FUNC int tcc_gen_machine_subs_eq_select_01(MachineOperand src1, MachineOperand src2, MachineOperand dest)
 {
-  if (src2.kind != MACH_OP_IMM)
+  if (src2.kind != MACH_OP_IMM || src2.needs_deref)
     return 0;
   if (src1.kind != MACH_OP_REG || src1.needs_deref || src1.u.reg.r0 < 0)
     return 0;

@@ -484,46 +484,40 @@ long long __ashldi3(long long a, int b)
 float __floatundisf(unsigned long long a)
 {
     DWunion uu; 
-    XFtype r;
+    float r;
 
     uu.ll = a;
-    if (uu.s.high >= 0) {
+    if (uu.s.high >= 0)
         return (float)uu.ll;
-    } else {
-        r = (XFtype)uu.ll;
-        r += 18446744073709551616.0;
-        return (float)r;
-    }
+    /* halved with the lost bit kept sticky, rounded once, and doubled (exact) */
+    r = (float)(long long)((a >> 1) | (a & 1));
+    return r + r;
 }
 
 double __floatundidf(unsigned long long a)
 {
     DWunion uu; 
-    XFtype r;
+    double r;
 
     uu.ll = a;
-    if (uu.s.high >= 0) {
+    if (uu.s.high >= 0)
         return (double)uu.ll;
-    } else {
-        r = (XFtype)uu.ll;
-        r += 18446744073709551616.0;
-        return (double)r;
-    }
+    /* halved with the lost bit kept sticky, rounded once, and doubled (exact) */
+    r = (double)(long long)((a >> 1) | (a & 1));
+    return r + r;
 }
 
 long double __floatundixf(unsigned long long a)
 {
     DWunion uu; 
-    XFtype r;
+    long double r;
 
     uu.ll = a;
-    if (uu.s.high >= 0) {
+    if (uu.s.high >= 0)
         return (long double)uu.ll;
-    } else {
-        r = (XFtype)uu.ll;
-        r += 18446744073709551616.0;
-        return (long double)r;
-    }
+    /* halved with the lost bit kept sticky, rounded once, and doubled (exact) */
+    r = (long double)(long long)((a >> 1) | (a & 1));
+    return r + r;
 }
 
 unsigned long long __fixunssfdi (float a1)

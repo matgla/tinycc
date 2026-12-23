@@ -2131,6 +2131,8 @@ static void asm_parse_directive(TCCState *s1, int global)
     next();
     if (tok == TOK_STR)
       pstrcat(ident, sizeof(ident), tokc.str.data);
+    else if (tok < TOK_IDENT)
+      expect("string or identifier");
     else
       pstrcat(ident, sizeof(ident), get_tok_str(tok, NULL));
     tcc_warning_c(warn_unsupported)("ignoring .ident %s", ident);
@@ -2143,6 +2145,8 @@ static void asm_parse_directive(TCCState *s1, int global)
     /* A symbol not defined yet is valid (GAS creates it); the size is
        ignored either way, so no label lookup is needed here. */
     /* XXX .size name,label2-label1 */
+    if (tok < TOK_IDENT)
+      expect("identifier");
     tcc_warning_c(warn_unsupported)("ignoring .size %s,*", get_tok_str(tok, NULL));
     next();
     skip(',');
@@ -3461,7 +3465,7 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr, int i
            constraint is used. Note that it may come from
            register storage, so we need to convert (reg)
            case */
-        if (!strchr(op->constraint, 'm') &&
+        if (!strpbrk(op->constraint, "mQoV") &&
             (((vtop->r & VT_LVAL) && ((vtop->r & VT_VALMASK) == VT_LLOCAL || (vtop->r & VT_VALMASK) < VT_CONST)) ||
              (vtop->type.t & VT_BITFIELD)))
         {

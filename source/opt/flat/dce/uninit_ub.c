@@ -456,6 +456,10 @@ static int udr_entry_block_reads_uninit(TCCIRState *ir, const uint8_t *addr_take
         q->op == TCCIR_OP_SWITCH_TABLE || q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID ||
         q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
       break;
+    /* and so does whatever does not come back: no read after it is certain */
+    if (q->op == TCCIR_OP_TRAP || q->op == TCCIR_OP_LONGJMP || q->op == TCCIR_OP_NL_LONGJMP ||
+        q->op == TCCIR_OP_BUILTIN_RETURN || q->op == TCCIR_OP_BUILTIN_APPLY)
+      break;
   }
   return 0;
 }

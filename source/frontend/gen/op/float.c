@@ -325,7 +325,7 @@ void gen_opif(int op)
         /* the run-time result of 0.0/0.0 on x87, also of other compilers
            when used to compile the f1 /= f2 below, would be -nan */
         x1.f = f1, x2.f = f2;
-        if (f1 == 0.0)
+        if (f1 == 0.0 || f1 != f1) /* 0 / 0 and NaN / 0 */
           y.u = 0x7fc00000; /* nan */
         else
           y.u = 0x7f800000;                /* infinity */

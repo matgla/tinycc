@@ -37,6 +37,9 @@ static int umaal_value_stable(TCCIRState *ir, IROperand v, int from, int to)
   if (v.is_lval)
     return 0;
   int32_t vr = irop_has_vreg(v) ? irop_get_vreg(v) : -1;
+  /* one whose address is taken is also written through memory */
+  if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP && tcc_ir_vreg_flag_addrtaken_get(ir, vr))
+    return 0;
   for (int k = from + 1; k <= to; k++)
   {
     IRQuadCompact *q = &ir->compact_instructions[k];

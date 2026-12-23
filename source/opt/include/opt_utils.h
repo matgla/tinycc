@@ -24,6 +24,7 @@
 
 struct TCCIRState;
 struct IROperand;
+struct IRPoolSymref;
 
 /* The integer binary constant fold the flat constant passes share
  * (const_prop_tmp, known_bits): op over v1, v2 at the width
@@ -40,6 +41,10 @@ int ir_opt_eval_const_u64(struct TCCIRState *ir, IROperand op, int use_idx,
 
 int ir_opt_eval_const_string(struct TCCIRState *ir, IROperand op, int use_idx,
                              const char **out, int depth);
+
+/* The address SR names is a multiple of 4 wherever the unit is linked, so LDM
+ * may read from it. */
+int ir_opt_symref_word_aligned(const struct IRPoolSymref *sr);
 
 /* *out receives the underlying symref (with resolved addend), to rebuild at a folded offset. */
 int ir_opt_eval_const_string_operand(struct TCCIRState *ir, IROperand op,

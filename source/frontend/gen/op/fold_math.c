@@ -756,3 +756,31 @@ int try_fold_complex_call(const char *func_name, SValue *args, int nb_args)
   vsetc(&result_type, VT_CONST, &result);
   return 1;
 }
+
+/* CALLEE is declared as the library declares the function: NARGS parameters and
+ * a result of basic type BT */
+static int fold_signature_matches(const Sym *callee, int nargs, int bt)
+{
+  Sym *ref = callee->type.ref;
+  const ElfSym *es = callee->c ? elfsym((Sym *)callee) : NULL;
+  int n = 0;
+  if ((callee->type.t & VT_BTYPE) != VT_FUNC || !ref || (ref->type.t & VT_BTYPE) != bt)
+    return 0;
+  if (es && es->st_shndx != SHN_UNDEF)
+    return 0; /* the program's own function */
+  if (ref->f.func_type == FUNC_OLD)
+    return bt == VT_DOUBLE; /* no prototype: the arguments are promoted */
+  for (Sym *a = sym_first(ref); a; a = a->next, n++)
+    if ((a->type.t & VT_BTYPE) != bt)
+      return 0;
+  return n == nargs && ref->f.func_type != FUNC_ELLIPSIS;
+}
+
+int fold_math_callee_ok(const char *func_name, const Sym *callee)
+{
+  for (int i = 0; i < NUM_FOLDABLE_MATH_FUNCS; i++)
+    if (!strcmp(foldable_math_funcs[i].name, func_name))
+      return callee && fold_signature_matches(callee, foldable_math_funcs[i].num_args,
+                                              foldable_math_funcs[i].arg_type == FOLD_TYPE_FLOAT ? VT_FLOAT : VT_DOUBLE);
+  return 0;
+}

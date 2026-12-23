@@ -519,7 +519,8 @@ static int mx_read(TCCIRState *ir, MxState *s, IROperand o, int32_t *out)
     if (irop_get_vreg(o) < 0 || irop_is_llocal(o) ||
         !(tag == IROP_TAG_VREG ? !o.is_lval : tag == IROP_TAG_STACKOFF && o.is_lval))
       return 0;
-    if (mx_escaped(ir, s->esc, irop_get_vreg(o)))
+    if (mx_escaped(ir, s->esc, irop_get_vreg(o)) || tcc_ir_operand_names_volatile_var(ir, o) ||
+        (o.is_lval && tcc_ir_access_is_volatile(ir, o)))
       return 0;
     int i = mx_find(s, irop_get_vreg(o));
     if (i < 0 || !s->known[i])
@@ -593,7 +594,8 @@ static int mx_entry_state(TCCIRState *ir, int start, int end, MxState *s)
         }
         int known = 0;
         int32_t v = 0;
-        if (q->op == TCCIR_OP_ASSIGN && irop_get_btype(d) == IROP_BTYPE_INT32 && !irop_is_llocal(d))
+        if (q->op == TCCIR_OP_ASSIGN && irop_get_btype(d) == IROP_BTYPE_INT32 && !irop_is_llocal(d) &&
+            !tcc_ir_operand_names_volatile_var(ir, d))
         {
           IROperand src = tcc_ir_op_get_src1(ir, q);
           if (irop_is_immediate(src) && irop_get_btype(src) == IROP_BTYPE_INT32)
@@ -1089,6 +1091,8 @@ static int mx_unroll(TCCIRState *ir, int start, int end)
       if (tb->targets[tj] >= start && tb->targets[tj] <= end)
         return 0;
   }
+  if (tcc_ir_hidden_entry(ir, start, end))
+    return 0; /* `goto *p` or an asm goto may enter */
   MxEsc esc;
   mx_collect_escaped(ir, &esc);
   int trips = mx_walk(ir, start, end, 0, &esc, NULL);

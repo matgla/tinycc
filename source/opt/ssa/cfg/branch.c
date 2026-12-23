@@ -176,7 +176,8 @@ uint8_t *ssa_opt_compute_reachable_blocks(IRSSAOptCtx *ctx)
     } else if (q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID ||
                q->op == TCCIR_OP_TRAP) {
       /* No successors. */
-    } else if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE) {
+    } else if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE ||
+               (q->op == TCCIR_OP_INLINE_ASM && tcc_ir_asm_goto_target(ir, q, 0) >= 0)) {
       /* Conservative: keep all CFG successors reachable. */
       for (int si = 0; si < bb->num_succs; si++)
         ir_opt_reach_push(&rl, bb->succs[si]);

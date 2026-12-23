@@ -506,6 +506,21 @@ void tcc_ir_frame_scope_remap(TCCIRState *ir, const int *map, int old_n, int new
   }
 }
 
+/* [d, e) moved down to b, ahead of the code that was at b + 1 .. d - 1. */
+void tcc_ir_frame_scope_rotate(TCCIRState *ir, int b, int d, int e)
+{
+  const int ld = e - d;
+  for (int k = 0; ir && k < ir->frame_obj_count; k++)
+  {
+    int32_t *o = &ir->frame_objs[FRAME_OBJ_WORDS * k];
+    const int end = frame_scope_get(o), start = o[4] - 1;
+    if (end > b + 1 && end <= d)
+      frame_scope_set(o, end + ld);
+    if (start > b && start < d)
+      o[4] += ld;
+  }
+}
+
 /* Instructions lo..hi were duplicated or reordered among themselves (loop
  * unrolling, relayout): a body ending inside may now have code anywhere in
  * that range, so it ends past hi. */
@@ -1215,6 +1230,13 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
     if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF || q->op == TCCIR_OP_SWITCH_TABLE ||
         q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID || q->op == TCCIR_OP_IJUMP)
       leader[i + 1] = 1;
+    else if (q->op == TCCIR_OP_INLINE_ASM)
+      for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+      {
+        if (t < n)
+          leader[t] = 1;
+        leader[i + 1] = 1;
+      }
   }
   for (int i = 0; i < n; i++)
   {
@@ -1239,6 +1261,9 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
     int fall = q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_SWITCH_TABLE && q->op != TCCIR_OP_RETURNVALUE &&
                q->op != TCCIR_OP_RETURNVOID && q->op != TCCIR_OP_IJUMP;
     int extra = q->op == TCCIR_OP_SWITCH_TABLE ? ir->switch_tables[tcc_ir_op_src2_imm(ir, q)].num_entries + 1 : 1;
+    if (q->op == TCCIR_OP_INLINE_ASM)
+      while (tcc_ir_asm_goto_target(ir, q, extra - 1) >= 0)
+        extra++;
     if (nsucc + extra + 1 > scap)
     {
       scap = (nsucc + extra + 1) * 2;
@@ -1258,6 +1283,10 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
         continue;
       }
       int back = pass == 2;
+      if (q->op == TCCIR_OP_INLINE_ASM)
+        for (int k = 0, ti; (ti = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+          if (ti < n && (block_of[ti] <= b) == back)
+            succ[nsucc++] = block_of[ti];
       if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
       {
         int ti = (int)tcc_ir_op_dest_imm(ir, q);
@@ -1931,6 +1960,16 @@ static int frame_word_access(FrameLive *fl, int x, int s, int d, int *seg, int *
   return *width > 0 && *rel >= 0 && *rel + *width <= fl->seg[id].size;
 }
 
+/* The call at X gets object OBJ through an argument, pushed wherever. */
+static int frame_call_gets(FrameLive *fl, int x, int obj, const int *param_call)
+{
+  for (int j = 0; j < x; j++)
+    if (fl->ir->compact_instructions[j].op == TCCIR_OP_FUNCPARAMVAL && param_call[j] == x &&
+        frame_insn_touches(fl, j, obj, -1, param_call))
+      return 1;
+  return 0;
+}
+
 /* Whether S and D may share their bytes with the moves mv[0..nmv) deleted:
  * [lo, hi] is straight-line code (one block, no edge back to itself) where
  * S's lifetime ends and D's begins.  Both are run symbolically, as two objects
@@ -1960,7 +1999,8 @@ static int frame_word_copy_sound(FrameLive *fl, int s, int d, int lo, int hi, co
     IRQuadCompact *q = &ir->compact_instructions[x];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    if (fl->seg[d].escaped && (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID))
+    if ((q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID) &&
+        (fl->seg[d].escaped || frame_call_gets(fl, x, s, param_call) || frame_call_gets(fl, x, d, param_call)))
       ok = 0;
     else if (member[x])
     {
@@ -2708,7 +2748,9 @@ static int frame_lifetimes(FrameLive *fl)
         int c = frame_call_id(ir, enc);
         int idx = TCCIR_DECODE_PARAM_IDX((uint32_t)irop_get_imm64_ex(ir, enc));
         int sret = idx == 0 && c < ir->sret_calls_size && ir->sret_calls[c];
-        if (!fl->seg[t].kind && !sret && !(param_call[i] != i && nocapture[param_call[i]]))
+        /* only a by-value copy is never seen by the callee: `f(g().arr)` passes
+         * the temporary's own address, which may be kept for the full expression */
+        if (fl->seg[t].kind != FRAME_OBJ_ARG_COPY && !sret && !(param_call[i] != i && nocapture[param_call[i]]))
           frame_escape(fl, t);
       }
       break;

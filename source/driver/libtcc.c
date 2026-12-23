@@ -1803,7 +1803,7 @@ static NORETURN void error_longjmp(TCCState *s1, int fatal)
     tcc_recover_jump(s1); /* returns when this error cannot be recovered from */
   if (!s1->fe_speculative)
     tcc_recover_release(s1);
-  while (nb_stk_data)
+  while (nb_stk_data && !s1->fe_speculative)
     tcc_free(*(void **)stk_data[--nb_stk_data]);
   s1->diag_noabort = 0;
   longjmp(s1->error_jmp_buf, 1);
@@ -1822,7 +1822,7 @@ ST_FUNC NORETURN void tcc_compile_stop(TCCState *s1, int failed)
   s1->max_errors_defer = s1->max_errors_hit = 0;
   if (!s1->fe_speculative)
     tcc_recover_release(s1);
-  while (nb_stk_data)
+  while (nb_stk_data && !s1->fe_speculative)
     tcc_free(*(void **)stk_data[--nb_stk_data]);
   s1->diag_noabort = 0;
   longjmp(s1->error_jmp_buf, 1);
@@ -1914,6 +1914,13 @@ static void error1(int mode, const char *tag, const char *fmt, va_list ap)
       mode = ERROR_NOABORT;
   }
 
+  if (f && 0 == line && s1->diag_asm_line)
+  {
+    /* An error ends the statement's assembly: what follows is the parser's. */
+    line = s1->diag_asm_line;
+    if (mode != ERROR_WARN)
+      s1->diag_asm_line = 0;
+  }
   if (f && 0 == line)
     line = f->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr);
   /* the message alone (the JSON / SARIF output takes it without the locus) */
@@ -2758,6 +2765,7 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_typesig_reset();
   tcc_taint_link_free(s1);
   tcc_stack_usage_free(s1);
+  tcc_free(s1->gc_keep);
   /* free target-specific backend state */
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
   arm_deinit(s1);
@@ -3066,7 +3074,7 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
     if (!ret && (s1->stack_usage || s1->callgraph_info) && s1->output_type != TCC_OUTPUT_OBJ &&
         s1->output_type != TCC_OUTPUT_PREPROCESS && !s1->syntax_only &&
         !(flags & (AFF_TYPE_ASM | AFF_TYPE_ASMPP)))
-      tcc_stack_usage_write(s1, tcc_basename(filename));
+      ret = tcc_stack_usage_write(s1, tcc_basename(filename));
   }
   s1->current_filename = NULL;
   return ret;
@@ -3513,6 +3521,13 @@ static int tcc_set_linker(TCCState *s, const char *option)
     }
     else if (p)
     {
+      /* replayed with the next -Wl: the options before it are done */
+      char *data = s->linker_arg.data;
+      if (data && option > data && option < data + s->linker_arg.size)
+      {
+        s->linker_arg.size = strlen(option) + 1;
+        memmove(data, option, s->linker_arg.size);
+      }
       return 0;
     }
     else

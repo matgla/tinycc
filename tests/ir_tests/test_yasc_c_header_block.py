@@ -68,10 +68,13 @@ HEADER = """\
 #define YASC_MODULE_M_H
 #include <stddef.h>
 
+#ifndef YASC_MODULE_M_BLOCKS
+
 #define M_PATH "/etc/fstab"
 #define M_TWICE(x) ((x) * 2)
 #ifdef __x86_64__
 #define M_WIDE 1
+#endif
 #endif
 
 #ifdef __YASC__

@@ -561,7 +561,8 @@ static int ra_split_is_call(TCCIRState *ir, IRQuadCompact *q)
 {
   TccIrOp op = q->op;
   if (((op == TCCIR_OP_FUNCCALLVOID || op == TCCIR_OP_FUNCCALLVAL) && !tcc_ir_call_clobbers_nothing(ir, q)) ||
-      op == TCCIR_OP_BUILTIN_APPLY || ir_op_is_implicit_call_ra(op))
+      op == TCCIR_OP_BUILTIN_APPLY || ir_op_is_implicit_call_ra(op) || op == TCCIR_OP_SETJMP ||
+      op == TCCIR_OP_NL_SETJMP)
     return 1;
   if (op == TCCIR_OP_BLOCK_COPY)
     return (int)tcc_ir_op_src2_imm(ir, q) >= TCCIR_BLOCK_COPY_MEMCPY_MIN_BYTES;

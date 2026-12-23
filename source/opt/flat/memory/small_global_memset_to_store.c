@@ -66,6 +66,14 @@ int tcc_ir_opt_small_global_memset_to_store(TCCIRState *ir)
           IRQuadCompact *sq = &ir->compact_instructions[j];
           if (sq->op == TCCIR_OP_NOP)
             continue;
+          /* a store through it carries it as the destination */
+          if (irop_config[sq->op].has_dest)
+          {
+            IROperand d = tcc_ir_op_get_dest(ir, sq);
+            if (irop_get_vreg(d) == ret_vr &&
+                (d.is_lval || sq->op == TCCIR_OP_STORE_INDEXED || sq->op == TCCIR_OP_STORE_POSTINC))
+              has_reader = 1;
+          }
           if (irop_config[sq->op].has_src1)
           {
             if (tcc_ir_op_src1_has_vreg(ir, sq) && tcc_ir_op_src1_vreg(ir, sq) == ret_vr)

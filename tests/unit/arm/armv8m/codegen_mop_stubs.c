@@ -822,6 +822,16 @@ void tcc_gen_machine_outline_function_end(void)
 {
 }
 
+/* the pool flush before a body with inline asm (ir/codegen.c) */
+void th_literal_pool_generate(void)
+{
+}
+
+void th_literal_pool_reserve_upcoming_bytes(int upcoming_bytes)
+{
+  (void)upcoming_bytes;
+}
+
 void tcc_gen_machine_epilog(int leaffunc)
 {
   cgstub_push("epilog", (TccIrOp)-1, MACH_OP_NONE, -1, MACH_OP_NONE, -1, MACH_OP_NONE, -1, leaffunc, 0);

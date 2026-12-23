@@ -1586,6 +1586,7 @@ void tcc_ir_frame_scope_block(struct TCCIRState *ir, int first_obj, int start, i
 void tcc_ir_frame_scope_insert(struct TCCIRState *ir, int before_idx);
 void tcc_ir_frame_scope_remap(struct TCCIRState *ir, const int *map, int old_n, int new_n);
 void tcc_ir_frame_scope_widen(struct TCCIRState *ir, int lo, int hi);
+void tcc_ir_frame_scope_rotate(struct TCCIRState *ir, int b, int d, int e);
 void tcc_ir_label_note(struct TCCIRState *ir, int jind);
 int tcc_ir_label_insn(struct TCCIRState *ir, int jind);
 void tcc_ir_keep_label_ahead(struct TCCIRState *ir, int pos);

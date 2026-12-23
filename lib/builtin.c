@@ -498,6 +498,8 @@ __attribute__((weak)) double floor(double x)
   /* |x| < 1 */
   if (exp < 0)
   {
+    if ((v.u << 1) == 0)
+      return x; /* a zero is its own floor, with its sign */
     if (sign)
       return -1.0;
     return 0.0;
@@ -534,6 +536,8 @@ __attribute__((weak)) float floorf(float x)
     return x;
   if (exp < 0)
   {
+    if ((v.u << 1) == 0)
+      return x;
     if (sign)
       return -1.0f;
     return 0.0f;

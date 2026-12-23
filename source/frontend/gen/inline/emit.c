@@ -248,6 +248,31 @@ static void erase_text_range(TCCState *s, Section *sec, addr_t start, addr_t siz
   erase_section_range(s, sec, start, size, 4);
 }
 
+static int late_reopt_body_has_static(TokenString *body)
+{
+  const int *p = tok_str_buf(body);
+  while (*p)
+  {
+    int t;
+    CValue cv;
+    tok_get(&t, &p, &cv);
+    if (t == TOK_STATIC)
+      return 1;
+    if (t == TOK_EOF || t == 0)
+      break;
+  }
+  return 0;
+}
+
+static int late_reopt_has_vla_param(Sym *fn)
+{
+  for (Sym *p = sym_first(fn->type.ref); p; p = p->next)
+    for (CType *t = &p->type; (t->t & VT_BTYPE) == VT_PTR; t = &t->ref->type)
+      if (t->t & VT_VLA)
+        return 1;
+  return 0;
+}
+
 /* End-of-TU re-optimization pass.  Functions whose IR contained a
  * would-be fold of a non-const `static` global blocked by the
  * VT_CONSTANT gate at first compile are marked func_late_reopt.  Now
@@ -293,6 +318,10 @@ void gen_late_reopt_functions(TCCState *s)
     /* Must still have saved tokens (the auto-inline post-emit path
      * preserves them when func_late_reopt is set). */
     if (!fn->func_str)
+      continue;
+    /* A replay would allocate the block-scope statics again, and has lost
+     * the bound expressions of VLA parameters. */
+    if (late_reopt_body_has_static(fn->func_str) || late_reopt_has_vla_param(sym))
       continue;
     /* nested functions: token-replay cannot reproduce closure/static-chain
      * semantics.  Skip. */
@@ -467,7 +496,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
       fn = s->inline_fns[i];
       sym = fn->sym;
       if (sym && (sym->type.t & VT_INLINE) && sym->type.ref && sym->type.ref->f.func_alwinl && !sym->a.addrtaken &&
-          !sym->type.ref->f.func_outofline_needed && !sym->type.ref->f.func_ctor && !sym->type.ref->f.func_dtor)
+          !sym->a.used && !sym->type.ref->f.func_outofline_needed && !sym->type.ref->f.func_ctor && !sym->type.ref->f.func_dtor)
         continue;
       if (sym && sym->type.ref && (sym->type.ref->f.func_auto_inline || sym->type.ref->f.func_eval_only_inline) &&
           !sym->type.ref->f.func_deferred_inline)
@@ -502,7 +531,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
       if (owed_only && (!sym || !(sym->type.t & VT_INLINE) || !sym->c || !elfsym(sym) ||
                         elfsym(sym)->st_shndx != SHN_UNDEF))
         continue;
-      if (sym && (sym->c || is_pending_alias_target(sym) || !(sym->type.t & VT_INLINE) ||
+      if (sym && (sym->c || sym->a.used || is_pending_alias_target(sym) || !(sym->type.t & VT_INLINE) ||
                   (sym->type.ref && (sym->type.ref->f.func_ctor || sym->type.ref->f.func_dtor))))
       {
         /* Skip original va_arg_pack functions - only their clones get compiled */
@@ -1111,8 +1140,10 @@ void prune_unused_statics(TCCState *s)
       int t;
       CValue cv;
       tok_get(&t, &p, &cv);
-      if (t >= TOK_IDENT && t - TOK_IDENT < ntok && prev != '.' && prev != TOK_ARROW)
-        for (int j = head[t - TOK_IDENT]; j >= 0; j = next_same[j])
+      /* a yasc alias stands for its target, which the body does not spell */
+      for (int u = t, depth = 0; u >= TOK_IDENT && u - TOK_IDENT < ntok && prev != '.' && prev != TOK_ARROW && depth < 16;
+           u = yasc_nb_tok_aliases ? yasc_alias_target_of(u) : 0, depth++)
+        for (int j = head[u - TOK_IDENT]; j >= 0; j = next_same[j])
           if (!live[j])
             live[j] = 1, work[nw++] = j;
       if (mhead && t >= TOK_IDENT && t - TOK_IDENT < ntok && (prev == '.' || prev == TOK_ARROW))
@@ -1371,6 +1402,10 @@ void gc_unreferenced_statics(TCCState *s)
     if (gc_n_ >= 0 && !live[gc_n_])                                                                                    \
       live[gc_n_] = 1, work[nw++] = gc_n_;                                                                             \
   } while (0)
+  for (int k = 0; k < s->nb_gc_keep; k++)
+    for (int i = 0; i < nn; i++)
+      if (nodes[i].sec == s->gc_keep[k].sec && nodes[i].start < s->gc_keep[k].hi && nodes[i].end > s->gc_keep[k].lo)
+        GC_MARK(i);
   for (int r = 0; r < nr; r++)
   {
     if (rel_from[r] < 0)

@@ -316,7 +316,8 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
       tok_get(&tv2, &tp2, &tcv2);
       if (tv2 == TOK_EOF || tv2 == 0)
         break;
-      if (tv2 == TOK_FLOAT || tv2 == TOK_DOUBLE)
+      if (tv2 == TOK_FLOAT || tv2 == TOK_DOUBLE || tv2 == TOK_FLOAT32 || tv2 == TOK_FLOAT64 || tv2 == TOK_FLOAT32X ||
+          tv2 == TOK_FLOAT16 || tv2 == TOK_FP16 || tv2 == TOK_BF16)
       {
         if (TCC_LOG_INLINE_STRUCT)
           fprintf(stderr, "[inline-eval] FAIL %s: body contains FP type\n",
@@ -415,6 +416,8 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
   tcc_state->error_opaque = NULL;
   saved_fe_speculative = tcc_state->fe_speculative;
   tcc_state->fe_speculative = 1;
+  /* a speculative error keeps the caller's buffers; drop only our own */
+  const int saved_nb_stk_data = nb_stk_data;
   saved_spec_dropped = tcc_state->diag_spec_dropped;
   tcc_state->diag_spec_dropped = 0;
 
@@ -550,6 +553,9 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
         }
         next();
         expr_eq();
+        /* `unsigned char c = 300;` holds 44 */
+        if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM))
+          gen_cast(&type);
         if ((vtop->r & (VT_VALMASK | VT_LVAL)) != VT_CONST || (vtop->r & VT_SYM))
         {
           vtop--;
@@ -631,6 +637,8 @@ cleanup:
   tcc_state->error_func = saved_error_func;
   tcc_state->error_opaque = saved_error_opaque;
   tcc_state->fe_speculative = saved_fe_speculative;
+  while (nb_stk_data > saved_nb_stk_data)
+    tcc_free(*(void **)stk_data[--nb_stk_data]);
   tcc_state->nb_errors = saved_nb_errors;
   /* a warning the speculation could not say, and the call folds: the body
      may never be parsed again -- its check-only parse says it

@@ -2739,8 +2739,14 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
     tcc_ice("inline atomic '%s': bad operands", name);
   const MachineOperand *mops = ThumbMachineOperandSequence_data(&mops_owner);
   MachineCodegenContext mctx = {0};
+  /* No scratch may be the result's register: one saved around the sequence is
+   * restored over the result. */
+  const uint32_t keep = !drop_value && dest_mop.kind == MACH_OP_REG && !dest_mop.needs_deref &&
+                                dest_mop.u.reg.r0 >= 0 && dest_mop.u.reg.r0 <= R12
+                            ? 1u << dest_mop.u.reg.r0
+                            : 0;
   uint32_t used = 0;
-  int ptr = mach_ensure_in_reg(&mctx, &mops[0], used);
+  int ptr = mach_ensure_in_reg(&mctx, &mops[0], used | keep);
   used |= 1u << ptr;
   const int v8 = arm_target_dependent.feat.ldaex;
   if (op == AX_LDA)
@@ -2749,7 +2755,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
     if (layout.locs)
       tcc_free(layout.locs);
     int rt = !drop_value && dest_mop.kind != MACH_OP_NONE ? mach_get_dest_reg(&mctx, &dest_mop, used)
-                                                          : mach_alloc_scratch(&mctx, used);
+                                                          : mach_alloc_scratch(&mctx, used | keep);
     if (v8)
       ot_check(size == 1 ? th_ldab(rt, ptr) : size == 2 ? th_ldah(rt, ptr) : th_lda(rt, ptr));
     else
@@ -2776,7 +2782,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
     if (v <= 255)
       cas_imm = (int)v;
   }
-  int val = cas_imm >= 0 ? -1 : mach_ensure_in_reg(&mctx, &mops[1], used);
+  int val = cas_imm >= 0 ? -1 : mach_ensure_in_reg(&mctx, &mops[1], used | keep);
   if (val >= 0)
     used |= 1u << val;
   if (op == AX_STL)
@@ -2805,7 +2811,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
   int desired = -1;
   if (op == AX_CAS)
   {
-    desired = mach_ensure_in_reg(&mctx, &mops[2], used);
+    desired = mach_ensure_in_reg(&mctx, &mops[2], used | keep);
     used |= 1u << desired;
   }
   if (layout.locs)
@@ -2828,7 +2834,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
     /* The pointer or the desired value is in the result's register, which
      * the call frees: the loop reads it from a scratch copy and loads old
      * into the result's register, so no move follows the loop. */
-    const int copy = mach_alloc_scratch(&mctx, used);
+    const int copy = mach_alloc_scratch(&mctx, used | keep);
     used |= 1u << copy;
     ot_check_mov_reg(copy, rout, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
     if (ptr == rout)
@@ -2840,16 +2846,16 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
   if (rout >= 0 && !(used >> rout & 1))
     old = rout;
   else
-    old = mach_alloc_scratch(&mctx, used);
+    old = mach_alloc_scratch(&mctx, used | keep);
   used |= 1u << old;
-  const int status = mach_alloc_scratch(&mctx, used);
+  const int status = mach_alloc_scratch(&mctx, used | keep);
   used |= 1u << status;
   int value = val;
   const thumb_shift no_shift = {THUMB_SHIFT_NONE, 0, THUMB_SHIFT_IMMEDIATE};
   if (op == AX_CAS && size < 4 && cas_imm < 0)
   {
     /* The expected value compares with what LDREXB/H zero-extends. */
-    value = mach_alloc_scratch(&mctx, used);
+    value = mach_alloc_scratch(&mctx, used | keep);
     used |= 1u << value;
     if (size == 1)
       ot_check(th_uxtb(value, val, no_shift, ENFORCE_ENCODING_NONE));
@@ -2858,7 +2864,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
   }
   else if (op != AX_CAS && op != AX_XCHG)
   {
-    value = mach_alloc_scratch(&mctx, used); /* the new value */
+    value = mach_alloc_scratch(&mctx, used | keep); /* the new value */
     used |= 1u << value;
   }
 
@@ -5943,36 +5949,9 @@ ST_FUNC const char *tcc_get_abi_softcall_name(SValue *src1, SValue *src2, SValue
   }
   break;
   case TCCIR_OP_FCMP:
-  {
-    /* Get comparison operation from src2.c.i (stored during IR generation) */
-    int cmp_op = src2->c.i;
-    int is_float = (src1_size == 4);
-
-    switch (cmp_op)
-    {
-    case TOK_EQ:
-      return is_float ? "__aeabi_fcmpeq" : "__aeabi_dcmpeq";
-    case TOK_NE:
-      /* NE uses cmpeq and inverts the result */
-      return is_float ? "__aeabi_fcmpeq" : "__aeabi_dcmpeq";
-    case TOK_LT:
-    case TOK_ULT:
-      return is_float ? "__aeabi_fcmplt" : "__aeabi_dcmplt";
-    case TOK_LE:
-    case TOK_ULE:
-      return is_float ? "__aeabi_fcmple" : "__aeabi_dcmple";
-    case TOK_GT:
-    case TOK_UGT:
-      return is_float ? "__aeabi_fcmpgt" : "__aeabi_dcmpgt";
-    case TOK_GE:
-    case TOK_UGE:
-      return is_float ? "__aeabi_fcmpge" : "__aeabi_dcmpge";
-    default:
-      /* Fallback to cfcmple/cdcmple which sets flags */
-      return is_float ? "__aeabi_cfcmple" : "__aeabi_cdcmple";
-    }
-  }
-  break;
+    /* The result is read as flags (VT_CMP), so only the flag-setting helpers
+     * serve: __aeabi_fcmp<rel> returns a value in r0. */
+    return src1_size == 4 ? "__aeabi_cfcmple" : "__aeabi_cdcmple";
   case TCCIR_OP_CVT_ITOF:
   {
     /* Integer to float/double conversion.

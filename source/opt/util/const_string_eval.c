@@ -53,7 +53,8 @@ int ir_opt_eval_const_string_operand(TCCIRState *ir, IROperand op, int use_idx, 
   if (vr < 0)
     return 0;
 
-  if (ir_opt_vreg_address_taken_between(ir, vr, 0, use_idx))
+  /* anywhere: round a loop, an address taken further down has been used */
+  if (ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index))
     return 0;
 
   if (!tcc_ir_vreg_has_single_def(ir, vr))
@@ -309,6 +310,7 @@ typedef struct SbCover
   IROperand src;
   int rel;
   int size;
+  uint8_t bytes[SB_TRACK_MAX]; /* what the buffer holds at the use */
 } SbCover;
 
 static void sb_note_cover(SbCover *cover, TCCIRState *ir, int idx, IROperand src, int rel, int size, int backward)
@@ -505,6 +507,8 @@ static int sb_scan_forward(TCCIRState *ir, int base_off, int call_idx, int *out_
 
   if (out_stop_idx)
     *out_stop_idx = i;
+  if (cover)
+    memcpy(cover->bytes, bytes, sizeof bytes);
   return sb_first_nul(bytes, known, out_len);
 }
 
@@ -534,6 +538,18 @@ static int sb_frame_addr_offset(IROperand op, int *out_off)
  * too -- unless our range is the NUL-terminated source of a routine whose
  * destination is not allowed to overlap that source, which is what makes
  * strcpy(other_buffer, ours) harmless. */
+static int sb_returns_into_arg(const char *name)
+{
+  static const char *const names[] = {"strchr", "strrchr", "memchr",  "strstr",  "strpbrk",
+                                      "index",  "rindex",  "memrchr", "strchrnul"};
+  if (name && !strncmp(name, "__tcc_", 6)) /* libtcc1's own copies */
+    name += 6;
+  for (unsigned k = 0; name && k < sizeof names / sizeof names[0]; k++)
+    if (!strcmp(name, names[k]))
+      return 1;
+  return 0;
+}
+
 static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, int span)
 {
   enum { SB_MAX_ARGS = 8 };
@@ -556,7 +572,9 @@ static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, i
 
     if (o >= base_off)
     {
-      if (!ir_opt_callee_arg_is_read_only(name, k))
+      /* strchr and its relatives hand back a pointer into what they read */
+      if (!ir_opt_callee_arg_is_read_only(name, k) ||
+          (ir->compact_instructions[call_idx].op == TCCIR_OP_FUNCCALLVAL && sb_returns_into_arg(name)))
         return 0;
       ours_read_only = 1;
       continue;
@@ -768,6 +786,9 @@ int ir_opt_eval_stack_const_string(TCCIRState *ir, IROperand arg, int use_idx, I
   if (!str || (int)strlen(str) != len)
     return 0;
   if (cover.rel + cover.size < len + 1)
+    return 0;
+  /* a byte stored over the copy leaves the length and changes the string */
+  if (memcmp(cover.bytes, str, (size_t)len + 1) != 0)
     return 0;
 
   *out_sym = cand;

@@ -536,8 +536,10 @@ ST_FUNC void tcc_stack_usage_unit_end(TCCState *s1)
 
 /* Write the unit's records next to OBJECT (its extension replaced by .su /
  * .ci) and forget them. */
-ST_FUNC void tcc_stack_usage_write(TCCState *s1, const char *object)
+ST_FUNC int tcc_stack_usage_write(TCCState *s1, const char *object)
 {
+  const int errors = s1->nb_errors;
+  tcc_enter_state(s1); /* written after the compile: a diagnostic needs it */
   StackUsage *su = s1->su;
   const int n = su ? su->nb_recs : 0;
   if (s1->stack_usage)
@@ -579,4 +581,6 @@ ST_FUNC void tcc_stack_usage_write(TCCState *s1, const char *object)
       fclose(fp);
   }
   tcc_stack_usage_free(s1);
+  tcc_exit_state(s1);
+  return errors != s1->nb_errors ? -1 : 0;
 }

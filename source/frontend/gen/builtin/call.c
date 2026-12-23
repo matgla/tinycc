@@ -2390,7 +2390,8 @@ static void unary_funcall_body(void)
   int nb_real_args = nb_args - nb_implicit_args;
   if (can_try_fold && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED)
   {
-    folded = try_fold_math_call(func_name, saved_args, saved_arg_count);
+    if (fold_math_callee_ok(func_name, call_func_sym))
+      folded = try_fold_math_call(func_name, saved_args, saved_arg_count);
     if (!folded)
       folded = try_fold_complex_call(func_name, saved_args, saved_arg_count);
   }
@@ -2586,7 +2587,10 @@ static void unary_funcall_body(void)
     /* A body parsed for its diagnostics only expands nothing: the call is
      * enough to check, and an expansion could consume a body a live call
      * site still owes. */
-    inline_fn = tcc_state->check_only ? NULL : inline_fn_lookup(tcc_state, call_func_sym);
+    /* An expansion has no closing `}` to give main its `return 0`. */
+    inline_fn = tcc_state->check_only || call_func_sym->v == tok_alloc_const("main")
+                    ? NULL
+                    : inline_fn_lookup(tcc_state, call_func_sym);
     if (inline_fn && inline_fn->func_str)
       inline_scan_body_features(inline_fn->func_str, &has_addr_of_label, &has_inline_asm);
     if (call_func_sym->type.ref && call_func_sym->type.ref->f.func_alwinl &&
@@ -2982,7 +2986,11 @@ static void unary_funcall_body(void)
         int pv = param_sym->v & ~SYM_FIELD;
         if (pv == 0)
           pv = anon_sym++;
-        Sym *psym = sym_push(pv, &param_sym->type, VT_LOCAL | VT_LVAL, loc);
+        /* The prototype's type drops `volatile`; the body's parameter keeps it. */
+        CType bind_type = param_sym->type;
+        if (param_sym->a.param_volatile)
+          bind_type.t |= VT_VOLATILE;
+        Sym *psym = sym_push(pv, &bind_type, VT_LOCAL | VT_LVAL, loc);
         if (self_call_here && self_exp_np < 16 && tcc_state->ir && tcc_state->ir->nb_self_exp < 4)
           tcc_state->ir->self_exp[tcc_state->ir->nb_self_exp].pvr[self_exp_np] = psym->vreg;
         self_exp_np++;
@@ -3043,7 +3051,7 @@ static void unary_funcall_body(void)
         }
         SValue store_dst;
         svalue_init(&store_dst);
-        store_dst.type = param_sym->type;
+        store_dst.type = bind_type;
         store_dst.r = VT_LOCAL | VT_LVAL;
         store_dst.vr = psym->vreg;
         store_dst.c.i = loc;

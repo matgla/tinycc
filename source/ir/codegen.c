@@ -1612,6 +1612,42 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
                       ia->asm_len, ia->must_subst, ia->out_join);
 }
 
+#ifdef TCC_TARGET_ARM_THUMB
+ST_FUNC void th_literal_pool_generate(void);
+ST_FUNC void th_literal_pool_reserve_upcoming_bytes(int upcoming_bytes);
+/* Bytes the asm text can take at most: 4 per statement, or -1 when a directive
+ * or `ldr =` makes that unknowable. */
+static int inline_asm_size_bound(const char *s, int len)
+{
+  int statements = 1, at_start = 1;
+  for (int i = 0; i < len && s[i]; i++)
+  {
+    const char c = s[i];
+    if (c == '\n' || c == ';')
+      statements++, at_start = 1;
+    else if (c == ':' || c == ' ' || c == '\t')
+      at_start |= c == ':';
+    else if ((c == '.' && at_start) || c == '=')
+      return -1;
+    else
+      at_start = 0;
+  }
+  return statements * 4;
+}
+
+static void inline_asm_flush_literals(TCCIRState *ir, IROperand dest_irop)
+{
+  const int id = (int)irop_get_imm64_ex(ir, dest_irop);
+  if (id < 0 || id >= ir->inline_asm_count)
+    return;
+  const int bound = inline_asm_size_bound(ir->inline_asms[id].asm_str, ir->inline_asms[id].asm_len);
+  if (bound < 0)
+    th_literal_pool_generate();
+  else
+    th_literal_pool_reserve_upcoming_bytes(bound);
+}
+#endif
+
 static void tcc_ir_codegen_inline_asm_ir(TCCIRState *ir, IROperand dest_irop)
 {
   if (!ir)
@@ -5662,12 +5698,13 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         if (cg_peep && cq->op == TCCIR_OP_MUL && !a.src1.is_64bit && !a.dest.is_64bit)
         {
           const MachineOperand *imm_op = NULL, *var_op = NULL;
-          if (a.src2.kind == MACH_OP_IMM)
+          /* (an immediate with needs_deref is a read at a constant address) */
+          if (a.src2.kind == MACH_OP_IMM && !a.src2.needs_deref)
           {
             imm_op = &a.src2;
             var_op = &a.src1;
           }
-          else if (a.src1.kind == MACH_OP_IMM)
+          else if (a.src1.kind == MACH_OP_IMM && !a.src1.needs_deref)
           {
             imm_op = &a.src1;
             var_op = &a.src2;
@@ -5701,6 +5738,9 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
                 else if (b.src1.vreg == mul_dest_vreg && b.src1.kind == MACH_OP_REG && !b.src1.needs_deref)
                   add_base = &b.src2;
               }
+              /* `t + t`: the base would be the partial product */
+              if (add_base && add_base->vreg == mul_dest_vreg)
+                add_base = NULL;
 
               /* Only safe when the ADD at next_j is the SOLE consumer of the MUL
                * result: the fused helper leaves mul_dest holding the PARTIAL
@@ -5987,7 +6027,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         if (cbz_enabled && !tcc_gen_machine_outline_suppressing())
         {
           MopArgs cbz_a = DECODE(.dest = 1, .src1 = 1, .src2 = 1);
-          if (cbz_a.src2.kind == MACH_OP_IMM && cbz_a.src2.u.imm.val == 0 && !cbz_a.src1.is_64bit &&
+          if (cbz_a.src2.kind == MACH_OP_IMM && !cbz_a.src2.needs_deref && cbz_a.src2.u.imm.val == 0 && !cbz_a.src1.is_64bit &&
               cbz_a.src1.kind == MACH_OP_REG && !cbz_a.src1.needs_deref && cbz_a.src1.u.reg.r0 >= 0 &&
               cbz_a.src1.u.reg.r0 <= 7)
           {
@@ -6022,7 +6062,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         if (cg_peep && !tcc_gen_machine_outline_suppressing())
         {
           MopArgs cs_a = DECODE(.dest = 1, .src1 = 1, .src2 = 1);
-          if (cs_a.src2.kind == MACH_OP_IMM && cs_a.src1.kind == MACH_OP_REG &&
+          if (cs_a.src2.kind == MACH_OP_IMM && !cs_a.src2.needs_deref && cs_a.src1.kind == MACH_OP_REG &&
               !cs_a.src1.needs_deref && !cs_a.src1.is_64bit &&
               !ir_codegen_op_touches_volatile(ir, cq) && !tcc_ir_access_is_volatile(ir, src1_ir))
           {
@@ -6152,7 +6192,7 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
          * (matches the "else" arm), on NE the IT-MOVNE overwrites with 1. */
         {
           MopArgs subs_a = DECODE(.dest = 1, .src1 = 1, .src2 = 1);
-          if (cg_peep && !subs_a.src1.is_64bit && subs_a.src2.kind == MACH_OP_IMM &&
+          if (cg_peep && !subs_a.src1.is_64bit && subs_a.src2.kind == MACH_OP_IMM && !subs_a.src2.needs_deref &&
               subs_a.src1.kind == MACH_OP_REG && !subs_a.src1.needs_deref) {
             int next_j = i + 1;
             while (next_j < ir->next_instruction_index &&
@@ -7311,10 +7351,18 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       case TCCIR_OP_ASM_OUTPUT:
         break;
       case TCCIR_OP_INLINE_ASM:
+#if defined(CONFIG_TCC_ASM) && defined(TCC_TARGET_ARM_THUMB)
+        /* In both passes: the body is assembled past ot(), which is what
+         * keeps a pending literal pool in reach. */
+        inline_asm_flush_literals(ir, src1_ir);
+#endif
         if (!is_dry_run)
         {
 #ifdef CONFIG_TCC_ASM
+          /* a diagnostic from the text names the statement, not the `}` */
+          tcc_state->diag_asm_line = cq->line_num;
           tcc_ir_codegen_inline_asm_ir(ir, src1_ir);
+          tcc_state->diag_asm_line = 0;
           tcc_ir_spill_cache_clear(&ir->spill_cache);
 #else
           tcc_error("inline asm not supported");

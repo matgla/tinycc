@@ -229,6 +229,8 @@ static int at_operand_maybe_negative(SValue *sv)
 
 /* the operand on vtop, evaluated now: a constant stays a constant, anything
  * else lands in a temp of its own, so the other operand cannot change it */
+int promote_bitfield_expr_type(const CType *ty); /* type/compare.c */
+
 static void at_operand(const char *name)
 {
   int bt = vtop->type.t & VT_BTYPE;
@@ -240,7 +242,11 @@ static void at_operand(const char *name)
   }
   if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST || nocode_wanted)
     return;
+  /* a narrow bit-field promotes to int: known only before it is extracted */
+  const int promoted = (vtop->type.t & VT_BITFIELD) ? promote_bitfield_expr_type(&vtop->type) : 0;
   gv(RC_TYPE(vtop->type.t));
+  if (promoted)
+    vtop->type.t = promoted;
   if (vtop->vr >= 0 && TCCIR_DECODE_VREG_TYPE(vtop->vr) != TCCIR_VREG_TYPE_TEMP)
   {
     SValue src = *vtop, dest;

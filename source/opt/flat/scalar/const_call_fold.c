@@ -150,6 +150,19 @@ int tcc_ir_lookup_const_result(TCCState *s, int func_token, int64_t *value, int 
   return 0;
 }
 
+static int const_call_reads_volatile_param(TCCIRState *ir, int call_idx, int call_id)
+{
+  for (int j = 0; j < call_idx; j++)
+  {
+    const IRQuadCompact *pq = &ir->compact_instructions[j];
+    if (pq->op == TCCIR_OP_FUNCPARAMVAL && TCCIR_DECODE_CALL_ID((int)tcc_ir_op_src2_imm(ir, pq)) == call_id &&
+        (tcc_ir_instr_access_is_volatile(ir, pq) ||
+         tcc_ir_operand_names_volatile_var(ir, tcc_ir_op_get_src1(ir, pq))))
+      return 1;
+  }
+  return 0;
+}
+
 int tcc_ir_opt_const_call_replace(TCCIRState *ir)
 {
   int n = ir->next_instruction_index;
@@ -175,6 +188,9 @@ int tcc_ir_opt_const_call_replace(TCCIRState *ir)
 
     IROperand dest = tcc_ir_op_get_dest(ir, q);
     int call_id = TCCIR_DECODE_CALL_ID((int)tcc_ir_op_src2_imm(ir, q));
+    /* A PARAM may name a volatile object directly: it is the read of it. */
+    if (const_call_reads_volatile_param(ir, i, call_id))
+      continue;
     int32_t dest_vr = irop_get_vreg(dest);
 
     LOG_IR_GEN("OPTIMIZE: IPC replace call to %s with #%lld at i=%d", get_tok_str(callee->v, NULL), (long long)val, i);
@@ -881,6 +897,8 @@ static int switch_insert_before(TCCIRState *ir, int before_idx, const IRQuadComp
   for (int k = ir->next_instruction_index; k > before_idx; k--)
     ir->compact_instructions[k] = ir->compact_instructions[k - 1];
   ir->compact_instructions[before_idx] = *new_q;
+  /* its own: labels anchor on it and side tables are keyed by it */
+  ir->compact_instructions[before_idx].orig_index = tcc_ir_fresh_orig_index(ir);
   ir->next_instruction_index++;
   for (int k = 0; k < ir->next_instruction_index; k++)
   {
@@ -894,6 +912,15 @@ static int switch_insert_before(TCCIRState *ir, int before_idx, const IRQuadComp
         tcc_ir_op_set_dest(ir, q, new_dest);
       }
     }
+  }
+  for (int t = 0; t < ir->num_switch_tables; t++)
+  {
+    TCCIRSwitchTable *table = &ir->switch_tables[t];
+    if (table->default_target >= before_idx)
+      table->default_target++;
+    for (int j = 0; j < table->num_entries; j++)
+      if (table->targets[j] >= before_idx)
+        table->targets[j]++;
   }
   tcc_ir_frame_scope_insert(ir, before_idx);
   return 1;

@@ -1,23 +1,17 @@
-[MRS_MSPX]
-bug_asm_special_register_substring_errors.c:23: error: unknown special register 'mspx'
+[MRS_MSPX]bug_asm_special_register_substring_errors.c:21: error: unknown special register 'mspx'
 bug_asm_special_register_substring_errors.c:72: error: expression expected before ';'
 
-[MRS_FOO_CONTROL_BAR]
-bug_asm_special_register_substring_errors.c:32: error: unknown special register 'foo_control_bar'
+[MRS_FOO_CONTROL_BAR]bug_asm_special_register_substring_errors.c:30: error: unknown special register 'foo_control_bar'
 bug_asm_special_register_substring_errors.c:72: error: expression expected before ';'
 
-[MRS_XPSR_JUNK]
-bug_asm_special_register_substring_errors.c:41: error: unknown special register 'xpsr_junk'
+[MRS_XPSR_JUNK]bug_asm_special_register_substring_errors.c:39: error: unknown special register 'xpsr_junk'
 bug_asm_special_register_substring_errors.c:72: error: expression expected before ';'
 
-[MSR_MSPX]
-bug_asm_special_register_substring_errors.c:48: error: unknown special register 'mspx'
+[MSR_MSPX]bug_asm_special_register_substring_errors.c:47: error: unknown special register 'mspx'
 bug_asm_special_register_substring_errors.c:72: error: expression expected before ';'
 
-[MSR_FOO_CONTROL_BAR]
-bug_asm_special_register_substring_errors.c:55: error: unknown special register 'foo_control_bar'
+[MSR_FOO_CONTROL_BAR]bug_asm_special_register_substring_errors.c:54: error: unknown special register 'foo_control_bar'
 bug_asm_special_register_substring_errors.c:72: error: expression expected before ';'
 
-[MSR_APSR_NZCVQ_JUNK]
-bug_asm_special_register_substring_errors.c:62: error: unknown special register 'apsr_nzcvq_junk'
+[MSR_APSR_NZCVQ_JUNK]bug_asm_special_register_substring_errors.c:61: error: unknown special register 'apsr_nzcvq_junk'
 bug_asm_special_register_substring_errors.c:72: error: expression expected before ';'

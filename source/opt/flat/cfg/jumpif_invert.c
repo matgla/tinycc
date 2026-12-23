@@ -84,7 +84,8 @@ int tcc_ir_opt_jumpif_invert(TCCIRState *ir, int allow_backward)
         if (tbl->targets[j] > i && tbl->targets[j] <= jmp_idx)
           targeted = 1;
     }
-    if (targeted)
+    /* so would a label `goto *p` or `asm goto` may take */
+    if (targeted || tcc_ir_hidden_entry(ir, i + 1, jmp_idx))
       continue;
 
     tcc_ir_op_set_dest(ir, q, tcc_ir_op_get_dest(ir, jq));

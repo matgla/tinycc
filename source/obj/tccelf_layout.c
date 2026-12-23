@@ -954,7 +954,10 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     file_offset += (int)(addr - tmp);
     s->sh_offset = file_offset;
     s->sh_addr = addr;
-    s->sh_size = (s->sh_size + align) & ~align;
+    /* padding in an array of constructors is a NULL one more of them */
+    if (s->sh_type != SHT_INIT_ARRAY && s->sh_type != SHT_FINI_ARRAY && s->sh_type != SHT_PREINIT_ARRAY &&
+        strncmp(s->name, ".init_array.", 12) && strncmp(s->name, ".fini_array.", 12))
+      s->sh_size = (s->sh_size + align) & ~align;
 
     if (f & 1 << 8)
     {

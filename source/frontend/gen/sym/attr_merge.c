@@ -396,7 +396,15 @@ static void patch_type(Sym *sym, CType *type)
          inline, or static inline).  Another rewritten extern-inline is still
          a duplicate definition and must be rejected. */
       if (old_rewritten_extern_inline && !new_rewritten_extern_inline)
+      {
         sym->type.t &= ~(VT_STATIC | VT_INLINE);
+        /* the replaced body is no longer what a call may expand */
+        for (int i = 0; i < tcc_state->nb_inline_fns; i++)
+          if (tcc_state->inline_fns[i]->sym == sym)
+            tcc_state->inline_fns[i]->sym = NULL;
+        sym->type.ref->f.func_auto_inline = 0;
+        sym->type.ref->f.func_eval_only_inline = 0;
+      }
       else
       {
         tcc_note_prev_decl(sym->v);
@@ -774,6 +782,7 @@ static int resolve_alias_symbol(Sym *alias_sym, int target_tok, int report_error
     goto not_found;
 
   put_extern_sym2(alias_sym, esym->st_shndx, esym->st_value, esym->st_size, 1);
+  target_sym->a.addrtaken = 1; /* written by another name: no fold of its value */
   return 1;
 
 not_found:
@@ -806,7 +815,10 @@ void apply_alias_attribute(Sym *alias_sym, int target_tok)
    * yet): canonical_global_sym resolves the token lazily, when the
    * alias is actually used. */
   sym_facts(alias_sym)->alias_target_tok = target_tok;
-  sym_facts(alias_sym)->alias_target = find_global_alias_target_sym(target_tok);
+  Sym *target = find_global_alias_target_sym(target_tok);
+  sym_facts(alias_sym)->alias_target = target;
+  if (target)
+    target->a.addrtaken = 1; /* written by another name: no fold of its value */
   if (!resolve_alias_symbol(alias_sym, target_tok, 0))
     queue_alias_symbol(alias_sym, target_tok);
 }

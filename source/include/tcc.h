@@ -2412,6 +2412,7 @@ struct TCCState
 #define DIAG_SHOW_ON 1
 #define DIAG_SHOW_OFF 2
   unsigned char diag_last_shown; /* the last warning/error was printed: its notes are too */
+  int diag_asm_line;             /* line of the asm statement being assembled in codegen, or 0 */
   unsigned char diag_any_header; /* the next warning is given in a system header too (#warning) */
   unsigned char diag_noabort;    /* a warning made an error does not abort (a checker's report walk) */
   unsigned char diag_flow_only;  /* only diagnostics that carry their line ("%i:", the flow checks):
@@ -2554,6 +2555,14 @@ struct TCCState
                                            TU and inline each static function called from one place there */
   unsigned char opt_drop_unused_statics; /* -fdrop-unused-statics: defer static functions and initialized static
                                             objects to the end of the TU and emit only those something live refers to */
+  /* Data global_base_share addresses as one symbol plus an offset: no
+   * relocation names the neighbours, so it stays whole */
+  struct TCCGcKeep
+  {
+    int sec;
+    addr_t lo, hi;
+  } *gc_keep;
+  int nb_gc_keep;
   unsigned char opt_ipc;              /* interprocedural constant propagation */
   int opt_inline_limit;               /* -finline-limit=N: token-stream word threshold (default 0=use level default) */
   unsigned char opt_inline_limit_user; /* -finline-limit=N given explicitly: -O levels must not override it */
@@ -4703,7 +4712,7 @@ ST_FUNC int tcc_stack_usage_call_sig(TCCState *s1, int call_id);
 ST_FUNC void tcc_stack_usage_function(TCCState *s1, Sym *sym, int line, int end_line, Section *sec, addr_t start,
                                       size_t reloc_mark, int naked);
 ST_FUNC void tcc_stack_usage_unit_end(TCCState *s1);
-ST_FUNC void tcc_stack_usage_write(TCCState *s1, const char *object);
+ST_FUNC int tcc_stack_usage_write(TCCState *s1, const char *object);
 ST_FUNC void tcc_stack_usage_free(TCCState *s1);
 ST_FUNC void tcc_gen_machine_stack_begin(int naked);
 ST_FUNC void tcc_gen_machine_stack_end(TCCStackFrame *f);
