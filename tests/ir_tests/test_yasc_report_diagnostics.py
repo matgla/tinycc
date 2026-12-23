@@ -110,3 +110,35 @@ def test_a_struct_and_a_union_tag_are_two(tmp_path):
     proc = _cc(tmp_path, "import moda *;\nimport modb *;\nvoid test(struct Foo *p) { takes_foo(p); }\n",
                f"-I{tmp_path}")
     assert "redeclaration" not in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("body", [
+    "char *owned make(void);\nbool f(void) { return make(); }\n",
+    "char *owned make(void);\nvoid f(void) { bool b = make(); unused(b); }\n",
+    "char *owned make(void);\nstatic void take(bool b) { unused(b); }\nvoid f(void) { take(make()); }\n",
+])
+def test_an_owned_result_is_not_lost_in_a_bool(tmp_path, body):
+    proc = _cc(tmp_path, body, "-Wlifetime")
+    assert proc.returncode != 0 and "never freed" in proc.stderr, proc.stderr
+
+
+def test_a_whole_reexport_is_not_narrowed_by_a_list(tmp_path):
+    (tmp_path / "mw.yc").write_text("module mw export public { inline int one(void) { return 1; }\n"
+                                    "  inline int two(void) { return 2; } }\n")
+    for order in ("  import mw: one;\n  import mw;\n", "  import mw;\n  import mw: one;\n"):
+        (tmp_path / "uc.yc").write_text(f"module uc export public {{\n{order}}}\n")
+        proc = _cc(tmp_path, "import uc;\nint f(void) { return uc.one() + uc.two(); }\n", f"-I{tmp_path}")
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_an_attribute_before_a_parenthesized_name_keeps_it(tmp_path):
+    proc = _cc(tmp_path, "module p export public {\n  int zzz(void);\n"
+                         "  int (* __attribute__((unused)) cb)(int);\n}\n"
+                         "int zzz(void) { return 1; }\nint (*cb)(int);\n",
+               f"-fmodule-header={tmp_path / 'hdr'}")
+    assert proc.returncode == 0, proc.stderr
+    (tmp_path / "u.yc").write_text("module u export public { import p: cb; }\n")
+    proc = subprocess.run([str(TCC), *INCLUDE_FLAGS, "-c", str(tmp_path / "u.yc"), "-o", str(tmp_path / "u.o"),
+                           f"-fmodule-dir={tmp_path}", f"-fmodule-header={tmp_path / 'hdr'}", f"-I{tmp_path}"],
+                          capture_output=True, text=True)
+    assert "cb" in "".join(h.read_text() for h in (tmp_path / "hdr").rglob("u.h")), proc.stderr

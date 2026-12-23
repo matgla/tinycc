@@ -573,7 +573,7 @@ typedef struct YascDefaults YascDefaults;
 Sym *yasc_default_marker(void);
 void yasc_default_param(YascDefaults **pd, int idx, CType *pt);
 void yasc_default_attach(YascDefaults *d, Sym *fn, int nparams);
-void yasc_default_bind(int v, CType *type, int own_functype);
+void yasc_default_bind(int v, CType *type);
 int yasc_default_have(Sym *fsym, int idx);
 void yasc_default_push(Sym *fsym, int idx, int line);
 void yasc_default_reset(void);
@@ -1128,6 +1128,7 @@ void gen_return_jump(void);
 /* --- expr/yasc_errors.c --- */
 void yasc_errors_reset(void);
 int type_is_errset(CType *type);
+int yasc_errset_combine(CType *dest, CType *a, CType *b);
 const char *yasc_errset_name(CType *type);
 void yasc_error_type(CType *type);
 void yasc_errunion_wrap(CType *type);

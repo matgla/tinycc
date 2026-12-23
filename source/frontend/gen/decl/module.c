@@ -66,6 +66,9 @@ static int nb_yasc_priv_reexports;
    names.  Each entry is "M\0x,y" (the module, then the names comma-joined). */
 static char **yasc_reexp_lists;
 static int nb_yasc_reexp_lists;
+/* the modules re-exported whole */
+static char **yasc_reexp_whole;
+static int nb_yasc_reexp_whole;
 /* the line of each of those imports, for an error the C header finds later */
 static int *yasc_reexp_lines;
 /* The names each C-text piece declares, comma-joined, in step with the
@@ -529,6 +532,23 @@ static void yasc_import_decl(int reexport)
   dynarray_add(&yasc_explicit_imports, &nb_yasc_explicit_imports, tcc_strdup(name));
   if (reexport)
     yasc_module_import_add(name, 1);
+  if (reexport && !only)
+  {
+    int k, n = 0;
+    for (k = 0; k < nb_yasc_reexp_lists; k++)
+      if (strcmp(yasc_reexp_lists[k], name))
+        yasc_reexp_lines[n] = yasc_reexp_lines[k], yasc_reexp_lists[n++] = yasc_reexp_lists[k];
+      else
+        tcc_free(yasc_reexp_lists[k]);
+    nb_yasc_reexp_lists = n;
+    dynarray_add(&yasc_reexp_whole, &nb_yasc_reexp_whole, tcc_strdup(name));
+  }
+  {
+    int k;
+    for (k = 0; k < nb_yasc_reexp_whole; k++)
+      if (!strcmp(yasc_reexp_whole[k], name))
+        reexport = 0; /* the whole of it already: a list adds nothing */
+  }
   if (only && reexport)
   {
     /* re-exported by these names only: "M\0x,y" */
@@ -4370,6 +4390,16 @@ static int yasc_paren_declared(const int *v, int i, int nv)
       if (!--depth)
         break;
     }
+    else if ((t == TOK_ATTRIBUTE1 || t == TOK_ATTRIBUTE2) && i + 1 < nv && v[i + 1] == '(')
+    {
+      /* `(* __attribute__((unused)) cb)`: skipped with its arguments */
+      int d = 0;
+      for (i++; i < nv; i++)
+        if (v[i] == '(')
+          d++;
+        else if (v[i] == ')' && !--d)
+          break;
+    }
     else if (t >= TOK_UIDENT && !yasc_ptr_qual(t))
     {
       /* `@(view, c_api(T))`, `borrows(s)`: the word and what it takes */
@@ -7244,6 +7274,7 @@ static void yasc_module_reset_keep_ns(void)
   yasc_levels_used = yasc_blocks_seen = yasc_pending_level = yasc_check_pub = 0;
   dynarray_reset(&yasc_priv_reexports, &nb_yasc_priv_reexports);
   dynarray_reset(&yasc_reexp_lists, &nb_yasc_reexp_lists);
+  dynarray_reset(&yasc_reexp_whole, &nb_yasc_reexp_whole);
   tcc_free(yasc_reexp_lines);
   yasc_reexp_lines = NULL;
   dynarray_reset(&yasc_piece_names, &nb_yasc_piece_names);

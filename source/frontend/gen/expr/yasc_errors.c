@@ -108,6 +108,21 @@ int type_is_errset(CType *type)
   return IS_ENUM(type->t) && type->ref && (type->ref->yasc & YASC_ERRSET);
 }
 
+static Sym *anyerror(void);
+
+/* the type of `c ? error.A : error.B`: their set, else `error`; 0 when
+   either is no error */
+int yasc_errset_combine(CType *dest, CType *a, CType *b)
+{
+  if (!type_is_errset(a) || !type_is_errset(b))
+    return 0;
+  *dest = *a;
+  dest->t &= ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
+  if (a->ref != b->ref)
+    dest->ref = anyerror();
+  return 1;
+}
+
 static int payload_is_void(CType *eu)
 {
   return (eu->ref->type.t & VT_BTYPE) == VT_VOID;

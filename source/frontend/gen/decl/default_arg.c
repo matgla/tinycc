@@ -177,7 +177,7 @@ static void defaults_trailing(YascDefaults *d)
 /* A declarator named V with TYPE ended (OWN: it built the function type
  * itself).  The defaults written in it go to V; any written elsewhere -- a
  * typedef, a pointer, a parameter of function type -- are an error. */
-void yasc_default_bind(int v, CType *type, int own_functype)
+void yasc_default_bind(int v, CType *type)
 {
   YascDefaults *mine = NULL, *old;
   int i;
@@ -188,7 +188,10 @@ void yasc_default_bind(int v, CType *type, int own_functype)
   for (i = 0; i < nb_pending; i++)
   {
     YascDefaults *p = pending[i];
-    if (own_functype && v && (type->t & VT_BTYPE) == VT_FUNC && !(type->t & VT_TYPEDEF) && p->fn == type->ref)
+    /* the declared name's own list, wherever it stands in the declarator
+       (`int (*f(int a = 1))(int)`): a typedef's own declaration is refused,
+       so no default comes here through one */
+    if (v && (type->t & VT_BTYPE) == VT_FUNC && !(type->t & VT_TYPEDEF) && p->fn == type->ref)
       mine = p;
     else
     {

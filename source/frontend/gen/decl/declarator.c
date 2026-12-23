@@ -191,7 +191,7 @@ static void param_bounds_apply(AttributeDef *ad, Sym *first, ParamBound *pb, int
         break;
     if (!q)
     {
-      if (pb[k].deferred)
+      if (pb[k].deferred && !sym_find(pb[k].bound_tok))
         tcc_error("'%s' undeclared", get_tok_str(pb[k].bound_tok, NULL));
       continue; /* a global or a macro's value: no parameter to check */
     }

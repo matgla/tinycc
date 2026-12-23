@@ -368,15 +368,21 @@ void yasc_slice_member(void)
  * and a store into it (vstore: `=`, `op=`, `++`, `--`) adds the check
  * `i == len && (T)v != 0` -- nothing when v is a zero constant. */
 int yasc_sentinel_live; /* the note is set: vstore looks */
-static struct
+typedef struct
 {
   SValue elem;      /* the element lvalue slice_index gave */
   SValue base, ix;  /* the slice (slice_fix'ed: read again) and the index */
-} sentinel_note;
+} SentinelNote;
+
+/* every [:0] element indexed in the function: the right side of a store may
+   index others before the store is made */
+static SentinelNote *sentinel_notes;
+static int nb_sentinel_notes, sentinel_notes_cap;
 
 void yasc_sentinel_reset(void)
 {
   yasc_sentinel_live = 0;
+  nb_sentinel_notes = 0;
 }
 
 static int same_lvalue(const SValue *a, const SValue *b)
@@ -403,7 +409,11 @@ static void push_nonzero(const CType *et)
 void yasc_sentinel_store(void)
 {
   TCCIRState *ir = tcc_state->ir;
-  if (!same_lvalue(&vtop[-1], &sentinel_note.elem) || nocode_wanted || !ir)
+  SentinelNote *note = NULL;
+  for (int i = nb_sentinel_notes; i-- > 0 && !note;)
+    if (same_lvalue(&vtop[-1], &sentinel_notes[i].elem))
+      note = &sentinel_notes[i];
+  if (!note || nocode_wanted || !ir)
     return;
   CType et = vtop[-1].type;
   et.t &= ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
@@ -418,8 +428,8 @@ void yasc_sentinel_store(void)
   }
   else
     gv(RC_TYPE(vtop->type.t)); /* read once: a condition, a call */
-  vpushv(&sentinel_note.ix);
-  push_len(&sentinel_note.base);
+  vpushv(&note->ix);
+  push_len(&note->base);
   gen_op(TOK_EQ);
   if (SV_IS_CONST(vtop))
   {
@@ -472,9 +482,15 @@ static void slice_index(void)
   indir();
   if (sentinel && !(slice_elem(&st)->t & VT_CONSTANT))
   {
-    sentinel_note.elem = *vtop;
-    sentinel_note.base = base;
-    sentinel_note.ix = ix;
+    if (nb_sentinel_notes == sentinel_notes_cap)
+    {
+      sentinel_notes_cap = sentinel_notes_cap ? 2 * sentinel_notes_cap : 8;
+      sentinel_notes = tcc_realloc(sentinel_notes, sentinel_notes_cap * sizeof *sentinel_notes);
+    }
+    sentinel_notes[nb_sentinel_notes].elem = *vtop;
+    sentinel_notes[nb_sentinel_notes].base = base;
+    sentinel_notes[nb_sentinel_notes].ix = ix;
+    nb_sentinel_notes++;
     yasc_sentinel_live = 1;
   }
 }

@@ -447,6 +447,14 @@ static void yasc_verify_assign(CType *dt)
     yasc_verify_move(dq, sq);
     return;
   }
+  if ((vtop->type.t & VT_BTYPE) == VT_PTR && is_integer_btype(dt->t & VT_BTYPE) && !MAYBE_ERRUNION(dt) &&
+      !(vtop->r & VT_LVAL))
+  {
+    /* `return make();` of a _Bool: the pointer is gone, and C has no word */
+    const int q = type_yasc(&vtop->type);
+    if ((q & YASC_FRESH) && !(q & YASC_UNCHECKED))
+      tcc_yasc_rule("an owned result is stored in a type that owns nothing: it is never freed");
+  }
   if ((dt->t & VT_BTYPE) != VT_PTR || (vtop->type.t & VT_BTYPE) != VT_PTR)
     return;
   /* an owned pointer handed to a regular-C parameter: borrow(p) or move(p) */

@@ -2677,7 +2677,7 @@ int decl(int l)
       /* this declarator built the function type itself, not a typedef or typeof */
       const int own_functype = (type.t & VT_BTYPE) == VT_FUNC && type.ref && type.ref == declarator_last_functype;
       /* yasc default arguments go to the function's name (default_arg.c) */
-      yasc_default_bind(v, &type, own_functype);
+      yasc_default_bind(v, &type);
       if (!(type.t & VT_TYPEDEF) && (type.t & VT_BTYPE) != VT_FUNC)
         yasc_src_object_check(&type, "an object");
       /* #pragma GCC visibility covers every declaration it encloses, extern

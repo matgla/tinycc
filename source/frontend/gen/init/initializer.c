@@ -480,6 +480,7 @@ void init_putz(init_params *p, unsigned long c, int size)
     zero.vr = -1;
     zero.c.i = 0;
 
+    const int clear_from = tcc_state->ir->next_instruction_index;
     for (int off = 0; off < size; off++)
     {
       SValue d;
@@ -490,6 +491,8 @@ void init_putz(init_params *p, unsigned long c, int size)
       d.c.i = c + off;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &zero, NULL, &d);
     }
+    if (tcc_state->yasc && tcc_state->ir->lt_on) /* as above */
+      tcc_ir_lt_note_init_store(tcc_state->ir, clear_from, tcc_state->ir->next_instruction_index, -1);
   }
   else
   {

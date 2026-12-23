@@ -760,6 +760,8 @@ int combine_types(CType *dest, SValue *op1, SValue *op2, int op)
 
   type1 = &op1->type, type2 = &op2->type;
   t1 = type1->t, t2 = type2->t;
+  if (op == '?' && IS_ENUM(t1) && IS_ENUM(t2) && yasc_errset_combine(dest, type1, type2))
+    return ret;
 
   if (t1 & VT_BITFIELD)
     t1 = promote_bitfield_expr_type(type1);
