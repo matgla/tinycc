@@ -665,7 +665,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [-Wtainted-format misses a pointer local filled through its own address (char **q = &p; *q = getenv(..))](taint-addr-of-pointer-local.md) (false negative)
 - [-Wtainted-format: struct returned by value loses taint at -O0 but not at -O1 (sret pointer lives in a frame slot)](taint-sret-copy-o0.md) (differs by -O)
 - [x86 vectorizer: bottom-tested loop (do-while) skips its mandatory first iteration when the bound is <= the start](vectorize-dowhile-skips-first-iteration.md) (x86_64 -O2, plain C)
-- [Floating truth test treats -0.0 as true (`if (x)`, `x ? :`, `x && y`, `while (x)`) on ARM and x86_64, at every -O level](float-truth-test-negative-zero.md) (every level, plain C, ARM and x86_64)
 - [ssa_opt_run_gens calls only the first generator of each opcode: `arm_mul_to_shl` and `arm_mla_accum_add_imm` never run](ssa-run-gens-second-generator-per-opcode-never-runs.md) (missed optimisation)
 - [`_Thread_local` / `thread_local` is not implemented](thread-local-not-implemented.md) (rejects correct code)
 - [yasc: a member's non-null fact is lost when the callee that re-checks it is inlined](yasc-null-fact-lost-after-inlined-null-check.md) (false positive)

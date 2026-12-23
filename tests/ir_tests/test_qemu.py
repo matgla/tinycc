@@ -238,6 +238,8 @@ TEST_FILES = [
     ("bug_weak_address_cast_to_bool.c", 0),
     # A second push_macro of an unchanged definition saved no new level.
     ("bug_push_macro_same_definition_twice.c", 0),
+    # A floating `if (x)` tested the raw bits: -0.0 was true.
+    ("bug_float_truth_test_negative_zero.c", 0),
     # A char/short/_Bool call was typed int (sizeof, _Generic, typeof).
     ("bug_call_narrow_return_type.c", 0),
     # The STORE-source ADD fusion lost the dereference's signedness.
