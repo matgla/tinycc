@@ -347,6 +347,7 @@ static void check_fallthrough(int ft_entry, int line)
  * if arm's (tcc lets it stand there: `else` follows) and an inner block's end
  * are taken as they are. */
 static int compound_depth; /* compound statements open */
+static int block_do_brace; /* the '{' about to open is a do statement's body */
 
 static void check_fallthrough_placement(int line)
 {
@@ -949,6 +950,9 @@ again:
       tcc_debug_stabn(tcc_state, N_LBRAC, ind - func_ind);
     new_scope(&o);
     o.kind = flags & STMT_EXPR ? SCOPE_STMT_EXPR : SCOPE_BRACE;
+    if (block_do_brace)
+      o.kind |= SCOPE_DO;
+    block_do_brace = 0;
     compound_depth++;
 
     /* handle local labels declarations */
@@ -1225,6 +1229,7 @@ again:
         tcc_diag_first(tcc_state, file->line_num, DIAG_KEY_EMPTY_BODY))
       tcc_warning_c(warn_empty_body)("%i:suggest braces around empty body in 'do' statement", file->line_num);
     stmt_ft = FT_FALLS;
+    block_do_brace = tok == '{';
     lblock(&a, &b);
     /* continue jumps land at the condition check of the do/while */
     tcc_ir_backpatch_to_here(tcc_state->ir, b);

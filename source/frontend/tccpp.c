@@ -3705,6 +3705,8 @@ static int inc_dir_may_hold(TCCState *s1, const char *dir, const char *name)
 #define inc_dir_may_hold(s1, dir, name) 1
 #endif
 
+static void pp_next_nosubst(void);
+
 /* The header name of #include, #embed, __has_include or __has_embed: "name",
  * <name>, or tokens that expand to one.  Returns the opening delimiter, with
  * tok the token after the name. */
@@ -3713,7 +3715,8 @@ static int pp_header_name(char *name, int size, const char *directive)
   int c, i;
   char *p;
 
-  c = skip_spaces();
+  /* from a macro's expansion the name is not in the file: the computed form */
+  c = macro_ptr ? 0 : skip_spaces();
   if (c == '<' || c == '\"')
   {
     cstr_reset(&tokcstr);
@@ -3971,19 +3974,19 @@ static void embed_params(TCCState *s1, EmbedParams *ep, int end)
     if (tok < TOK_IDENT)
       tcc_error("#embed parameter expected, got '%s'", get_tok_str(tok, &tokc));
     pstrcpy(name, sizeof name, get_tok_str(tok, NULL));
-    next_nomacro();
+    pp_next_nosubst();
     if (tok == ':')
     {
       /* vendor::name: none is supported */
-      next_nomacro();
+      pp_next_nosubst();
       if (tok != ':')
         expect("'::' in #embed parameter");
-      next_nomacro();
+      pp_next_nosubst();
       if (tok < TOK_IDENT)
         expect("#embed parameter name");
       pstrcat(name, sizeof name, "::");
       pstrcat(name, sizeof name, get_tok_str(tok, NULL));
-      next_nomacro();
+      pp_next_nosubst();
       vendor = 1;
     }
     slot = vendor ? NULL : embed_param_slot(ep, name, &is_limit);
@@ -4004,7 +4007,7 @@ static void embed_params(TCCState *s1, EmbedParams *ep, int end)
       ep->limit = expr_preprocess(s1, 1);
       if (ep->limit < 0)
         tcc_error("negative #embed limit");
-      next_nomacro();
+      pp_next_nosubst();
       continue;
     }
     /* a balanced token sequence, kept for prefix / suffix / if_empty */
@@ -4028,7 +4031,7 @@ static void embed_params(TCCState *s1, EmbedParams *ep, int end)
         tok_str_free(*slot);
       *slot = str;
     }
-    next_nomacro();
+    pp_next_nosubst();
   }
 }
 

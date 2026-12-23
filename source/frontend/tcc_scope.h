@@ -48,6 +48,7 @@ struct scope
 #define SCOPE_STMT_EXPR 2 /* a statement expression's braces */
 #define SCOPE_FOR 4       /* a for statement */
 #define SCOPE_FOR_BODY 8  /* ... past its ')' */
+#define SCOPE_DO 16       /* the braces of a do statement's body: `while (...) ;` follows */
 
 extern struct scope *cur_scope, *loop_scope, *root_scope;
 

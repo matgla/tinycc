@@ -207,6 +207,9 @@ static void recover_restore(TCCRecover *r)
   TCCState *s1 = tcc_state;
   vtop = r->vtop;
   nocode_wanted = r->nocode_wanted;
+  /* a replay's blocks the error left open (recover_resume sets the body's own) */
+  if (r->body == RECOVER_INLINE || r->body == RECOVER_FUNC)
+    local_scope = r->local_scope;
   unevaluated_operand = r->unevaluated_operand;
   global_expr = r->global_expr;
   func_param_decl_depth = r->func_param_decl_depth;
@@ -244,8 +247,15 @@ static void recover_restore(TCCRecover *r)
   s1->inline_return_vr = r->inline_return_vr;
   s1->inline_return_redirected = r->inline_return_redirected;
   s1->inline_return_copied = r->inline_return_copied;
-  memcpy(s1->pack_stack, r->pack, sizeof r->pack);
-  s1->pack_stack_ptr = s1->pack_stack + r->pack_depth;
+  /* the pack stack is preprocessor state: the directives a parse reads are
+     not undone by the error that skips tokens after them.  A replay
+     (RECOVER_INLINE / RECOVER_FUNC) reads none and puts back the state its
+     caller entered it with. */
+  if (r->body == RECOVER_INLINE || r->body == RECOVER_FUNC)
+  {
+    memcpy(s1->pack_stack, r->pack, sizeof r->pack);
+    s1->pack_stack_ptr = s1->pack_stack + r->pack_depth;
+  }
   decl_list_unwind(r->decl_list);
   recover_decl_resume.on = 0;
   pp_pragma_capture = r->pp_capture;
@@ -1173,13 +1183,24 @@ static void recover_resume(TCCRecover *r)
     if (n == 1)
       break; /* the body's own '}': block(0) leaves it to its caller */
     next();
+    int was_do = r->lev[n - 1].kind & SCOPE_DO;
     recover_close_level(&r->lev[--n]);
     r->keep = n;
     cur_scope = &sc[n - 1];
     local_scope = sc[n - 1].level;
     if (r->in_loop)
       loop_scope = cur_scope;
-    if (tok == TOK_ELSE)
+    if (was_do)
+    {
+      /* the `while (cond) ;` that ends the do statement */
+      skip(TOK_WHILE);
+      skip('(');
+      gexpr();
+      vpop();
+      skip(')');
+      skip(';');
+    }
+    else if (tok == TOK_ELSE)
     {
       /* the if the closed block belonged to has an else */
       next();
