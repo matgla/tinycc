@@ -1598,12 +1598,20 @@ ST_FUNC void subst_asm_operand(CString *add_str,
             cstr_ccat(add_str, '$');
         if (r & VT_SYM) {
             const char *name = get_tok_str(sv->sym->v, NULL);
-            if (sv->sym->v >= SYM_FIRST_ANOM) {
+            char priv[64];
+            if (sv->sym->sym_scope && sv->sym->v < SYM_FIRST_ANOM) {
+                /* block-scope static: bind privately so the assembler does not
+                   resolve it to a file-scope symbol with the same name */
+                static unsigned priv_id;
+                snprintf(priv, sizeof priv, ".Ltcc_asm_%u", ++priv_id);
+                name = priv;
+                get_asm_sym(tok_alloc_const(name), sv->sym);
+            } else if (sv->sym->v >= SYM_FIRST_ANOM) {
                 /* anonymous symbols ("L.42") are not in the C symbol table
                    when the assembler looks the name up: enter them now */
                 get_asm_sym(tok_alloc_const(name), sv->sym);
             }
-            if (tcc_state->leading_underscore)
+            if (tcc_state->leading_underscore && !(sv->sym->sym_scope && sv->sym->v < SYM_FIRST_ANOM))
               cstr_ccat(add_str, '_');
             cstr_cat(add_str, name, -1);
             if ((uint32_t)sv->c.i == 0)

@@ -130,8 +130,15 @@ struct ubsan_out
 
 static void ub_str(struct ubsan_out *o, const char *s)
 {
-  while (*s && o->n < sizeof o->buf - 1)
+  while (*s)
+  {
+    if (o->n >= sizeof o->buf - 1)
+    {
+      write(2, o->buf, o->n);
+      o->n = 0;
+    }
     o->buf[o->n++] = *s++;
+  }
 }
 
 static void ub_udec(struct ubsan_out *o, uint64_t v)

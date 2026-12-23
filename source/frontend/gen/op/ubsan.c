@@ -1234,7 +1234,8 @@ static void ubsan_param_subscript(SValue *base, SValue *ix, int addr_ok)
   /* the innermost: an inlined body's parameters are pushed after its
      caller's (the same function's, when it inlines into itself) */
   for (i = ubsan_nparam_bounds - 1; i >= 0 && !pb; i--)
-    if (ubsan_param_bounds[i].ref == base->type.ref)
+    if (ubsan_param_bounds[i].ref == base->type.ref &&
+        (base->vr < 0 || ubsan_param_bounds[i].param_vr < 0 || ubsan_param_bounds[i].param_vr == base->vr))
       pb = &ubsan_param_bounds[i];
   if (!pb)
     return;

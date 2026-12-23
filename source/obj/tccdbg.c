@@ -1466,9 +1466,23 @@ ST_FUNC void tcc_eh_frame_hdr(TCCState *s1, int final)
       else
         goto next;
     }
-    count++;
     fde_offset = eh_frame_section->sh_addr + (fde - eh_frame_section->data) - eh_frame_hdr_section->sh_addr;
     pc_offset = dwarf_read_4(rd, end) + fde_offset + 8;
+    /* Keep only the first FDE for a given PC start (e.g. crt1.o's _start
+       instead of a duplicate emitted later by x86_64_fdes). */
+    {
+      int dup = 0;
+      const struct eh_search_table *tab = (const struct eh_search_table *)(eh_frame_hdr_section->data + tab_offset);
+      for (int j = 0; j < count; j++)
+        if (tab[j].pc_offset == pc_offset)
+        {
+          dup = 1;
+          break;
+        }
+      if (dup)
+        goto next;
+    }
+    count++;
     dwarf_data4(eh_frame_hdr_section, pc_offset);
     dwarf_data4(eh_frame_hdr_section, fde_offset);
   next:
