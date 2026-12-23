@@ -113,7 +113,7 @@ def test_header_imports_for_yasc_and_declares_for_c(tmp_path):
     _lib(tmp_path)
     text = (tmp_path / "inc" / "lib.h").read_text()
     # the parts (lib.x) are in the umbrella's header itself: no header of theirs
-    assert ("#define LIB_MAX 42\n\n#ifdef __YASC__\n#pragma yasc import lib\n#else\n"
+    assert ("#define LIB_MAX 42\n#endif\n\n#ifdef __YASC__\n#pragma yasc import lib\n#else\n"
             "char * lib_alloc(int n);\nvoid lib_free(char * p);\nint lib_tmp(int x);\nint lib_own(void);\n"
             "#endif\n") in text
     assert "#include <lib/" not in text

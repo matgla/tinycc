@@ -612,6 +612,13 @@ static struct
   int nb, names[4];
 } *struct_params;
 static int nb_struct_params;
+/* functions (by name: a parked prototype's type Sym is made again when it
+   is named) whose result is a borrowing struct: what it borrows */
+static struct
+{
+  int name, code;
+} *result_binds;
+static int nb_result_binds;
 /* the struct, union and enum bodies being parsed (error recovery: a ';' in
    one ends a member, not the declaration) */
 int struct_body_depth;
@@ -686,6 +693,15 @@ int yasc_nreg;
 
 ST_FUNC void yasc_tagged_free(void)
 {
+  tcc_free(struct_params); /* keyed by tag Syms, result_binds by token */
+  struct_params = NULL;
+  nb_struct_params = 0;
+  tcc_free(field_borrows);
+  field_borrows = NULL;
+  nb_field_borrows = 0;
+  tcc_free(result_binds);
+  result_binds = NULL;
+  nb_result_binds = 0;
   tcc_free(yasc_regs);
   yasc_regs = NULL;
   yasc_nreg = 0;
@@ -877,14 +893,6 @@ static void yasc_tagged_resolve(Sym *s)
     }
   }
 }
-
-/* functions (by name: a parked prototype's type Sym is made again when it
-   is named) whose result is a borrowing struct: what it borrows */
-static struct
-{
-  int name, code;
-} *result_binds;
-static int nb_result_binds;
 
 ST_FUNC void yasc_struct_result_bind(int name, int code)
 {

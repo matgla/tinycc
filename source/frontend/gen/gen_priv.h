@@ -1020,6 +1020,7 @@ void yasc_module_reset(void);
 void yasc_alias_decl(CType *type, AttributeDef *ad, int v, int l, int exported);
 extern int yasc_nb_tok_aliases;
 int yasc_tok_alias_find(int t);
+int yasc_alias_target_of(int name);
 int yasc_word_alias_target(int t);
 void yasc_const_fn_decl(CType *type, int v, int exported, int in_module);
 void yasc_literal_params_check(CType *type);

@@ -131,6 +131,30 @@ static int ra_def(TCCIRState *ir, int from, int at, int32_t vr)
   return -1;
 }
 
+/* some instruction takes the address of the local that holds frame word OFF */
+static int ra_addr_taken(const TCCIRState *ir, int32_t off)
+{
+  int32_t lo, hi;
+  if (!ra_frame_obj(ir, off, &lo, &hi))
+    return 0;
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[i];
+    for (int s = 0; s < 2; s++)
+    {
+      if (s ? !irop_config[q->op].has_src2 : !irop_config[q->op].has_src1)
+        continue;
+      IROperand a = s ? tcc_ir_op_get_src2(ir, q) : tcc_ir_op_get_src1(ir, q);
+      if (irop_is_none(a) || a.is_lval || irop_get_tag(a) != IROP_TAG_STACKOFF || !irop_is_local(a) || irop_is_llocal(a))
+        continue;
+      int32_t at = (int32_t)irop_get_imm64_ex(ir, a);
+      if (at >= lo && at < hi)
+        return 1;
+    }
+  }
+  return 0;
+}
+
 /* the memory operand OP (at I) is a frame word: its offset (word aligned), else -1 */
 static int32_t ra_frame_word(RaCtx *c, int i, IROperand op)
 {
@@ -141,7 +165,10 @@ static int32_t ra_frame_word(RaCtx *c, int i, IROperand op)
     return (int32_t)irop_get_imm64_ex(ir, op) & ~3;
   int32_t vr = irop_get_vreg(op), acc = 0;
   int from = c->cfg->blocks[c->cfg->instr_to_block[i]].start_idx, at = i;
-  for (int d = 0; d < 6 && vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP; d++)
+  /* a pointer variable set in this block is followed as a temp is */
+  for (int d = 0; d < 6 && vr >= 0 && (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP ||
+                                       TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR);
+       d++)
   {
     int j = ra_def(ir, from, at, vr);
     if (j < 0)
@@ -149,12 +176,16 @@ static int32_t ra_frame_word(RaCtx *c, int i, IROperand op)
     IRQuadCompact *q = &ir->compact_instructions[j];
     IROperand s1 = tcc_ir_op_get_src1(ir, q);
     IROperand s2 = irop_config[q->op].has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none();
-    if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA) && irop_get_tag(s1) == IROP_TAG_STACKOFF &&
-        irop_is_local(s1) && !irop_is_llocal(s1) && (q->op == TCCIR_OP_LEA || !s1.is_lval))
+    /* a variable is set by a store */
+    const int copy = q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_STORE;
+    if ((copy || q->op == TCCIR_OP_LEA) && irop_get_tag(s1) == IROP_TAG_STACKOFF && irop_is_local(s1) &&
+        !irop_is_llocal(s1) && (q->op == TCCIR_OP_LEA || !s1.is_lval))
       return ((int32_t)irop_get_imm64_ex(ir, s1) + acc) & ~3;
     if (q->op == TCCIR_OP_ADD && !irop_is_none(s2) && irop_is_immediate(s2) && !s2.is_lval)
       acc += (int32_t)irop_get_imm64_ex(ir, s2), vr = irop_get_vreg(s1);
-    else if (q->op == TCCIR_OP_ASSIGN && !s1.is_lval)
+    /* (reading a variable is an lvalue operand too) */
+    else if (copy && (!s1.is_lval || (TCCIR_DECODE_VREG_TYPE(irop_get_vreg(s1)) == TCCIR_VREG_TYPE_VAR &&
+                                      irop_is_local(s1) && !irop_is_llocal(s1))))
       vr = irop_get_vreg(s1);
     else
       return -1;
@@ -406,6 +437,11 @@ static void ra_instr(RaCtx *c, uint32_t *st, int i, int report)
       st[l] = v;
     return;
   }
+  /* through a pointer not followed: it may rewrite any local whose address
+     was taken, which then may no longer hold what it read */
+  for (int l = 0; l < c->nloc; l++)
+    if (c->lkind[l] == 0 && st[l] && ra_addr_taken(ir, c->loc[l]))
+      st[l] = 0;
   if (!report || !v)
     return;
   for (int k = 0; k < ir->nb_w1c_notes; k++)

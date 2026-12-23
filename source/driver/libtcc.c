@@ -3074,7 +3074,7 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
     if (!ret && (s1->stack_usage || s1->callgraph_info) && s1->output_type != TCC_OUTPUT_OBJ &&
         s1->output_type != TCC_OUTPUT_PREPROCESS && !s1->syntax_only &&
         !(flags & (AFF_TYPE_ASM | AFF_TYPE_ASMPP)))
-      tcc_stack_usage_write(s1, tcc_basename(filename));
+      ret = tcc_stack_usage_write(s1, tcc_basename(filename));
   }
   s1->current_filename = NULL;
   return ret;
@@ -3521,6 +3521,13 @@ static int tcc_set_linker(TCCState *s, const char *option)
     }
     else if (p)
     {
+      /* replayed with the next -Wl: the options before it are done */
+      char *data = s->linker_arg.data;
+      if (data && option > data && option < data + s->linker_arg.size)
+      {
+        s->linker_arg.size = strlen(option) + 1;
+        memmove(data, option, s->linker_arg.size);
+      }
       return 0;
     }
     else

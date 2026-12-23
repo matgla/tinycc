@@ -60,6 +60,13 @@ CURRENT_DIR = Path(__file__).parent
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
     # docs/bugs batch of 100 (fix/bugfix-100b)
+    ("bug_ms_feed_yasc_fnptr.c", 0),
+    ("bug_yasc_alias_static_kept.c", 0),
+    ("bug_put_got_local_abs_branch.c", 0),
+    ("bug_lbuild_prototype_vla.c", 0),
+    ("bug_init_array_no_padding.c", 0),
+    ("bug_start_stop_dot_section.c", 0),
+    ("bug_static_inline_used_asm_ref.c", 0),
     ("bug_gsd_alias.c", 0),
     ("bug_ret_temp_arg_escapes.c", 0),
     ("bug_stack_string_overwrite.c", 0),

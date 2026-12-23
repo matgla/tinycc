@@ -4709,7 +4709,7 @@ ST_FUNC int tcc_stack_usage_call_sig(TCCState *s1, int call_id);
 ST_FUNC void tcc_stack_usage_function(TCCState *s1, Sym *sym, int line, int end_line, Section *sec, addr_t start,
                                       size_t reloc_mark, int naked);
 ST_FUNC void tcc_stack_usage_unit_end(TCCState *s1);
-ST_FUNC void tcc_stack_usage_write(TCCState *s1, const char *object);
+ST_FUNC int tcc_stack_usage_write(TCCState *s1, const char *object);
 ST_FUNC void tcc_stack_usage_free(TCCState *s1);
 ST_FUNC void tcc_gen_machine_stack_begin(int naked);
 ST_FUNC void tcc_gen_machine_stack_end(TCCStackFrame *f);

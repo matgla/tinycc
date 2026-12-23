@@ -496,7 +496,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
       fn = s->inline_fns[i];
       sym = fn->sym;
       if (sym && (sym->type.t & VT_INLINE) && sym->type.ref && sym->type.ref->f.func_alwinl && !sym->a.addrtaken &&
-          !sym->type.ref->f.func_outofline_needed && !sym->type.ref->f.func_ctor && !sym->type.ref->f.func_dtor)
+          !sym->a.used && !sym->type.ref->f.func_outofline_needed && !sym->type.ref->f.func_ctor && !sym->type.ref->f.func_dtor)
         continue;
       if (sym && sym->type.ref && (sym->type.ref->f.func_auto_inline || sym->type.ref->f.func_eval_only_inline) &&
           !sym->type.ref->f.func_deferred_inline)
@@ -531,7 +531,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
       if (owed_only && (!sym || !(sym->type.t & VT_INLINE) || !sym->c || !elfsym(sym) ||
                         elfsym(sym)->st_shndx != SHN_UNDEF))
         continue;
-      if (sym && (sym->c || is_pending_alias_target(sym) || !(sym->type.t & VT_INLINE) ||
+      if (sym && (sym->c || sym->a.used || is_pending_alias_target(sym) || !(sym->type.t & VT_INLINE) ||
                   (sym->type.ref && (sym->type.ref->f.func_ctor || sym->type.ref->f.func_dtor))))
       {
         /* Skip original va_arg_pack functions - only their clones get compiled */
@@ -1140,8 +1140,10 @@ void prune_unused_statics(TCCState *s)
       int t;
       CValue cv;
       tok_get(&t, &p, &cv);
-      if (t >= TOK_IDENT && t - TOK_IDENT < ntok && prev != '.' && prev != TOK_ARROW)
-        for (int j = head[t - TOK_IDENT]; j >= 0; j = next_same[j])
+      /* a yasc alias stands for its target, which the body does not spell */
+      for (int u = t, depth = 0; u >= TOK_IDENT && u - TOK_IDENT < ntok && prev != '.' && prev != TOK_ARROW && depth < 16;
+           u = yasc_nb_tok_aliases ? yasc_alias_target_of(u) : 0, depth++)
+        for (int j = head[u - TOK_IDENT]; j >= 0; j = next_same[j])
           if (!live[j])
             live[j] = 1, work[nw++] = j;
       if (mhead && t >= TOK_IDENT && t - TOK_IDENT < ntok && (prev == '.' || prev == TOK_ARROW))

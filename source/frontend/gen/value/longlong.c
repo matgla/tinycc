@@ -672,6 +672,18 @@ void gen_opl(int op)
   unsigned short reg_iret = REG_IRET;
   SValue tmp;
 
+  if (!tcc_state->ir && nocode_wanted)
+  {
+    /* no code (a bound in a prototype): only the value stack has to come out
+     * right */
+    t = vtop[-1].type.t;
+    vtop--;
+    vtop->type.t = op >= TOK_ULT && op <= TOK_GT ? VT_INT : t;
+    vtop->r = 0;
+    vtop->vr = -1;
+    return;
+  }
+
   switch (op)
   {
   case '/':

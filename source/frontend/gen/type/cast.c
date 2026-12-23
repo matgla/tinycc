@@ -1286,6 +1286,10 @@ again:
         goto done; /* no 64bit envolved */
       }
     }
+    /* no code (a bound in a prototype): the halves cannot be built or taken
+     * apart, so the value only changes type */
+    if (!tcc_state->ir && nocode_wanted && (ds == 8 || ss == 8))
+      goto done;
     gv(RC_INT);
 
     trunc = 0;

@@ -231,11 +231,14 @@ HEADER = """\
 #ifndef YASC_MODULE_M_H
 #define YASC_MODULE_M_H
 
+#ifndef YASC_MODULE_M_BLOCKS
+
 #define M_LIM 4096
 #define NEG -5
 #ifdef __TINYC__ /* tcc: these are constexpr constants, never redefined */
 #pragma tcc yasc_constexpr M_LIM
 #pragma tcc yasc_constexpr NEG
+#endif
 #endif
 
 #ifdef __YASC__
