@@ -1510,14 +1510,14 @@ static __attribute__((noinline)) void struct_decl_enum_body(CType *type, Sym *s,
   }
   s->c = 1;
 enum_done:
-  if (tad.attr_mode && !bt)
+  if ((tad.attr_mode || ad->attr_mode) && !bt)
   {
-    /* A mode after the closing brace applies to the enum type itself:
-       give the tag (and, through this type, the declarator that follows)
-       the mode's integer type, keeping the signedness the range above
-       chose. With an explicit `enum : T` base type the mode is ignored,
+    /* A mode before the tag or after the closing brace applies to the enum
+       type itself: give the tag (and, through this type, the declarator that
+       follows) the mode's integer type, keeping the signedness the range
+       above chose. With an explicit `enum : T` base type the mode is ignored,
        as GCC does. */
-    int m = tad.attr_mode - 1;
+    int m = (tad.attr_mode ? tad.attr_mode : ad->attr_mode) - 1;
     t.t = (t.t & ~(VT_BTYPE | VT_LONG)) | m;
     if (m == VT_BYTE)
       t.t |= VT_DEFSIGN;

@@ -74,9 +74,11 @@ OPT_GEN_FLAT(indexed_chain, TCCIR_OP_LOAD_INDEXED)
 
   IROperand new_base;
   int imm1;
-  if (irop_get_tag(add_src2) == IROP_TAG_IMM32 && irop_get_tag(add_src1) == IROP_TAG_VREG && irop_has_vreg(add_src1)) {
+  if (irop_get_tag(add_src2) == IROP_TAG_IMM32 && !add_src2.is_lval &&
+      irop_get_tag(add_src1) == IROP_TAG_VREG && irop_has_vreg(add_src1)) {
     new_base = add_src1; imm1 = is_sub ? -(int)add_src2.u.imm32 : (int)add_src2.u.imm32;
-  } else if (!is_sub && irop_get_tag(add_src1) == IROP_TAG_IMM32 && irop_get_tag(add_src2) == IROP_TAG_VREG && irop_has_vreg(add_src2)) {
+  } else if (!is_sub && irop_get_tag(add_src1) == IROP_TAG_IMM32 && !add_src1.is_lval &&
+             irop_get_tag(add_src2) == IROP_TAG_VREG && irop_has_vreg(add_src2)) {
     new_base = add_src2; imm1 = (int)add_src1.u.imm32;
   } else {
     return 0;

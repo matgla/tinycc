@@ -3766,7 +3766,6 @@ _UNWRITTEN = {
     # A dict restricts the xfail to the listed opt levels (the rest pass).
     "1108_asm_macro_arg_at_line_start.c": "docs/bugs/asm-macro-arg-at-line-start-not-substituted.md",
     "1169_dy_objsize_const_ptr_while.c": "docs/bugs/dy-objsize-const-ptr-loop-back-edge.md",
-    "1172_enum_mode_attribute_before_tag.c": "docs/bugs/enum-mode-attribute-before-tag-ignored.md",
 }
 
 

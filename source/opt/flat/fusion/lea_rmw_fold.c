@@ -167,10 +167,10 @@ int tcc_ir_opt_lea_rmw_fold(TCCIRState *ir)
         {
           int32_t kk;
           if (irop_has_vreg(s1) && irop_get_vreg(s1) == av && !s1.is_lval &&
-              irop_get_tag(s2) == IROP_TAG_IMM32)
+              irop_get_tag(s2) == IROP_TAG_IMM32 && !s2.is_lval)
             kk = (int32_t)s2.u.imm32;
           else if (irop_has_vreg(s2) && irop_get_vreg(s2) == av && !s2.is_lval &&
-                   irop_get_tag(s1) == IROP_TAG_IMM32)
+                   irop_get_tag(s1) == IROP_TAG_IMM32 && !s1.is_lval)
             kk = (int32_t)s1.u.imm32;
           else
           {

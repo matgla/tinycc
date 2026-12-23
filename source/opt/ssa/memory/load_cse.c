@@ -1772,7 +1772,8 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
 
         if (store_aliases_globals) {
           int32_t store_base_vr = irop_get_vreg(dest);
-          int store_btype = irop_get_btype(dest);
+          int store_btype = q->op == TCCIR_OP_STORE_INDEXED ? irop_get_btype(tcc_ir_op_get_src1(ir, q))
+                                                            : irop_get_btype(dest);
           int size = slot_btype_bytes(store_btype);
           int store_lo = 0, store_hi = size;
           int can_check = 0;
@@ -1862,7 +1863,8 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         int32_t svr = irop_get_vreg(src);
         /* direct stack stores are StackLoc lvalues; non-lvalue STACKOFF operands are addresses, not writes */
         if (!ctx->no_stack_fwd && irop_is_local(dest) && dest.is_lval && !irop_is_llocal(dest)) {
-          int store_btype = irop_get_btype(dest);
+          int store_btype = q->op == TCCIR_OP_STORE_INDEXED ? irop_get_btype(tcc_ir_op_get_src1(ir, q))
+                                                            : irop_get_btype(dest);
           /* dest vreg -1 = real slot (offset is identity); else VAR vreg = named local (placeholder offset) */
           int32_t dest_base = irop_get_vreg(dest);
           /* `StackLoc <- *T` (a fused memory copy) stores what T points at, not
@@ -1937,7 +1939,8 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         }
         /* unresolved TEMP-DEREF store: track by TEMP vreg (SSA single-def); STORE + word-aligned only; invalidate other state, keep this entry */
         if (q->op == TCCIR_OP_STORE) {
-          int store_btype = irop_get_btype(dest);
+          int store_btype = q->op == TCCIR_OP_STORE_INDEXED ? irop_get_btype(tcc_ir_op_get_src1(ir, q))
+                                                            : irop_get_btype(dest);
           int width_safe_tv = (store_btype == IROP_BTYPE_INT32 ||
                                store_btype == IROP_BTYPE_INT64 ||
                                store_btype == IROP_BTYPE_FLOAT32 ||

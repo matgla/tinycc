@@ -115,7 +115,7 @@ thumb_opcode cbz_emit(uint32_t base, const thop_args *a)
   uint32_t val = a->imm;
   if (val > 126 || (val & 1) || a->rd > 7)
     return (thumb_opcode){.size = 0, .opcode = 0};
-  uint32_t i = (val >> 5) & 1;
+  uint32_t i = (val >> 6) & 1;
   uint32_t imm5 = (val >> 1) & 0x1f;
   uint32_t op = base | (i << 9) | (imm5 << 3) | a->rd;
   return (thumb_opcode){.size = 2, .opcode = op};

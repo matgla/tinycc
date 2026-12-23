@@ -255,10 +255,10 @@ UT_TEST(test_cbz_basic)
 {
   setup_armv7m();
 
-  /* CBZ: rn=0, imm=0x42 => i=0, imm5=1 => 0xB100 | 0 | (1<<3) | 0 = 0xB108 */
+  /* CBZ: rn=0, imm=0x42 => i=1, imm5=1 => 0xB100 | (1<<9) | (1<<3) | 0 = 0xB308 */
   thumb_opcode op = th_cbz(0, 0x42, 0);
   UT_ASSERT_EQ(op.size, 2);
-  UT_ASSERT_EQ(op.opcode, 0xB108);
+  UT_ASSERT_EQ(op.opcode, 0xB308);
 
   return 0;
 }
@@ -267,10 +267,10 @@ UT_TEST(test_cbnz_basic)
 {
   setup_armv7m();
 
-  /* CBNZ: rn=1, imm=0x42 => i=0, imm5=1 => 0xB900 | 0 | (1<<3) | 1 = 0xB909 */
+  /* CBNZ: rn=1, imm=0x42 => i=1, imm5=1 => 0xB900 | (1<<9) | (1<<3) | 1 = 0xBB09 */
   thumb_opcode op = th_cbz(1, 0x42, 1);
   UT_ASSERT_EQ(op.size, 2);
-  UT_ASSERT_EQ(op.opcode, 0xB909);
+  UT_ASSERT_EQ(op.opcode, 0xBB09);
 
   return 0;
 }
@@ -279,20 +279,25 @@ UT_TEST(test_cbz_various_offsets)
 {
   setup_armv7m();
 
-  /* CBZ: rn=0, imm=0x40 => i=0, imm5=0 => 0xB100 */
+  /* CBZ: rn=0, imm=0x40 => i=1, imm5=0 => 0xB300 */
   thumb_opcode op = th_cbz(0, 0x40, 0);
   UT_ASSERT_EQ(op.size, 2);
-  UT_ASSERT_EQ(op.opcode, 0xB100);
+  UT_ASSERT_EQ(op.opcode, 0xB300);
 
-  /* CBZ: rn=7, imm=0x42 => i=0, imm5=1 => 0xB10F */
+  /* CBZ: rn=7, imm=0x42 => i=1, imm5=1 => 0xB30F */
   op = th_cbz(7, 0x42, 0);
   UT_ASSERT_EQ(op.size, 2);
-  UT_ASSERT_EQ(op.opcode, 0xB10F);
+  UT_ASSERT_EQ(op.opcode, 0xB30F);
 
-  /* CBNZ: rn=0, imm=0x40 => i=0, imm5=0 => 0xB900 */
+  /* CBNZ: rn=0, imm=0x40 => i=1, imm5=0 => 0xB900 | (1<<9) = 0xBB00 */
   op = th_cbz(0, 0x40, 1);
   UT_ASSERT_EQ(op.size, 2);
-  UT_ASSERT_EQ(op.opcode, 0xB900);
+  UT_ASSERT_EQ(op.opcode, 0xBB00);
+
+  /* CBZ: rn=0, imm=32 => i=0, imm5=16 => 0xB180 */
+  op = th_cbz(0, 32, 0);
+  UT_ASSERT_EQ(op.size, 2);
+  UT_ASSERT_EQ(op.opcode, 0xB180);
 
   return 0;
 }

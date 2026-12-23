@@ -89,7 +89,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc: `return c ? a : b;` of two errors in a `!T` function is a normal exit with the error number as the value](yasc-ternary-of-errors-returned-as-success.md) (every level)
 - [yasc: a :0 slice's terminator store check is lost when the right side indexes another :0 slice (single sentinel_note overwritten)](yasc-sentinel-store-check-lost-after-rhs-index.md) (every level)
 - [ssa:sccp forwards a store past a write that is placed above it in the IR](sccp-store-forward-misses-write-placed-above-store.md) (-O1 up)
-- [`cbz_emit` computes the CBZ/CBNZ i bit as `val >> 5` instead of `val >> 6`: offsets of 32 bytes or more encode wrong](cbz-emit-i-bit-shift-wrong.md) (every level)
 - [x86_64 inline asm rejects the SSE register constraint `x`](inline-asm-x86-x-constraint-rejected.md) (every level)
 - [A tentative re-declaration's `__attribute__((section(...)))` is ignored: the object keeps the first declaration's section](tentative-redecl-section-attr-ignored.md) (every level (front end))
 - [The inline-asm prolog parks a permuted input on the stack as raw halfwords outside ot(): the register-content caches keep believing the popped register holds what an earlier operand load left there](asm-input-load-park-pop-outside-ot.md) (every level (no reproducer yet, found by reading))
@@ -174,7 +173,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`__builtin_memset/strchr/...` pass arguments unconverted: a `long long` shifts the later ones](string-builtin-args-not-converted.md) (every level)
 - [A folded math builtin or a constant-evaluated inline call drops the side effects of its arguments (`sqrt((n++, 4.0))`)](folded-call-drops-argument-side-effects.md) (every level (inline functions: -O1 up))
 - [`long long` to `__bf16` rounds twice (through `double`), constant and run time](int64-to-bf16-rounds-twice.md) (every level)
-- [`enum __attribute__((mode(QI))) E {...}` does not change the enum type: `sizeof(enum E)` stays 4](enum-mode-attribute-before-tag-ignored.md) (every level)
 - [A pointer to an `aligned(N)` typedef is itself aligned to N in a struct](typedef-aligned-applies-to-pointer.md) (every level)
 - [`__typeof__(A)` of an `aligned(N)` typedef loses the alignment](typeof-typedef-loses-alignment.md) (every level)
 - [yasc: `!T` is silently `!T`, and `!T` is silently `T`](yasc-errunion-slice-prefixes-drop-each-other.md) (every level (front end, accepts invalid))
@@ -205,7 +203,6 @@ Wrong code in correct C unless it says otherwise; see [../ir_checks.md](../ir_ch
 Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 
 - [Out-of-SSA VAR coalescing does not count a PARAM's read at its CALL](out-of-ssa-var-coalescing-misses-deferred-param.md) (suspected, -O1 up)
-- [Flat fusion ADD `#imm` interposers take `*(int *)ADDR` for the offset](flat-fusion-add-imm-takes-dereferenced-constant.md) (unconfirmed, found by reading)
 - [global_init folds a static to its initialiser although a block-scope `extern` of it is written](global-init-ignores-write-through-block-extern.md) (-O1 up, plain C)
 - [invariant_global_load_hoist reuses a value over a store through an alias or asm label](iglh-ignores-alias-symbol.md) (-O1 up)
 - [param_nocapture: bits numbered by PARAM vreg, read by argument index](nocapture-param-bit-is-vreg-position.md) (-O1 up)
@@ -288,7 +285,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Wformat` drops conditional format arms passed through a `format_arg` function](format-arg-conditional-arms-dropped.md) (diagnostics, every level)
 - [`aligned(M)` on a variable of an `aligned(N)` typedef is ignored when `M < N`](typedef-aligned-overrides-variable-aligned.md) (every level)
 - [`diag_option` strips `=...` unconditionally: `#pragma GCC diagnostic warning "-Warray-bounds=0"` enables `-Warray-bounds`](pragma-diag-option-strips-equals-value.md) (diagnostics, every level)
-- [`load_cse`: `STORE_INDEXED` computes kill size from base pointer btype instead of stored value btype](load-cse-store-indexed-width-from-base.md) (-O1, -O2, -Os)
 - [`tcc -format`: `fw_scan` counts UTF-8 codepoints while `ft_write_tok` counts bytes, mis-indenting wrapped lines after UTF-8 text](format-wrap-utf8-codepoint-vs-byte-col.md) (`tcc -format`)
 - [`tir_emit_struct` drops struct `aligned(N)` and member padding on structs with bitfields](tir-emit-struct-bitfield-drops-alignment.md) (`TCC_IR_SAVE`)
 - [`TCC_IR_SAVE` truncates long parameter lists in `tir_decl_str` and `tir_write_decls` into broken C syntax](tir-save-truncates-long-decl-params.md) (`TCC_IR_SAVE`)

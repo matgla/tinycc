@@ -386,12 +386,14 @@ int tcc_ir_opt_lea_fold(TCCIRState *ir)
        * side is_lval=0: a DEREF flag means the ADD reads the value stored at
        * lea_vr (loaded-pointer arithmetic), which must not fold to a slot. */
       int ok = 0;
-      if (irop_has_vreg(a1) && irop_get_vreg(a1) == lea_vr && !a1.is_lval && irop_get_tag(a2) == IROP_TAG_IMM32)
+      if (irop_has_vreg(a1) && irop_get_vreg(a1) == lea_vr && !a1.is_lval &&
+          irop_get_tag(a2) == IROP_TAG_IMM32 && !a2.is_lval)
       {
         add_offset = (int32_t)a2.u.imm32;
         ok = 1;
       }
-      else if (irop_has_vreg(a2) && irop_get_vreg(a2) == lea_vr && !a2.is_lval && irop_get_tag(a1) == IROP_TAG_IMM32)
+      else if (irop_has_vreg(a2) && irop_get_vreg(a2) == lea_vr && !a2.is_lval &&
+               irop_get_tag(a1) == IROP_TAG_IMM32 && !a1.is_lval)
       {
         add_offset = (int32_t)a1.u.imm32;
         ok = 1;
