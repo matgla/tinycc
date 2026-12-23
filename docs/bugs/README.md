@@ -149,7 +149,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wlifetime: a drop parameter's owned member inside a nested struct (o->in.aux) is not checked at return](lifetime-nested-drop-member-not-checked.md) (every level)
 - [-Wlifetime: an out pointer parameter copied into a local (or &x taken) is silently no longer checked for 'not written'](lifetime-out-param-copy-silences-not-written.md) (every level)
 - [-Wlifetime: r = s.a (restrict view of one member) makes a write to another member s.b an error](restrict-member-borrow-whole-object-false-error.md) (every level)
-- [Assembler `.long 2f - 1f` / `end - start` with a label defined later is refused: invalid operation with label](asm-forward-label-difference-rejected.md) (every level (assembler))
 - [A lone CR is not a line break: a // comment swallows the next line, __LINE__ is low](lone-cr-not-a-line-break.md) (every level)
 - [yasc: a line splice between `*@` and `(`, or `?` and `out`, is rejected (yasc_glue peeks raw bytes)](yasc-glue-line-splice-in-peeked-word.md) (every level (front end, rejects-valid))
 - [Cortex-M23 (armv8-m.base) / armv6-m: a&b, a<<b, a*b (-O0) and a/b, a*3 (every level) stop with thop_emit: no variant matched](armv8m-base-v6m-codegen-refuses-basic-int-ops.md) (-O0 for and/lsl/mul, every level for sdiv and mul-by-3)

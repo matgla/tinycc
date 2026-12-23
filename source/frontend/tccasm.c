@@ -217,6 +217,128 @@ static void asm_resolve_pending_sets(int final)
   pending_sets_free();
 }
 
+/* `.long end - start` with a label defined later: the value is not known where
+   the word is written.  The word is left zero and patched once both labels have
+   a place, at the end of an assembly unit or of the file.  The symbols are kept
+   as Sym pointers: a numeric local label's name is reused by its next
+   definition. */
+typedef struct LabelDiff
+{
+  Section *sec;
+  unsigned long offset;
+  int size;
+  Sym *plus, *minus; /* plus may be NULL */
+  uint64_t addend;
+  char *filename;
+  int line;
+  struct LabelDiff *next;
+} LabelDiff;
+
+static LabelDiff *label_diffs;
+/* the size of the data directive operand being read, the only place a
+   difference may stay unresolved; 0 elsewhere */
+static int asm_defer_diff;
+
+static void label_diff_free(LabelDiff *d)
+{
+  tcc_free(d->filename);
+  tcc_free(d);
+}
+
+static void label_diffs_free(void)
+{
+  while (label_diffs)
+  {
+    LabelDiff *d = label_diffs;
+    label_diffs = d->next;
+    label_diff_free(d);
+  }
+}
+
+/* Write the zero placeholder of the operand E and remember it. */
+static void asm_defer_label_diff(const ExprValue *e, int size)
+{
+  int i;
+
+  if (e->pcrel)
+    tcc_error("invalid operation with label");
+  if (!nocode_wanted && !tcc_gen_machine_dry_run_is_active())
+  {
+    LabelDiff *d = tcc_mallocz(sizeof(LabelDiff));
+    d->sec = cur_text_section;
+    d->offset = ind;
+    d->size = size;
+    d->plus = e->sym;
+    d->minus = e->minus;
+    d->addend = e->v;
+    /* an asm statement's text is a buffer of its own: name the C source */
+    BufferedFile *at = file->prev && !strcmp(file->filename, ":asm:") ? file->prev : file;
+    d->filename = tcc_strdup(at->filename);
+    d->line = at->line_num;
+    d->next = label_diffs;
+    label_diffs = d;
+    /* a symbol table entry is what marks the symbol as referenced */
+    if (d->plus && !d->plus->c)
+      put_extern_sym(d->plus, NULL, 0, 0);
+    if (!d->minus->c)
+      put_extern_sym(d->minus, NULL, 0, 0);
+  }
+  for (i = 0; i < size; i++)
+    g(0);
+}
+
+static void asm_resolve_label_diffs(int final)
+{
+  LabelDiff **pp = &label_diffs, *d;
+
+  while ((d = *pp) != NULL)
+  {
+    ElfSym *a = d->plus ? elfsym(d->plus) : NULL;
+    ElfSym *b = elfsym(d->minus);
+    int b_placed = b && b->st_shndx != SHN_UNDEF && b->st_shndx != SHN_COMMON;
+
+    if (b_placed && (a ? a->st_shndx == b->st_shndx : !d->plus && b->st_shndx == SHN_ABS))
+    {
+      uint64_t v = d->addend + (a ? asm_sym_offset(a) : 0) - asm_sym_offset(b);
+      int i;
+
+      for (i = 0; i < d->size; i++)
+        d->sec->data[d->offset + i] = i < 8 ? v >> (i * 8) : (v >> 63 ? 0xff : 0);
+    }
+    else if (!final)
+    {
+      pp = &d->next;
+      continue;
+    }
+    else if (b_placed && d->plus && d->size == 4 && b->st_shndx == d->sec->sh_num)
+    {
+      /* the other label is external or in another section: PC-relative */
+      Section *saved_section = cur_text_section;
+      int saved_ind = ind, saved_nocode = nocode_wanted;
+      ExprValue e;
+
+      memset(&e, 0, sizeof(e));
+      e.v = d->addend - asm_sym_offset(b);
+      e.sym = d->plus;
+      e.pcrel = 1;
+      cur_text_section = d->sec;
+      ind = d->offset;
+      nocode_wanted = 0;
+      gen_expr32(&e);
+      cur_text_section = saved_section;
+      ind = saved_ind;
+      nocode_wanted = saved_nocode;
+    }
+    else
+    {
+      tcc_error("invalid operation with label: '%s' - '%s' at %s:%d is not a constant",
+                d->plus ? get_tok_str(d->plus->v, NULL) : "0", get_tok_str(d->minus->v, NULL), d->filename, d->line);
+    }
+    *pp = d->next;
+    label_diff_free(d);
+  }
+}
+
 static AsmMacro *asm_macro_find(int name)
 {
   AsmMacro *m;
@@ -248,6 +370,7 @@ ST_FUNC void tcc_asm_cleanup(void)
 {
   asm_macros_free();
   pending_sets_free();
+  label_diffs_free();
 #ifdef TCC_TARGET_ARM
   tcc_asm_free_symbolic_immediates();
 #endif
@@ -273,6 +396,7 @@ ST_FUNC void tcc_asm_cleanup(void)
 ST_FUNC void tcc_asm_end_file(void)
 {
   asm_resolve_pending_sets(1);
+  asm_resolve_label_diffs(1);
 }
 
 /* GAS reads a macro parameter reference as '\' followed by the parameter's
@@ -508,6 +632,11 @@ static Sym *asm_section_sym(TCCState *s1, Section *sec)
 /* We do not use the C expression parser to handle symbols. Maybe the
    C expression parser could be tweaked to do so. */
 
+static int asm_has_label(const ExprValue *pe)
+{
+  return pe->sym || pe->minus;
+}
+
 static void asm_expr_unary(TCCState *s1, ExprValue *pe)
 {
   Sym *sym;
@@ -515,6 +644,7 @@ static void asm_expr_unary(TCCState *s1, ExprValue *pe)
   uint64_t n;
   const char *p;
 
+  pe->minus = NULL;
   switch (tok)
   {
   case TOK_PPNUM:
@@ -574,7 +704,7 @@ static void asm_expr_unary(TCCState *s1, ExprValue *pe)
     op = tok;
     next();
     asm_expr_unary(s1, pe);
-    if (pe->sym)
+    if (asm_has_label(pe))
       tcc_error("invalid operation with label");
     if (op == '-')
       pe->v = -pe->v;
@@ -662,7 +792,7 @@ static void asm_expr_prod(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_unary(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     switch (op)
     {
@@ -731,7 +861,7 @@ static void asm_expr_logic(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_prod(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     switch (op)
     {
@@ -749,6 +879,22 @@ static void asm_expr_logic(TCCState *s1, ExprValue *pe)
   }
 }
 
+/* PE + E2 or PE - E2 where one side already holds an unresolved difference. */
+static void asm_expr_join_diff(ExprValue *pe, const ExprValue *e2, int op)
+{
+  Sym *plus2 = op == '+' ? e2->sym : e2->minus;
+  Sym *minus2 = op == '+' ? e2->minus : e2->sym;
+
+  if (pe->pcrel || e2->pcrel || (pe->sym && plus2) || (pe->minus && minus2))
+    tcc_error("invalid operation with label");
+  if (plus2)
+    pe->sym = plus2;
+  if (minus2)
+    pe->minus = minus2;
+  if (pe->sym == pe->minus)
+    pe->sym = pe->minus = NULL;
+}
+
 static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
 {
   int op;
@@ -763,10 +909,15 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
     next();
     asm_expr_logic(s1, &e2);
     if (op == '+')
+      pe->v += e2.v;
+    else
+      pe->v -= e2.v;
+    if (pe->minus || e2.minus)
+      asm_expr_join_diff(pe, &e2, op);
+    else if (op == '+')
     {
       if (pe->sym != NULL && e2.sym != NULL)
-        goto cannot_relocate;
-      pe->v += e2.v;
+        tcc_error("invalid operation with label");
       if (pe->sym == NULL && e2.sym != NULL)
         pe->sym = e2.sym;
       /* The flag survives `+` whichever operand the sum takes its symbol
@@ -780,7 +931,6 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
     }
     else
     {
-      pe->v -= e2.v;
       /* NOTE: we are less powerful than gas in that case
          because we store only one symbol in the expression */
       if (!e2.sym)
@@ -797,15 +947,13 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
         ElfSym *esym1, *esym2;
         esym1 = elfsym(pe->sym);
         esym2 = elfsym(e2.sym);
-        if (!esym2)
-          goto cannot_relocate;
-        if (esym1 && esym1->st_shndx == esym2->st_shndx && esym1->st_shndx != SHN_UNDEF)
+        if (esym1 && esym2 && esym1->st_shndx == esym2->st_shndx && esym1->st_shndx != SHN_UNDEF)
         {
           /* we also accept defined symbols in the same section */
           pe->v += asm_sym_offset(esym1) - asm_sym_offset(esym2);
           pe->sym = NULL;
         }
-        else if (esym2->st_shndx == cur_text_section->sh_num)
+        else if (esym2 && esym2->st_shndx == cur_text_section->sh_num && (!asm_defer_diff || asm_defer_diff == 4))
         {
           /* When subtracting a defined symbol in current section
              this actually makes the value PC-relative.  */
@@ -813,9 +961,13 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
           pe->pcrel = 1;
           e2.sym = NULL;
         }
+        else if (asm_defer_diff)
+        {
+          /* a data word: maybe both get a place later */
+          pe->minus = e2.sym;
+        }
         else
         {
-        cannot_relocate:
           tcc_error("invalid operation with label");
         }
       }
@@ -836,7 +988,7 @@ static inline void asm_expr_cmp(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_sum(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     switch (op)
     {
@@ -879,7 +1031,7 @@ static void asm_expr_land(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_cmp(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     pe->v = pe->v && e2.v;
   }
@@ -896,7 +1048,7 @@ static void asm_expr_lor(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_land(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     pe->v = pe->v || e2.v;
   }
@@ -1427,10 +1579,16 @@ static void asm_parse_directive(TCCState *s1, int global)
     for (;;)
     {
       ExprValue e;
+      asm_defer_diff = size;
       asm_expr(s1, &e);
+      asm_defer_diff = 0;
       if (sec->sh_type != SHT_NOBITS)
       {
-        if (size == 4)
+        if (e.minus)
+        {
+          asm_defer_label_diff(&e, size);
+        }
+        else if (size == 4)
         {
           gen_expr32(&e);
         }
@@ -2592,6 +2750,7 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
 {
   int opcode;
   int saved_parse_flags = parse_flags;
+  asm_defer_diff = 0; /* an error may have left it set */
 
   parse_flags = PARSE_FLAG_ASM_FILE | PARSE_FLAG_TOK_STR;
   if (do_preprocess)
@@ -2915,6 +3074,7 @@ ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess)
   ret = tcc_assemble_internal(s1, do_preprocess, 1);
   cur_text_section->data_offset = ind;
   asm_resolve_pending_sets(0); /* the file may still define a target: tcc_asm_end_file finishes them */
+  asm_resolve_label_diffs(0);
 #ifdef TCC_TARGET_ARM
   tcc_asm_resolve_symbolic_immediates();
 #endif
@@ -2950,6 +3110,7 @@ static void tcc_assemble_inline(TCCState *s1, const char *str, int len, int glob
   s1->asm_inline = 1; /* an error in the text: recover.c may go on */
   tcc_assemble_internal(s1, 0, global);
   asm_resolve_pending_sets(0); /* the file may still define a target: tcc_asm_end_file finishes them */
+  asm_resolve_label_diffs(0);
 #ifdef TCC_TARGET_ARM
   tcc_asm_resolve_symbolic_immediates();
 #endif

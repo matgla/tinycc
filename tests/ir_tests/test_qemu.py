@@ -2841,6 +2841,7 @@ TEST_FILES = [
     ("1000_ptr_dse_offset_overflow.c", 0),
     ("1001_asm_input_int64_immediate.c", 0),
     ("bug_asm_input_int64_value.c", 0),
+    ("bug_asm_forward_label_diff.c", 0),
     ("bug_overaligned_local_slot.c", 0),
     ("1001_mla_fusion_two_def_mul_result.c", 0),
     ("1001_addr_hoist_drops_underalign.c", 0),

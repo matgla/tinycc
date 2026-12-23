@@ -2104,6 +2104,7 @@ typedef struct ExprValue
   uint64_t v;
   Sym *sym;
   int pcrel;
+  Sym *minus; /* a data word's subtracted label, not placed yet */
 } ExprValue;
 
 #define MAX_ASM_OPERANDS 30
