@@ -3026,7 +3026,8 @@ static int thumb_parse_condition_str(const char *condition_str)
   return 0xe;
 }
 
-static thumb_shift asm_parse_optional_shift(TCCState *s1)
+/* reg_ok: the instruction is a MOV, the only one that shifts by a register. */
+static thumb_shift asm_parse_optional_shift(TCCState *s1, int reg_ok)
 {
   Operand op;
   thumb_shift shift = {0, 0};
@@ -3069,6 +3070,8 @@ static thumb_shift asm_parse_optional_shift(TCCState *s1)
   }
   else if (thumb_operand_is_register(op.type))
   {
+    if (!reg_ok)
+      tcc_error("a shift by a register is only for mov");
     shift.mode = THUMB_SHIFT_REGISTER;
     shift.value = op.reg;
   }
@@ -3350,9 +3353,12 @@ static void thumb_adr_opcode(TCCState *s1, int token)
   {
     expect("first operand must be a register");
   }
+  if (op.reg == R_SP || op.reg == R_PC)
+    tcc_error("adr cannot write sp or pc");
 
   asm_expr(s1, &e);
-  if (e.sym)
+  if (!e.sym)
+    tcc_error("adr needs a label");
   {
     esym = elfsym(e.sym);
     if (asm_sym_here(esym))
@@ -3846,8 +3852,15 @@ static thumb_opcode thumb_single_memory_transfer_literal_opcode(TCCState *s1, in
     encoding = ENFORCE_ENCODING_32BIT;
   }
 
+  if (token == TOK_ASM_strd)
+    tcc_error("strd has no pc-relative form");
+  if (token == TOK_ASM_ldrd &&
+      (!thumb_operand_is_register(op1.type) || op1.reg == R_SP || op1.reg == R_PC || op1.reg == op0.reg))
+    tcc_error("ldrd needs two different core registers");
+
   asm_expr(s1, &e);
-  if (e.sym)
+  if (!e.sym)
+    tcc_error("a pc-relative load needs a label");
   {
     esym = elfsym(e.sym);
     if (asm_sym_here(esym))
@@ -3920,7 +3933,7 @@ static thumb_opcode thumb_cache_preload_opcode(TCCState *s1, int token)
       skip(',');
       if (thumb_operand_is_register(ops[1].type))
       {
-        shift = asm_parse_optional_shift(s1);
+        shift = asm_parse_optional_shift(s1, 0);
       }
     }
     skip(']');
@@ -4171,7 +4184,7 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
       if (tok == ',')
       {
         next();
-        shift = asm_parse_optional_shift(s1);
+        shift = asm_parse_optional_shift(s1, 0);
       }
     }
   }
@@ -5066,7 +5079,7 @@ static thumb_opcode thumb_ssat_opcode(TCCState *s1, int token)
   if (process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops) < 3)
     expect("three operands");
 
-  shift = asm_parse_optional_shift(s1);
+  shift = asm_parse_optional_shift(s1, 0);
   if (shift.type == THUMB_SHIFT_NONE)
   {
     shift.type = THUMB_SHIFT_LSL;
@@ -5188,7 +5201,7 @@ static thumb_opcode thumb_pkhbt_opcode(TCCState *s1, int token)
   thumb_shift shift = {0, 0};
   if (process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops) < 3)
     expect("three operands");
-  shift = asm_parse_optional_shift(s1);
+  shift = asm_parse_optional_shift(s1, 0);
   switch (token)
   {
   case TOK_ASM_pkhbt:
@@ -5458,7 +5471,8 @@ static thumb_opcode thumb_data_processing_encode(int token, thumb_shift shift, O
   // through to th_add_reg, whose T2 variant (ADD <Rdn>, <Rm>) accepts Rd = PC;
   // add r0, pc, rm (Rd != Rn with Rn = PC) matches no variant and stays an
   // error.
-  if (token == TOK_ASM_add && ops[1].reg == R_PC && thumb_operand_is_immediate(ops[2].type))
+  if (token == TOK_ASM_add && thumb_operand_is_register(ops[0].type) && thumb_operand_is_register(ops[1].type) &&
+      ops[1].reg == R_PC && thumb_operand_is_immediate(ops[2].type))
   {
     thumb_enforce_encoding encoding = asm_imm_fixup_enc;
     if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
@@ -5502,7 +5516,7 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
                             // register
     nb_ops = 3;
   }
-  shift = asm_parse_optional_shift(s1);
+  shift = asm_parse_optional_shift(s1, token == TOK_ASM_mov || token == TOK_ASM_movs);
 
   if (ops[0].type != OP_REG32)
   {
@@ -5955,7 +5969,7 @@ static thumb_opcode thumb_dsp_opcode(TCCState *s1, th_dsp_op op)
   case TH_DSP_FORM_EXTEND16:
   case TH_DSP_FORM_EXTADD16:
   {
-    thumb_shift shift = asm_parse_optional_shift(s1);
+    thumb_shift shift = asm_parse_optional_shift(s1, 0);
     if (shift.type != THUMB_SHIFT_NONE &&
         (shift.type != THUMB_SHIFT_ROR || shift.mode == THUMB_SHIFT_REGISTER))
       expect("ROR #0, #8, #16 or #24");

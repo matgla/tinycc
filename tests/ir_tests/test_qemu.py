@@ -3306,6 +3306,10 @@ TEST_FILES_WITH_ARGS = [
 # Tags are identified by [tag_name] lines in the expect file
 # Each tag becomes a separate test with -Dtag_name define
 TAGGED_TEST_FILES = [
+    "bug_asm_add_pc_operand_kind.c",
+    "bug_asm_adr_operands.c",
+    "bug_asm_shift_by_register.c",
+    "bug_asm_literal_strd_ldrd.c",
     "../tests2/60_errors_and_warnings.c",
     "../tests2/95_bitfields.c",
     "../tests2/96_nodata_wanted.c",

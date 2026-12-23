@@ -1,0 +1,11 @@
+[BAD1]
+bug_asm_add_pc_operand_kind.c:14: error: add: operand must be a register
+
+[BAD2]
+bug_asm_add_pc_operand_kind.c:19: error: add: operand must be a register
+
+[BAD3]
+bug_asm_add_pc_operand_kind.c:24: error: add: operand must be a register
+
+[OK]
+ok
