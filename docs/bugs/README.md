@@ -117,7 +117,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A backtick in a macro argument is "unrecognized character" instead of a preprocessing token](backtick-pp-token-rejected.md) (every level)
 - [Nested .rept blocks fail with ".endr not found"](asm-nested-rept-endr-not-found.md) (every level)
 - [.data N / .text N / .bss N (a subsection number) fail with "end of line expected"](asm-data-text-subsection-number-end-of-line-expected.md) (every level)
-- [`.section .data.NAME` / `.section .bss.NAME` with no flags is not writable (`.bss*` also not NOBITS): GAS derives `aw` from the name](asm-section-data-bss-name-not-writable.md) (every level (integrated assembler))
 - [An inline asm body over ~1 KB stops with "literal pool out of range for LDR(T1)"](asm-literal-pool-not-flushed-before-large-inline-asm.md) (every level)
 - [Inline asm "Q" input passes a register instead of rN (undefined symbol r0 at link), "o" is an unknown constraint](asm-memory-constraints-q-and-o.md) (every level)
 - [A constant _Complex double division in a static initializer is "not constant"](complex-double-division-static-initializer-not-constant.md) (every level)

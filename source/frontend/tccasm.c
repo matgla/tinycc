@@ -2262,6 +2262,12 @@ static void asm_parse_directive(TCCState *s1, int global)
          SHF_EXECINSTR a `.balign` in the section pads with 0x0000
          (`movs r0, r0`, which sets the flags) instead of nop. */
       flags |= SHF_EXECINSTR;
+    /* The same for `.data` / `.data.*` ("aw") and `.bss` / `.bss.*` ("aw",
+       NOBITS): the exact name or a '.'-separated prefix, `.datafoo` has no
+       defaults. */
+    if (!flags_given && (strcmp(sname, ".data") == 0 || strncmp(sname, ".data.", 6) == 0 ||
+                         strcmp(sname, ".bss") == 0 || strncmp(sname, ".bss.", 5) == 0))
+      flags |= SHF_WRITE;
     if (tok1 == TOK_ASMDIR_section)
     {
       last_text_section = cur_text_section;
@@ -2280,6 +2286,8 @@ static void asm_parse_directive(TCCState *s1, int global)
     {
       cur_text_section->sh_addralign = 1;
       cur_text_section->sh_flags = flags;
+      if (!flags_given && (strcmp(sname, ".bss") == 0 || strncmp(sname, ".bss.", 5) == 0))
+        cur_text_section->sh_type = SHT_NOBITS;
     }
   }
   break;
