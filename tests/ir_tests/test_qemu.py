@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # A label's own forward goto chain was not patched when cleanup chains existed.
+    ("bug_label_forward_goto_with_cleanup_chains.c", 0),
     # A bare _Complex was _Complex int.
     ("bug_plain_complex_is_double.c", 0),
     # inline_body_writes_ident missed a parenthesised or line-split write.

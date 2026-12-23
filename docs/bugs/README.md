@@ -278,7 +278,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Constant conversion to _Float16 (tcc_float_to_half_bits) gives infinity when rounding carries out of the mantissa](half-const-fold-carry-to-inf.md) (every level (front end constant folding))
 - [Inline atomics (-minline-atomics): decode_strd_ldrd_imm takes STREXB/STREXH/STLEX* for STRD, the STR/LDR cache records Rt as holding Rn+imm8*4 and a later load of that word is elided](strexb-decoded-as-strd-bogus-cache-entry.md) (-O1 up (-minline-atomics))
 - [lib/builtin.c floor(-0.0)/floorf(-0.0f) return -1 instead of -0](floor-negative-zero-returns-minus-one.md) (every level (runtime library; -O0, -O1, -O2 run))
-- [A forward goto with no pending cleanup is never patched when another goto to the same label started a cleanup chain](label-fwd-goto-without-cleanups-not-patched.md) (every level (-O0 wrong output, -O1/-O2/-Os endless loop))
 - [A yasc constexpr spelled `e+1` (name ending in e/E/p/P, then a sign and a digit) is taken for a pp-number and not parenthesized: `k * X` gives 5, not 6](yasc-constexpr-name-e-plus-digit-not-parenthesized.md) (every level)
 - [yasc: borrows(p) naming the 28th or a later parameter is dropped silently: -Wlifetime misses a use after free](yasc-borrows-source-past-27th-param-dropped.md) (every level (front end))
 - [-Wtautological-compare misses `E == (E)` / `(E) == E` (only one operand parenthesised)](tautological-one-sided-paren.md) (every level (front end))

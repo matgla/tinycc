@@ -1564,7 +1564,8 @@ again:
               tcc_ir_backpatch_to_here(tcc_state->ir, pcl->jnext);
           sym_pop(&s->next, NULL, 0);
         }
-        else if (s->jnext >= 0) /* Only backpatch if there's an actual forward jump */
+        /* the gotos from outside every cleanup scope chain through the label itself, next to the ones above */
+        if (s->jnext >= 0) /* Only backpatch if there's an actual forward jump */
           tcc_ir_backpatch_to_here(tcc_state->ir, s->jnext);
       }
       else
