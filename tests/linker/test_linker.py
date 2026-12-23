@@ -1759,3 +1759,46 @@ def test_loadaddr_nonlinear_is_refused():
     result = _link(ROOT, [obj], out, extra)
     assert result.returncode != 0, f"expected a link error: {result.cmd}\n{result.stdout}\n{result.stderr}"
     assert "data_load_rhs: LOADADDR() can only have a constant added to or subtracted from it" in result.stderr
+
+
+@pytest.mark.linker
+@pytest.mark.linker_section
+def test_ld_script_symbol_assigned_from_symbol_takes_its_final_value(tinycc_root, tmp_path):
+    """`end = __end__;` has no address while the script is parsed: it is copied
+    after layout, inside a section and at top level.  A constant the script
+    assigns to a boundary name stays."""
+    src = tmp_path / "s.c"
+    src.write_text("int zeroed[3];\nint data = 1;\nvoid _start(void) { zeroed[0] = data; }\n")
+    script = tmp_path / "s.ld"
+    script.write_text(
+        "ENTRY(_start)\n"
+        "MEMORY\n"
+        "{\n"
+        "  flash (rx) : ORIGIN = 0x10000000, LENGTH = 64K\n"
+        "  ram (rwx) : ORIGIN = 0x20000000, LENGTH = 64K\n"
+        "}\n"
+        "SECTIONS\n"
+        "{\n"
+        "  .text : { *(.text*) *(.rodata*) } > flash\n"
+        "  .data : { *(.data*) } > ram AT> flash\n"
+        "  .bss : { *(.bss*) *(COMMON) } > ram\n"
+        "  .heap (NOLOAD) : { . = ALIGN(8); __end__ = .; end = __end__; inner = __end__; } > ram\n"
+        "}\n"
+        "_etext = 0x1234;\n"
+        "top = __end__;\n"
+        "again = top;\n"
+    )
+    obj = tmp_path / "s.o"
+    subprocess.run([str(TCC), "-ccompat", *_base_cflags(), "-c", str(src), "-o", str(obj)], check=True)
+    result = _link(tinycc_root, [obj], tmp_path / "s.elf", ["-g", "-static", "-Wl,-oformat=elf32-littlearm", "-T", str(script)])
+    assert result.returncode == 0, result.stderr
+    syms = subprocess.run([READELF, "-sW", str(tmp_path / "s.elf")], stdout=subprocess.PIPE, text=True, check=True)
+    values = {}
+    for line in syms.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 8 and fields[0][:-1].isdigit():
+            values[fields[-1]] = int(fields[1], 16)
+    assert values["__end__"] >= 0x20000000
+    for name in ("end", "inner", "top", "again"):
+        assert values[name] == values["__end__"], (name, values)
+    assert values["_etext"] == 0x1234

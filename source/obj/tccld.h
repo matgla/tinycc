@@ -115,6 +115,10 @@ typedef struct LDSymbol
                                may name an output section defined later */
   int patterns_before;      /* input-section statements before it in its output
                                section: `KEEP(*(.romfs)) __romfs_end__ = .;` */
+  /* Expressions are evaluated while parsing, before layout: a top-level
+     assignment that read `.` or a symbol placed by a section is not final. */
+  int layout_dependent;
+  int alias_of; /* `sym = other;`: 1 + other's index, copied after layout */
 } LDSymbol;
 
 typedef struct LDScript

@@ -58,6 +58,9 @@ typedef struct LDParser
   addr_t expr_coef;
   int expr_loadaddr_nonlinear;
   int expr_uses_dot; /* the expression read the location counter */
+  int expr_primaries; /* operands read, to tell `a = b` from `a = b + 4` */
+  int expr_symbol;    /* 1 + index of the last symbol read */
+  int expr_unfinal;   /* read a symbol whose value layout still changes */
 } LDParser;
 
 /* ================= Lexer ================= */
@@ -394,6 +397,7 @@ static addr_t ld_parse_primary(LDParser *p)
   addr_t align;
   int idx;
 
+  p->expr_primaries++;
   if (p->tok == LDTOK_NUM)
   {
     val = p->tok_num;
@@ -517,6 +521,13 @@ static addr_t ld_parse_primary(LDParser *p)
     {
       /* Symbol reference */
       int idx = ld_script_find_or_create_symbol(p->ld, p->tok_buf);
+      if (idx >= 0)
+      {
+        const LDSymbol *ref = &p->ld->symbols[idx];
+        p->expr_symbol = idx + 1;
+        if (!ref->defined || ref->section_idx >= 0 || ref->layout_dependent)
+          p->expr_unfinal = 1;
+      }
       if (idx >= 0 && p->ld->symbols[idx].defined)
       {
         LDSymbol *sym = &p->ld->symbols[idx];
@@ -717,7 +728,18 @@ static addr_t ld_parse_expr(LDParser *p)
   p->expr_uses_dot = 0;
   p->expr_coef = 0;
   p->expr_loadaddr_nonlinear = 0;
+  p->expr_primaries = 0;
+  p->expr_symbol = 0;
+  p->expr_unfinal = 0;
   return ld_parse_or(p);
+}
+
+/* After an assignment outside every output section: whether the value just
+   parsed is final. */
+static void ld_symbol_set_dependence(const LDParser *p, LDSymbol *sym)
+{
+  sym->layout_dependent = p->expr_unfinal || p->expr_uses_dot;
+  sym->alias_of = p->expr_primaries == 1 ? p->expr_symbol : 0;
 }
 
 /* `sym = <expr holding LOADADDR(x)>`: keep x and the expression's value
@@ -1069,7 +1091,10 @@ static int ld_parse_output_section_contents(LDParser *p, LDOutputSection *os)
               /* `sym = ORIGIN(romfs)` inside a section reads no '.': an absolute
                  value, as GNU ld and lld treat it, not an offset into the section */
               if (!p->expr_uses_dot && !p->expr_has_loadaddr)
+              {
                 p->ld->symbols[idx].section_idx = -1;
+                ld_symbol_set_dependence(p, &p->ld->symbols[idx]);
+              }
             }
           }
         }
@@ -1107,7 +1132,10 @@ static int ld_parse_output_section_contents(LDParser *p, LDOutputSection *os)
             /* `sym = ORIGIN(romfs)` inside a section reads no '.': an absolute
                value, as GNU ld and lld treat it, not an offset into the section */
             if (!p->expr_uses_dot && !p->expr_has_loadaddr)
+            {
               p->ld->symbols[idx].section_idx = -1;
+              ld_symbol_set_dependence(p, &p->ld->symbols[idx]);
+            }
             if (p->tok == ';')
               ld_next_token(p);
           }
@@ -1418,6 +1446,7 @@ int ld_script_parse(TCCState *s1, LDScript *ld, int fd)
                 break;
               }
               ld->symbols[idx].defined = 1;
+              ld_symbol_set_dependence(&parser, &ld->symbols[idx]);
             }
           }
         }
@@ -1445,6 +1474,7 @@ int ld_script_parse(TCCState *s1, LDScript *ld, int fd)
               break;
             }
             ld->symbols[idx].defined = 1;
+            ld_symbol_set_dependence(&parser, &ld->symbols[idx]);
             if (parser.tok == ';')
               ld_next_token(&parser);
           }

@@ -1055,9 +1055,10 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
   {
     LDSymbol *sym = &ld->symbols[j];
 
-    /* Assigned by the linker script (inside a section or at top level):
-     * keep the script's value instead of overriding with a layout guess. */
-    if (sym->section_idx >= 0 || sym->defined)
+    /* Assigned by the linker script (inside a section, or at top level with
+     * a value layout cannot change): keep the script's value instead of
+     * overriding it with a layout guess. */
+    if (sym->section_idx >= 0 || (sym->defined && !sym->layout_dependent))
       continue;
 
     /* Update standard section symbols - these ALWAYS use computed values */
@@ -1104,6 +1105,22 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
     else if (!strcmp(sym->name, "__end__") || !strcmp(sym->name, "_end") || !strcmp(sym->name, "end"))
     {
       sym->value = end_addr;
+      sym->defined = 1;
+    }
+  }
+
+  /* `end = __end__;`: now that the right side has its address */
+  for (j = 0; j < ld->nb_symbols; j++)
+  {
+    LDSymbol *sym = &ld->symbols[j];
+    if (sym->section_idx >= 0 || !sym->alias_of)
+      continue;
+    const LDSymbol *to = sym;
+    for (int depth = 0; depth < 16 && to->section_idx < 0 && to->alias_of; depth++)
+      to = &ld->symbols[to->alias_of - 1];
+    if (to != sym && to->defined && !to->has_loadaddr)
+    {
+      sym->value = to->value;
       sym->defined = 1;
     }
   }
