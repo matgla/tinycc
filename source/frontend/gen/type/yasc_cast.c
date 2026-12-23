@@ -89,7 +89,8 @@ static int yc_is_int(const CType *t)
 
 static int yc_is_flt(const CType *t)
 {
-  return is_float(t->t) && !(t->t & (VT_VECTOR | VT_COMPLEX));
+  return (is_float(t->t) || (t->t & VT_BTYPE) == VT_HALF || (t->t & VT_BTYPE) == VT_BF16) &&
+         !(t->t & (VT_VECTOR | VT_COMPLEX));
 }
 
 static int yc_is_ptr(const CType *t)
@@ -118,6 +119,8 @@ static int yc_int_bits(const CType *t, int *uns)
     return 1;
   }
   *uns = (t->t & VT_UNSIGNED) != 0;
+  if (IS_BITINT(t->t))
+    return BITINT_WIDTH(t->t);
   return type_size((CType *)t, &a) * 8;
 }
 
@@ -151,6 +154,10 @@ static int yc_mant(const CType *t)
 {
   switch (yc_bt(t))
   {
+  case VT_HALF:
+    return 11;
+  case VT_BF16:
+    return 8;
   case VT_FLOAT:
     return 24;
   case VT_DOUBLE:
@@ -180,7 +187,17 @@ static CType yc_decayed(const CType *st)
 static int yc_same_unqualified(CType *a, CType *b)
 {
   while (yc_is_ptr(a) && yc_is_ptr(b))
+  {
+    /* an array level is one when the lengths agree (or one is not said) */
+    if ((a->t | b->t) & VT_ARRAY)
+    {
+      if (!(a->t & b->t & VT_ARRAY))
+        return 0;
+      if (a->ref->c >= 0 && b->ref->c >= 0 && a->ref->c != b->ref->c)
+        return 0;
+    }
     a = pointed_type(a), b = pointed_type(b);
+  }
   if (yc_is_ptr(a) || yc_is_ptr(b))
     return 0;
   return compare_types(a, b, 1);
@@ -196,6 +213,9 @@ static int yc_qual_change(CType *dt, CType *st, int *dropped)
   *dropped = 0;
   for (int lvl = 0;; lvl++)
   {
+    /* an array is no pointer level: its qualifiers are its element's */
+    while ((t1->t & VT_ARRAY) && (t2->t & VT_ARRAY))
+      t1 = pointed_type(t1), t2 = pointed_type(t2);
     int drop = t2->t & ~t1->t & (VT_CONSTANT | VT_VOLATILE);
     if (drop)
     {
@@ -290,6 +310,8 @@ static void yc_need(CType *st, CType *dt, YcNeed *n)
       {
         if (!compare_types(&s, dt, 1))
           n->perms |= YC_FN, n->unsafe = 1;
+        else
+          n->perms = YC_AS;
         return;
       }
       if (!yc_is_voidptr(dt) && !yc_same_unqualified(pointed_type(&s), pointed_type(dt)))
@@ -323,7 +345,7 @@ static void yc_need(CType *st, CType *dt, YcNeed *n)
         n->bad = yc_bt(dt) == VT_BOOL ? "a pointer is not a bool: compare it with nullptr" : "a pointer is only an address: addr(uintptr_t)";
         return;
       }
-      if (type_size(dt, &al) < PTR_SIZE)
+      if (yc_int_bits(dt, &al) < PTR_SIZE * 8)
       {
         n->bad = "an address does not fit that integer: addr(uintptr_t)";
         return;
@@ -342,7 +364,27 @@ static void yc_need(CType *st, CType *dt, YcNeed *n)
     return;
   }
   /* values */
-  if (yc_bt(&s) == VT_STRUCT || yc_bt(dt) == VT_STRUCT || (s.t | dt->t) & (VT_VECTOR | VT_COMPLEX))
+  if (yc_bt(&s) != VT_STRUCT && yc_bt(dt) != VT_STRUCT && !((s.t | dt->t) & VT_VECTOR) &&
+      ((s.t | dt->t) & VT_COMPLEX))
+  {
+    CType se = s, de = *dt;
+    YcNeed elem;
+    if (compare_types(&s, dt, 1))
+    {
+      n->perms = YC_AS;
+      return;
+    }
+    se.t &= ~VT_COMPLEX;
+    de.t &= ~VT_COMPLEX;
+    yc_need(&se, &de, &elem);
+    *n = elem;
+    n->alt = 0;
+    /* to a real type the imaginary part goes: never lossless */
+    if (!n->bad && (s.t & VT_COMPLEX) && !(dt->t & VT_COMPLEX))
+      n->perms = yc_is_int(dt) ? YC_INT : YC_FLOAT;
+    return;
+  }
+  if (yc_bt(&s) == VT_STRUCT || yc_bt(dt) == VT_STRUCT || (s.t | dt->t) & VT_VECTOR)
   {
     if (compare_types(&s, dt, 1))
       n->perms = YC_AS;
@@ -390,7 +432,10 @@ static void yc_need(CType *st, CType *dt, YcNeed *n)
     else if (yc_is_flt(&s))
     {
       int as, ad;
-      n->perms = type_size(&s, &as) <= type_size(dt, &ad) ? YC_AS : YC_FLOAT;
+      /* _Float16 and __bf16 are the same size: neither holds the other */
+      const int short_pair = (yc_bt(&s) == VT_HALF && yc_bt(dt) == VT_BF16) ||
+                             (yc_bt(&s) == VT_BF16 && yc_bt(dt) == VT_HALF);
+      n->perms = !short_pair && type_size(&s, &as) <= type_size(dt, &ad) ? YC_AS : YC_FLOAT;
     }
     else
       n->bad = "no such conversion";
@@ -469,7 +514,10 @@ static void yc_yasc_quals(CType *s, CType *t)
 {
   int dq = type_yasc(t), sq = type_yasc(s);
   const char *what;
-  if (!(dq & (YASC_OWNED | YASC_VIEW)) || (dq & YASC_UNCHECKED) || type_is_handle(t) || is_null_pointer(vtop))
+  if (!(dq & (YASC_OWNED | YASC_VIEW)) || (dq & YASC_UNCHECKED) || is_null_pointer(vtop))
+    return;
+  /* a constant handle (-1, a sentinel) owns nothing to forge */
+  if (type_is_handle(t) && yc_const_operand())
     return;
   what = (dq & YASC_OWNED) ? "owned" : type_borrows(t) ? "a borrow" : "a view";
   if (sq & YASC_UNCHECKED)
@@ -566,10 +614,20 @@ static void yc_value_checks(int perm, CType *dt)
    member, as far as the alias analysis knows) */
 static void yc_bit_cast(CType *dt)
 {
+  /* a bit-field has no bytes of its own: the value's, as its declared type */
+  if (vtop->type.t & VT_BITFIELD)
+  {
+    CType vt = vtop->type;
+    vt.t &= ~(VT_STRUCT_MASK | VT_STORAGE | VT_CONSTANT | VT_VOLATILE);
+    gv(RC_TYPE(vtop->type.t));
+    gen_cast(&vt);
+  }
   CType s = vtop->type;
   int as, at, ss = type_size(&s, &as), ts = type_size(dt, &at), al = as > at ? as : at;
   SValue slot;
-  if (yc_bt(&s) == VT_STRUCT && (vtop->r & VT_LVAL))
+  /* the place itself read as a T only where it is aligned as one */
+  if (yc_bt(&s) == VT_STRUCT && (vtop->r & VT_LVAL) &&
+      at <= (vtop->packed_addr ? packed_member_addr.align : as))
   {
     vtop->type = *dt;
     vtop->union_member = 1;
@@ -673,12 +731,13 @@ static void yc_apply(int is_unsafe, int perms, int typed, CType *type, int align
                           yc_is_flt(&s) ? ": int(T) for a float" : "");
         return;
       }
-      else if (value_perms == YC_FLOAT && !yc_is_flt(&dt))
+      else if (value_perms == YC_FLOAT && !yc_is_flt(&dt) && !((dt.t & VT_COMPLEX) && is_float(dt.t)))
       {
         tcc_error_noabort("cast<float(%s)>: float makes a floating type", tn);
         return;
       }
-      else if (value_perms == YC_INT && (!yc_is_int(&dt) || IS_ENUM(dt.t)))
+      else if (value_perms == YC_INT && (!yc_is_int(&dt) || IS_ENUM(dt.t)) &&
+               !((dt.t & VT_COMPLEX) && is_integer_btype(yc_bt(&dt))))
       {
         tcc_error_noabort("cast<int(%s)>: int makes an integer type", tn);
         return;
@@ -770,7 +829,8 @@ static void yc_apply(int is_unsafe, int perms, int typed, CType *type, int align
   }
   /* the yasc qualifiers: a cast that spells different ones is checked as
      an explicit cast was (unchecked to view, dropping maybe, ...) */
-  if (yc_is_ptr(&dt) && yc_is_ptr(&s) && tcc_state->yasc && tcc_warn_wanted(warn_unchecked))
+  if (((yc_is_ptr(&dt) && yc_is_ptr(&s)) || type_is_handle(&dt)) && tcc_state->yasc &&
+      tcc_warn_wanted(warn_unchecked))
     yc_yasc_quals(&s, &dt);
 
   /* the conversion, with its checks */
@@ -783,6 +843,12 @@ static void yc_apply(int is_unsafe, int perms, int typed, CType *type, int align
   {
     if (vtop->r & VT_LVAL)
       gv(RC_TYPE(vtop->type.t));
+    /* the range check compares in float: every _Float16 and __bf16 is one */
+    if (yc_bt(&vtop->type) == VT_HALF || yc_bt(&vtop->type) == VT_BF16)
+    {
+      CType ft = {VT_FLOAT, NULL};
+      gen_cast(&ft);
+    }
     yc_value_checks(value_perms, &dt);
   }
   if ((perms & YC_ALIGN) && yc_is_ptr(&s))

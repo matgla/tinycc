@@ -3162,6 +3162,7 @@ TEST_FILES = [
     ("1194_ifconv_guarded_deref_operand.c", 0),  # if_convert: `p ? p->n & 1 : 0` must not read p first
     # docs/bugs third batch (fix/bugfix-100c)
     ("bug_yasc_alias_uses.c", 0),
+    ("bug_yasc_cast_reports.c", 0),
     # docs/bugs batch of 100 (fix/bugfix-100)
     ("bug_fabs_converts_const_operand.c", 0),
     ("bug_const_fold_unsigned_to_fp.c", 0),

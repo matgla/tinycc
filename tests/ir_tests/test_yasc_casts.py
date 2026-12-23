@@ -331,3 +331,28 @@ def test_no_check_traps_in_the_cases_build(tmp_path, opt):
     elf = _build(tmp_path, opt, "-fno-sanitize=cast")
     assert _run(elf, "u8_over") == 0
     assert _run(elf, "trunc") == 9
+
+
+def _diag(tmp_path, body, *flags):
+    src = tmp_path / "d.yc"
+    src.write_text(body)
+    return subprocess.run([str(TCC), *INCLUDE_FLAGS, "-c", str(src), "-o", str(tmp_path / "d.o"), *flags],
+                          capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("body, says", [
+    ("static int buf[2][4];\nint f(void) {\n  int (*view a)[3] = cast<ptr(int (*view)[3])>(buf);\n"
+     "  int (*view c)[4] = cast<as(int (*view)[4])>(a);\n  return c[0][1];\n}\n", "ptr"),
+    ("unsigned _BitInt(3) f(unsigned _BitInt(5) x) { return cast<as(unsigned _BitInt(3))>(x); }\n",
+     "needs cast<int"),
+])
+def test_refused_casts(tmp_path, body, says):
+    proc = _diag(tmp_path, body)
+    assert proc.returncode != 0 and says in proc.stderr, proc.stderr
+
+
+def test_a_cast_cannot_forge_an_owned_handle(tmp_path):
+    proc = _diag(tmp_path, "void close_h(drop int owned(close_h) fd);\n"
+                           "void f(int x) {\n  int owned(close_h) fd = cast<as(int owned(close_h))>(x + 1);\n"
+                           "  close_h(fd);\n}\n", "-Wlifetime")
+    assert "owns nothing" in proc.stderr, proc.stderr

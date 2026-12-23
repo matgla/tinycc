@@ -882,7 +882,7 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* -Waddress-of-packed-member: `a.b.c` -- what `a.b` guaranteed */
   int pm_base_align = 0;
   CType pm_base_st = {0, NULL};
-  if (!arrow && packed_member_last.set && tcc_warn_wanted(warn_address_of_packed_member) &&
+  if (!arrow && packed_member_last.set && (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc) &&
       packed_member_is_vtop())
     pm_base_align = packed_member_last.align, pm_base_st = packed_member_last.st;
   /* field */
@@ -1137,9 +1137,9 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
         yasc_last_tag.vr = vtop->vr, yasc_last_tag.r = (unsigned short)vtop->r, yasc_last_tag.c = vtop->c.i;
         break;
       }
-  if (member_underaligned && tcc_warn_wanted(warn_address_of_packed_member))
+  if (member_underaligned && (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc))
     packed_member_note(&struct_type, s, cumofs, pm_base_align, &pm_base_st);
-  if (s && (s->type.t & VT_ARRAY) && !(s->type.t & VT_VLA) && tcc_warn_wanted(warn_cast_align))
+  if (s && (s->type.t & VT_ARRAY) && !(s->type.t & VT_VLA) && (tcc_warn_wanted(warn_cast_align) || tcc_state->yasc))
     array_member_note(&struct_type, cumofs, base_underaligned);
   if (member_flex && tcc_state->warn_array_bounds)
     fe_note_flex_member(); /* `s.tail + 4` is not checked either */
@@ -1319,7 +1319,7 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
   /* -Waddress-of-packed-member: an element of a packed array member
      (`&p->arr[i]`, `&p->items[i].x`) is no better aligned than it */
   ss.pm_set = packed_member_last.set && (vtop->type.t & VT_ARRAY) &&
-              tcc_warn_wanted(warn_address_of_packed_member) && packed_member_is_vtop();
+              (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc) && packed_member_is_vtop();
   ss.pm_align = 0;
   ss.pm_st.t = 0, ss.pm_st.ref = NULL;
   if (ss.pm_set)
@@ -1514,7 +1514,7 @@ ST_FUNC HOT void unary(void)
     unary();
     if ((vtop->type.t & VT_SELF_REL) && (vtop->r & VT_LVAL))
       self_rel_addr_error();
-    packed = packed_member_last.set && tcc_warn_wanted(warn_address_of_packed_member) && packed_member_is_vtop();
+    packed = packed_member_last.set && (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc) && packed_member_is_vtop();
     unary_take_address();
     vtop->packed_addr = packed;
     if (packed)
