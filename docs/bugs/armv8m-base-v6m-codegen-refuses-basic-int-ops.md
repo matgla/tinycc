@@ -48,6 +48,19 @@ Pass: none (Thumb backend instruction selection).
 Missing condition: on a profile without t32, every IR operation is lowered to T16 sequences (or a library call), and
 the armv8-m.base profile carries the SDIV/UDIV feature it has.
 
+## Scope, measured 2026-12-24
+The table below is a small part of it: the whole t32-less target is missing. Of the first 599
+`tests/ir_tests/*.c`, compiled with `-ccompat -mcpu=cortex-m23 -O0` (and `-O1`), 599 stop in `thop_emit`
+(cortex-m33: 2). First failing mnemonic per file at -O0: `str` 178, `add` 161, `ldr` 50, `strd` 39,
+`b.w` 36, `push` 35, `mov` 21, `mvn` 13, `sub` 10, `mul` 7, `ldrd` 7, then `eor`, `and`, `ldrsb`,
+`cmp`, `vmov`, `orr`, `vpush`. Single functions such as `return p[1]+p[2];` and `return a-1000;` fail at
+every level; `a+b`, `a-b` and a plain call compile.
+
+Closing this is a baseline port of the Thumb backend (low-register constraints in the allocator, frame
+addressing without negative offsets, legalisation of every load/store/ALU immediate form, prologue and
+epilogue without high-register push), not a set of two-operand fallbacks. `.div` in the v8-M Baseline
+profile is only the first step of it.
+
 ## Regression lock
 none
 
