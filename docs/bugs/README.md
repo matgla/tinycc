@@ -583,7 +583,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ra:fwd_diamond NOPs a pointer copy on one arm of a loop diamond; the store through the pointer goes nowhere](post-ra-forward-diamond-drops-live-pointer-copy.md) (-O2, -Os, plain C)
 - [`ssa:decrement_to_zero` rewrites a loop whose counter init a `goto` into the loop skips: the loop runs `limit` times instead of `limit - i0`](dtz-init-skipped-by-goto-entry.md) (-O1, -O2, -Os, plain C)
 - [flat deref_indexed_fusion moves the load up to the ADD, above a store or call that writes the location](flat-deref-indexed-load-before-store.md) (-O1, -O2, -Os, plain C)
-- [`ssa:decrement_to_zero` rewrites a loop whose pre-test guard is not `V < limit`: a loop that must not run runs `limit` times](dtz-guard-limit-not-checked.md) (-O1, -O2, -Os, plain C)
 - [x86_64 `ssa:sum_idiom` rewrites a do-while sum loop as if its test came first: entered with `i >= n` it loses its one trip](sum-idiom-dowhile-drops-first-trip.md) (x86_64 -O2, plain C)
 - [`pack64_tautology` ignores writes to an address-taken `x` through its address: before the PACK64 and before a substituted use](pack64-tautology-ignores-store-through-address.md) (-O1, -O2, -Os, plain C)
 - [flat deref_indexed_fusion drops `unsigned` on the scaled-index form: `gh[i]` of `unsigned short` loads with LDRSH](flat-deref-indexed-scaled-load-drops-unsigned.md) (-O1, -O2, -Os, plain C)

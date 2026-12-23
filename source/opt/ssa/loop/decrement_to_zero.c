@@ -21,6 +21,7 @@
 #include "ir.h"
 #include "ssa_opt.h"
 #include "loop_cand.h"
+#include "opt_utils.h"
 
 static int dtz_try_ssa_loop(IRSSAOptCtx *ctx, IRCFG *cfg, int header_b,
                             uint8_t *member, uint8_t *scratch)
@@ -172,6 +173,13 @@ static int dtz_try_ssa_loop(IRSSAOptCtx *ctx, IRCFG *cfg, int header_b,
       int tgt = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[jq_idx]);
       int eb = (tgt >= 0 && tgt < n) ? cfg->instr_to_block[tgt] : -1;
       if (eb < 0 || member[eb])
+        return 0;
+      /* The rewrite drops the guard, so it must be known to enter the loop:
+       * its bound may be another one than the back edge's. */
+      IROperand bound = tcc_ir_op_get_src2(ir, uq);
+      if (!irop_is_immediate(bound) || bound.is_lval ||
+          evaluate_compare_condition(0, irop_get_imm64_ex(ir, bound),
+                                     (int)tcc_ir_op_src1_imm(ir, &ir->compact_instructions[jq_idx])) != 0)
         return 0;
       hdr_cmp_idx = ui;
       hdr_jmpif_idx = jq_idx;
