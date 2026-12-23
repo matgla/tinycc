@@ -237,7 +237,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [yasc method symbol `TAG__NAME` cut at 511 characters: two long-named methods collide](yasc-method-symbol-truncated-at-511.md) (rejects valid code, yasc)
 - [`__rodata_relative` pointer to a const tentative object fails at link](rodata-rel-const-tentative-in-bss.md) (rejects valid code, link)
 - [The address-of-label expansion route does not refuse `_Complex`: a complex return loses its imaginary part, a complex parameter crashes codegen](inline-label-addr-complex-sig-not-refused.md) (-O1, -O2, -Os, plain C)
-- [`asm_int_expr` narrows every directive operand to `int`: sizes and counts above 32 bits are silently truncated](asm-int-expr-truncates-sizes-and-counts.md) (every level, integrated asm)
 - [`yasc_export_capture` mistakes exported compound literal initializers and `enum : __typeof__(...)` for function bodies](yasc-export-capture-compound-literal-and-enum-typeof.md) (every level (rejects valid yasc))
 - [`ssa:addr_reassoc` groups the first instruction of the next basic block into the previous block (`k <= hi` off-by-one)](addr-reassoc-block-end-off-by-one.md) (-O1, -O2, -Os)
 - [`acf_look_through` folds a read of an address-taken single-def `VAR` after an aliasing store](acf-look-through-ignores-addrtaken-var.md) (-O1, -O2, -Os)

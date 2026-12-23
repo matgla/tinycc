@@ -1089,13 +1089,24 @@ ST_FUNC void asm_expr(TCCState *s1, ExprValue *pe)
   asm_expr_lor(s1, pe);
 }
 
-ST_FUNC int asm_int_expr(TCCState *s1)
+/* A constant operand whose width is the directive's business: a fill value
+ * keeps its low bytes, a .sleb128 takes all of it. */
+static int64_t asm_int64_expr(TCCState *s1)
 {
   ExprValue e;
   asm_expr(s1, &e);
   if (e.sym)
     expect("constant");
   return e.v;
+}
+
+/* A size, count or number: what an int cannot hold is refused, not cut. */
+ST_FUNC int asm_int_expr(TCCState *s1)
+{
+  int64_t v = asm_int64_expr(s1);
+  if (v < INT32_MIN || v > INT32_MAX)
+    tcc_error("operand %lld is out of range", (long long)v);
+  return v;
 }
 
 static Sym *asm_new_label1(TCCState *s1, int label, int is_local, int sh_num, int value)
@@ -1536,7 +1547,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       }
       else
       {
-        v = asm_int_expr(s1);
+        v = asm_int64_expr(s1);
         fill_given = 1;
       }
       if (is_align && tok == ',')
@@ -1546,7 +1557,11 @@ static void asm_parse_directive(TCCState *s1, int global)
            empty one is the argument omitted, as for the fill. */
         next();
         if (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
-          max_skip = asm_int_expr(s1);
+        {
+          int64_t skip = asm_int64_expr(s1);
+          /* a limit past any padding is no limit */
+          max_skip = skip > INT32_MAX || skip < 0 ? 0 : (int)skip;
+        }
       }
     }
     if (!fill_given && is_align && (sec->sh_flags & SHF_EXECINSTR))
@@ -1688,7 +1703,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     next();
     for (;;)
     {
-      long long sv = asm_int_expr(s1);
+      long long sv = asm_int64_expr(s1);
       for (;;)
       {
         int byte = (int)sv & 0x7f, more;
@@ -1722,7 +1737,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     next();
     v = 0;
     if (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
-      v = asm_int_expr(s1);
+      v = asm_int64_expr(s1);
     offset = (ind + 1) & ~1;
     size = offset - ind;
     if (sec->sh_addralign < 2)
@@ -1755,7 +1770,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       if (tok == ',')
       {
         next();
-        val = asm_int_expr(s1);
+        val = asm_int64_expr(s1);
       }
     }
     /* XXX: endianness */
@@ -2088,6 +2103,8 @@ static void asm_parse_directive(TCCState *s1, int global)
     ElfSym *esym;
     next();
     asm_expr(s1, &e);
+    if ((int64_t)e.v < INT32_MIN || (int64_t)e.v > INT32_MAX)
+      tcc_error("operand %lld is out of range", (long long)e.v);
     n = e.v;
     esym = elfsym(e.sym);
     if (esym)
@@ -2108,7 +2125,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     if (tok == ',')
     {
       next();
-      v = asm_int_expr(s1);
+      v = asm_int64_expr(s1);
     }
     size = n - ind;
     goto zero_pad;
