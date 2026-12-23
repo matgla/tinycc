@@ -94,6 +94,12 @@ __attribute__((weak)) Sym *external_helper_sym(int v)
   (void)v;
   return NULL;
 }
+/* softfloat.c's libcall binding (value/strlit_pool.c, not linked here): no
+   scope in these tests holds a name of its own. */
+__attribute__((weak)) Sym *library_call_sym(int v, CType *type)
+{
+  return external_global_sym(v, type);
+}
 /* codegen.c's word-aligned body start (cg_word_align_start). */
 __attribute__((weak)) int func_align_pad;
 __attribute__((weak)) void gen_fill_nops(int bytes)

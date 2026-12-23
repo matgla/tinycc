@@ -31,7 +31,7 @@
  *          (VT_LLONG/VT_DOUBLE/VT_LDOUBLE => 64-bit);
  *        - ut_soft_type_size() maps FLOAT=4, DOUBLE/LDOUBLE/LLONG=8, else 4
  *          (matches tcc_get_type_size, arm-thumb-gen.c:13230);
- *        - ut_soft_external_global_sym() returns a recording fake Sym;
+ *        - ut_soft_external_global_sym() stands for library_call_sym();
  *        - ut_soft_error_recorder() replaces the aborting _tcc_error stub so
  *          the "no ABI function" guard path can run and be asserted.
  *      The REAL tcc_get_abi_softcall_name() itself lives in arm-thumb-gen.c
@@ -242,11 +242,11 @@ static Sym *ut_soft_external_global_sym(int v, CType *type)
 #define tcc_get_abi_softcall_name ut_soft_get_abi_softcall_name
 #define tcc_is_64bit_operand ut_soft_is_64bit_operand
 #define type_size ut_soft_type_size
-#define external_global_sym ut_soft_external_global_sym
+#define library_call_sym ut_soft_external_global_sym
 #define _tcc_error ut_soft_error_recorder
 #include "source/ir/gen/softfloat.c"
 #undef _tcc_error
-#undef external_global_sym
+#undef library_call_sym
 #undef type_size
 #undef tcc_is_64bit_operand
 #undef tcc_get_abi_softcall_name

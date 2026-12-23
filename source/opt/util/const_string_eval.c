@@ -569,6 +569,8 @@ static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, i
   const StrArgModel *m = ir_opt_callee_arg_model(name);
   int ours_read_only = 0;
   int lower_write = 0;
+  const IROperand call_info = tcc_ir_op_get_src2(ir, &ir->compact_instructions[call_idx]);
+  const int argc = TCCIR_DECODE_CALL_ARGC((uint32_t)irop_get_imm64_ex(ir, call_info));
 
   for (int k = 0; k < SB_MAX_ARGS; k++)
   {
@@ -576,7 +578,13 @@ static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, i
     int o;
 
     if (!ir_opt_get_call_param_operand(ir, call_idx, k, &p))
+    {
+      /* one of another block, which block order may put after the call:
+         what it hands over is not known */
+      if (k < argc)
+        return 0;
       continue; /* params are emitted out of order, so a gap is not the end */
+    }
     if (!sb_frame_addr_offset(p, &o))
       continue; /* a value, or a pointer in a vreg -- its producer is checked separately */
     if (sb_other_object(ir, o, base_off, span))

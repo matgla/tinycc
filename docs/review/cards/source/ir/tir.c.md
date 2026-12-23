@@ -244,24 +244,6 @@
 
 **Open.**  Check `b_anon_enum_ptr.c` (why `enum { A } *p;` inside a function body passed `same`: local pointer types are not re-declared in the TIR header). Also check qualifiers/attributes not preserved by `type_to_str` (e.g. `VT_SELF_REL` or variable-level `aligned(N)`).
 
-## `tir_type_str`
-
-- hash: 9ca8e7cabf
-- status: draft
-- report: none
-- by: Antigravity, 2026-12-16
-- kind: fact
-
-**Says.**  Trivial forwarding wrapper that formats a C type `t` with no declarator name via `tir_decl_str(t, NULL, buf, size)`.
-
-**Needs.**  None beyond the types (callers pass non-`VT_FUNC` types: `f.ctype` for `IROP_BTYPE_STRUCT` or `tir_struct_type(s)`).
-
-**Checked by.**  Line 334 (`tir_decl_str(t, NULL, buf, size)`); callers at lines 449, 594, 900.
-
-**Tried.**  `b_cov_final.c` (`3/3` lines ran).
-
-**Open.**  Nothing.
-
 ## `tir_same_op`
 
 - hash: 8c9a6f01c7
