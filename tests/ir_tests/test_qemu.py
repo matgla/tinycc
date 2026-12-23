@@ -3140,6 +3140,9 @@ TEST_FILES = [
     ("bug_pure_call_cse_stale.c", 0),
     ("bug_mla_fuse_ssa.c", 0),
     ("bug_mla_gap.c", 0),
+    ("bug_first_iter_exit.c", 0),
+    ("bug_zig_counter.c", 0),
+    ("bug_setif_fuses.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

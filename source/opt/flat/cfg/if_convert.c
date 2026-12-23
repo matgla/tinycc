@@ -98,8 +98,12 @@ int tcc_ir_opt_setif_neg_to_select(TCCIRState *ir)
     if (tcc_ir_op_src2_vreg(ir, sub) != t)
       continue;
 
-    /* The SETIF result must feed only the negate, so NOPing it is safe. */
-    if (!tcc_ir_vreg_has_single_use(ir, t, -1))
+    /* The SETIF result must feed only the negate, so NOPing it is safe, and
+     * no other path may bring the negate another value or other flags. */
+    int joined = 0;
+    for (int m = i; m <= j; m++)
+      joined |= ir->compact_instructions[m].is_jump_target;
+    if (joined || !tcc_ir_vreg_has_single_def(ir, t) || !tcc_ir_vreg_has_single_use(ir, t, -1))
       continue;
 
     /* A flag setter must immediately precede the SETIF: with the SETIF NOPed

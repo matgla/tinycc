@@ -220,8 +220,8 @@ static SoBool so_resolve(IRSSAOptCtx *ctx, int32_t vr, int depth)
   {
     IROperand s1 = tcc_ir_op_get_src1(ir, q);
     IROperand s2 = tcc_ir_op_get_src2(ir, q);
-    if (s1.is_lval || s2.is_lval)
-      return so_fail();
+    if (s1.is_lval || s2.is_lval || tcc_ir_barrel_shift_at(ir, q))
+      return so_fail(); /* a folded shift does not travel with the operands */
     SoBool a = so_resolve_operand(ctx, s1, depth + 1);
     SoBool b = so_resolve_operand(ctx, s2, depth + 1);
     if (!a.ok || !b.ok || !so_compatible(&a, &b))

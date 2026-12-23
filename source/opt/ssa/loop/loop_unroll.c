@@ -155,6 +155,9 @@ static int canonicalize_zig_counter(TCCIRState *ir, int start, int end)
   int32_t a, b;
   if (h > end || !is_var_copy(ir, &ir->compact_instructions[h], &a, &b) || a == b)
     return 0;
+  /* Stores through a pointer and nested functions see either name. */
+  if (tcc_ir_vreg_flag_addrtaken_get(ir, a) || tcc_ir_vreg_flag_addrtaken_get(ir, b))
+    return 0;
 
   /* Between the copy and the exit test, only steps that pass A's value on
    * unchanged: copies (an inlined zig_u32_bitCast_u32 parameter binds it by
@@ -250,6 +253,11 @@ static int canonicalize_zig_counter(TCCIRState *ir, int start, int end)
     for (int k = 0; k < nsame; k++)
       if (i > end && insn_mentions_vreg(ir, q, same[k]))
         return 0;
+    /* An enclosing loop brings the exit edge back to a read placed ahead. */
+    for (int k = 1; k < nsame; k++)
+      if (i < start && ((irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == same[k]) ||
+                        (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == same[k])))
+        return 0;
     if (i >= start && i <= end && i != h && i != l0 && irop_config[q->op].has_dest &&
         tcc_ir_op_dest_vreg(ir, q) == a)
       return 0;
@@ -262,16 +270,18 @@ static int canonicalize_zig_counter(TCCIRState *ir, int start, int end)
   for (int k = 1; k < nsame; k++)
     if (tcc_ir_vreg_flag_addrtaken_get(ir, same[k]))
       return 0;
-  /* A jump into the loop other than to its header would skip `A = B`, and
-   * one to a step between the copy and the exit test would land in the
-   * reordered run below. */
+  /* A jump into the loop from outside, to the header too, would skip the
+   * counter's init, and one to a step between the copy and the exit test would
+   * land in the reordered run below. */
+  if (tcc_ir_hidden_entry(ir, start, end))
+    return 0;
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
       continue;
     int t = next_real(ir, (int)tcc_ir_op_dest_imm(ir, q), end);
-    if ((i < start || i > end) && t > h && t <= end)
+    if ((i < start || i > end) && t >= h && t <= end)
       return 0;
     if (t > h && t <= jif)
       return 0;

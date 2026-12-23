@@ -713,6 +713,38 @@ const IROptGen branch_gens[] = {
 
 const int branch_gens_count = sizeof(branch_gens) / sizeof(branch_gens[0]);
 
+/* is_jump_target is not re-derived yet: a switch table's and a label's targets
+ * are unmarked, and a NOP-ed join may have lost its mark. */
+static void setif_mark_targets(TCCIRState *ir)
+{
+  const int n = ir->next_instruction_index;
+  for (int i = 0; i < n; i++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+      continue;
+    const int t = (int)tcc_ir_op_dest_imm(ir, q);
+    if (t >= 0 && t < n)
+      ir->compact_instructions[t].is_jump_target = 1;
+  }
+  for (int i = 0; i < ir->num_switch_tables; i++)
+  {
+    const TCCIRSwitchTable *t = &ir->switch_tables[i];
+    if (t->default_target >= 0 && t->default_target < n)
+      ir->compact_instructions[t->default_target].is_jump_target = 1;
+    for (int k = 0; t->targets && k < t->num_entries; k++)
+      if (t->targets[k] >= 0 && t->targets[k] < n)
+        ir->compact_instructions[t->targets[k]].is_jump_target = 1;
+  }
+  tcc_ir_label_sync(ir);
+  for (int k = 0; k < ir->label_count; k++)
+  {
+    const int at = ir->label_pos[IR_LABEL_WORDS * k + 1];
+    if (at >= 0 && at < n)
+      ir->compact_instructions[at].is_jump_target = 1;
+  }
+}
+
 /* Index of a VAR or TEMP in one array covering both, or -1. */
 static int paired_index(const TCCIRState *ir, int32_t vr)
 {
@@ -778,6 +810,7 @@ static int setif_paired_fuse(TCCIRState *ir)
   const int n = ir->next_instruction_index;
   const int nv = ir->next_local_variable, nt = ir->next_temporary_variable;
   uint8_t *unpaired = tcc_mallocz((size_t)(nv + nt + 1));
+  setif_mark_targets(ir);
   for (int u = 0; u < n; u++)
   {
     const IRQuadCompact *q = &ir->compact_instructions[u];
@@ -988,6 +1021,7 @@ static int setif_window_fuse(TCCIRState *ir)
   int changes = 0;
   SetifWindowCounts cnt = {NULL, NULL, NULL};
   int counts_ready = 0;
+  setif_mark_targets(ir);
   for (int i = 0; i + 1 < n; i++)
   {
     if (ir->compact_instructions[i].op != TCCIR_OP_CMP)
@@ -1122,6 +1156,20 @@ static int setif_window_fuse(TCCIRState *ir)
       continue;
     if (new_tok < 0)
       continue;
+    /* The backend's 64-bit EQ/NE compare looks for its consumer right behind
+     * it, past copies only. */
+    if ((new_tok == TOK_EQ || new_tok == TOK_NE) &&
+        irop_get_btype(tcc_ir_op_get_src1(ir, &ir->compact_instructions[i])) == IROP_BTYPE_INT64)
+    {
+      int other = 0;
+      for (int k = si + 1; k < ti; k++)
+      {
+        const int op = ir->compact_instructions[k].op;
+        other |= op != TCCIR_OP_NOP && op != TCCIR_OP_ASSIGN;
+      }
+      if (other)
+        continue;
+    }
 
     tcc_ir_set_src1(ir, ji, irop_make_imm32(-1, new_tok, irop_get_btype(jump_src1)));
     setif_q->op = TCCIR_OP_NOP;
