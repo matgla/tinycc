@@ -772,13 +772,49 @@ static __attribute__((noinline)) void ovr_field(init_params *p, const CType *typ
   o->leaf_is_field = 1;
 }
 
-/* find_field() for decl_designator, and its step recorded (ovr_field):
-   one call in its loop, not two (the parser's stack budget) */
+/* does the anonymous struct or union TYPE hold member F, at any depth */
+static int ovr_anon_holds(const CType *type, const Sym *f)
+{
+  Sym *m = type->ref;
+  sym_first(m);
+  while ((m = m->next) != NULL)
+  {
+    if (m == f)
+      return 1;
+    if ((m->type.t & VT_BTYPE) == VT_STRUCT && m->v >= (SYM_FIRST_ANOM | SYM_FIELD) && ovr_anon_holds(&m->type, f))
+      return 1;
+  }
+  return 0;
+}
+
+/* find_field() for decl_designator, and its steps recorded (ovr_field): one
+   per level, the anonymous structs and unions on the way to F included (a
+   union whose anonymous struct holds F has that struct as the member it was
+   given; F's own union, if any, is the innermost step).  One call in its
+   loop, not two (the parser's stack budget). */
 static __attribute__((noinline)) Sym *ovr_find_field(init_params *p, CType *type, int v, tcc_size_t *cumofs, unsigned long c)
 {
   Sym *f = find_field(type, v, cumofs, NULL);
   if (p->ovr)
-    ovr_field(p, *cumofs ? NULL : type, c, f);
+  {
+    CType cur = *type;
+    for (;;)
+    {
+      Sym *m = cur.ref;
+      sym_first(m);
+      while ((m = m->next) != NULL)
+        if (m == f ||
+            ((m->type.t & VT_BTYPE) == VT_STRUCT && m->v >= (SYM_FIRST_ANOM | SYM_FIELD) && ovr_anon_holds(&m->type, f)))
+          break;
+      if (!m)
+        break; /* not reached: find_field found F in CUR */
+      ovr_field(p, &cur, c, m);
+      if (m == f)
+        break;
+      c += m->c;
+      cur = m->type;
+    }
+  }
   return f;
 }
 

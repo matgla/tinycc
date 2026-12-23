@@ -329,7 +329,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [x86_64 inline asm rejects a displacement starting with a parenthesised subexpression: `(2)+4(%1)`](x86-asm-paren-disp-expression-rejected.md) (every level)
 - [Inline asm DSP ops accept pc/sp operands: `uxtab16 r0, pc, r2` / `smlabb r0, r1, r2, pc` silently become uxtb16/smulbb](asm-dsp-pc-sp-operand-aliases-other-instruction.md) (every level (assembler))
 - [goto to a grandparent's __label__ from a doubly nested function is rejected: "label used but not defined"](nested-goto-from-depth2-nested-fn-label-undefined.md) (every level)
-- [__builtin_prefetch of a stack-passed pointer parameter is refused at -O0 (MACH_OP_PARAM_STACK has no case)](prefetch-stack-param-unsupported-operand.md) (-O0 only)
 
 - [A gnu89 extern inline body that a later definition replaced is still inlined at -O1 and up](gnu89-extern-inline-replaced-body-still-inlined.md) (-O1 up)
 - [ssa_opt_compute_reachable_blocks follows only the fall-through of an asm goto: load_cse forwards a global over a store in the label block](reachable-blocks-ignores-asm-goto-edges.md) (-O1 up)
@@ -730,7 +729,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Wconversion` ignores all conversions involving `_Float16`](wconversion-float16-conversions-unchecked.md) (diagnostics, every level)
 - [`-Wconversion` false-warns on local initializations from comparisons, `& C`, and narrow arithmetic](wconversion-local-init-loses-narrow-and-cmp.md) (diagnostics, every level)
 - [A `static inline __attribute__((used))` function is never emitted when all calls are inlined or none appear in C](static-inline-used-never-emitted.md) (every level)
-- [`auto` nested function prototype drops `__attribute__((deprecated))` and `nested_auto_adopt` overwrites `s->a`](nested-auto-proto-drops-deprecated-and-attr-facts.md) (every level)
 - [`aligned(M)` on a variable of an `aligned(N)` typedef is ignored when `M < N`](typedef-aligned-overrides-variable-aligned.md) (every level)
 - [`tcc_icf_try_fold` masks all bytes of call/branch relocations, folding branches with different opcodes or condition codes](icf-skips-branch-opcode-and-cond-bytes.md) (-O1, -O2, -Os)
 - [`diag_option` strips `=...` unconditionally: `#pragma GCC diagnostic warning "-Warray-bounds=0"` enables `-Warray-bounds`](pragma-diag-option-strips-equals-value.md) (diagnostics, every level)
@@ -738,7 +736,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`tcc_in_sys_header` ignores system-header macros, causing false `-Wempty-body` / `-Wunused-*` warnings](sys-header-macro-fe-unused-not-quiet.md) (diagnostics, every level)
 - [`load_cse`: `STORE_INDEXED` computes kill size from base pointer btype instead of stored value btype](load-cse-store-indexed-width-from-base.md) (-O1, -O2, -Os)
 - [A nested function cannot redeclare a `struct`/`union`/`enum` tag of the enclosing function at the same block depth](nested-parent-tag-redeclared-in-nested-fn.md) (every level)
-- [`ovr_find_field` misses `-Woverride-init` for anonymous structs/unions and falsely warns on offset-0 fields of an anonymous struct in a union](ovr-find-field-anonymous-member-override-init.md) (diagnostics, every level)
 - [`ir_opt_eval_stack_const_string` ignores non-NUL byte overwrites in the prologue, folding `strcpy` to the unmodified `.rodata` string](eval-stack-const-string-ignores-byte-overwrite.md) (-O1, -O2, -Os)
 - [`tcc -format`: `tcc-format off` region inflates `st->out_line` via `&st->junk`, corrupting `st->vlines` for later blocks](format-off-junk-inflates-out-line-vlines.md) (`tcc -format`)
 - [`tcc -format`: wrapping after a mid-line `*/` indents the wrapped line to the wrong column](format-wrap-bcom-close-resets-col.md) (`tcc -format`)
@@ -805,6 +802,7 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
 - [asm symbol names cannot contain `$` (`.global $g` is rejected, gas accepts it)](asm-symbol-name-dollar-rejected.md) (inline asm)
+- [A nested function defined after a plain block-scope prototype with `deprecated` is not deprecated](nested-definition-after-plain-block-prototype-loses-deprecated.md) (front end)
 - [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
 - [`-Walloc-mul-overflow` is silent for malloc/realloc from the yasc libc module](alloc-mul-overflow-misses-module-libc.md) (missing diagnostic)
 

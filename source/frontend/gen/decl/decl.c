@@ -2278,6 +2278,7 @@ static __attribute__((noinline)) Sym *nested_func_sym(int v, CType *type, Attrib
   if (local_stack)
     sym_copy_ref(s, &global_stack);
   s->a.nested_func = 1;
+  attr_apply_decl_facts(s, ad);
   s->asm_label = nested_func_label(v);
   put_extern_sym(s, cur_text_section, 0, 0); /* placeholder address */
   return s;
@@ -2314,9 +2315,15 @@ static __attribute__((noinline)) void nested_auto_adopt(NestedFunc *nf, CType *t
     tcc_error("conflicting types for '%s'", get_tok_str(s->v, NULL));
   merge_funcattr(&type->ref->f, &s->type.ref->f);
   merge_symattr(&ad->a, &s->a);
+  /* what the prototype and the uses before the definition already set on the
+     symbol outlives the definition's attributes */
+  const unsigned facts = s->a.attr_facts, addrtaken = s->a.addrtaken;
   s->type = *type;
   s->a = ad->a;
   s->a.nested_func = 1;
+  s->a.attr_facts |= facts;
+  s->a.addrtaken |= addrtaken;
+  attr_apply_decl_facts(s, ad);
   if (local_stack)
     sym_copy_ref(s, &global_stack);
   nested_auto_defined(nf);

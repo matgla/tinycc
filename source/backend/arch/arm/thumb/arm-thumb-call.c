@@ -5304,6 +5304,20 @@ ST_FUNC void tcc_gen_machine_prefetch_mop(MachineOperand addr, int rw)
     }
     break;
   }
+  case MACH_OP_PARAM_STACK:
+  {
+    /* The pointer is a parameter passed on the stack (-O0 keeps it there):
+     * load it, then PLD through the register. */
+    MachineCodegenContext mctx = {0};
+    MachineOperand ptr = addr;
+    ptr.needs_deref = false;
+    ptr.is_64bit = false;
+    ptr.btype = IROP_BTYPE_INT32;
+    const int reg = mach_ensure_in_reg(&mctx, &ptr, 0);
+    ot_check(th_pld_imm((uint32_t)reg, 0, 0));
+    mach_release_all(&mctx);
+    break;
+  }
   default:
     tcc_error("unsupported operand type for __builtin_prefetch");
   }

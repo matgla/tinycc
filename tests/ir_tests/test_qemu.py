@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # prefetch of a stack-passed pointer parameter
+    ("bug_prefetch_stack_parameter.c", 0),
     # ovf_p constant expr 64-bit
     ("bug_ovf_p_constant_expression_64bit.c", 0),
     # asm operand checks
