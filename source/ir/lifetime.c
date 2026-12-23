@@ -5345,8 +5345,6 @@ static void lt_exit(LtCtx *c, int at_end, int line)
   for (int k = 0; k < c->npaths && c->ir->lt_nb_selfp; k++)
   {
     int v = c->nvars + k, b = c->pbase[k], drop = -1;
-    while (b >= c->nvars && b - c->nvars < c->npaths)
-      b = c->pbase[b - c->nvars];
     if (b < 0 || b >= c->nvars || !lt_owned(c, v) || lt_silent(c, v) ||
         lt_tagged_tok(c->ir->lt_vars[v].tok) || c->ir->lt_vars[b].no_leak)
       continue;
