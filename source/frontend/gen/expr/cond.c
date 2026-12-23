@@ -171,6 +171,24 @@ static int cond_complex_needs_object(const CType *type)
 /* Store the complex constant on vtop into a fresh temp local and leave
    that local as the (lvalue) vtop, so the address-select path below can
    take its address.  vstore() unpacks a complex constant component-wise. */
+/* A VLA arm decays to the pointer its frame slot holds, not to the slot's
+ * address (gv's array decay takes the address of the object, which is right
+ * for an array whose storage is the slot).  The same load a[i] and a cleanup
+ * argument use. */
+static void cond_vla_decay(void)
+{
+  if (!(vtop->type.t & VT_VLA) || !(vtop->r & VT_LVAL))
+    return;
+  SValue dest;
+  svalue_init(&dest);
+  dest.type = vtop->type.ref ? vtop->type.ref->type : vtop->type; /* element type */
+  mk_pointer(&dest.type);                                         /* -> element pointer */
+  dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  dest.r = 0;
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, vtop, NULL, &dest);
+  *vtop = dest;
+}
+
 static void cond_complex_const_to_temp(CType *type)
 {
   int sz, al, vr, loc;
@@ -234,6 +252,7 @@ __attribute__((noinline)) void expr_cond_ternary(void)
 
   if ((vtop->type.t & VT_BTYPE) == VT_FUNC)
     mk_pointer(&vtop->type);
+  cond_vla_decay();
   if (fmt_arms)
     attr_format_cond_arm(fmt_arms, c != 0);
   sv = *vtop; /* save value to handle it later */
@@ -270,6 +289,7 @@ __attribute__((noinline)) void expr_cond_ternary(void)
 
   if ((vtop->type.t & VT_BTYPE) == VT_FUNC)
     mk_pointer(&vtop->type);
+  cond_vla_decay();
   const int os_false_known = os_true_known && objsize_value_heap(vtop, &os_false);
   if (tcc_state->yasc)
     owned_arm |= cond_owned_result(vtop);
