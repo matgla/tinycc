@@ -54,7 +54,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A yasc alias or constexpr call splits its arguments at a comma between ? and : (valid code rejected)](yasc-alias-call-splits-at-comma-in-conditional.md) (every level)
 - [__builtin_*_overflow with a _BitInt(N) result checks overflow at the container width, not N](ovf-bitint-result-checked-at-container-width.md) (every level)
 - [pure_via_sret: a pointer with one buffer-derived definition among others counts as the buffer (may-analysis used as must)](pure-via-sret-one-derived-def-marks-pointer.md) (-O1 up)
-- [ra_resolve_phis puts a SWITCH_TABLE edge's phi copies before the dispatch, clobbering a value other cases read](switch-table-phi-copy-lost.md) (-O1 up)
 - [__builtin_fmin/fmax soft-float helper call binds to a user's static object or function named fmin/fmax](softcall-helper-binds-to-user-symbol.md) (every level)
 
 - [The end-of-TU static GC erases a block-scope static marked used (linker-set entry made inside a function)](gc-drops-used-static-local.md) (-O1 up)

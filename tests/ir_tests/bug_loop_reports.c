@@ -1,5 +1,6 @@
 /* docs/bugs licm-* and redundant-loop-*: a hoist moved a label or skipped an
- * inner preheader; a loop's exit test was taken to hold everywhere in it. */
+ * inner preheader; a loop's exit test was taken to hold everywhere in it; and
+ * switch-table-phi-copy-lost: a phi copy ran before the dispatch. */
 #include <stdio.h>
 
 __attribute__((noinline)) int hoist_label(int a, int b, int n, int c)
@@ -118,11 +119,36 @@ __attribute__((noinline)) int two_hop(int i, int n)
   return s + b[n & 3];
 }
 
+__attribute__((noinline)) int switch_header(const unsigned char *sel)
+{
+  int old, i = 0;
+  goto H;
+D:
+  switch (sel[old]) {
+  case 0:
+  H:
+    old = i;
+    i = i + 1;
+    goto D;
+  case 1: return old * 100 + 1;
+  case 2: return old * 100 + 2;
+  case 3: return old * 100 + 3;
+  case 4: return old * 100 + 4;
+  case 5: return old * 100 + 5;
+  }
+  return -old;
+}
 int main(void)
 {
   printf("%d %d %d\n", hoist_label(3, 5, 4, 1), hoist_label(3, 5, 4, 0), hoist_asm_label(3, 5, 4));
   printf("%u\n", inner_preheader(3, 5, 5, 8, 11));
   printf("%d %d %d %d %d\n", fa(7, 6, 1, 0), fb(12, 1, 1), fc(7, 1, 1), fd(1, 7), fe(7, 12, 1));
   printf("%d\n", two_hop(5, 1));
+  unsigned char a[] = {0, 0, 0, 1}, b[] = {0, 2}, c[] = {3}, d[] = {0, 0, 9};
+  printf("%d ", switch_header(a));
+  printf("%d ", switch_header(b));
+  printf("%d ", switch_header(c));
+  printf("%d ", switch_header(d));
+  printf("\n");
   return 0;
 }

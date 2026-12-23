@@ -659,6 +659,60 @@ static void ra_emit_scheduled_phi_copies(TCCIRState *ir, RAPhiOut *out, RAPhiCop
   if (TCC_LOG_LS)
     stats->parallel_emitted += out->wp - start_wp;
 }
+/* A SWITCH_TABLE has several successors and a copy for one of them may destroy
+ * a value another reads (a case that is the loop header above the switch): each
+ * successor's copies go on its own edge, in a stub behind the dispatch --
+ * copies, then a jump to the old target -- that the table enters instead.  The
+ * table holds -(stub + 2) until the instructions are renumbered.  Returns 0,
+ * with nothing written, when the block has a single successor. */
+static int ra_phi_switch_edges(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa, int b, const RAPhiPredIndex *idx,
+                               RAPhiOut *out, int *old_to_new, int old_n, int ncopies, RAPhiCopyRecord *records,
+                               int *record_count, int *spill_cursor, RAPhiStats *stats)
+{
+  IRBasicBlock *bb = &cfg->blocks[b];
+  const int last = bb->end_idx - 1;
+  const IRQuadCompact term = ir->compact_instructions[last];
+  const int table_id = (int)tcc_ir_op_src2_imm(ir, &term);
+
+  if (bb->num_succs < 2 || table_id < 0 || table_id >= ir->num_switch_tables)
+    return 0;
+  TCCIRSwitchTable *table = &ir->switch_tables[table_id];
+
+  for (int i = bb->start_idx; i <= last; i++) {
+    old_to_new[i] = out->wp;
+    *ra_phi_out_instr(out) = ir->compact_instructions[i];
+  }
+  RAPhiCopy *copies = tcc_malloc(sizeof(RAPhiCopy) * ncopies);
+  for (int s = 0; s < bb->num_succs; s++) {
+    const int succ = bb->succs[s];
+    const int count = ra_collect_phi_copies_for_pred(ir, cfg, ssa, b, succ, idx, copies);
+    if (!count)
+      continue;
+    const int stub = out->wp;
+    ra_emit_scheduled_phi_copies(ir, out, copies, count, b, records, record_count, spill_cursor, stats);
+
+    const int pool_idx = ra_phi_out_pool(ir, out, 1);
+    ir->iroperand_pool[pool_idx] = irop_make_imm32(-1, cfg->blocks[succ].start_idx, IROP_BTYPE_INT32);
+    IRQuadCompact *jump = ra_phi_out_instr(out);
+    jump->op = TCCIR_OP_JUMP;
+    jump->operand_base = pool_idx;
+    jump->line_num = term.line_num;
+    jump->is_jump_target = 0;
+    jump->orig_index = tcc_ir_fresh_orig_index(ir);
+
+    for (int ti = 0; ti < table->num_entries; ti++) {
+      const int target = table->targets[ti];
+      if (target >= 0 && target < old_n && cfg->instr_to_block[target] == succ)
+        table->targets[ti] = -(stub + 2);
+    }
+    if (table->default_target >= 0 && table->default_target < old_n &&
+        cfg->instr_to_block[table->default_target] == succ)
+      table->default_target = -(stub + 2);
+  }
+  tcc_free(copies);
+  return 1;
+}
+
 void ra_resolve_phis(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
                             RAPhiStats *stats)
 {
@@ -885,6 +939,12 @@ void ra_resolve_phis(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
       continue;
     }
 
+    if (copies_per_block[b] > 0 && last_instr >= bb->start_idx &&
+        ir->compact_instructions[last_instr].op == TCCIR_OP_SWITCH_TABLE &&
+        ra_phi_switch_edges(ir, cfg, ssa, b, &phi_pred_idx, &out, old_to_new, old_n, copies_per_block[b], copy_records,
+                            &copy_record_count, &phi_spill_cursor, stats))
+      continue;
+
     /* Keep conditional phi copies off the compare/test -> JUMPIF edge:
      * physical-register copies can otherwise clobber the condition flags. */
     for (int i = bb->start_idx; i < insert_before; i++) {
@@ -944,9 +1004,12 @@ void ra_resolve_phis(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
     for (int ti = 0; ti < table->num_entries; ti++) {
       int ot = table->targets[ti];
       if (ot >= 0 && ot < old_n) table->targets[ti] = old_to_new[ot];
+      else if (ot <= -2) table->targets[ti] = -ot - 2; /* ra_phi_switch_edges */
     }
     if (table->default_target >= 0 && table->default_target < old_n)
       table->default_target = old_to_new[table->default_target];
+    else if (table->default_target <= -2)
+      table->default_target = -table->default_target - 2;
   }
 
   /* Replace instruction array */
