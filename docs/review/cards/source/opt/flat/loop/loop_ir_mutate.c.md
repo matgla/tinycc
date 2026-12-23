@@ -123,29 +123,3 @@
 **Tried.**  Read. Fresh index makes 3 moot for the current caller. o1.c (verifier) ran 8 of 15 lines: the barrel_shifts copy; the shift64_dead_half, zero_half64 and bfi_params copies (147-158) did not run. Same at every level.
 
 **Open.**  Other orig_index keyed tables (not looked for); only one caller seen.
-
-## `write_select_at_nop`
-
-- hash: 479ce5d33e
-- status: draft
-- report: none
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-09
-- kind: rewrites
-
-**Says.**  Writes SELECT dest = cond ? then : else into a NOP slot with four pool entries.
-
-**Needs.**
-1. Slot is NOP and not a needed jump target (is_jump_target cleared).
-2. A CMP setting the flags for cond_tok directly precedes it with no flag write between.
-3. cond_tok is a token the backend maps to an ARM condition.
-4. line_num correct.
-
-**Checked by.**
-1. NOTHING here.
-2. NOTHING here; caller loop_eliminate.c replaces the guard JUMPIF, which follows the CMP, so the CMP is adjacent.
-3. caller passes TOK_GT.
-4. NOTHING.
-
-**Tried.**  o1.c (verifier: acc/acc2, `s += 3` / `s++` loops with n = 0, positive, negative): 12/12 lines, same at every level.
-
-**Open.**  Whether the guard JUMPIF slot may be a jump target.

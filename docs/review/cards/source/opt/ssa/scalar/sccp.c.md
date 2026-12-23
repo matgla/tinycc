@@ -863,7 +863,7 @@
 
 **Open.**  The scan loop (934-948) never ran: no program with a volatile access reached a slot load at sccp.
 
-## `sccp_has_asm_goto_back_edge`
+## `sccp_has_hidden_back_edge`
 
 - hash: 74f8fa81b8
 - status: draft

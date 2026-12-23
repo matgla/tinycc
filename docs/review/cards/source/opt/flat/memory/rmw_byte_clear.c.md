@@ -168,26 +168,6 @@ one same-block `ADD #imm` away from a base register, the ADD too (the store beco
 
 **Open.**  `rmw-byte-clear-addrtaken-base-written-between.md` filed; `rmw-byte-clear-same-key-base-redefined.md` is open; `IROP_TAG_VREG` / `!irop_is_sym` / `IR_LEGACY_GAP` checks remain by inspection.
 
-## `rmw_byte_clear_vreg_used_elsewhere`
-
-- hash: 777673f116
-- status: draft
-- report: rmw-byte-clear-extra-scan-ignores-mla-accum.md, rmw-byte-clear-ignores-phi-operand-use.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, card reworked 2026-12-10
-- kind: fact
-
-**Says.**  Returns 1 if any instruction outside three skipped ones reads vr (dest lval, src1, src2, MLA accum); the caller NOPs the ADD only on 0.
-**Needs.**
-1. Every operand slot that can hold vr is looked at.
-2. Phi operands are looked at.
-**Checked by.**
-1. dest/src1/src2 (lines 168-183); MLA accum is read at line 184-189 in this tree, the report names it as missing.
-2. NOTHING (known: rmw-byte-clear-ignores-phi-operand-use.md).
-**Tried.**  No program ran it. r1.c, r3.c (backward goto to a label between two clears on p+1, ADD and last store in one block) and r2.c reach the run path but no run is folded with `can_fold_add`: two adjacent load-AND-store pairs on one key survive load_cse only when the key is wrong (rmw-byte-clear-same-key-base-redefined.md) or a label splits them. Both slot gaps are open reports.
-- Rework 2026-12-10: u1.c (two word clears on `b+4`, valid a.c): missed, load_cse/fold join them into one `AND #-256` (dump: ssa:fold after load_cse), so only the single-pair path at the bottom of tcc_ir_opt_rmw_byte_clear runs. u2.c (bitfield clears in byte 0 at offset 4, the pass's motivating pattern): same, single pairs only, did not run. u3.c (16-bit then 32-bit clears through a union, to defeat store-to-load forwarding): same, did not run: a narrow access stays `LOAD` + `AND` (not an AND on an lval), so match_pair (line 220) refuses it; signed-char form (dump only) the same.
-- Rework 3 (2026-12-10): out/v1.c: two address temps `p+1` taken before and after `p += k` (key (P0, 4), different vregs, so load_cse cannot join the pairs), called with k == 0 so the two addresses are equal and the folded run is correct; g() also returns the second address. IR (-O1) after ssa:rmw_byte_clear: both ADDs and the first pair gone, `P0 <-- #0 STORE_INDEXED #4`. Judge: `irexec` (O1, f, ssa:rmw_byte_clear, input 1: the interpreter's other input k != 0 is the open rmw-byte-clear-same-key-base-redefined.md; the QEMU outputs of every level agree), coverage 19 of 25 lines of rmw_byte_clear_vreg_used_elsewhere ran; not: 155, 172, 182, 186-188 (the vr < 0 return, and the dest-lval, src2 and MLA-accum hits).
-**Open.**  Ran (v1.c). The dest-lval, src2 and MLA-accumulator hits (lines 172, 182, 186-188) were not met; phi operands not looked at (known report). Operand slots of other ops with more than three operands.
-
 ## `rmw_byte_clear_match_pair`
 
 - hash: b06c736581
