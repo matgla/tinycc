@@ -1280,6 +1280,7 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CUINT:
         case TOK_CCHAR:
         case TOK_LCHAR:
+        case TOK_CCHAR16:
         case TOK_CFLOAT:
         case TOK_CFLOAT_I:
         case TOK_CINT_I:
@@ -1315,6 +1316,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
           break;
         case TOK_STR:
         case TOK_LSTR:
+        case TOK_STR16:
+        case TOK_STR32:
         case TOK_PPNUM:
         case TOK_PPSTR:
         {
@@ -2043,7 +2046,7 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
      literal) is an error: said now, as the definition path says it (saved,
      the ',' after its first element would end it) */
   if ((type->t & VT_ARRAY || (type->t & VT_BTYPE) == VT_STRUCT) && !(type->t & VT_VECTOR) && tok != '{' &&
-      tok != TOK_STR && tok != TOK_LSTR && tok != '(')
+      !TOK_IS_STR(tok) && tok != '(')
     return 0;
   TokenString *init;
   int *pack = pp_pack_snapshot(tcc_state); /* the initializer replays at the end of the TU */

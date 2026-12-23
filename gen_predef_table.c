@@ -175,14 +175,27 @@ static int tokenize_body(const char *body, int *out_off, int *out_count)
   const char *p = body;
   *out_off = nb_toks;
   *out_count = 0;
+  int space = 0;
   while (*p)
   {
     TokItem *it;
     if (isspace((unsigned char)*p))
     {
       p++;
+      space = 1;
       continue;
     }
+    /* `signed char`: a ' ' token between, as parse_define stores, so `#` and
+       a redefinition see the spelling */
+    if (space && *out_count && nb_toks < MAX_TOKS)
+    {
+      it = &toks[nb_toks++];
+      memset(it, 0, sizeof(*it));
+      it->kind = PDT_FIXED;
+      it->tok = ' ';
+      (*out_count)++;
+    }
+    space = 0;
     if (nb_toks >= MAX_TOKS)
     {
       fprintf(stderr, "gen_predef_table: token table full\n");

@@ -1838,6 +1838,7 @@ typedef struct DiagSnap
   unsigned char unsafe; /* an unsafe region's edge: DIAG_UNSAFE_OFF where the strict options
                            go off (tcc_unsafe_begin), DIAG_UNSAFE_ON back on (_end); 0 none */
   unsigned char w[DIAG_SNAP_SIZE];
+  unsigned char levels[4]; /* the push stack's: the -Wfoo=N levels */
 } DiagSnap;
 
 /* The semantic / code-generation option state of a saved body, taken at its
@@ -3845,6 +3846,14 @@ static inline int bitint_literal_width(uint64_t v, int uns)
 #define TOK_PLCHLDR 0xa4                       /* placeholder token as defined in C99 */
 #define TOK_PPJOIN (TOK_TWOSHARPS | SYM_FIELD) /* A '##' in a macro to mean pasting */
 #define TOK_SOTYPE 0xa7                        /* alias of '(' for parsing sizeof (type) */
+/* digraphs: told apart for `#` stringizing only; next() hands out the
+   primary spelling's token (C 6.4.6p3) */
+#define TOK_DG_LBRACKET 0xa8 /* <:   */
+#define TOK_DG_RBRACKET 0xa9 /* :>   */
+#define TOK_DG_LBRACE 0xaa   /* <%   */
+#define TOK_DG_RBRACE 0xab   /* %>   */
+#define TOK_DG_HASH 0xac     /* %:   */
+#define TOK_DG_PASTE 0xad    /* %:%: */
 #define TOK_EMBED_RESUME 0xa5                  /* #embed pushed its tokens: read them */
 
 /* assignment operators */
@@ -3890,7 +3899,12 @@ static inline int bitint_literal_width(uint64_t v, int uns)
                                 smallest signed _BitInt holding it */
 #define TOK_CUBITINT 0xd6    /* uwb integer constant: the smallest unsigned one */
 
-#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_CUBITINT)
+#define TOK_CCHAR16 0xd7 /* u'c': char16_t */
+#define TOK_STR16 0xd8   /* u"...": char16_t elements */
+#define TOK_STR32 0xd9   /* U"...": char32_t elements */
+
+#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_STR32)
+#define TOK_IS_STR(t) ((t) == TOK_STR || (t) == TOK_LSTR || (t) == TOK_STR16 || (t) == TOK_STR32)
 
 #define TOK_EOF (-1)    /* end of file */
 #define TOK_LINEFEED 10 /* line feed */

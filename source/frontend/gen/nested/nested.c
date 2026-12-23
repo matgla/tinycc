@@ -990,6 +990,7 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
     case TOK_CINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
     case TOK_CUINT:
@@ -1026,6 +1027,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
       break;
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
     {
@@ -1231,6 +1234,7 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     case TOK_CINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
     case TOK_CUINT:
@@ -1267,6 +1271,8 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
       break;
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
     {

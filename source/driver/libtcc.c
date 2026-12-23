@@ -4257,7 +4257,7 @@ static const struct FlagDef *diag_option(const char *name)
   const size_t len = eq ? (size_t)(eq - name) : strlen(name);
   for (const FlagDef *p = options_W; p->name; ++p)
     if (!strncmp(p->name, name, len) && !p->name[len])
-      return p;
+      return eq && !strncmp(name, "unused", len) && len == 6 ? NULL : p;
   return NULL;
 }
 
@@ -4271,6 +4271,47 @@ ST_FUNC void tcc_diag_include_edge(TCCState *s1, const char *file, int line)
     diag_record(s1, file, line);
 }
 
+static void diag_levels_copy(TCCState *s1, unsigned char levels[4], int restore)
+{
+  unsigned char *const at[4] = {&s1->array_bounds_level, &s1->format_overflow_level, &s1->format_truncation_level,
+                                &s1->stringop_level};
+  for (int i = 0; i < 4; i++)
+    if (restore)
+      *at[i] = levels[i];
+    else
+      levels[i] = *at[i];
+}
+
+/* `-Wfoo=N` in a diagnostic pragma: 1 to go on (*value 0 when N turns the
+   warning off), 0 for an option that takes no number. */
+static int diag_pragma_level(TCCState *s1, const char *option, int *value)
+{
+  static const char *const names[] = {"array-bounds", "format-overflow", "format-truncation", "stringop-overflow",
+                                      "alloc-size-larger-than", "frame-larger-than", "stack-usage"};
+  unsigned char *const at[4] = {&s1->array_bounds_level, &s1->format_overflow_level, &s1->format_truncation_level,
+                                &s1->stringop_level};
+  const char *eq = strchr(option, '=');
+  const size_t len = eq - option;
+  for (int i = 0; i < 7; i++)
+  {
+    if (strncmp(names[i], option, len) || names[i][len])
+      continue;
+    if (i < 4 && *value)
+    {
+      char *end;
+      const unsigned long n = strtoul(eq + 1, &end, 10);
+      if (!eq[1] || *end || n > (i ? 4 : 2))
+        return 0;
+      if (n)
+        *at[i] = n;
+      else
+        *value = 0;
+    }
+    return 1;
+  }
+  return 0;
+}
+
 ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option, const char *file, int line)
 {
   if (!s1->nb_diag_snaps)
@@ -4279,6 +4320,7 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
   {
     if (!(s1->nb_diag_stack & (s1->nb_diag_stack - 1)))
       s1->diag_stack = tcc_realloc(s1->diag_stack, (s1->nb_diag_stack ? 2 * s1->nb_diag_stack : 4) * sizeof(DiagSnap));
+    diag_levels_copy(s1, s1->diag_stack[s1->nb_diag_stack].levels, 0);
     memcpy(s1->diag_stack[s1->nb_diag_stack++].w, &s1->warn_none, DIAG_W_SIZE);
     return;
   }
@@ -4290,6 +4332,7 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
       return;
     }
     memcpy(&s1->warn_none, s1->diag_stack[--s1->nb_diag_stack].w, DIAG_W_SIZE);
+    diag_levels_copy(s1, s1->diag_stack[s1->nb_diag_stack].levels, 1);
     /* the strict options are what the region says, not what the push saw: a
        push inside unsafe { } saved them off */
     if (s1->unsafe_depth)
@@ -4318,6 +4361,11 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
       return;
     }
     value = action == DIAG_PRAGMA_IGNORED ? 0 : action == DIAG_PRAGMA_ERROR ? WARN_ON | WARN_ERR : WARN_ON | WARN_NOE;
+    if (p && strchr(option, '=') && !diag_pragma_level(s1, option, &value))
+    {
+      tcc_warning_c(warn_unsupported)("#pragma diagnostic: unknown option '-W%s'", option);
+      return;
+    }
     if (s1->strict_lifetime && value != (WARN_ON | WARN_ERR) && (all ? 0 : (p->flags & WD_STRICT)))
     {
       tcc_warning("#pragma diagnostic: -W%s is an error in yasc and cannot be lowered: use unsafe { }", p->name);

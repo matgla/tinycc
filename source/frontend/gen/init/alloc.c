@@ -24,6 +24,12 @@
 
 #include "gen_priv.h"
 
+/* the element size of a string literal token */
+static int literal_width(int t)
+{
+  return t == TOK_STR ? 1 : t == TOK_STR16 ? 2 : t == TOK_STR32 ? 4 : (int)sizeof(nwchar_t);
+}
+
 /* 't' contains the type and storage info. 'c' is the offset of the
    object in section 'sec'. If 'sec' is NULL, it means stack based
    allocation. 'flags & DIF_FIRST' is true if array '{' must be read (multi
@@ -45,7 +51,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
       /* In case of strings we have special handling for arrays, so
          don't consume them as initializer value (which would commit them
          to some anonymous symbol).  */
-      tok != TOK_LSTR && tok != TOK_STR &&
+      !TOK_IS_STR(tok) &&
       (!(flags & DIF_SIZE_ONLY)
        /* a struct may be initialized from a struct of same type, as in
                struct {int x,y;} a = {1,2}, b = {3,4}, c[] = {a,b};
@@ -73,7 +79,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
     }
 
     no_oblock = 1;
-    if (((flags & DIF_FIRST) && tok != TOK_LSTR && tok != TOK_STR) || tok == '{')
+    if (((flags & DIF_FIRST) && !TOK_IS_STR(tok)) || tok == '{')
     {
       skip('{');
       no_oblock = 0;
@@ -94,25 +100,33 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
          (t1->t & VT_BTYPE) == VT_INT
 #endif
              ) ||
+        (tok == TOK_STR16 && (t1->t & VT_BTYPE) == VT_SHORT) || (tok == TOK_STR32 && (t1->t & VT_BTYPE) == VT_INT) ||
         (tok == TOK_STR && (t1->t & VT_BTYPE) == VT_BYTE))
     {
       len = 0;
       cstr_reset(&initstr);
-      if (size1 != (tok == TOK_STR ? 1 : sizeof(nwchar_t)))
+      const int first_tok = tok;
+      if (size1 != literal_width(tok))
         tcc_error("unhandled string literal merging");
-      while (tok == TOK_STR || tok == TOK_LSTR)
+      while (TOK_IS_STR(tok))
       {
-        int tok_width = (tok == TOK_STR) ? 1 : (int)sizeof(nwchar_t);
+        const int tok_width = literal_width(tok);
         if (initstr.size)
           initstr.size -= size1;
-        if (tok == TOK_STR)
-          len += tokc.str.size;
-        else
-          len += tokc.str.size / sizeof(nwchar_t);
+        len += tokc.str.size / tok_width;
         len--;
         if (tok_width == size1)
         {
           cstr_cat(&initstr, tokc.str.data, tokc.str.size);
+        }
+        else if (size1 == 2 && tok == TOK_STR)
+        {
+          const unsigned char *np = (const unsigned char *)tokc.str.data;
+          for (int z = 0; z < tokc.str.size; z++)
+          {
+            const uint16_t u = np[z];
+            cstr_cat(&initstr, (const char *)&u, 2);
+          }
         }
         else if (size1 == (int)sizeof(nwchar_t) && tok == TOK_STR)
         {
@@ -134,7 +148,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
       if (tok != ')' && tok != '}' && tok != ',' && tok != ';' && tok != TOK_EOF)
       {
         /* Not a lone literal but part of a bigger expression.  */
-        unget_tok(size1 == 1 ? TOK_STR : TOK_LSTR);
+        unget_tok(first_tok);
         tokc.str.size = initstr.size;
         tokc.str.data = initstr.data;
         goto do_init_array;
@@ -219,6 +233,8 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
             }
             else if (size1 == 1)
               ch = ((unsigned char *)initstr.data)[i];
+            else if (size1 == 2)
+              ch = ((uint16_t *)initstr.data)[i];
             else
               ch = ((nwchar_t *)initstr.data)[i];
             vpushi(ch);
@@ -365,7 +381,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
         /* This should happen only when we haven't parsed
            the init element above for fear of committing a
            string constant to memory too early.  */
-        if (tok != TOK_STR && tok != TOK_LSTR)
+        if (!TOK_IS_STR(tok))
           expect("string constant");
         parse_init_elem(!p->sec ? EXPR_ANY : EXPR_CONST);
       }
@@ -782,7 +798,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     {
       /* only get strings */
       init_str = tok_str_alloc();
-      while (tok == TOK_STR || tok == TOK_LSTR)
+      while (TOK_IS_STR(tok))
       {
         tok_str_add_tok(init_str);
         next();
@@ -1410,7 +1426,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     /* The const_init buffer only records a brace list (or string literal)
      * element by element; an expression initializer (`v4 t = a;`) leaves its
      * bytes unknown. */
-    if (p.const_init_sym && tok != '{' && tok != TOK_STR && tok != TOK_LSTR)
+    if (p.const_init_sym && tok != '{' && !TOK_IS_STR(tok))
       sym_facts_peek(p.const_init_sym)->const_init_valid = 0;
 
     if (!templated)

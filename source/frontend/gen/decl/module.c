@@ -5400,6 +5400,7 @@ static void yasc_ymi_tokens(YBuf *strings, uint32_t *nb_strings, YBuf *words, ui
     case TOK_CUINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_CINT_I:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
@@ -5433,6 +5434,8 @@ static void yasc_ymi_tokens(YBuf *strings, uint32_t *nb_strings, YBuf *words, ui
     }
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
     {
@@ -7810,6 +7813,7 @@ static TokenString *yr_tokens(YRead *r, int *ids, uint32_t nb_ids)
     case TOK_CUINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_CINT_I:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
@@ -7852,6 +7856,8 @@ static TokenString *yr_tokens(YRead *r, int *ids, uint32_t nb_ids)
     }
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
       cv.str.size = yr_u32(r);

@@ -70,7 +70,7 @@ static void tokfp_add(void)
       memcpy(&b, &tokc.d, 8);
       v ^= b * 0x9E3779B97F4A7C15ull;
     }
-    else if (tok == TOK_STR || tok == TOK_LSTR)
+    else if (TOK_IS_STR(tok))
       for (int i = 0; i < tokc.str.size; i++)
         v = (v ^ (unsigned char)tokc.str.data[i]) * 0x100000001B3ull;
   }
@@ -1485,9 +1485,38 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
     snprintf(p, cstr_buf.size_allocated, "%llu%s", (unsigned long long)cv->i,
              v == TOK_CBITINT ? "wb" : "uwb");
     break;
+  case TOK_DG_LBRACKET:
+    return strcpy(p, "<:");
+  case TOK_DG_RBRACKET:
+    return strcpy(p, ":>");
+  case TOK_DG_LBRACE:
+    return strcpy(p, "<%");
+  case TOK_DG_RBRACE:
+    return strcpy(p, "%>");
+  case TOK_DG_HASH:
+    return strcpy(p, "%:");
+  case TOK_DG_PASTE:
+    return strcpy(p, "%:%:");
+  case TOK_STR16:
+  case TOK_STR32:
+  {
+    const int wide = v == TOK_STR32;
+    cstr_ccat(&cstr_buf, wide ? 'U' : 'u');
+    cstr_ccat(&cstr_buf, '\"');
+    len = cv->str.size / (wide ? 4 : 2) - 1;
+    for (i = 0; i < len; i++)
+      add_char(&cstr_buf, wide ? ((const uint32_t *)cv->str.data)[i] : ((const uint16_t *)cv->str.data)[i]);
+    cstr_ccat(&cstr_buf, '\"');
+    cstr_ccat(&cstr_buf, '\0');
+    break;
+  }
+  case TOK_CCHAR16:
+    cstr_ccat(&cstr_buf, 'u');
+    goto quoted_char;
   case TOK_LCHAR:
     cstr_ccat(&cstr_buf, 'L');
   case TOK_CCHAR:
+  quoted_char:
     cstr_ccat(&cstr_buf, '\'');
     add_char(&cstr_buf, cv->i);
     cstr_ccat(&cstr_buf, '\'');
@@ -1625,6 +1654,19 @@ static unsigned char ft_pending, ft_partial_len;
 static uint8_t ft_partial[8]; /* the start of `case` / `default` it ended in */
 static int ft_label_after(const uint8_t *q, const uint8_t *e, int *lines);
 
+/* A CR no LF follows ends the line, as GCC and clang have it: rewrite it in
+   the `len` bytes just read.  A CR that ends them needs the next byte. */
+static int pp_lone_cr_to_lf(BufferedFile *bf, int len)
+{
+  if (bf->buffer[len - 1] == '\r' && read(bf->fd, bf->buffer + len, 1) == 1)
+    len++;
+  for (int i = 0; i < len; i++)
+    if (bf->buffer[i] == '\r' && (i + 1 == len || bf->buffer[i + 1] != '\n') &&
+        !(i + 1 == len && len > 1 && bf->buffer[len - 2] == '\r'))
+      bf->buffer[i] = '\n';
+  return len;
+}
+
 static int handle_eob(void)
 {
   BufferedFile *bf = file;
@@ -1658,9 +1700,12 @@ static int handle_eob(void)
 #else
       len = IO_BUF_SIZE;
 #endif
-      len = read(bf->fd, bf->buffer, len);
+      /* one byte short: room for what follows a CR at the end */
+      len = read(bf->fd, bf->buffer, len > 1 ? len - 1 : len);
       if (len < 0)
         len = 0;
+      if (len > 0 && memchr(bf->buffer, '\r', len))
+        len = pp_lone_cr_to_lf(bf, len);
       if (bf->fd == 0 && len > 0)
       {
         /* stdin cannot be opened again: keep what it gave (pp_file_lines) */
@@ -1752,7 +1797,8 @@ static int handle_stray_noerror(int err)
           goto newl;
         *--file->buf_ptr = '\r';
       }
-      if (err)
+      /* `\uXXXX` may spell an identifier character: the lexer decides */
+      if (err && !((ch == 'u' || ch == 'U') && !(parse_flags & PARSE_FLAG_ASM_FILE)))
         tcc_error("stray '\\' in program");
       /* may take advantage of 'BufferedFile.unget[4}' */
       return *--file->buf_ptr = '\\';
@@ -1791,6 +1837,39 @@ static int handle_stray(uint8_t **p)
     if (c == '\\')                                                                                                     \
       c = handle_stray(&p);                                                                                            \
   }
+
+/* A universal character name in an identifier (C99 6.4.3): *pp is at its
+   backslash.  Append its UTF-8 spelling to tokcstr, so it names what the
+   character written out does, leave *pp at its last digit and return 1; 0
+   when no `u` or `U` follows. */
+static int pp_identifier_ucn(uint8_t **pp)
+{
+  uint8_t *p = *pp + 1;
+  int c = handle_bs(&p);
+  unsigned n = 0;
+
+  if (c != 'u' && c != 'U')
+    return 0;
+  for (int i = c == 'u' ? 4 : 8; i; i--)
+  {
+    p++;
+    c = handle_bs(&p);
+    if (c >= '0' && c <= '9')
+      c -= '0';
+    else if (c >= 'a' && c <= 'f')
+      c -= 'a' - 10;
+    else if (c >= 'A' && c <= 'F')
+      c -= 'A' - 10;
+    else
+      tcc_error("incomplete universal character name");
+    n = n * 16 + c;
+  }
+  if (n < 0xA0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF))
+    tcc_error("universal character name \\u%04x is not valid in an identifier", n);
+  cstr_u8cat(&tokcstr, n);
+  *pp = p;
+  return 1;
+}
 
 static int skip_spaces(void)
 {
@@ -2210,6 +2289,15 @@ redo_start:
       else
         start_of_line = 0; /* a lone '/' is a token; only a comment is blank */
       continue;
+    case '%':
+      ++p;
+      c = handle_bs(&p);
+      if (c != ':' || !start_of_line)
+      {
+        start_of_line = 0;
+        continue;
+      }
+      /* fall through: `%:` is `#` */
     case '#':
       p++;
       if (start_of_line)
@@ -2259,11 +2347,14 @@ static inline int tok_size(const int *p)
     case TOK_CUINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_CFLOAT:
     case TOK_LINENUM:
         return 1 + 1;
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
         return 1 + 1 + (p[1] + 3) / 4;
@@ -2787,6 +2878,7 @@ static int tok_str_word_count(const int *p)
   case TOK_CINT:
   case TOK_CCHAR:
   case TOK_LCHAR:
+  case TOK_CCHAR16:
   case TOK_CINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
@@ -2799,6 +2891,8 @@ static int tok_str_word_count(const int *p)
     return 2;
   case TOK_STR:
   case TOK_LSTR:
+  case TOK_STR16:
+  case TOK_STR32:
   case TOK_PPNUM:
   case TOK_PPSTR:
     return 2 + (p[1] + sizeof(int) - 1) / sizeof(int);
@@ -3007,6 +3101,7 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CUINT:
   case TOK_CCHAR:
   case TOK_LCHAR:
+  case TOK_CCHAR16:
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
   case TOK_CINT_I:
@@ -3048,6 +3143,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_PPSTR:
   case TOK_STR:
   case TOK_LSTR:
+  case TOK_STR16:
+  case TOK_STR32:
     nb_words = 1 + (1 + (cv->str.size + sizeof(int) - 1) / sizeof(int));
     break;
   default:
@@ -3064,6 +3161,7 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CUINT:
   case TOK_CCHAR:
   case TOK_LCHAR:
+  case TOK_CCHAR16:
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
   case TOK_CINT_I:
@@ -3079,6 +3177,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_PPSTR:
   case TOK_STR:
   case TOK_LSTR:
+  case TOK_STR16:
+  case TOK_STR32:
   {
     /* Insert the string into the int array. */
     size_t str_words = 1 + (cv->str.size + sizeof(int) - 1) / sizeof(int);
@@ -3209,6 +3309,7 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
   case TOK_CINT:
   case TOK_CCHAR:
   case TOK_LCHAR:
+  case TOK_CCHAR16:
   case TOK_CINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
@@ -3226,6 +3327,8 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
     break;
   case TOK_STR:
   case TOK_LSTR:
+  case TOK_STR16:
+  case TOK_STR32:
   case TOK_PPNUM:
   case TOK_PPSTR:
     cv->str.size = *p++;
@@ -4645,6 +4748,10 @@ ST_FUNC void parse_define(void)
     }
     else
     {
+      if (tok == TOK_DG_PASTE)
+        tok = TOK_TWOSHARPS;
+      else if (tok == TOK_DG_HASH && (t & MACRO_FUNC))
+        tok = '#';
       if (TOK_TWOSHARPS == tok)
       {
         if (0 == t0)
@@ -6001,6 +6108,19 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int len, in
   add_char_nonext:
     if (!is_long)
       cstr_ccat(outstr, c);
+    else if (is_long == 2)
+    {
+      /* char16_t: UTF-16, a code point past the BMP as a surrogate pair */
+      uint16_t u[2];
+      int nu = 0;
+      if ((unsigned)c >= 0x10000 && (unsigned)c <= 0x10FFFF)
+      {
+        u[nu++] = 0xD800 + (((unsigned)c - 0x10000) >> 10);
+        c = 0xDC00 + (c & 0x3FF);
+      }
+      u[nu++] = c;
+      cstr_cat(outstr, (const char *)u, nu * 2);
+    }
     else
     {
 #ifdef TCC_TARGET_PE
@@ -6023,6 +6143,11 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int len, in
   /* add a trailing '\0' */
   if (!is_long)
     cstr_ccat(outstr, '\0');
+  else if (is_long == 2)
+  {
+    cstr_ccat(outstr, '\0');
+    cstr_ccat(outstr, '\0');
+  }
   else
     cstr_wccat(outstr, '\0');
 }
@@ -6035,7 +6160,11 @@ __attribute__((noinline)) static void parse_string(const char *s, int len)
   uint8_t buf[128], *p = buf;
   int is_long, sep;
 
-  if ((is_long = *s == 'L'))
+  /* 0: char (and u8), 1: wchar_t, 2: char16_t, 3: char32_t */
+  is_long = *s == 'L' ? 1 : *s == 'u' ? 2 : *s == 'U' ? 3 : 0;
+  if (*s == 'u' && s[1] == '8')
+    is_long = 0, s += 2, len -= 2;
+  else if (is_long)
     ++s, --len;
   sep = *s++;
   len -= 2;
@@ -6045,9 +6174,22 @@ __attribute__((noinline)) static void parse_string(const char *s, int len)
   p[len] = 0;
 
   cstr_reset(&tokcstr);
-  parse_escape_string(&tokcstr, p, len, is_long);
+  parse_escape_string(&tokcstr, p, len, is_long == 2 ? 2 : is_long != 0);
   if (p != buf)
     tcc_free(p);
+
+  if (sep == '\'' && is_long >= 2)
+  {
+    const int size = is_long == 2 ? 2 : 4;
+    const int n = tokcstr.size / size - 1;
+    if (n < 1)
+      tcc_lex_error_deferred("empty character constant");
+    if (n > 1)
+      tcc_warning_c(warn_all)("multi-character character constant");
+    tokc.i = n < 1 ? 0 : size == 2 ? ((const uint16_t *)tokcstr.data)[n - 1] : ((const uint32_t *)tokcstr.data)[n - 1];
+    tok = is_long == 2 ? TOK_CCHAR16 : TOK_CUINT;
+    return;
+  }
 
   if (sep == '\'')
   {
@@ -6079,10 +6221,7 @@ __attribute__((noinline)) static void parse_string(const char *s, int len)
   {
     tokc.str.size = tokcstr.size;
     tokc.str.data = tokcstr.data;
-    if (!is_long)
-      tok = TOK_STR;
-    else
-      tok = TOK_LSTR;
+    tok = !is_long ? TOK_STR : is_long == 1 ? TOK_LSTR : is_long == 2 ? TOK_STR16 : TOK_STR32;
   }
 }
 
@@ -6918,7 +7057,15 @@ redo_no_start:
     /* first look if it is in fact an end of buffer */
     c = handle_stray(&p);
     if (c == '\\')
+    {
+      cstr_reset(&tokcstr);
+      if (!(parse_flags & PARSE_FLAG_ASM_FILE) && pp_identifier_ucn(&p))
+      {
+        PEEKC(c, p);
+        goto parse_ident_slow;
+      }
       goto parse_simple;
+    }
     if (c == CH_EOF)
     {
       TCCState *s1 = tcc_state;
@@ -6993,6 +7140,7 @@ redo_no_start:
     PEEKC(c, p);
     if ((tok_flags & TOK_FLAG_BOL) && (parse_flags & PARSE_FLAG_PREPROCESS))
     {
+    directive:
       tok_flags &= ~TOK_FLAG_BOL;
       file->buf_ptr = p;
       preprocess(tok_flags & TOK_FLAG_BOF);
@@ -7060,7 +7208,6 @@ redo_no_start:
   case 'r':
   case 's':
   case 't':
-  case 'u':
   case 'v':
   case 'w':
   case 'x':
@@ -7085,7 +7232,6 @@ redo_no_start:
   case 'R':
   case 'S':
   case 'T':
-  case 'U':
   case 'V':
   case 'W':
   case 'X':
@@ -7138,15 +7284,43 @@ redo_no_start:
       p--;
       PEEKC(c, p);
     parse_ident_slow:
-      while (isidnum_table[c - CH_EOF] & (IS_ID | IS_NUM))
+      for (;;)
       {
-        cstr_ccat(&tokcstr, c);
+        while (isidnum_table[c - CH_EOF] & (IS_ID | IS_NUM))
+        {
+          cstr_ccat(&tokcstr, c);
+          PEEKC(c, p);
+        }
+        if (c != '\\' || (parse_flags & PARSE_FLAG_ASM_FILE) || !pp_identifier_ucn(&p))
+          break;
         PEEKC(c, p);
       }
       ts = tok_alloc(tokcstr.data, tokcstr.size);
     }
     tok = ts->tok;
     break;
+  case 'u':
+  case 'U':
+    t = p[1];
+    if (t != '\\' && t != '\'' && t != '\"' && !(c == 'u' && t == '8'))
+      goto parse_ident_fast;
+    {
+      const int first = c;
+      PEEKC(c, p);
+      cstr_reset(&tokcstr);
+      cstr_ccat(&tokcstr, first);
+      if (first == 'u' && c == '8')
+      {
+        cstr_ccat(&tokcstr, '8');
+        PEEKC(c, p);
+      }
+      if ((c == '\'' || c == '\"') && !(parse_flags & PARSE_FLAG_ASM_FILE))
+      {
+        is_long = 0;
+        goto prefixed_str_const;
+      }
+      goto parse_ident_slow;
+    }
   case 'L':
     t = p[1];
     if (t != '\\' && t != '\'' && t != '\"')
@@ -7282,6 +7456,7 @@ redo_no_start:
     cstr_reset(&tokcstr);
     if (is_long)
       cstr_ccat(&tokcstr, 'L');
+  prefixed_str_const: /* tokcstr holds the prefix */
     cstr_ccat(&tokcstr, c);
     p = parse_pp_string(p, c, &tokcstr);
     cstr_ccat(&tokcstr, c);
@@ -7293,7 +7468,12 @@ redo_no_start:
 
   case '<':
     PEEKC(c, p);
-    if (c == '=')
+    if ((c == ':' || c == '%') && !(parse_flags & PARSE_FLAG_ASM_FILE))
+    {
+      p++;
+      tok = c == ':' ? TOK_DG_LBRACKET : TOK_DG_LBRACE;
+    }
+    else if (c == '=')
     {
       p++;
       tok = TOK_LE;
@@ -7422,7 +7602,51 @@ redo_no_start:
     PARSE2('!', '!', '=', TOK_NE)
     PARSE2('=', '=', '=', TOK_EQ)
     PARSE2('*', '*', '=', TOK_A_MUL)
-    PARSE2('%', '%', '=', TOK_A_MOD)
+  case ':':
+    PEEKC(c, p);
+    if (c == '>' && !(parse_flags & PARSE_FLAG_ASM_FILE))
+    {
+      p++;
+      tok = TOK_DG_RBRACKET;
+    }
+    else
+      tok = ':';
+    break;
+
+  case '%':
+    PEEKC(c, p);
+    if (c == '=')
+    {
+      p++;
+      tok = TOK_A_MOD;
+    }
+    else if (c == '>' && !(parse_flags & PARSE_FLAG_ASM_FILE))
+    {
+      p++;
+      tok = TOK_DG_RBRACE;
+    }
+    else if (c == ':' && !(parse_flags & PARSE_FLAG_ASM_FILE))
+    {
+      PEEKC(c, p);
+      if ((tok_flags & TOK_FLAG_BOL) && (parse_flags & PARSE_FLAG_PREPROCESS))
+        goto directive;
+      tok = TOK_DG_HASH;
+      if (c == '%')
+      {
+        PEEKC(c, p);
+        if (c == ':')
+        {
+          p++;
+          tok = TOK_DG_PASTE;
+        }
+        else
+          *--p = '%'; /* may underflow into file->unget[] */
+      }
+    }
+    else
+      tok = '%';
+    break;
+
     PARSE2('^', '^', '=', TOK_A_XOR)
 
     /* comments or operator */
@@ -7478,7 +7702,6 @@ redo_no_start:
   case '}':
   case ',':
   case ';':
-  case ':':
   case '?':
   case '~':
   parse_simple:
@@ -7841,6 +8064,9 @@ static MacroArg *macro_arg_find(MacroArg *args, int nb_args, int tok)
    args (field d) and return allocated string */
 static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro_str, const PPSys *in);
 
+/* > 0 while an argument is expanded ahead of its substitution */
+static int pp_arg_prescan;
+
 static int *macro_arg_subst(Sym **nested_list, const int *macro_str, MacroArg *args, int nb_args, int body_sys,
                             PPSys **out)
 {
@@ -7963,7 +8189,9 @@ static int *macro_arg_subst(Sym **nested_list, const int *macro_str, MacroArg *a
                contains the __COUNTER__ macro.  */
             TokenString str2;
             tok_str_new(&str2);
+            pp_arg_prescan++; /* its _Pragma acts at the rescan */
             macro_subst(&str2, nested_list, st, arg->dx);
+            pp_arg_prescan--;
             tok_str_add(&str2, TOK_EOF);
             arg->e = tok_str_ensure_heap(&str2);
             arg->ex = str2.xs;
@@ -8536,6 +8764,54 @@ static int macro_subst_tok_1(TokenString *tok_str, Sym **nested_list, Sym *s)
 /* do macro substitution of macro_str and add result to
    (tok_str,tok_len). 'nested_list' is the list of all macros we got
    inside to avoid recursing. */
+static void pp_run_pragma_text(TCCState *s1, const char *text, int len);
+
+/* `_Pragma("push_macro(...)")` or pop_macro in a replacement list changes what
+   the tokens after it expand to, so it is carried out as the list is read, not
+   when next() reaches the finished expansion.  P is past `_Pragma`: the
+   operand's end, or NULL for any other pragma. */
+static const int *pp_macro_stack_pragma(const int *p)
+{
+  CValue cv, str;
+  CString text;
+  int t;
+
+  do
+    TOK_GET(&t, &p, &cv);
+  while (t == ' ');
+  if (t != '(')
+    return NULL;
+  do
+    TOK_GET(&t, &p, &str);
+  while (t == ' ');
+  if (t != TOK_PPSTR || str.str.data[0] != '"')
+    return NULL;
+  const char *q = str.str.data + 1, *const end = str.str.data + str.str.size - 2;
+  while (q < end && is_space(*q))
+    q++;
+  if (strncmp(q, "push_macro", 10) && strncmp(q, "pop_macro", 9))
+    return NULL;
+  cstr_new(&text);
+  for (; q < end; q++)
+  {
+    if (*q == '\\' && (q[1] == '"' || q[1] == '\\'))
+      q++;
+    cstr_ccat(&text, *q);
+  }
+  do
+    TOK_GET(&t, &p, &cv);
+  while (t == ' ');
+  if (t != ')')
+  {
+    cstr_free(&text);
+    return NULL;
+  }
+  cstr_ccat(&text, '\0');
+  pp_run_pragma_text(tcc_state, text.data, text.size - 1);
+  cstr_free(&text);
+  return p;
+}
+
 static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro_str, const PPSys *in)
 {
   Sym *s;
@@ -8560,6 +8836,15 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
     if (in)
       while (xk < in->n && in->b[xk] <= (int)(at - base))
         xk++;
+    if (t == TOK__Pragma && !pp_expr && !nosubst && !pp_arg_prescan)
+    {
+      const int *rest = pp_macro_stack_pragma(macro_str);
+      if (rest)
+      {
+        macro_str = rest;
+        continue;
+      }
+    }
     if (t >= TOK_IDENT)
     {
       s = define_find(t);
@@ -8652,6 +8937,36 @@ static void pp_lex_into(TCCState *s1, TokenString *out, const char *text, int le
   parse_flags = saved_parse_flags;
 }
 
+/* Feed `<text>\n' through the #pragma parser: pushed as its own input
+   buffer, any active macro expansion set aside so the directive is read from
+   that buffer alone. */
+static void pp_run_pragma_text(TCCState *s1, const char *text, int len)
+{
+  const int saved_parse_flags = parse_flags;
+  const int *saved_macro_ptr = macro_ptr;
+  TokenString *saved_macro_stack = macro_stack;
+
+  macro_ptr = NULL;
+  macro_stack = NULL;
+  parse_flags = PARSE_FLAG_PREPROCESS | PARSE_FLAG_TOK_NUM | PARSE_FLAG_TOK_STR | PARSE_FLAG_LINEFEED;
+  /* the buffer's open and close set the dialect to the file's: inside a
+     regular-C macro's expansion it is not (the markers), so it is kept --
+     unless the pragma is one of those markers (pp_yasc_pragma) */
+  const int saved_yasc = s1->yasc;
+  pp_yasc_pragma_set = -1;
+  tcc_open_bf(s1, ":pragma:", len + 1);
+  memcpy(file->buffer, text, len);
+  file->buffer[len] = '\n';
+  tok_flags = 0;
+  s1->yasc = saved_yasc;
+  pragma_parse(s1);
+  tcc_close(); /* also restores tok_flags */
+  s1->yasc = pp_yasc_pragma_set >= 0 ? pp_yasc_pragma_set : saved_yasc;
+  macro_ptr = saved_macro_ptr;
+  macro_stack = saved_macro_stack;
+  parse_flags = saved_parse_flags;
+}
+
 /* Handle the C11 6.10.9 _Pragma operator.  On entry the current token is
    TOK__Pragma (which may itself have been produced by macro expansion, e.g.
    the common `#define DO_PRAGMA(x) _Pragma(#x)' idiom).  Parse the
@@ -8717,33 +9032,7 @@ static void handle_pragma_operator(TCCState *s1)
     return;
   }
 
-  /* Real compile: feed `<text>\n' through the existing #pragma parser.  Push it
-     as its own input buffer and isolate any active macro expansion so the
-     directive body is read purely from that buffer, then restore. */
-  {
-    const int *saved_macro_ptr = macro_ptr;
-    TokenString *saved_macro_stack = macro_stack;
-
-    macro_ptr = NULL;
-    macro_stack = NULL;
-    parse_flags = PARSE_FLAG_PREPROCESS | PARSE_FLAG_TOK_NUM | PARSE_FLAG_TOK_STR | PARSE_FLAG_LINEFEED;
-    /* the buffer's open and close set the dialect to the file's: inside a
-       regular-C macro's expansion it is not (the markers), so it is kept --
-       unless the pragma is one of those markers (pp_yasc_pragma) */
-    const int saved_yasc = s1->yasc;
-    pp_yasc_pragma_set = -1;
-    tcc_open_bf(s1, ":pragma:", len + 1);
-    memcpy(file->buffer, text.data, len);
-    file->buffer[len] = '\n';
-    tok_flags = 0;
-    s1->yasc = saved_yasc;
-    pragma_parse(s1);
-    tcc_close(); /* also restores tok_flags */
-    s1->yasc = pp_yasc_pragma_set >= 0 ? pp_yasc_pragma_set : saved_yasc;
-    macro_ptr = saved_macro_ptr;
-    macro_stack = saved_macro_stack;
-    parse_flags = saved_parse_flags;
-  }
+  pp_run_pragma_text(s1, text.data, len);
   cstr_free(&text);
   return;
 
@@ -8914,6 +9203,12 @@ check_pragma:
   return;
 
 convert:
+  /* -E keeps a digraph's spelling; the parser sees the primary token */
+  if (t >= TOK_DG_LBRACKET && t <= TOK_DG_PASTE && tcc_state->output_type != TCC_OUTPUT_PREPROCESS)
+  {
+    static const unsigned char primary[] = {'[', ']', '{', '}', '#', TOK_TWOSHARPS};
+    tok = primary[t - TOK_DG_LBRACKET];
+  }
   /* convert preprocessor tokens into C tokens */
   if (t == TOK_PPNUM)
   {
@@ -9993,6 +10288,7 @@ ST_FUNC void preprocess_start(TCCState *s1, int filetype)
                 !(filetype & (AFF_TYPE_ASM | AFF_TYPE_ASMPP));
   pp_expr = 0;
   pp_subst_depth = 0;
+  pp_arg_prescan = 0;
   pp_counter = 0;
   pp_debug_tok = pp_debug_symv = 0;
   s1->pack_stack[0] = 0;

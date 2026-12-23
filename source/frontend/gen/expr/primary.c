@@ -195,6 +195,9 @@ tok_next:
     t = VT_SHORT | VT_UNSIGNED;
     goto push_tokc;
 #endif
+  case TOK_CCHAR16:
+    t = VT_SHORT | VT_UNSIGNED;
+    goto push_tokc;
   case TOK_CINT:
   case TOK_CCHAR:
     t = VT_INT;
@@ -359,6 +362,12 @@ tok_next:
 #else
     t = VT_INT;
 #endif
+    goto str_init;
+  case TOK_STR16:
+    t = VT_SHORT | VT_UNSIGNED;
+    goto str_init;
+  case TOK_STR32:
+    t = VT_INT | VT_UNSIGNED;
     goto str_init;
   case TOK_STR:
   case_TOK_STR:
