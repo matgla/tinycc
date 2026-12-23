@@ -316,7 +316,8 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
       tok_get(&tv2, &tp2, &tcv2);
       if (tv2 == TOK_EOF || tv2 == 0)
         break;
-      if (tv2 == TOK_FLOAT || tv2 == TOK_DOUBLE)
+      if (tv2 == TOK_FLOAT || tv2 == TOK_DOUBLE || tv2 == TOK_FLOAT32 || tv2 == TOK_FLOAT64 || tv2 == TOK_FLOAT32X ||
+          tv2 == TOK_FLOAT16 || tv2 == TOK_FP16 || tv2 == TOK_BF16)
       {
         if (TCC_LOG_INLINE_STRUCT)
           fprintf(stderr, "[inline-eval] FAIL %s: body contains FP type\n",
@@ -552,6 +553,9 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
         }
         next();
         expr_eq();
+        /* `unsigned char c = 300;` holds 44 */
+        if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM))
+          gen_cast(&type);
         if ((vtop->r & (VT_VALMASK | VT_LVAL)) != VT_CONST || (vtop->r & VT_SYM))
         {
           vtop--;

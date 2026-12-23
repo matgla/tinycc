@@ -2586,7 +2586,10 @@ static void unary_funcall_body(void)
     /* A body parsed for its diagnostics only expands nothing: the call is
      * enough to check, and an expansion could consume a body a live call
      * site still owes. */
-    inline_fn = tcc_state->check_only ? NULL : inline_fn_lookup(tcc_state, call_func_sym);
+    /* An expansion has no closing `}` to give main its `return 0`. */
+    inline_fn = tcc_state->check_only || call_func_sym->v == tok_alloc_const("main")
+                    ? NULL
+                    : inline_fn_lookup(tcc_state, call_func_sym);
     if (inline_fn && inline_fn->func_str)
       inline_scan_body_features(inline_fn->func_str, &has_addr_of_label, &has_inline_asm);
     if (call_func_sym->type.ref && call_func_sym->type.ref->f.func_alwinl &&

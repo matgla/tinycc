@@ -60,6 +60,14 @@ CURRENT_DIR = Path(__file__).parent
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
     # docs/bugs batch of 100 (fix/bugfix-100b)
+    ("bug_gnu89_extern_inline_replaced.c", 0),
+    ("bug_late_reopt_static_local.c", 0),
+    ("bug_switch_head_frame_scopes.c", 0),
+    ("bug_late_reopt_vla_param.c", 0),
+    ("bug_inlined_main_returns_zero.c", 0),
+    ("bug_inline_param_copy_cond_store.c", 0),
+    ("bug_inline_eval_local_init_converted.c", 0),
+    ("bug_inline_eval_fp_keyword_body.c", 0),
     ("bug_speculative_error_keeps_caller_buffers.c", 0),
     ("bug_stmt_expr_addr_label_pop.c", 0),
     ("bug_minmax_bitfield_promotes.c", 0),
@@ -3103,6 +3111,7 @@ TEST_FILE_DEFINES = {
 
 # Per-test extra compiler flags (the dialect a test is written in), added to the -O level
 TEST_FILE_CFLAGS = {
+    "bug_gnu89_extern_inline_replaced.c": "-fgnu89-inline",
     "1032_args_parser_group_c.c": "-Wl,--start-group,--end-group",
     "1054_pp_fixes.c": "-std=c23",
     "bug_c23_va_start_one_arg.c": "-std=c23",

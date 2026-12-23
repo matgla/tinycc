@@ -396,7 +396,15 @@ static void patch_type(Sym *sym, CType *type)
          inline, or static inline).  Another rewritten extern-inline is still
          a duplicate definition and must be rejected. */
       if (old_rewritten_extern_inline && !new_rewritten_extern_inline)
+      {
         sym->type.t &= ~(VT_STATIC | VT_INLINE);
+        /* the replaced body is no longer what a call may expand */
+        for (int i = 0; i < tcc_state->nb_inline_fns; i++)
+          if (tcc_state->inline_fns[i]->sym == sym)
+            tcc_state->inline_fns[i]->sym = NULL;
+        sym->type.ref->f.func_auto_inline = 0;
+        sym->type.ref->f.func_eval_only_inline = 0;
+      }
       else
       {
         tcc_note_prev_decl(sym->v);

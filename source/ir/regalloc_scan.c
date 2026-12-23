@@ -1023,6 +1023,20 @@ void ra_widen_intervals_by_liveness(TCCIRState *ir, const RaVregIdx *vx, uint32_
         int r = W_ROW(def);
         if (r >= 0) tcc_bitspan_set(db, r);
       }
+      else if (ir->compact_instructions[i].op == TCCIR_OP_STORE)
+      {
+        /* A VAR's register write is a STORE, which ra_co_ops counts as a use:
+         * without the def the VAR was never "possibly defined", so one written
+         * in a branch of a loop did not stay live round the back edge. */
+        const IROperand d = tcc_ir_op_get_dest(ir, &ir->compact_instructions[i]);
+        /* (the variable's slot or register, not a store through it) */
+        if (irop_has_vreg(d) && (!d.is_lval || irop_get_tag(d) == IROP_TAG_STACKOFF) && !irop_is_llocal(d) &&
+            TCCIR_DECODE_VREG_TYPE(irop_get_vreg(d)) == TCCIR_VREG_TYPE_VAR)
+        {
+          int r = W_ROW(irop_get_vreg(d));
+          if (r >= 0) tcc_bitspan_set(db, r);
+        }
+      }
     }
   }
 

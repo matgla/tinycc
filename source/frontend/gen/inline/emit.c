@@ -248,6 +248,31 @@ static void erase_text_range(TCCState *s, Section *sec, addr_t start, addr_t siz
   erase_section_range(s, sec, start, size, 4);
 }
 
+static int late_reopt_body_has_static(TokenString *body)
+{
+  const int *p = tok_str_buf(body);
+  while (*p)
+  {
+    int t;
+    CValue cv;
+    tok_get(&t, &p, &cv);
+    if (t == TOK_STATIC)
+      return 1;
+    if (t == TOK_EOF || t == 0)
+      break;
+  }
+  return 0;
+}
+
+static int late_reopt_has_vla_param(Sym *fn)
+{
+  for (Sym *p = sym_first(fn->type.ref); p; p = p->next)
+    for (CType *t = &p->type; (t->t & VT_BTYPE) == VT_PTR; t = &t->ref->type)
+      if (t->t & VT_VLA)
+        return 1;
+  return 0;
+}
+
 /* End-of-TU re-optimization pass.  Functions whose IR contained a
  * would-be fold of a non-const `static` global blocked by the
  * VT_CONSTANT gate at first compile are marked func_late_reopt.  Now
@@ -293,6 +318,10 @@ void gen_late_reopt_functions(TCCState *s)
     /* Must still have saved tokens (the auto-inline post-emit path
      * preserves them when func_late_reopt is set). */
     if (!fn->func_str)
+      continue;
+    /* A replay would allocate the block-scope statics again, and has lost
+     * the bound expressions of VLA parameters. */
+    if (late_reopt_body_has_static(fn->func_str) || late_reopt_has_vla_param(sym))
       continue;
     /* nested functions: token-replay cannot reproduce closure/static-chain
      * semantics.  Skip. */

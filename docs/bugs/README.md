@@ -31,7 +31,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [The bound of a pointer-to-VLA parameter int (*q)n is filed under the array Sym, func_vla_arg never finds it, sizeof *q reads an uninitialized slot](vla-pointer-param-bound-never-evaluated.md) (every level)
 - [int (a2)3 is built as int a32: the outer suffix wraps a parenthesised array](paren-declarator-array-suffix-wraps-inner-array.md) (every level)
 - [Parameter int (*v)n: the VLA row size is never computed; sizeof *v / vi read an unwritten stack slot](vla-pointer-parameter-row-size-never-computed.md) (every level)
-- [inline_param_copy's matched_var path deletes a conditional copy store inside a loop](inline-param-copy-forwards-conditional-store.md) (-O1 up)
 - [__builtin_fabs(float) folds to a float and __builtin_fabsf(double) to an unrounded double (literals every level; inlined constant args -O1 up)](fabs-keeps-operand-fp-type.md) (-O1 up (inlined parameter); every level (literal))
 - [Constant folding reads unsigned int/long long operands as signed in get_const_double (copysignl(4000000000u,1.0) = 2.94967e+08)](get-const-double-ignores-unsigned.md) (every level)
 - [__builtin_isinf_sign at run time returns 1 for -inf (lowered to a 0/1 isinf call)](isinf-sign-runtime-never-negative.md) (every level)
@@ -70,7 +69,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Assignment to a char or short parameter is not truncated (vstore resolves the delayed cast only for ASSIGN to locals)](narrow-param-assign-not-truncated.md) (every level)
 - [global_base_share stores through &X+off into a neighbour static that -fdrop-unused-statics then erases](gbs-store-into-dropped-static.md) (-O1 up)
 - [Inline compare-exchange: `(signed char *)&unsigned_char_local` as expected is compared with the wrong extension](inline-cas-punned-local-expected.md) (-O1 up (-minline-atomics))
-- [An inlined `main` loses its implicit `return 0`](inlined-main-loses-implicit-return-zero.md) (-O1 up)
 - [setif_paired_fuse removes a zero test that a switch case or `goto *p` enters](setif-paired-fuse-misses-switch-and-label-entries.md) (-O1 up)
 - [setif_window_fuse separates a 64-bit ==/!= CMP from its consumer; the backend then emits CMP+SBCS and Z is wrong](setif-window-fuse-eq64-sbcs.md) (-O1 up)
 - [try_inline_multi3 stores the 128-bit product with STRD into a misaligned (packed) result](multi3-store-misaligned-result.md) (-O1 up)
@@ -86,7 +84,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A noreturn declaration through a typedef or __typeof__ function type marks the shared type Sym: other functions of that type lose the code after their calls](noreturn-attribute-written-on-shared-function-type.md) (every level (-O0 wrong output, -O1 hangs, -O2 crashes))
 - [weakref is ignored: the name becomes a new zero-filled static instead of an alias of its target](weakref-attribute-ignored.md) (every level)
 - [drop-unused-statics drops a static named only in a static inline function's VLA parameter bound (undefined symbol at link)](prune-drops-static-named-only-in-vla-param-bound.md) (-O1 up)
-- [Late re-optimization replays a function without its VLA parameter bound: the row size slot is never written](late-reopt-replay-drops-vla-param-bound-store.md) (-O1 up)
 - [ssa:first_iter_exit records a byte store through &V as the new value of the whole V](fie-narrow-store-through-pointer-replaces-whole-local.md) (-O1 up)
 - [ssa:first_iter_exit misses an address-taken local when the LEA destination temp is past LD_MAX_TMPS](fie-lea-into-untracked-temp-not-marked-address-taken.md) (-O1 up)
 - [ssa:first_iter_exit keeps a local constant across a call to a nested function that writes it](fie-call-ignores-static-chain-write.md) (-O1 up)
@@ -164,7 +161,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [__builtin_fmin/fmax soft-float helper call binds to a user's static object or function named fmin/fmax](softcall-helper-binds-to-user-symbol.md) (every level)
 
 - [The end-of-TU static GC erases a block-scope static marked used (linker-set entry made inside a function)](gc-drops-used-static-local.md) (-O1 up)
-- [Late re-optimization defines a function's static locals a second time (used linker-set entry appears twice)](late-reopt-duplicates-static-local.md) (-O1 up)
 - [A yasc unit compiled after another in one tcc run inherits the borrowing-struct table (struct_params never reset): plain structs rejected](tccgen-finish-keeps-yasc-borrow-tables.md) (every level (front end; needs two files in one tcc process))
 - [`__builtin_abs/labs/llabs` of a volatile lvalue load it twice](abs-builtin-volatile-operand-read-twice.md) (every level)
 - [A struct copy split into int chunks is marked as a non-pointer write, so ssa:licm_field_ptr hoists a pointer load over it](struct-copy-int-chunks-marked-nonpointer-writes.md) (-O1 up)
@@ -295,7 +291,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [x86_64 inline asm rejects a displacement starting with a parenthesised subexpression: `(2)+4(%1)`](x86-asm-paren-disp-expression-rejected.md) (every level)
 - [goto to a grandparent's __label__ from a doubly nested function is rejected: "label used but not defined"](nested-goto-from-depth2-nested-fn-label-undefined.md) (every level)
 
-- [A gnu89 extern inline body that a later definition replaced is still inlined at -O1 and up](gnu89-extern-inline-replaced-body-still-inlined.md) (-O1 up)
 - [ssa_opt_compute_reachable_blocks follows only the fall-through of an asm goto: load_cse forwards a global over a store in the label block](reachable-blocks-ignores-asm-goto-edges.md) (-O1 up)
 - [x86_64: __tcc_strcmp/__tcc_strcpy align to 4 but load 8-byte words, read past the NUL into the next page and fault](x86-64-tcc-strcmp-word-loop-reads-past-nul-across-page.md) (every level (x86_64-tcc; runtime library))
 - [Soft-float `(float)d` of a NaN with payload only below mantissa bit 29 gives Infinity (no quiet bit)](nan-payload-low-bits-d2f-becomes-inf.md) (every level)
@@ -465,7 +460,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [licm hoists a global's load out of a loop an `asm goto` enters in the middle](licm-global-load-ignores-asm-goto-entry.md) (-O1 up)
 - [licm hoists a global's load over a store through an alias or asm label](licm-global-load-ignores-alias-symbol.md) (-O1 up)
 - [licm reads a `volatile` member, element or cast access only once](licm-global-load-hoists-volatile-access.md) (-O1 up)
-- [switch_head leaves the frame scopes behind: two live arrays of a case body share their bytes](switch-head-leaves-frame-scopes.md) (-O1 up)
 - [sra: `p = &x; if (c) p = 0` makes p always null](sra-const-vars-misses-lea-write.md) (-O1 up)
 - [ub_only_body_elide empties a function undefined on one path only](ub-only-body-elide-one-path.md) (-O2, -Os)
 - [The frame loses an array named only by its end (frame_relayout, min_stack_ref), `sp = &stack[N]`](frame-relayout-drops-array-named-by-its-end.md) (-O1 up)
@@ -529,7 +523,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ssa:pure_call_cse reuses a pure call's result over a direct write to an address-taken local that is its argument](pure-call-cse-ignores-direct-write-to-addrtaken-local.md) (-O1 up)
 - [A designated-initializer store through an anonymous-union member is alias-marked, against the union_member contract](anon-union-designator-store-not-marked-union.md) (latent; not a miscompile today)
 - [rmw_byte_clear removes the ADD that computes an address when only an SSA phi still reads it](rmw-byte-clear-ignores-phi-operand-use.md) (-O1 up)
-- [try_inline_const_eval keeps a narrow local's initializer unconverted to the local's type](inline-eval-local-init-not-converted.md) (-O1 up)
 - [Multiplying a 64-bit value by INT64_MAX makes the compiler loop for ever](mul-const-int64-max-hangs-compiler.md) (every level, -O0 included)
 - [ra:umaal reads an address-taken PARAM after a call or store that changed it](umaal-value-stable-ignores-address-taken-param.md) (-O1 up)
 - [tcc_ir_opt_pack64 reads the ZEXTs' source operands at the OR, after they changed](pack64-zext-source-read-at-or.md) (-O1 up)
@@ -714,7 +707,6 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 (2026-12-04: add them); `__bf16` needs `_Float16` first, wide `_BitInt` needs the up-to-64 one first.
 
 - [The 32-bit type macros are `int`, but arm-none-eabi-gcc predefines them as `long int`](int32-type-macros-differ-from-gcc.md) (gcc compatibility, type identity only; found fixing the report above)
-- [try_inline_const_eval's FP-body rejection does not know `_Float32` / `_Float64` / `_Float32x`](inline-const-eval-float-keyword-body-miscompile.md) (-O1 up, plain C)
 - [`_Float16` code does not link with `-mfloat-abi=hard`](half-float-hard-abi-convert-helpers.md) (link error on FPU targets; found verifying the report above)
 - [`__builtin_*f16`, the imaginary `f16` suffix and `_Complex _Float16` are missing](half-float-builtins-complex.md) (rejects valid C23; found verifying the report above)
 

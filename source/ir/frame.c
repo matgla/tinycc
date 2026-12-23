@@ -506,6 +506,21 @@ void tcc_ir_frame_scope_remap(TCCIRState *ir, const int *map, int old_n, int new
   }
 }
 
+/* [d, e) moved down to b, ahead of the code that was at b + 1 .. d - 1. */
+void tcc_ir_frame_scope_rotate(TCCIRState *ir, int b, int d, int e)
+{
+  const int ld = e - d;
+  for (int k = 0; ir && k < ir->frame_obj_count; k++)
+  {
+    int32_t *o = &ir->frame_objs[FRAME_OBJ_WORDS * k];
+    const int end = frame_scope_get(o), start = o[4] - 1;
+    if (end > b + 1 && end <= d)
+      frame_scope_set(o, end + ld);
+    if (start > b && start < d)
+      o[4] += ld;
+  }
+}
+
 /* Instructions lo..hi were duplicated or reordered among themselves (loop
  * unrolling, relayout): a body ending inside may now have code anywhere in
  * that range, so it ends past hi. */
