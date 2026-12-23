@@ -1084,7 +1084,11 @@ static int ssa_rename_use(IROperand *op, int num_vars, const uint8_t *is_promota
   if (!deref_through_value) {
     op->is_lval = 0;
   }
-  op->u.imm32 = 0;
+  /* A struct operand keeps its C type (`f(*p)` passes sizeof(*p) bytes). */
+  if (op->btype == IROP_BTYPE_STRUCT)
+    op->u.s.aux_data = 0;
+  else
+    op->u.imm32 = 0;
   return deref_through_value ? 2 : 1;
 }
 
