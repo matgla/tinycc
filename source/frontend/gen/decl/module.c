@@ -1672,7 +1672,7 @@ int yasc_tok_alias_find(int t)
 /* Blanks the comments of SRC in place and returns a copy of it with the
    string and character literals' contents blanked too.  A window that starts
    inside a block comment ends it before any other opens. */
-static char *yasc_blank_comments(char *src)
+char *yasc_blank_comments(char *src)
 {
   char *p = src, *mask;
   const char *first_end = strstr(src, "*/"), *first_open = strstr(src, "/*");

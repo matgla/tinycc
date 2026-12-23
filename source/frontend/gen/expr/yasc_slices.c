@@ -225,6 +225,34 @@ static void index_operand(const char *what)
 {
   if (!is_integer_btype(vtop->type.t & VT_BTYPE) || (vtop->type.t & VT_BTYPE) == VT_PTR)
     tcc_error("%s is an integer", what);
+  if ((vtop->type.t & VT_BTYPE) == VT_LLONG)
+  {
+    /* the whole index: one with a high word is past every length, so it
+       narrows to ~0u, not to its low half */
+    if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+    {
+      if ((unsigned long long)vtop->c.i >> 32)
+        vtop->c.i = 0xffffffffu;
+    }
+    else
+    {
+      gv(RC_INT);
+      vdup();
+      gen_cast_s(VT_LLONG | VT_UNSIGNED);
+      vpushi(32);
+      gen_op(TOK_SHR);
+      gen_cast_s(VT_INT | VT_UNSIGNED);
+      vpushi(0);
+      gen_op(TOK_NE);
+      gen_cast_s(VT_INT | VT_UNSIGNED);
+      vpushi(0);
+      vswap();
+      gen_op('-');
+      vswap();
+      gen_cast_s(VT_INT | VT_UNSIGNED);
+      gen_op('|');
+    }
+  }
   gen_cast_s(VT_INT | VT_UNSIGNED);
   if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
     gv(RC_INT);
@@ -239,7 +267,19 @@ static int elem_converts(CType *d, CType *s)
 {
   if (!compare_types(d, s, 1))
     return 0;
-  return ((s->t & ~d->t) & (VT_CONSTANT | VT_VOLATILE)) == 0;
+  if ((s->t & ~d->t) & (VT_CONSTANT | VT_VOLATILE))
+    return 0;
+  /* a pointer element keeps what it says: no element that may be null as
+     one that is not, none that owns nothing as owned */
+  while ((d->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (s->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && d->ref && s->ref)
+  {
+    const int qd = type_yasc(d), qs = type_yasc(s);
+    if ((qd & (YASC_OWNED | YASC_VIEW)) && (qs & (YASC_OWNED | YASC_VIEW)) && !((qd | qs) & YASC_UNCHECKED) &&
+        (((qs & YASC_MAYBE) && !(qd & YASC_MAYBE)) || ((qd & YASC_OWNED) && !(qs & YASC_OWNED))))
+      return 0;
+    d = pointed_type(d), s = pointed_type(s);
+  }
+  return 1;
 }
 
 /* vtop converted to DT: a slice to a slice, an array to a slice; a slice to
@@ -275,7 +315,7 @@ void yasc_slice_assign(CType *dt)
        elements */
     int n = st->ref->c, slen = n - 1, string = 0;
     if ((st->ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_BYTE)
-      string = (NOSTATIC_WANTED && (vtop->r & VT_SYM) && vtop->sym && vtop->sym->v >= SYM_FIRST_ANOM &&
+      string = ((vtop->r & VT_SYM) && vtop->sym && vtop->sym->v >= SYM_FIRST_ANOM &&
                 (vtop->sym->ymod & SYM_STR_LITERAL)) ||
                (try_get_constant_string(vtop, &slen) && slen + 1 == n);
     if (slice_sentinel(dt) && !string)

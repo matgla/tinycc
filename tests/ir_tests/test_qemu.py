@@ -3163,6 +3163,8 @@ TEST_FILES = [
     # docs/bugs third batch (fix/bugfix-100c)
     ("bug_yasc_alias_uses.c", 0),
     ("bug_yasc_cast_reports.c", 0),
+    ("bug_yasc_const_enum_slice_reports.c", 1),
+    ("bug_yasc_enum_cast_traps.c", 1),
     # docs/bugs batch of 100 (fix/bugfix-100)
     ("bug_fabs_converts_const_operand.c", 0),
     ("bug_const_fold_unsigned_to_fp.c", 0),

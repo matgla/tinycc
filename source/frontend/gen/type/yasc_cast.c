@@ -591,8 +591,23 @@ static void yc_value_checks(int perm, CType *dt)
       return;
     vals = tcc_malloc(n * sizeof *vals);
     n = 0;
-    for (e = dt->ref->next; e; e = e->next)
-      vals[n++] = sym_enum_val(e);
+    /* only an enumerator the source type can hold may match: ~0ull is no
+       -1 */
+    {
+      int us, bits = yc_int_bits(&s, &us);
+      const int enum_uns = (dt->t & VT_UNSIGNED) != 0;
+      for (e = dt->ref->next; e; e = e->next)
+      {
+        const long long v = sym_enum_val(e);
+        if (yc_is_int(&s))
+        {
+          if (us ? (!enum_uns && v < 0) || (bits < 64 && (unsigned long long)v >> bits)
+                 : (enum_uns && v < 0) || (bits < 64 && (v < -(1ll << (bits - 1)) || v >= (1ll << (bits - 1)))))
+            continue;
+        }
+        vals[n++] = v;
+      }
+    }
     if (yc_const_operand())
     {
       int found = 0;
@@ -604,8 +619,13 @@ static void yc_value_checks(int perm, CType *dt)
         tcc_error_noabort("cast<enum(%s)>: %lld is not one of its enumerators", sn, (long long)vtop->c.i);
       }
     }
-    else if (checks)
+    else if (checks && n)
       yasc_cast_check_enum(vals, n);
+    else if (checks)
+    {
+      vpushi(1); /* no enumerator is a value of the source type */
+      fe_trap_if();
+    }
     tcc_free(vals);
   }
 }

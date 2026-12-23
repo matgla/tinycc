@@ -520,6 +520,17 @@ ST_FUNC void yasc_fnptr_sel_check(CType *dst, CType *src)
     }
 }
 
+/* yasc: `r = v` as a statement or a comma's operand drops no error union:
+   it was stored */
+ST_FUNC void yasc_assigned_value(void)
+{
+  if (expr_eq_assigned && MAYBE_ERRUNION(&vtop->type) && type_is_errunion(&vtop->type))
+  {
+    vtop->type.t = VT_LLONG | VT_UNSIGNED;
+    vtop->type.ref = NULL;
+  }
+}
+
 /* yasc: an expression statement that drops an owned result leaks it */
 ST_FUNC void yasc_verify_discard(void)
 {
@@ -1111,7 +1122,8 @@ void verify_assign_cast(CType *dt)
     }
   }
   else if ((tcc_state->warn_overflow || tcc_state->warn_conversion || tcc_state->warn_sign_conversion) &&
-           fe_eval_checks_wanted() && !fe_conv_quiet)
+           fe_eval_checks_wanted() && !fe_conv_quiet &&
+           !(tcc_state->yasc && MAYBE_ERRUNION(dt) && type_is_errunion(dt))) /* the payload's is checked */
     fe_check_conversion(dt, vtop);
 
   if (tcc_state->yasc)

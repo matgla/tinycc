@@ -1025,6 +1025,11 @@ int yasc_tok_alias_find(int t);
 int yasc_alias_target_of(int name);
 /* the target a token alias just put in tok: looked up at file scope */
 extern int yasc_alias_file_tok;
+/* assign_check.c: an assignment's value, dropped, is no dropped error union */
+ST_FUNC void yasc_assigned_value(void);
+/* module.c: blanks SRC's comments in place; a copy with the literals'
+   contents blanked too (free it) */
+char *yasc_blank_comments(char *src);
 /* attr_merge.c: how two declared types' yasc words differ, or NULL */
 const char *yasc_contract_diff(CType *a, CType *b);
 int yasc_word_alias_target(int t);

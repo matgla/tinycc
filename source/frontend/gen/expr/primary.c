@@ -396,7 +396,7 @@ tok_next:
       decl_initializer_alloc(&type, &ad, VT_CONST, 2, 0, 0);
       nocode_wanted = saved_nocode;
       str_lit_pool_merge(str_pre_off);
-      if (NOSTATIC_WANTED && vtop->sym)
+      if (vtop->sym)
         vtop->sym->ymod |= SYM_STR_LITERAL;
     }
     /* -Wformat: the literal a format argument is (attr_checks.c) */

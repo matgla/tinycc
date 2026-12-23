@@ -126,6 +126,8 @@ static __attribute__((noinline)) int btype_yasc_slice(AttributeDef *ad, CType *t
     expect("a slice's element type after []");
   if (type1.t & VT_STORAGE)
     tcc_error("a storage class after []");
+  if (ad1.yasc & YASC_ERRUNION)
+    tcc_error("[]!T: a slice of error unions is not supported (an element is read without try or catch)");
   if (ad1.yslice) /* `[][]T`: the inner one now */
     yasc_slice_wrap(&type1, ad1.yslice - 1, ad1.yslice_quals);
   ad->yslice = 1 + sentinel;
@@ -154,6 +156,8 @@ static __attribute__((noinline)) int btype_yasc_errunion(AttributeDef *ad, CType
   }
   if (type1.t & VT_STORAGE)
     tcc_error("a storage class after '!'");
+  if (ad1.yslice) /* `![]T`: the payload is the slice, which no union holds */
+    yasc_slice_wrap(&type1, ad1.yslice - 1, ad1.yslice_quals);
   ad->yasc |= YASC_ERRUNION;
   /* `!void takes(p) f(...)`: read with the payload's type */
   if (ad1.ytakes)

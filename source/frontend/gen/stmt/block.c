@@ -1669,7 +1669,10 @@ again:
           tcc_ir_codegen_drop_return(tcc_state->ir);
           attr_check_discard();
           if (tcc_state->yasc)
+          {
+            yasc_assigned_value();
             yasc_verify_discard();
+          }
           gv_discarded_volatile();
           vpop();
         }

@@ -749,6 +749,8 @@ static __attribute__((noinline)) void gexpr_comma(int effects, int line)
   do
   {
     unused_discard(effects, line, 1);
+    if (tcc_state->yasc)
+      yasc_assigned_value();
     vpop_discarded();
     next();
     effects = uv_effects, line = file ? file->line_num : 0;

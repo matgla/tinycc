@@ -56,9 +56,12 @@ static int yasc_one_operand(const char *p, const char *end)
         break;
     return p + 1 >= end;
   }
-  /* a name or a pp-number (`1.5e-3`) */
+  /* a name or a pp-number (`1.5e-3`): a sign after an exponent is a
+     number's, never a name's (`e+1`) */
+  const int number = p < end && (isnum(*p) || (*p == '.' && isnum(p[1])));
   for (; p < end; p++)
-    if (!(isid(*p) || isnum(*p) || *p == '.' || ((*p == '+' || *p == '-') && strchr("eEpP", p[-1]) && isnum(p[1]))))
+    if (!(isid(*p) || isnum(*p) || *p == '.' ||
+          (number && (*p == '+' || *p == '-') && strchr("eEpP", p[-1]) && isnum(p[1]))))
       return 0;
   return 1;
 }
@@ -449,19 +452,23 @@ static void yasc_const_float_decl(CType *type, int v, int exported)
   if (!yasc_source_lines(line, 16, &src))
     tcc_error("'constexpr' constant '%s': its spelling cannot be read from the source", n);
   cstr_ccat(&src, 0);
-  /* NAME = */
-  for (p = src.data; (p = strstr(p, n)); p += nl)
+  /* NAME = , in the code */
   {
-    const char *q = p + nl;
-    if ((p > src.data && (isid(p[-1]) || isnum(p[-1]))) || isid(*q) || isnum(*q))
-      continue;
-    while (*q == ' ' || *q == '\t')
-      q++;
-    if (*q == '=' && q[1] != '=')
+    char *mask = yasc_blank_comments(src.data);
+    for (p = mask; (p = strstr(p, n)); p += nl)
     {
-      start = q + 1;
-      break;
+      const char *q = p + nl;
+      if ((p > mask && (isid(p[-1]) || isnum(p[-1]))) || isid(*q) || isnum(*q))
+        continue;
+      while (*q == ' ' || *q == '\t')
+        q++;
+      if (*q == '=' && q[1] != '=')
+      {
+        start = src.data + (q + 1 - mask);
+        break;
+      }
     }
+    tcc_free(mask);
   }
   if (!start)
     tcc_error("'constexpr' constant '%s': its spelling cannot be read from the source", n);
@@ -786,13 +793,18 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
               get_tok_str(v, NULL));
     return;
   }
+  if (bt == VT_HALF || bt == VT_BF16)
+  {
+    /* C reads `1.5f16` as a float: no macro has the type */
+    tcc_error("'constexpr' constant '%s': a _Float16 or __bf16 has no constant of its own, write a float one",
+              get_tok_str(v, NULL));
+    return;
+  }
   switch (bt)
   {
   case VT_BOOL:
   case VT_BYTE:
   case VT_SHORT:
-  case VT_HALF:
-  case VT_BF16:
   case VT_INT:
   case VT_LONG:
   case VT_LLONG:
@@ -837,6 +849,7 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
     if (yasc_source_line(src_line, &src))
     {
       cstr_ccat(&src, 0);
+      tcc_free(yasc_blank_comments(src.data));
       for (p = src.data; (p = strstr(p, n)); p += nl)
       {
         const char *q = p + nl;
@@ -872,6 +885,9 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
   value = vtop->c.i;
   et = vtop->type;
   vpop();
+  if (!is_integer_btype(et.t & VT_BTYPE) || (et.t & VT_COMPLEX))
+    tcc_error("'constexpr' constant '%s': its value is not an integer: convert it (cast<int(T)>)",
+              get_tok_str(v, NULL));
   /* range-check against the declared type, target widths from type_size */
   size = type_size(type, &align);
   if (size <= 0 || size > 8)
@@ -880,14 +896,20 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
     ; /* another target's arm: its widths are not this target's (`long`) */
   else if (size == 8 && (type->t & VT_UNSIGNED) && (et.t & VT_UNSIGNED) && btype_size(et.t & VT_BTYPE) == 8)
     ; /* every 64-bit pattern of an unsigned 64-bit expression (0xff..ffULL) */
-  else if (type->t & VT_UNSIGNED || bt == VT_BOOL)
+  else
   {
-    if (value < 0 || (size < 8 && value >> (8 * size)))
+    /* the type's own width: _Bool is 0 or 1, _BitInt(N) has N bits */
+    const int width = bt == VT_BOOL ? 1 : IS_BITINT(type->t) ? BITINT_WIDTH(type->t) : 8 * size;
+    if (type->t & VT_UNSIGNED || bt == VT_BOOL)
+    {
+      if (value < 0 || (width < 64 && value >> width))
+        tcc_error("'%s' value %lld does not fit its declared type", get_tok_str(v, NULL), (long long)value);
+    }
+    else if (value < 0 && (et.t & VT_UNSIGNED) && btype_size(et.t & VT_BTYPE) == 8)
+      tcc_error("'%s' value %llu does not fit its declared type", get_tok_str(v, NULL), (unsigned long long)value);
+    else if (width < 64 && (value < -(1LL << (width - 1)) || value >= (1LL << (width - 1))))
       tcc_error("'%s' value %lld does not fit its declared type", get_tok_str(v, NULL), (long long)value);
   }
-  else if (size < 8 &&
-           (value < -(1LL << (8 * size - 1)) || value >= (1LL << (8 * size - 1))))
-    tcc_error("'%s' value %lld does not fit its declared type", get_tok_str(v, NULL), (long long)value);
   /* the macro's spelling: decimal with the declared type's suffix, so a C
      reader gets a constant of the same type (as yasc_c_token writes exports) */
   /* `long` is VT_INT (or VT_LLONG) with the VT_LONG bit: its own suffix */
@@ -896,6 +918,10 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
   else
     suffix = (type->t & VT_LONG) ? "l" : bt == VT_LLONG ? "ll" : "";
   snprintf(spelling, sizeof spelling, "%lld%s", (long long)value, suffix);
+  /* the type's minimum is no negated literal of the type: `-2147483648`
+     negates a long long */
+  if (!(type->t & VT_UNSIGNED) && ((size == 4 && value == INT32_MIN) || (size == 8 && value == INT64_MIN)))
+    snprintf(spelling, sizeof spelling, "(%lld%s-1)", (long long)(value + 1), suffix);
   /* the macro (and an exported one's C header) keeps the source's spelling
      (`(1 << 0)`, `0040000`) when C gives it the declared type and it names
      nothing: numbers and operators only.  A header that #defines the same
@@ -912,23 +938,29 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
        does: `constexpr char T = '0'` keeps `'0'` too */
     if ((same || bt == VT_BYTE) && yasc_source_line(src_line, &src))
     {
-      const char *n = get_tok_str(v, NULL), *p = src.data, *eq = NULL, *end;
+      const char *n = get_tok_str(v, NULL), *p, *eq = NULL, *end;
       size_t nl = strlen(n);
+      char *mask;
+      int found = 0;
       cstr_ccat(&src, 0);
-      for (p = src.data; (p = strstr(p, n)); p += nl)
+      mask = yasc_blank_comments(src.data);
+      for (p = mask; (p = strstr(p, n)); p += nl)
       {
         const char *q = p + nl;
-        if ((p > src.data && ((isid(p[-1]) || isnum(p[-1])) || p[-1] == '_')) || (isid(*q) || isnum(*q)) || *q == '_')
+        if ((p > mask && ((isid(p[-1]) || isnum(p[-1])) || p[-1] == '_')) || (isid(*q) || isnum(*q)) || *q == '_')
           continue;
         while (*q == ' ' || *q == '\t')
           q++;
         if (*q == '=' && q[1] != '=')
         {
-          eq = q + 1;
-          break;
+          eq = src.data + (q + 1 - mask);
+          found++;
         }
       }
-      if (eq && (end = strchr(eq, ';')))
+      tcc_free(mask);
+      /* two arms of a `constexpr if` on the line: which text was evaluated
+         is not known, the value's decimal is */
+      if (found == 1 && (end = strchr(eq, ';')))
       {
         while (*eq == ' ' || *eq == '\t')
           eq++;
@@ -942,6 +974,9 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
       }
     }
     cstr_free(&src);
+    /* more than a number (the type's minimum): read token by token */
+    if (c_text == spelling && spelling[0] == '(')
+      c_text = own = tcc_strdup(spelling);
     yasc_const_define_c(v, spelling, c_text, line, exported);
     tcc_free(own);
   }

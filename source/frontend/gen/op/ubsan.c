@@ -858,6 +858,15 @@ void fe_trap_if(void)
 {
   if (nocode_wanted || !tcc_state->ir)
   {
+    /* a static initializer has no run time to trap at: the check holds now
+       or not at all */
+    if ((nocode_wanted & DATA_ONLY_WANTED) && !(nocode_wanted & ~(DATA_ONLY_WANTED | CONST_WANTED_MASK)))
+    {
+      if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
+        tcc_error("a slice in a static initializer whose check cannot be made now");
+      if (vtop->c.i)
+        tcc_error("a slice out of bounds (or not zero-terminated) in a static initializer");
+    }
     vpop();
     return;
   }
@@ -983,15 +992,16 @@ void yasc_cast_check_enum(const long long *vals, int n)
       seen = vals[j] == vals[i];
     distinct += !seen;
   }
-  if ((unsigned long long)(hi - lo) + 1 == (unsigned long long)distinct)
+  const unsigned long long span = (unsigned long long)hi - (unsigned long long)lo;
+  if (span != ~0ull && span + 1 == (unsigned long long)distinct)
   {
-    yc_check_range(pt, lo, (unsigned long long)(hi - lo)); /* lo..hi, every one an enumerator */
+    yc_check_range(pt, lo, span); /* lo..hi, every one an enumerator */
     return;
   }
   ubsan_cast(pt);
   ubsan_fix(pt);
   SValue v = *vtop;
-  if (hi - lo < 32)
+  if (span < 32)
   {
     /* (v - lo) > hi - lo || !(mask >> ((v - lo) & 31) & 1) */
     unsigned mask = 0;
@@ -1001,13 +1011,13 @@ void yasc_cast_check_enum(const long long *vals, int n)
     ubsan_cast(ut);
     yc_push_int(ut, (unsigned long long)lo);
     gen_op('-');
-    ubsan_cast(VT_INT | VT_UNSIGNED);
-    ubsan_fix(VT_INT | VT_UNSIGNED);
-    SValue d = *vtop;
-    yc_push_int(VT_INT | VT_UNSIGNED, (unsigned long long)(hi - lo));
+    ubsan_fix(ut);
+    SValue d = *vtop; /* the whole difference is compared, then narrowed */
+    yc_push_int(ut, span);
     ubsan_cmp(TOK_UGT);
     yc_push_int(VT_INT | VT_UNSIGNED, mask);
     vpushv(&d);
+    ubsan_cast(VT_INT | VT_UNSIGNED);
     vpushi(31);
     gen_op('&');
     gen_op(TOK_SHR);
