@@ -1117,9 +1117,9 @@ again:
       }
       goto done;
     }
-    else if (dbt == VT_BOOL && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM))
+    else if (dbt == VT_BOOL && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM) && !vtop->sym->a.weak)
     {
-      /* addresses are considered non-zero (see tcctest.c:sinit23) */
+      /* addresses are considered non-zero (see tcctest.c:sinit23); a weak symbol's may be null */
       vtop->r = VT_CONST;
       vtop->c.i = 1;
       goto done;

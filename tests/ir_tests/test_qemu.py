@@ -234,6 +234,8 @@ TEST_FILES = [
     ("bug_far_spill_scratch_push_sp_bias.c", 0),
     # strchr/strrchr compared *s with the unconverted int c.
     ("bug_strchr_char_conversion.c", 0),
+    # (_Bool)&weak_undefined folded to 1.
+    ("bug_weak_address_cast_to_bool.c", 0),
     # A char/short/_Bool call was typed int (sizeof, _Generic, typeof).
     ("bug_call_narrow_return_type.c", 0),
     # The STORE-source ADD fusion lost the dereference's signedness.

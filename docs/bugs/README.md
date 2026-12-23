@@ -439,7 +439,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`-freverse-funcargs` loses the imaginary part of a constant `_Complex double` argument](reverse-funcargs-complex-const-arg.md) (every level, with -freverse-funcargs)
 - [The linear scan evicts the owner of a return-shared register, and a later temporary overwrites the returned value](ret-share-owner-evicted.md) (-O1 up)
 - [The hard-float prologue moves float parameters into s0/s1 before it reads the double parameter in d0](hardfloat-prolog-double-param-clobbered.md) (-O1 up (-mfloat-abi=hard))
-- [a cast of a weak symbol's address to `_Bool` folds to 1 even when the symbol is undefined](weak-address-cast-to-bool-folds-true.md) (every level)
 - [a constant `_Float16`/`__bf16` converted to or from `_Complex` uses the 16-bit image as a number](complex-const-from-half-bf16-uses-bit-image.md) (every level)
 - [a constant `double` to `_Float16` conversion rounds through `float`](half-const-from-double-rounds-twice.md) (every level)
 - [`long long` to `__bf16` rounds twice (through `double`), constant and run time](int64-to-bf16-rounds-twice.md) (every level)
