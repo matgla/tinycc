@@ -164,6 +164,30 @@ static inline int ra_coalesce_pos(const SSAInterval *iv)
   return iv->coalesce_to >= 0 ? TCCIR_DECODE_VREG_POSITION(iv->coalesce_to) : -1;
 }
 
+/* A deferred PARAM source is read at its CALL, after the loop update. */
+static inline int ra_call_deferred_param_conflict(TCCIRState *ir, int call_idx,
+                                                  int32_t cur_vreg, int32_t partner_vreg,
+                                                  int def_pos)
+{
+  int cid = TCCIR_DECODE_CALL_ID(tcc_ir_op_src2_imm(ir, &ir->compact_instructions[call_idx]));
+  for (int j = call_idx - 1; j >= 0; j--) {
+    IRQuadCompact *q = &ir->compact_instructions[j];
+    if (q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_FUNCCALLVAL) {
+      if (TCCIR_DECODE_CALL_ID(tcc_ir_op_src2_imm(ir, q)) == cid)
+        break;
+    }
+    if (q->op != TCCIR_OP_FUNCPARAMVAL ||
+        TCCIR_DECODE_CALL_ID(tcc_ir_op_src2_imm(ir, q)) != cid)
+      continue;
+    if (!tcc_ir_op_src1_has_vreg(ir, q))
+      continue;
+    int32_t vr = tcc_ir_op_src1_vreg(ir, q);
+    if (vr == partner_vreg || (vr == cur_vreg && j < def_pos))
+      return 1;
+  }
+  return 0;
+}
+
 /* Pre-allocation frame-pointer prediction.  The real decision is made after
  * allocation — tcc_ir_codegen_generate forces FP for VLA, soft-float ops and
  * static chain; the Thumb prologue for variadic functions and force_lr_save —

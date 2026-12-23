@@ -3071,6 +3071,7 @@ TEST_FILES = [
     ("1182_dead_vla_struct_store_index.c", 0),
     ("1159_deferred_body_option_pragma.c", 0),
     ("1161_deferred_body_option_pragma_controls.c", 0),
+    ("1183_deferred_param_loop_phi_coalesce.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

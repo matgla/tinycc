@@ -139,6 +139,9 @@ static int ra_safe_loop_phi_coalesce(TCCIRState *ir, SSAInterval *cur, SSAInterv
   for (int j = def_pos + 1; j <= partner_end; j++) {
     IRQuadCompact *q = &ir->compact_instructions[j];
     if (q->op == TCCIR_OP_NOP) continue;
+    if ((q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_FUNCCALLVAL) &&
+        ra_call_deferred_param_conflict(ir, j, cur_vreg, partner_vreg, def_pos))
+      return 0;
 
     /* cur must be defined only at def_pos.  The override's correctness rests on
      * "after def_pos the register holds cur's value and the back-edge copy is

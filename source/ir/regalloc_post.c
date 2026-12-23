@@ -2175,6 +2175,9 @@ try_reverse:;
     {
       IRQuadCompact *qk = &ir->compact_instructions[k];
       if (qk->op == TCCIR_OP_NOP) continue;
+      if ((qk->op == TCCIR_OP_FUNCCALLVOID || qk->op == TCCIR_OP_FUNCCALLVAL) &&
+          ra_call_deferred_param_conflict(ir, k, sv, dv, (int)src_iv->start))
+        { conflict = 1; break; }
       if (irop_config[qk->op].has_src1) {
         if (tcc_ir_op_src1_vreg(ir, qk) == dv) { conflict = 1; break; }
       }

@@ -507,7 +507,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ra:redundant_cmp deletes a CMP whose operand carries a barrel shift the earlier CMP does not](redundant-cmp-ignores-barrel-shift.md) (-O1 up, plain C)
 - [tu_no_readers: a read through a pointer vreg with two different definitions is no read of the static, its stores are removed](static-read-through-poisoned-vreg.md) (-O1 up, plain C)
 - [ir_opt_eval_const_u64 reads a loop-carried variable as constant when its address is taken after the use](eval-const-u64-address-taken-after-use.md) (-O1 up, plain C)
-- [The linear scan shares a loop phi's register with its update although a call argument still reads the old value](deferred-param-loop-phi-coalesce.md) (-O1 up, plain C)
 - [frame_lifetimes: a struct result's temporary passed to a call is not escaped, and its bytes go to a later local](ret-temp-argument-not-escaped.md) (-O1 up, plain C)
 - [jumpif_invert NOPs a JUMP whose label `goto *p` reaches](jumpif-invert-ignores-label-address.md) (-O1 up, computed goto)
 - [frame_rpo ignores the targets of `asm goto`: frame_colour shares bytes of two objects that are live together](frame-rpo-ignores-asm-goto-edges.md) (-O1 up, `asm goto`)
