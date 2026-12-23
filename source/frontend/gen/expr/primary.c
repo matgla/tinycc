@@ -449,9 +449,24 @@ tok_next:
     FeSpan sizeof_span = {0, 0};
     if (fe_tokfp_on)
       fe_span_begin(&sizeof_span); /* -Wsizeof-pointer-memaccess: the operand's tokens */
-    if (tok == '(')
-      tok = TOK_SOTYPE;
-    expr_type(&type, unary);
+    {
+      /* `sizeof(sizeof(int[n++]))`: the outer operand is a size_t */
+      int evaluates = t == TOK_SIZEOF;
+      if (evaluates)
+      {
+        const int paren = tok == '(';
+        if (paren)
+          next();
+        evaluates = tok != TOK_SIZEOF && tok != TOK_ALIGNOF1 && tok != TOK_ALIGNOF2 && tok != TOK_ALIGNOF3;
+        if (paren)
+          unget_tok('(');
+      }
+      if (tok == '(')
+        tok = TOK_SOTYPE;
+      vla_sizeof_operands += evaluates;
+      expr_type(&type, unary);
+      vla_sizeof_operands -= evaluates;
+    }
     if (fe_tokfp_on)
       fe_span_end(&sizeof_span);
     /* -Wpointer-arith: GNU C gives void and a function the size 1 */

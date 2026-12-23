@@ -171,6 +171,15 @@ void unary_take_address(void)
   }
   {
     int is_vla_struct_local = struct_has_vla_member(&vtop->type) && (vtop->r & VT_VALMASK) == VT_LOCAL;
+    if ((vtop->type.t & VT_VLA) && (vtop->r & VT_LVAL) && vtop->sym && (vtop->sym->type.t & VT_VLA))
+    {
+      /* a VLA variable: its slot holds the array's address */
+      CType vla = vtop->type;
+      vtop->type = char_pointer_type;
+      gv(RC_INT);
+      vtop->type = vla;
+      is_vla_struct_local = 1;
+    }
     mk_pointer(&vtop->type);
     if (!is_vla_struct_local)
     {
@@ -984,20 +993,8 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
      compile-time cumofs does not account for VLA field sizes and we
      must compute the full offset dynamically at runtime. */
   {
-    int has_preceding_vla = 0;
-    if ((struct_type.t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(&struct_type) &&
-        struct_type.ref->type.t != VT_UNION)
-    {
-      Sym *f;
-      for (f = sym_first(struct_type.ref); f && f != s; f = f->next)
-      {
-        if (f->type.t & VT_VLA)
-        {
-          has_preceding_vla = 1;
-          break;
-        }
-      }
-    }
+    const int has_preceding_vla = (struct_type.t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(&struct_type) &&
+                                  vla_offset_is_variable(&struct_type, s);
     if (has_preceding_vla)
     {
       vpush_vla_struct_offset(&struct_type, s);

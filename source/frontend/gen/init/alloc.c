@@ -646,6 +646,21 @@ static int type_is_va_list_array(CType *type)
          !strcmp(get_tok_str(e->ref->v & ~SYM_STRUCT, NULL), "__va_list_tag");
 }
 
+int vla_zero_init;
+
+/* The stack pointer a scope nested in this one comes back to: a slot of its
+   own, so that a later alloca can move it below its block (builtin/fp.c)
+   without moving the VLA's address. */
+static int vla_new_restore_point(void)
+{
+  const int slot = (loc -= PTR_SIZE);
+  if (tcc_state->ir)
+    tcc_ir_gen_vla_sp_save(tcc_state->ir, slot);
+  else
+    gen_vla_sp_save(slot);
+  return slot;
+}
+
 void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, int v, int global)
 {
   tcc_size_t size; /* 64-bit on LP64 */
@@ -1263,7 +1278,12 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     if (bcheck && v)
       bcheck_vla(sym, type, addr);
 #endif
-    cur_scope->vla.loc = addr;
+    if (vla_zero_init)
+    {
+      vla_zero_init = 0;
+      init_vla_zero(type, addr);
+    }
+    cur_scope->vla.loc = vla_new_restore_point();
     cur_scope->vla.num++;
   }
   else if ((r & VT_VALMASK) == VT_LOCAL && struct_has_vla_member(type) && !NODATA_WANTED)
@@ -1336,7 +1356,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     if (bcheck && v)
       bcheck_vla(sym, type, addr);
 #endif
-    cur_scope->vla.loc = addr;
+    cur_scope->vla.loc = vla_new_restore_point();
     cur_scope->vla.num++;
   }
   else if (has_init)

@@ -154,6 +154,28 @@ static int param_list_has(int v)
   return 0;
 }
 
+/* Whether a saved parameter bound has a side effect to perform at the
+   function's entry even though its value is a constant (`a[(i++, 3)]`):
+   an increment, a decrement, an assignment or a call. */
+static int bound_has_effects(const int *str)
+{
+  int prev = 0;
+  while (*str != TOK_EOF && *str != 0)
+  {
+    int t;
+    CValue cv;
+    tok_get(&t, &str, &cv);
+    if (t == TOK_LINENUM)
+      continue;
+    if (t == TOK_INC || t == TOK_DEC || t == '=' || TOK_ASSIGN(t))
+      return 1;
+    if (t == '(' && (prev >= TOK_UIDENT || prev == ')' || prev == ']'))
+      return 1;
+    prev = t;
+  }
+  return 0;
+}
+
 /* a saved token string that is one identifier (line markers aside): it */
 static int single_ident_tokens(const int *str)
 {
@@ -636,12 +658,16 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
         /* VLAs (which can only happen with local_stack && !VT_STATIC)
            length must always be evaluated, even under nocode_wanted,
            so that its size slot is initialized (e.g. under sizeof
-           or typeof).  */
-        nocode_wanted = 0;
+           or typeof).  Not in an operand that is never evaluated: a
+           dead arm of ?:, _Alignof, sizeof of a non-VLA expression. */
+        if (NOEVAL_WANTED <= vla_sizeof_operands)
+          nocode_wanted = 0;
         gexpr();
       }
     check:
-      if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+      /* a parameter's `a[(i++, 3)]` is not a constant expression: a VLA, its
+         bound evaluated at the function's entry */
+      if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !(vla_array_str && bound_has_effects(vla_array_str)))
       {
         an = vtop->c.i;
         if (an < 0)

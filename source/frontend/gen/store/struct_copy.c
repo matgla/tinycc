@@ -32,8 +32,49 @@ int struct_has_vla_member(const CType *type)
   if ((type->t & VT_BTYPE) != VT_STRUCT)
     return 0;
   for (f = sym_first(type->ref); f; f = f->next)
-    if (f->type.t & VT_VLA)
+    if (vla_member_is_variable(f))
       return 1;
+  return 0;
+}
+
+/* Whether member `f` has a size known only at run time: a VLA, or a struct or
+   union holding one. */
+int vla_member_is_variable(const Sym *f)
+{
+  return (f->type.t & VT_VLA) || struct_has_vla_member(&f->type);
+}
+
+static int member_is_anonymous_struct(const Sym *f)
+{
+  return (f->type.t & VT_BTYPE) == VT_STRUCT && f->v >= (SYM_FIRST_ANOM | SYM_FIELD);
+}
+
+/* Whether `target` is a member of the anonymous struct / union member `f`. */
+int vla_anon_member_holds(const Sym *f, const Sym *target)
+{
+  if (!member_is_anonymous_struct(f))
+    return 0;
+  for (Sym *g = sym_first(f->type.ref); g; g = g->next)
+    if (g == target || vla_anon_member_holds(g, target))
+      return 1;
+  return 0;
+}
+
+/* Whether the offset of `target` in `type` is known only at run time: a member
+   before it has a run-time size. */
+int vla_offset_is_variable(const CType *type, const Sym *target)
+{
+  int seen = 0;
+  const int is_union = type->ref->type.t == VT_UNION;
+  for (Sym *f = sym_first(type->ref); f; f = f->next)
+  {
+    if (f == target)
+      return seen;
+    if (vla_anon_member_holds(f, target))
+      return seen || vla_offset_is_variable(&f->type, target);
+    if (!is_union && vla_member_is_variable(f))
+      seen = 1;
+  }
   return 0;
 }
 

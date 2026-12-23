@@ -422,6 +422,65 @@ static void const_probe_range(init_params *p, unsigned long c, int size, int cop
     memcpy(p->const_probe_data + rel, p->const_probe_data + src, size);
 }
 
+/* Call memset with dest, the fill byte and the count on the value stack, and
+   pop them. */
+static void call_memset(void)
+{
+  SValue src1;
+  SValue dest;
+
+  svalue_init(&src1);
+  src1.vr = -1;
+  const int call_id = tcc_state->ir ? tcc_state->ir->next_call_id++ : 0;
+  /* __aeabi_memset(dest, n, c) on ARM EABI; memset(dest, c, n) elsewhere.
+   * TOK_memset maps to __aeabi_memset when TCC_ARM_EABI is defined.
+   * Stack is: dest, c, n */
+#ifdef TCC_ARM_EABI
+#define INIT_PUTZ_C_IDX 2
+#define INIT_PUTZ_N_IDX 1
+#else
+#define INIT_PUTZ_C_IDX 1
+#define INIT_PUTZ_N_IDX 2
+#endif
+  src1.r = VT_CONST;
+  src1.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
+  LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
+              TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-2].r, vtop[-2].vr);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-2], &src1, NULL);
+  src1.c.i = TCCIR_ENCODE_PARAM(call_id, INIT_PUTZ_C_IDX);
+  LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
+              TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-1].r, vtop[-1].vr);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-1], &src1, NULL);
+  src1.c.i = TCCIR_ENCODE_PARAM(call_id, INIT_PUTZ_N_IDX);
+  LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
+              TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[0].r, vtop[0].vr);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[0], &src1, NULL);
+
+  vpush_helper_func(TOK_memset);
+  svalue_init(&dest);
+  dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  dest.type.t = vtop[-3].type.t;
+  dest.r = 0;
+  SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 3);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[0], &call_id_sv, &dest);
+  vtop -= 4;
+}
+
+/* Zero a run of `size` bytes (on the value stack) whose address the frame slot
+   `slot` holds: `int a[n] = {};`. */
+void init_vla_zero(const CType *type, int slot)
+{
+  int align;
+
+  if (!tcc_state->ir)
+    return;
+  vset(&char_pointer_type, VT_LOCAL | VT_LVAL, slot);
+  gv(RC_INT);
+  vpushi(0);
+  vpush_type_size((CType *)type, &align);
+  call_memset();
+}
+
 /* put zeros for variable based init */
 void init_putz(init_params *p, unsigned long c, int size)
 {
@@ -502,59 +561,10 @@ void init_putz(init_params *p, unsigned long c, int size)
   }
   else
   {
-    SValue src1;
-    SValue dest;
-
     vseti(VT_LOCAL, c);
     vpushi(0);
     vpushs(size);
-
-    svalue_init(&src1);
-    src1.vr = -1;
-    const int call_id = tcc_state->ir ? tcc_state->ir->next_call_id++ : 0;
-    /* __aeabi_memset(dest, n, c) on ARM EABI; memset(dest, c, n) elsewhere.
-     * TOK_memset maps to __aeabi_memset when TCC_ARM_EABI is defined.
-     * Stack is: dest, c, n */
-#ifdef TCC_ARM_EABI
-#define INIT_PUTZ_C_IDX 2
-#define INIT_PUTZ_N_IDX 1
-#else
-#define INIT_PUTZ_C_IDX 1
-#define INIT_PUTZ_N_IDX 2
-#endif
-    src1.r = VT_CONST;
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
-    LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
-                TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-2].r, vtop[-2].vr);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-2], &src1, NULL);
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, INIT_PUTZ_C_IDX);
-    LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
-                TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-1].r, vtop[-1].vr);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-1], &src1, NULL);
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, INIT_PUTZ_N_IDX);
-    LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
-                TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[0].r, vtop[0].vr);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[0], &src1, NULL);
-
-    vpush_helper_func(TOK_memset);
-    svalue_init(&dest);
-    dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-    dest.type.t = vtop[-3].type.t;
-    dest.r = 0;
-    SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 3);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[0], &call_id_sv, &dest);
-    vtop -= 4;
-
-    // vtop -= 4;
-    // vtop->r = 0;
-    // vtop->vr = dest.vr;
-    // vtop->r = 0;
-    // vtop->vr = dest.vr;
-
-#if defined(TCC_TARGET_ARM) && defined TCC_ARM_EABI
-    // vswap(); /* using __aeabi_memset(void*, size_t, int) */
-#endif
-    // gfunc_call(3);
+    call_memset();
   }
 }
 

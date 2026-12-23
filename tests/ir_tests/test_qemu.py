@@ -3170,6 +3170,7 @@ TEST_FILES = [
     ("bug_yasc_sentinel_rhs.c", 1),
     # docs/bugs batch fix/bugfix-100f
     ("bug_alias_same_object.c", 0),
+    ("bug_vla_reports.c", 0),
     # docs/bugs batch of 100 (fix/bugfix-100)
     ("bug_fabs_converts_const_operand.c", 0),
     ("bug_const_fold_unsigned_to_fp.c", 0),

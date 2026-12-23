@@ -3229,7 +3229,21 @@ int decl(int l)
               unget_tok('=');
           }
           if (has_init && (type.t & VT_VLA))
-            tcc_error("variable length array cannot be initialized");
+          {
+            /* C23 / GNU `int a[n] = {};`: allocated, then cleared
+               (init/alloc.c).  No other initializer. */
+            next();
+            if (tok == '{')
+              next();
+            else
+              tcc_error("variable length array cannot be initialized");
+            if (tok != '}')
+              tcc_error("variable length array cannot be initialized");
+            next();
+            has_init = 0;
+            vla_zero_init = 1;
+            yasc_decl_undefined = 1;
+          }
 
           /* where this declaration of a file-scope name is: a later one that
              does not match says which one it conflicts with */

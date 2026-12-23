@@ -2006,6 +2006,8 @@ typedef struct NestedFunc
   int *captured_tokens;         /* token IDs of captured parent vars */
   int *captured_vregs;          /* vreg IDs of captured parent vars (for offset resolution) */
   CType *captured_types;        /* full type of captured vars */
+  const Sym **captured_size_of; /* a VLA dimension whose size slot this entry
+                                 * is (its token is 0); NULL: a variable */
   int *captured_chain_depth;    /* 1 = parent, 2 = grandparent, ... */
   struct NestedFunc *parent_nf; /* parent nested function (for multi-level nesting) */
   int nb_captured;              /* number of captured parent variables */

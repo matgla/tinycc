@@ -276,6 +276,8 @@ void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee)
 }
 
 /* parse an expression and return its type without any side effect. */
+int vla_sizeof_operands;
+
 void expr_type(CType *type, void (*expr_fn)(void))
 {
   nocode_wanted++;

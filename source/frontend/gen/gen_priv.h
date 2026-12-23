@@ -682,6 +682,9 @@ void expr_landor(int op);
 
 /* --- expr/indir.c --- */
 void expr_type(CType *type, void (*expr_fn)(void));
+/* How many enclosing sizeof / typeof operands evaluate a VLA bound in them:
+   their nocode_wanted increments do not suppress it (decl/declarator.c). */
+extern int vla_sizeof_operands;
 void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee);
 void parse_builtin_params(int nc, const char *args);
 void parse_expr_type(CType *type);
@@ -709,6 +712,9 @@ int unary_paren(void);
 /* --- init/alloc.c --- */
 void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, int vreg);
 void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, int v, int global);
+/* set for one VLA declared `= {}` (decl.c -> init/alloc.c) */
+extern int vla_zero_init;
+void init_vla_zero(const CType *type, int slot);
 ST_FUNC void finalize_tentative_definitions(TCCState *s1);
 ST_FUNC void free_tentative_definitions(TCCState *s1);
 
@@ -1188,6 +1194,10 @@ int switch_can_use_jump_table(struct switch_t *sw);
 void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst, const CType *stype, int size);
 int struct_has_bitfield_member(const CType *type);
 int struct_has_vla_member(const CType *type);
+int vla_size_slot(const Sym *ref);
+int vla_member_is_variable(const Sym *f);
+int vla_anon_member_holds(const Sym *f, const Sym *target);
+int vla_offset_is_variable(const CType *type, const Sym *target);
 int struct_is_single_1byte_scalar_member(const CType *type);
 int struct_is_single_2byte_scalar_member(const CType *type);
 int struct_is_small_bitfield_word(const CType *type);
