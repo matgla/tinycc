@@ -4446,6 +4446,7 @@ ST_FUNC void tok_str_add(TokenString *s, int t);
 ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv);
 ST_FUNC void tok_str_lead_yasc(TokenString *s, int on);
 ST_FUNC void tok_str_add_tok(TokenString *s);
+ST_FUNC void tok_check_string_escapes(const char *s, int len);
 ST_FUNC void tok_get(int *t, const int **pp, CValue *cv);
 ST_FUNC long long pp_error_name(void);
 ST_FUNC void pp_errno_macros(void (*cb)(int tok, int value));

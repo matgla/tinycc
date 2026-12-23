@@ -3778,7 +3778,6 @@ _MATRIX_PARAMS, _MATRIX_IDS = _generate_matrix_params(TEST_FILES)
 # fails once the feature works, so the mark goes with the report.
 _UNWRITTEN = {
     # A dict restricts the xfail to the listed opt levels (the rest pass).
-    "1108_asm_macro_arg_at_line_start.c": "docs/bugs/asm-macro-arg-at-line-start-not-substituted.md",
 }
 
 

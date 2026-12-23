@@ -6086,6 +6086,13 @@ __attribute__((noinline)) static void parse_string(const char *s, int len)
   }
 }
 
+/* Report the errors of a string literal's escapes, at the current line.  The
+ * current token is left undefined. */
+ST_FUNC void tok_check_string_escapes(const char *s, int len)
+{
+  parse_string(s, len);
+}
+
 /* we use 64 bit numbers */
 #define BN_SIZE 2
 

@@ -350,6 +350,36 @@ static AsmMacro *asm_macro_find(int name)
   return NULL;
 }
 
+/* A .macro body's string is kept as text and read at each expansion, so a bad
+ * escape would be reported where the macro is used, or not at all.  Read one
+ * that needs no argument now, at its own line. */
+static void asm_macro_check_escapes(const AsmMacro *m, const char *s, int len)
+{
+  int i, k, may_fail = 0;
+
+  if (*s != '"')
+    return;
+  for (i = 1; i + 1 < len; i++)
+  {
+    const char *after = s + i + 1;
+    if (s[i] != '\\')
+      continue;
+    if (*after == '@' || *after == '(')
+      return;
+    for (k = 0; k < m->nb_args; k++)
+    {
+      const char *name = get_tok_str(m->args[k], NULL);
+      if (!strncmp(after, name, strlen(name)))
+        return;
+    }
+    if (*after == 'x' || *after == 'u' || *after == 'U')
+      may_fail = 1;
+    i++;
+  }
+  if (may_fail)
+    tok_check_string_escapes(s, len);
+}
+
 static void asm_macros_free(void)
 {
   AsmMacro *m, *next;
@@ -1853,8 +1883,8 @@ static void asm_parse_directive(TCCState *s1, int global)
           CValue bcv;
           int bt;
           tok_get(&bt, &bp, &bcv);
-          if (bt == TOK_LINENUM)
-            continue;
+          while (bt == TOK_LINENUM) /* the name opened a line */
+            tok_get(&bt, &bp, &bcv);
           if (bt == TOK_EOF)
           {
             tok_str_add2(expanded, '\\', &cv);
@@ -1986,7 +2016,7 @@ static void asm_parse_directive(TCCState *s1, int global)
        * of its own and every .endm closes the innermost open .macro, so the
        * body ends only at the .endm that would take the depth below zero. */
       {
-        int first_tok = 1;
+        int first_tok = 1, has_loop = 0;
         for (;;)
         {
           /* A token separated from the previous one by whitespace (or a
@@ -2030,7 +2060,12 @@ static void asm_parse_directive(TCCState *s1, int global)
           }
           else
           {
+            if (tok == TOK_ASMDIR_irp)
+              has_loop = 1;
             tok_str_add_tok(m->body);
+            /* the body's own line is here, not at the invocation */
+            if (tok == TOK_PPSTR && !depth && !has_loop)
+              asm_macro_check_escapes(m, (const char *)tokc.str.data, tokc.str.size - 1);
           }
         }
       }
@@ -2969,8 +3004,8 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
               CValue bcv;
               int bt;
               tok_get(&bt, &body_ptr, &bcv);
-              if (bt == TOK_LINENUM)
-                continue;
+              while (bt == TOK_LINENUM) /* the name opened a line */
+                tok_get(&bt, &body_ptr, &bcv);
               if (bt == TOK_EOF)
               {
                 ASM_EMIT('\\', &cv, 0);

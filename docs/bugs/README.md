@@ -78,7 +78,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [The end-of-TU static GC erases a block-scope static marked used (linker-set entry made inside a function)](gc-drops-used-static-local.md) (-O1 up)
 - [A full-width 64-bit bit-field in a packed struct is rejected (field width 64 not implemented)](packed-64-bit-full-width-bitfield-rejected.md) (every level (compile error))
-- [A bad escape in a `.macro` body string is diagnosed where the macro is invoked, not where the body is written](asm-macro-body-string-bad-escape-diagnosed-at-invocation.md) (every level (integrated assembler; diagnostics))
 - [`"a" L"b"` (narrow piece first) is rejected with "unhandled string literal merging"](narrow-first-wide-concat-rejected.md) (every level)
 - [TCC_IR_SAVE writes two same-named block-scope statics as one object (static int c; twice)](tir-save-merges-same-named-statics.md) (debug tool (TCC_IR_SAVE), every level)
 - [Unary - / + on a float vector or _Float16 is computed as 0 - x / 0 + x: signed zero is lost](neg-plus-float-vector-half-lose-signed-zero.md) (every level)
@@ -166,7 +165,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A pointer to an `aligned(N)` typedef is itself aligned to N in a struct](typedef-aligned-applies-to-pointer.md) (every level)
 - [`__typeof__(A)` of an `aligned(N)` typedef loses the alignment](typeof-typedef-loses-alignment.md) (every level)
 - [yasc: `!T` is silently `!T`, and `!T` is silently `T`](yasc-errunion-slice-prefixes-drop-each-other.md) (every level (front end, accepts invalid))
-- [A `\arg` at the start of a `.macro` body line is not substituted](asm-macro-arg-at-line-start-not-substituted.md) (every level)
 - [A comment after a yasc word/attribute alias that says `alias NAME` replaces the alias's target](yasc-alias-comment-read-as-target.md) (every level)
 - [A yasc `alias` that drops the target's `?` is accepted, and importers dereference the null result unchecked](yasc-alias-drops-nullability-for-importers.md) (every level (missing diagnostic))
 - [The C header macro of an alias of an `__asm__`-named function calls the linker name, which C does not declare](yasc-alias-c-header-calls-asm-label.md) (front end)
