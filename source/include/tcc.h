@@ -2410,6 +2410,7 @@ struct TCCState
 #define DIAG_SHOW_ON 1
 #define DIAG_SHOW_OFF 2
   unsigned char diag_last_shown; /* the last warning/error was printed: its notes are too */
+  int diag_asm_line;             /* line of the asm statement being assembled in codegen, or 0 */
   unsigned char diag_any_header; /* the next warning is given in a system header too (#warning) */
   unsigned char diag_noabort;    /* a warning made an error does not abort (a checker's report walk) */
   unsigned char diag_flow_only;  /* only diagnostics that carry their line ("%i:", the flow checks):

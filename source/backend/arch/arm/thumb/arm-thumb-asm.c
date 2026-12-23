@@ -1687,6 +1687,8 @@ static inline int constraint_priority(const char *str)
     case 's': // immediate integer operand whose value is not an explicit integer
               // [general]
     case 'Q': // memory reference with a single base register [ARM]
+    case 'o': // offsettable memory [general]
+    case 'V': // non-offsettable memory [general]
     case 'm': // memory operand [general]
     case 'g': // general-purpose-register, memory, immediate integer [general]
     case 'X': // any operand whatsoever [general]
@@ -2119,6 +2121,8 @@ instruction
         goto try_next;
       break;
     case 'Q': // simple memory operand [ARM]
+    case 'o':
+    case 'V':
     case 'm': // memory operand
     case 'g':
     case 'X':
@@ -2130,7 +2134,7 @@ instruction
          in a register, so we reserve the register in the
          input registers and a load will be generated
          later */
-      if (j < nb_outputs || c == 'm')
+      if (j < nb_outputs || c == 'm' || c == 'Q' || c == 'o' || c == 'V')
       {
         /* `[rN]` where the asm clobbers rN: the body would overwrite the
            address before using it.  The address goes to a free register,
@@ -3084,6 +3088,8 @@ static void thumb_conditional_opcode(TCCState *s1, int token)
   thumb_conditional_scope = strlen(token_str);
   strcpy(it_str, token_str);
 
+  if (tok < TOK_IDENT)
+    tcc_error("%s: condition expected", it_str);
   token_str = get_tok_str(tok, NULL);
   if (strlen(token_str) < 2)
   {
@@ -4614,14 +4620,21 @@ static thumb_opcode thumb_vfp_arith_opcode(TCCState *s1, int token, const char *
   return (thumb_opcode){0, 0};
 }
 
-static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token)
+static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token, const char *orig_token_str)
 {
-  // Skip suffix tokens if present
+  /* The suffix is part of the mnemonic token ("vmov.f32"), or follows it. */
+  char suffix[8] = "";
+  const char *dot = strchr(orig_token_str, '.');
+  if (dot)
+    pstrcpy(suffix, sizeof(suffix), dot + 1);
   if (tok == '.')
   {
     next(); // skip the dot
+    pstrcpy(suffix, sizeof(suffix), tok == TOK_PPNUM ? tokc.str.data : get_tok_str(tok, &tokc));
     next(); // skip the suffix
   }
+  if (suffix[0] && strcmp(suffix, "f32") && strcmp(suffix, "f64") && strcmp(suffix, "32"))
+    tcc_error("vmov: unsupported suffix '.%s'", suffix);
 
   Operand ops[3] = {};
   const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
@@ -4630,6 +4643,11 @@ static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token)
   {
     expect("two or three operands");
   }
+
+  /* As GAS: .f64 takes no S register, .f32 does not move D to D. */
+  if ((!strcmp(suffix, "f64") && (ops[0].type == OP_VREG32 || ops[1].type == OP_VREG32)) ||
+      (!strcmp(suffix, "f32") && ops[0].type == OP_VREG64 && ops[1].type == OP_VREG64))
+    tcc_error("vmov: suffix '.%s' does not match the registers", suffix);
 
   // Three operands: vmov d0, r0, r1 or vmov r0, r1, d0
   if (nb_ops == 3)
@@ -4735,8 +4753,18 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
     next(); // skip the suffix
   }
 
+  /* APSR_nzcv, in either case: Rt = 15, the flags of the last vcmp */
+  int to_flags = 0;
+  if (tok >= TOK_IDENT && !TOK_HAS_VALUE(tok))
+  {
+    const char *first = get_tok_str(tok, NULL);
+    to_flags = !strcmp(first, "APSR_nzcv") || !strcmp(first, "apsr_nzcv");
+  }
   Operand op1 = {};
-  parse_operand(s1, &op1);
+  if (to_flags)
+    next();
+  else
+    parse_operand(s1, &op1);
 
   if (tok != ',')
   {
@@ -4745,13 +4773,13 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
   next(); // skip ','
 
   // VMRS rt, fpscr: move FP status register to ARM register
-  if (!thumb_operand_is_register(op1.type))
+  if (!to_flags && (!thumb_operand_is_register(op1.type) || op1.reg == 13 || op1.reg > 14))
   {
-    tcc_error("vmrs: first operand must be a general-purpose register");
+    tcc_error("vmrs: first operand must be APSR_nzcv or a general-purpose register (not sp or pc)");
   }
 
   // Check for fpscr as second operand
-  const char *second_operand = get_tok_str(tok, NULL);
+  const char *second_operand = tok >= TOK_IDENT && !TOK_HAS_VALUE(tok) ? get_tok_str(tok, NULL) : "";
   if (strcmp(second_operand, "fpscr") != 0)
   {
     tcc_error("vmrs: second operand must be fpscr");
@@ -4759,7 +4787,7 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
   next(); // skip 'fpscr'
 
   // Use the opcode helper function
-  const uint32_t rt = op1.reg;
+  const uint32_t rt = to_flags ? 15 : op1.reg;
   return th_vmrs(rt);
 }
 
@@ -4767,7 +4795,7 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
 static thumb_opcode thumb_vmsr_opcode(TCCState *s1)
 {
   Operand op = {};
-  if (strcmp(get_tok_str(tok, NULL), "fpscr") != 0)
+  if (tok < TOK_IDENT || TOK_HAS_VALUE(tok) || strcmp(get_tok_str(tok, NULL), "fpscr") != 0)
     tcc_error("vmsr: first operand must be fpscr");
   next();
   if (tok != ',')
@@ -5232,6 +5260,10 @@ static thumb_opcode thumb_math_opcode(TCCState *s1, int token)
     expect("four operands");
     return (thumb_opcode){0, 0};
   }
+  /* `reg` shares storage with an immediate's value */
+  for (int i = 0; i < 4; i++)
+    if (!thumb_operand_is_register(ops[i].type))
+      expect("register");
 
   switch (token)
   {
@@ -5264,6 +5296,10 @@ static thumb_opcode thumb_movt_opcode(TCCState *s1, int token)
     expect("two operands");
     return (thumb_opcode){0, 0};
   }
+  if (!thumb_operand_is_register(ops[0].type))
+    expect("register");
+  if (ops[1].type != OP_IM32SYM && !thumb_operand_is_immediate(ops[1].type))
+    expect("immediate");
 
   /* `movt rD, #:upper16:sym(+off)` (and, as LLVM assembles it,
    * `movt rD, #:lower16:sym(+off)`): as in the MOVW case, the immediate
@@ -5723,6 +5759,8 @@ static void thumb_process_control(TCCState *s1, int token)
     opcode = th_bkpt(op.e.v);
     break;
   case TOK_ASM_udf:
+    if (op.e.v < 0 || op.e.v > 0xffff)
+      tcc_error("udf: immediate must be in range 0..65535");
     opcode = th_udf(op.e.v, encoding);
     break;
   }
@@ -5932,6 +5970,9 @@ static thumb_opcode thumb_dsp_opcode(TCCState *s1, th_dsp_op op)
     }
     else if (!thumb_operand_is_register(ops[i].type))
       expect("register");
+    /* 0b1111 in Rn/Ra selects another instruction (SXTAB16 -> SXTB16, ...) */
+    else if (ops[i].reg == 13 || ops[i].reg == 15)
+      expect("register other than sp or pc");
   }
 
   switch (form)
@@ -6043,7 +6084,7 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   const char *token_str = get_tok_str(token, NULL);
   if (strncmp(token_str, "vmov", 4) == 0)
   {
-    thumb_emit_opcode(thumb_vmov_opcode(s1, token));
+    thumb_emit_opcode(thumb_vmov_opcode(s1, token, orig_token_str));
     return;
   }
   if (strncmp(orig_token_str, "vadd", 4) == 0 || strncmp(orig_token_str, "vsub", 4) == 0 ||

@@ -1,19 +1,14 @@
-[ASM_UND_ADD]
-bug_asm_symbolic_immediate_errors.c:7: error: immediate operand symbol 'UNDEF_NAME' is not defined
+[ASM_UND_ADD]bug_asm_symbolic_immediate_errors.c:5: error: immediate operand symbol 'UNDEF_NAME' is not defined
 bug_asm_symbolic_immediate_errors.c:37: error: expression expected before ';'
 
-[ASM_UND_LDR]
-bug_asm_symbolic_immediate_errors.c:14: error: immediate operand symbol 'UNDEF_NAME' is not defined
+[ASM_UND_LDR]bug_asm_symbolic_immediate_errors.c:12: error: immediate operand symbol 'UNDEF_NAME' is not defined
 bug_asm_symbolic_immediate_errors.c:37: error: expression expected before ';'
 
-[ASM_UND_SVC]
-bug_asm_symbolic_immediate_errors.c:19: error: immediate operand symbol 'UNDEF_NAME' is not defined
+[ASM_UND_SVC]bug_asm_symbolic_immediate_errors.c:18: error: immediate operand symbol 'UNDEF_NAME' is not defined
 bug_asm_symbolic_immediate_errors.c:37: error: expression expected before ';'
 
-[ASM_FWD_MOVT]
-bug_asm_symbolic_immediate_errors.c:23: error: immediate operand must be a constant, not a symbol
+[ASM_FWD_MOVT]bug_asm_symbolic_immediate_errors.c:23: error: immediate operand must be a constant, not a symbol
 bug_asm_symbolic_immediate_errors.c:37: error: expression expected before ';'
 
-[ASM_FWD_SHIFT]
-bug_asm_symbolic_immediate_errors.c:30: error: immediate operand must be a constant, not a symbol
+[ASM_FWD_SHIFT]bug_asm_symbolic_immediate_errors.c:29: error: immediate operand must be a constant, not a symbol
 bug_asm_symbolic_immediate_errors.c:37: error: expression expected before ';'

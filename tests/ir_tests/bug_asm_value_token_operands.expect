@@ -1,0 +1,17 @@
+[BAD_IDENT]
+bug_asm_value_token_operands.c:13: error: string or identifier expected
+
+[BAD_SIZE]
+bug_asm_value_token_operands.c:15: error: identifier expected
+
+[BAD_IT]
+bug_asm_value_token_operands.c:19: error: ite: condition expected
+
+[BAD_VMRS]
+bug_asm_value_token_operands.c:24: error: vmrs: second operand must be fpscr
+
+[BAD_VMSR]
+bug_asm_value_token_operands.c:29: error: vmsr: first operand must be fpscr
+
+[OK]
+ok

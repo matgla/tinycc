@@ -157,6 +157,10 @@ int tcc_ir_opt_add_deref_fold(TCCIRState *ir)
 
     if (!use_is_deref || use_idx < 0)
       continue;
+    /* An asm operand marked as memory is an address, not a load. */
+    if (ir->compact_instructions[use_idx].op == TCCIR_OP_ASM_INPUT ||
+        ir->compact_instructions[use_idx].op == TCCIR_OP_ASM_OUTPUT)
+      continue;
 
     /* No branch between ADD and its deref use: a branch could route through
      * a path storing to [base+imm], making the early load see stale data. */

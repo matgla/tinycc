@@ -1914,6 +1914,13 @@ static void error1(int mode, const char *tag, const char *fmt, va_list ap)
       mode = ERROR_NOABORT;
   }
 
+  if (f && 0 == line && s1->diag_asm_line)
+  {
+    /* An error ends the statement's assembly: what follows is the parser's. */
+    line = s1->diag_asm_line;
+    if (mode != ERROR_WARN)
+      s1->diag_asm_line = 0;
+  }
   if (f && 0 == line)
     line = f->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr);
   /* the message alone (the JSON / SARIF output takes it without the locus) */

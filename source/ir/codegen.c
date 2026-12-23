@@ -1612,6 +1612,42 @@ __attribute__((noinline)) static void tcc_ir_codegen_inline_asm_by_id(TCCIRState
                       ia->asm_len, ia->must_subst, ia->out_join);
 }
 
+#ifdef TCC_TARGET_ARM_THUMB
+ST_FUNC void th_literal_pool_generate(void);
+ST_FUNC void th_literal_pool_reserve_upcoming_bytes(int upcoming_bytes);
+/* Bytes the asm text can take at most: 4 per statement, or -1 when a directive
+ * or `ldr =` makes that unknowable. */
+static int inline_asm_size_bound(const char *s, int len)
+{
+  int statements = 1, at_start = 1;
+  for (int i = 0; i < len && s[i]; i++)
+  {
+    const char c = s[i];
+    if (c == '\n' || c == ';')
+      statements++, at_start = 1;
+    else if (c == ':' || c == ' ' || c == '\t')
+      at_start |= c == ':';
+    else if ((c == '.' && at_start) || c == '=')
+      return -1;
+    else
+      at_start = 0;
+  }
+  return statements * 4;
+}
+
+static void inline_asm_flush_literals(TCCIRState *ir, IROperand dest_irop)
+{
+  const int id = (int)irop_get_imm64_ex(ir, dest_irop);
+  if (id < 0 || id >= ir->inline_asm_count)
+    return;
+  const int bound = inline_asm_size_bound(ir->inline_asms[id].asm_str, ir->inline_asms[id].asm_len);
+  if (bound < 0)
+    th_literal_pool_generate();
+  else
+    th_literal_pool_reserve_upcoming_bytes(bound);
+}
+#endif
+
 static void tcc_ir_codegen_inline_asm_ir(TCCIRState *ir, IROperand dest_irop)
 {
   if (!ir)
@@ -7311,10 +7347,18 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
       case TCCIR_OP_ASM_OUTPUT:
         break;
       case TCCIR_OP_INLINE_ASM:
+#if defined(CONFIG_TCC_ASM) && defined(TCC_TARGET_ARM_THUMB)
+        /* In both passes: the body is assembled past ot(), which is what
+         * keeps a pending literal pool in reach. */
+        inline_asm_flush_literals(ir, src1_ir);
+#endif
         if (!is_dry_run)
         {
 #ifdef CONFIG_TCC_ASM
+          /* a diagnostic from the text names the statement, not the `}` */
+          tcc_state->diag_asm_line = cq->line_num;
           tcc_ir_codegen_inline_asm_ir(ir, src1_ir);
+          tcc_state->diag_asm_line = 0;
           tcc_ir_spill_cache_clear(&ir->spill_cache);
 #else
           tcc_error("inline asm not supported");
