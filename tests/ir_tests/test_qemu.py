@@ -3080,6 +3080,7 @@ TEST_FILES = [
     ("1189_dtz_guard_other_bound.c", 0),
     ("1190_dtz_counter_seen_elsewhere.c", 0),
     ("1191_vrp_and_of_registers_widened.c", 0),  # ssa:vrp: (u64)(a & b) of two registers is not 0
+    ("1192_cprop_copy_past_own_slot_store.c", 0),  # ssa:cprop: T = n; n = T + 1; use(T): n's slot store redefines n
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

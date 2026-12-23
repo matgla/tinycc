@@ -477,6 +477,14 @@ static int cprop_copy_uses_after_in_block(IRSSAOptCtx *ctx, IRSSAVregInfo *dvi,
   return 1;
 }
 
+/* STORE KQ to KD goes through the pointer KD holds.  One into KD's own slot
+ * (is_lval as well, but local) is a definition of KD. */
+static int cprop_store_through(const IRQuadCompact *kq, IROperand kd)
+{
+  return kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC ||
+         (kq->op == TCCIR_OP_STORE && kd.is_lval && (!irop_is_local(kd) || irop_is_llocal(kd)));
+}
+
 /* Scan (idx, max_use_idx] for anything that invalidates forwarding src_vr: a
  * call/asm barrier, an aliasing store to an address-taken src, or a redef of
  * src_vr before its last use.  Returns 1 if the range is clear, 0 to bail. */
@@ -507,10 +515,7 @@ static int cprop_copy_redef_scan(TCCIRState *ir, int idx, int max_use_idx,
     if (irop_config[kq->op].has_dest &&
         kq->op != TCCIR_OP_FUNCPARAMVAL && kq->op != TCCIR_OP_FUNCPARAMVOID) {
       IROperand kd = tcc_ir_op_get_dest(ir, kq);
-      int dest_defines =
-          !(kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC ||
-            (kq->op == TCCIR_OP_STORE && kd.is_lval));
-      if (dest_defines && irop_get_vreg(kd) == src_vr && k < max_use_idx)
+      if (!cprop_store_through(kq, kd) && irop_get_vreg(kd) == src_vr && k < max_use_idx)
         return 0;
     }
   }
@@ -540,8 +545,7 @@ static void cprop_params_scan(TCCIRState *ir)
     if (!irop_config[kq->op].has_dest || kq->op == TCCIR_OP_FUNCPARAMVAL || kq->op == TCCIR_OP_FUNCPARAMVOID)
       continue;
     IROperand kd = tcc_ir_op_get_dest(ir, kq);
-    if (kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC ||
-        (kq->op == TCCIR_OP_STORE && kd.is_lval))
+    if (cprop_store_through(kq, kd))
       continue; /* a store through the value, not a def of it */
     int32_t vr = irop_get_vreg(kd);
     if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM) {
