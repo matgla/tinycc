@@ -9640,6 +9640,9 @@ static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
 #define VE_MAX_OWNED 30
 #define VE_OWNED (((1ull << VE_MAX_OWNED) - 1) << VE_OWNED_SHIFT)
 #define VE_SRC (VE_ARGS | VE_OWNED) /* points into what some parameter points at: a lasting destination */
+/* an address of, or a pointer read from, storage that outlives the call: a
+   global, or what a parameter reaches */
+#define VE_LAST (1ull << 31)
 
 #define VE_NPATH 64
 typedef struct VeCtx
@@ -9669,8 +9672,11 @@ typedef struct VeCtx
   int32_t ovreg[VE_MAX_OWNED];
   int otok[VE_MAX_OWNED], no;
   uint64_t moved;  /* owned variables handed on: into an owned destination, an owned parameter, the result */
-  int *cand;       /* (line, owned index, where kind, where token) per view of one stored */
+  int *cand;       /* (line, owned index, where kind, where token, instruction) per view of one stored */
   int ncand;
+  int *oev;        /* (instruction, owned index, 1 dropped / 0 moved or reassigned) */
+  int noev;
+  const char *limit; /* a table that does not hold the function: said once */
   int ret_owned;   /* the function's result is owned */
   /* borrows(member) members: per temp, block-local, the address it holds
      (base vreg + offset) and, for a pointer loaded from memory, where from */
@@ -10130,18 +10136,88 @@ static int ve_ostore(TCCIRState *ir, int i)
   return 0;
 }
 
-static void ve_candidate(VeCtx *c, int line, uint64_t m, int kind, int tok)
+static void ve_candidate(VeCtx *c, int line, uint64_t m, int kind, int tok, int at)
 {
   for (int j = 0; j < c->no; j++)
     if (m & (1ull << (VE_OWNED_SHIFT + j)))
     {
-      c->cand = lt_grow(c->cand, c->ncand, 4 * sizeof(int));
-      c->cand[4 * c->ncand] = line;
-      c->cand[4 * c->ncand + 1] = j;
-      c->cand[4 * c->ncand + 2] = kind;
-      c->cand[4 * c->ncand + 3] = tok;
+      c->cand = lt_grow(c->cand, c->ncand, 5 * sizeof(int));
+      c->cand[5 * c->ncand] = line;
+      c->cand[5 * c->ncand + 1] = j;
+      c->cand[5 * c->ncand + 2] = kind;
+      c->cand[5 * c->ncand + 3] = tok;
+      c->cand[5 * c->ncand + 4] = at;
       c->ncand++;
     }
+}
+
+static void ve_owner_event(VeCtx *c, uint64_t m, int at, int dropped)
+{
+  for (int j = 0; j < c->no; j++)
+    if (m & (1ull << (VE_OWNED_SHIFT + j)))
+    {
+      c->oev = lt_grow(c->oev, c->noev, 3 * sizeof(int));
+      c->oev[3 * c->noev] = at;
+      c->oev[3 * c->noev + 1] = j;
+      c->oev[3 * c->noev + 2] = dropped;
+      c->noev++;
+    }
+}
+
+/* Is owner J, a view of which is stored at instruction AT, dropped on some
+   path from there -- before it is moved on or given another object? */
+static int ve_dropped_after(VeCtx *c, int at, int j)
+{
+  const int nb = c->cfg->num_blocks;
+  uint8_t *seen = tcc_mallocz(nb);
+  int *work = tcc_malloc((nb + 1) * sizeof(int));
+  int top = 0, found = 0, b = c->cfg->instr_to_block[at], i = at + 1;
+  for (;;)
+  {
+    const IRBasicBlock *bb = &c->cfg->blocks[b];
+    int stop = 0;
+    for (; i < bb->end_idx && !stop && !found; i++)
+      for (int e = 0; e < c->noev; e++)
+        if (c->oev[3 * e] == i && c->oev[3 * e + 1] == j)
+        {
+          if (c->oev[3 * e + 2])
+            found = 1;
+          else
+            stop = 1;
+        }
+    if (found)
+      break;
+    if (!stop)
+      for (int k = 0; k < bb->num_succs; k++)
+        if (!seen[bb->succs[k]])
+          seen[bb->succs[k]] = 1, work[top++] = bb->succs[k];
+    if (!top)
+      break;
+    b = work[--top];
+    i = c->cfg->blocks[b].start_idx;
+  }
+  tcc_free(seen);
+  tcc_free(work);
+  return found;
+}
+
+/* a temp or a variable that holds a pointer */
+static int ve_ptr_dest(VeCtx *c, int32_t vreg)
+{
+  if (vreg >= 0 && TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR)
+  {
+    for (int i = 0; i < c->ir->lt_nb_vars; i++)
+      if (c->ir->lt_vars[i].vreg == vreg)
+        return 1;
+    return 0;
+  }
+  return lt_ptr_temp(c->ir, vreg);
+}
+
+/* the bits of a pointer read through an address whose value is V */
+static uint64_t ve_through(uint64_t v)
+{
+  return (v & VE_SRC) | (v & (VE_PARAM | VE_LAST) ? VE_LAST : 0);
 }
 
 /* the call an argument or a call instruction belongs to, its record */
@@ -10189,6 +10265,8 @@ static uint64_t ve_vreg(VeCtx *c, int32_t vreg)
 static uint64_t ve_value(VeCtx *c, IROperand op)
 {
   int32_t vreg;
+  if (!irop_is_none(op) && irop_get_tag(op) == IROP_TAG_SYMREF)
+    return VE_LAST;
   if (irop_is_none(op) || (vreg = irop_get_vreg(op)) < 0 || !irop_is_vreg_value(op))
     return 0;
   return ve_vreg(c, vreg);
@@ -10601,17 +10679,28 @@ static void ve_block(VeCtx *c, int b)
       }
     }
 
-    /* an argument the call's view result may point into */
-    if (q->op == TCCIR_OP_FUNCPARAMVAL && (v1 & VE_SRC) && (call = ve_call(c, src2, &call_id, &k)) && call->borrows &&
+    /* an argument the call's view result may point into (`id(s->name)`: a
+       pointer read through the view) */
+    if (q->op == TCCIR_OP_FUNCPARAMVAL && (call = ve_call(c, src2, &call_id, &k)) && call->borrows &&
         (k -= call->implicit) >= 0 && k < YASC_BORROWS_MAX_PARAMS && (call->borrows & (1u << k)))
-      c->callarg[call_id] |= v1 & VE_SRC;
+    {
+      uint64_t av = v1;
+      if (!irop_is_none(src1) && src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG && irop_get_vreg(src1) >= 0)
+        av = ve_through(ve_vreg(c, irop_get_vreg(src1)));
+      c->callarg[call_id] |= av & VE_SRC;
+    }
     /* an owned variable handed to an owned parameter that is not drop: it
        may live on in the callee */
     if (q->op == TCCIR_OP_FUNCPARAMVAL && c->report && (v1 & VE_DIRECT) && (call = ve_call(c, src2, &call_id, &k)) &&
-        call->known && (k -= call->implicit) >= 0 && k < 32 && (call->owned & (1u << k)) && !(call->drop & (1u << k)))
-      c->moved |= v1 & VE_OWNED;
+        call->known && (k -= call->implicit) >= 0 && k < 32)
+    {
+      if ((call->owned & (1u << k)) && !(call->drop & (1u << k)))
+        c->moved |= v1 & VE_OWNED, ve_owner_event(c, v1, i, 0);
+      else if (call->drop & (1u << k))
+        ve_owner_event(c, v1, i, 1);
+    }
     if (c->report && q->op == TCCIR_OP_RETURNVALUE && c->ret_owned && (v1 & VE_DIRECT))
-      c->moved |= v1 & VE_OWNED;
+      c->moved |= v1 & VE_OWNED, ve_owner_event(c, v1, i, 0);
 
     if (c->report && q->op == TCCIR_OP_RETURNVALUE && (v1 & VE_ARGS & ~c->allowed))
       ve_report(c, q->line_num, v1 & VE_ARGS & ~c->allowed, "it is returned, and the result does not borrow from it",
@@ -10625,21 +10714,22 @@ static void ve_block(VeCtx *c, int b)
       if (ve_ostore(ir, i))
       {
         if (v1 & VE_DIRECT)
-          c->moved |= v1 & VE_OWNED;
+          c->moved |= v1 & VE_OWNED, ve_owner_event(c, v1, i, 0);
       }
       else if (irop_get_tag(dest) == IROP_TAG_SYMREF)
       {
         Sym *sym = irop_get_sym_ex(ir, dest);
-        ve_candidate(c, q->line_num, v1 & VE_OWNED, 1, sym ? sym->v : 0);
+        ve_candidate(c, q->line_num, v1 & VE_OWNED, 1, sym ? sym->v : 0, i);
       }
-      else if (irop_get_tag(dest) == IROP_TAG_VREG && (dv = irop_get_vreg(dest)) >= 0 && (ve_vreg(c, dv) & VE_PARAM))
+      else if (irop_get_tag(dest) == IROP_TAG_VREG && (dv = irop_get_vreg(dest)) >= 0 &&
+               (ve_vreg(c, dv) & (VE_PARAM | VE_LAST)))
       {
         uint64_t dm = ve_vreg(c, dv);
         int k2 = 0;
         while (k2 < YASC_BORROWS_MAX_PARAMS && !((dm >> k2) & 1))
           k2++;
-        ve_candidate(c, q->line_num, v1 & VE_OWNED & ~(dm & VE_OWNED), 2,
-                     k2 < YASC_BORROWS_MAX_PARAMS ? c->ptok[k2] : 0);
+        ve_candidate(c, q->line_num, v1 & VE_OWNED & ~(dm & VE_OWNED), k2 < YASC_BORROWS_MAX_PARAMS || (dm & VE_PARAM) ? 2 : 3,
+                     k2 < YASC_BORROWS_MAX_PARAMS ? c->ptok[k2] : 0, i);
       }
     }
     /* into an owned pointer: what move() took out of a parameter's member
@@ -10653,7 +10743,8 @@ static void ve_block(VeCtx *c, int b)
         Sym *sym = irop_get_sym_ex(ir, dest);
         ve_report(c, q->line_num, v1 & VE_ARGS, "it is stored in global '", sym ? get_tok_str(sym->v, NULL) : "?", 0);
       }
-      else if (irop_get_tag(dest) == IROP_TAG_VREG && (dv = irop_get_vreg(dest)) >= 0 && (ve_vreg(c, dv) & VE_PARAM))
+      else if (irop_get_tag(dest) == IROP_TAG_VREG && (dv = irop_get_vreg(dest)) >= 0 &&
+               (ve_vreg(c, dv) & (VE_PARAM | VE_LAST)))
       {
         /* through a view parameter: name it.  What points into the same
            object it is stored in (`s->peek = s->buf`) stays inside it, and
@@ -10672,7 +10763,10 @@ static void ve_block(VeCtx *c, int b)
         if (m && k < YASC_BORROWS_MAX_PARAMS && c->ptok[k])
           ve_report(c, q->line_num, m, "it is stored through '", get_tok_str(c->ptok[k], NULL), !tb);
         else if (m)
-          ve_report(c, q->line_num, m, "it is stored through a parameter", NULL, 0);
+          ve_report(c, q->line_num, m,
+                    ve_vreg(c, dv) & VE_PARAM ? "it is stored through a parameter"
+                                              : "it is stored where it outlives the function",
+                    NULL, 0);
       }
     }
 
@@ -10680,6 +10774,8 @@ static void ve_block(VeCtx *c, int b)
       continue;
     int32_t vreg = irop_get_vreg(dest);
     uint64_t val = 0;
+    if (c->report && ve_owned(c, vreg) >= 0)
+      ve_owner_event(c, 1ull << (VE_OWNED_SHIFT + ve_owned(c, vreg)), i, 0);
     /* a base pointer or an index variable changes: a dead member it names
        stays dead (no store through the new value names the old object), a
        detached one may be another object's now */
@@ -10698,16 +10794,18 @@ static void ve_block(VeCtx *c, int b)
          through a view (`s->next`) points into what the view reaches */
       if (!(src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG))
         val = v1;
-      else if (lt_ptr_temp(ir, vreg))
-        val = ve_vreg(c, irop_get_vreg(src1)) & VE_SRC;
+      else if (ve_ptr_dest(c, vreg))
+        val = ve_through(ve_vreg(c, irop_get_vreg(src1)));
     }
     else if ((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG)
       /* a load folded into the arithmetic: `s->name + 1` */
-      val = lt_ptr_temp(ir, vreg) ? ve_vreg(c, irop_get_vreg(src1)) & VE_SRC : 0;
+      val = ve_ptr_dest(c, vreg) ? ve_through(ve_vreg(c, irop_get_vreg(src1))) : 0;
     else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
       /* the difference of two pointers is a length: it points nowhere */
       val = q->op == TCCIR_OP_SUB && (v2 & VE_SRC) ? 0
-                                                   : (v1 & VE_SRC ? v1 : (q->op == TCCIR_OP_ADD ? v2 : 0)) & ~VE_DIRECT;
+            : v1 & VE_SRC                          ? v1 & ~VE_DIRECT
+            : q->op == TCCIR_OP_ADD && (v2 & VE_SRC) ? v2 & ~VE_DIRECT
+                                                     : (v1 | v2) & VE_LAST;
     else if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2 && (call = ve_call(c, src2, &call_id, &k)))
     {
       val = c->callarg[call_id];
@@ -10858,12 +10956,17 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
     return;
   /* the view parameters: the prototype's pointers that say view (or
      borrows), followed from their own variables */
-  for (k = 0, pa = sym_first(func->type.ref); pa && k < YASC_BORROWS_MAX_PARAMS; pa = pa->next, k++)
+  for (k = 0, pa = sym_first(func->type.ref); pa; pa = pa->next, k++)
   {
     int q = type_yasc(&pa->type);
     if (((pa->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !type_is_handle(&pa->type)) || !(q & YASC_VIEW) ||
         (q & YASC_UNCHECKED))
       continue;
+    if (k >= YASC_BORROWS_MAX_PARAMS)
+    {
+      c.limit = "view parameters past the 27th";
+      break;
+    }
     c.ptb[k] = (uint64_t)(type_target_borrows(&pa->type) & YASC_BORROWS_ARGS);
     for (int i = 0; i < ir->lt_nb_vars; i++)
     {
@@ -10882,17 +10985,22 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
     }
   }
   /* the owned variables: sources too */
-  for (int i = 0; i < ir->lt_nb_vars && c.no < VE_MAX_OWNED; i++)
+  for (int i = 0; i < ir->lt_nb_vars; i++)
   {
     IRLtVar *lv = &ir->lt_vars[i];
     if ((lv->kind & LTV_OWNED) && !lv->silent && !lv->untracked && lv->vreg >= 0 && ve_owned(&c, lv->vreg) < 0 &&
         ve_var(&c, lv->vreg) < 0)
     {
+      if (c.no >= VE_MAX_OWNED)
+      {
+        c.limit = "more than 30 owned variables";
+        break;
+      }
       c.ovreg[c.no] = lv->vreg;
       c.otok[c.no++] = lv->tok;
     }
   }
-  if (!entry_bits && !c.no && !ir->lt_nb_fstores && !ir->lt_nb_floads && !ir->lt_nb_fsrcs)
+  if (!entry_bits && !c.no && !ir->lt_nb_fstores && !ir->lt_nb_floads && !ir->lt_nb_fsrcs && !c.limit)
     goto done;
   /* the borrows(member) entries the function stores or reads, or whose
      source member it touches */
@@ -10906,6 +11014,8 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
       seen = c.fent[f] == e;
     if (!seen && c.nfent < 16)
       c.fent[c.nfent++] = e;
+    else if (!seen)
+      c.limit = "more than 16 borrowing members";
   }
   c.ret_owned = ((func->type.ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR || type_is_handle(&func->type.ref->type)) &&
                 (type_yasc(&func->type.ref->type) & YASC_OWNED);
@@ -10962,7 +11072,8 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
   }
   for (int i = 0; i <= c.ntemps; i++)
     c.tmulti[i] = c.tmulti[i] > 1;
-  for (int grew = 1, round = 0; grew && round < 8; round++)
+  /* c.vars only grows, over the function's variables and temps: it ends */
+  for (int grew = 1, round = 0; grew; round++)
   {
     grew = 0;
     memset(c.tmask, 0, (c.ntemps + 1) * sizeof(uint64_t));
@@ -10990,14 +11101,19 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
                         : TCCIR_DECODE_VREG_TYPE(s1v) == TCCIR_VREG_TYPE_TEMP && TCCIR_DECODE_VREG_POSITION(s1v) < c.ntemps
                             ? tsrc[TCCIR_DECODE_VREG_POSITION(s1v)]
                             : -1;
-          if (var >= 0 && ve_ovar(&c, var) < 0 && c.nov < 16)
-            c.ovar[c.nov++] = var;
+          if (var >= 0 && ve_ovar(&c, var) < 0)
+          {
+            if (c.nov < 16)
+              c.ovar[c.nov++] = var;
+            else
+              c.limit = "more than 16 variables stored into borrowing members";
+          }
         }
       }
       if (q->op == TCCIR_OP_FUNCPARAMVAL && (call = ve_call(&c, src2, &call_id, &k)) && call->borrows)
       {
         int32_t sv = irop_get_vreg(src1);
-        if (!irop_is_none(src1) && sv >= 0 && irop_is_vreg_value(src1) &&
+        if (!irop_is_none(src1) && sv >= 0 && (irop_is_vreg_value(src1) || (src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG)) &&
             (TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP
                  ? TCCIR_DECODE_VREG_POSITION(sv) < c.ntemps &&
                        (c.tmask[TCCIR_DECODE_VREG_POSITION(sv)] || ve_var(&c, sv) >= 0)
@@ -11014,7 +11130,11 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
         {
           IROperand op = s ? src2 : src1;
           int32_t sv = irop_get_vreg(op);
-          int deref_ptr = !s && op.is_lval && irop_get_tag(op) == IROP_TAG_VREG && lt_ptr_temp(ir, irop_get_vreg(dest));
+          int deref_ptr = !s && op.is_lval && irop_get_tag(op) == IROP_TAG_VREG && ve_ptr_dest(&c, irop_get_vreg(dest));
+          /* a global's address, or the pointer it holds */
+          if (!irop_is_none(op) && irop_get_tag(op) == IROP_TAG_SYMREF && (s == 0 || q->op == TCCIR_OP_ADD) &&
+              (!op.is_lval || ve_ptr_dest(&c, irop_get_vreg(dest))))
+            carry = 1;
           if (irop_is_none(op) || sv < 0 || (!irop_is_vreg_value(op) && !deref_ptr) || (s && q->op != TCCIR_OP_ADD))
             continue;
           if (TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP)
@@ -11117,6 +11237,9 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
       }
     /* more than the tables hold: nothing past them is followed, so say so
        rather than pass it */
+    if (c.limit)
+      tcc_warning_c(warn_lifetime)("%i:'%s' is past what the view check follows (%s): split it",
+                                   ir->compact_instructions[0].line_num, c.fname, c.limit);
     if (c.overflow && n)
       tcc_warning_c(warn_lifetime)("%i:'%s' names more borrowing members than the check follows (64 members, %d "
                                    "objects reached through pointers): split it",
@@ -11125,17 +11248,22 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
        while the variable itself is freed or dropped there */
     for (int i = 0; i < c.ncand; i++)
     {
-      int line = c.cand[4 * i], j = c.cand[4 * i + 1], kind = c.cand[4 * i + 2], tok = c.cand[4 * i + 3];
+      int line = c.cand[5 * i], j = c.cand[5 * i + 1], kind = c.cand[5 * i + 2], tok = c.cand[5 * i + 3];
       int dup = 0;
-      if (c.moved & (1ull << (VE_OWNED_SHIFT + j)))
+      /* moved on, on every path that does not free it */
+      if ((c.moved & (1ull << (VE_OWNED_SHIFT + j))) && !ve_dropped_after(&c, c.cand[5 * i + 4], j))
         continue;
       for (int k = 0; k < i && !dup; k++)
-        dup = c.cand[4 * k] == line && c.cand[4 * k + 1] == j;
+        dup = c.cand[5 * k] == line && c.cand[5 * k + 1] == j &&
+              (!(c.moved & (1ull << (VE_OWNED_SHIFT + j))) || ve_dropped_after(&c, c.cand[5 * k + 4], j));
       if (dup)
         continue;
       if (kind == 1)
         tcc_warning_c(warn_lifetime)("%i:a view of '%s' is stored in global '%s', which outlives it", line,
                                      get_tok_str(c.otok[j], NULL), tok ? get_tok_str(tok, NULL) : "?");
+      else if (kind == 3)
+        tcc_warning_c(warn_lifetime)("%i:a view of '%s' is stored where it outlives it", line,
+                                     get_tok_str(c.otok[j], NULL));
       else if (tok)
         tcc_warning_c(warn_lifetime)("%i:a view of '%s' is stored through '%s', which outlives it", line,
                                      get_tok_str(c.otok[j], NULL), get_tok_str(tok, NULL));
@@ -11161,6 +11289,7 @@ done:
   tcc_free(c.ltframe);
   tcc_free(c.tmulti);
   tcc_free(c.cand);
+  tcc_free(c.oev);
   tcc_free(c.tab);
 }
 
