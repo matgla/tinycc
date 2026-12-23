@@ -1121,6 +1121,28 @@ void prune_unused_statics(TCCState *s)
     mhead[mk] = i;
   }
 
+  /* VLA parameter bounds are saved separately from function bodies
+   * (declarator.c), so statics named only inside them must be kept live. */
+  for (int v = 0; v < s->nb_vla_param_exprs + s->nb_vla_inner_exprs; v++)
+  {
+    const int *p = v < s->nb_vla_param_exprs ? s->vla_param_exprs[v].tokens
+                                             : s->vla_inner_exprs[v - s->nb_vla_param_exprs];
+    if (!p)
+      continue;
+    int prev = 0;
+    while (*p)
+    {
+      int t;
+      CValue cv;
+      tok_get(&t, &p, &cv);
+      if (t >= TOK_IDENT && t - TOK_IDENT < ntok && prev != '.' && prev != TOK_ARROW)
+        for (int j = head[t - TOK_IDENT]; j >= 0; j = next_same[j])
+          root[j] = 1;
+      if (t != TOK_LINENUM)
+        prev = t;
+    }
+  }
+
   /* Mentions, breadth first from the roots.  A name after '.' or '->' is a
    * member, not a reference -- or a yasc method call. */
   int *work = deferred_alloc(sizeof(int) * (n ? n : 1)), nw = 0;

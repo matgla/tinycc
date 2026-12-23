@@ -1647,6 +1647,8 @@ ST_FUNC Sym *label_push(Sym **ptop, int v, int flags)
   s = sym_push2(ptop, v, VT_STATIC, 0);
   s->r = flags;
   s->jnext = -1; /* Initialize to -1 so we know if there's an actual forward goto */
+  if (flags == LABEL_FORWARD && file)
+    s->vreg = file->line_num;
   ps = &tok_head_slot(&label_heads, v, 1)->head;
   if (ptop == &global_label_stack)
   {
@@ -1678,7 +1680,15 @@ ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep)
     }
     else if (s->r == LABEL_FORWARD)
     {
-      tcc_error("label '%s' used but not defined", get_tok_str(s->v, NULL));
+      if (s->vreg > 0 && file)
+      {
+        int saved_line = file->line_num;
+        file->line_num = s->vreg;
+        tcc_error("label '%s' used but not defined", get_tok_str(s->v, NULL));
+        file->line_num = saved_line;
+      }
+      else
+        tcc_error("label '%s' used but not defined", get_tok_str(s->v, NULL));
     }
     else
     {

@@ -1,6 +1,6 @@
 # A static object named only in a static inline function's VLA parameter bound is dropped
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-07 (review of `prune_unused_statics`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** closed (fixed 2026-12-23: `prune_unused_statics` scans `vla_param_exprs` and `vla_inner_exprs` and seeds referenced statics as roots) · **Severity:** correctness (miscompile) · **Found:** 2026-12-07 (review of `prune_unused_statics`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 A parameter's inner VLA bound (`int a[n][bound]`) is evaluated at function entry from tokens kept with the parameter

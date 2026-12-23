@@ -42,7 +42,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A non-ASCII narrow literal concatenated after a wide one is widened byte by byte](wide-concat-narrow-piece-widened-bytewise.md) (every level)
 - [switch_call_replace gives every replayed store the vreg's value at return, not at the store](switch-ipc-replay-uses-final-vreg-values.md) (-O2 up)
 - [A noreturn declaration through a typedef or __typeof__ function type marks the shared type Sym: other functions of that type lose the code after their calls](noreturn-attribute-written-on-shared-function-type.md) (every level (-O0 wrong output, -O1 hangs, -O2 crashes))
-- [drop-unused-statics drops a static named only in a static inline function's VLA parameter bound (undefined symbol at link)](prune-drops-static-named-only-in-vla-param-bound.md) (-O1 up)
 - [Leaving a nested VLA scope also frees an alloca block made in the enclosing VLA scope](vla-scope-exit-frees-alloca.md) (every level)
 - [Digraphs <: :> <% %> %: %:%: are not recognized](digraphs-not-recognized.md) (every level)
 - [u"...", U"...", u8"..." strings and u'x', U'x', u8'x' character constants are rejected](utf16-utf32-utf8-string-and-char-prefixes-rejected.md) (every level)
@@ -137,7 +136,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [-Wdangling-pointer: a pointer to a block-scope scalar used after its block is not reported](dangling-block-scope-scalar-not-checked.md) (every level)
 - [After an error inside a `for (int i...)` body, error recovery keeps `i` declared after the loop: `'i' undeclared` is lost](recover-resume-for-scope-leaks.md) (every level (front end))
-- ["label 'x' used but not defined" is reported at the function's closing brace, not at the `goto`](undefined-label-error-reported-at-function-end.md) (every level (front end))
 - [The .rodata template of a large local array drops the side effect of a constant-valued element (`({ g = k; 5; })`)](template-probe-drops-statement-expr-side-effect.md) (every level)
 - [ARM inline asm refuses `vmov.f32 sN, #imm` and `vmov Rt, Rt2, Sm, Sm1` / `vmov Sm, Sm1, Rt, Rt2`](thumb-asm-vmov-immediate-and-two-single-forms-rejected.md) (every level (compile error))
 - [`yasc_maybe` alone on a non-pointer struct member is reported as "yasc_view on '...', which is not a pointer"](yasc-maybe-on-non-pointer-member-warns-yasc-view.md) (every level (front end, diagnostic text))

@@ -1,6 +1,6 @@
 # "label 'x' used but not defined" is reported at the function's closing brace, not at the `goto`
 
-**Status:** open · **Severity:** diagnostics (wrong line) · **Found:** 2026-12-11 (Sonnet review of `recover_resume`, judged in diag mode) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification, report)
+**Status:** closed (fixed 2026-12-23: `label_push` stores `file->line_num` in `s->vreg` for `LABEL_FORWARD` and `label_pop` reports the undefined label error at that line) · **Severity:** diagnostics (wrong line) · **Found:** 2026-12-11 (Sonnet review of `recover_resume`, judged in diag mode) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification, report)
 
 ## Summary
 A `goto` to a label the function never defines is diagnosed only when the function's labels are popped at its end, at
