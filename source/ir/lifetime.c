@@ -3009,7 +3009,10 @@ static int lt_handle_null(LtCtx *c, IROperand op)
     return lt_maybe(c, v) ? c->cur[v] & LT_NULLBITS : LT_N_SET;
   if (v >= 0)
     return LT_N_SET;
-  return lt_value_null(c, op) == (LT_N_NULL | LT_N_SET) ? LT_N_NULL | LT_N_SET : LT_N_SET;
+  {
+    int st = lt_value_null(c, op);
+    return (st & LT_N_NULL) ? st : LT_N_SET;
+  }
 }
 
 /* argument K (from 0) of CALLEE, a parameter that may not be null, gets a
@@ -12058,9 +12061,19 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
           /* the local's address to an owned out-parameter: its items are
              written (at a variable index: the element's vitem) */
           int vx = sc_addr(c, src1, &off) ? -1 : sc_ix_addr(c, src1);
+          int exact_item = 0;
+          if (vx < 0)
+            for (x = 0; x < c->ni; x++)
+              if (!c->untracked[x] && c->it[x].off == off && c->it[x].off != c->it[x].base)
+              {
+                exact_item = 1;
+                break;
+              }
           c->lgen++;
           for (x = vx >= 0 ? vx : 0; x < (vx >= 0 ? vx + 1 : c->ni); x++)
-            if (!c->untracked[x] && (vx >= 0 || (c->it[x].base <= off && off < c->it[x].base + c->it[x].base_size)))
+            if (!c->untracked[x] &&
+                (vx >= 0 || (exact_item ? c->it[x].off == off
+                                        : (c->it[x].base <= off && off < c->it[x].base + c->it[x].base_size))))
             {
               if ((call->outown_out >> k) & 1)
                 sc_leak(c, x, line, "when it is written through its address");

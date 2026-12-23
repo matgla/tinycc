@@ -744,7 +744,7 @@ static int recover_leave_replay(TCCRecover *r)
 static int recover_next_declarator(TCCRecover *r)
 {
   TokenString *buf = tok_str_alloc(), *rest;
-  int depth = 0, min = 0, sep = -1, sep_line = 0, end = 0, prev = 0, brace_low = 0;
+  int depth = 0, min = 0, bdepth = 0, sep = -1, sep_line = 0, end = 0, prev = 0, brace_low = 0;
   CValue cv;
   while (tok != TOK_EOF)
   {
@@ -754,7 +754,7 @@ static int recover_next_declarator(TCCRecover *r)
     {
       /* the initializer the error was in ends there, its ';' missing:
          the declaration ends with it, the parse goes on at T */
-      if (depth >= -r->dr_braces)
+      if (bdepth >= -r->dr_braces)
         end = 2, sep = -1;
       break;
     }
@@ -763,9 +763,15 @@ static int recover_next_declarator(TCCRecover *r)
     if (t == '{' && prev == ')' && depth == min)
       break;
     if (t == '(' || t == '[' || t == '{')
+    {
       depth++;
+      if (t == '{')
+        bdepth++;
+    }
     else if (t == ')' || t == ']' || t == '}')
     {
+      if (t == '}')
+        bdepth--;
       if (--depth < min)
         min = depth, sep = -1, brace_low = t == '}';
     }

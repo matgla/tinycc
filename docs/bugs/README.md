@@ -104,7 +104,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wtainted-format: a callee that overwrites a member or global with a safe value does not clear the caller's taint (false warning)](taint-callee-overwrite-does-not-kill-caller-fact.md) (every level)
 - [A yasc constexpr spelled `e+1` (name ending in e/E/p/P, then a sign and a digit) is taken for a pp-number and not parenthesized: `k * X` gives 5, not 6](yasc-constexpr-name-e-plus-digit-not-parenthesized.md) (every level)
 - [yasc: borrows(p) naming the 28th or a later parameter is dropped silently: -Wlifetime misses a use after free](yasc-borrows-source-past-27th-param-dropped.md) (every level (front end))
-- [-Wlifetime: &s.q given to an owned out-parameter writes every owned item of s: false leak of s.p](lifetime-out-param-member-address-writes-every-item.md) (every level)
 - [-Wlifetime: &y given to an inlined callee's owned out-parameter is a false 'address goes where it may be written' error at -O1 up](lifetime-inlined-out-param-address-untracked.md) (-O1 up)
 - [yasc error.NAME of a parenthesized number macro is rejected ('error name expected') in a replayed function body](yasc-error-name-parenthesized-macro-rejected-in-saved-body.md) (-O1 up (and -O0 in a static inline body))
 - [ts_type truncates a function type at 255 characters, so distinct pointer types share a -Wtainted-format shape (false warning)](typesig-shape-truncated.md) (every level (-O0 too))
@@ -144,7 +143,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [goto to a grandparent's __label__ from a doubly nested function is rejected: "label used but not defined"](nested-goto-from-depth2-nested-fn-label-undefined.md) (every level)
 
 - [-Wdangling-pointer: a pointer to a block-scope scalar used after its block is not reported](dangling-block-scope-scalar-not-checked.md) (every level)
-- [error inside parens within an initializer brace, ';' missing: recovery skips past the function's end (false 'declaration expected', lost errors)](recover-next-declarator-paren-before-brace-low.md) (every level (front end; -O0 false errors + lost later function error, -O1 up loses the next statement's error))
 - [After an error inside a `for (int i...)` body, error recovery keeps `i` declared after the loop: `'i' undeclared` is lost](recover-resume-for-scope-leaks.md) (every level (front end))
 - ["label 'x' used but not defined" is reported at the function's closing brace, not at the `goto`](undefined-label-error-reported-at-function-end.md) (every level (front end))
 - [The .rodata template of a large local array drops the side effect of a constant-valued element (`({ g = k; 5; })`)](template-probe-drops-statement-expr-side-effect.md) (every level)
