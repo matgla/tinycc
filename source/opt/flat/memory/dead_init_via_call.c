@@ -64,6 +64,29 @@ int tcc_ir_opt_dead_init_via_call(TCCIRState *ir)
       if (irop_get_tag(pop) != IROP_TAG_STACKOFF)
         continue;
       int32_t base_off = (int32_t)irop_get_stack_offset(pop);
+      /* Skip when another argument of the same call passes the same stack
+       * slot, so the callee cannot observe the pre-call value via aliasing. */
+      {
+        int aliased_arg = 0;
+        int call_argc = TCCIR_DECODE_CALL_ARGC(tcc_ir_op_src2_imm(ir, call_q));
+        for (int aj = 0; aj < call_argc; aj++)
+        {
+          IROperand other;
+          if (aj == ps->param_idx)
+            continue;
+          if (!ir_opt_get_call_param_operand(ir, call_idx, aj, &other))
+            continue;
+          if (irop_is_local(other) && !other.is_lval &&
+              irop_get_tag(other) == IROP_TAG_STACKOFF &&
+              (int32_t)irop_get_stack_offset(other) == base_off)
+          {
+            aliased_arg = 1;
+            break;
+          }
+        }
+        if (aliased_arg)
+          continue;
+      }
 
       for (int s = call_idx - 1; s >= 0; s--)
       {
