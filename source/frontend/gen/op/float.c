@@ -59,6 +59,23 @@ void gen_negf(int op)
 }
 #endif
 
+/* A comparison against a constant NaN or infinity folds to `result`; the other
+   operand is still read when that read is a volatile access. */
+static void opif_fold_cmp(int result, SValue *other)
+{
+  if ((other->type.t & VT_VOLATILE) || other->volatile_access)
+  {
+    if (other != vtop)
+      vswap();
+    gv(RC_TYPE(vtop->type.t & VT_BTYPE));
+    vpop();
+    vpop();
+  }
+  else
+    vtop -= 2;
+  vpushi(result);
+}
+
 /* generate a floating point operation with constant propagation */
 void gen_opif(int op)
 {
@@ -215,9 +232,7 @@ void gen_opif(int op)
       /* NaN is the only value where fv != fv */
       if (fv != fv)
       {
-        i = (op == TOK_NE) ? 1 : 0;
-        vtop -= 2;
-        vpushi(i);
+        opif_fold_cmp(op == TOK_NE, c1 ? v2 : v1);
         return;
       }
       /* Strict comparison beyond infinity is always false:
@@ -237,8 +252,7 @@ void gen_opif(int op)
         }
         if (fold)
         {
-          vtop -= 2;
-          vpushi(0);
+          opif_fold_cmp(0, c1 ? v2 : v1);
           return;
         }
       }

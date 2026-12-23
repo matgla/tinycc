@@ -472,7 +472,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A label in a statement expression of an initializer parsed twice (template probe, size pass) gives "duplicate label"](initializer-statement-expr-label-duplicate.md) (every level)
 - [Universal character names in identifiers are rejected (`stray \`)](pp-ucn-in-identifier-rejected.md) (every level)
 
-- [Comparing a volatile float with NaN or beyond infinity drops the volatile read](nan-inf-compare-fold-drops-volatile-read.md) (every level)
 - [A linker script with more than 32 output sections interleaves the inputs of the 32nd and later ones](linker-script-output-sections-past-32-interleaved.md) (every level (link step, ELF output))
 
 ## Open reports — found by the formal checks (2026-12-02)
