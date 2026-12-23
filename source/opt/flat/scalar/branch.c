@@ -718,9 +718,12 @@ const int branch_gens_count = sizeof(branch_gens) / sizeof(branch_gens[0]);
 static void setif_mark_targets(TCCIRState *ir)
 {
   const int n = ir->next_instruction_index;
+  /* only a computed goto or an asm goto enters at a label no jump names */
+  int by_label = ir->func_has_asm_goto;
   for (int i = 0; i < n; i++)
   {
     const IRQuadCompact *q = &ir->compact_instructions[i];
+    by_label |= q->op == TCCIR_OP_IJUMP;
     if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
       continue;
     const int t = (int)tcc_ir_op_dest_imm(ir, q);
@@ -736,6 +739,8 @@ static void setif_mark_targets(TCCIRState *ir)
       if (t->targets[k] >= 0 && t->targets[k] < n)
         ir->compact_instructions[t->targets[k]].is_jump_target = 1;
   }
+  if (!by_label)
+    return;
   tcc_ir_label_sync(ir);
   for (int k = 0; k < ir->label_count; k++)
   {
