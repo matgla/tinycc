@@ -161,6 +161,38 @@ static void fe_check_overflow(int op)
     return; /* unsigned arithmetic wraps */
   x = fe_const_value(a, &big);
   y = fe_const_value(b, &big);
+  if (w != 32 && w != 64)
+  {
+    /* a _BitInt(w), w < 64: the exact result against its own range */
+    const int64_t lo = -((int64_t)1 << (w - 1)), hi = ((int64_t)1 << (w - 1)) - 1;
+    uint64_t ur = 0;
+    int wide = 0; /* the 64-bit product itself overflowed */
+    int64_t r64;
+    if (x < lo || x > hi || y < lo || y > hi)
+      return; /* not a value of the type: nothing to say about it */
+    switch (op)
+    {
+    case '+': ur = (uint64_t)x + (uint64_t)y; break;
+    case '-': ur = (uint64_t)x - (uint64_t)y; break;
+    case '*':
+      ur = (uint64_t)x * (uint64_t)y;
+      wide = x != 0 && (int64_t)ur / x != y;
+      break;
+    case '/':
+      if (x != lo || y != -1)
+        return;
+      ur = (uint64_t)-x;
+      break;
+    default: return;
+    }
+    r64 = (int64_t)ur;
+    if (!wide && r64 >= lo && r64 <= hi)
+      return;
+    r = (int64_t)(ur << (64 - w)) >> (64 - w); /* wrapped to the type */
+    snprintf(tn, sizeof tn, "_BitInt(%d)", w);
+    tcc_fe_warning_c(warn_overflow, "integer overflow in expression of type '%s' results in '%lld'", tn, (long long)r);
+    return;
+  }
   if (w == 32)
   {
     int64_t r64;
