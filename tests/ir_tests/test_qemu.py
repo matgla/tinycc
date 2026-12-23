@@ -2840,6 +2840,7 @@ TEST_FILES = [
     ("1001_licm_global_load_signedness.c", 0),
     ("1000_ptr_dse_offset_overflow.c", 0),
     ("1001_asm_input_int64_immediate.c", 0),
+    ("bug_asm_input_int64_value.c", 0),
     ("1001_mla_fusion_two_def_mul_result.c", 0),
     ("1001_addr_hoist_drops_underalign.c", 0),
     ("1001_zig_counter_step_exit_path.c", 0),

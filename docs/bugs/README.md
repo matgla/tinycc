@@ -242,7 +242,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [yasc: a member's non-null fact is lost when the callee that re-checks it is inlined](yasc-null-fact-lost-after-inlined-null-check.md) (false positive)
 - [noreturn_collapse marks the function type Sym noreturn: every call through a type taken from that function loses its code after the call](noreturn-collapse-publishes-noreturn-on-shared-function-type.md) (-O1, -O2, -Os, plain C)
 - [`-o /dev/null` with a module header](module-interface-written-next-to-dev-null.md) (rejects correct code)
-- [A 64-bit inline-asm input operand that is a value, not a constant, has only its low word loaded](asm-input-int64-register-value-loses-high-word.md) (-O0 up, inline asm; left open by the fix above)
 - [yasc method symbol `TAG__NAME` cut at 511 characters: two long-named methods collide](yasc-method-symbol-truncated-at-511.md) (rejects valid code, yasc)
 - [`__rodata_relative` pointer to a const tentative object fails at link](rodata-rel-const-tentative-in-bss.md) (rejects valid code, link)
 - [The address-of-label expansion route does not refuse `_Complex`: a complex return loses its imaginary part, a complex parameter crashes codegen](inline-label-addr-complex-sig-not-refused.md) (-O1, -O2, -Os, plain C)
