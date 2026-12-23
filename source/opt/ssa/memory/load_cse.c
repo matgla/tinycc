@@ -1323,6 +1323,65 @@ typedef struct GLoadWork {
   GLoadState *state;
 } GLoadWork;
 
+/* True when op is provably a non-address displacement (cannot carry the base
+ * of another object, including via uintptr_t address differences). */
+static int lcse_is_disp(IRSSAOptCtx *ctx, IROperand op, int depth)
+{
+  if (irop_is_immediate(op))
+    return 1;
+  if (depth <= 0 || op.tag != IROP_TAG_VREG || irop_is_local(op))
+    return 0;
+  if (op.is_lval) {
+    int bt = irop_get_btype(op);
+    return bt == IROP_BTYPE_INT8 || bt == IROP_BTYPE_INT16;
+  }
+  int32_t vr = irop_get_vreg(op);
+  if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
+  if (!vi || vi->def_count != 1 || vi->def_instr < 0)
+    return 0;
+  IRQuadCompact *dq = &ctx->ir->compact_instructions[vi->def_instr];
+  IROperand s1 = tcc_ir_op_get_src1(ctx->ir, dq);
+  switch (dq->op) {
+  case TCCIR_OP_ASSIGN:
+    return lcse_is_disp(ctx, s1, depth - 1);
+  case TCCIR_OP_LOAD: {
+    int bt = irop_get_btype(s1);
+    return bt == IROP_BTYPE_INT8 || bt == IROP_BTYPE_INT16;
+  }
+  case TCCIR_OP_AND: {
+    IROperand s2 = tcc_ir_op_get_src2(ctx->ir, dq);
+    if (irop_is_immediate(s2) && (uint32_t)irop_get_imm32(s2) <= 0xFFFFu)
+      return 1;
+    if (irop_is_immediate(s1) && (uint32_t)irop_get_imm32(s1) <= 0xFFFFu)
+      return 1;
+    return lcse_is_disp(ctx, s1, depth - 1) && lcse_is_disp(ctx, s2, depth - 1);
+  }
+  case TCCIR_OP_SHR: {
+    IROperand s2 = tcc_ir_op_get_src2(ctx->ir, dq);
+    if (irop_is_immediate(s2) && (uint32_t)irop_get_imm32(s2) >= 16u)
+      return 1;
+    return lcse_is_disp(ctx, s1, depth - 1) && lcse_is_disp(ctx, s2, depth - 1);
+  }
+  case TCCIR_OP_ADD:
+  case TCCIR_OP_SUB:
+  case TCCIR_OP_MUL:
+  case TCCIR_OP_DIV:
+  case TCCIR_OP_UDIV:
+  case TCCIR_OP_IMOD:
+  case TCCIR_OP_UMOD:
+  case TCCIR_OP_SHL:
+  case TCCIR_OP_SAR:
+  case TCCIR_OP_OR:
+  case TCCIR_OP_XOR:
+    return lcse_is_disp(ctx, s1, depth - 1) &&
+           lcse_is_disp(ctx, tcc_ir_op_get_src2(ctx->ir, dq), depth - 1);
+  default:
+    return 0;
+  }
+}
+
 /* A STORE_INDEXED straight off a named global with a variable index writes
  * that object and no other: indexing past it is undefined, and
  * global_base_share, which re-bases a store onto a neighbour, only ever emits
@@ -1355,8 +1414,13 @@ static Sym *lcse_addr_confined(IRSSAOptCtx *ctx, IROperand addr, int saw_var, in
     return NULL;
   IROperand s2 = tcc_ir_op_get_src2(ir, dq);
   if (dq->op == TCCIR_OP_ADD && !(irop_get_tag(s1) == IROP_TAG_SYMREF && !s1.is_lval) &&
-      irop_get_tag(s2) == IROP_TAG_SYMREF && !s2.is_lval)
+      irop_get_tag(s2) == IROP_TAG_SYMREF && !s2.is_lval) {
+    if (!lcse_is_disp(ctx, s1, 4))
+      return NULL;
     return lcse_addr_confined(ctx, s2, saw_var || !irop_is_immediate(s1), depth - 1);
+  }
+  if (!lcse_is_disp(ctx, s2, 4))
+    return NULL;
   return lcse_addr_confined(ctx, s1, saw_var || !irop_is_immediate(s2), depth - 1);
 }
 
@@ -1471,8 +1535,14 @@ static int lcse_join_filter_globals(IRSSAOptCtx *ctx, int b, GLoadState *st)
         }
         continue;
       }
-      if (dest.tag == IROP_TAG_STACKOFF || irop_is_local(dest))
+      if (dest.tag == IROP_TAG_STACKOFF || irop_is_local(dest)) {
+        if (q->op == TCCIR_OP_STORE_INDEXED && !lcse_is_disp(ctx, tcc_ir_op_get_src2(ir, q), 4)) {
+          st->count = 0;
+          st->gscount = 0;
+          break;
+        }
         continue; /* a frame write never reaches a global */
+      }
       if (q->op == TCCIR_OP_STORE && !dest.is_lval) {
         /* a value copy into a VAR/TEMP, not a memory write */
         int32_t dvr = irop_get_vreg(dest);
@@ -1892,6 +1962,10 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
           } else {
             st->scount = 0;
             st->ilcount = 0;
+            if (!lcse_is_disp(ctx, tcc_ir_op_get_src2(ir, q), 4)) {
+              st->count = 0;
+              st->gscount = 0;
+            }
           }
         } else {
           int off = irop_get_stack_offset(dest);

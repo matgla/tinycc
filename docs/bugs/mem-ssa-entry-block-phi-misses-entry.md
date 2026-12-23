@@ -1,6 +1,6 @@
 # Memory SSA: the MemoryPhi of the entry block has no operand for the function's entry
 
-**Status:** open · **Severity:** correctness (miscompile), only with `TCC_MEM_SSA_FWD=1` (off by default) · **Found:** 2026-12-03 (card of `tcc_ir_mem_ssa_build`) · **Reported by:** claude-opus-5-5
+**Status:** closed (fixed 2026-12-23: `tcc_ir_mem_ssa_build` gives the entry block's `MemoryPhi` an extra incoming slot filled with `m->entry_def`, and `tcc_ir_mem_ssa_verify` expects it) · **Severity:** correctness (miscompile), only with `TCC_MEM_SSA_FWD=1` (off by default) · **Found:** 2026-12-03 (card of `tcc_ir_mem_ssa_build`) · **Reported by:** claude-opus-5-5
 
 ## Summary
 

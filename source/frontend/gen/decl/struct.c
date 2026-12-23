@@ -61,8 +61,13 @@ Sym *find_field(CType *type, int v, tcc_size_t *cumofs, int *via_anon_union)
       if (ret)
       {
         *cumofs += s->c;
-        if (via_anon_union && IS_UNION(s->type.t))
-          *via_anon_union = 1; /* the path went through this anonymous union */
+        if (via_anon_union)
+        {
+          if (IS_UNION(s->type.t))
+            *via_anon_union |= 1; /* the path went through this anonymous union */
+          if (!IS_UNION(type->t) && s->next)
+            *via_anon_union |= 2; /* an enclosing anonymous member inside a struct has a successor */
+        }
         return ret;
       }
     }

@@ -1,6 +1,6 @@
 # __builtin_dynamic_object_size gives a stale size in a loop body (const pointer, malloc(n))
 
-**Status:** open · **Severity:** correctness (a wrong size, also the one the fortify checks use) · **Found:** 2026-12-22 (variant of `dy-objsize-const-ptr-back-edge.md`, found while writing its regression test) · **Reported by:** muse-glimmer
+**Status:** closed (fixed 2026-12-23: `objsize_push_dynamic` refuses a dynamic `nsym` fallback when `loop_scope && !block_declared_in_loop(n)`) · **Severity:** correctness (a wrong size, also the one the fortify checks use) · **Found:** 2026-12-22 (variant of `dy-objsize-const-ptr-back-edge.md`, found while writing its regression test) · **Reported by:** muse-glimmer
 
 ## Summary
 `p = malloc(n)` with a variable `n` is given the run-time value of `n` as its

@@ -1,6 +1,6 @@
 # -Warray-bounds is silent for an array that ends an anonymous struct but not the object's struct
 
-**Status:** open · **Severity:** diagnostics (missing warning) · **Found:** 2026-12-14 (Sonnet review of `unary_member`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** closed (fixed 2026-12-23: `find_field` reports when an enclosing anonymous member inside a struct has a successor via bit 2 of `via_anon_union`; `unary_member` leaves `member_flex` clear in that case) · **Severity:** diagnostics (missing warning) · **Found:** 2026-12-14 (Sonnet review of `unary_member`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 `p->a[6]` on `int a[4]`, where `a` is the last member of an anonymous struct that more members follow, is not warned:

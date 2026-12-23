@@ -1,6 +1,6 @@
 # `__atomic_exchange` / `__atomic_compare_exchange` on `float` under `-mfloat-abi=hard` pass and return in VFP `s0` instead of `r*`
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-14 (review of `parse_atomic`) · **Reported by:** Gemini 3.1 Pro (Antigravity)
+**Status:** closed (fixed 2026-12-23: frontend already used `atomic_uint_type(size)` for floating atomics; `fold_call_result_store` in `call_result.c` now refuses to fold across an int/FP boundary or differing FP widths so hard-float calls keep reading `r0` instead of `s0`/`d0`) · **Severity:** correctness (miscompile) · **Found:** 2026-12-14 (review of `parse_atomic`) · **Reported by:** Gemini 3.1 Pro (Antigravity)
 
 ## Summary
 Under `-mfloat-abi=hard` (`-mfpu=fpv5-sp-d16`), scalar `float` atomic operations that fall back to runtime library helpers (`__atomic_exchange_4`, `__atomic_compare_exchange_4`) call `gen_internal_call` (and cast arguments via `parse_atomic` `case 'l'`/`'v'`) using `atom` (`float`) instead of an unsigned integer type of matching width. The ABI marshaller therefore passes the float value in `s0` instead of `r1`/`r2` (shifting `order` into the wrong core register) and reads the returned word from `s0` instead of `r0`. Wrong code at `-O0`, `-O1`, `-O2`, `-Os`.

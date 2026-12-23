@@ -1,6 +1,6 @@
 # ssa:load_cse takes `(&a[i] - base) + dst` for an address inside `a`
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (verifying the card of `lcse_join_filter_globals`) · **Reported by:** claude-opus-5-5
+**Status:** closed (fixed 2026-12-23: `lcse_is_disp` in `load_cse.c` and `glh_is_disp` in `licm.c` require the offset operand to be a provable non-address displacement; `STORE_INDEXED` on a frame slot with a non-displacement index clears global facts in `load_cse.c`) · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (verifying the card of `lcse_join_filter_globals`) · **Reported by:** claude-opus-5-5
 
 ## Summary
 

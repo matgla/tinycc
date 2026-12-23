@@ -932,7 +932,7 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* the access chain crossed a union: this member, or one it is part of
      (`x.u.st.p`), or one find_field reached through an anonymous union
      member; `->` starts a new chain (indir() left no mark) */
-  const int via_union = IS_UNION(struct_type.t) || vtop->union_member || via_anon_union;
+  const int via_union = IS_UNION(struct_type.t) || vtop->union_member || (via_anon_union & 1);
   /* where this member's struct starts in the object the chain began at */
   const int lt_in_chain = !arrow && lt_chain.set && vtop->vr == lt_chain.vr &&
                           (unsigned short)vtop->r == lt_chain.r && vtop->c.i == lt_chain.c;
@@ -952,7 +952,7 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* -Warray-bounds: a trailing array member is taken as flexible (as gcc
      does), unless it has two or more elements and the struct is a named
      object, not reached through a pointer */
-  if (s && (s->type.t & VT_ARRAY) && !s->next)
+  if (s && (s->type.t & VT_ARRAY) && !s->next && !(via_anon_union & 2))
     member_flex = arrow || (s->type.t & VT_VLA) || s->type.ref->c <= 1 ||
                   !((vtop->r & VT_LVAL) && ((vtop->r & VT_VALMASK) == VT_LOCAL ||
                                             (vtop->r & (VT_VALMASK | VT_SYM)) == (VT_CONST | VT_SYM)));

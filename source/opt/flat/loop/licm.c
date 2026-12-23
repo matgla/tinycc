@@ -268,6 +268,65 @@ static int glh_single_def_of(TCCIRState *ir, int32_t vr)
  * NON-IMMEDIATE component somewhere in the chain excludes everything it can
  * produce.  A weak symbol is refused for the same reason that pass refuses
  * one: it can be interposed onto another definition. */
+/* True when op is provably a non-address displacement (cannot carry the base
+ * of another object, including via uintptr_t address differences). */
+static int glh_is_disp(TCCIRState *ir, IROperand op, int depth)
+{
+  if (irop_is_immediate(op))
+    return 1;
+  if (depth <= 0 || op.tag != IROP_TAG_VREG || irop_is_local(op))
+    return 0;
+  if (op.is_lval) {
+    int bt = irop_get_btype(op);
+    return bt == IROP_BTYPE_INT8 || bt == IROP_BTYPE_INT16;
+  }
+  int32_t vr = irop_get_vreg(op);
+  if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  int def = glh_single_def_of(ir, vr);
+  if (def < 0)
+    return 0;
+  IRQuadCompact *dq = &ir->compact_instructions[def];
+  IROperand s1 = tcc_ir_op_get_src1(ir, dq);
+  switch (dq->op) {
+  case TCCIR_OP_ASSIGN:
+    return glh_is_disp(ir, s1, depth - 1);
+  case TCCIR_OP_LOAD: {
+    int bt = irop_get_btype(s1);
+    return bt == IROP_BTYPE_INT8 || bt == IROP_BTYPE_INT16;
+  }
+  case TCCIR_OP_AND: {
+    IROperand s2 = tcc_ir_op_get_src2(ir, dq);
+    if (irop_is_immediate(s2) && (uint32_t)irop_get_imm32(s2) <= 0xFFFFu)
+      return 1;
+    if (irop_is_immediate(s1) && (uint32_t)irop_get_imm32(s1) <= 0xFFFFu)
+      return 1;
+    return glh_is_disp(ir, s1, depth - 1) && glh_is_disp(ir, s2, depth - 1);
+  }
+  case TCCIR_OP_SHR: {
+    IROperand s2 = tcc_ir_op_get_src2(ir, dq);
+    if (irop_is_immediate(s2) && (uint32_t)irop_get_imm32(s2) >= 16u)
+      return 1;
+    return glh_is_disp(ir, s1, depth - 1) && glh_is_disp(ir, s2, depth - 1);
+  }
+  case TCCIR_OP_ADD:
+  case TCCIR_OP_SUB:
+  case TCCIR_OP_MUL:
+  case TCCIR_OP_DIV:
+  case TCCIR_OP_UDIV:
+  case TCCIR_OP_IMOD:
+  case TCCIR_OP_UMOD:
+  case TCCIR_OP_SHL:
+  case TCCIR_OP_SAR:
+  case TCCIR_OP_OR:
+  case TCCIR_OP_XOR:
+    return glh_is_disp(ir, s1, depth - 1) &&
+           glh_is_disp(ir, tcc_ir_op_get_src2(ir, dq), depth - 1);
+  default:
+    return 0;
+  }
+}
+
 static Sym *glh_addr_confined_sym(TCCIRState *ir, IROperand addr, int saw_var, int depth)
 {
   if (irop_get_tag(addr) == IROP_TAG_SYMREF && !addr.is_lval && !irop_is_local(addr)) {
@@ -298,11 +357,19 @@ static Sym *glh_addr_confined_sym(TCCIRState *ir, IROperand addr, int saw_var, i
   IROperand s2 = tcc_ir_op_get_src2(ir, dq);
   if (s2.is_lval)
     return NULL;
-  /* One side carries the object, the other the displacement. */
-  if (irop_get_tag(s1) == IROP_TAG_SYMREF && !s1.is_lval)
+  /* One side carries the object, the other a provable displacement. */
+  if (irop_get_tag(s1) == IROP_TAG_SYMREF && !s1.is_lval) {
+    if (!glh_is_disp(ir, s2, 4))
+      return NULL;
     return glh_addr_confined_sym(ir, s1, saw_var || !irop_is_immediate(s2), depth - 1);
-  if (dq->op == TCCIR_OP_ADD && irop_get_tag(s2) == IROP_TAG_SYMREF && !s2.is_lval)
+  }
+  if (dq->op == TCCIR_OP_ADD && irop_get_tag(s2) == IROP_TAG_SYMREF && !s2.is_lval) {
+    if (!glh_is_disp(ir, s1, 4))
+      return NULL;
     return glh_addr_confined_sym(ir, s2, saw_var || !irop_is_immediate(s1), depth - 1);
+  }
+  if (!glh_is_disp(ir, s2, 4))
+    return NULL;
   return glh_addr_confined_sym(ir, s1, saw_var || !irop_is_immediate(s2), depth - 1);
 }
 

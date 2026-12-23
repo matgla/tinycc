@@ -798,6 +798,8 @@ int objsize_push_dynamic(const ObjInfo *oi, int type)
       const SymLocalFacts *f = sym_facts_peek(n);
       if (!f || f->os_stores != oi->h.nstores || n->a.addrtaken || oi->h.label_seen)
         return 0;
+      if (loop_scope && !block_declared_in_loop(n))
+        return 0;
       int r = n->r;
       if ((r & VT_VALMASK) < VT_CONST && !(r & VT_PARAM))
         r = (r & ~VT_VALMASK) | VT_LOCAL;

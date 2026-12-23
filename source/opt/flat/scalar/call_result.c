@@ -305,6 +305,16 @@ OPT_GEN_FLAT(fold_call_result_store, TCCIR_OP_FUNCCALLVAL)
     return 0;
   if (!store_dst.is_lval)
     return 0;
+  /* Rewriting the call's dest changes the btype the backend reads for its
+   * return ABI (e.g. r0 for uint32_t vs s0/d0 for float/double under hard
+   * float), so never fold across an int/FP boundary or differing FP widths
+   * (atomic helpers return uintN_t bits stored into a float/double slot). */
+  int call_bt = irop_get_btype(call_dest);
+  int store_bt = irop_get_btype(store_dst);
+  int call_is_fp = (call_bt == IROP_BTYPE_FLOAT32 || call_bt == IROP_BTYPE_FLOAT64);
+  int store_is_fp = (store_bt == IROP_BTYPE_FLOAT32 || store_bt == IROP_BTYPE_FLOAT64);
+  if (call_is_fp != store_is_fp || (call_is_fp && call_bt != store_bt))
+    return 0;
 
   int avail_at_call = 0;
   if (TCCIR_DECODE_VREG_TYPE(store_dst_vr) == TCCIR_VREG_TYPE_PARAM) {
