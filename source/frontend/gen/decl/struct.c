@@ -77,7 +77,7 @@ Sym *find_field(CType *type, int v, tcc_size_t *cumofs, int *via_anon_union)
    the whole pass: an error raised in the middle left the marks of the members
    after it unset, and pass 0 then left the duplicated name marked (the next
    struct declaring it was rejected). */
-static int check_fields_walk(CType *type, int check)
+static int check_fields(CType *type, int check)
 {
   Sym *s = type->ref;
   int dup = 0;
@@ -95,7 +95,7 @@ static int check_fields_walk(CType *type, int check)
     }
     else if ((s->type.t & VT_BTYPE) == VT_STRUCT)
     {
-      int d = check_fields_walk(&s->type, check);
+      int d = check_fields(&s->type, check);
       if (d && !dup)
         dup = d;
     }
@@ -1575,8 +1575,8 @@ void struct_decl(CType *type, int u)
       tcc_warning("attribute '__cleanup__' ignored on type");
     }
     {
-      const int dup = check_fields_walk(type, 1);
-      check_fields_walk(type, 0);
+      const int dup = check_fields(type, 1);
+      check_fields(type, 0);
       if (dup)
         tcc_error("duplicate member '%s'", get_tok_str(dup, NULL));
     }
