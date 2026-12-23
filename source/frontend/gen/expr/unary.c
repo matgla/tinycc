@@ -1303,6 +1303,9 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
   ss.addr_operand = addr_operand;
   ss.via_union = tcc_state->yasc && (vtop->type.t & VT_ARRAY) && yasc_chain_untagged(vtop) &&
                  yasc_type_holds_annotated(&vtop->type, 0, 0);
+  /* plain C: an element of an array member of a union is still reached through the union (the alias class of
+     its access depends on it: ir_put_lvalue_reads_pointer) */
+  const int c_via_union = !tcc_state->yasc && (vtop->type.t & VT_ARRAY) && vtop->union_member;
   const int sub_tagged = tcc_state->yasc && (vtop->type.t & VT_ARRAY) && yasc_tchain_is(vtop);
   const int sub_untagged = tcc_state->yasc && yasc_chain_untagged(vtop);
   /* -Waddress-of-packed-member: an element of a packed array member
@@ -1339,6 +1342,8 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
     vtop->union_member = 1;
     yasc_union_member_end(addr_operand);
   }
+  else if (c_via_union)
+    vtop->union_member = 1;
 }
 
 /* yasc: how the lvalue the last unary() left was reached -- FE_LVAL_ELEM

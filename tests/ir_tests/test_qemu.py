@@ -248,6 +248,8 @@ TEST_FILES = [
     ("bug_isinff_fold_double_not_narrowed.c", 0),
     # Lock: the symref operand CSE keeps is_unsigned of the access.
     ("bug_symref_cse_keeps_unsigned.c", 0),
+    # u->arr[i] of a union lost union_member in plain C (load_cse crossed punning).
+    ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A char/short/_Bool call was typed int (sizeof, _Generic, typeof).
     ("bug_call_narrow_return_type.c", 0),
     # The STORE-source ADD fusion lost the dereference's signedness.

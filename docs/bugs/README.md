@@ -781,7 +781,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`inline_body_writes_ident` ignores `TOK_LINENUM` between a parameter and `=`/`++`/`--`/`&`, substituting the constant argument into inline-asm operands](inline-body-writes-ident-ignores-linenum.md) (every level)
 - [A `static inline` function loses its `__attribute__((section(...)))` attribute at every optimization level](static-inline-loses-section.md) (every level)
 - [A `static inline __attribute__((used))` function is never emitted when all calls are inlined or none appear in C](static-inline-used-never-emitted.md) (every level)
-- [Subscripting a union's array member at a nonzero offset drops `union_member`, letting `ssa:load_cse` CSE across a union store](union-array-subscript-drops-union-mark.md) (-O1, -O2, -Os)
 - [`auto` nested function prototype drops `__attribute__((deprecated))` and `nested_auto_adopt` overwrites `s->a`](nested-auto-proto-drops-deprecated-and-attr-facts.md) (every level)
 - [`aligned(M)` on a variable of an `aligned(N)` typedef is ignored when `M < N`](typedef-aligned-overrides-variable-aligned.md) (every level)
 - [`tcc_icf_try_fold` masks all bytes of call/branch relocations, folding branches with different opcodes or condition codes](icf-skips-branch-opcode-and-cond-bytes.md) (-O1, -O2, -Os)
