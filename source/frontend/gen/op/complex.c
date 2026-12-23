@@ -496,7 +496,8 @@ void gen_complex_int_arith(int op)
   CType comb_elem;
   int bt;
   int is_unsigned;
-  if (combine_types(&comb_elem, &elem_op1, &elem_op2, op))
+  const int combine_ok = combine_types(&comb_elem, &elem_op1, &elem_op2, op);
+  if (combine_ok)
   {
     bt = comb_elem.t & VT_BTYPE;
     is_unsigned = comb_elem.t & VT_UNSIGNED;
@@ -508,10 +509,12 @@ void gen_complex_int_arith(int op)
   }
   int elem_size = btype_size(bt);
   int complex_size = elem_size * 2;
+  /* `long` on a 32-bit target is VT_INT | VT_LONG: _Complex long stays _Complex long */
+  const int elem_long = (bt == VT_INT && combine_ok && (comb_elem.t & VT_LONG)) ? VT_LONG : 0;
 
   /* Element type: promoted scalar type (no VT_COMPLEX). */
   CType elem_type;
-  elem_type.t = bt | (is_unsigned ? VT_UNSIGNED : 0);
+  elem_type.t = bt | elem_long | (is_unsigned ? VT_UNSIGNED : 0);
   elem_type.ref = NULL;
 
   /* Do not cast the operands here: gen_cast() on a complex value converts it
@@ -681,7 +684,7 @@ void gen_complex_int_arith(int op)
   {
     SValue result;
     memset(&result, 0, sizeof(result));
-    result.type.t = bt | VT_COMPLEX | (is_unsigned ? VT_UNSIGNED : 0);
+    result.type.t = bt | elem_long | VT_COMPLEX | (is_unsigned ? VT_UNSIGNED : 0);
     result.r = VT_LOCAL | VT_LVAL;
     result.vr = res_vr;
     result.c.i = res_loc;
