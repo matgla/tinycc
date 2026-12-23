@@ -263,6 +263,14 @@ static void gen_cast_complex_runtime(CType *dst_type, int sbt, int dbt)
   int src_elem_size = complex_element_size(src_bt);
   int dst_elem_size = complex_element_size(dst_bt);
 
+  if (src_complex && dst_bt == VT_BOOL && !dst_complex)
+  {
+    /* complex -> _Bool is `z != 0`: false only when both parts are zero (the real element alone is not the value) */
+    gen_test_zero(TOK_NE);
+    gen_cast(dst_type);
+    return;
+  }
+
   if (!src_complex && dst_complex)
   {
     int result_loc = complex_cast_result_slot(2 * dst_elem_size, dst_elem_size);

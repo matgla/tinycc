@@ -597,7 +597,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [stackoff_indexed_base_cse reuses a prologue TEMP that a STORE-form definition redefines](stackoff-indexed-base-cse-counts-no-store-def.md) (-O2, -Os)
 - [setif_window_fuse fuses CMP/SETIF/copy/TEST_ZERO/JUMPIF although the other arm of a diamond joins at the copy chain's test](setif-window-fuse-join-nop-target.md) (-O1 up)
 - [Constant complex cast to an integer / _Bool type writes the wrong CValue field](complex-const-cast-to-integer-type-wrong.md) (every level, -O0 included)
-- [(_Bool) of a non-constant complex value tests only the real part](complex-to-bool-cast-tests-real-part-only.md) (every level, -O0 included)
 - [ICF folds two identical static functions although an `alias` makes both addresses visible](icf-folds-static-function-with-alias.md) (-O1 up)
 - [gen_op_vector constant fold compares unsigned 64-bit elements as signed](vector-const-fold-unsigned64-compare.md) (every level, -O0 included)
 - [ssa:gvn counts a pointee write through a PARAM as a write to its own cell](gvn-param-mutated-counts-pointee-writes.md) (missed optimisation)
