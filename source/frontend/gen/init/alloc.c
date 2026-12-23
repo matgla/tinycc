@@ -30,6 +30,27 @@ static int literal_width(int t)
   return t == TOK_STR ? 1 : t == TOK_STR16 ? 2 : t == TOK_STR32 ? 4 : (int)sizeof(nwchar_t);
 }
 
+/* The widest element of the adjacent string literals starting at the current
+   token, which stays current (C11 6.4.5p5: any wide piece makes it wide) */
+static int str_run_width(void)
+{
+  TokenString *run = tok_str_alloc();
+  int width = 1;
+  while (TOK_IS_STR(tok))
+  {
+    if (literal_width(tok) > width)
+      width = literal_width(tok);
+    tok_str_add_tok(run);
+    next();
+  }
+  if (tok != TOK_EOF)
+    tok_str_add_tok(run);
+  tok_str_add(run, 0);
+  begin_macro(run, 1);
+  next();
+  return width;
+}
+
 /* 't' contains the type and storage info. 'c' is the offset of the
    object in section 'sec'. If 'sec' is NULL, it means stack based
    allocation. 'flags & DIF_FIRST' is true if array '{' must be read (multi
@@ -101,12 +122,15 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
 #endif
              ) ||
         (tok == TOK_STR16 && (t1->t & VT_BTYPE) == VT_SHORT) || (tok == TOK_STR32 && (t1->t & VT_BTYPE) == VT_INT) ||
-        (tok == TOK_STR && (t1->t & VT_BTYPE) == VT_BYTE))
+        (tok == TOK_STR && (t1->t & VT_BTYPE) == VT_BYTE) ||
+        /* a wide array's literal whose first piece is narrow */
+        (tok == TOK_STR && (size1 == 2 || size1 == 4) && is_integer_btype(t1->t & VT_BTYPE) &&
+         str_run_width() == size1))
     {
       len = 0;
       cstr_reset(&initstr);
       const int first_tok = tok;
-      if (size1 != literal_width(tok))
+      if (size1 != literal_width(tok) && tok != TOK_STR)
         tcc_error("unhandled string literal merging");
       while (TOK_IS_STR(tok))
       {
@@ -805,12 +829,25 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     {
       /* only get strings */
       init_str = tok_str_alloc();
+      int wide = 0;
       while (TOK_IS_STR(tok))
       {
+        if (tok != TOK_STR && !wide)
+          wide = tok;
         tok_str_add_tok(init_str);
         next();
       }
       tok_str_add(init_str, TOK_EOF);
+      /* a narrow first piece, a wide one later: the literal is wide (its
+         type, made of the first, is this literal's own) */
+      if (wide && (type->t & VT_ARRAY) && (type->ref->type.t & VT_BTYPE) == VT_BYTE)
+      {
+        const int cv = type->ref->type.t & VT_CONSTANT;
+        type->ref->type.t = cv | (wide == TOK_STR16   ? VT_SHORT | VT_UNSIGNED
+                                  : wide == TOK_STR32 ? VT_INT | VT_UNSIGNED
+                                  : sizeof(nwchar_t) == 2 ? VT_SHORT | VT_UNSIGNED
+                                                          : VT_INT);
+      }
     }
     else
       skip_or_save_block(&init_str);

@@ -54,7 +54,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [vector_size after the declarator is ignored on a struct member](vector-size-after-declarator-ignored-on-member.md) (every level (front end; judged at -O0))
 - [A full-width 64-bit bit-field in a packed struct is rejected (field width 64 not implemented)](packed-64-bit-full-width-bitfield-rejected.md) (every level (compile error))
 - [A bad escape in a `.macro` body string is diagnosed where the macro is invoked, not where the body is written](asm-macro-body-string-bad-escape-diagnosed-at-invocation.md) (every level (integrated assembler; diagnostics))
-- [`"a" L"b"` (narrow piece first) is rejected with "unhandled string literal merging"](narrow-first-wide-concat-rejected.md) (every level)
 - [Unary - / + on a float vector or _Float16 is computed as 0 - x / 0 + x: signed zero is lost](neg-plus-float-vector-half-lose-signed-zero.md) (every level)
 - [yasc cast<bits(T)> of a bit-field stores only the field's bits into the temporary and reads a whole T (stale stack)](yasc-bits-cast-of-bitfield-reads-stale-bytes.md) (-O0 and -O1 (bf.c), every level (fl.c))
 - [yasc cast<enum(E)> accepts an unsigned value (~0u, ~0ull) that only wraps to a negative enumerator](yasc-enum-cast-check-unsigned-matches-negative-enumerator.md) (every level)
@@ -103,7 +102,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A file-scope tentative definition of an incomplete struct or unsized array gets no storage: undefined symbol at link](tentative-incomplete-object-never-defined.md) (every level)
 - [yasc: `(* __attribute__((x)) name)` is named `__attribute__`, so an umbrella re-exporting name drops it from its C header](yasc-paren-declared-returns-attribute-keyword.md) (every level (header text))
 - [yasc: `?` of a nullable pointer typedef in a `constexpr if` arm leaks into the module's C header](yasc-cif-typedef-nullable-pointer-in-c-header.md) (every level)
-- [A GNU union cast's lvalue is a temp slot the next union cast in the same expression reuses: the first result is overwritten](unary-union-cast-temp-slot-reuse-overwrites-live-result.md) (-O0)
 - [x86_64 inline asm: `movq $0xffffffff, %reg` loads -1 (immediate in 2^31,2^32) stays IM32, sign-extended)](x86-asm-imm-u32-range-sign-extended-in-64bit-op.md) (every level)
 - [goto to a grandparent's __label__ from a doubly nested function is rejected: "label used but not defined"](nested-goto-from-depth2-nested-fn-label-undefined.md) (every level)
 
@@ -132,7 +130,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [IR-file loader cuts the `.init` (and `.written`) object name to 255 characters and refuses the file](tir-read-directive-name-buffer-256.md) (every level (IR loader, debug tool))
 - [`long long` to `__bf16` rounds twice (through `double`), constant and run time](int64-to-bf16-rounds-twice.md) (every level)
 - [`enum __attribute__((mode(QI))) E {...}` does not change the enum type: `sizeof(enum E)` stays 4](enum-mode-attribute-before-tag-ignored.md) (every level)
-- [`__typeof__(A)` of an `aligned(N)` typedef loses the alignment](typeof-typedef-loses-alignment.md) (every level)
 - [yasc: `!T` is silently `!T`, and `!T` is silently `T`](yasc-errunion-slice-prefixes-drop-each-other.md) (every level (front end, accepts invalid))
 - [`.set lbl, func + N` gives `lbl` one byte too far when `func` is a Thumb function](asm-set-thumb-function-symbol-off-by-one.md) (every level)
 - [`.ifc` and `.ifnc` are refused: their string comparison is not evaluated, only their nesting is counted](asm-ifc-ifnc-string-comparison-not-evaluated.md) (every level)

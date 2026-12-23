@@ -297,22 +297,30 @@ void expr_type(CType *type, void (*expr_fn)(void))
 
 /* parse an expression of the form '(type)' or '(expr)' and return its
    type */
-void parse_expr_type(CType *type)
+/* A parenthesized type name or expression, for typeof and _Atomic().  Returns
+   the alignment the type name's specifiers declare (a typedef's aligned(N)),
+   in AttributeDef form: it is no part of CType, so the declaration has to take
+   it from here.  A declarator that adds a pointer or array leaves it behind. */
+int parse_expr_type(CType *type)
 {
-  int n;
+  int n, aligned = 0;
   AttributeDef ad;
 
   skip('(');
   if (parse_btype(type, &ad, 0))
   {
     btype_no_auto(&ad);
+    const CType base = *type;
     type_decl(type, &ad, &n, TYPE_ABSTRACT);
+    if (type->t == base.t && type->ref == base.ref)
+      aligned = ad.a.aligned;
   }
   else
   {
     expr_type(type, gexpr);
   }
   skip(')');
+  return aligned;
 }
 
 void parse_type(CType *type)

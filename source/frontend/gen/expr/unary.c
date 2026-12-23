@@ -243,7 +243,9 @@ static __attribute__((noinline)) void unary_union_cast(CType *type)
       int u_align;
       int u_size = type_size(type, &u_align);
       int vr_tmp;
-      int tmp_loc = get_temp_local_var(u_size, u_align, &vr_tmp);
+      /* (as a struct `?:` temp: a member access takes its address, and no
+         vstack entry then names the slot -- it is pinned there) */
+      int tmp_loc = get_cond_temp_local_var(u_size, u_align, &vr_tmp);
 
       gen_cast(&mtype);
 

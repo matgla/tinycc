@@ -711,7 +711,7 @@ void expr_type(CType *type, void (*expr_fn)(void));
 extern int vla_sizeof_operands;
 void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee);
 void parse_builtin_params(int nc, const char *args);
-void parse_expr_type(CType *type);
+int parse_expr_type(CType *type);
 void btype_no_auto(AttributeDef *ad);
 void parse_type(CType *type);
 
