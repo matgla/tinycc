@@ -239,6 +239,9 @@ int tcc_ir_opt_select(TCCIRState *ir)
    * already bail out when the remaining suffix is too short. */
   if (n < 3)
     return 0;
+  /* A label `goto *p` or `asm goto` may take is an edge jt_cnt does not have. */
+  if (tcc_ir_hidden_entry(ir, 0, n - 1))
+    return 0;
 
   /* Precompute jump target counts: jt_cnt[target] = number of JUMP/JUMPIFs
    * targeting `target`. Lets ir_has_other_jump_to_fast (below) answer in O(1)
@@ -844,6 +847,8 @@ int tcc_ir_opt_post_ra_forward_diamond(TCCIRState *ir)
 {
   int n = ir->next_instruction_index;
   if (n < 3) return 0;
+  if (tcc_ir_hidden_entry(ir, 0, n - 1))
+    return 0;
 
   int changes = 0;
 

@@ -161,7 +161,7 @@ int tcc_ir_opt_global_base_share(TCCIRState *ir)
           qj->op == TCCIR_OP_FUNCCALLVOID || qj->op == TCCIR_OP_FUNCCALLVAL ||
           qj->op == TCCIR_OP_FUNCPARAMVAL || qj->op == TCCIR_OP_FUNCPARAMVOID ||
           qj->op == TCCIR_OP_RETURNVALUE || qj->op == TCCIR_OP_RETURNVOID ||
-          qj->op == TCCIR_OP_INLINE_ASM)
+          qj->op == TCCIR_OP_INLINE_ASM || qj->op == TCCIR_OP_SETJMP || qj->op == TCCIR_OP_NL_SETJMP)
         break;
 
       /* Non-STORE ops between are fine; RA manages base-reg liveness. */

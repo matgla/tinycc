@@ -256,6 +256,11 @@ void tcc_ir_compute_func_write_summary(TCCIRState *ir, Sym *func_sym)
         q->op == TCCIR_OP_SWITCH_TABLE || q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID ||
         q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
       break;
+    /* or reads memory no operand shows */
+    if (q->op == TCCIR_OP_INLINE_ASM || q->op == TCCIR_OP_SETJMP || q->op == TCCIR_OP_NL_SETJMP ||
+        q->op == TCCIR_OP_LONGJMP || q->op == TCCIR_OP_NL_LONGJMP || q->op == TCCIR_OP_BUILTIN_APPLY ||
+        q->op == TCCIR_OP_TRAP)
+      break;
     if (q->is_jump_target)
       break;
 

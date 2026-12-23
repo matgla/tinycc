@@ -1653,6 +1653,9 @@ OPT_GEN_FLAT(kb_barrier, TCCIR_OP_IJUMP)
    * the next CALL is treated as fully aliasing. */
   if (op == TCCIR_OP_SET_CHAIN)
     st->stack_addr_escaped = 1;
+  /* so can an asm: it may keep, or hand back, any address it was given */
+  if (op == TCCIR_OP_INLINE_ASM)
+    st->stack_addr_escaped = 1;
   stack_kb_invalidate_all(st->stack_slots, st->n_stack_slots);
   st->stack_dirty_since_split = 1;
   return kb_handle_dest(st, ir, i);

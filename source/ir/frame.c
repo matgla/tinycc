@@ -1230,6 +1230,13 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
     if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF || q->op == TCCIR_OP_SWITCH_TABLE ||
         q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID || q->op == TCCIR_OP_IJUMP)
       leader[i + 1] = 1;
+    else if (q->op == TCCIR_OP_INLINE_ASM)
+      for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+      {
+        if (t < n)
+          leader[t] = 1;
+        leader[i + 1] = 1;
+      }
   }
   for (int i = 0; i < n; i++)
   {
@@ -1254,6 +1261,9 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
     int fall = q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_SWITCH_TABLE && q->op != TCCIR_OP_RETURNVALUE &&
                q->op != TCCIR_OP_RETURNVOID && q->op != TCCIR_OP_IJUMP;
     int extra = q->op == TCCIR_OP_SWITCH_TABLE ? ir->switch_tables[tcc_ir_op_src2_imm(ir, q)].num_entries + 1 : 1;
+    if (q->op == TCCIR_OP_INLINE_ASM)
+      while (tcc_ir_asm_goto_target(ir, q, extra - 1) >= 0)
+        extra++;
     if (nsucc + extra + 1 > scap)
     {
       scap = (nsucc + extra + 1) * 2;
@@ -1273,6 +1283,10 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
         continue;
       }
       int back = pass == 2;
+      if (q->op == TCCIR_OP_INLINE_ASM)
+        for (int k = 0, ti; (ti = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+          if (ti < n && (block_of[ti] <= b) == back)
+            succ[nsucc++] = block_of[ti];
       if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
       {
         int ti = (int)tcc_ir_op_dest_imm(ir, q);

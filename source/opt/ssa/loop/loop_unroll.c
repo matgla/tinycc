@@ -1079,6 +1079,8 @@ static int mx_unroll(TCCIRState *ir, int start, int end)
       if (tb->targets[tj] >= start && tb->targets[tj] <= end)
         return 0;
   }
+  if (tcc_ir_hidden_entry(ir, start, end))
+    return 0; /* `goto *p` or an asm goto may enter */
   MxEsc esc;
   mx_collect_escaped(ir, &esc);
   int trips = mx_walk(ir, start, end, 0, &esc, NULL);

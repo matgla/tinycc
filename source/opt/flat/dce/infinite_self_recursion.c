@@ -765,6 +765,9 @@ int tcc_ir_opt_tail_recursion(TCCIRState *ir, Sym *self)
   if (!self || !self->type.ref || n == 0 || TCC_OPT(tcc_state, optimize) < 2 || self->a.nested_func ||
       self->type.ref->f.func_type == FUNC_ELLIPSIS || tcc_ir_opt_pass_disabled("tail_recursion"))
     return 0;
+  /* a longjmp resumes an older invocation: each needs its own frame */
+  if (tcc_ir_calls_returns_twice(ir))
+    return 0;
   if (!tre_type_ok(self->type.ref->type.t))
     return 0;
   TreBody bodies[5];

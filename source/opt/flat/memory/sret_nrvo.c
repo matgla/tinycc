@@ -1031,7 +1031,8 @@ static int nrvo_frame_hidden_ex(TCCIRState *ir, int flow_ok)
 
 static int nrvo_frame_hidden(TCCIRState *ir)
 {
-  return nrvo_frame_hidden_ex(ir, 0);
+  /* a longjmp goes back with no edge: what a word holds cannot be followed */
+  return nrvo_frame_hidden_ex(ir, 0) || tcc_ir_calls_returns_twice(ir);
 }
 
 /* Record physical parameter indices after SSA lowering has exposed all uses.
