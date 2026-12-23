@@ -937,7 +937,13 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
         if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP && dls_vreg_frame_off(ir, dls_tdefs, vr, i, &foff))
           dls_live_add(&lv, foff, sz, i);
         else if (slot != VR_SLOT_AMBIG)
-          dls_live_add(&lv, slot, 1 << 28, i);
+        {
+          int lo, hi;
+          if (tcc_ir_frame_addr_extent(ir, slot, &lo, &hi))
+            dls_live_add(&lv, lo, hi == INT_MAX ? 1 << 28 : hi - lo, i);
+          else
+            dls_live_add(&lv, slot, 1 << 28, i);
+        }
         else
           dls_live_add(&lv, -(1 << 28), 1 << 29, i);
       }
@@ -1144,7 +1150,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
   }
 
   /* BLOCK_COPY dead-store elim: the copy into [base, base+size) is dead if nothing reads those bytes (no later StackLoc read, no overlapping non-tame deref). */
-  if (!has_unknown_deref)
+  if (!any_nontame)
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];

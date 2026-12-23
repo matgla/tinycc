@@ -1374,7 +1374,11 @@ static int rm_case_accept(RMState *st, int a, int k)
   for (int t = a + 1; t <= end_a; t++)
   {
     if (!st->jrefs[t])
+    {
+      if (ir->compact_instructions[t].is_jump_target)
+        return 0;
       continue;
+    }
     int inside = 0;
     for (int m = 0; m < k; m++)
     {
@@ -1486,7 +1490,11 @@ static int rm_match(RMState *st, int a, int b)
     if (st->trefs[t])
       return 0;
     if (!st->jrefs[t])
+    {
+      if (ir->compact_instructions[t].is_jump_target)
+        return 0;
       continue;
+    }
     int inside = 0;
     for (int m = 0; m < k; m++)
     {
@@ -1675,7 +1683,7 @@ int tcc_ir_region_merge(TCCIRState *ir)
         if (tab->num_entries > 0)
           st.swsel[i] = rm_case_selector(&st, i, tab->min_val);
       }
-      if (st.jrefs[i] || !rm_no_fallthrough(ir, i))
+      if (st.jrefs[i] || !rm_no_fallthrough(ir, i) || ir->func_has_asm_goto)
         st.caseval[i] = RM_MULTI;
     }
 
@@ -2000,6 +2008,13 @@ int tcc_ir_branch_tidy(TCCIRState *ir)
       if (f < n)
         ir->compact_instructions[f].is_jump_target = 1;
       refs[t]--;
+      {
+        int fr = f;
+        while (fr >= 0 && fr < n && ir->compact_instructions[fr].op == TCCIR_OP_NOP)
+          fr++;
+        if (fr >= 0 && fr <= n)
+          refs[fr]++;
+      }
       ch++;
     }
     /* JUMPIF c -> L; JUMP X; L:  ==>  JUMPIF !c -> X, when nothing else

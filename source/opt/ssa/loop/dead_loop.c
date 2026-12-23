@@ -366,6 +366,7 @@ static int analyze_loop_entry(IRSSAOptCtx *ctx, IRLoop *loop, LoopEntryInfo *out
     return 0;
 
   /* Latch operand must be ADD/SUB of the iv with a positive step. */
+  int64_t step_val = 0;
   for (int oi = 0; oi < iv_phi->num_operands; oi++) {
     if (iv_phi->operands[oi].pred_block != out->latch_block)
       continue;
@@ -391,6 +392,7 @@ static int analyze_loop_entry(IRSSAOptCtx *ctx, IRLoop *loop, LoopEntryInfo *out
         int64_t step = tcc_ir_op_src2_imm(ir, dq);
         if (step <= 0)
           return 0;
+        step_val = step;
         if (dq->op == TCCIR_OP_ADD)
           out->going_up = 1;
         else
@@ -403,6 +405,21 @@ static int analyze_loop_entry(IRSSAOptCtx *ctx, IRLoop *loop, LoopEntryInfo *out
   }
   if (!out->going_up && !out->going_down)
     return 0;
+  /* A loop whose counter can jump over or wrap past the exit value may not
+   * terminate (while (1) { if (i == n) break; i += 2u; }). */
+  if (step_val != 1)
+    return 0;
+  if (out->going_up) {
+    if (out->entry_tok != TOK_LT && out->entry_tok != TOK_ULT &&
+        out->entry_tok != TOK_LE && out->entry_tok != TOK_ULE &&
+        out->entry_tok != TOK_NE)
+      return 0;
+  } else {
+    if (out->entry_tok != TOK_GT && out->entry_tok != TOK_UGT &&
+        out->entry_tok != TOK_GE && out->entry_tok != TOK_UGE &&
+        out->entry_tok != TOK_NE)
+      return 0;
+  }
 
   /* Trip count is provable only when the bound is a compile-time constant. */
   if (out->bound_is_const) {

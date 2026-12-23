@@ -338,7 +338,7 @@ int tcc_ir_opt_param_addrof_const_fold(TCCIRState *ir)
 
       if (vt == TCCIR_VREG_TYPE_PARAM && vp <= max_par && pi[vp].lea_idx >= 0)
       {
-        if (pi[vp].store_idx == -1)
+        if (pi[vp].store_idx == -1 || (oi == 0 && i != pi[vp].store_idx))
           pi[vp].disqualified = 1;
       }
     }

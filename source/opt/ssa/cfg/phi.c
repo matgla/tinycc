@@ -94,6 +94,8 @@ static int32_t phi_copy_root(IRSSAOptCtx *ctx, int32_t vr, int *btype)
 static int phi_param_is_stable(IRSSAOptCtx *ctx, int32_t pvr)
 {
   TCCIRState *ir = ctx->ir;
+  if (tcc_ir_vreg_flag_addrtaken_get(ir, pvr))
+    return 0;
   for (int i = 0; i < ir->next_instruction_index; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)

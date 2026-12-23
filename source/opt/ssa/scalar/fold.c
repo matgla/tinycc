@@ -989,7 +989,8 @@ OPT_GEN_SSA(fold_double_neg, TCCIR_OP_SUB) {
     and_not(tcc_ir_barrel_shift_at(ir, q));
     and_not(tcc_ir_barrel_shift_at(ir, &ir->compact_instructions[pidx]));
     and(is_imm32(psrc1) && psrc1.u.imm32 == 0);
-    and(psrc2.tag == IROP_TAG_VREG && !psrc2.is_lval);
+    and(is_imm32(psrc2) ||
+        (psrc2.tag == IROP_TAG_VREG && !psrc2.is_lval && fold_single_def_temp(ctx, psrc2)));
     and(irop_get_btype(dest) == irop_get_btype(psrc2)));
   IROperand new_src = psrc2;
   new_src.is_lval = 0;
@@ -1324,7 +1325,8 @@ static int fbt_load_movable(IRSSAOptCtx *ctx, IROperand x, int at, int use)
   IROperand addr = x;
   addr.is_lval = 0;
   return fbt_value_available(ctx, addr, at) &&
-         ir_range_safe(ir, at, use, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL));
+         ir_range_safe(ir, at, use, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL)) &&
+         !ir_xform_range_writes_addrtaken(ir, at, use);
 }
 
 /* `d = X AND (1 << n)` read only by zero tests is `d = (X >> n) AND 1`: the
@@ -1605,7 +1607,10 @@ OPT_GEN_SSA(fold_rev64, TCCIR_OP_REV64) {
   BIND(dest);
   BIND(src1);
   GUARD(when(!src1.is_lval && (src1.tag == IROP_TAG_I64 || src1.tag == IROP_TAG_IMM32)));
-  const uint64_t v = src1.tag == IROP_TAG_I64 ? (uint64_t)irop_get_imm64_ex(ir, src1) : (uint64_t)(uint32_t)src1.u.imm32;
+  const uint64_t v = src1.tag == IROP_TAG_I64
+                         ? (uint64_t)irop_get_imm64_ex(ir, src1)
+                         : (src1.is_unsigned ? (uint64_t)(uint32_t)src1.u.imm32
+                                             : (uint64_t)(int64_t)src1.u.imm32);
   const uint64_t r = __builtin_bswap64(v);
   IROperand c = irop_make_i64(-1, tcc_ir_pool_add_i64(ir, (int64_t)r), irop_get_btype(dest));
   REWRITE(set_op(TCCIR_OP_ASSIGN), set_src1_ref(c));
@@ -1640,9 +1645,19 @@ static int fold_def_index(IRSSAOptCtx *ctx, IRQuadCompact *dq)
 static int fold_param_unwritten(IRSSAOptCtx *ctx, IROperand w)
 {
   int32_t vr = irop_get_vreg(w);
-  return w.tag == IROP_TAG_VREG && vr >= 0 &&
-         TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM &&
-         ssa_opt_vreg_is_stable(ctx, vr);
+  if (w.tag != IROP_TAG_VREG || vr < 0 ||
+      TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM ||
+      !ssa_opt_vreg_is_stable(ctx, vr))
+    return 0;
+  /* A nested function can write a captured parameter through the static chain
+   * with no direct def or LEA in the parent. */
+  TCCIRState *ir = ctx->ir;
+  for (int k = 0; k < ir->next_instruction_index; k++) {
+    int op = ir->compact_instructions[k].op;
+    if (op == TCCIR_OP_SET_CHAIN || op == TCCIR_OP_INIT_CHAIN_SLOT)
+      return 0;
+  }
+  return 1;
 }
 
 /* A word operand that means the same thing wherever the PACK64 it came from

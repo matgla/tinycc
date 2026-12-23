@@ -2262,7 +2262,7 @@ static int thumb_try_mul_by_const_mop(MachineCodegenContext *ctx, MachineOperand
   }
 
   /* Check for 2^n - 1 (7, 15, 31, ...) */
-  if (pattern == MUL_NONE && c >= 7)
+  if (pattern == MUL_NONE && c >= 7 && c < INT64_MAX)
   {
     int64_t v = c + 1;
     if (v > 0 && (v & (v - 1)) == 0)

@@ -798,6 +798,8 @@ static int ssa_resolve_stack_addr(IRSSAOptCtx *ctx, IROperand op, int use_idx,
       if (off <= -((int64_t)1 << 29) || off >= ((int64_t)1 << 29))
         return 0;
       int32_t vr = irop_get_vreg(op);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM)
+        return 0;
       if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
         *id_out = TCCIR_DECODE_VREG_POSITION(vr);
       else
@@ -1593,6 +1595,8 @@ static OPT_WALK_NOINLINE int ssa_fold_return_const_reuse(IRSSAOptCtx *ctx, int r
     return 0;
   if (!tcc_state || TCC_OPT(tcc_state, optimize) < 2)
     return 0;
+  if (ir->func_has_label_addr || ir->func_has_asm_goto)
+    return 0;
   int64_t cval = irop_get_imm64_ex(ir, rv);
 
   /* (1) No fall-through into ret_idx: the instruction just before must be an
@@ -1600,7 +1604,11 @@ static OPT_WALK_NOINLINE int ssa_fold_return_const_reuse(IRSSAOptCtx *ctx, int r
    * predecessor on which V may not equal C. */
   int p = ret_idx - 1;
   while (p >= 0 && ir->compact_instructions[p].op == TCCIR_OP_NOP)
+  {
+    if (ir->compact_instructions[p].is_jump_target)
+      return 0;
     p--;
+  }
   if (p >= 0)
   {
     TccIrOp pop = ir->compact_instructions[p].op;

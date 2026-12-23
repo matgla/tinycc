@@ -118,8 +118,17 @@ int tcc_ir_opt_invariant_global_load_hoist(TCCIRState *ir)
         already = 1;
         break;
       }
-    if (!already && num_written < IGLH_MAX_WRITTEN)
-      written_globals[num_written++] = sref->sym;
+    if (!already)
+    {
+      if (num_written < IGLH_MAX_WRITTEN)
+        written_globals[num_written++] = sref->sym;
+      else
+      {
+        /* Too many distinct written globals to track individually: bail out
+         * rather than silently treating the overflow symbols as read-only. */
+        return 0;
+      }
+    }
   }
 
   /* Precompute per-instruction "clobbers any global" flag.  Calls and stores

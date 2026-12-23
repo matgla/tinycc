@@ -111,6 +111,10 @@ int tcc_ir_opt_store_inplace_arith(TCCIRState *ir)
       if (irop_config[kq->op].has_src2) {
         if (tcc_ir_op_src2_has_vreg(ir, kq) && tcc_ir_op_src2_vreg(ir, kq) == t_vr) { extra_uses = 1; break; }
       }
+      if (tcc_ir_op_is_mac(kq->op) && tcc_ir_op_accum_vreg(ir, kq) == t_vr) {
+        extra_uses = 1;
+        break;
+      }
     }
     if (extra_uses) continue;
 

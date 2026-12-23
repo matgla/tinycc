@@ -80,6 +80,8 @@ static int rcmp_can_drop(TCCIRState *ir, int keep, int del)
     return 0;
   if (tcc_ir_instr_access_is_volatile(ir, qd))
     return 0;
+  if (tcc_ir_barrel_shift_at(ir, qk) != tcc_ir_barrel_shift_at(ir, qd))
+    return 0;
   /* A 64-bit CMP has no single flag result: the backend lowers it by what its
    * reader asks -- EQ/NE get `CMP hi; IT EQ; CMPEQ lo` or `ORRS t, lo, hi`,
    * which leave only Z meaningful, the orderings get `CMP lo; SBCS hi`.  Two
@@ -141,7 +143,7 @@ static inline int rcmp_is_entry(const uint8_t *entry, int idx)
 int tcc_ir_opt_redundant_cmp(TCCIRState *ir)
 {
   int n = ir->next_instruction_index;
-  if (n < 3)
+  if (n < 3 || ir->func_has_asm_goto)
     return 0;
 
   int indirect = 0;

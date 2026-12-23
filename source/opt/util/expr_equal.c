@@ -41,7 +41,8 @@ int ir_opt_nonvreg_expr_equal(TCCIRState *ir, IROperand a, IROperand b)
     int32_t b_vr = irop_get_vreg(b);
     /* Same slot = same vreg identity (including both anonymous at -1) plus same offset/attrs. */
     if (a_vr == b_vr && a.u.imm32 == b.u.imm32 && a.is_lval == b.is_lval && irop_is_local(a) == irop_is_local(b) &&
-        irop_is_llocal(a) == irop_is_llocal(b) && a.is_param == b.is_param && irop_get_btype(a) == irop_get_btype(b))
+        irop_is_llocal(a) == irop_is_llocal(b) && a.is_param == b.is_param && irop_get_btype(a) == irop_get_btype(b) &&
+        a.is_unsigned == b.is_unsigned)
       return 1;
     return 0;
   }
@@ -83,7 +84,8 @@ static int ir_opt_setif_cmp_operand_equal(TCCIRState *ir, IROperand a, IROperand
     int32_t a_vr = irop_get_vreg(a);
     int32_t b_vr = irop_get_vreg(b);
     if (a_vr == b_vr && a.u.imm32 == b.u.imm32 && a.is_lval == b.is_lval && irop_is_local(a) == irop_is_local(b) &&
-        irop_is_llocal(a) == irop_is_llocal(b) && a.is_param == b.is_param && irop_get_btype(a) == irop_get_btype(b))
+        irop_is_llocal(a) == irop_is_llocal(b) && a.is_param == b.is_param && irop_get_btype(a) == irop_get_btype(b) &&
+        a.is_unsigned == b.is_unsigned)
       return 1;
   }
 

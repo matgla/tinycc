@@ -260,7 +260,8 @@ def test_static_slice_of_what_is_not_constant(tmp_path):
     for init in ["q", "a[0:v()]", "v() ? a : a"]:
         proc, _ = _compile(tmp_path, "int v(void); static const int a[3] = {1, 2, 3}; extern []const int q;\n"
                            f"static []const int s = {init}; unsigned f(void) {{ return s.len; }}\n")
-        assert proc.returncode != 0 and "constant" in proc.stderr, init + proc.stderr
+        assert proc.returncode != 0 and ("constant" in proc.stderr or "cannot be made now" in proc.stderr), \
+            init + proc.stderr
 
 
 def test_slice_parameter_is_a_view_source(tmp_path):

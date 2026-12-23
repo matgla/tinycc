@@ -45,6 +45,8 @@ int tcc_ir_opt_noreturn_call_epilogue_suppress(TCCIRState *ir)
     return 0;
   if (ir->noreturn)
     return 0; /* already set by a stronger pass */
+  if (ir->func_has_asm_goto)
+    return 0;
 
   /* No RETURN may survive and at least one noreturn FUNCCALL must exist. */
   int has_return = 0;
@@ -87,6 +89,24 @@ int tcc_ir_opt_noreturn_call_epilogue_suppress(TCCIRState *ir)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     int target = -1;
+    if (q->op == TCCIR_OP_IJUMP)
+      return 0;
+    if (q->op == TCCIR_OP_SWITCH_TABLE)
+    {
+      int tid = (int)tcc_ir_op_src2_imm(ir, q);
+      if (tid < 0 || tid >= ir->num_switch_tables)
+        return 0;
+      TCCIRSwitchTable *tbl = &ir->switch_tables[tid];
+      for (int j = -1; j < tbl->num_entries; j++)
+      {
+        int t = j < 0 ? tbl->default_target : tbl->targets[j];
+        while (t >= 0 && t < n && ir->compact_instructions[t].op == TCCIR_OP_NOP)
+          t++;
+        if (t < 0 || t >= n || t > last_idx)
+          return 0;
+      }
+      continue;
+    }
     if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
     {
       target = (int)tcc_ir_op_dest_imm(ir, q);

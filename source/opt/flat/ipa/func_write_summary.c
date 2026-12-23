@@ -265,13 +265,22 @@ void tcc_ir_compute_func_write_summary(TCCIRState *ir, Sym *func_sym)
       break;
 
     /* Reads must be applied before this op's write to preserve program order. */
-    for (int k = 1; k <= 2; k++)
+    int n_reads = tcc_ir_op_is_mac(q->op) ? 3 : 2;
+    for (int k = 1; k <= n_reads; k++)
     {
-      if (k == 1 && !irop_config[q->op].has_src1)
-        continue;
-      if (k == 2 && !irop_config[q->op].has_src2)
-        continue;
-      IROperand sop = tcc_ir_op_get_src1_or_2(ir, q, k != 1);
+      IROperand sop;
+      if (k == 3)
+      {
+        sop = ir->iroperand_pool[q->operand_base + 3];
+      }
+      else
+      {
+        if (k == 1 && !irop_config[q->op].has_src1)
+          continue;
+        if (k == 2 && !irop_config[q->op].has_src2)
+          continue;
+        sop = tcc_ir_op_get_src1_or_2(ir, q, k != 1);
+      }
       if (!sop.is_lval)
         continue;
       int32_t svr = irop_get_vreg(sop);

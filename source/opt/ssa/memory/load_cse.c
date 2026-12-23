@@ -2126,7 +2126,14 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
           }
         }
         if (!tracked_slot)
-          sstore_remove_offset(st, irop_get_stack_offset(qdest));
+        {
+          int qoff = irop_get_stack_offset(qdest);
+          int qbt = irop_get_btype(qdest);
+          int qsz = slot_btype_bytes(qbt);
+          sstore_invalidate_overlap(st, qoff, qbt);
+          sstore_remove_offset(st, qoff);
+          iload_kill_for_direct_stack_store(ctx, st, qoff, qsz, 1);
+        }
       }
       int32_t qdvr = irop_get_vreg(qdest);
       if (qdvr >= 0 && TCCIR_DECODE_VREG_TYPE(qdvr) == TCCIR_VREG_TYPE_VAR &&

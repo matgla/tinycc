@@ -24,6 +24,7 @@
 #include "opt_engine.h"
 #include "opt_du.h"
 #include "opt_xform.h"
+#include "opt_range.h"
 #include "opt_gens_fusion.h"
 
 /* The ROR replacing `(v << a) | (v >> b)` reads v once, at the OR.  A TEMP
@@ -59,6 +60,9 @@ static int ir_gen_rotate_fusion(IROptCtx *ctx, int i)
 
 
   if (!tcc_ir_op_src1_has_vreg(ir, q) || !tcc_ir_op_src2_has_vreg(ir, q))
+    return 0;
+  if (!irop_is_vreg_value(tcc_ir_op_get_src1(ir, q)) ||
+      !irop_is_vreg_value(tcc_ir_op_get_src2(ir, q)))
     return 0;
 
   int32_t vr1 = tcc_ir_op_src1_vreg(ir, q);
@@ -127,7 +131,8 @@ static int ir_gen_rotate_fusion(IROptCtx *ctx, int i)
       return 0;
   }
 
-  if (!ir_xform_same_block(ir, min_idx, i))
+  if (!ir_xform_same_block(ir, min_idx, i) ||
+      !ir_range_safe(ir, min_idx, i, IR_HZ_JOIN | IR_HZ_JOIN_END))
     return 0;
 
   IROperand or_dest = tcc_ir_op_get_dest(ir, q);

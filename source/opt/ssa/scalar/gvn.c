@@ -901,7 +901,8 @@ static int gvn_try_cmp_setif(IRSSAOptCtx *ctx, GVNEntry **table, GVNEntry *lcach
   IRQuadCompact *cmp = &ir->compact_instructions[cmp_idx];
 
   int32_t dest_vr = tcc_ir_op_dest_vreg(ir, setif);
-  if (dest_vr < 0 || tcc_ir_op_dest_is_lval(ir, setif))
+  if (dest_vr < 0 || tcc_ir_op_dest_is_lval(ir, setif) ||
+      TCCIR_DECODE_VREG_TYPE(dest_vr) != TCCIR_VREG_TYPE_TEMP)
     return 0;
 
   IROperand cmp_s1 = tcc_ir_op_get_src1(ir, cmp);

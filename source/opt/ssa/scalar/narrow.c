@@ -43,6 +43,51 @@ static IROperand narrow_copy_src(IROperand dest, int32_t vr)
 
 /* (x SHL #n) SHR #n  ->  x AND #((1 << (32-n)) - 1)   [SHL #24/SHR #24 -> AND #0xFF].
  * The mask is 32-bit-only: at INT64 (x << 24) >> 24 masks 40 bits, not 8. */
+/* A source operand that holds the same value at a later instruction where a
+ * rewritten op re-reads it: a plain immediate or a single-def TEMP vreg. */
+static int narrow_src_stable(IRSSAOptCtx *ctx, IROperand op)
+{
+  if (is_imm32(op) && !op.is_lval)
+    return 1;
+  if (op.tag == IROP_TAG_VREG && !op.is_lval) {
+    int32_t vr = irop_get_vreg(op);
+    if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP) {
+      IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
+      return vi && vi->def_count == 1 && vi->def_phi_block < 0 &&
+             !tcc_ir_vreg_flag_addrtaken_get(ctx->ir, vr);
+    }
+  }
+  return 0;
+}
+
+static int narrow_src_unchanged(IRSSAOptCtx *ctx, IROperand op, int from, int to)
+{
+  if (from < 0 || to < 0 || from >= to)
+    return 0;
+  TCCIRState *ir = ctx->ir;
+  if (op.is_lval || op.tag != IROP_TAG_VREG)
+    return 0;
+  int32_t vr = irop_get_vreg(op);
+  if (vr < 0)
+    return 0;
+  int addr = tcc_ir_vreg_flag_addrtaken_get(ir, vr);
+  for (int k = from + 1; k < to; k++) {
+    IRQuadCompact *kq = &ir->compact_instructions[k];
+    if (kq->op == TCCIR_OP_NOP)
+      continue;
+    if (kq->is_jump_target || kq->op == TCCIR_OP_JUMP || kq->op == TCCIR_OP_JUMPIF ||
+        kq->op == TCCIR_OP_IJUMP || kq->op == TCCIR_OP_SWITCH_TABLE)
+      return 0;
+    if (addr && (kq->op == TCCIR_OP_FUNCCALLVAL || kq->op == TCCIR_OP_FUNCCALLVOID ||
+                 kq->op == TCCIR_OP_INLINE_ASM || kq->op == TCCIR_OP_STORE ||
+                 kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC))
+      return 0;
+    if (irop_config[kq->op].has_dest && tcc_ir_op_dest_vreg(ir, kq) == vr)
+      return 0;
+  }
+  return 1;
+}
+
 OPT_GEN_SSA(narrow_shr, TCCIR_OP_SHR) {
   MATCH();
   BIND(dest);
@@ -114,7 +159,7 @@ OPT_GEN_SSA(narrow_and, TCCIR_OP_AND) {
      * low-bits result becomes a UBFX (the canonical form this pass emits for
      * the SHR case, and the shape the bitfield store→load forward matches);
      * anything else stays a plain AND. */
-    if (pvi->use_count == 1) {
+    if (pvi->use_count == 1 && narrow_src_stable(ctx, psrc1)) {
       uint32_t m = inner & outer;
       int w = (m != 0 && (m & (m + 1)) == 0) ? __builtin_popcount(m) : 0;
       RETIRE_PAIR(psrc1, 1);
@@ -147,7 +192,8 @@ OPT_GEN_SSA(narrow_and, TCCIR_OP_AND) {
     int width = (outer != 0 && (outer & (outer + 1)) == 0)
                     ? __builtin_popcount(outer)
                     : 0;
-    if (width >= 1 && width < 32 && shift + width <= 32 && pvi->use_count == 1) {
+    if (width >= 1 && width < 32 && shift + width <= 32 && pvi->use_count == 1 &&
+        narrow_src_stable(ctx, psrc1)) {
       RETIRE_PAIR(psrc1, 1);
       REWRITE(set_op(TCCIR_OP_UBFX), set_src1_ref(psrc1), set_src2(irop_make_imm32(-1, shift | (width << 5), IROP_BTYPE_INT32)));
     }
@@ -249,7 +295,8 @@ static int narrow_bfx_shift(IRSSAOptCtx *ctx, int i, int bfx_op)
     and(width > 0);
     and(n > 0 && n < 32);
     and(lsb + n + width <= 32);
-    and_not(irop_is_64bit(psrc1) || irop_is_64bit(src1)));
+    and_not(irop_is_64bit(psrc1) || irop_is_64bit(src1));
+    and(narrow_src_stable(ctx, psrc1)));
 
   RETIRE_PAIR(psrc1, 1);
   REWRITE(set_op(bfx_op), set_src1_ref(psrc1), set_src2(irop_make_imm32(-1, (lsb + n) | (width << 5), IROP_BTYPE_INT32)));
@@ -605,8 +652,15 @@ static int narrow_float_demote(IRSSAOptCtx *ctx)
     IROperand dest = tcc_ir_op_get_dest(ir, q);
     int d2f_idx = (dest.tag == IROP_TAG_VREG) ? narrow_d2f_use(ctx, irop_get_vreg(dest)) : -1;
     int d2f_cvt = (d2f_idx < 0 && dest.tag == IROP_TAG_VREG) ? narrow_cvt_d2f_use(ctx, irop_get_vreg(dest)) : -1;
+    int orig_stable = (orig.tag == IROP_TAG_VREG && !orig.is_lval)
+                          ? narrow_src_stable(ctx, orig)
+                          : (irop_is_immediate(orig) && !orig.is_lval);
+    int orig_param_idx = ir_opt_get_call_param_index(ir, i, 0);
+    int orig_from = f2d_cvt >= 0 ? f2d_cvt : f2d_idx;
+    if (!orig_stable && orig_from >= 0 && orig_param_idx >= 0)
+      orig_stable = narrow_src_unchanged(ctx, orig, orig_from, orig_param_idx);
 
-    if (d2f_cvt >= 0)
+    if (orig_stable && d2f_cvt >= 0)
     {
       /* Hard float, case 1: CVT f->d -> func -> CVT d->f  ==>
        * func_f(orig_float) into the second CVT's dest; both CVTs go. */
@@ -627,7 +681,7 @@ static int narrow_float_demote(IRSSAOptCtx *ctx)
       ir->compact_instructions[d2f_cvt].op = TCCIR_OP_NOP;
       changes++;
     }
-    else if (f2d_cvt >= 0 || narrow_imm_cvt_ok(f2d_idx))
+    else if (orig_stable && (f2d_cvt >= 0 || narrow_imm_cvt_ok(f2d_idx)))
     {
       /* Hard float, case 2: CVT f->d -> func, result stays double  ==>
        * func_f(orig_float) -> Tf, then CVT Tf -> the call's old dest.  An
@@ -659,7 +713,7 @@ static int narrow_float_demote(IRSSAOptCtx *ctx)
       tcc_ir_cfg_note_insert(ctx->cfg, i + 1);
       return changes + 1;
     }
-    else if (d2f_idx >= 0)
+    else if (orig_stable && d2f_idx >= 0)
     {
       /* Case 1: f2d -> func -> d2f  ==>  func_f(orig_float) -> d2f's dest;
        * NOP the f2d (if any) and d2f conversion calls (params included).

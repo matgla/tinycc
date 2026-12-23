@@ -880,6 +880,37 @@ int tcc_ir_opt_memmove_global_load_fwd(TCCIRState *ir)
     if (!ok)
       continue;
 
+    /* Do not delete a FUNCCALLVAL whose returned destination pointer is used. */
+    if (c->op == TCCIR_OP_FUNCCALLVAL && irop_config[c->op].has_dest)
+    {
+      int32_t res_vr = irop_get_vreg(tcc_ir_op_get_dest(ir, c));
+      if (res_vr >= 0)
+      {
+        int res_used = 0;
+        for (int k = 0; k < n && !res_used; k++)
+        {
+          if (k == ci)
+            continue;
+          IRQuadCompact *kq = &ir->compact_instructions[k];
+          if (kq->op == TCCIR_OP_NOP)
+            continue;
+          if ((irop_config[kq->op].has_src1 && irop_get_vreg(tcc_ir_op_get_src1(ir, kq)) == res_vr) ||
+              (irop_config[kq->op].has_src2 && irop_get_vreg(tcc_ir_op_get_src2(ir, kq)) == res_vr) ||
+              (irop_config[kq->op].has_dest && tcc_ir_op_dest_is_lval(ir, kq) &&
+               irop_get_vreg(tcc_ir_op_get_dest(ir, kq)) == res_vr))
+            res_used = 1;
+          else
+          {
+            IROperand xop;
+            if (mglf_extra_operand(ir, kq, &xop) && irop_get_vreg(xop) == res_vr)
+              res_used = 1;
+          }
+        }
+        if (res_used)
+          continue;
+      }
+    }
+
     /* Apply: rewrite every load operand to a global deref at the matching
      * offset, then NOP the copy call + its params.  Capture the symref fields
      * first — tcc_ir_pool_add_symref may reallocate the symref pool and

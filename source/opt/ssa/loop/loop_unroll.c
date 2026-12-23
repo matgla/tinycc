@@ -468,7 +468,8 @@ static void mx_collect_escaped(TCCIRState *ir, MxEsc *e)
 
 static int mx_escaped(TCCIRState *ir, const MxEsc *e, int32_t vr)
 {
-  if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_VAR)
+  int ty = TCCIR_DECODE_VREG_TYPE(vr);
+  if (ty != TCCIR_VREG_TYPE_VAR && ty != TCCIR_VREG_TYPE_PARAM)
     return 0;
   if (e->overflow || tcc_ir_vreg_flag_addrtaken_get(ir, vr))
     return 1;
