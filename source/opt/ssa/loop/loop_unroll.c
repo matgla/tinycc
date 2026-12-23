@@ -1030,6 +1030,8 @@ static int mx_unroll(TCCIRState *ir, int start, int end)
    * instruction; nothing else enters or leaves except forward jumps/exits. */
   if (end <= start || end - start > SSA_UNROLL_MAX_SPAN)
     return 0;
+  if (tcc_ir_hidden_entry(ir, start, end))
+    return 0; /* an asm goto or a switch enters past the constants above */
   IRQuadCompact *eq = &ir->compact_instructions[end];
   if (eq->op != TCCIR_OP_JUMP || next_real(ir, (int)tcc_ir_op_dest_imm(ir, eq), end) != next_real(ir, start, end))
     return 0;

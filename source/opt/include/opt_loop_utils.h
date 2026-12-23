@@ -105,6 +105,10 @@ int insert_instr_at(struct TCCIRState *ir, int pos, TccIrOp op,
                     IROperand dest, IROperand src1, IROperand src2);
 
 /* Loop exit analysis */
+/* The `CMP iv, #limit; JUMPIF` at G is the rotated loop's own zero-trip test:
+ * same limit, the exit condition, the exit target. */
+int loop_is_zero_trip_guard(struct TCCIRState *ir, int g, int32_t iv_vr, int limit, int cond, int exit_target);
+
 int find_loop_exit_condition(struct TCCIRState *ir, struct IRLoop *loop,
                              int iv_vreg, int *out_cmp_idx, int *out_jmpif_idx,
                              int *out_limit, int *out_cond, int *out_exit_target);

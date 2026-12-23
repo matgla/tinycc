@@ -180,6 +180,25 @@ int find_loop_exit_condition(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *out
   return 0;
 }
 
+static int loop_skip_nops(const TCCIRState *ir, int i)
+{
+  while (i >= 0 && i < ir->next_instruction_index && ir->compact_instructions[i].op == TCCIR_OP_NOP)
+    i++;
+  return i;
+}
+
+int loop_is_zero_trip_guard(TCCIRState *ir, int g, int32_t iv_vr, int limit, int cond, int exit_target)
+{
+  if (g < 0 || g + 1 >= ir->next_instruction_index)
+    return 0;
+  IRQuadCompact *cq = &ir->compact_instructions[g];
+  IRQuadCompact *jq = &ir->compact_instructions[g + 1];
+  return cq->op == TCCIR_OP_CMP && jq->op == TCCIR_OP_JUMPIF && !tcc_ir_barrel_shift_at(ir, cq) &&
+         tcc_ir_op_src1_vreg(ir, cq) == iv_vr && tcc_ir_op_src2_is_imm(ir, cq) &&
+         (int)tcc_ir_op_src2_imm(ir, cq) == limit && (int)tcc_ir_op_src1_imm(ir, jq) == cond &&
+         loop_skip_nops(ir, (int)tcc_ir_op_dest_imm(ir, jq)) == loop_skip_nops(ir, exit_target);
+}
+
 /* Trip count for a loop; -1 if not computable. int64_t range avoids signed overflow. */
 int compute_trip_count(int init_val, int limit, int step, int cond_token)
 {

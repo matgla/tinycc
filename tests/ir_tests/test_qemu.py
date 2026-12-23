@@ -3128,6 +3128,15 @@ TEST_FILES = [
     ("bug_loop_exit_forward_branch.c", 0),
     ("bug_loop_unroll_user_guard.c", 0),
     ("bug_loop_unroll_final_counter.c", 0),
+    ("bug_ptr_iv_address_taken.c", 0),
+    ("bug_ptr_iv_asm_goto.c", 0),
+    ("bug_ptr_iv_inner_step.c", 0),
+    ("bug_ptr_iv_init_join.c", 0),
+    ("bug_lcs_entry_edges.c", 0),
+    ("bug_lcs_f2uiz.c", 0),
+    ("bug_lcs_int_cmp_after_float.c", 0),
+    ("bug_lcs_preloop_store.c", 0),
+    ("bug_ptr_iv_exit_join.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

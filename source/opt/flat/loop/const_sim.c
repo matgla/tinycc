@@ -461,7 +461,7 @@ static int lcs_eval_softcall(int kind, int is_double, LcsState *st,
   }
   case 6: { /* f2uiz */
     union { float f; uint32_t u; } fa; fa.u = (uint32_t)a0;
-    result = (int64_t)(uint32_t)fa.f; *out_btype = IROP_BTYPE_INT32; break;
+    result = (int64_t)(int32_t)(uint32_t)fa.f; *out_btype = IROP_BTYPE_INT32; break;
   }
   case 7: { /* i2f */
     union { float f; uint32_t u; } fr; fr.f = (float)(int32_t)a0;
@@ -487,7 +487,7 @@ static int lcs_eval_softcall(int kind, int is_double, LcsState *st,
   }
   case 12: { /* d2uiz */
     union { double d; uint64_t u; } da; da.u = (uint64_t)a0;
-    result = (int64_t)(uint32_t)da.d; *out_btype = IROP_BTYPE_INT32; break;
+    result = (int64_t)(int32_t)(uint32_t)da.d; *out_btype = IROP_BTYPE_INT32; break;
   }
   case 13: { /* i2d */
     union { double d; uint64_t u; } dr; dr.d = (double)(int32_t)a0;
@@ -795,6 +795,7 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
 
   case TCCIR_OP_CMP:
   {
+    st->cmp_is_fp = 0;
     int64_t v1, v2;
     if (!lcs_read_operand(ir, st, src1, &v1) ||
         !lcs_read_src2(ir, st, q, src2, &v2))
@@ -810,6 +811,7 @@ static LcsStep lcs_exec(TCCIRState *ir, LcsState *st, IRQuadCompact *q, int pc,
 
   case TCCIR_OP_TEST_ZERO:
   {
+    st->cmp_is_fp = 0;
     int64_t v1;
     if (!lcs_read_operand(ir, st, src1, &v1))
     {
@@ -1154,7 +1156,7 @@ static int lcs_scan_body(TCCIRState *ir, int start_idx, int end_idx,
 }
 
 /* Linear last-def-wins pre-loop scan; defs crossed by control flow are demoted. */
-static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
+static void lcs_init_var_state(TCCIRState *ir, int start_idx, int end_idx, LcsState *st)
 {
   uint8_t *var_flow_unsafe = tcc_mallocz((size_t)(st->n_vars > 0 ? st->n_vars : 1));
   uint8_t *tmp_flow_unsafe = tcc_mallocz((size_t)(st->n_tmps > 0 ? st->n_tmps : 1));
@@ -1163,26 +1165,27 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
   uint8_t *mem_has_def = tcc_mallocz((size_t)LCS_MAX_MEM_SLOTS);
   uint8_t *mem_flow_unsafe = tcc_mallocz((size_t)LCS_MAX_MEM_SLOTS);
 
-  /* Back-edge targets don't affect first-iteration state; only pre-loop edges count. */
-  int n_all = ir->next_instruction_index;
+  /* The loop's own back edges don't affect first-iteration state; any other
+   * edge to a point ahead of it does, an enclosing loop's included: a def
+   * ahead of that point is not the value the loop starts from. */
   uint8_t *real_pre_target = tcc_mallocz((size_t)start_idx + 1);
-  for (int j = 0; j < start_idx; j++)
+  for (int j = 0; j < ir->next_instruction_index; j++)
   {
     IRQuadCompact *jq = &ir->compact_instructions[j];
-    if (jq->op != TCCIR_OP_JUMP && jq->op != TCCIR_OP_JUMPIF) continue;
-    IROperand jd = tcc_ir_op_get_dest(ir, jq);
-    int target = (int)irop_get_imm64_ex(ir, jd);
+    if ((j >= start_idx && j <= end_idx) || (jq->op != TCCIR_OP_JUMP && jq->op != TCCIR_OP_JUMPIF))
+      continue;
+    int target = (int)tcc_ir_op_dest_imm(ir, jq);
     if (target >= 0 && target <= start_idx) /* start_idx itself: `if (c) i = 12;` jumping to the header */
       real_pre_target[target] = 1;
   }
-  (void)n_all;
 
   for (int i = 0; i <= start_idx; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     /* A real branch boundary: defs before it might be bypassed.  Tested
      * before the NOP skip: the boundary can be a NOP. */
-    if (q->is_jump_target && real_pre_target[i])
+    /* A switch table or an asm goto may enter here too. */
+    if ((q->is_jump_target && real_pre_target[i]) || (i > 0 && tcc_ir_hidden_entry(ir, i, i)))
     {
       for (int p = 0; p < st->n_vars; p++)
         if (var_has_def[p]) var_flow_unsafe[p] = 1;
@@ -1225,6 +1228,25 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
         if (sw <= 0)
           sw = 4;
         lcs_mem_clobber_overlaps(st, off, off_is_param, sw, ms);
+      }
+      {
+        int32_t wvr = irop_get_vreg(d);
+        int wpos = wvr >= 0 ? TCCIR_DECODE_VREG_POSITION(wvr) : 0;
+        if (wvr >= 0 && TCCIR_DECODE_VREG_TYPE(wvr) == TCCIR_VREG_TYPE_VAR && wpos < st->n_vars &&
+            !var_flow_unsafe[wpos] &&
+            !(irop_is_local(s1) && !s1.is_lval && irop_get_tag(s1) == IROP_TAG_STACKOFF))
+        {
+          LcsSlot *vs = &st->vars[wpos];
+          vs->known = irop_is_immediate(s1);
+          var_has_def[wpos] = vs->known;
+          if (vs->known)
+          {
+            vs->value = irop_get_imm64_ex(ir, s1);
+            vs->btype = irop_get_btype(d);
+            vs->is_addr = 0;
+            vs->is_param = 0;
+          }
+        }
       }
       if (mem_flow_unsafe[mem_idx])
         continue;
@@ -1325,6 +1347,12 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
           continue;
         }
       }
+    }
+    if (q->op == TCCIR_OP_STORE && d.is_lval && !irop_is_local(d))
+    {
+      for (int m = 0; m < st->n_mem; m++)
+        mem_flow_unsafe[m] = 1;
+      continue;
     }
     if (irop_is_local(d) && !d.is_lval) continue;
     int32_t vr = irop_get_vreg(d);
@@ -1440,8 +1468,10 @@ static void lcs_init_var_state(TCCIRState *ir, int start_idx, LcsState *st)
       *has_def = 0;
     }
   }
+  /* Calls and stores through &v write v unseen. */
   for (int p = 0; p < st->n_vars; p++)
-    if (var_flow_unsafe[p]) st->vars[p].known = 0;
+    if (var_flow_unsafe[p] || tcc_ir_vreg_flag_addrtaken_get(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_VAR, p)))
+      st->vars[p].known = 0;
   for (int p = 0; p < st->n_tmps; p++)
     if (tmp_flow_unsafe[p]) st->tmps[p].known = 0;
   for (int m = 0; m < st->n_mem; m++)
@@ -1510,7 +1540,7 @@ static int lcs_var_used_after(TCCIRState *ir, int var_pos, int from_idx)
   int n = ir->next_instruction_index;
   int32_t target_vr = TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_VAR, var_pos);
   /* Past a branch, a redefinition may sit in a sibling arm (fuzz seed 8985). */
-  int saw_branch = 0;
+  int saw_branch = 0, goes_back = 0;
   for (int i = from_idx; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -1533,6 +1563,16 @@ static int lcs_var_used_after(TCCIRState *ir, int var_pos, int from_idx)
     if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF || q->op == TCCIR_OP_IJUMP ||
         q->op == TCCIR_OP_SWITCH_TABLE)
       saw_branch = 1;
+    if ((q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF) && (int)tcc_ir_op_dest_imm(ir, q) < from_idx)
+      goes_back = 1;
+  }
+  /* An enclosing loop's next round may read it ahead of the region. */
+  for (int i = 0; goes_back && i < from_idx; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op != TCCIR_OP_NOP && ((irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == target_vr) ||
+                                  (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == target_vr)))
+      return 1;
   }
   return 0;
 }
@@ -1917,7 +1957,7 @@ int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
   st.calls = tcc_mallocz(sizeof(LcsCallSlot) * LCS_MAX_CALLS);
   st.mem   = tcc_mallocz(sizeof(LcsMemSlot) * LCS_MAX_MEM_SLOTS);
 
-  lcs_init_var_state(ir, loop->start_idx, &st);
+  lcs_init_var_state(ir, loop->start_idx, eff_end, &st);
   /* Seeding walks every pre-loop store, so a caller with many stack slots fills
    * the table before simulation even starts.  That overflow is harmless: an
    * untracked slot is simply unknown, so an in-loop read of it fails and an
@@ -2126,29 +2166,6 @@ int lcs_fold_region(TCCIRState *ir, int start_idx, int end_idx,
     IROperand exit_dest = irop_make_imm32(-1, exit_target, IROP_BTYPE_INT32);
     write_instr_at_nop(ir, slot_pos++, TCCIR_OP_JUMP, exit_dest, IROP_NONE, IROP_NONE);
     ir->compact_instructions[exit_target].is_jump_target = 1;
-  }
-
-  /* NOP the IV init and any pre-loop guard CMP+JUMPIF on the IV. */
-  if (have_iv_trip && iv->init_idx >= 0 && iv->init_idx < loop->start_idx)
-  {
-    ir->compact_instructions[iv->init_idx].op = TCCIR_OP_NOP;
-    for (int g = iv->init_idx + 1; g < loop->start_idx; g++)
-    {
-      IRQuadCompact *gq = &ir->compact_instructions[g];
-      if (gq->op == TCCIR_OP_CMP)
-      {
-        int32_t gsrc1_vr = tcc_ir_op_src1_vreg(ir, gq);
-        if (gsrc1_vr == iv->vreg && g + 1 < loop->start_idx)
-        {
-          IRQuadCompact *gjq = &ir->compact_instructions[g + 1];
-          if (gjq->op == TCCIR_OP_JUMPIF)
-          {
-            gq->op  = TCCIR_OP_NOP;
-            gjq->op = TCCIR_OP_NOP;
-          }
-        }
-      }
-    }
   }
 
   /* The loop's final stores now sit anywhere in its span: an inlined body ending in it spans the loop. */
