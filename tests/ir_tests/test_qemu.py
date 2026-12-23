@@ -60,6 +60,11 @@ CURRENT_DIR = Path(__file__).parent
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
     # docs/bugs batch of 100 (fix/bugfix-100b)
+    ("bug_speculative_error_keeps_caller_buffers.c", 0),
+    ("bug_stmt_expr_addr_label_pop.c", 0),
+    ("bug_minmax_bitfield_promotes.c", 0),
+    ("bug_vla_param_compatible_with_fixed.c", 0),
+    ("bug_nested_shadows_parent_static_and_tag.c", 0),
     ("bug_asm_large_body_literal_pool.c", 0),
     ("bug_asm_q_o_memory_constraints.c", 0),
     ("bug_asm_regpair_name_split.c", 0),
@@ -3289,6 +3294,8 @@ TEST_FILES_WITH_ARGS = [
 # Tags are identified by [tag_name] lines in the expect file
 # Each tag becomes a separate test with -Dtag_name define
 TAGGED_TEST_FILES = [
+    "bug_unary_plus_float_rvalue.c",
+    "bug_typedef_redef_checks_tags_and_names.c",
     "bug_asm_value_token_operands.c",
     "bug_asm_operand_kinds.c",
     "bug_asm_error_line_of_statement.c",

@@ -1803,7 +1803,7 @@ static NORETURN void error_longjmp(TCCState *s1, int fatal)
     tcc_recover_jump(s1); /* returns when this error cannot be recovered from */
   if (!s1->fe_speculative)
     tcc_recover_release(s1);
-  while (nb_stk_data)
+  while (nb_stk_data && !s1->fe_speculative)
     tcc_free(*(void **)stk_data[--nb_stk_data]);
   s1->diag_noabort = 0;
   longjmp(s1->error_jmp_buf, 1);
@@ -1822,7 +1822,7 @@ ST_FUNC NORETURN void tcc_compile_stop(TCCState *s1, int failed)
   s1->max_errors_defer = s1->max_errors_hit = 0;
   if (!s1->fe_speculative)
     tcc_recover_release(s1);
-  while (nb_stk_data)
+  while (nb_stk_data && !s1->fe_speculative)
     tcc_free(*(void **)stk_data[--nb_stk_data]);
   s1->diag_noabort = 0;
   longjmp(s1->error_jmp_buf, 1);

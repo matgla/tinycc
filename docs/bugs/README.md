@@ -215,7 +215,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [CMP+SELECT(1,0) SUBS peephole compares with the address of `*(int *)ADDR` instead of the value read (-O1 up)](subs-eq-select-compares-against-deref-address.md) (-O1 up)
 - [-fstack-usage / -Wstack-usage count STR.W/LDR.W SP,#imm12 with imm12 bits 11 and 8 set as a write-back push/pop](su-sp-delta-matches-ldr-str-imm12.md) (every level)
 - [A local declared _Alignas(16) / aligned(16) is only 4-byte aligned: the frame never realigns past AAPCS 8 bytes](overaligned-local-slot-not-aligned.md) (every level)
-- [Same-scope typedef redefinition to a different struct/union of the same layout is accepted (compare_types_structural)](typedef-redef-structural-ignores-tag-and-names.md) (every level (front end))
 - [ssa_string_fold reads `__aeabi_memset(dst, n, c)` as `memset(dst, c, n)` and folds strlen of a buffer it did not zero (-O1 up)](aeabi-memset-args-swapped-in-const-string-eval.md) (-O1 up)
 - [strlen of a frame buffer folds to a constant although a strchr(buf, c) result writes the buffer later in the loop](strlen-fold-stack-buf-written-via-strchr-result.md) (-O1 up)
 - [yasc: a parameter array bound that is one global or enum constant name (`int aN`) is rejected as "'N' undeclared"](yasc-param-bound-constant-rejected-undeclared.md) (every level (front end))
@@ -272,14 +271,12 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc cast: cast<as> accepts a pointer-to-array whose length changes (`int (*)3` to `int (*)4`), no ptr demanded](yasc-cast-as-accepts-array-length-change.md) (every level (front end))
 - [yasc: assigning to an error-union variable as a statement is rejected as "an error union is discarded"](yasc-errunion-assignment-statement-rejected-as-discard.md) (every level)
 - [yasc: storing an int into a !int warns "conversion to 'unsigned long long' from 'int' may change the sign"](yasc-errunion-store-int-warns-sign-conversion-to-u64.md) (every level)
-- [A nested function cannot name a parameter or body-level local like a static local of its parent (redeclaration error)](nested-parent-static-redeclared-by-param.md) (every level (front end))
 - [-fmodule-header: an error in an exported piece names the next declaration's line; in the export block's last piece a false "the export block has no closing '}'" follows](module-header-piece-error-next-line-and-false-no-closing-brace.md) (every level (front end diagnostic))
 - [error recovery applies the error's loop/switch context to every resumed level: lost break/continue/case errors, false "too many 'default'"](recover-resume-loop-switch-context-on-every-level.md) (every level)
 - [an error in an unsized local array initializer loses the following errors (at -O0 also the next function's)](recover-unsized-array-init-error-loses-later-errors.md) (every level (-O0 loses more))
 - [x86_64 asm: "+m"(*p) with p in a clobbered register is refused ("could not be satisfied") when the free registers hold live values](x86-asm-mem-operand-address-reg-refused-when-free-regs-hold-live-values.md) (-O0 (rw4.c); -O1 up with more live values (rw1.c))
 - [#pragma comment(option, "-mfloat-abi=soft") in a hard-float build: float ops become __aeabi calls the allocator does not model](pragma-float-abi-soft-after-hard-fpu-ops-become-unmodelled-calls.md) (every level)
 - [Link without -T (x86_64): a variable named end is overwritten by the layout end, references to end/__bss_start fail with undefined symbol](link-without-script-boundary-symbols-end-bss-start.md) (every level (link step))
-- [@min/@max of a narrow unsigned bit-field and a signed int is refused as a signed/unsigned mix (bit-field extracted before promotion)](minmax-narrow-unsigned-bitfield-rejected-as-signed-mix.md) (every level (front end))
 - [A nested function reads a parent VLA's hidden size slot from its own frame (sizeof garbage, 2-D indexing faults)](nested-sizeof-parent-vla-garbage.md) (-O0 (a1.c also -O1))
 - [A file-scope tentative definition of an incomplete struct or unsized array gets no storage: undefined symbol at link](tentative-incomplete-object-never-defined.md) (every level)
 - [yasc export: a struct member or parameter named like a private typedef or enumerator is refused as a use of it](module-export-private-name-as-member-or-param-rejected.md) (every level (compile error))
@@ -331,7 +328,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [x86_64 -O2: the partial unroller truncates a 64-bit constant loop bound to 32 bits; the loop never ends](pu-64bit-immediate-bound-truncated.md) (-O2 (x86_64-tcc only))
 - [yasc module: with -o /name.o the interface path becomes the object's own path; no .ymi is written](module-interface-path-for-output-in-root-dir-is-object-path.md) (every level (front end))
 - [ssa:fold fold_single_bit_test moves a load through a pointer above a direct write to an address-taken local](fold-single-bit-test-load-moves-above-local-write.md) (-O1 up)
-- [&&label of a label inside a statement expression hangs the compiler (label_pop keep path relinks the label onto global_label_stack, then onto itself)](label-pop-stmt-expr-addr-taken-hang.md) (every level)
 - [Assembler `.long 2f - 1f` / `end - start` with a label defined later is refused: invalid operation with label](asm-forward-label-difference-rejected.md) (every level (assembler))
 - [An ld script that names another ld script (INPUT/GROUP, e.g. -lm with glibc's libm.so script) fails with 'unexpected end of file': s1->fd/s1->cc not restored](ldscript-nested-script-clobbers-reader-state.md) (every level (link step))
 - [Linker script: ALIGN(...) inside an expression wipes the enclosing expression's LOADADDR / `.` state](ld-align-arg-resets-outer-expr-state.md) (every level (link step))
@@ -342,7 +338,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Cortex-M23 (armv8-m.base) / armv6-m: a&b, a<<b, a*b (-O0) and a/b, a*3 (every level) stop with thop_emit: no variant matched](armv8m-base-v6m-codegen-refuses-basic-int-ops.md) (-O0 for and/lsl/mul, every level for sdiv and mul-by-3)
 - [-Wtainted-format: a shadowing block-scope struct tag prints like the file-scope one (ts_type), so a call through a pointer is joined with an unrelated function: false warning](taint-shape-shadowed-struct-tag-false-warning.md) (every level)
 - [-Wtainted-format: int (*) / int (*)n and int (*)3 parameters give different call shapes, so a call through a compatible pointer misses the warning](taint-shape-array-dimension-missed-warning.md) (every level)
-- [A parameter int (*)n (VLA) and int (*)3 make function types incompatible: false 'assignment from incompatible pointer type', redeclaration refused](vla-bound-param-vs-fixed-bound-incompatible.md) (every level)
 - [The value of a statement expression that ends in an array keeps its array type (sizeof gives the array size)](stmt-expr-array-result-no-decay.md) (every level)
 - [ssa:vrp: `(x & 0x80000000u)==0` on 64-bit x, narrowed by and64_narrow, pins the whole x to 0,0x7fffffff](vrp-and-test-narrowed-64bit-operand-gets-32bit-range.md) (-O1 up)
 - [x86_64 inline asm rejects the Q constraint: unknown constraint 'Q'](x86-asm-q-constraint-unknown.md) (every level)
@@ -661,7 +656,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Warray-bounds=2 -Wno-array-bounds -Wall` leaves `array_bounds_level` at 2](stale-array-bounds-level-after-wno.md) (diagnostics, every level)
 - [`tcc_in_sys_header` ignores system-header macros, causing false `-Wempty-body` / `-Wunused-*` warnings](sys-header-macro-fe-unused-not-quiet.md) (diagnostics, every level)
 - [`load_cse`: `STORE_INDEXED` computes kill size from base pointer btype instead of stored value btype](load-cse-store-indexed-width-from-base.md) (-O1, -O2, -Os)
-- [A nested function cannot redeclare a `struct`/`union`/`enum` tag of the enclosing function at the same block depth](nested-parent-tag-redeclared-in-nested-fn.md) (every level)
 - [`ir_opt_eval_stack_const_string` ignores non-NUL byte overwrites in the prologue, folding `strcpy` to the unmodified `.rodata` string](eval-stack-const-string-ignores-byte-overwrite.md) (-O1, -O2, -Os)
 - [`tcc -format`: `tcc-format off` region inflates `st->out_line` via `&st->junk`, corrupting `st->vlines` for later blocks](format-off-junk-inflates-out-line-vlines.md) (`tcc -format`)
 - [`tcc -format`: wrapping after a mid-line `*/` indents the wrapped line to the wrong column](format-wrap-bcom-close-resets-col.md) (`tcc -format`)
@@ -691,7 +685,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`yasc_cast_check_enum` truncates 64-bit `(v - lo)` to 32 bits before checking range in the bitmask path](yasc-enum-cast-check-llong-truncates-diff.md) (yasc, every level)
 - [`yasc_cast_check_enum` overflows `hi - lo` in `long long`, falsely trapping valid enumerators](yasc-enum-cast-check-span-signed-overflow.md) (yasc, every level)
 - [`diag_in_sys_header` ignores explicit line before system-header marker when `f->sys` is set](diag-in-sys-header-ignores-line-before-sys-marker.md) (diagnostics, -O0)
-- [`error_longjmp` frees caller `stk_data` buffers during `try_inline_const_eval` speculative parsing, causing double-free crash](error-longjmp-frees-caller-stk-data-during-speculative-eval.md) (-O1, -O2, -Os)
 - [Leaving system-header mode via `# N "file"` (without flag `3`) stays suppressed in `tcc_sys_file`](sys-header-line-marker-leave-stays-sys.md) (diagnostics, every level)
 - [`-Wl,--start-group,--end-group` with `-c -o` fails with `"cannot specify output file with -c many files"`](args-parser-group-marker-breaks-compile-only.md) (driver, every level)
 - [Splitting a `-Wl,` argument at the end of a `-Wl,` option chain replays earlier suboptions (`missing --end-group`)](wl-split-chain-replays-earlier-options.md) (driver, every level)
@@ -768,6 +761,10 @@ Not a compiler defect, kept as a runtime lever:
 [malloc free-list scan under heap-layout shift](malloc-free-list-scan-heap-base-shift.md)
 (userspace libc; active-pool failed searches cached, measured libc work -22%;
 successful first-fit scans still depend on heap layout).
+
+## Open reports — found while fixing (2026-12-23)
+
+- [unary-plus-complex-keeps-lvalue](unary-plus-complex-keeps-lvalue.md) — `+z = w` and `&(+z)` compile for a `_Complex` `z`
 
 ## Format
 

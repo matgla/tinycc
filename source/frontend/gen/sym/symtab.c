@@ -1695,6 +1695,11 @@ ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep)
           if (s->r != LABEL_GONE)
             sym_set_label_head(s->v, s->prev_tok);
           s->r = LABEL_GONE;
+          /* A statement expression keeps its labels on the stack for the
+             enclosing block, whose pop moves them: moved twice, the chain
+             points at itself. */
+          if (keep)
+            continue;
           /* Create ELF symbol NOW with placeholder value (0) so that
              relocations emitted during codegen reference a valid symbol.
              Use put_extern_sym2 directly to bypass nocode_wanted check.

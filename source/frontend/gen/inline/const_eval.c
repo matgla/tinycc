@@ -415,6 +415,8 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
   tcc_state->error_opaque = NULL;
   saved_fe_speculative = tcc_state->fe_speculative;
   tcc_state->fe_speculative = 1;
+  /* a speculative error keeps the caller's buffers; drop only our own */
+  const int saved_nb_stk_data = nb_stk_data;
   saved_spec_dropped = tcc_state->diag_spec_dropped;
   tcc_state->diag_spec_dropped = 0;
 
@@ -631,6 +633,8 @@ cleanup:
   tcc_state->error_func = saved_error_func;
   tcc_state->error_opaque = saved_error_opaque;
   tcc_state->fe_speculative = saved_fe_speculative;
+  while (nb_stk_data > saved_nb_stk_data)
+    tcc_free(*(void **)stk_data[--nb_stk_data]);
   tcc_state->nb_errors = saved_nb_errors;
   /* a warning the speculation could not say, and the call folds: the body
      may never be parsed again -- its check-only parse says it

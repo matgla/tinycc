@@ -519,11 +519,16 @@ int compare_types_structural(CType *type1, CType *type2)
     Sym *f1, *f2;
     if (s1 == s2)
       return 1;
-    if (s1->c != s2->c)
+    if (s1->c != s2->c || IS_UNION(type1->t) != IS_UNION(type2->t))
+      return 0;
+    /* two named tags must be the same one */
+    const int tag1 = s1->v & ~SYM_STRUCT, tag2 = s2->v & ~SYM_STRUCT;
+    if (tag1 < SYM_FIRST_ANOM && tag2 < SYM_FIRST_ANOM && tag1 != tag2)
       return 0;
     for (f1 = sym_first(s1), f2 = sym_first(s2); f1 && f2; f1 = f1->next, f2 = f2->next)
     {
-      if (f1->c != f2->c)
+      const int name1 = f1->v & ~SYM_FIELD, name2 = f2->v & ~SYM_FIELD;
+      if (f1->c != f2->c || (name1 < SYM_FIRST_ANOM && name2 < SYM_FIRST_ANOM && name1 != name2))
         return 0;
       if (!compare_types_structural(&f1->type, &f2->type))
         return 0;
@@ -598,6 +603,18 @@ int compare_types(CType *type1, CType *type2, int unqualified)
     t1 &= ~VT_DEFSIGN;
     t2 &= ~VT_DEFSIGN;
   }
+  /* a variably modified array is compatible with any array of a compatible
+     element type (C 6.7.6.2p6) */
+  int vla = 0;
+  if ((t1 & VT_VLA) && (t2 & (VT_VLA | VT_ARRAY)))
+    vla = 1;
+  else if ((t2 & VT_VLA) && (t1 & VT_ARRAY))
+    vla = 1;
+  if (vla)
+  {
+    t1 &= ~(VT_VLA | VT_ARRAY);
+    t2 &= ~(VT_VLA | VT_ARRAY);
+  }
   /* XXX: bitfields ? */
   if (t1 != t2)
     return 0;
@@ -648,7 +665,7 @@ static int get_int_type_bits(void)
   return type_size(&it, &align) * 8;
 }
 
-static int promote_bitfield_expr_type(const CType *ty)
+int promote_bitfield_expr_type(const CType *ty)
 {
   /* Apply integer promotions for bit-field expressions.
      - For bit-fields of a bit-precise type (_BitInt): keep bit-precise type.
