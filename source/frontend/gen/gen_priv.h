@@ -167,6 +167,7 @@ int fe_span_same(const FeSpan *a, const FeSpan *b);
 void fe_note_sizeof(const SValue *op, const CType *type, const FeSpan *span); /* builtin/call.c */
 void fe_bitop_reset(void);
 int fe_narrow_fits(const SValue *sv, int dtt);
+void fe_narrow_swap(const SValue *a, const SValue *b);
 void fe_narrow_pend_begin(const SValue *arm);
 void fe_narrow_pend_end(void);
 void fe_narrow_note_type(int ret);
@@ -737,6 +738,7 @@ int auto_inline_nonstatic_struct_body_ok(Sym *func_sym, TokenString *func_str);
 int auto_inline_param_count(Sym *func_sym);
 int auto_inline_sig_ok(Sym *func_sym);
 int inline_body_has_apply_args(TokenString *func_str);
+int body_uses_frame_builtins(TokenString *body);
 int inline_body_has_loops(TokenString *func_str);
 int inline_body_has_return_stmt(TokenString *func_str);
 int inline_body_has_shadowed_ident(TokenString *func_str);

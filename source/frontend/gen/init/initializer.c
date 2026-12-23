@@ -1580,6 +1580,7 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
       }
     }
     vtop->sso_reversed = sso_size != 0;
+    fe_narrow_swap(vtop, vtop - 1);
     vswap();
     vstore();
     vpop();

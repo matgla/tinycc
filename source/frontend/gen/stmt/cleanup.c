@@ -139,7 +139,7 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
     return 0;
   }
 
-  if (inline_body_has_apply_args(inline_fn->func_str)) {
+  if (inline_body_has_apply_args(inline_fn->func_str) || body_uses_frame_builtins(inline_fn->func_str)) {
     TCC_DBG_TRACE(dbg_clinl, (stderr, "[CLINL] %s: apply_args\n", clinl_name(fs)));
     return 0;
   }

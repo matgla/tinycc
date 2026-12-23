@@ -818,7 +818,7 @@ InlineFunc *guard_head_lookup(TCCState *s, Sym *sym)
  * iteration of a loop around the call -- which is why gcc does not inline
  * such functions either.  The frame address would be the caller's.  Both
  * also force a frame pointer on the caller, which loses r7 to allocation. */
-static int body_uses_frame_builtins(TokenString *body)
+int body_uses_frame_builtins(TokenString *body)
 {
   const int *p = tok_str_buf(body), *end = p + body->len;
   while (p < end)

@@ -2227,6 +2227,9 @@ static void ra_lp64_widen_addresses(TCCIRState *ir, IRSSAState *ssa, IRCFG *cfg)
         addr = 1;
         break;
       case TCCIR_OP_ASSIGN:
+        if (!irop_is_64bit(d) && irop_is_64bit(tcc_ir_op_get_src1(ir, q)))
+          break;
+        /* fall through */
       case TCCIR_OP_ADD:
       case TCCIR_OP_SUB:
       case TCCIR_OP_AND:

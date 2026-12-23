@@ -1037,6 +1037,7 @@ static void struct_member(void *arg)
     /* a mode after one declarator is that declarator's alone (a mode in
        the specifiers is already in btype, so it needs no re-applying) */
     ad1->attr_mode = 0;
+    ad1->vector_size = 0;
     if (sb->flexible)
       tcc_error("flexible array member '%s' not at the end of struct", get_tok_str(sb->flexible, NULL));
     bit_size = -1;
@@ -1051,6 +1052,12 @@ static void struct_member(void *arg)
         yasc_field_bnb = 0;
         type_decl(&type1, ad1, &v, TYPE_DIRECT);
         yasc_borrows_field_ok = saved_ok;
+        if (ad1->vector_size && !(btype.t & VT_VECTOR) && !(type1.t & VT_VECTOR))
+        {
+          CType elem = type1;
+          elem.t &= ~(VT_STORAGE | VT_CONSTANT | VT_VOLATILE);
+          make_vector_type(&type1, &elem, ad1->vector_size);
+        }
       }
       yasc_src_object_check(&type1, "a member");
       if (v == 0)

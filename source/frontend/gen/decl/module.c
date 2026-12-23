@@ -8456,12 +8456,17 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   tcc_free(fr->src);
   fr->src = NULL;
   yasc_import_depth++;
-  next();
-  decl(VT_CONST); /* the headers, up to __yasc_import_end */
-  begin_macro(body, 1);
-  next();
-  decl(VT_CONST); /* the interface, up to TOK_EOF */
-  end_macro();
+  {
+    int saved_pack[2 + PACK_STACK_SIZE];
+    pp_pack_enter(s1, NULL, saved_pack);
+    next();
+    decl(VT_CONST); /* the headers, up to __yasc_import_end */
+    begin_macro(body, 1);
+    next();
+    decl(VT_CONST); /* the interface, up to TOK_EOF */
+    end_macro();
+    pp_pack_leave(s1, saved_pack);
+  }
   yasc_import_depth--;
   tcc_close();
   s1->include_stack_ptr--;

@@ -588,7 +588,7 @@ typedef struct FeNarrow
 {
   SValue *at;
   SValue sv;
-  unsigned char narrow, ubits, sbits, has_k, has_and, and_uns, maybe_neg;
+  unsigned char narrow, ubits, sbits, has_k, has_and, and_uns, maybe_neg, is_arith;
   int64_t kmin, kmax;
   uint64_t and_c;
 } FeNarrow;
@@ -639,7 +639,7 @@ static int fe_narrow_operand_at(FeNarrow *n, const SValue *sv, const SValue *at)
       n->ubits = 1;
     return 1;
   }
-  if ((r = fe_narrow_find_at(sv, at)) && r->narrow)
+  if ((r = fe_narrow_find_at(sv, at)) && r->narrow && !r->is_arith)
   {
     if (r->maybe_neg)
       n->maybe_neg = 1;
@@ -703,6 +703,7 @@ static int fe_narrow_begin(int op, FeNarrow *n)
       }
     }
   n->narrow = fe_narrow_operand(n, vtop - 1) && fe_narrow_operand(n, vtop);
+  n->is_arith = (op == '+' || op == '-' || op == '*');
   if (op == '-' && !(fe_int_const(vtop - 1) && fe_int_const(vtop)))
     n->maybe_neg = 1;
   return 1;
@@ -719,6 +720,17 @@ static void fe_narrow_end(FeNarrow *n)
   *r = *n;
   r->at = vtop;
   r->sv = *vtop;
+}
+
+ST_FUNC void fe_narrow_swap(const SValue *a, const SValue *b)
+{
+  for (int i = 0; i < FE_NARROW_N; i++)
+  {
+    if (fe_narrow[i].at == a)
+      fe_narrow[i].at = (SValue *)b;
+    else if (fe_narrow[i].at == b)
+      fe_narrow[i].at = (SValue *)a;
+  }
 }
 
 /* vtop, a comparison's VT_CMP / VT_JMP, was just put in a register: 0 or 1 */

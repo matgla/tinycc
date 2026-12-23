@@ -2627,7 +2627,7 @@ static void unary_funcall_body(void)
      * inline_body_has_apply_args; this route must decline them too
      * (docs/bugs/builtin-return-in-inlined-body-returns-from-caller.md). */
     if (force_always_inline && inline_fn && inline_fn->func_str &&
-        inline_body_has_apply_args(inline_fn->func_str))
+        (inline_body_has_apply_args(inline_fn->func_str) || body_uses_frame_builtins(inline_fn->func_str)))
       force_always_inline = 0;
     /* Note: has_inline_asm no longer blocks always_inline expansion.
      * tccasm.c's maybe_substitute_inline_const_arg() substitutes constant
@@ -2820,6 +2820,7 @@ static void unary_funcall_body(void)
           !inline_body_has_unsafe_shadowed_ident(inline_fn->func_str, call_func_sym) &&
           !inline_body_has_static_local(inline_fn->func_str) &&
           !inline_body_has_apply_args(inline_fn->func_str) &&
+          !body_uses_frame_builtins(inline_fn->func_str) &&
           auto_inline_nonstatic_struct_body_ok(call_func_sym, inline_fn->func_str))
       {
         {
@@ -2864,7 +2865,8 @@ static void unary_funcall_body(void)
         int macro_in = !(!macro_ptr || macro_ptr < _fsb || macro_ptr >= _fsb + _fsl);
         int sh = inline_body_has_unsafe_shadowed_ident(inline_fn->func_str, call_func_sym);
         int sl = inline_body_has_static_local(inline_fn->func_str);
-        int aa = inline_body_has_apply_args(inline_fn->func_str);
+        int aa = inline_body_has_apply_args(inline_fn->func_str) ||
+                 body_uses_frame_builtins(inline_fn->func_str);
         fprintf(stderr,
                 "[auto-inline] callsite: skipping inline of %s "
                 "(macro_in=%d shadow=%d static_local=%d apply_args=%d)\n",

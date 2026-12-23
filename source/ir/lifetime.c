@@ -4300,7 +4300,9 @@ static void lt_instr(LtCtx *c, int i)
         if (q->op != TCCIR_OP_ADD && q->op != TCCIR_OP_SUB)
           from = lt_deep_value(c, op);
         if (from < 0 && !op.is_lval && irop_get_tag(op) == IROP_TAG_VREG && lt_inout(c, pv = lt_pointer_var(c, op)) &&
-            TCCIR_DECODE_VREG_TYPE(irop_get_vreg(op)) == TCCIR_VREG_TYPE_TEMP)
+            (TCCIR_DECODE_VREG_TYPE(irop_get_vreg(op)) == TCCIR_VREG_TYPE_TEMP ||
+             ((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) &&
+              TCCIR_DECODE_VREG_TYPE(irop_get_vreg(op)) == TCCIR_VREG_TYPE_PARAM)))
           from = pv;
       }
     if (dpos < c->nvdeep && from >= 0)

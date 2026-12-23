@@ -553,6 +553,9 @@ redo:
             /* dynsym isn't set for -run :-/  */
             dynindex = get_sym_attr(s1, sym_index, 0)->dyn_index;
             esym = (ElfW(Sym) *)s1->dynsym->data + dynindex;
+            if ((s1->output_type & TCC_OUTPUT_EXE) && s1->output_format == TCC_OUTPUT_FORMAT_ELF &&
+                ELFW(ST_BIND)(sym->st_info) == STB_WEAK && (!dynindex || esym->st_shndx == SHN_UNDEF))
+              continue;
             if (dynindex && (ELFW(ST_TYPE)(esym->st_info) == STT_FUNC ||
                              (ELFW(ST_TYPE)(esym->st_info) == STT_NOTYPE && ELFW(ST_TYPE)(sym->st_info) == STT_FUNC)))
               goto jmp_slot;
