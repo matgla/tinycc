@@ -79,6 +79,49 @@ def built_in(tmp_path_factory):
         pytest.skip("compiled without CONFIG_debugenv")
 
 
+# declarations the writer once cut short, merged or wrote so that they did not load
+DECLS = """\
+struct __attribute__((aligned(16))) AlignedBf { unsigned a : 3; unsigned b : 5; };
+struct BfMemberAlign { char c; int a : 3; int b __attribute__((aligned(8))); };
+struct BfMemberAlign2 { char c; int a : 3 __attribute__((aligned(4))); short q __attribute__((packed)); };
+typedef enum { RED, GREEN = 5 } color_t;
+static int (*tab[2])(color_t, int);
+static int (*one)(color_t);
+typedef const volatile unsigned long long *cvullp_t;
+extern int big(
+  cvullp_t a0, cvullp_t a1, cvullp_t a2, cvullp_t a3, cvullp_t a4,
+  cvullp_t a5, cvullp_t a6, cvullp_t a7, cvullp_t a8, cvullp_t a9,
+  cvullp_t b0, cvullp_t b1, cvullp_t b2, cvullp_t b3, cvullp_t b4,
+  cvullp_t b5, cvullp_t b6, cvullp_t b7, cvullp_t b8, cvullp_t b9,
+  cvullp_t c0, cvullp_t c1, cvullp_t c2, cvullp_t c3, cvullp_t c4,
+  cvullp_t c5, cvullp_t c6, cvullp_t c7, cvullp_t c8, cvullp_t c9);
+int sz(struct AlignedBf s, struct BfMemberAlign t, struct BfMemberAlign2 u) { return s.a + sizeof s + t.b + u.q; }
+int f(color_t c, int k) { return (int)c + k; }
+int g(int x) { tab[0] = f; one = 0; return tab[0](x ? GREEN : RED, 1) + (one != 0); }
+int two(int k) { int r = 0; { static int c; c += k; r += c; } { static int c; c += 10 * k; r += c; } return r; }
+int two_init(int k) { int r = 0; { static int c = 1; c += k; r += c; } { static int c = 100; c += 10 * k; r += c; } return r; }
+int call_big(cvullp_t p) { return big(p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p,p); }
+int (*(*ret(int (*(*q)[3])(char)))(long))[2] { return 0; }
+"""
+
+
+@pytest.mark.parametrize("level", ["0", "1", "2", "s"])
+def test_declarations_load(tmp_path, level):
+    src = tmp_path / "d.c"
+    # two struct tags that differ only past the 256th character
+    tag = "s" * 260
+    src.write_text(DECLS + f"struct {tag}1 {{ int a; }};\nstruct {tag}2 {{ int a, b; }};\n"
+                   f"int tags(struct {tag}1 *p, struct {tag}2 *q) {{ return p->a + q->b; }}\n")
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "tir_roundtrip.py"), "-O", level, "--list", str(src)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "rejected" not in r.stdout and "unwritten" not in r.stdout, r.stdout + r.stderr
+    r = compile_(src, tmp_path, "-O" + level, TCC_IR_SAVE=str(tmp_path / "out"))
+    assert r.returncode == 0, r.stderr
+    # two block-scope statics named `c` stay two objects
+    two = (tmp_path / "out" / "two.c").read_text()
+    assert "static int c;" in two and "static int __tir_static" in two, two
+
+
 def test_roundtrip(tmp_path):
     src = tmp_path / "t.c"
     src.write_text(SRC)
