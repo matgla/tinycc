@@ -642,8 +642,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [The "I"/"J"/"K"/"L" asm constraints accept any constant: no encodability check (GCC: "impossible constraint in 'asm'")](asm-k-l-i-j-constant-range-unchecked.md) (every level (front end diagnostics))
 - [`lcs_eval_softcall` zero-extends `__aeabi_f2uiz` / `__aeabi_d2uiz` results to 64 bits, breaking 32-bit comparisons in `loop_const_sim`](lcs-eval-softcall-f2uiz-zero-extends.md) (-O2, -Os)
 - [`loop_relayout` drops/misplaces labels anchored on the elided body-to-latch jump, misdirecting `asm goto` out of the loop](loop-relayout-stale-label-pos.md) (-O1, -O2, -Os, asm goto)
-- [`ssa:decrement_to_zero` misses post-loop counter reads at or past the first post-loop redefinition (`live_end`)](dtz-live-end-post-loop-use-missed.md) (-O1, -O2, -Os)
-- [`ssa:decrement_to_zero` rewrites a counter captured by a nested function, changing the values read through the static chain](dtz-ignores-nested-function-capture.md) (-O1, -O2, -Os, nested functions)
 - [`ssa:pure_call_cse` drops a second pure call on `p + 1` when `*(&p) = v` writes `p` before the first call](pure-call-cse-add-param-written-before-first-call.md) (-O1, -O2, -Os)
 - [`memmove_to_indexed_stores`: `mtis_may_touch_dst` misses `LOAD_INDEXED`/`STORE_INDEXED` with a `SYMREF` base when destination is a pointer](mtis-may-touch-dst-symref-indexed.md) (-O1, -O2, -Os)
 - [`rmw_byte_clear`: folds `ADD` of an address-taken parameter written through memory between `ADD` and `STORE`](rmw-byte-clear-addrtaken-base-written-between.md) (-O1, -O2, -Os)

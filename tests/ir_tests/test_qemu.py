@@ -3078,6 +3078,7 @@ TEST_FILES = [
     ("1187_dtc_counter_in_mla_accumulator.c", 0),
     ("1188_dtc_split_zero_trip_guard.c", 0),
     ("1189_dtz_guard_other_bound.c", 0),
+    ("1190_dtz_counter_seen_elsewhere.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
