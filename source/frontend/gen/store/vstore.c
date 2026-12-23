@@ -899,6 +899,158 @@ static __attribute__((noinline)) void vstore_cplx_to_cplx(int ft, int copy_under
     }
 }
 
+/* vstore_value_1's word copy to or from a register deref: SIZE bytes from
+ * vtop[0] to vtop[-1], the source popped.  Out of line: its SValues would
+ * otherwise sit in the frame of every nested store (the parser recursion
+ * budget of tests/selfhost/test_parser_stack_frames.py). */
+static __attribute__((noinline)) void vstore_copy_words_deref(int size, int dst_slot_lval)
+{
+  SValue src = vtop[0];
+  SValue dst = vtop[-1];
+  vtop--; /* pop src; vtop = dst (kept as result lvalue) */
+
+  CType word_type;
+  word_type.t = VT_INT;
+  word_type.ref = NULL;
+
+  /* Snapshot the destination pointer in its own vreg so we can compute
+   * dst_ptr + off via ADD for non-zero offsets without disturbing the
+   * caller's view of vtop[-1] (which we keep around as the assignment
+   * result).  At off == 0 we use dst.vr directly.
+   *
+   * The codegen for VT_LVAL register-deref ignores c.i (it's not a
+   * frame offset like VT_LOCAL).  For non-zero offsets we MUST compute
+   * the address explicitly with ADD — both for src and dst when they
+   * are register-deref lvalues. */
+  int src_is_reg_deref = ((src.r & VT_VALMASK) < VT_CONST);
+
+  SValue dst_base;
+  memset(&dst_base, 0, sizeof(dst_base));
+  dst_base.type.t = VT_PTR;
+  dst_base.vr = dst.vr;
+  dst_base.r = 0;
+
+  SValue src_base;
+  memset(&src_base, 0, sizeof(src_base));
+  src_base.type.t = VT_PTR;
+  src_base.vr = src.vr;
+  src_base.r = 0;
+
+  /* Emit all LOADs first, then all STOREs.  An interleaved LOAD/STORE
+   * pattern lets a subsequent STORE through *dst_base act as an alias
+   * barrier and stop store-forwarding from reaching the second LOAD
+   * from the source (e.g. parameter spill slot).  Front-loading the
+   * LOADs lets each load see the param/spill stores cleanly. */
+  int n_words = size / 4;
+  int tmp_vregs[32 / 4];
+  for (int i = 0; i < n_words; ++i)
+  {
+    int off = i * 4;
+    SValue s, tmp;
+    svalue_init(&s);
+    s.type = word_type;
+    s.volatile_access = src.volatile_access;
+
+    if (src_is_reg_deref && off != 0)
+    {
+      /* Compute src_base + off via ADD; LOAD through the new vreg.
+       * c.i on a register-deref lvalue is not honored by the codegen. */
+      SValue off_imm;
+      svalue_init(&off_imm);
+      off_imm.type.t = VT_INT;
+      off_imm.r = VT_CONST;
+      off_imm.vr = -1;
+      off_imm.c.i = off;
+
+      SValue src_ptr;
+      svalue_init(&src_ptr);
+      src_ptr.type.t = VT_PTR;
+      src_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+      src_ptr.r = 0;
+
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &src_base, &off_imm, &src_ptr);
+
+      s.r = VT_LVAL;
+      s.vr = src_ptr.vr;
+      s.underaligned = src.underaligned;
+    }
+    else
+    {
+      s.r = src.r;
+      s.vr = src.vr;
+      s.sym = src.sym;
+      s.c.i = src.c.i + off;
+      s.underaligned = src.underaligned || ((src.c.i + off) & 3);
+    }
+
+    svalue_init(&tmp);
+    tmp.type = word_type;
+    tmp.r = 0;
+    tmp.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, &s, NULL, &tmp);
+    tmp_vregs[i] = tmp.vr;
+  }
+
+  for (int i = 0; i < n_words; ++i)
+  {
+    int off = i * 4;
+    SValue tmp;
+    svalue_init(&tmp);
+    tmp.type = word_type;
+    tmp.r = 0;
+    tmp.vr = tmp_vregs[i];
+
+    SValue store_dst;
+    svalue_init(&store_dst);
+    store_dst.type = word_type;
+    store_dst.volatile_access = dst.volatile_access;
+
+    if (dst_slot_lval)
+    {
+      /* Frame slot / global: the offset rides in c.i, exactly as the
+       * LOCAL/GLOBAL word-copy path above emits it.  No address
+       * arithmetic, and the slot stays visible to store-load
+       * forwarding and DSE. */
+      store_dst.r = dst.r;
+      store_dst.vr = dst.vr;
+      store_dst.sym = dst.sym;
+      store_dst.c.i = dst.c.i + off;
+      store_dst.underaligned = dst.underaligned || ((dst.c.i + off) & 3);
+    }
+    else
+    {
+      SValue dst_ptr;
+      if (off == 0)
+      {
+        dst_ptr = dst_base;
+      }
+      else
+      {
+        SValue off_imm;
+        svalue_init(&off_imm);
+        off_imm.type.t = VT_INT;
+        off_imm.r = VT_CONST;
+        off_imm.vr = -1;
+        off_imm.c.i = off;
+
+        svalue_init(&dst_ptr);
+        dst_ptr.type.t = VT_PTR;
+        dst_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+        dst_ptr.r = 0;
+
+        tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &dst_base, &off_imm, &dst_ptr);
+      }
+
+      store_dst.r = VT_LVAL;
+      store_dst.vr = dst_ptr.vr;
+      store_dst.underaligned = dst.underaligned;
+    }
+
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp, NULL, &store_dst);
+  }
+}
+
 static __attribute__((noinline)) void vstore_value_1(void);
 
 static void vstore_value(void)
@@ -1324,150 +1476,7 @@ static __attribute__((noinline)) void vstore_value_1(void)
            src_reg_deref_lval)) ||
          slot_from_deref))
     {
-      SValue src = vtop[0];
-      SValue dst = vtop[-1];
-      vtop--; /* pop src; vtop = dst (kept as result lvalue) */
-
-      CType word_type;
-      word_type.t = VT_INT;
-      word_type.ref = NULL;
-
-      /* Snapshot the destination pointer in its own vreg so we can compute
-       * dst_ptr + off via ADD for non-zero offsets without disturbing the
-       * caller's view of vtop[-1] (which we keep around as the assignment
-       * result).  At off == 0 we use dst.vr directly.
-       *
-       * The codegen for VT_LVAL register-deref ignores c.i (it's not a
-       * frame offset like VT_LOCAL).  For non-zero offsets we MUST compute
-       * the address explicitly with ADD — both for src and dst when they
-       * are register-deref lvalues. */
-      int src_is_reg_deref = ((src.r & VT_VALMASK) < VT_CONST);
-
-      SValue dst_base;
-      memset(&dst_base, 0, sizeof(dst_base));
-      dst_base.type.t = VT_PTR;
-      dst_base.vr = dst.vr;
-      dst_base.r = 0;
-
-      SValue src_base;
-      memset(&src_base, 0, sizeof(src_base));
-      src_base.type.t = VT_PTR;
-      src_base.vr = src.vr;
-      src_base.r = 0;
-
-      /* Emit all LOADs first, then all STOREs.  An interleaved LOAD/STORE
-       * pattern lets a subsequent STORE through *dst_base act as an alias
-       * barrier and stop store-forwarding from reaching the second LOAD
-       * from the source (e.g. parameter spill slot).  Front-loading the
-       * LOADs lets each load see the param/spill stores cleanly. */
-      int n_words = size / 4;
-      int tmp_vregs[32 / 4];
-      for (int i = 0; i < n_words; ++i)
-      {
-        int off = i * 4;
-        SValue s, tmp;
-        svalue_init(&s);
-        s.type = word_type;
-        s.volatile_access = src.volatile_access;
-
-        if (src_is_reg_deref && off != 0)
-        {
-          /* Compute src_base + off via ADD; LOAD through the new vreg.
-           * c.i on a register-deref lvalue is not honored by the codegen. */
-          SValue off_imm;
-          svalue_init(&off_imm);
-          off_imm.type.t = VT_INT;
-          off_imm.r = VT_CONST;
-          off_imm.vr = -1;
-          off_imm.c.i = off;
-
-          SValue src_ptr;
-          svalue_init(&src_ptr);
-          src_ptr.type.t = VT_PTR;
-          src_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-          src_ptr.r = 0;
-
-          tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &src_base, &off_imm, &src_ptr);
-
-          s.r = VT_LVAL;
-          s.vr = src_ptr.vr;
-          s.underaligned = src.underaligned;
-        }
-        else
-        {
-          s.r = src.r;
-          s.vr = src.vr;
-          s.sym = src.sym;
-          s.c.i = src.c.i + off;
-          s.underaligned = src.underaligned || ((src.c.i + off) & 3);
-        }
-
-        svalue_init(&tmp);
-        tmp.type = word_type;
-        tmp.r = 0;
-        tmp.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-
-        tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, &s, NULL, &tmp);
-        tmp_vregs[i] = tmp.vr;
-      }
-
-      for (int i = 0; i < n_words; ++i)
-      {
-        int off = i * 4;
-        SValue tmp;
-        svalue_init(&tmp);
-        tmp.type = word_type;
-        tmp.r = 0;
-        tmp.vr = tmp_vregs[i];
-
-        SValue store_dst;
-        svalue_init(&store_dst);
-        store_dst.type = word_type;
-        store_dst.volatile_access = dst.volatile_access;
-
-        if (dst_slot_lval)
-        {
-          /* Frame slot / global: the offset rides in c.i, exactly as the
-           * LOCAL/GLOBAL word-copy path above emits it.  No address
-           * arithmetic, and the slot stays visible to store-load
-           * forwarding and DSE. */
-          store_dst.r = dst.r;
-          store_dst.vr = dst.vr;
-          store_dst.sym = dst.sym;
-          store_dst.c.i = dst.c.i + off;
-          store_dst.underaligned = dst.underaligned || ((dst.c.i + off) & 3);
-        }
-        else
-        {
-          SValue dst_ptr;
-          if (off == 0)
-          {
-            dst_ptr = dst_base;
-          }
-          else
-          {
-            SValue off_imm;
-            svalue_init(&off_imm);
-            off_imm.type.t = VT_INT;
-            off_imm.r = VT_CONST;
-            off_imm.vr = -1;
-            off_imm.c.i = off;
-
-            svalue_init(&dst_ptr);
-            dst_ptr.type.t = VT_PTR;
-            dst_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-            dst_ptr.r = 0;
-
-            tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &dst_base, &off_imm, &dst_ptr);
-          }
-
-          store_dst.r = VT_LVAL;
-          store_dst.vr = dst_ptr.vr;
-          store_dst.underaligned = dst.underaligned;
-        }
-
-        tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp, NULL, &store_dst);
-      }
+      vstore_copy_words_deref(size, dst_slot_lval);
 
       vtop->type = saved_struct_type;
       goto vstore_done;
