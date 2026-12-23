@@ -3325,12 +3325,10 @@ static inline uint16_t tcc_float_to_half_bits(float f)
     rem = fm & 0x1fffu;
     half = 0x1000u;
     if (rem > half || (rem == half && (kept & 1)))
-    {
       kept++;
-      if (kept == 0x400u)
-        return sign | 0x7c00u; /* the carry overflows to infinity */
-    }
-    return sign | (uint16_t)(e << 10) | (uint16_t)kept;
+    /* added, not or-ed: a carry (kept == 0x400) bumps the exponent, and from the
+       largest one makes 0x7c00, the infinity */
+    return sign | (uint16_t)((e << 10) + kept);
   }
 
   if (e < -10)
@@ -3381,12 +3379,8 @@ static inline uint16_t tcc_double_to_half_bits(double d)
     rem = fm & ((1ull << 42) - 1);
     half = 1ull << 41;
     if (rem > half || (rem == half && (kept & 1)))
-    {
       kept++;
-      if (kept == 0x400u)
-        return sign | 0x7c00u;
-    }
-    return sign | (uint16_t)(e << 10) | (uint16_t)kept;
+    return sign | (uint16_t)((e << 10) + kept);
   }
 
   if (e < -10)

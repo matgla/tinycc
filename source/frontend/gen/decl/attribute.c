@@ -686,6 +686,17 @@ static int parse_attribute_one(AttributeDef *ad, int t)
   int n, a;
   char *astr;
 
+  /* `name()`: an empty argument list is the attribute written without one, as
+     in gcc and clang (`noinline()`, `nonnull()` meaning every pointer) */
+  if (tok == '(')
+  {
+    next();
+    if (tok == ')')
+      next();
+    else
+      unget_tok('(');
+  }
+
   switch (t)
   {
   case TOK_CLEANUP1:

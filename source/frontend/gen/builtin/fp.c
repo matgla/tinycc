@@ -272,13 +272,21 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
   }
 }
 
-/* isnan / isinf (any suffix) take a floating argument: an integer one is
- * converted to double first, as a call's argument conversion would -- left as
- * it is, its bit pattern was read as a double (-1LL "was" a NaN). */
+/* isnan / isinf / signbit (any suffix) take a floating argument: an integer or a
+ * _Float16 / __bf16 one is converted first, as a call's argument conversion would
+ * -- left as it is, its bit pattern was read as a double (-1LL "was" a NaN, a
+ * half's 16-bit image was never a float). */
+static int fp_is_nonnative_real(const SValue *sv)
+{
+  const int bt = sv->type.t & VT_BTYPE;
+  return !(sv->type.t & VT_COMPLEX) &&
+         (bt == VT_BYTE || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG || bt == VT_BOOL || bt == VT_HALF ||
+          bt == VT_BF16);
+}
+
 static void fp_classify_int_operand(void)
 {
-  const int bt = vtop->type.t & VT_BTYPE;
-  if (!(vtop->type.t & VT_COMPLEX) && (bt == VT_BYTE || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG || bt == VT_BOOL))
+  if (fp_is_nonnative_real(vtop))
   {
     CType dt = {0};
     dt.t = VT_DOUBLE;
@@ -345,6 +353,7 @@ void __attribute__((noinline)) unary_builtin_fp(void)
        * IEEE 754 representation via type-punning through a stack temp.
        * A simple "x < 0.0" comparison would fail for -0.0 because
        * IEEE 754 says -0.0 == +0.0 numerically. */
+      fp_classify_int_operand();
       int arg_bt = vtop->type.t & VT_BTYPE;
       int fp_size, fp_align, high_word_offset;
 
@@ -1018,6 +1027,25 @@ void __attribute__((noinline)) unary_builtin_fp(void)
        * Both __aeabi_dcmpun and __aeabi_dcmpeq return plain int 0/1,
        * so we OR them and invert, avoiding VT_CMP materialization
        * issues that arise from gen_op on floats. */
+
+      /* an integer or half operand goes to the common real type first (C 7.12.14):
+         double beside a double, float beside a float or half, else double */
+      {
+        const int bx = vtop[-1].type.t & VT_BTYPE, by = vtop[0].type.t & VT_BTYPE;
+        const int has_d = bx == VT_DOUBLE || bx == VT_LDOUBLE || by == VT_DOUBLE || by == VT_LDOUBLE;
+        const int has_f = bx == VT_FLOAT || by == VT_FLOAT || bx == VT_HALF || by == VT_HALF || bx == VT_BF16 ||
+                          by == VT_BF16;
+        CType ct = {0};
+        ct.t = has_d || !has_f ? VT_DOUBLE : VT_FLOAT;
+        if (fp_is_nonnative_real(&vtop[-1]))
+        {
+          vswap();
+          gen_cast(&ct);
+          vswap();
+        }
+        if (fp_is_nonnative_real(&vtop[0]))
+          gen_cast(&ct);
+      }
 
       int is_double = ((vtop[-1].type.t & VT_BTYPE) == VT_DOUBLE) || ((vtop[-1].type.t & VT_BTYPE) == VT_LDOUBLE) ||
                       ((vtop[0].type.t & VT_BTYPE) == VT_DOUBLE) || ((vtop[0].type.t & VT_BTYPE) == VT_LDOUBLE);
