@@ -234,6 +234,22 @@ typedef struct DlsLive
   int n, cap;
 } DlsLive;
 
+static void dls_live_add(DlsLive *l, int off, int width, int pos);
+
+/* The bytes an address derived from `slot` may reach: the whole object around
+ * it, since `&a[3] - k` points below the slot the address was taken from.  Both
+ * ends are open when the frame records no object there. */
+static void dls_slot_object(TCCIRState *ir, int slot, int *lo, int *hi)
+{
+  if (!tcc_ir_frame_addr_extent(ir, slot, lo, hi))
+  {
+    *lo = -(1 << 28);
+    *hi = 1 << 28;
+  }
+  else if (*hi == INT_MAX)
+    *hi = 1 << 28;
+}
+
 static void dls_live_add(DlsLive *l, int off, int width, int pos)
 {
   if (l->n >= l->cap)
@@ -939,10 +955,8 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
         else if (slot != VR_SLOT_AMBIG)
         {
           int lo, hi;
-          if (tcc_ir_frame_addr_extent(ir, slot, &lo, &hi))
-            dls_live_add(&lv, lo, hi == INT_MAX ? 1 << 28 : hi - lo, i);
-          else
-            dls_live_add(&lv, slot, 1 << 28, i);
+          dls_slot_object(ir, slot, &lo, &hi);
+          dls_live_add(&lv, lo, hi - lo, i);
         }
         else
           dls_live_add(&lv, -(1 << 28), 1 << 29, i);
@@ -985,7 +999,10 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
         if (slot == VR_SLOT_AMBIG)
           dls_live_add(&lv, -(1 << 28), 1 << 29, call);
         else
-          dls_live_add(&lv, slot, 1 << 28, call);
+        {
+          dls_slot_object(ir, slot, &lo, &hi);
+          dls_live_add(&lv, lo, hi - lo, call);
+        }
         continue;
       }
       if (tcc_ir_frame_addr_extent(ir, foff, &lo, &hi))
@@ -1129,22 +1146,25 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
     int tidx = dls_tame_find(&ts, slot);
     if (tidx < 0 || !ts.ok[tidx])
       continue;
-    int slot_end = ts.end[tidx];
+    /* The index may be negative or reach past the next slot's address: the
+     * whole object counts. */
+    int lo, hi;
+    dls_slot_object(ir, slot, &lo, &hi);
     /* No non-tame deref through a different slot may reach into S's bytes. */
-    if (dls_nontame_overlaps(&ts, has_unknown_deref, slot, slot_end - slot))
+    if (dls_nontame_overlaps(&ts, has_unknown_deref, lo, hi - lo))
       continue;
-    /* Whole-slot liveness: any later read in [slot, slot_end)? */
+    /* Whole-object liveness: any later read in [lo, hi)? */
     int alive = 0;
     for (int k = 0; k < lv.n; k++)
       if ((dls_has_backedge || lv.r[k].pos > i) &&
-          lv.r[k].off < slot_end && lv.r[k].off + lv.r[k].width > slot)
+          lv.r[k].off < hi && lv.r[k].off + lv.r[k].width > lo)
       {
         alive = 1;
         break;
       }
     if (alive)
       continue;
-    LOG_IR_GEN("DEAD LOCAL SLOT: nop STORE_INDEXED via vreg at i=%d (slot=%d end=%d)", i, slot, slot_end);
+    LOG_IR_GEN("DEAD LOCAL SLOT: nop STORE_INDEXED via vreg at i=%d (slot=%d lo=%d hi=%d)", i, slot, lo, hi);
     q->op = TCCIR_OP_NOP;
     changes++;
   }
@@ -1267,10 +1287,14 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
       int tidx = dls_tame_find(&ts, slot);
       if (tidx < 0 || !ts.ok[tidx])
         continue;
-      /* Whole-slot check: any live range whose end exceeds slot, read after this call?  (Wide reads may start below slot and extend across it.) */
+      /* The call writes upward from PARAM0: from its offset when that is
+       * constant, else from anywhere in the object (`&a[3] - k`). */
+      int lo, hi;
+      if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || !dls_vreg_frame_off(ir, dls_tdefs, vr, i, &lo))
+        dls_slot_object(ir, slot, &lo, &hi);
       int alive = 0;
       for (int k = 0; k < lv.n; k++)
-        if ((dls_has_backedge || lv.r[k].pos > i) && lv.r[k].off + lv.r[k].width > slot)
+        if ((dls_has_backedge || lv.r[k].pos > i) && lv.r[k].off + lv.r[k].width > lo)
         {
           alive = 1;
           break;

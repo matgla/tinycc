@@ -813,7 +813,68 @@ typedef struct KBState
   int current_gen;
   int stack_addr_escaped;
   int stack_dirty_since_split;
+  /* by vreg position: may hold a frame address, anywhere in the function */
+  uint8_t *frame_tmp, *frame_var;
 } KBState;
+
+/* OP read as a value (not through it) may be a frame address */
+static int kb_may_be_frame(const KBState *st, IROperand op)
+{
+  int32_t vr;
+  int type, pos;
+  if (kb_is_direct_stackoff(op, 0))
+    return 1;
+  if (irop_is_none(op) || (vr = irop_get_vreg(op)) < 0)
+    return 0;
+  type = TCCIR_DECODE_VREG_TYPE(vr), pos = TCCIR_DECODE_VREG_POSITION(vr);
+  if (type == TCCIR_VREG_TYPE_TEMP)
+    return !op.is_lval && pos <= st->max_tmp_pos && st->frame_tmp[pos];
+  return type == TCCIR_VREG_TYPE_VAR && pos <= st->max_var_pos && st->frame_var[pos];
+}
+
+/* The vregs a frame address reaches, whatever the order: derivations through
+   copies and arithmetic.  Returns whether one leaves this function's sight
+   anywhere (stored, passed, taken by an asm or a nested function). */
+static int kb_frame_addresses(KBState *st, TCCIRState *ir)
+{
+  const int n = ir->next_instruction_index;
+  int escapes = 0;
+  for (int changed = 1; changed;)
+  {
+    changed = 0;
+    for (int i = 0; i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      const int op = q->op;
+      if (op != TCCIR_OP_ASSIGN && op != TCCIR_OP_LEA && op != TCCIR_OP_LOAD && op != TCCIR_OP_STORE &&
+          op != TCCIR_OP_ADD && op != TCCIR_OP_SUB && op != TCCIR_OP_AND && op != TCCIR_OP_OR &&
+          op != TCCIR_OP_SELECT)
+        continue;
+      IROperand dest = tcc_ir_op_get_dest(ir, q);
+      if (!irop_dest_defines_vreg(dest))
+        continue;
+      if (!kb_may_be_frame(st, tcc_ir_op_get_src1(ir, q)) &&
+          !(irop_config[op].has_src2 && kb_may_be_frame(st, tcc_ir_op_get_src2(ir, q))))
+        continue;
+      const int32_t vr = irop_get_vreg(dest);
+      const int type = TCCIR_DECODE_VREG_TYPE(vr), pos = TCCIR_DECODE_VREG_POSITION(vr);
+      uint8_t *set = type == TCCIR_VREG_TYPE_TEMP && pos <= st->max_tmp_pos ? &st->frame_tmp[pos]
+                     : type == TCCIR_VREG_TYPE_VAR && pos <= st->max_var_pos ? &st->frame_var[pos]
+                                                                             : NULL;
+      if (set && !*set)
+        *set = 1, changed = 1;
+    }
+  }
+  for (int i = 0; i < n && !escapes; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_SET_CHAIN || q->op == TCCIR_OP_INLINE_ASM)
+      escapes = 1;
+    else if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_FUNCPARAMVAL)
+      escapes = kb_may_be_frame(st, tcc_ir_op_get_src1(ir, q));
+  }
+  return escapes;
+}
 
 static void *kb_begin(IROptCtx *ctx)
 {
@@ -844,7 +905,8 @@ static void *kb_begin(IROptCtx *ctx)
   }
   st->max_tmp_pos = max_tmp_pos;
   st->max_var_pos = max_var_pos;
-  if (max_tmp_pos == 0)
+  /* a label only `goto *p` reaches starts no block here */
+  if (max_tmp_pos == 0 || (ir_opt_fn_features(ir) & IR_FN_IJUMP))
     return st;
 
   st->active = 1;
@@ -868,6 +930,12 @@ static void *kb_begin(IROptCtx *ctx)
       if (target <= i && target < n)
         st->backedge_target[target] = 1;
   }
+
+  st->frame_tmp = tcc_mallocz(max_tmp_pos + 1);
+  st->frame_var = tcc_mallocz(max_var_pos + 1);
+  /* in a loop a call above the escape also runs after it */
+  if (kb_frame_addresses(st, ir) && memchr(st->backedge_target, 1, n))
+    st->stack_addr_escaped = 1;
   return st;
 }
 
@@ -900,6 +968,8 @@ static void kb_end(IROptCtx *ctx)
   tcc_free(st->var_addr);
   tcc_free(st->block_start_seen);
   tcc_free(st->backedge_target);
+  tcc_free(st->frame_tmp);
+  tcc_free(st->frame_var);
   tcc_free(st);
 }
 
@@ -916,8 +986,10 @@ static void kb_dest_track_var_addr(KBState *st, TCCIRState *ir, int op,
   int vpos = TCCIR_DECODE_VREG_POSITION(dvr);
   if (vpos > st->max_var_pos)
     return;
+  /* not one whose address is taken: a call, a store through a pointer or an
+     asm may change it */
   if ((op == TCCIR_OP_ASSIGN || op == TCCIR_OP_LEA || op == TCCIR_OP_LOAD) &&
-      kb_is_direct_stackoff(s1_raw, 0))
+      kb_is_direct_stackoff(s1_raw, 0) && !tcc_ir_vreg_flag_addrtaken_get(ir, dvr))
   {
     st->var_addr[vpos].gen = st->current_gen;
     st->var_addr[vpos].has_stack_off = 1;
@@ -1640,6 +1712,14 @@ OPT_GEN_FLAT(kb_call, TCCIR_OP_FUNCCALLVAL)
   if (kb_call_exposes_stack_addr(ir, i, st->tmp_kb, st->max_tmp_pos,
                                  st->var_addr, st->max_var_pos, st->current_gen))
     st->stack_addr_escaped = 1;
+  /* or an argument the address reaches by arithmetic the lattice lost */
+  for (int p = 0, argc = TCCIR_DECODE_CALL_ARGC((uint32_t)tcc_ir_op_src2_imm(ir, &ir->compact_instructions[i]));
+       p < argc && !st->stack_addr_escaped; p++)
+  {
+    IROperand arg;
+    if (ir_opt_get_call_param_operand(ir, i, p, &arg) && kb_may_be_frame(st, arg))
+      st->stack_addr_escaped = 1;
+  }
   if (st->stack_addr_escaped)
   {
     stack_kb_invalidate_all(st->stack_slots, st->n_stack_slots);
