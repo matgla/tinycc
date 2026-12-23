@@ -272,6 +272,20 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
   }
 }
 
+/* isnan / isinf (any suffix) take a floating argument: an integer one is
+ * converted to double first, as a call's argument conversion would -- left as
+ * it is, its bit pattern was read as a double (-1LL "was" a NaN). */
+static void fp_classify_int_operand(void)
+{
+  const int bt = vtop->type.t & VT_BTYPE;
+  if (!(vtop->type.t & VT_COMPLEX) && (bt == VT_BYTE || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG || bt == VT_BOOL))
+  {
+    CType dt = {0};
+    dt.t = VT_DOUBLE;
+    gen_cast(&dt);
+  }
+}
+
 /* Extracted from unary() to reduce stack frame size. */
 void __attribute__((noinline)) unary_builtin_fp(void)
 {
@@ -416,6 +430,7 @@ void __attribute__((noinline)) unary_builtin_fp(void)
 
     /* See an inlined parameter that was bound to a constant arg through. */
     inline_subst_const_arg(vtop);
+    fp_classify_int_operand();
 
     /* Check if argument is a compile-time constant floating point value */
     int bt = vtop->type.t & VT_BTYPE;
@@ -606,6 +621,7 @@ void __attribute__((noinline)) unary_builtin_fp(void)
 
     /* See an inlined parameter that was bound to a constant arg through. */
     inline_subst_const_arg(vtop);
+    fp_classify_int_operand();
 
     /* Check if argument is a compile-time constant */
     int bt = vtop->type.t & VT_BTYPE;
