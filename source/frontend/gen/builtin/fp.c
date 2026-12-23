@@ -968,7 +968,25 @@ void __attribute__((noinline)) unary_builtin_fp(void)
       break; /* special: x < y || x > y */
     }
 
-    if (cmp_op != 0)
+    /* Two constants fold, as in isunordered: no libcall may be emitted for them (there is no function to emit it
+     * in at file scope: a static initializer crashed the compiler) */
+    inline_subst_const_arg(&vtop[-1]);
+    inline_subst_const_arg(&vtop[0]);
+    const int lg_bt_x = vtop[-1].type.t & VT_BTYPE, lg_bt_y = vtop[0].type.t & VT_BTYPE;
+    if (cmp_op == 0 && (vtop[-1].r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop[-1].r & VT_SYM) &&
+        (vtop[0].r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop[0].r & VT_SYM) &&
+        (lg_bt_x == VT_FLOAT || lg_bt_x == VT_DOUBLE || lg_bt_x == VT_LDOUBLE) &&
+        (lg_bt_y == VT_FLOAT || lg_bt_y == VT_DOUBLE || lg_bt_y == VT_LDOUBLE))
+    {
+      const long double lx = lg_bt_x == VT_FLOAT ? (long double)vtop[-1].c.f
+                             : lg_bt_x == VT_DOUBLE ? (long double)vtop[-1].c.d : vtop[-1].c.ld;
+      const long double ly = lg_bt_y == VT_FLOAT ? (long double)vtop[0].c.f
+                             : lg_bt_y == VT_DOUBLE ? (long double)vtop[0].c.d : vtop[0].c.ld;
+      const int result = (lx < ly) || (lx > ly);
+      vtop -= 2;
+      vpushi(result);
+    }
+    else if (cmp_op != 0)
     {
       /* Simple case: x op y (returns 0 if unordered per IEEE soft-float) */
       gen_op(cmp_op);

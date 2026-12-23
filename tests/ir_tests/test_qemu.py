@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # __builtin_islessgreater of constants crashed at file scope.
+    ("bug_islessgreater_constant_fold.c", 0),
     # _Complex long arithmetic lost the long.
     ("bug_complex_long_arith_type.c", 0),
     # va_arg of a packed struct used the natural alignment, not the caller's.

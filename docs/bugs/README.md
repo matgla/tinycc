@@ -439,7 +439,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A `\arg` at the start of a `.macro` body line is not substituted](asm-macro-arg-at-line-start-not-substituted.md) (every level)
 - [`.8byte` is unknown in the assembler (`':' expected`)](asm-8byte-directive-unknown.md) (every level)
 - [A `_Float16` operand of signbit / isinf / isnan / islessgreater is tested as its raw 16-bit image](float16-operand-to-fp-classify-builtins-not-converted.md) (every level)
-- [`__builtin_islessgreater` of constants crashes tcc in a file-scope initializer and is refused in a local static](islessgreater-static-initializer-crashes.md) (every level (compiler crash))
 - [`__builtin_isnanl` / `__builtin_isinfl` pass an integer argument to the double helper unconverted](isnanl-isinfl-integer-argument-not-converted.md) (every level)
 - [the overflow builtins have type `int`, not `_Bool`](ovf-result-type-int-not-bool.md) (every level)
 - [`__builtin_*_overflow_p` with a bit-field third argument checks the wrong bits or the wrong width](ovf-p-bitfield-third-argument-wrong-bits.md) (every level)
