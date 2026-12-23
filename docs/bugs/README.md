@@ -381,6 +381,7 @@ Wrong code in correct C unless it says otherwise; see [../ir_checks.md](../ir_ch
 [../plans/formal_checks.md](../plans/formal_checks.md).
 Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 
+- [Out-of-SSA VAR coalescing does not count a PARAM's read at its CALL](out-of-ssa-var-coalescing-misses-deferred-param.md) (suspected, -O1 up)
 - [global_store_dse removes a store read through an alias or asm label](global-store-dse-ignores-alias-symbol.md) (-O1 up)
 - [Flat fusion ADD `#imm` interposers take `*(int *)ADDR` for the offset](flat-fusion-add-imm-takes-dereferenced-constant.md) (unconfirmed, found by reading)
 - [global_init folds a static to its initialiser although a block-scope `extern` of it is written](global-init-ignores-write-through-block-extern.md) (-O1 up, plain C)

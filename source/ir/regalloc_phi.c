@@ -2508,6 +2508,10 @@ static void ssa_deconstruct_coalesce_copies(TCCIRState *ir)
         }
         if (ssa_dc_instr_refs_vreg(ir, qk, dest_vr))
           dest_touched = 1;
+        /* a PARAM ahead of the definition is read at its call, inside the range */
+        if ((qk->op == TCCIR_OP_FUNCCALLVAL || qk->op == TCCIR_OP_FUNCCALLVOID) &&
+            ra_call_deferred_param_conflict(ir, k, -1, dest_vr, 0))
+          dest_touched = 1;
       }
       if (!same_block)
         continue;
