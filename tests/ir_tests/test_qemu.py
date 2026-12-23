@@ -3066,6 +3066,7 @@ TEST_FILES = [
     ("1177_csf_changed_mask_read_width.c", 0),
     ("1178_csf_demanded_result.c", 0),
     ("1179_csfwd_alias_call_repro.c", 0),
+    ("1180_dead_loop_zero_trip.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
