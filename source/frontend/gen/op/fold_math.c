@@ -464,8 +464,12 @@ int is_const_for_folding(SValue *sv)
 double get_const_double(SValue *sv)
 {
   int bt = sv->type.t & VT_BTYPE;
+  if ((sv->type.t & VT_UNSIGNED) && is_integer_btype(bt))
+    return (double)value64(sv->c.i, sv->type.t);
   switch (bt)
   {
+  case VT_BOOL:
+    return (double)(sv->c.i != 0);
   case VT_FLOAT:
     return (double)sv->c.f;
   case VT_DOUBLE:
@@ -489,8 +493,12 @@ double get_const_double(SValue *sv)
 float get_const_float(SValue *sv)
 {
   int bt = sv->type.t & VT_BTYPE;
+  if ((sv->type.t & VT_UNSIGNED) && is_integer_btype(bt))
+    return (float)value64(sv->c.i, sv->type.t);
   switch (bt)
   {
+  case VT_BOOL:
+    return (float)(sv->c.i != 0);
   case VT_FLOAT:
     return sv->c.f;
   case VT_DOUBLE:

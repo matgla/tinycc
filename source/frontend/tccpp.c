@@ -6317,7 +6317,8 @@ static void parse_number(const char *p)
         ch = pp_skip_digit_sep(&p, ch, 1, 10);
         if (ch < '0' || ch > '9')
           break;
-        exp_val = exp_val * 10 + ch - '0';
+        if (exp_val < 1000000) /* beyond that it is inf or 0 anyway */
+          exp_val = exp_val * 10 + ch - '0';
         ch = *p++;
       }
       exp_val = exp_val * s;

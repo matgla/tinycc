@@ -320,6 +320,16 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
 
     /* See an inlined parameter that was bound to a constant arg through. */
     inline_subst_const_arg(vtop);
+
+    /* The parameter type of the builtin decides the conversion, before any
+     * folding: fabsf takes a float, fabs a double, fabsl a long double. */
+    {
+      CType pt;
+      pt.t = (tok1 == TOK_builtin_fabsf) ? VT_FLOAT : (tok1 == TOK_builtin_fabsl) ? VT_LDOUBLE : VT_DOUBLE;
+      pt.ref = NULL;
+      if ((vtop->type.t & VT_BTYPE) != pt.t)
+        gen_cast(&pt);
+    }
 #if LDOUBLE_SIZE == 16
     if (tok1 == TOK_builtin_fabsl)
     {
@@ -327,22 +337,6 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
       break;
     }
 #endif
-
-    /* The parameter type of the builtin decides the conversion: fabs/fabsl
-     * take a double, fabsf a float.  Converting before anything else means an
-     * integer argument reaches the libm helper as a real double (r0:r1)
-     * instead of an integer in r0 with a leftover high word, and a constant
-     * integer is folded by the branch below. */
-    {
-      int arg_bt0 = vtop->type.t & VT_BTYPE;
-      if (arg_bt0 != VT_FLOAT && arg_bt0 != VT_DOUBLE && arg_bt0 != VT_LDOUBLE)
-      {
-        CType pt;
-        pt.t = (tok1 == TOK_builtin_fabsf) ? VT_FLOAT : VT_DOUBLE;
-        pt.ref = NULL;
-        gen_cast(&pt);
-      }
-    }
 
     /* Check if argument is a compile-time constant */
     int bt = vtop->type.t & VT_BTYPE;
@@ -376,27 +370,11 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
     }
     else
     {
-      /* Runtime: generate call to fabs/fabsf */
-      int arg_bt = vtop->type.t & VT_BTYPE;
-      int is_float = (arg_bt == VT_FLOAT) || (tok1 == TOK_builtin_fabsf);
-
-      if (tok1 == TOK_builtin_fabsf && arg_bt != VT_FLOAT)
-      {
-        CType ft;
-        ft.t = VT_FLOAT;
-        ft.ref = NULL;
-        gen_cast(&ft);
-      }
-      else if (tok1 != TOK_builtin_fabsf && arg_bt == VT_FLOAT)
-      {
-        CType dt;
-        dt.t = VT_DOUBLE;
-        dt.ref = NULL;
-        gen_cast(&dt);
-        is_float = 0;
-      }
-
+      /* Runtime: generate call to fabs/fabsf (long double is double here) */
+      int is_float = tok1 == TOK_builtin_fabsf;
       gen_builtin_libcall(is_float ? TOK___fabsf : TOK___fabs, 1, is_float ? VT_FLOAT : VT_DOUBLE);
+      if (tok1 == TOK_builtin_fabsl)
+        vtop->type.t = VT_LDOUBLE;
     }
     break;
   }
@@ -473,6 +451,14 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
       break;
     }
 #endif
+
+    if (tok1 == TOK_builtin_isfinitef && (vtop->type.t & VT_BTYPE) != VT_FLOAT)
+    {
+      CType ft;
+      ft.t = VT_FLOAT;
+      ft.ref = NULL;
+      gen_cast(&ft);
+    }
 
     int bt = vtop->type.t & VT_BTYPE;
     if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM) &&
@@ -586,24 +572,24 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
     }
     else
     {
-      /* Runtime: call isinf then check sign.
-       * isinf returns non-zero if infinite. We need +1/-1/0.
-       * Implement as: isinf(x) ? (signbit(x) ? -1 : 1) : 0
-       * For simplicity, call isinf and multiply by sign. Actually,
-       * just call isinf() which on newlib returns +1/-1/0 already. */
-      int arg_bt = vtop->type.t & VT_BTYPE;
-      int is_float = (arg_bt == VT_FLOAT);
-
-      if (arg_bt == VT_FLOAT)
-      {
-        CType dt;
-        dt.t = VT_DOUBLE;
-        dt.ref = NULL;
+      /* (x == +inf) - (x == -inf), with x read once. */
+      CType dt;
+      CValue cv;
+      dt.t = VT_DOUBLE;
+      dt.ref = NULL;
+      if ((vtop->type.t & VT_BTYPE) != VT_DOUBLE)
         gen_cast(&dt);
-        is_float = 0;
-      }
-
-      gen_builtin_libcall(is_float ? TOK___isinff : TOK___isinf, 1, VT_INT);
+      gv(RC_FLOAT);
+      vdup();
+      memset(&cv, 0, sizeof(cv));
+      cv.d = HUGE_VAL;
+      vsetc(&dt, VT_CONST, &cv);
+      gen_op(TOK_EQ);
+      vswap();
+      cv.d = -HUGE_VAL;
+      vsetc(&dt, VT_CONST, &cv);
+      gen_op(TOK_EQ);
+      gen_op('-');
     }
     break;
   }

@@ -823,6 +823,8 @@ int __attribute__((noinline)) unary_funcall_opt_string_builtins(int func_tok, co
   {
     nop_or_rollback_call_params(call_id, ir_idx_before_first_param, ir_idx_before_args);
     vpushi(folded_result);
+    if (is_integer_btype(ret_type->t & VT_BTYPE))
+      vtop->type.t = ret_type->t & (VT_BTYPE | VT_UNSIGNED | VT_LONG);
     vtop[-1] = vtop[0];
     --vtop;
     optimized = 1;
