@@ -36,7 +36,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Parameter int (*v)n: the VLA row size is never computed; sizeof *v / vi read an unwritten stack slot](vla-pointer-parameter-row-size-never-computed.md) (every level)
 - [ssa:dup_diamond's VAR rename skips src1 of ops without a destination (PARAM/RETURN read a dead VAR)](dup-diamond-var-rename-misses-src1-of-destless-op.md) (-O1 up (64-bit variant -Os only))
 - [inline_param_copy's matched_var path deletes a conditional copy store inside a loop](inline-param-copy-forwards-conditional-store.md) (-O1 up)
-- [A called-once static function loses its section attribute when its standalone copy is emitted](called-once-loses-section.md) (-O1 up)
 - [cmp_expr_fold: `x + 1` before a loop equals `x + 1` at the loop head although the loop changes x (ir_opt_pure_expr_equal_impl textual def)](cse-eq-vreg-redefined-by-back-edge.md) (-O1 up)
 - [__builtin_fabs(float) folds to a float and __builtin_fabsf(double) to an unrounded double (literals every level; inlined constant args -O1 up)](fabs-keeps-operand-fp-type.md) (-O1 up (inlined parameter); every level (literal))
 - [Constant folding reads unsigned int/long long operands as signed in get_const_double (copysignl(4000000000u,1.0) = 2.94967e+08)](get-const-double-ignores-unsigned.md) (every level)

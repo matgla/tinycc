@@ -1735,6 +1735,8 @@ void gen_deferred_function_bodies(TCCState *s)
     fn->filename = d->filename;
     fn->anchor = d->anchor;
     fn->sym = sym;
+    if (d->section)
+      inline_func_rare(fn)->section = d->section;
     fn->func_str = d->body;
     fn->pack = d->pack;
     d->body = NULL;
