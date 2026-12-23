@@ -2720,6 +2720,8 @@ struct TCCState
   int cached_includes_hash[CACHED_INCLUDES_HASH_SIZE];
   CachedInclude **cached_includes;
   int nb_cached_includes;
+  Sym **macro_pushes; /* #pragma push_macro: the macro definition each push saved, oldest first */
+  int nb_macro_pushes;
 
   /* #pragma pack stack */
   int pack_stack[PACK_STACK_SIZE];

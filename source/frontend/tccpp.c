@@ -4893,14 +4893,20 @@ static int pragma_parse(TCCState *s1)
     {
       while (NULL == (s = define_find(v)))
         define_push(v, 0, NULL, NULL);
-      s->type.ref = s; /* set push boundary */
+      /* one entry per push: two pushes of an unchanged definition are two levels */
+      dynarray_add(&s1->macro_pushes, &s1->nb_macro_pushes, s);
     }
     else
     {
-      for (s = define_stack; s; s = s->prev)
-        if (s->v == v && s->type.ref == s)
+      int i;
+
+      s = NULL;
+      for (i = s1->nb_macro_pushes - 1; i >= 0; i--)
+        if (s1->macro_pushes[i]->v == v)
         {
-          s->type.ref = NULL;
+          s = s1->macro_pushes[i];
+          memmove(&s1->macro_pushes[i], &s1->macro_pushes[i + 1], (s1->nb_macro_pushes - i - 1) * sizeof(Sym *));
+          s1->nb_macro_pushes--;
           break;
         }
     }
@@ -9869,6 +9875,7 @@ ST_FUNC void tccpp_delete(TCCState *s)
   int n;
 
   dynarray_reset(&s->cached_includes, &s->nb_cached_includes);
+  dynarray_reset(&s->macro_pushes, &s->nb_macro_pushes);
 
   /* free tokens */
   n = tok_ident - TOK_IDENT;
