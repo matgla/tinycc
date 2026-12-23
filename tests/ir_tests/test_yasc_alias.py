@@ -173,3 +173,59 @@ export public { alias int dbl(int x) = twice; }
 static int twice(int x) { return 2 * x; }
 """
     assert "names the module's private 'twice'" in _error(_cc(tmp_path, "m", body))
+
+
+@pytest.mark.parametrize("second", [
+    "alias int f(int a, int b) = sub(b, a);",
+    "alias int f(int a, int b) = add(a, b);",
+])
+def test_an_alias_said_again_with_another_meaning_is_refused(tmp_path, second):
+    proc = _cc(tmp_path, "m", "#pragma yasc\nint sub(int a, int b);\nint add(int a, int b);\n"
+                              "alias int f(int a, int b) = sub(a, b);\n" + second + "\n")
+    assert "already names" in _error(proc)
+
+
+def test_an_alias_cannot_take_a_defined_functions_name(tmp_path):
+    proc = _cc(tmp_path, "m", "#pragma yasc\nint f(int a) { return a + 1; }\nint g(int a) { return a + 2; }\n"
+                              "alias int f(int a) = g;\n")
+    assert "is already defined" in _error(proc)
+
+
+def test_the_same_alias_may_be_said_again(tmp_path):
+    proc = _cc(tmp_path, "m", "#pragma yasc\nint g(int a);\nint sub(int a, int b);\n"
+                              "alias int f(int a) = g;\nalias int f(int a) = g;\n"
+                              "alias int r(int a, int b) = sub(b, a);\nalias int r(int a, int b) = sub(b, a);\n"
+                              "int h(void) { return f(1) + r(2, 3); }\n")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_an_alias_keeps_the_targets_nullability(tmp_path):
+    proc = _cc(tmp_path, "m", "module m;\nexport public {\n  struct S { int v; };\n  typedef struct S S;\n"
+                              "  void release(drop S *?owned p);\n  S *?owned(release) find(int k);\n"
+                              "  alias S *owned(release) f2(int k) = find;\n}\n"
+                              "void release(drop S *?owned p) { unsafe_suppress(leak, p); }\n"
+                              "S *?owned(release) find(int k) { unused(k); return nullptr; }\n")
+    assert "? (may be null)" in _error(proc)
+
+
+@pytest.mark.skipif(GCC is None, reason="needs gcc")
+def test_header_macros_are_c(tmp_path):
+    body = """module m;
+export public {
+  long long wide(int x) __asm__("wide_impl");
+  alias long long wide2(int x) = wide;
+  int sub(int x);
+  alias int f(int sub) = sub;
+  alias bool addo(int a, int b, inout int *r) = __builtin_add_overflow;
+}
+long long wide(int x) { return x; }
+int sub(int x) { return x + 1; }
+"""
+    proc, hdr = _header(tmp_path, body)
+    assert proc.returncode == 0, proc.stderr
+    use = tmp_path / "use.c"
+    use.write_text(f'#include "{hdr}"\n'
+                   "long long g(int *r) { return wide2(1) + f(5) + addo(1, 2, r); }\n")
+    gcc = subprocess.run([GCC, "-std=gnu11", "-Werror=implicit-function-declaration", "-c", str(use),
+                          "-o", str(tmp_path / "use.o")], capture_output=True, text=True)
+    assert gcc.returncode == 0, gcc.stderr

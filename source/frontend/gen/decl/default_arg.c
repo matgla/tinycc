@@ -105,6 +105,9 @@ void yasc_default_param(YascDefaults **pd, int idx, CType *pt)
   if (is_src ? (vtop->r & (VT_VALMASK | VT_LVAL)) != (VT_CONST | VT_LVAL) || vtop->c.i
              : (vtop->r & (VT_VALMASK | VT_LVAL | VT_NONCONST)) != VT_CONST)
     tcc_error("a default argument is a constant expression or @src()");
+  /* a static it names stays: no body's tokens say so (inline/emit.c) */
+  if (!is_src && (vtop->r & VT_SYM) && vtop->sym)
+    vtop->sym->a.used = 1;
   *pd = defaults_grow(*pd, idx + 1);
   (*pd)->d[idx].sv = *vtop;
   (*pd)->d[idx].line = line;

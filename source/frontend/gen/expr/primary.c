@@ -1984,6 +1984,17 @@ tok_next:
           break;
         }
     }
+    if (yasc_alias_file_tok)
+    {
+      /* yasc: an alias's target is not a local of the name */
+      if (t == yasc_alias_file_tok)
+      {
+        s = sym_find(t);
+        while (s && s->sym_scope)
+          s = s->prev_tok;
+      }
+      yasc_alias_file_tok = 0;
+    }
     /* yasc: `TAG.method`, a struct's method through its tag (decl/method.c) */
     if (tok == '.' && (!s || IS_ASM_SYM(s) || (s->type.t & VT_TYPEDEF)))
     {

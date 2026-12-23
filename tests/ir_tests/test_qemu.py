@@ -3160,6 +3160,8 @@ TEST_FILES = [
     ("1192_cprop_copy_past_own_slot_store.c", 0),  # ssa:cprop: T = n; n = T + 1; use(T): n's slot store redefines n
     ("1193_struct_arg_through_promoted_pointer.c", 0),  # ssa rename: f(*p) of a promoted p keeps the struct type
     ("1194_ifconv_guarded_deref_operand.c", 0),  # if_convert: `p ? p->n & 1 : 0` must not read p first
+    # docs/bugs third batch (fix/bugfix-100c)
+    ("bug_yasc_alias_uses.c", 0),
     # docs/bugs batch of 100 (fix/bugfix-100)
     ("bug_fabs_converts_const_operand.c", 0),
     ("bug_const_fold_unsigned_to_fp.c", 0),

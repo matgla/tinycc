@@ -1023,6 +1023,10 @@ void yasc_alias_decl(CType *type, AttributeDef *ad, int v, int l, int exported);
 extern int yasc_nb_tok_aliases;
 int yasc_tok_alias_find(int t);
 int yasc_alias_target_of(int name);
+/* the target a token alias just put in tok: looked up at file scope */
+extern int yasc_alias_file_tok;
+/* attr_merge.c: how two declared types' yasc words differ, or NULL */
+const char *yasc_contract_diff(CType *a, CType *b);
 int yasc_word_alias_target(int t);
 void yasc_const_fn_decl(CType *type, int v, int exported, int in_module);
 void yasc_literal_params_check(CType *type);

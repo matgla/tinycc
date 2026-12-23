@@ -1582,13 +1582,19 @@ static int yasc_at_assert_tok(void)
   return tok_alloc_const("@assert");
 }
 
+int yasc_alias_file_tok;
+static void yasc_tok_alias_resolve(int i);
+
 static void yasc_tok_alias_add(int v, int target, int nparams, const unsigned char *map, const int *cast)
 {
   int i;
   for (i = 0; i < yasc_nb_tok_aliases; i++)
     if (yasc_tok_alias_name[i] == v)
     {
-      if (yasc_tok_alias_target[i] != target)
+      if (yasc_tok_alias_target[i] != target ||
+          (!yasc_tok_alias_cfn[i] &&
+           (!yasc_tok_alias_map[i] != !map ||
+            (map && (yasc_tok_alias_nparams[i] != nparams || memcmp(yasc_tok_alias_map[i], map, map[0] + 1))))))
         tcc_error("alias '%s' already names '%s'", get_tok_str(v, NULL),
                   get_tok_str(yasc_tok_alias_target[i], NULL));
       return;
@@ -1663,12 +1669,65 @@ int yasc_tok_alias_find(int t)
   return -1;
 }
 
+/* Blanks the comments of SRC in place and returns a copy of it with the
+   string and character literals' contents blanked too.  A window that starts
+   inside a block comment ends it before any other opens. */
+static char *yasc_blank_comments(char *src)
+{
+  char *p = src, *mask;
+  const char *first_end = strstr(src, "*/"), *first_open = strstr(src, "/*");
+  if (first_end && (!first_open || first_end < first_open))
+    for (; p < first_end + 2; p++)
+      if (*p != '\n')
+        *p = ' ';
+  while (*p)
+  {
+    if (p[0] == '/' && p[1] == '*')
+    {
+      char *e = strstr(p + 2, "*/");
+      e = e ? e + 2 : p + strlen(p);
+      for (; p < e; p++)
+        if (*p != '\n')
+          *p = ' ';
+    }
+    else if (p[0] == '/' && p[1] == '/')
+      while (*p && *p != '\n')
+        *p++ = ' ';
+    else if (*p == '"' || *p == '\'')
+    {
+      const char q = *p++;
+      while (*p && *p != q && *p != '\n')
+        p += *p == '\\' && p[1] ? 2 : 1;
+      if (*p == q)
+        p++;
+    }
+    else
+      p++;
+  }
+  mask = tcc_strdup(src);
+  for (p = mask; *p; p++)
+    if (*p == '"' || *p == '\'')
+    {
+      const char q = *p++;
+      while (*p && *p != q && *p != '\n')
+      {
+        if (*p == '\\' && p[1])
+          *p++ = ' ';
+        *p++ = ' ';
+      }
+      if (!*p)
+        break;
+    }
+  return mask;
+}
+
 /* The source text of `alias NAME... = TARGET;` near LINE: LEFT is NAME and
    its parameter list as written, RIGHT the target (blanks joined, comments
    left out).  0 when it cannot be read. */
 static int yasc_alias_source(const char *name, int line, CString *left, CString *right)
 {
   CString src;
+  char *mask = NULL;
   const char *p, *q, *start = NULL;
   const size_t nl = strlen(name);
   int depth = 0, ok = 0;
@@ -1677,15 +1736,16 @@ static int yasc_alias_source(const char *name, int line, CString *left, CString 
   if (!yasc_source_lines(base, 24, &src))
     goto done;
   cstr_ccat(&src, 0);
+  mask = yasc_blank_comments(src.data);
   /* the last `alias NAME` that starts on LINE or above it: another arm of a
      `constexpr if` may have one of the same name */
-  for (p = src.data; (p = strstr(p, "alias")); p += 5)
+  for (p = mask; (p = strstr(p, "alias")); p += 5)
   {
     int at = base;
     const char *c;
-    if ((p > src.data && (isid(p[-1]) || isnum(p[-1]))) || isid(p[5]) || isnum(p[5]))
+    if ((p > mask && (isid(p[-1]) || isnum(p[-1]))) || isid(p[5]) || isnum(p[5]))
       continue;
-    for (c = src.data; c < p; c++)
+    for (c = mask; c < p; c++)
       at += *c == '\n';
     if (at > line)
       break;
@@ -1696,6 +1756,8 @@ static int yasc_alias_source(const char *name, int line, CString *left, CString 
   }
   if (!start)
     goto done;
+  /* the text itself, comments blanked (strings kept) */
+  start = src.data + (start - mask);
   for (p = start; *p && !(depth == 0 && *p == '='); p++)
   {
     if (*p == '(')
@@ -1713,17 +1775,11 @@ static int yasc_alias_source(const char *name, int line, CString *left, CString 
     ;
   for (depth = 0; *p && !(depth == 0 && *p == ';'); p++)
   {
-    if (p[0] == '/' && p[1] == '*')
-    {
-      const char *e = strstr(p + 2, "*/");
-      if (!e)
-        goto done;
-      p = e + 1;
-      continue;
-    }
-    if (*p == '(')
+    /* a bracket inside a string is not one */
+    const char m = mask[p - src.data];
+    if (m == '(')
       depth++;
-    else if (*p == ')')
+    else if (m == ')')
       depth--;
     if (*p == '\n' || *p == '\t' || *p == ' ')
     {
@@ -1741,6 +1797,7 @@ static int yasc_alias_source(const char *name, int line, CString *left, CString 
   cstr_ccat(right, 0);
   ok = *p == ';';
 done:
+  tcc_free(mask);
   cstr_free(&src);
   return ok;
 }
@@ -2556,6 +2613,21 @@ void yasc_const_fn_decl(CType *type, int v, int exported, int in_module)
   next();
 }
 
+/* tok is the target of the token alias I: another token alias declared
+   before it is read as it says; any other name is the file-scope one it was
+   at the declaration, whatever is in scope here (primary.c) */
+static void yasc_tok_alias_resolve(int i)
+{
+  int j;
+  for (j = 0; j < i; j++)
+    if (yasc_tok_alias_name[j] == tok)
+    {
+      yasc_tok_alias_use(j);
+      return;
+    }
+  yasc_alias_file_tok = tok;
+}
+
 /* unary(): tok is the alias of entry I.  It becomes its target; a call of an
    alias with an argument list becomes the target's call, the arguments read
    and put where the list says, each in parentheses (each once: the call
@@ -2577,6 +2649,7 @@ void yasc_tok_alias_use(int i)
   if (!map && !yasc_tok_alias_cfn[i])
   {
     tok = yasc_tok_alias_target[i];
+    yasc_tok_alias_resolve(i);
     return;
   }
   next();
@@ -2590,10 +2663,15 @@ void yasc_tok_alias_use(int i)
     if (na == YASC_BORROWS_MAX_PARAMS)
       tcc_error("too many arguments to alias '%s'", get_tok_str(name, NULL));
     args[na] = tok_str_alloc();
-    for (level = 0; !(level == 0 && (tok == ',' || tok == ')'));)
+    int conds = 0; /* `?` still waiting for its `:`: a comma belongs to it */
+    for (level = 0; !(level == 0 && (tok == ')' || (tok == ',' && !conds)));)
     {
       if (tok == TOK_EOF)
         tcc_error("unexpected end of file in a call of alias '%s'", get_tok_str(name, NULL));
+      if (level == 0 && tok == '?')
+        conds++;
+      else if (level == 0 && tok == ':' && conds)
+        conds--;
       if (tok == '(' || tok == '[' || tok == '{')
         level++;
       else if (tok == ')' || tok == ']' || tok == '}')
@@ -2654,6 +2732,7 @@ void yasc_tok_alias_use(int i)
     tok_str_free(args[j]);
   begin_macro(out, 1);
   next();
+  yasc_tok_alias_resolve(i);
 }
 
 /* tccpp.c expr_preprocess: tok in a yasc `#if` names no macro.  A constexpr
@@ -2704,6 +2783,7 @@ static void yasc_tok_alias_reset(void)
   yasc_tok_alias_name = yasc_tok_alias_target = yasc_tok_alias_nparams = NULL;
   yasc_tok_alias_map = NULL;
   yasc_nb_tok_aliases = 0;
+  yasc_alias_file_tok = 0;
   tcc_free(yasc_alias_cdef);
   yasc_alias_cdef = NULL;
   yasc_alias_no_cdef = yasc_alias_piece_drop = 0;
@@ -2740,6 +2820,34 @@ static void yasc_alias_assert(CType *type, int v, int exported)
               "#endif\n"
               "#endif\n",
               name, name, name);
+}
+
+/* An alias says of its pointers what its target does, as a redeclaration's
+   must: ALIAS's parameters go where MAP says (NULL: in order) */
+static void yasc_alias_contract(CType *alias, CType *target_type, int target, int v, const unsigned char *map)
+{
+  Sym *pa, *tp = sym_first(target_type->ref);
+  const char *w = yasc_contract_diff(&alias->ref->type, &target_type->ref->type);
+  int j, k, moved = 0;
+  if (map)
+    for (j = 0; j < map[0]; j++)
+      moved |= map[1 + j] != j;
+  /* `borrows(...)` counts the parameters, which the list moved */
+  if (w && !(moved && !strcmp(w, "borrows(...)")))
+    tcc_error("alias '%s' does not match its target '%s': the result differs in %s", get_tok_str(v, NULL),
+              get_tok_str(target, NULL), w);
+  for (j = 0, pa = sym_first(alias->ref); tp && (map ? j < map[0] : pa != NULL); j++, tp = tp->next)
+  {
+    if (map)
+      for (pa = sym_first(alias->ref), k = 0; k < map[1 + j]; k++)
+        pa = pa->next;
+    w = yasc_contract_diff(&pa->type, &tp->type);
+    if (w && !(moved && !strcmp(w, "borrows(...)")))
+      tcc_error("alias '%s' does not match its target '%s': parameter %d differs in %s", get_tok_str(v, NULL),
+                get_tok_str(target, NULL), j + 1, w);
+    if (!map)
+      pa = pa->next;
+  }
 }
 
 /* decl.c: the declarator of `alias T NAME(PARAMS)` was read (V its name, L
@@ -2870,6 +2978,20 @@ void yasc_alias_decl(CType *type, AttributeDef *ad, int v, int l, int exported)
               get_tok_str(target, NULL));
   if (target == v)
     tcc_error("alias '%s' names itself", name);
+  s = sym_find(v);
+  if (s && !s->sym_scope && (s->type.t & VT_BTYPE) == VT_FUNC && !(s->type.t & VT_TYPEDEF))
+  {
+    /* only the same alias said again: not a function of its own, nor an
+       alias of something else */
+    const Sym *ts = sym_find(target);
+    const int label = ts && ts->asm_label ? ts->asm_label : target;
+    for (k = 0; k < yasc_nb_tok_aliases && yasc_tok_alias_name[k] != v; k++)
+      ;
+    if (!(s->type.t & VT_EXTERN) && k == yasc_nb_tok_aliases)
+      tcc_error("alias '%s': '%s' is already defined", name, name);
+    if (s->asm_label && s->asm_label != label)
+      tcc_error("alias '%s' already names '%s'", name, get_tok_str(s->asm_label, NULL));
+  }
   s = sym_find(target);
   c_target = target;
   /* a compiler builtin: unary() reads the word itself (its declaration, if
@@ -2886,6 +3008,8 @@ void yasc_alias_decl(CType *type, AttributeDef *ad, int v, int l, int exported)
       type_to_str(buf2, sizeof buf2, &s->type, get_tok_str(target, NULL));
       tcc_error("alias '%s' does not match its target: '%s' against '%s'", name, buf1, buf2);
     }
+    if (!generic)
+      yasc_alias_contract(type, &s->type, target, v, mapp);
     if (!generic && mapp)
     {
       Sym *tp = sym_first(s->type.ref);
@@ -2906,18 +3030,36 @@ void yasc_alias_decl(CType *type, AttributeDef *ad, int v, int l, int exported)
       }
       if (tp)
         tcc_error("alias '%s' passes '%s' fewer arguments than it takes", name, get_tok_str(target, NULL));
+      /* what lands in the target's `...` is converted to the alias's type
+         first, as the parameter the alias declares */
+      memset(cast, 0, sizeof cast);
+      for (j = 0, tp = sym_first(s->type.ref); j < map[0]; j++, tp = tp ? tp->next : NULL)
+      {
+        if (tp)
+          continue;
+        for (pa = sym_first(type->ref), k = 0; k < map[1 + j]; k++)
+          pa = pa->next;
+        cast[k] = yasc_alias_type_tok(v, k, &pa->type);
+        castp = cast;
+      }
     }
     if ((s->ymod & YASC_MODULE_OWN) && !(s->ymod & YASC_EXPORT) && exported)
       tcc_error("exported alias '%s' names the module's private '%s': export it too (importers and the C "
                 "header call it)",
                 name, get_tok_str(target, NULL));
-    if (builtin || mapp || generic || (s->type.t & VT_STATIC))
-      yasc_tok_alias_add(v, target, nparams, mapp, NULL); /* no symbol to share: the uses read as it */
-    else
+    /* a token alias has no symbol of its own to share */
+    for (k = 0; k < yasc_nb_tok_aliases && yasc_tok_alias_name[k] != target; k++)
+      ;
+    if (builtin || mapp || generic || (s->type.t & VT_STATIC) || k < yasc_nb_tok_aliases)
     {
-      ad->asm_label = s->asm_label ? s->asm_label : target;
-      c_target = ad->asm_label;
+      yasc_tok_alias_add(v, target, nparams, mapp, castp); /* the uses read as it */
+      /* a body names the alias, not a static target: the pruner of unused
+         statics (inline/emit.c) does not see through it */
+      if (s->type.t & VT_STATIC)
+        s->a.used = 1;
     }
+    else
+      ad->asm_label = s->asm_label ? s->asm_label : target;
   }
   else if (s)
     tcc_error("alias '%s': '%s' is not a function", name, get_tok_str(target, NULL));
@@ -2967,18 +3109,24 @@ void yasc_alias_decl(CType *type, AttributeDef *ad, int v, int l, int exported)
           if (!first)
             cstr_cat(&cdef, ", ", -1);
           first = 0;
-          if (pass && castp)
+          const int pi = pass && mapp ? map[1 + j] : j;
+          /* a parameter of the target's name would replace the callee too */
+          const char *pn = get_tok_str(ptok[pi], NULL);
+          const char *pre = !strcmp(pn, tn) ? "__ya_" : "";
+          if (pass && castp && castp[pi])
           {
             /* `(T)(x)`: the conversion the yasc call makes */
             char tb[256];
             Sym *ps = sym_first(type->ref);
-            for (k = 0; k < map[1 + j]; k++)
+            for (k = 0; k < pi; k++)
               ps = ps->next;
+            type_to_str_c_only = 1;
             type_to_str(tb, sizeof tb, &ps->type, NULL);
-            cstr_printf(&cdef, "(%s)(%s)", tb, get_tok_str(ptok[map[1 + j]], NULL));
+            type_to_str_c_only = 0;
+            cstr_printf(&cdef, "(%s)(%s%s)", tb, pre, pn);
           }
           else
-            cstr_cat(&cdef, get_tok_str(ptok[pass && mapp ? map[1 + j] : j], NULL), -1);
+            cstr_printf(&cdef, "%s%s", pre, pn);
         }
       cstr_ccat(&cdef, ')');
       if (!pass)

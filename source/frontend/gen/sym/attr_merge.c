@@ -289,7 +289,7 @@ static const char *yasc_level_diff(CType *a, CType *b)
 }
 
 /* ... at every pointer level of a declared type */
-static const char *yasc_contract_diff(CType *a, CType *b)
+const char *yasc_contract_diff(CType *a, CType *b)
 {
   for (int depth = 0; depth < 8; depth++)
   {
