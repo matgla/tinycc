@@ -113,13 +113,14 @@ static void prev_scope(struct scope *o, int is_expr)
 {
   if (is_expr)
     stmt_expr_settle_value();
-  vla_leave(o->prev);
 
   if (o->cl.s != o->prev->cl.s)
   {
     block_cleanup(o->prev);
     defer_free_entries(o->cl.s, o->prev->cl.s);
   }
+  /* the stack of the block's VLAs is released after its cleanups ran (they may read an object in it) */
+  vla_leave(o->prev);
   /* -Wlifetime: the owned locals of the block end here, after its cleanups */
   if (tcc_state->ir && (tcc_state->ir->lt_nb_vars || tcc_state->ir->lt_nb_slots))
   {

@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # A block's VLA stack was released before the block's cleanups ran.
+    ("bug_vla_released_after_cleanups.c", 0),
     # A statement expression's lvalue result was read late (after cleanups / later operands).
     ("bug_stmt_expr_value_settled.c", 0),
     # A label's own forward goto chain was not patched when cleanup chains existed.
