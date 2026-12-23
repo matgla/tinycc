@@ -8,6 +8,7 @@
 /* String folds read the addend of a relocated pointer field as its bytes. */
 #include <stdio.h>
 #include <string.h>
+char one = 1; /* keeps &two's low byte off zero */
 char two = 2;
 struct S { char *p; int zero; };
 static const struct S s = { &two, 0 };

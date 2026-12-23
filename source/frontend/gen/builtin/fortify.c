@@ -283,7 +283,7 @@ static int rodata_terminated(const ObjInfo *oi, unsigned long long n)
   if (!sec || (sec->sh_flags & SHF_WRITE) || sec->sh_type != SHT_PROGBITS)
     return 0;
   at = (unsigned long long)es->st_value + (unsigned long long)oi->off;
-  if (at + n > sec->data_offset)
+  if (at + n > sec->data_offset || section_range_relocated(sec, (addr_t)at, (addr_t)n))
     return 0;
   return memchr(sec->data + at, 0, (size_t)n) != NULL;
 }

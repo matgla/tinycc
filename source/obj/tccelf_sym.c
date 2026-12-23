@@ -957,6 +957,21 @@ ST_FUNC void put_elf_reloca(Section *symtab, Section *s, unsigned long offset, i
     tcc_error_noabort("non-zero addend on REL architecture");
 }
 
+/* Does a relocation fill in any of the LEN bytes at OFF?  The section holds only
+ * the addend there, not the bytes the program will read. */
+ST_FUNC int section_range_relocated(Section *sec, addr_t off, addr_t len)
+{
+  ElfW_Rel *rel;
+  if (!sec->reloc)
+    return 0;
+  for_each_elem(sec->reloc, 0, rel, ElfW_Rel)
+  {
+    if (rel->r_offset + PTR_SIZE > off && rel->r_offset < off + len)
+      return 1;
+  }
+  return 0;
+}
+
 ST_FUNC void put_elf_reloc(Section *symtab, Section *s, unsigned long offset, int type, int symbol)
 {
   put_elf_reloca(symtab, s, offset, type, symbol, 0);

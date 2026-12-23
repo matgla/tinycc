@@ -4936,6 +4936,7 @@ ST_FUNC int tcc_yaff_import_set_has(TCCState *s1, const char *name);
 /* 1 if the libtcc1.a found next to the import set defines `name`. */
 ST_FUNC int tcc_yaff_libtcc1_has(TCCState *s1, const char *name);
 ST_FUNC void tcc_yaff_import_set_free(TCCState *s1);
+ST_FUNC int section_range_relocated(Section *sec, addr_t off, addr_t len);
 ST_FUNC void put_elf_reloc(Section *symtab, Section *s, unsigned long offset, int type, int symbol);
 int ld_section_memory_region(TCCState *s1, const char *name, addr_t *origin);
 #ifdef TCC_TARGET_ARM

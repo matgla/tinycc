@@ -391,6 +391,8 @@ const char *ir_opt_get_constant_string_from_symref(TCCIRState *ir, IROperand op)
 
   str = (const char *)(sec->data + offset);
   remaining = (size_t)(esym->st_size - (addr_t)symref->addend);
+  if (section_range_relocated(sec, offset, remaining))
+    return NULL;
   nul = memchr(str, '\0', remaining);
   if (!nul)
     return NULL;
