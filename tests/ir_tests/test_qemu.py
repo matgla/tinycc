@@ -3075,6 +3075,8 @@ TEST_FILES = [
     ("1184_disp_copy_into_multidef_base.c", 0),
     ("1185_disp_store_into_var_slot.c", 0),
     ("1186_dsf_indexed_store_width.c", 0),
+    ("1187_dtc_counter_in_mla_accumulator.c", 0),
+    ("1188_dtc_split_zero_trip_guard.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

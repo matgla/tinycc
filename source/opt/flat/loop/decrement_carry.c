@@ -28,6 +28,14 @@
 #include "opt_utils.h"
 #include "opt_loop_utils.h"
 
+/* V read as a value operand, a MAC's accumulator included. */
+static int dtc_op_reads_counter(TCCIRState *ir, IRQuadCompact *q, int32_t v)
+{
+  return (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == v) ||
+         (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v) ||
+         (tcc_ir_op_has_value_slot3(q->op) && tcc_ir_op_accum_vreg(ir, q) == v);
+}
+
 /* Ops allowed in the latch reschedule window between the counter SUB and the
  * latch CMP: no control flow (the window ops keep their relative order, and a
  * branch target inside it would let a path reach the CMP without running the
@@ -56,11 +64,7 @@ static int dtc_window_op_ok(TCCIRState *ir, IRQuadCompact *q, int32_t v)
     return 0;
   if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == v)
     return 0;
-  if (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == v)
-    return 0;
-  if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v)
-    return 0;
-  return 1;
+  return !dtc_op_reads_counter(ir, q, v);
 }
 
 /* The counter operand as the pattern requires it: a plain (non-deref)
@@ -99,13 +103,6 @@ static int dtc_resolve_through_nop_pad(TCCIRState *ir, IRCFG *cfg, int b)
   return b;
 }
 
-/* A read of the counter: V appears as a value operand. */
-static int dtc_op_reads_counter(TCCIRState *ir, IRQuadCompact *q, int32_t v)
-{
-  return (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == v) ||
-         (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v);
-}
-
 /* A write of V whose value does not come from V, so it replaces what the loop
  * left in it.  `V <-- V op #K` is not such a write: what it stores still
  * carries the loop's value (and it reads V, which the scan below sees). */
@@ -115,11 +112,7 @@ static int dtc_op_redefines_counter(TCCIRState *ir, IRQuadCompact *q, int32_t v)
     return 0;
   if (tcc_ir_op_dest_is_lval(ir, q))
     return 0; /* a store through an lval home, not a write to V */
-  if (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == v)
-    return 0;
-  if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v)
-    return 0;
-  return 1;
+  return !dtc_op_reads_counter(ir, q, v);
 }
 
 /* What the counter audit answers: whether a read of V can still see the value
@@ -159,6 +152,11 @@ static DtcAudit dtc_audit_counter(TCCIRState *ir, IRCFG *cfg, const uint8_t *mem
   int *redef_at = ints, *order = ints + nb, *roots = ints + 2 * nb;
   int n_roots = 0, n_order = 0;
 
+  int exit_idx = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[guard_jmpif]);
+  int ft = latch_jmpif + 1;
+  while (ft < n && ir->compact_instructions[ft].op == TCCIR_OP_NOP)
+    ft++;
+
   /* An edge out of the loop enters a block that runs after the loop; so does
    * every edge out of one of those blocks.  `order` doubles as the queue. */
   for (int b = 0; b < nb; b++)
@@ -175,6 +173,21 @@ static DtcAudit dtc_audit_counter(TCCIRState *ir, IRCFG *cfg, const uint8_t *mem
         roots[n_roots++] = t;
         order[n_order++] = t;
       }
+    }
+  }
+  /* The zero-trip guard is no member, yet its exit edge carries the shifted
+   * counter too.  Its target is a root of its own unless the latch falls
+   * through to the same code. */
+  int gt = exit_idx >= 0 && exit_idx < n ? cfg->instr_to_block[exit_idx] : -1;
+  if (gt >= 0 && gt < nb && !member[gt])
+  {
+    if (!root[gt] && ft != exit_idx)
+      roots[n_roots++] = gt;
+    root[gt] = 1;
+    if (!after[gt])
+    {
+      after[gt] = 1;
+      order[n_order++] = gt;
     }
   }
   for (int k = 0; k < n_order; k++)
@@ -266,10 +279,6 @@ static DtcAudit dtc_audit_counter(TCCIRState *ir, IRCFG *cfg, const uint8_t *mem
    * jumps past the last instruction leaves the function itself: no block owns
    * that position, so the audit has no block to name and reports no common exit
    * (the rewrite still holds when nothing after the loop reads V). */
-  int exit_idx = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[guard_jmpif]);
-  int ft = latch_jmpif + 1;
-  while (ft < n && ir->compact_instructions[ft].op == TCCIR_OP_NOP)
-    ft++;
   if (n_roots == 1 && ft == exit_idx && exit_idx >= 0 && exit_idx < n)
   {
     int eb = cfg->instr_to_block[exit_idx];
@@ -458,6 +467,8 @@ int dtc_try_region_cfg(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
         !(i == c || i == g || i == s || i > end || i < g))
       return 0;
     if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v && i <= end)
+      return 0;
+    if (tcc_ir_op_has_value_slot3(q->op) && tcc_ir_op_accum_vreg(ir, q) == v && i >= g && i <= end)
       return 0;
     if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == v &&
         !(i == s || i < g || i > end))
