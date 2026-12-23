@@ -89,7 +89,9 @@ static double cplx_sign1(double x, double s)
 static __attribute__((noinline)) void cplx_const_divide(double a, double b, double c, double d, long double *re,
                                                         long double *im)
 {
-  const double big = 1.7976931348623157e308 / 2, min = 2.2250738585072014e-308, min2 = 2.220446049250313e-16;
+  /* DBL_MAX / 2, DBL_MIN, DBL_EPSILON, in hex: the device libc's strtod reads
+     the decimal DBL_MAX 3 ulp low, and a self-built tcc would differ */
+  const double big = 0x1.fffffffffffffp+1022, min = 0x1p-1022, min2 = 0x1p-52;
   const double up = 1 / min2, max2 = big * min2;
   double denom, ratio, x, y;
   /* c is the larger part of the divisor below; swapping the parts of both

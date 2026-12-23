@@ -17,6 +17,7 @@ cannot run, e.g. with a computed goto).
 
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
 
+- [The device tcc reads the decimal DBL_MAX 3 ulp low (libc strtod is not correctly rounded)](device-strtod-dbl-max-rounds-low.md) (native compiler only, every level)
 - [__builtin_{add,sub,mul}_overflow on 64-bit operands reads an operand after storing through a result pointer that aliases it](ovf-64bit-operand-reread-after-store-through-result.md) (every level)
 - [#line N "name": escape sequences in the file name are kept, so __FILE__ has doubled backslashes](line-directive-filename-escapes-not-processed.md) (every level (preprocessor))
 - [select pass folds CMP/SELECT when a VAR-held global address's diamond def misses a later control-flow entry](select-diamond-var-addr-reentry-misfold.md) (-O1 up)
