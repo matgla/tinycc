@@ -4108,35 +4108,69 @@ static __attribute__((noinline)) void lt_assign_store(LtCtx *c, int i, IROperand
   }
 }
 
-/* the temp ROP holds the result of a call given the function's own choosing
-   parameter (IRLtCall.selfwd), straight or copied */
-static int lt_sel_forwarded(LtCtx *c, IROperand rop, int i)
+/* the temp ROP holds only results of calls given the function's own choosing
+   parameter (IRLtCall.selfwd), nullptr, or PARAM_VR itself, straight or
+   through multi-def merges (`?:`) */
+static int lt_sel_forwarded(LtCtx *c, IROperand rop, int i, int32_t param_vr)
 {
   TCCIRState *ir = c->ir;
-  int32_t want = irop_get_vreg(rop);
-  if (want < 0 || TCCIR_DECODE_VREG_TYPE(want) != TCCIR_VREG_TYPE_TEMP)
+  int32_t start = irop_get_vreg(rop);
+  int32_t stack[64], seen[64];
+  int sp = 0, nseen = 0;
+  if (start < 0 || TCCIR_DECODE_VREG_TYPE(start) != TCCIR_VREG_TYPE_TEMP)
     return 0;
-  for (int j = i - 1; j >= 0; j--)
+  stack[sp++] = start;
+  seen[nseen++] = start;
+  while (sp > 0)
   {
-    IRQuadCompact *q = &ir->compact_instructions[j];
-    const IRRegistersConfig *cfg = &irop_config[q->op];
-    IROperand d = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
-    int id;
-    if (irop_is_none(d) || !irop_dest_defines_vreg(d) || irop_get_vreg(d) != want)
-      continue;
-    if (q->op == TCCIR_OP_ASSIGN && cfg->has_src1)
+    int32_t want = stack[--sp];
+    int found = 0;
+    for (int j = i - 1; j >= 0; j--)
     {
-      want = irop_get_vreg(tcc_ir_op_get_src1(ir, q));
-      if (want < 0 || TCCIR_DECODE_VREG_TYPE(want) != TCCIR_VREG_TYPE_TEMP)
-        return 0;
-      continue;
-    }
-    if (q->op != TCCIR_OP_FUNCCALLVAL || !cfg->has_src2)
+      IRQuadCompact *q = &ir->compact_instructions[j];
+      const IRRegistersConfig *cfg = &irop_config[q->op];
+      IROperand d = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+      if (irop_is_none(d) || !irop_dest_defines_vreg(d) || irop_get_vreg(d) != want)
+        continue;
+      found = 1;
+      if ((q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD) && cfg->has_src1)
+      {
+        IROperand s1 = tcc_ir_op_get_src1(ir, q);
+        if (!irop_is_none(s1) && irop_is_immediate(s1) && !s1.is_lval && irop_get_imm64_ex(ir, s1) == 0)
+          continue;
+        int32_t sv = irop_get_vreg(s1);
+        if (sv >= 0 && sv == param_vr)
+          continue;
+        if (sv < 0 || TCCIR_DECODE_VREG_TYPE(sv) != TCCIR_VREG_TYPE_TEMP)
+          return 0;
+        int dup = 0;
+        for (int k = 0; k < nseen; k++)
+          if (seen[k] == sv)
+          {
+            dup = 1;
+            break;
+          }
+        if (!dup)
+        {
+          if (nseen >= 64 || sp >= 64)
+            return 0;
+          seen[nseen++] = sv;
+          stack[sp++] = sv;
+        }
+        continue;
+      }
+      if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2)
+      {
+        int id = TCCIR_DECODE_CALL_ID(irop_get_imm64_ex(ir, tcc_ir_op_get_src2(ir, q)));
+        if (id >= 0 && id < ir->lt_nb_calls && ir->lt_calls[id].selfwd)
+          continue;
+      }
       return 0;
-    id = TCCIR_DECODE_CALL_ID(irop_get_imm64_ex(ir, tcc_ir_op_get_src2(ir, q)));
-    return id >= 0 && id < ir->lt_nb_calls && ir->lt_calls[id].selfwd;
+    }
+    if (!found)
+      return 0;
   }
-  return 0;
+  return 1;
 }
 
 /* a return of a function whose result a parameter chooses
@@ -4154,7 +4188,7 @@ static void lt_sel_return(LtCtx *c, int i, IROperand rop, int line)
     if (r[0] != i)
       continue;
     if (kind == TCC_SEL_RET_NULL || kind == TCC_SEL_RET_BORROW ||
-        (kind == TCC_SEL_RET_OWNED && lt_sel_forwarded(c, rop, i)))
+        (kind == TCC_SEL_RET_OWNED && lt_sel_forwarded(c, rop, i, r[2])))
       return;
     v = lt_map(c, r[2]);
     st = v < 0 ? LT_N_NULL | LT_N_SET : lt_maybe(c, v) ? c->cur[v] & LT_NULLBITS : LT_N_SET;
@@ -12644,8 +12678,18 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
     int32_t *pfa = tcc_malloc((c.ntemps + 1) * 5 * sizeof(int32_t));
     int32_t *pix = pfa + (c.ntemps + 1), *pisc = pix + (c.ntemps + 1), *pxat = pisc + (c.ntemps + 1);
     int32_t *pdl = pxat + (c.ntemps + 1);
+    uint8_t *pndef = tcc_mallocz(c.ntemps + 1);
     for (int t = 0; t <= c.ntemps; t++)
       pfa[t] = SC_NOADDR, pix[t] = -1;
+    for (int i = 0; i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      IROperand d = irop_config[q->op].has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+      int32_t dv = irop_is_none(d) || !irop_dest_defines_vreg(d) ? -1 : irop_get_vreg(d);
+      int dp = dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP ? TCCIR_DECODE_VREG_POSITION(dv) : -1;
+      if (dp >= 0 && dp < c.ntemps && pndef[dp] < 2)
+        pndef[dp]++;
+    }
 #define SC_ESCAPE(a, say)                                                                                                \
   do                                                                                                                     \
   {                                                                                                                      \
@@ -12752,9 +12796,14 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
         int escape = 1, ixsrc = sp >= 0 && pix[sp] >= 0, say = 0;
         if (dpos >= 0 && (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA))
         {
-          pfa[dpos] = a, escape = 0;
-          if (ixsrc)
-            pix[dpos] = pix[sp], pisc[dpos] = pisc[sp], pxat[dpos] = pxat[sp], pdl[dpos] = pdl[sp];
+          if (pndef[dpos] > 1)
+            say = 1; /* multi-def join (e.g. `c ? &x : &y`): escape every arm's address */
+          else
+          {
+            pfa[dpos] = a, escape = 0;
+            if (ixsrc)
+              pix[dpos] = pix[sp], pisc[dpos] = pisc[sp], pxat[dpos] = pxat[sp], pdl[dpos] = pdl[sp];
+          }
         }
         else if (dpos >= 0 && (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB))
         {
@@ -12845,6 +12894,7 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
     }
 #undef SC_ESCAPE
     tcc_free(pfa);
+    tcc_free(pndef);
   }
   /* a vitem of a local not followed is not either; a class indexed by two
      variables never says a[i] leaks */
