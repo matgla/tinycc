@@ -86,6 +86,10 @@ static int disp_extract_target(TCCIRState *ir, IRQuadCompact *q, int32_t addr_vr
   int32_t vr = irop_get_vreg(addr_op);
   if (is_load && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
     return 0;
+  /* An lval that is local names the vreg's own slot (`V0 <-- T1 [STORE]`), not
+   * the memory V0 points to: there is no address to fold. */
+  if (irop_is_local(addr_op) || irop_is_llocal(addr_op))
+    return 0;
 
   {
     int access_btype = addr_op.btype;
@@ -209,7 +213,9 @@ OPT_GEN_FLAT(disp, TCCIR_OP_LOAD)
   if (uses == 1) {
     int32_t base_vr = irop_get_vreg(base_op);
     if (base_vr >= 0 && TCCIR_DECODE_VREG_TYPE(base_vr) == TCCIR_VREG_TYPE_TEMP &&
-        ir_opt_du_uses(du, base_vr) == 1) {
+        ir_opt_du_uses(du, base_vr) == 1 && ir_opt_du_is_single_def(du, base_vr)) {
+      /* The single definition matters: a ternary's join temp has one per arm
+       * and ir_opt_du_def names only the last. */
       int copy_idx = ir_opt_du_def(du, base_vr, add_idx);
       if (copy_idx >= 0) {
         IRQuadCompact *copy_q = &ir->compact_instructions[copy_idx];

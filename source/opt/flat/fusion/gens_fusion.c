@@ -398,6 +398,9 @@ static int ir_gen_indexed_memory_fusion(IROptCtx *ctx, int i)
   int32_t addr_vr = irop_get_vreg(addr_op);
   if (!is_store && TCCIR_DECODE_VREG_TYPE(addr_vr) == TCCIR_VREG_TYPE_VAR)
     return 0;
+  /* a write to the vreg's own slot, not through it (see disp.c) */
+  if (irop_is_local(addr_op) || irop_is_llocal(addr_op))
+    return 0;
   if (!ir_opt_du_is_single_def(du, addr_vr))
     return 0;
 
