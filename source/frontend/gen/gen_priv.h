@@ -923,6 +923,8 @@ int svalue_get_conservative_max_u64(SValue *sv, unsigned long long *out_max);
 int svalue_get_conservative_string_bytes_u64(SValue *sv, unsigned long long *out_max);
 int try_fold_complex_call(const char *func_name, SValue *args, int nb_args);
 int try_fold_math_call(const char *func_name, SValue *args, int nb_args);
+/* CALLEE, found by name, is the library's function and may be folded */
+int fold_math_callee_ok(const char *func_name, const Sym *callee);
 void update_local_scalar_max_bound(SValue *dst, SValue *src);
 
 /* --- op/int.c --- */

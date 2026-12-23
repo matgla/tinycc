@@ -611,7 +611,8 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
       int a_signed = !(vtop[-1].type.t & VT_UNSIGNED);
       int b_signed = !(vtop[0].type.t & VT_UNSIGNED);
       int signed_to_unsigned_mul = is_unsigned && arith_tok == '*' && op_tok == TOK_builtin_mul_overflow &&
-                                   (a_signed || b_signed) && (a_bt <= VT_INT && b_bt <= VT_INT);
+                                   (a_signed || b_signed) &&
+                                   (a_bt <= VT_INT || a_bt == VT_BOOL) && (b_bt <= VT_INT || b_bt == VT_BOOL);
 
       CType ll_type;
       ll_type.ref = NULL;

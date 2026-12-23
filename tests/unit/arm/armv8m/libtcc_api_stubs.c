@@ -227,10 +227,11 @@ int cstr_printf(CString *cstr, const char *fmt, ...)
 }
 
 /* -fstack-usage / -fcallgraph-info (backend/generators/stack_usage.c) */
-void tcc_stack_usage_write(TCCState *s1, const char *object)
+int tcc_stack_usage_write(TCCState *s1, const char *object)
 {
   (void)s1;
   (void)object;
+  return 0;
 }
 
 /* -Wcross-tu's link table (obj/tccelf_load.c) */

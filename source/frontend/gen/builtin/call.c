@@ -2390,7 +2390,8 @@ static void unary_funcall_body(void)
   int nb_real_args = nb_args - nb_implicit_args;
   if (can_try_fold && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED)
   {
-    folded = try_fold_math_call(func_name, saved_args, saved_arg_count);
+    if (fold_math_callee_ok(func_name, call_func_sym))
+      folded = try_fold_math_call(func_name, saved_args, saved_arg_count);
     if (!folded)
       folded = try_fold_complex_call(func_name, saved_args, saved_arg_count);
   }

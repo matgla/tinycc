@@ -221,6 +221,23 @@ ST_FUNC void lexpand(void)
 #endif
 
 #if PTR_SIZE == 4
+/* HIGH was made as `LOW >> 31`: the pair is LOW sign extended */
+static int lbuild_high_is_sign(TCCIRState *ir, int high_vr, int low_vr)
+{
+  for (int i = ir->next_instruction_index - 1; i >= 0 && i >= ir->next_instruction_index - 8; i--)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (!irop_config[q->op].has_dest || irop_get_vreg(tcc_ir_op_get_dest(ir, q)) != high_vr)
+      continue;
+    if (q->op != TCCIR_OP_SAR)
+      return 0;
+    const IROperand by = tcc_ir_op_get_src2(ir, q);
+    return irop_get_vreg(tcc_ir_op_get_src1(ir, q)) == low_vr && irop_is_immediate(by) &&
+           irop_get_imm64_ex(ir, by) == 31;
+  }
+  return 0;
+}
+
 /* build a long long from two ints */
 void lbuild(int t)
 {
@@ -311,7 +328,23 @@ void lbuild(int t)
       tcc_ir_set_llong_type(tcc_state->ir, high_shifted.vr);
       tcc_ir_put(tcc_state->ir, TCCIR_OP_SHL, &high, &shift_amt, &high_shifted);
 
-      /* Then OR with low word: result = high_shifted | low */
+      /* Then OR with low word: result = high_shifted | low.  The low word is
+       * typed signed for a signed long long: widen it by ZEXT first, or a folder
+       * that sees its constant extends it by that sign over the high word.  Not
+       * needed when the high word is its sign already (int -> long long). */
+      if (low_is_const)
+        low.c.i = (uint32_t)low.c.i, low.type.t = VT_INT | VT_UNSIGNED;
+      else if ((low.type.t & VT_BTYPE) == VT_INT && !(low.type.t & (VT_UNSIGNED | VT_BITFIELD)) &&
+               !lbuild_high_is_sign(tcc_state->ir, high.vr, low.vr))
+      {
+        SValue wide;
+        memset(&wide, 0, sizeof(wide));
+        wide.type.t = VT_LLONG | VT_UNSIGNED;
+        wide.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+        tcc_ir_set_llong_type(tcc_state->ir, wide.vr);
+        tcc_ir_put(tcc_state->ir, TCCIR_OP_ZEXT, &low, NULL, &wide);
+        low = wide;
+      }
       SValue result;
       memset(&result, 0, sizeof(result));
       result.type.t = t;

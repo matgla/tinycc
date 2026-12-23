@@ -49,6 +49,15 @@ static int reassoc_combine(int outer_op, int inner_op, int32_t c1, int32_t c2,
                            int *new_op, int32_t *combined)
 {
   *new_op = outer_op;
+  /* The merged offset has to be an int32: (x + INT_MAX) + 2 as x + (INT_MIN + 1)
+   * overflows where the source does not, and later passes read the sign. */
+  if ((outer_op == TCCIR_OP_ADD || outer_op == TCCIR_OP_SUB) && (inner_op == TCCIR_OP_ADD || inner_op == TCCIR_OP_SUB))
+  {
+    const int64_t net = (inner_op == TCCIR_OP_ADD ? (int64_t)c1 : -(int64_t)c1) +
+                        (outer_op == TCCIR_OP_ADD ? (int64_t)c2 : -(int64_t)c2);
+    if (net <= INT32_MIN || net > INT32_MAX)
+      return 0;
+  }
   /* 32-bit wraparound is the intent: compute it unsigned (signed overflow is UB
    * in the compiler), and negate through unsigned too (-INT32_MIN). */
   if (outer_op == TCCIR_OP_ADD && inner_op == TCCIR_OP_ADD) {

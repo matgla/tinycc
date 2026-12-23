@@ -5949,36 +5949,9 @@ ST_FUNC const char *tcc_get_abi_softcall_name(SValue *src1, SValue *src2, SValue
   }
   break;
   case TCCIR_OP_FCMP:
-  {
-    /* Get comparison operation from src2.c.i (stored during IR generation) */
-    int cmp_op = src2->c.i;
-    int is_float = (src1_size == 4);
-
-    switch (cmp_op)
-    {
-    case TOK_EQ:
-      return is_float ? "__aeabi_fcmpeq" : "__aeabi_dcmpeq";
-    case TOK_NE:
-      /* NE uses cmpeq and inverts the result */
-      return is_float ? "__aeabi_fcmpeq" : "__aeabi_dcmpeq";
-    case TOK_LT:
-    case TOK_ULT:
-      return is_float ? "__aeabi_fcmplt" : "__aeabi_dcmplt";
-    case TOK_LE:
-    case TOK_ULE:
-      return is_float ? "__aeabi_fcmple" : "__aeabi_dcmple";
-    case TOK_GT:
-    case TOK_UGT:
-      return is_float ? "__aeabi_fcmpgt" : "__aeabi_dcmpgt";
-    case TOK_GE:
-    case TOK_UGE:
-      return is_float ? "__aeabi_fcmpge" : "__aeabi_dcmpge";
-    default:
-      /* Fallback to cfcmple/cdcmple which sets flags */
-      return is_float ? "__aeabi_cfcmple" : "__aeabi_cdcmple";
-    }
-  }
-  break;
+    /* The result is read as flags (VT_CMP), so only the flag-setting helpers
+     * serve: __aeabi_fcmp<rel> returns a value in r0. */
+    return src1_size == 4 ? "__aeabi_cfcmple" : "__aeabi_cdcmple";
   case TCCIR_OP_CVT_ITOF:
   {
     /* Integer to float/double conversion.

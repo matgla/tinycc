@@ -60,6 +60,15 @@ CURRENT_DIR = Path(__file__).parent
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
     # docs/bugs batch of 100 (fix/bugfix-100b)
+    ("bug_fcmp_softcall_name.c", 0),
+    ("bug_ovf_bool_u64_product.c", 0),
+    ("bug_lbuild_signed_low_word.c", 0),
+    ("bug_reassoc_signed_overflow.c", 0),
+    ("bug_math_fold_own_signature.c", 0),
+    ("bug_floatundi_rounding.c", 0),
+    ("bug_d2f_nan_payload.c", 0),
+    ("bug_nan_div_zero_fold.c", 0),
+    ("bug_floor_neg_zero.c", 0),
     ("bug_strexb_not_strd.c", 0),
     ("bug_subs_eq_deref_const.c", 0),
     ("bug_select_call_deref_arm.c", 0),

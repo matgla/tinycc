@@ -261,7 +261,10 @@ float __aeabi_d2f(double a)
   if (exp == 0x7FF)
   {
     /* Inf or NaN */
-    ur.u = ((uint32_t)sign << 31) | 0x7F800000U | ((uint32_t)__aeabi_llsr(mant, 29) & FLOAT_MANT_MASK);
+    /* a NaN keeps a non-zero mantissa: its set bits may all lie below the 29 that
+     * fall off (the quiet bit does that, and quiets a signalling one) */
+    uint32_t fm = mant ? ((uint32_t)__aeabi_llsr(mant, 29) | 0x400000U) & FLOAT_MANT_MASK : 0;
+    ur.u = ((uint32_t)sign << 31) | 0x7F800000U | fm;
     return ur.f;
   }
   if (exp == 0 && mant == 0)
