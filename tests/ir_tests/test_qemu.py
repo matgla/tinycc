@@ -3115,6 +3115,11 @@ TEST_FILES = [
     ("bug_sccp_loop_cap_hides_write.c", 0),
     ("bug_sccp_const_phi_store_base.c", 0),
     ("bug_sccp_indexed_store_width.c", 0),
+    ("bug_licm_pointer_from_table.c", 0),
+    ("bug_licm_volatile_reads.c", 0),
+    ("bug_licm_preheader_positions.c", 0),
+    ("bug_licm_captured_array_slot.c", 0),
+    ("bug_licm_asm_goto_edges.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

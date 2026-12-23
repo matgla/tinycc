@@ -290,9 +290,14 @@ static Sym *glh_addr_confined_sym(TCCIRState *ir, IROperand addr, int saw_var, i
   if (dq->op != TCCIR_OP_ASSIGN && dq->op != TCCIR_OP_ADD && dq->op != TCCIR_OP_SUB)
     return NULL;
   IROperand s1 = tcc_ir_op_get_src1(ir, dq);
+  /* an operand read from memory is not the address it was read from */
+  if (s1.is_lval)
+    return NULL;
   if (dq->op == TCCIR_OP_ASSIGN)
     return glh_addr_confined_sym(ir, s1, saw_var, depth - 1);
   IROperand s2 = tcc_ir_op_get_src2(ir, dq);
+  if (s2.is_lval)
+    return NULL;
   /* One side carries the object, the other the displacement. */
   if (irop_get_tag(s1) == IROP_TAG_SYMREF && !s1.is_lval)
     return glh_addr_confined_sym(ir, s1, saw_var || !irop_is_immediate(s2), depth - 1);
@@ -426,6 +431,17 @@ static void glh_shift_after(IRLoops *loops, int after_li, int pos, int delta)
   tcc_ir_loops_shift_bodies(loops, after_li + 1, -1, pos, delta);
 }
 
+/* Whether q is an `asm goto` naming a label in [lo, hi]. */
+static int licm_asm_goto_into(TCCIRState *ir, const IRQuadCompact *q, int lo, int hi)
+{
+  if (q->op != TCCIR_OP_INLINE_ASM)
+    return 0;
+  for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+    if (t >= lo && t <= hi)
+      return 1;
+  return 0;
+}
+
 static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
 {
   if (!ir || !loops)
@@ -458,7 +474,8 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
         int jt = (int)tcc_ir_op_dest_imm(ir, jq);
         if (jt >= loop->header_idx && jt <= loop->end_idx)
           bad = 1;
-      } else if (jq->op == TCCIR_OP_SWITCH_TABLE || jq->op == TCCIR_OP_IJUMP) {
+      } else if (jq->op == TCCIR_OP_SWITCH_TABLE || jq->op == TCCIR_OP_IJUMP ||
+                 licm_asm_goto_into(ir, jq, loop->header_idx, loop->end_idx)) {
         bad = 1;
       }
     }
@@ -486,7 +503,7 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
         if (side == 0 && !irop_config[q->op].has_src1) continue;
         if (side == 1 && !irop_config[q->op].has_src2) continue;
         IROperand op = tcc_ir_op_get_src1_or_2(ir, q, side != 0);
-        if (!glh_operand_is_global_value(op))
+        if (!glh_operand_is_global_value(op) || tcc_ir_access_is_volatile(ir, op))
           continue;
         IRPoolSymref *ref = irop_get_symref_ex(ir, op);
         if (!ref || !ref->sym || (ref->sym->type.t & VT_VOLATILE))
@@ -529,7 +546,7 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
         if (side == 0 && !irop_config[q->op].has_src1) continue;
         if (side == 1 && !irop_config[q->op].has_src2) continue;
         IROperand op = tcc_ir_op_get_src1_or_2(ir, q, side != 0);
-        if (!glh_operand_is_global_value(op))
+        if (!glh_operand_is_global_value(op) || tcc_ir_access_is_volatile(ir, op))
           continue;
         IRPoolSymref *ref = irop_get_symref_ex(ir, op);
         if (!ref || !ref->sym)
@@ -921,7 +938,7 @@ static LicmVInfo *licm_vt_add(LicmVTab *t, int32_t vr)
 static int licm_is_direct_slot_read(IROperand op)
 {
   return irop_get_tag(op) == IROP_TAG_STACKOFF && op.is_lval && irop_is_local(op) &&
-         !irop_is_llocal(op) && irop_get_vreg(op) == -1;
+         !irop_is_llocal(op) && irop_get_vreg(op) == -1 && !irop_access_is_volatile(op);
 }
 
 /* Callees that touch only the bytes their pointer arguments name and neither
@@ -989,6 +1006,9 @@ static int licm_slot_addr_escapes(TCCIRState *ir, IRCFG *cfg, const uint8_t *in_
   int slot_size = ir_opt_store_btype_size_bytes(irop_get_btype(slot));
   int64_t slot_end = slot_base + (slot_size > 0 ? slot_size : 1);
 
+  /* a nested function names the slot through the static chain */
+  if (ir->captured_count > 0 || ir->has_static_chain || tcc_state->nb_nested_funcs > 0)
+    return 1;
   for (int i = 0; i < ir->next_instruction_index; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -1901,6 +1921,10 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
       if (j >= loop->start_idx && j <= loop->end_idx)
         continue;
       IRQuadCompact *jq = &ir->compact_instructions[j];
+      /* an asm goto from outside enters past the loads, or closes a cycle
+       * the linear range does not hold */
+      if ((j < loop->start_idx || j > loop->end_idx) && licm_asm_goto_into(ir, jq, loop->header_idx, loop->end_idx))
+        bad = 1;
       if (jq->op == TCCIR_OP_JUMP || jq->op == TCCIR_OP_JUMPIF)
       {
         int jt = (int)tcc_ir_op_dest_imm(ir, jq);
@@ -2948,9 +2972,10 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
            * and is renumbered consistently, so the hoist still dominates the
            * (shifted) header via preheader fall-through. */
           if (insert_pos < cfg->blocks[h].start_idx) {
-            int insert_targeted = 0;
+            int insert_targeted = ir->compact_instructions[insert_pos].is_jump_target;
             for (int j = 0; j < ir->next_instruction_index && !insert_targeted; j++) {
               IRQuadCompact *jq = &ir->compact_instructions[j];
+              insert_targeted |= licm_asm_goto_into(ir, jq, insert_pos, insert_pos);
               if (jq->op != TCCIR_OP_JUMP && jq->op != TCCIR_OP_JUMPIF)
                 continue;
               if ((int)tcc_ir_op_dest_imm(ir, jq) == insert_pos)
@@ -3001,7 +3026,6 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
           int has_exit = nexits > 0;
           int insert_guarded = !entry_header && insert_pos < cfg->blocks[preheader].end_idx &&
                                ir->compact_instructions[insert_pos].op == TCCIR_OP_JUMPIF;
-          int body_shift = 0;
           /* Dests actually emitted to the preheader.  is_invariant marks a
            * whole chain, but the gates below (speculation profitability, the
            * max_hoist budget) can skip a member — a later member that USES the
@@ -3011,7 +3035,7 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
           for (int lb = 0; lb < nblocks && (late || total_hoisted_here < max_hoist); lb++) {
             const int bi = loop_blocks[lb];
             for (int ii = cfg->blocks[bi].start_idx; ii < cfg->blocks[bi].end_idx; ii++) {
-              int adj_ii = ii + body_shift;
+              int adj_ii = ii + (ii >= insert_pos ? total_hoisted_here : 0);
               if (adj_ii >= ir->next_instruction_index)
                 break;
               if (!is_invariant[ii])
@@ -3115,7 +3139,6 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
               int nop_pos;
               if (adj_insert <= adj_ii) {
                 nop_pos = adj_ii + 1;
-                body_shift++;
               } else {
                 nop_pos = adj_ii;
               }
@@ -3140,7 +3163,7 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
             for (int lb = 0; lb < nblocks; lb++) {
               const int bi = loop_blocks[lb];
               for (int ii = cfg->blocks[bi].start_idx; ii < cfg->blocks[bi].end_idx; ii++) {
-                int adj_ii = ii + body_shift;
+                int adj_ii = ii + (ii >= insert_pos ? total_hoisted_here : 0);
                 if (adj_ii >= ir->next_instruction_index)
                   break;
                 IRQuadCompact *q = &ir->compact_instructions[adj_ii];
@@ -3168,10 +3191,8 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
                 register_cost += cost;
                 if (register_cost < 0)
                   register_cost = 0;
-                if (adj_insert <= adj_ii) {
+                if (adj_insert <= adj_ii)
                   adj_ii++;
-                  body_shift++;
-                }
                 q = &ir->compact_instructions[adj_ii];
                 tcc_ir_op_set_src1(ir, q, t_op);
                 tcc_ir_op_set_src2(ir, q, c);
