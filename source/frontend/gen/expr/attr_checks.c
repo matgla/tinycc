@@ -1139,23 +1139,26 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
     case 'd':
     case 'u':
     int_pointer:
-      if (!pt)
-        return 0;
+      if (!pt || (pt->t & VT_CONSTANT))
+        return 0; /* written through */
       if (lm == LM_HH)
         return fmt_char_type(pt->t);
       return fmt_int_match(pt->t, fmt_lm_int(lm));
     case 's':
+      if (!pt || (pt->t & VT_CONSTANT))
+        return 0; /* written through (%ms: the pointer it stores) */
       if (fc->cur_m)
       {
-        if (!pt || (pt->t & VT_BTYPE) != VT_PTR)
+        if ((pt->t & VT_BTYPE) != VT_PTR)
           return 0;
         pt = pointed_type(pt);
       }
       if (lm == LM_L || fc->cur_conv == 'S' || fc->cur_conv == 'C')
-        return pt && fmt_int_match(pt->t, wchar_bt);
-      return pt && fmt_char_type(pt->t);
+        return fmt_int_match(pt->t, wchar_bt);
+      return fmt_char_type(pt->t);
     case 'p':
-      return pt && (pt->t & VT_BTYPE) == VT_PTR;
+      /* a void ** (any pointer object), not an array, and not const */
+      return pt && (pt->t & VT_BTYPE) == VT_PTR && !(pt->t & (VT_ARRAY | VT_CONSTANT | VT_VECTOR | VT_COMPLEX));
     case 'f':
       if (!pt || (pt->t & (VT_VECTOR | VT_COMPLEX)))
         return 0;
@@ -1341,7 +1344,7 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     fmt_cap.armed = fc->saved_armed;
     fmt_cap.seen |= fc->saved_seen;
   }
-  if (fc->nonliteral && fc->first && nb_args <= fc->idx)
+  if (fc->nonliteral && fc->first && nb_args < fc->first) /* none of the variadic ones */
     attr_warn(ATTR_OPT(warn_format_security), attr_cur_line(),
               "format not a string literal and no format arguments");
   end_line = attr_cur_line();

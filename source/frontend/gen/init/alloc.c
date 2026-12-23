@@ -266,6 +266,10 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
             f = NULL;
           else
             f = f->next;
+          /* unnamed bit-fields take no initializer (decl_designator skips
+             them): a trailing one does not keep a brace-elided struct open */
+          while (f && (f->v & SYM_FIRST_ANOM) && is_integer_btype(f->type.t & VT_BTYPE))
+            f = f->next;
           if (no_oblock && f == NULL)
             break;
         }

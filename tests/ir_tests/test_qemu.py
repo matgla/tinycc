@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # brace-elided structs ending in an unnamed bit-field
+    ("bug_brace_elided_struct_trailing_unnamed_bitfield.c", 0),
     # complex double division stored to a global
     ("bug_complex_double_div_store_global.c", 0),
     # complex constants cast from/to half
