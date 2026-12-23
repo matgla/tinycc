@@ -23,7 +23,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [branch_thread inserts instructions without moving frame scope ends](ra-branch-thread-stale-frame-scope-end.md) (-O1 up)
 - [string_calls drops the asm label of a redirected string function](string-calls-ignores-asm-label.md) (-O1 up)
 
-- [dead_vla_struct deletes the computation of a STORE_INDEXED index derived from the VLA address and keeps the store](dead-vla-struct-store-index-undefined.md) (-O1 up)
 - [&a of a VLA gives the address of the slot holding its base pointer, so (*p)i reads garbage](vla-address-of-gives-slot-address.md) (every level)
 - [-ffortify: dynamic object size of malloc(n) is read after later arguments assign n](fortify-dynamic-object-size-read-after-later-args.md) (every level)
 - [post_type evaluates a local VLA bound's side effects in a dead ?: arm, sizeof(sizeof(...)), _Alignof and the unchosen __builtin_choose_expr arm](vla-bound-evaluated-in-unevaluated-operand.md) (every level)

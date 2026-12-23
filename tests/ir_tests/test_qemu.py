@@ -3068,6 +3068,7 @@ TEST_FILES = [
     ("1179_csfwd_alias_call_repro.c", 0),
     ("1180_dead_loop_zero_trip.c", 0),
     ("1181_dead_vla_conditional_store_temp.c", 0),
+    ("1182_dead_vla_struct_store_index.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
