@@ -951,6 +951,9 @@ the_end:
       tcc_error("'__auto_type' with a type: the type comes from the initializer");
     ad->auto_tok = 0; /* `auto int x`: the storage class */
   }
+  /* a bare `_Complex` (GNU: `_Complex x`, `__complex__ y`) is `_Complex double` */
+  if ((t & VT_COMPLEX) && bt == -1 && st == -1 && !sign_written)
+    t = (t & ~(VT_BTYPE | VT_LONG)) | VT_DOUBLE;
   if (tcc_state->char_is_unsigned)
   {
     if ((t & (VT_DEFSIGN | VT_BTYPE)) == VT_BYTE)
