@@ -97,7 +97,10 @@ void merge_attr(AttributeDef *ad, AttributeDef *ad1)
   if (ad1->alias_target)
     ad->alias_target = ad1->alias_target;
   if (ad1->asm_label)
+  {
     ad->asm_label = ad1->asm_label;
+    ad->asm_label_written |= ad1->asm_label_written;
+  }
   if (ad1->attr_mode)
     ad->attr_mode = ad1->attr_mode;
   ad->attr_unused |= ad1->attr_unused;
@@ -559,6 +562,8 @@ void patch_storage(Sym *sym, AttributeDef *ad, CType *type)
    * type information (func_type, func_args). */
   if (ad->asm_label)
     sym->asm_label = ad->asm_label;
+  if (ad->asm_label_written)
+    sym_facts(sym)->aliased = 1;
   update_storage(sym);
 }
 
@@ -669,6 +674,8 @@ Sym *external_sym(int v, CType *type, int r, AttributeDef *ad)
      * static pure function called through a separate `U f`). The declaration
      * merges them into type.ref->f, which is where the readers look. */
     s->asm_label = ad->asm_label;
+    if (ad->asm_label_written)
+      sym_facts(s)->aliased = 1;
     s->type.ref = type->ref;
     /* copy type to the global stack */
     if (local_stack)
@@ -811,6 +818,7 @@ void apply_alias_attribute(Sym *alias_sym, int target_tok)
   if (alias_sym->a.regpair_ret == REGPAIR_RET_UNKNOWN)
     alias_sym->a.regpair_ret = REGPAIR_RET_NO;
   unused_alias_target(target_tok); /* named: not unused */
+  sym_facts(alias_sym)->aliased = 1;
   /* Record the link even when resolution is deferred (target not placed
    * yet): canonical_global_sym resolves the token lazily, when the
    * alias is actually used. */

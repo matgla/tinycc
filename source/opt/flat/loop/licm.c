@@ -404,7 +404,7 @@ static int glh_writes_sym(const GLHWrites *w, const Sym *sym)
   if (w->unknown)
     return 1;
   for (int i = 0; i < w->n; i++)
-    if (w->syms[i] == sym)
+    if (sym_may_same_object(w->syms[i], sym))
       return 1;
   return 0;
 }

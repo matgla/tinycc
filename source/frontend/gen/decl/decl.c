@@ -2777,6 +2777,7 @@ int decl(int l)
       else if (gnu_ext && (tok == TOK_ASM1 || tok == TOK_ASM2 || tok == TOK_ASM3))
       {
         ad.asm_label = asm_label_instr();
+        ad.asm_label_written = 1;
         /* parse one last attribute list, after asm label */
         parse_attribute(&ad);
 #if 0

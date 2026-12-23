@@ -876,6 +876,14 @@ struct Sym
 };
 #define SYM_SHORT_SIZE (offsetof(struct Sym, prev) + sizeof(struct Sym *))
 
+/* May two global symbols name one object?  Different names are different
+   objects unless one is an alias or has an asm label (SymAttr.aliased). */
+ST_FUNC int sym_is_aliased(const struct Sym *s);
+static inline int sym_may_same_object(const struct Sym *x, const struct Sym *y)
+{
+  return x == y || sym_is_aliased(x) || sym_is_aliased(y);
+}
+
 /* yasc ownership qualifiers.  Those of a pointer live in its pointer node
  * (type.ref, interned per pointee type and qualifiers by sym_pointer_node_q),
  * so they follow the type through typedefs, members, parameters and returns,
@@ -1228,6 +1236,8 @@ typedef struct SymLocalFacts
   const char *deprecated_file; /* where `deprecated` was said, for the note (interned) */
   int deprecated_line;
   int nodiscard_msg;           /* a token, or 0 */
+  unsigned char aliased;       /* an alias, or declared with an asm label: may
+                                  be another name of another object */
   unsigned char deprecated;    /* -Wdeprecated-declarations at each use */
   unsigned char yasc_unsafe;   /* -Wyasc-unsafe-call: yasc code calls it only inside unsafe */
   int yasc_unsafe_msg;         /* what to use instead: a token, or 0 */
@@ -1706,6 +1716,7 @@ typedef struct AttributeDef
   Sym *cleanup_func;
   int alias_target; /* token */
   int asm_label;    /* associated asm label */
+  unsigned char asm_label_written; /* ... spelled in the source: asm("name") */
   char attr_mode;   /* __attribute__((__mode__(...))) */
   unsigned short yasc; /* yasc qualifiers written before the type: out, inout, in, drop, view */
   unsigned char yslice; /* yasc `[]T` (1) or `[:0]T` (2): the declarator wraps the type */

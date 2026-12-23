@@ -625,12 +625,12 @@ static void gstore_invalidate_overlap(GLoadState *st, Sym *sym, int64_t addend, 
   int64_t hi = addend + size;
   for (int k = 0; k < st->gscount; k++) {
     GStoreEntry *e = &st->gstores[k];
-    if (e->sym != sym)
+    if (!sym_may_same_object(e->sym, sym))
       continue;
     int esize = slot_btype_bytes(e->btype);
     int64_t elo = e->addend;
     int64_t ehi = elo + esize;
-    if (e->addend == addend && esize == size && e->btype == btype)
+    if (e->sym == sym && e->addend == addend && esize == size && e->btype == btype)
       continue;
     if (elo < hi && ehi > lo) {
       st->gstores[k] = st->gstores[--st->gscount];
@@ -688,7 +688,7 @@ static void gstore_track_imm(GLoadState *st, Sym *sym, int64_t addend, int btype
 static void gstore_remove_sym(GLoadState *st, Sym *sym)
 {
   for (int k = 0; k < st->gscount; k++) {
-    if (st->gstores[k].sym == sym) {
+    if (sym_may_same_object(st->gstores[k].sym, sym)) {
       st->gstores[k] = st->gstores[--st->gscount];
       k--;
     }
@@ -1485,10 +1485,10 @@ static int lcse_join_filter_globals(IRSSAOptCtx *ctx, int b, GLoadState *st)
       Sym *isym = lcse_indexed_store_sym(ctx, q);
       if (isym) {
         for (int k = 0; k < st->count; k++)
-          if (st->entries[k].sym == isym)
+          if (sym_may_same_object(st->entries[k].sym, isym))
             st->entries[k--] = st->entries[--st->count];
         for (int k = 0; k < st->gscount; k++)
-          if (st->gstores[k].sym == isym)
+          if (sym_may_same_object(st->gstores[k].sym, isym))
             st->gstores[k--] = st->gstores[--st->gscount];
         continue;
       }
@@ -1496,10 +1496,10 @@ static int lcse_join_filter_globals(IRSSAOptCtx *ctx, int b, GLoadState *st)
         IRPoolSymref *sref = irop_get_symref_ex(ir, dest);
         if (sref && sref->sym) {
           for (int k = 0; k < st->count; k++)
-            if (st->entries[k].sym == sref->sym)
+            if (sym_may_same_object(st->entries[k].sym, sref->sym))
               st->entries[k--] = st->entries[--st->count];
           for (int k = 0; k < st->gscount; k++)
-            if (st->gstores[k].sym == sref->sym)
+            if (sym_may_same_object(st->gstores[k].sym, sref->sym))
               st->gstores[k--] = st->gstores[--st->gscount];
           continue;
         }
@@ -1971,7 +1971,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
               if (isym) {
                 /* `G[i].f = v` through a computed pointer: only G changes */
                 for (int k = 0; k < st->count; k++)
-                  if (st->entries[k].sym == isym)
+                  if (sym_may_same_object(st->entries[k].sym, isym))
                     st->entries[k--] = st->entries[--st->count];
                 gstore_remove_sym(st, isym);
                 continue;
@@ -2018,7 +2018,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
         IRPoolSymref *sref = irop_get_symref_ex(ir, dest);
         if (sref && sref->sym) {
           for (int k = 0; k < st->count; k++) {
-            if (st->entries[k].sym == sref->sym) {
+            if (sym_may_same_object(st->entries[k].sym, sref->sym)) {
               st->entries[k] = st->entries[--st->count];
               k--;
             }
@@ -2077,7 +2077,7 @@ static int gload_process_block(IRSSAOptCtx *ctx, const LcseDefCounts *dc,
          * used to make it reload its global loop counter) */
         Sym *isym = lcse_indexed_store_sym(ctx, q);
         for (int k = 0; k < st->count; k++)
-          if (st->entries[k].sym == isym)
+          if (sym_may_same_object(st->entries[k].sym, isym))
             st->entries[k--] = st->entries[--st->count];
         gstore_remove_sym(st, isym);
         st->tvcount = 0;
