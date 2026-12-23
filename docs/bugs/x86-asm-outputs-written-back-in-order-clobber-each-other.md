@@ -1,6 +1,6 @@
 # x86_64 inline asm writes outputs back in operand order, clobbering a later output's home register
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-09 (local review of `asm_compute_constraints`, verified 2026-12-15) · **Reported by:** qwen4-35b-a3b (reproducer `r1_3.c`) + Antigravity (disassembly, IR, root cause)
+**Status:** closed (fixed 2026-12-24: `x86_64` `asm_gen_code` now sequences output write-backs as a parallel move with non-reg stores first, last-writer-wins for shared home registers, self-move removal, and push/pop cycle breaking; verified `r1_3.c` prints `100` at `-O0` and `-O2`) · **Severity:** correctness (miscompile) · **Found:** 2026-12-09 (local review of `asm_compute_constraints`, verified 2026-12-15) · **Reported by:** qwen4-35b-a3b (reproducer `r1_3.c`) + Antigravity (disassembly, IR, root cause)
 
 ## Summary
 

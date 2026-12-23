@@ -2859,8 +2859,21 @@ int decl(int l)
             nested_auto_adopt(nf, &type, &ad);
           else
           {
+            Sym *prev_proto = sym_find(v);
             nf = nested_func_slot();
             nf->sym = nested_func_sym(v, &type, &ad);
+            if (prev_proto && (prev_proto->type.t & VT_BTYPE) == VT_FUNC &&
+                prev_proto->a.attr_facts && sym_facts_peek(prev_proto) &&
+                !nf->sym->a.attr_facts)
+            {
+              SymLocalFacts *pf = sym_facts_peek(prev_proto);
+              SymLocalFacts *df = sym_facts(nf->sym);
+              df->deprecated = pf->deprecated;
+              df->deprecated_msg = pf->deprecated_msg;
+              df->deprecated_file = pf->deprecated_file;
+              df->deprecated_line = pf->deprecated_line;
+              nf->sym->a.attr_facts = 1;
+            }
           }
 
           /* Save the token stream (function body only, not parameters) */
