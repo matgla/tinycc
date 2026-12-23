@@ -595,10 +595,10 @@ int ssa_gen_arm_reduce_mul_to_shift(IRSSAOptCtx *ctx, int instr_idx)
   IROperand src2 = tcc_ir_op_get_src2(ir, q);
   IROperand imm_op, var_op;
 
-  if (src2.tag == IROP_TAG_IMM32) {
+  if (src2.tag == IROP_TAG_IMM32 && !src2.is_lval) {
     imm_op = src2;
     var_op = src1;
-  } else if (src1.tag == IROP_TAG_IMM32) {
+  } else if (src1.tag == IROP_TAG_IMM32 && !src1.is_lval) {
     imm_op = src1;
     var_op = src2;
   } else {

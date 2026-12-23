@@ -143,8 +143,17 @@ int ssa_opt_run_gens(IRSSAOptCtx *ctx, const IRSSAOptGen *gens, int count)
 
   for (int i = 0; i < ir->next_instruction_index; i++) {
     int op = ir->compact_instructions[i].op;
-    if (op != TCCIR_OP_NOP && first[op] >= 0)
-      changes += gens[first[op]].fn(ctx, i);
+    if (op != TCCIR_OP_NOP && first[op] >= 0) {
+      for (int g = first[op]; g < count; g++) {
+        if (gens[g].op != op)
+          continue;
+        int c = gens[g].fn(ctx, i);
+        if (c > 0) {
+          changes += c;
+          break;
+        }
+      }
+    }
   }
 
   return changes;

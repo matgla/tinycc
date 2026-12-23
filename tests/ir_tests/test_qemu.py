@@ -3712,8 +3712,16 @@ def _run_tagged_qemu_test(test_file, tag, expected_lines, expected_exit_code, op
                 f"Got:\n{compiler_output}"
             )
 
-    # If compilation failed, we're done (compile error tests)
+    # If compilation failed, we're done (compile error tests) — but never
+    # let a compiler crash or sanitizer report pass as a diagnosed error.
     if not result.success:
+        for bad in ("AddressSanitizer", "LeakSanitizer", "Segmentation fault", "Aborted", "core dumped"):
+            assert bad not in compiler_output, (
+                f"Compiler crashed ({bad}) on {test_file} [{tag}] {opt_level}:\n{compiler_output}"
+            )
+        assert not re.search(r"\b(killed|terminated) by signal\b|\bError (12[89]|1[3-9]\d|2\d\d)\b", compiler_output), (
+            f"Compiler exited abnormally on {test_file} [{tag}] {opt_level}:\n{compiler_output}"
+        )
         return
 
     # Compilation succeeded - run the test

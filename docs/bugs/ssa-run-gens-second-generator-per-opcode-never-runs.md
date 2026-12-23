@@ -1,6 +1,6 @@
 # ssa_opt_run_gens calls only the first generator of each opcode, so `arm_mul_to_shl` and `arm_mla_accum_add_imm` never run
 
-**Status:** open · **Severity:** missed optimisation (dead code) · **Found:** 2026-12-03 (while adding `TCC_DISABLE_PASS=gen:NAME`) · **Reported by:** claude-opus-5-5
+**Status:** closed (fixed 2026-12-23: `ssa_opt_run_gens` now loops over all generators matching `op` starting from `first[op]` until one returns `> 0`) · **Severity:** missed optimisation (dead code) · **Found:** 2026-12-03 (while adding `TCC_DISABLE_PASS=gen:NAME`) · **Reported by:** claude-opus-5-5
 
 ## Summary
 `source/opt/ssa/engine/driver.c: ssa_opt_run_gens` keeps `first[op]`, the lowest table index for each opcode, and calls

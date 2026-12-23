@@ -1,6 +1,6 @@
 # A tagged compile-error test passes when the compiler crashes after the expected diagnostic
 
-**Status:** open · **Severity:** test harness (crashes and memory errors on error paths go unnoticed; no wrong code by
+**Status:** closed (fixed 2026-12-23: `_run_tagged_qemu_test` rejects sanitizer reports, crash strings, signals, and signal exit codes `>= 128` on failed compiles) · **Severity:** test harness (crashes and memory errors on error paths go unnoticed; no wrong code by
 itself) · **Found:** 2026-12-04 (review of bench batch q7, struct_nest) · **Reported by:** claude-opus-5-5
 
 ## Summary
