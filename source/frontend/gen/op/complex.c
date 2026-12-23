@@ -459,6 +459,67 @@ void gen_complex_float_cmp(int op)
  * end of the object.  gen_op() applies the usual arithmetic conversions to
  * the scalar components, which is what `bt` computes up front as well.
  */
+/* The halves of a constant integer operand, real or complex, sign or zero
+ * extended to 64 bits; 0 when it is not a constant */
+static int cplx_int_const_parts(const SValue *sv, uint64_t *re, uint64_t *im)
+{
+  const int bt = sv->type.t & VT_BTYPE;
+  if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST || is_float(bt) || bt == VT_STRUCT || bt == VT_PTR)
+    return 0;
+  const int bits = bt == VT_BOOL ? 8 : btype_size(bt) * 8;
+  const int uns = (sv->type.t & VT_UNSIGNED) || bt == VT_BOOL;
+  uint64_t v[2] = {sv->c.i, 0};
+  if (sv->type.t & VT_COMPLEX)
+    v[1] = bits >= 64 ? cplx_llong_imag(&sv->c) : sv->c.i >> bits;
+  for (int i = 0; i < 2 && bits < 64; i++)
+  {
+    v[i] &= (1ULL << bits) - 1;
+    if (!uns && (v[i] >> (bits - 1)))
+      v[i] |= ~((1ULL << bits) - 1);
+  }
+  *re = v[0];
+  *im = v[1];
+  return 1;
+}
+
+/* `a op b` on _Complex long long constants in a static initializer (the
+ * halves are 16 bytes: no other code folds them).  Nonzero if done. */
+static __attribute__((noinline)) int fold_complex_llong(int op, const CType *elem)
+{
+  uint64_t a, b, c, d, re, im;
+  if (!cplx_int_const_parts(&vtop[-1], &a, &b) || !cplx_int_const_parts(&vtop[0], &c, &d))
+    return 0;
+  if (op == '+' || op == '-')
+  {
+    re = op == '+' ? a + c : a - c;
+    im = op == '+' ? b + d : b - d;
+  }
+  else if (op == '*')
+  {
+    re = a * c - b * d;
+    im = a * d + b * c;
+  }
+  else if (op == '/')
+  {
+    const uint64_t den = c * c + d * d, nre = a * c + b * d, nim = b * c - a * d;
+    if (!den)
+      return 0;
+    if (elem->t & VT_UNSIGNED)
+      re = nre / den, im = nim / den;
+    else if (den == ~0ULL && (nre == 1ULL << 63 || nim == 1ULL << 63))
+      return 0;
+    else
+      re = (long long)nre / (long long)den, im = (long long)nim / (long long)den;
+  }
+  else
+    return 0;
+  CType type = *elem;
+  type.t |= VT_COMPLEX;
+  vpop();
+  cplx_llong_const(&type, re, im);
+  return 1;
+}
+
 void gen_complex_int_arith(int op)
 {
   int t1 = vtop[-1].type.t;
@@ -516,6 +577,8 @@ void gen_complex_int_arith(int op)
   CType elem_type;
   elem_type.t = bt | elem_long | (is_unsigned ? VT_UNSIGNED : 0);
   elem_type.ref = NULL;
+  if (bt == VT_LLONG && CPLX_STATIC_VALUE && fold_complex_llong(op, &elem_type))
+    return;
 
   /* Do not cast the operands here: gen_cast() on a complex value converts it
    * as one object, which is exactly what a narrow complex operand must not be
@@ -795,6 +858,16 @@ void gen_imaginary_llong(int is_unsigned)
   int loc, vr, k;
 
   elem.t = VT_LLONG | (is_unsigned ? VT_UNSIGNED : 0);
+  if (CPLX_STATIC_VALUE)
+  {
+    CValue cv;
+    CType type = elem;
+    type.t |= VT_COMPLEX;
+    memset(&cv, 0, sizeof cv);
+    memcpy((char *)&cv + 8, &value, sizeof value); /* (cast.c) */
+    vsetc(&type, VT_CONST, &cv);
+    return;
+  }
   loc = get_temp_local_var(16, 8, &vr);
   for (k = 0; k < 2; k++)
   {
@@ -1162,6 +1235,13 @@ void gen_complex_conjugate(void)
 
 void gen_complex_negate(void)
 {
+  uint64_t re, im;
+  if ((vtop->type.t & VT_BTYPE) == VT_LLONG && CPLX_STATIC_VALUE && cplx_int_const_parts(vtop, &re, &im))
+  {
+    const CType type = vtop->type;
+    cplx_llong_const(&type, -re, -im);
+    return;
+  }
   gen_complex_negate_parts(1);
 }
 

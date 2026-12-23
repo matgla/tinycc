@@ -732,6 +732,8 @@ ST_FUNC void free_tentative_definitions(TCCState *s1);
 /* --- init/initializer.c --- */
 void decl_design_flex(init_params *p, Sym *ref, int index);
 int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_field, int flags, int al);
+/* is the current token the start of a designator? (init/initializer.c) */
+int at_designator(void);
 void init_assert(init_params *p, int offset);
 void init_putv(init_params *p, CType *type, unsigned long c, int vreg);
 void init_putz(init_params *p, unsigned long c, int size);
@@ -921,6 +923,13 @@ void setup_nested_func_trampoline(Sym *s);
 int nested_chain_level(const NestedFunc *callee);
 int nested_call_begin(Sym *fs, NestedFunc **nf_out);
 void nested_emit_set_chain(int level);
+
+/* a static initializer's value (parsed, or being converted by init_putv) */
+#define CPLX_STATIC_VALUE (CONST_WANTED || (nocode_wanted & DATA_ONLY_WANTED))
+
+/* --- type/cast.c: _Complex long long constants --- */
+uint64_t cplx_llong_imag(const CValue *cv);
+void cplx_llong_const(const CType *type, uint64_t re, uint64_t im);
 
 /* --- op/complex.c --- */
 void gen_complex_conjugate(void);

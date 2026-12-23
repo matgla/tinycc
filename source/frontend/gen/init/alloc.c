@@ -294,6 +294,13 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
         if (tok == '}')
           break;
         skip(',');
+        /* a designator names a member of the braced list's own object, not of
+           an aggregate whose braces were left out */
+        if (no_oblock && at_designator())
+        {
+          unget_tok(',');
+          break;
+        }
       }
     }
     if (!no_oblock)

@@ -303,11 +303,15 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
   if (tok == '{')
   {
     yasc_src_object_check(type, "a compound literal");
-    /* data is allocated locally by default */
-    if (global_expr)
+    /* data is allocated locally by default.  Outside a function the object
+       is static (C11 6.5.2.5p5), also when its initializer is read for the
+       size of an unsized array only: a local there would leave local_stack
+       in use, and every later global would go on it */
+    if (global_expr || !local_scope)
       r = VT_CONST;
     else
       r = VT_LOCAL;
+    const int static_literal = r == VT_CONST;
     /* all except arrays are lvalues */
     if (!(type->t & VT_ARRAY))
       r |= VT_LVAL;
@@ -317,7 +321,7 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
      * bit win over the no-eval count, so the literal would still be laid
      * out in .data.  Drop it so only the type is completed. */
     int saved_nocode = nocode_wanted;
-    if (global_expr && unevaluated_operand)
+    if (static_literal && unevaluated_operand)
       nocode_wanted &= ~DATA_ONLY_WANTED;
     decl_initializer_alloc(type, &ad, r, 1, 0, 0);
     nocode_wanted = saved_nocode;
