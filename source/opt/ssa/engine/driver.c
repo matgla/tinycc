@@ -108,7 +108,10 @@ void tcc_ir_opt_run_ssa_pipeline(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
         !tcc_ir_opt_pass_disabled("ssa:rmw_byte_clear")) {
       int c = tcc_ir_opt_rmw_byte_clear(ir);
       if (c && TCC_OPT(tcc_state, opt_dce))
+      {
+        ssa_opt_rebuild_uses(&ssa_opt_ctx);
         ssa_opt_dce(&ssa_opt_ctx);
+      }
     }
     tcc_ir_dump_after_pass(ir, "ssa:rmw_byte_clear");
     if (tcc_state && TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_redundant_store) &&

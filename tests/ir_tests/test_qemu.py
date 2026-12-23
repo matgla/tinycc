@@ -3105,6 +3105,9 @@ TEST_FILES = [
     ("bug_weakref_aliases_target.c", 0),
     ("bug_mode_before_later_specifier.c", 0),
     ("bug_vector_cast_of_register_scalar.c", 0),
+    ("bug_byte_clear_base_written.c", 0),
+    ("bug_byte_clear_address_readers.c", 0),
+    ("bug_byte_clear_run_jump_target.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)
