@@ -210,6 +210,8 @@ void struct_layout(CType *type, AttributeDef *ad)
     {
       /* Get element type alignment for the VLA data */
       int vla_align = vla_elem_align(&f->type);
+      if (f->a.aligned && (1 << (f->a.aligned - 1)) > vla_align)
+        vla_align = 1 << (f->a.aligned - 1); /* the member's aligned(N), as vpush_vla_struct_offset reads it */
       if (pcc)
         c += (bit_pos + 7) >> 3;
       c = (c + vla_align - 1) & -vla_align;

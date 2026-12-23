@@ -293,7 +293,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-ffp-offset-cache reuses a callee-saved register that no longer holds the frame address (never invalidated at joins or writes)](fp-offset-cache-stale-register-after-join.md) (-O1 up (only with -ffp-offset-cache))
 - [-Wlifetime: a call result that borrows(a, b) from two different owned arguments is not followed (use after free silent)](lifetime-borrows-two-owners-result-not-followed.md) (every level)
 - [ssa:reroll trusts an identity rename checked for iteration 1 only; a later iteration on another variable is dropped](reroll-identity-rename-checks-only-iteration-1.md) (-O2, -Os)
-- [aligned(N) on a VLA struct member is ignored by struct_layout: member offset and sizeof wrong](vla-struct-member-aligned-attribute-ignored-by-layout.md) (every level)
 - [-fstack-usage/-fcallgraph-info: tcc segfaults (NULL tcc_state in error1) when the .su/.ci file cannot be written](stack-usage-unwritable-su-file-segfault.md) (every level (driver crash, not codegen))
 - [Linking more than 256 members of an archive with <= 2048 symbols hangs: loaded_members open-addressing table never grows](alacarte-loaded-members-table-full-hang.md) (every level (linker, host side))
 - [Redefining a macro with another kind or parameter list but the same body gives no 'redefined' warning](macro-redef-kind-params-not-compared.md) (every level (-O0 included; preprocessor))
