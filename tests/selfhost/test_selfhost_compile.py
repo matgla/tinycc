@@ -203,6 +203,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/frontend/gen/op/op.c",
     "source/frontend/gen/op/ubsan.c",
     "source/frontend/gen/op/vector.c",
+    "source/frontend/gen/op/wide_bitint.c",
     # source/frontend/gen/stmt/
     "source/frontend/gen/stmt/block.c",
     "source/frontend/gen/stmt/cleanup.c",

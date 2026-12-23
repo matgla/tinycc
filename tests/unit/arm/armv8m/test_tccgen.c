@@ -49,6 +49,7 @@
 #include "source/frontend/gen/type/cast.c"
 #include "source/frontend/gen/type/size.c"
 #include "source/frontend/gen/op/vector.c"
+#include "source/frontend/gen/op/wide_bitint.c"
 #include "source/frontend/gen/store/struct_copy.c"
 #include "source/frontend/gen/type/assign_check.c"
 #include "source/frontend/gen/store/vstore.c"
@@ -134,6 +135,11 @@ NORETURN void _tcc_ice(const char *fmt, ...)
 }
 
 void tcc_ir_codegen_cmp_jmp_set(struct TCCIRState *ir)
+{
+  (void)ir;
+}
+
+void tcc_ir_codegen_bb_start(struct TCCIRState *ir)
 {
   (void)ir;
 }

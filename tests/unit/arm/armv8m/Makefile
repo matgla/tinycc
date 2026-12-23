@@ -585,6 +585,7 @@ UT_LOCAL_SRCS := \
 	codegen_mop_stubs.c \
 	stubs.c \
 	stubs_gen_machine_fallback.c \
+	stubs_asm_gen.c \
 	tcc_state_stub.c
 UT_LOCAL_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(UT_LOCAL_SRCS))
 

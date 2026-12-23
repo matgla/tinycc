@@ -502,3 +502,14 @@ void yasc_note_main_include(int i)
 {
   (void)i;
 }
+/* libtcc.c, thumb.c: #pragma comment(option) and the -mcpu predefines */
+int tcc_set_options_midfile(TCCState *s, const char *str)
+{
+  (void)s, (void)str;
+  return 0;
+}
+const char *thumb_march_for_mcpu(const char *mcpu, char *buf, size_t size)
+{
+  (void)mcpu, (void)buf, (void)size;
+  return "armv8-m.main";
+}

@@ -265,3 +265,9 @@ void unused_options_changed(TCCState *s1)
 {
   (void)s1;
 }
+
+/* arm-thumb-gen.c: -mfpu= from an option pragma */
+void arm_fpu_option_changed(struct TCCState *s)
+{
+  (void)s;
+}
