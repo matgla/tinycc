@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from qemu_run import CompileConfig, build_qemu_command, compile_testcase
+from qemu_run import ASAN_ENABLED, CompileConfig, build_qemu_command, compile_testcase
 
 CURRENT_DIR = Path(__file__).parent
 ROOT = CURRENT_DIR.parent.parent
@@ -545,7 +545,7 @@ def _tcc_in(tmp_path, *args, valgrind=False):
 
 
 @pytest.mark.parametrize("valgrind", [False, pytest.param(True, marks=pytest.mark.skipif(
-    shutil.which("valgrind") is None, reason="needs valgrind"))], ids=["plain", "valgrind"])
+    ASAN_ENABLED or shutil.which("valgrind") is None, reason="needs valgrind and a tcc without ASan"))], ids=["plain", "valgrind"])
 def test_slices_after_a_module_built_on_demand(tmp_path, valgrind):
     (tmp_path / "words.yc").write_text(MODULE)
     (tmp_path / "use.yc").write_text(USER)
@@ -555,7 +555,7 @@ def test_slices_after_a_module_built_on_demand(tmp_path, valgrind):
         assert (tmp_path / "words.ymi").exists()
 
 
-@pytest.mark.skipif(shutil.which("valgrind") is None, reason="needs valgrind")
+@pytest.mark.skipif(ASAN_ENABLED or shutil.which("valgrind") is None, reason="needs valgrind and a tcc without ASan")
 def test_slices_in_two_units_of_one_command(tmp_path):
     for n in "ab":
         (tmp_path / f"{n}.yc").write_text(f"unsigned {n}([]const char s, []const int t);\n"

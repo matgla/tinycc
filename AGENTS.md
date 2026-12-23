@@ -26,7 +26,7 @@ make cross fp-libs       # everything including floating point libraries
 
 # Run tests
 make test -j16               # IR tests (primary test suite)
-make full-test               # test + golden IR + FP hard/softfp + pass coverage + QEMU self-host fixpoint
+make full-test               # test + golden IR + FP hard/softfp + QEMU self-host fixpoint
 make test-selfhost-qemu      # just the self-host fixpoint (private an524 build, needs the YasOS checkout)
 make test-asm -j16           # Assembly instruction tests
 make test-all                # IR + GCC torture tests

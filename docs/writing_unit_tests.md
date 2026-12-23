@@ -453,7 +453,6 @@ fixer everything they need — without your test task ever editing product code.
 | `make -C tests/unit/arm/armv8m run-tccgen` | tccgen binary. Likewise `run-libtcc-api`, `run-tccopt`, `run-tccelf`, `run-tccpp`, `run-tcctools`, `run-tccyaff`, `run-tcc`. |
 | `make ut-coverage` | Clean instrumented build → run → gcov/gcovr report under `build/coverage/`. |
 | `make ut-clean` | Remove all unit-test build artifacts. |
-| `make check-pass-coverage` | Diff `UT_COVERS` markers against the pipeline pass list (if the ledger script is present). |
 
 **Coverage notes.** `COVERAGE=1` instruments every TU; never mix instrumented and
 plain objects (the coverage target always cleans first, and a mode stamp forces a

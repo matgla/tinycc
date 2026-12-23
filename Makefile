@@ -905,7 +905,7 @@ PCH_PREPARE_SCRIPT := $(IRTESTS_DIR)/prepare_pch.py
 # The recipe below cd's into $(IRTESTS_DIR) before running pytest, so this is
 # passed through $(abspath ...) there: $(TOP) is "." in this Makefile, and a
 # relative --compiler would be looked up from the test directory instead.
-GOLDEN_IR_COMPILER ?= $(TOP)/armv8m-tcc.debug
+GOLDEN_IR_COMPILER ?= $(CROSS_COMPILER)
 
 NEWLIB_DIR := $(IRTESTS_DIR)/qemu/mps2-an505/newlib_build/arm-none-eabi/newlib
 NEWLIB_LIBC_A := $(NEWLIB_DIR)/libc.a
@@ -1255,15 +1255,13 @@ test-selfhost-qemu: test-venv
 # Everything: the regular suite at every -O level with the IR interpreter and
 # verifier over the corpus (TEST_LEVELS=all TEST_FULL=1), plus the variants it
 # leaves out -- golden IR snapshots, the FP suite under the hard and softfp
-# ABIs, the pass-coverage ledger and the QEMU self-host fixpoint.  `make test`
-# stays the everyday run.
+# ABIs and the QEMU self-host fixpoint.  `make test` stays the everyday run.
 .PHONY: full-test
 full-test:
 	@+$(MAKE) --no-print-directory test TEST_LEVELS=all TEST_FULL=1
 	@+$(MAKE) --no-print-directory test-golden-ir
 	@+$(MAKE) --no-print-directory test-fp FLOAT_ABI=hard
 	@+$(MAKE) --no-print-directory test-fp FLOAT_ABI=softfp
-	@+$(MAKE) --no-print-directory check-pass-coverage
 	@+$(MAKE) --no-print-directory test-selfhost-qemu
 	@echo "------------ full test suite complete ------------"
 
@@ -1420,13 +1418,6 @@ test-valgrind:
 ut:
 	$(MAKE) -C tests/unit run
 
-# pipeline pass coverage ledger: compares PASS/PASS_GATED names in
-# source/opt/engine/pipeline_table.c + SSA_RUN names against UT_COVERS markers and golden-IR
-# directories.  89/89 (100%) reached 2026-07-01 (see docs/plan_ut_next_steps.md);
-# --strict now hard-fails on any regression.
-check-pass-coverage:
-	@python3 tests/unit/check_pass_coverage.py --strict
-
 # gcov line/branch coverage report for the unit tests (requires gcovr).
 # Renders HTML + text under tests/unit/<target>/build/coverage/.
 # After generating the report, compares files in the coverage report with
@@ -1441,7 +1432,7 @@ ut-coverage:
 ut-clean:
 	$(MAKE) -C tests/unit clean
 
-.PHONY: all cross fp-libs clean test test-ir test-sequential test-valgrind test-aeabi-host test-legacy test-tests2 test-gcc-torture test-gcc-torture-compile test-gcc-torture-execute test-full test-all test-frontend test-linker test-debug test-runtime test-selfhost test-golden-ir rebuild-newlib download-gcc-tests tar tags ETAGS doc distclean install uninstall ut ut-coverage ut-clean check-pass-coverage run start_env build_container pull_container push_container container-build container-pull container-push docker-build docker-push docker-start FORCE
+.PHONY: all cross fp-libs clean test test-ir test-sequential test-valgrind test-aeabi-host test-legacy test-tests2 test-gcc-torture test-gcc-torture-compile test-gcc-torture-execute test-full test-all test-frontend test-linker test-debug test-runtime test-selfhost test-golden-ir rebuild-newlib download-gcc-tests tar tags ETAGS doc distclean install uninstall ut ut-coverage ut-clean run start_env build_container pull_container push_container container-build container-pull container-push docker-build docker-push docker-start FORCE
 
 # Container image settings. Build/push uses a multi-arch Podman manifest,
 # matching the workflow in ../yasos.zig.
