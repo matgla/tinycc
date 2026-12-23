@@ -2591,6 +2591,9 @@ static uint8_t thumb_build_it_mask(const char *pattern, uint16_t condition)
 }
 
 static int thumb_conditional_scope = 0;
+/* the instruction being assembled is inside an IT block (the scope count is
+   already stepped past it when its handler runs) */
+static int thumb_in_it_block = 0;
 
 /* ========================================================================
  * Assembly Suffix Parsing - Global state for runtime suffix parsing
@@ -2917,7 +2920,7 @@ static int thumb_parse_condition_str(const char *condition_str)
 {
   for (const cond_name_entry_t *e = cond_names; e->name; e++)
   {
-    if (strncmp(condition_str, e->name, 2) == 0)
+    if (strncasecmp(condition_str, e->name, 2) == 0)
     {
       return e->code;
     }
@@ -3139,20 +3142,20 @@ static void thumb_cps_opcode(int enable)
   {
     tcc_error("cpsid/cpsie: operand must be 'i', 'f' or 'if'");
   }
+  if (tok < TOK_IDENT)
+    tcc_error("cpsid/cpsie: missing flags (i, f or if)");
   const char *target = get_tok_str(tok, NULL);
-  if (strchr(target, 'i'))
+  /* every letter is a flag, in either case: `cpsid foo` is no `cpsid f` */
+  for (const char *c = target; *c; c++)
   {
-    interruptmask = 1;
+    if (*c == 'i' || *c == 'I')
+      interruptmask = 1;
+    else if (*c == 'f' || *c == 'F')
+      faultmask = 1;
+    else
+      tcc_error("cpsid/cpsie: unrecognized flag '%c' in '%s'", *c, target);
   }
-  if (strchr(target, 'f'))
-  {
-    faultmask = 1;
-  }
-
-  if (interruptmask == 1 || faultmask == 1)
-  {
-    next();
-  }
+  next();
   thumb_emit_opcode(th_cps(!enable, interruptmask, faultmask));
 }
 
@@ -4963,7 +4966,8 @@ static thumb_opcode thumb_ssat_opcode(TCCState *s1, int token)
 {
   Operand ops[3];
   thumb_shift shift = {0, 0};
-  process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
+  if (process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops) < 3)
+    expect("three operands");
 
   shift = asm_parse_optional_shift(s1);
   if (shift.type == THUMB_SHIFT_NONE)
@@ -5063,6 +5067,12 @@ static thumb_opcode thumb_bitmanipulation_opcode(TCCState *s1, int token)
     expect("last two operands must be immediates");
   }
 
+  /* the bit-field must lie in the register: 0 <= lsb <= 31, 1 <= width, lsb + width <= 32
+     (the encoder masks them into 5-bit fields, so #33 became #1) */
+  if (ops[2].e.v < 0 || ops[2].e.v > 31 || ops[3].e.v < 1 || ops[2].e.v + ops[3].e.v > 32)
+    tcc_error("bit-field extends past the end of the register (lsb %lld, width %lld)", (long long)ops[2].e.v,
+              (long long)ops[3].e.v);
+
   switch (token)
   {
   case TOK_ASM_bfi:
@@ -5079,7 +5089,8 @@ static thumb_opcode thumb_pkhbt_opcode(TCCState *s1, int token)
 {
   Operand ops[3];
   thumb_shift shift = {0, 0};
-  process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
+  if (process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops) < 3)
+    expect("three operands");
   shift = asm_parse_optional_shift(s1);
   switch (token)
   {
@@ -5696,6 +5707,11 @@ static void thumb_branch(TCCState *s1, int token)
     process_operands(s1, 1, &op);
   }
 
+  /* Thumb has no conditional bl / bx / blx: only `b` does.  A condition outside an
+     IT block was dropped, the call or return taken whatever the flags said. */
+  if ((token == TOK_ASM_bx || token == TOK_ASM_blx || token == TOK_ASM_bl) && condition != 0xe && !thumb_in_it_block)
+    tcc_error("conditional bl/bx/blx must be in an IT block");
+
   switch (token)
   {
   case TOK_ASM_bx:
@@ -5868,6 +5884,23 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   if (token == TOK_EOF)
     return;
 
+  /* GNU as reads mnemonics in either case (`ADD`, `IT HI`, `ADDHI`): look the
+     lower-case spelling up, the tables are in it */
+  {
+    const char *ts = get_tok_str(token, NULL);
+    char lower[48];
+    size_t n = 0;
+    int upper = 0;
+    for (; ts && ts[n] && n < sizeof lower - 1; n++)
+    {
+      upper |= ts[n] >= 'A' && ts[n] <= 'Z';
+      lower[n] = (ts[n] >= 'A' && ts[n] <= 'Z') ? ts[n] + ('a' - 'A') : ts[n];
+    }
+    lower[n] = '\0';
+    if (upper && ts[n] == '\0')
+      token = tok_alloc_const(lower);
+  }
+
   const char *orig_token_str = get_tok_str(token, NULL);
 
   /* Parse token suffix to extract base token and condition code */
@@ -5906,6 +5939,7 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     return;
   }
 
+  thumb_in_it_block = thumb_conditional_scope > 0;
   if (thumb_conditional_scope > 0)
     --thumb_conditional_scope;
 

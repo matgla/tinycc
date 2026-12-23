@@ -1378,6 +1378,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       split_align_note(s1, (unsigned)ind, (unsigned)(n < 4 ? 4 : n));
     break;
   case TOK_ASMDIR_quad:
+  case TOK_ASMDIR_8byte:
     size = 8;
     goto asm_data;
   case TOK_ASMDIR_byte:
@@ -1540,15 +1541,21 @@ static void asm_parse_directive(TCCState *s1, int global)
   break;
   case TOK_ASMDIR_rept:
   {
-    int repeat;
+    int repeat, depth;
     TokenString *init_str;
     next();
     repeat = asm_int_expr(s1);
     init_str = tok_str_alloc();
-    while (next(), tok != TOK_ASMDIR_endr)
+    /* each .endr closes the innermost open block: a nested .rept / .irp keeps
+       the one that ends it in the body, for the replay to take */
+    for (depth = 0; next(), depth > 0 || tok != TOK_ASMDIR_endr;)
     {
       if (tok == CH_EOF)
         tcc_error("we at end of file, .endr not found");
+      if (tok == TOK_ASMDIR_rept || tok == TOK_ASMDIR_irp)
+        depth++;
+      else if (tok == TOK_ASMDIR_endr)
+        depth--;
       tok_str_add_tok(init_str);
     }
     tok_str_add(init_str, TOK_EOF);
@@ -1598,10 +1605,14 @@ static void asm_parse_directive(TCCState *s1, int global)
     /* collect the body until .endr */
     parse_flags |= PARSE_FLAG_ACCEPT_STRAYS; /* allow \sym syntax */
     body = tok_str_alloc();
-    while (next(), tok != TOK_ASMDIR_endr)
+    for (int depth = 0; next(), depth > 0 || tok != TOK_ASMDIR_endr;)
     {
       if (tok == CH_EOF)
         tcc_error("unexpected end of file in .irp");
+      if (tok == TOK_ASMDIR_rept || tok == TOK_ASMDIR_irp)
+        depth++;
+      else if (tok == TOK_ASMDIR_endr)
+        depth--;
       if (tok == '\\')
       {
         /* `\sym' is stored with its '\', as in a .macro body: only a token
@@ -2068,8 +2079,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     next();
     if (tok != ';' && tok != TOK_LINEFEED)
     {
-      n = asm_int_expr(s1);
-      next();
+      n = asm_int_expr(s1); /* leaves tok on the line end: no next() */
     }
     if (n)
       snprintf(sname, sizeof(sname), "%s%d", get_tok_str(tok1, NULL), n);

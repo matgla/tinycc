@@ -252,6 +252,28 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # asm operand checks
+    ("bug_asm_operand_valid_forms.c", 0),
+    # asm operand checks
+    ("bug_asm_check_bxeq_outside_it.c", 0),
+    # asm operand checks
+    ("bug_asm_check_bleq_outside_it.c", 0),
+    # asm operand checks
+    ("bug_asm_check_pkhbt_operands.c", 0),
+    # asm operand checks
+    ("bug_asm_check_ssat_operands.c", 0),
+    # asm operand checks
+    ("bug_asm_check_sbfx_width.c", 0),
+    # asm operand checks
+    ("bug_asm_check_bfi_range.c", 0),
+    # asm operand checks
+    ("bug_asm_check_cps_empty.c", 0),
+    # asm operand checks
+    ("bug_asm_check_cps_flag.c", 0),
+    # uppercase asm mnemonics
+    ("bug_asm_uppercase_mnemonics.c", 0),
+    # asm .8byte, nested .rept, .data 0
+    ("bug_asm_directives_8byte_nested_rept_subsection.c", 0),
     # enum tag followed by colon
     ("bug_enum_tag_before_colon_not_underlying_type.c", 0),
     # backtick is a pp token

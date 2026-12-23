@@ -774,6 +774,7 @@ DEF_ASMDIR(thumb_func)
 DEF_ASMDIR(zero) /* .skip */
 DEF_ASMDIR(2byte) /* .short */
 DEF_ASMDIR(4byte) /* .long */
+DEF_ASMDIR(8byte) /* .quad */
 DEF_ASMDIR(equ) /* .set */
 DEF_ASMDIR(even)
 DEF_ASMDIR(octa)
