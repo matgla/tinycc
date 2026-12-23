@@ -1030,9 +1030,10 @@ static void recover_declare_pending(int l)
   }
   else if (d.func == 2)
   {
-    /* a later definition completes an extern; a typedef's or a local's
-       size is never asked of the parse after an error */
-    s = sym_push(SYM_FIELD, &t, 0, ext ? -1 : 1);
+    /* The size stays unknown, so no bound is checked against it; a later
+       definition completes an extern.  A typedef needs one, or what it
+       declares is a second error. */
+    s = sym_push(SYM_FIELD, &t, 0, d.storage & VT_TYPEDEF ? 1 : -1);
     t.t = VT_ARRAY | VT_PTR;
     t.ref = s;
   }
@@ -1047,7 +1048,7 @@ static void recover_declare_pending(int l)
     s = external_sym(d.v, &t, 0, &ad);
   }
   else
-    s = sym_push(d.v, &t, VT_LOCAL | VT_LVAL, 0);
+    s = sym_push(d.v, &t, VT_LOCAL | (t.t & VT_ARRAY ? 0 : VT_LVAL), 0); /* as a declared one */
   s->ymod |= SYM_UNUSED_REF | SYM_UNUSED_READ;
 }
 
