@@ -461,8 +461,14 @@ static int ld_add_file(TCCState *s1, const char filename[])
   {
     if (CONFIG_SYSROOT[0] == '\0' && tcc_add_file_internal(s1, filename, AFF_TYPE_BIN) == 0)
       return 0;
-    filename = tcc_basename(filename);
+    if (tcc_add_dll(s1, tcc_basename(filename), 0) == 0)
+      return 0;
+    if (tcc_add_file_internal(s1, filename, AFF_TYPE_BIN) == 0)
+      return 0;
+    return tcc_add_dll(s1, tcc_basename(filename), AFF_PRINT_ERROR);
   }
+  if (tcc_add_file_internal(s1, filename, AFF_TYPE_BIN) == 0)
+    return 0;
   return tcc_add_dll(s1, filename, AFF_PRINT_ERROR);
 }
 

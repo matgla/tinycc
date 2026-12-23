@@ -35,6 +35,13 @@ def test_script_with_a_quoted_file_name(tcc, tmp_path):
     assert r.returncode == 0, r.stderr
 
 
+def test_script_with_a_relative_file_name(tcc, tmp_path):
+    objects(tmp_path, tcc)
+    (tmp_path / "s.ld").write_text("INPUT(lib.o)\n")
+    r = run(tmp_path, tcc, *LINK, "main.o", "s.ld", "-o", "t.elf")
+    assert r.returncode == 0, r.stderr
+
+
 def test_script_that_names_a_script(tcc, tmp_path):
     objects(tmp_path, tcc)
     (tmp_path / "empty.ld").write_text("/* nothing */\n")

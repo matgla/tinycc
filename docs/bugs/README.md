@@ -529,7 +529,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Warray-bounds`: conditional step in `for` header (`AB_STEP`) triggers false positive warnings](objsize-branch-ignores-for-step-phase.md) (diagnostics, every level)
 - [`-Warray-bounds`: `objsize_for_phase` ignores narrow counter type limits and emits false positives](objsize-for-max-ignores-narrow-counter-type.md) (diagnostics, every level)
 - [`-Warray-bounds`: nested `for` inside `sizeof` (`NOEVAL_WANTED`) pops the outer `AbLoop` and silences its warnings](objsize-for-nested-noeval-pops-outer-loop.md) (diagnostics, every level)
-- [A linker script does not find a file it names relative to the current directory](ldscript-relative-name-not-searched-in-cwd.md) (linker, every level)
 - [x86_64: `backtrace()` segfaults because `x86_64_fdes` emits duplicate `rbp`-frame FDEs for `crt1.o`/`crti.o` and `tcc_eh_frame_hdr` indexes them](x86-64-backtrace-segfaults-duplicate-crt-fde.md) (x86_64 backend, every level)
 - [`tcc_load_alacarte` extracts static archive members for weak undefined (`STB_WEAK`) symbols](tcc-load-alacarte-pulls-weak-undefs.md) (linker, every level)
 - [`predef_materialize` drops whitespace tokens between adjacent tokens in predefined macro bodies](predef-materialize-drops-whitespace-between-tokens.md) (preprocessor, every level)
