@@ -463,12 +463,19 @@ tok_next:
       int evaluates = t == TOK_SIZEOF;
       if (evaluates)
       {
-        const int paren = tok == '(';
-        if (paren)
+        if (tok == '(')
+        {
+          /* a look ahead: the token read again must not count twice in the
+             operand's tokens (fe_span_begin) */
+          const uint64_t h = fe_tokfp_h, prev = fe_tokfp_prev;
+          const unsigned n = fe_tokfp_n;
           next();
-        evaluates = tok != TOK_SIZEOF && tok != TOK_ALIGNOF1 && tok != TOK_ALIGNOF2 && tok != TOK_ALIGNOF3;
-        if (paren)
+          evaluates = tok != TOK_SIZEOF && tok != TOK_ALIGNOF1 && tok != TOK_ALIGNOF2 && tok != TOK_ALIGNOF3;
           unget_tok('(');
+          fe_tokfp_h = h, fe_tokfp_prev = prev, fe_tokfp_n = n;
+        }
+        else
+          evaluates = tok != TOK_SIZEOF && tok != TOK_ALIGNOF1 && tok != TOK_ALIGNOF2 && tok != TOK_ALIGNOF3;
       }
       if (tok == '(')
         tok = TOK_SOTYPE;

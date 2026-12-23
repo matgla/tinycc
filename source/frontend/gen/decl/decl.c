@@ -2443,7 +2443,7 @@ RecoverDeclResume recover_decl_resume;
 static RecoverDeclList *decl_list_free;
 
 /* A function type Sym of one declaration's own, its parameter list shared. */
-static Sym *sym_func_type_private(Sym *ref)
+static __attribute__((noinline)) Sym *sym_func_type_private(Sym *ref)
 {
   Sym *s = sym_push2(&global_stack, SYM_FIELD, ref->type.t, ref->c);
   Sym *const prev = s->prev;
@@ -2701,7 +2701,7 @@ int decl(int l)
       const int own_functype = (type.t & VT_BTYPE) == VT_FUNC && type.ref && type.ref == declarator_last_functype;
       /* `F die;`: the function's attributes (noreturn) are merged into its
          type's Sym, now or by a later redeclaration -- not the typedef's */
-      if (!own_functype && (type.t & VT_BTYPE) == VT_FUNC && type.ref &&
+      if ((type.t & VT_BTYPE) == VT_FUNC && type.ref && type.ref == btype.ref &&
           (!(type.t & VT_TYPEDEF) || ad.f.func_noreturn))
         type.ref = sym_func_type_private(type.ref);
       /* yasc default arguments go to the function's name (default_arg.c) */
