@@ -1,6 +1,6 @@
 # -Wlifetime: a store to `e->arr[j].b` does not forget a checked `e->arr[i].b` (or `e->arr[1].b`), so a possible null dereference is not reported
 
-**Status:** open · **Severity:** false negative (missing error, every level the same as -O0) · **Found:** 2026-12-09 (Sonnet review of `lt_forget_aliases`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** closed (fixed in `source/ir/lifetime.c`: `lt_forget_aliases` forgets same-base paths with matching member token when either index is a variable and `pidx[p] != pidx[k]`; updated `other_element_stored` in `tests/ir_tests/test_lifetime_index.py` from `MEMBER_CLEAN` to `MEMBER_ERRORS`) · **Severity:** false negative (missing error, every level the same as -O0) · **Found:** 2026-12-09 (Sonnet review of `lt_forget_aliases`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 After `if (e->arr[i].b == nullptr) return;` a store `e->arr[j].b = nullptr;` (j may equal i) leaves `e->arr[i].b`

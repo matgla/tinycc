@@ -94,6 +94,45 @@ static void *lt_grow(void *p, int n, int size)
   return tcc_realloc(p, (n ? 2 * n : 4) * size);
 }
 
+/* Recursively record owned pointer/handle members of a `drop struct T *` parameter. */
+static void lt_add_drop_members(TCCIRState *ir, int32_t vreg, const CType *stype, int base_off, const char *prefix,
+                                int depth)
+{
+  if (!stype || !stype->ref || depth > 8)
+    return;
+  for (Sym *f = sym_first(stype->ref); f; f = f->next)
+  {
+    int fq = type_yasc(&f->type), fh = type_is_handle(&f->type);
+    if ((f->type.t & VT_BITFIELD) || (f->v & ~SYM_FIELD) >= SYM_FIRST_ANOM)
+      continue;
+    if ((f->type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT)
+    {
+      char sub[256];
+      const char *fn = get_tok_str(f->v & ~SYM_FIELD, NULL);
+      snprintf(sub, sizeof sub, prefix[0] ? "%s.%s" : "%s%s", prefix, fn);
+      lt_add_drop_members(ir, vreg, &f->type, base_off + f->c, sub, depth + 1);
+      continue;
+    }
+    if (!(fq & YASC_OWNED) || (fq & YASC_UNCHECKED) || ((f->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !fh))
+      continue;
+    ir->lt_dmembers = lt_grow(ir->lt_dmembers, ir->lt_nb_dmembers, sizeof(IRLtMember));
+    IRLtMember *m = &ir->lt_dmembers[ir->lt_nb_dmembers++];
+    m->vreg = vreg;
+    m->offset = m->foff = base_off + f->c;
+    m->tok = f->v & ~SYM_FIELD;
+    m->owned = LT_MEMBER_OWNED | ((fq & YASC_MAYBE) ? 0 : LT_MEMBER_NOTMAYBE) | (fh ? LT_MEMBER_HANDLE : 0);
+    m->esize = 0;
+    if (prefix[0])
+    {
+      char full[300];
+      snprintf(full, sizeof full, "%s.%s", prefix, get_tok_str(m->tok, NULL));
+      m->ntok = tok_alloc_const(full);
+    }
+    else
+      m->ntok = 0;
+  }
+}
+
 /* a struct (*esize 0), or an array of structs (*esize: an element's size) */
 static int lt_struct_or_array(CType *t, int *esize)
 {
@@ -219,21 +258,8 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
     ir->lt_selfp[2 * ir->lt_nb_selfp] = vreg;
     ir->lt_selfp[2 * ir->lt_nb_selfp + 1] = drop | ro << 1; /* bit 1: its target is read-only */
     ir->lt_nb_selfp++;
-    for (Sym *f = drop && sym->type.ref->type.ref ? sym_first(sym->type.ref->type.ref) : NULL; f; f = f->next)
-    {
-      int fq = type_yasc(&f->type), fh = type_is_handle(&f->type);
-      if (!(fq & YASC_OWNED) || (fq & YASC_UNCHECKED) || (f->type.t & VT_BITFIELD) ||
-          ((f->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !fh) || (f->v & ~SYM_FIELD) >= SYM_FIRST_ANOM)
-        continue;
-      ir->lt_dmembers = lt_grow(ir->lt_dmembers, ir->lt_nb_dmembers, sizeof(IRLtMember));
-      IRLtMember *m = &ir->lt_dmembers[ir->lt_nb_dmembers++];
-      m->vreg = vreg;
-      m->offset = m->foff = f->c;
-      m->tok = f->v & ~SYM_FIELD;
-      m->owned = LT_MEMBER_OWNED | ((fq & YASC_MAYBE) ? 0 : LT_MEMBER_NOTMAYBE) | (fh ? LT_MEMBER_HANDLE : 0);
-      m->esize = 0;
-      m->ntok = 0;
-    }
+    if (drop && sym->type.ref->type.ref)
+      lt_add_drop_members(ir, vreg, &sym->type.ref->type, 0, "", 0);
   }
   /* a restrict local: its borrow is checked while it is in use */
   if ((type_yasc(&sym->type) & YASC_RESTRICT) && TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR && !v->silent)
@@ -2407,17 +2433,32 @@ static int lt_frame_obj(LtCtx *c, int b);
 static void lt_forget_aliases(LtCtx *c, int k)
 {
   int tok = c->ir->lt_vars[k].tok, off = c->poff[k - c->nvars], b = c->pbase[k - c->nvars];
+  int32_t ix = c->pidx[k - c->nvars];
   /* a struct of this frame named in place: only a local pointer can point
      into it, never a parameter or a global (on entry it did not exist) */
   int frame = lt_frame_obj(c, b);
   for (int p = 0; p < c->npaths; p++)
-    if (c->nvars + p != k && c->pbase[p] != b && c->poff[p] == off && c->ir->lt_vars[c->nvars + p].tok == tok)
+  {
+    if (c->nvars + p == k || c->ir->lt_vars[c->nvars + p].tok != tok)
+      continue;
+    if (c->pbase[p] == b)
+    {
+      /* same base: two constant-index paths stay distinct, but if either
+         index is a variable and they are not the same variable, they may
+         name the same element */
+      if (c->pidx[p] == ix || (c->pidx[p] < 0 && ix < 0))
+        continue;
+      lt_forget(c, c->nvars + p, 1);
+      continue;
+    }
+    if (c->poff[p] == off)
     {
       int r = frame ? lt_path_root(c, c->nvars + p) : 0;
       if (frame && (r < 0 || TCCIR_DECODE_VREG_TYPE(c->ir->lt_vars[r].vreg) == TCCIR_VREG_TYPE_PARAM))
         continue;
       lt_forget(c, c->nvars + p, 1);
     }
+  }
 }
 
 /* ---- objects: bases that are not pointer variables ---- */
@@ -5358,6 +5399,9 @@ static void lt_exit(LtCtx *c, int at_end, int line)
     uint8_t st = c->cur[v] & LT_OWNBITS;
     char bn[128];
     pstrcpy(bn, sizeof bn, lt_name(c, b));
+    /* a `?` drop parameter that is null on this path owns nothing */
+    if (drop && lt_maybe(c, b) && (c->cur[b] & LT_NULLBITS) == LT_N_NULL)
+      continue;
     /* moved out but null there (`n = move(q->next); if (!n) ...`): owns nothing */
     int null = lt_maybe(c, v) && (c->cur[v] & LT_NULLBITS) == LT_N_NULL;
     if (!drop && (st & LT_MOVED) && !null && ro)
@@ -6842,7 +6886,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
       const IRLtMember *m = &ir->lt_dmembers[k];
       int b = lt_map(&c, m->vreg);
       if (b >= 0)
-        lt_path(&c, b, m->offset, m->tok, 0, m->owned, -1);
+        lt_path(&c, b, m->offset, m->tok, m->ntok, m->owned, -1);
     }
   }
   if (ir->lt_nb_inl)

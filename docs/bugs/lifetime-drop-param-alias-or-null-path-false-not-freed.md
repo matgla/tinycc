@@ -1,6 +1,6 @@
 # -Wlifetime: members of a `drop struct T *b` parameter freed through a local alias (`p = b`) are reported "not freed when ... drops 'b'"; a maybe-null `drop struct T *?b` is reported on its null path
 
-**Status:** open · **Severity:** correctness (checker false positive: false error on a correct program) · **Found:** 2026-12-11 (Sonnet review of `lt_exit`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** open (partial: null path of `?` drop parameter fixed in `lt_exit`; `by_alias` still open) · **Severity:** correctness (checker false positive: false error on a correct program) · **Found:** 2026-12-11 (Sonnet review of `lt_exit`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 The `drop` branch of `lt_exit`'s self-rule loop (source/ir/lifetime.c:5329-5331) reports every owned member of the
