@@ -2982,7 +2982,11 @@ static void unary_funcall_body(void)
         int pv = param_sym->v & ~SYM_FIELD;
         if (pv == 0)
           pv = anon_sym++;
-        Sym *psym = sym_push(pv, &param_sym->type, VT_LOCAL | VT_LVAL, loc);
+        /* The prototype's type drops `volatile`; the body's parameter keeps it. */
+        CType bind_type = param_sym->type;
+        if (param_sym->a.param_volatile)
+          bind_type.t |= VT_VOLATILE;
+        Sym *psym = sym_push(pv, &bind_type, VT_LOCAL | VT_LVAL, loc);
         if (self_call_here && self_exp_np < 16 && tcc_state->ir && tcc_state->ir->nb_self_exp < 4)
           tcc_state->ir->self_exp[tcc_state->ir->nb_self_exp].pvr[self_exp_np] = psym->vreg;
         self_exp_np++;
@@ -3043,7 +3047,7 @@ static void unary_funcall_body(void)
         }
         SValue store_dst;
         svalue_init(&store_dst);
-        store_dst.type = param_sym->type;
+        store_dst.type = bind_type;
         store_dst.r = VT_LOCAL | VT_LVAL;
         store_dst.vr = psym->vreg;
         store_dst.c.i = loc;

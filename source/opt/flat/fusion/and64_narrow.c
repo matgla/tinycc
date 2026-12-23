@@ -109,6 +109,9 @@ int tcc_ir_opt_and64_narrow(TCCIRState *ir)
     /* src1 must be a real pair we can read the low word of. */
     if (!irop_needs_pair(src1))
       continue;
+    /* Narrowing a memory operand narrows the access itself. */
+    if (tcc_ir_instr_access_is_volatile(ir, q) || tcc_ir_operand_names_volatile_var(ir, src1))
+      continue;
 
     if (!tcc_ir_vreg_has_single_use(ir, dv, i))
       continue;

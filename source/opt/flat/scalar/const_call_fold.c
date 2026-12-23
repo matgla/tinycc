@@ -150,6 +150,19 @@ int tcc_ir_lookup_const_result(TCCState *s, int func_token, int64_t *value, int 
   return 0;
 }
 
+static int const_call_reads_volatile_param(TCCIRState *ir, int call_idx, int call_id)
+{
+  for (int j = 0; j < call_idx; j++)
+  {
+    const IRQuadCompact *pq = &ir->compact_instructions[j];
+    if (pq->op == TCCIR_OP_FUNCPARAMVAL && TCCIR_DECODE_CALL_ID((int)tcc_ir_op_src2_imm(ir, pq)) == call_id &&
+        (tcc_ir_instr_access_is_volatile(ir, pq) ||
+         tcc_ir_operand_names_volatile_var(ir, tcc_ir_op_get_src1(ir, pq))))
+      return 1;
+  }
+  return 0;
+}
+
 int tcc_ir_opt_const_call_replace(TCCIRState *ir)
 {
   int n = ir->next_instruction_index;
@@ -175,6 +188,9 @@ int tcc_ir_opt_const_call_replace(TCCIRState *ir)
 
     IROperand dest = tcc_ir_op_get_dest(ir, q);
     int call_id = TCCIR_DECODE_CALL_ID((int)tcc_ir_op_src2_imm(ir, q));
+    /* A PARAM may name a volatile object directly: it is the read of it. */
+    if (const_call_reads_volatile_param(ir, i, call_id))
+      continue;
     int32_t dest_vr = irop_get_vreg(dest);
 
     LOG_IR_GEN("OPTIMIZE: IPC replace call to %s with #%lld at i=%d", get_tok_str(callee->v, NULL), (long long)val, i);

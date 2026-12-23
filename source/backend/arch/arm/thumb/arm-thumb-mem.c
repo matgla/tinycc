@@ -198,8 +198,8 @@ ST_FUNC void tcc_gen_machine_load_mop(MachineOperand src, MachineOperand dest, T
      * at `addend` is 4-byte aligned.  Otherwise fall back to the pair of
      * 32-bit loads via load_from_base. */
     const int sym_sign = (addend < 0), sym_abs = sym_sign ? (int)(-addend) : (int)addend;
-    if (dest.is_64bit && dest_r1 != PREG_REG_NONE && sym_is_4_byte_aligned_for_64bit(sym, addend) &&
-        try_ldrd_pair(dest_reg, dest_r1, addr_r, sym_abs, sym_sign))
+    if (dest.is_64bit && dest_r1 != PREG_REG_NONE && src.align4 && !src.underalign_hint &&
+        sym_is_4_byte_aligned_for_64bit(sym, addend) && try_ldrd_pair(dest_reg, dest_r1, addr_r, sym_abs, sym_sign))
     {
       break;
     }
@@ -526,7 +526,8 @@ ST_FUNC void tcc_gen_machine_store_mop(MachineOperand dest, MachineOperand src, 
       const int32_t addend = dest.u.sym.addend;
       const int32_t addend_hi = addend + 4;
       const int sign = (addend < 0), abs_off = sign ? (int)(-addend) : (int)addend;
-      if (sym_is_4_byte_aligned_for_64bit(sym, addend) && try_strd_pair(lo_reg, hi_reg, addr_r, abs_off, sign))
+      if (dest.align4 && !dest.underalign_hint && sym_is_4_byte_aligned_for_64bit(sym, addend) &&
+          try_strd_pair(lo_reg, hi_reg, addr_r, abs_off, sign))
       {
         break;
       }

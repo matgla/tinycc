@@ -59,6 +59,8 @@ CURRENT_DIR = Path(__file__).parent
 
 # Add test files here - each must have a corresponding .expect file
 TEST_FILES = [
+    # docs/bugs batch of 100 (fix/bugfix-100b)
+    ("bug_inline_volatile_param.c", 0),
     ("loop_shapes_entry.c", 0),
     ("loop_shapes_s11.c", 0),
     ("loop_shapes_s12.c", 0),

@@ -476,6 +476,9 @@ static int sweep_orphan_tmp_defs(TCCIRState *ir, int max_tmp)
         continue;
       if (use_count[p] != 0)
         continue;
+      /* A volatile operand makes this op the read of it. */
+      if (tcc_ir_instr_access_is_volatile(ir, q))
+        continue;
       q->op = TCCIR_OP_NOP;
       changed = 1;
       total++;
