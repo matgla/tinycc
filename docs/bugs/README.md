@@ -587,7 +587,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ir_opt_eval_const_u64 reads a loop-carried variable as constant when its address is taken after the use](eval-const-u64-address-taken-after-use.md) (-O1 up, plain C)
 - [The linear scan shares a loop phi's register with its update although a call argument still reads the old value](deferred-param-loop-phi-coalesce.md) (-O1 up, plain C)
 - [frame_lifetimes: a struct result's temporary passed to a call is not escaped, and its bytes go to a later local](ret-temp-argument-not-escaped.md) (-O1 up, plain C)
-- [inline_body_scan_names keeps a `for`-declared name open after a braceless `for` inside a statement expression](for-decl-in-stmt-expr-stays-open.md) (-O2, -Os)
 - [jumpif_invert NOPs a JUMP whose label `goto *p` reaches](jumpif-invert-ignores-label-address.md) (-O1 up, computed goto)
 - [frame_rpo ignores the targets of `asm goto`: frame_colour shares bytes of two objects that are live together](frame-rpo-ignores-asm-goto-edges.md) (-O1 up, `asm goto`)
 - [loop_header_dup moves the `asm goto` label of a loop's last statement past the copied header test](lhd-asm-goto-label-on-backedge.md) (-O1 up, `asm goto`)

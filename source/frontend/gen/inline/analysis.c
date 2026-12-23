@@ -646,6 +646,7 @@ typedef struct InlineNameState
   int tok;
   int depth;  /* brace depth of the declaration while open */
   int for_bd; /* declared in a for header at this brace depth: ends with that statement; else -1 */
+  int for_pd; /* ... and at this paren depth (the for's own, 1 inside a statement expression) */
   uint8_t state;
 } InlineNameState;
 
@@ -740,7 +741,7 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
       InlineNameState *ns = inline_name_find(names, nnames, p->v & ~SYM_FIELD);
       vector_push_back(&decl_names, p->v & ~SYM_FIELD); /* a parameter is no typedef name */
       if (ns)
-        ns->state = INL_NAME_OPEN, ns->depth = 0, ns->for_bd = -1;
+        ns->state = INL_NAME_OPEN, ns->depth = 0, ns->for_bd = -1, ns->for_pd = -1;
     }
   for (size_t i = 0; i < toks.size; i++)
   {
@@ -804,10 +805,9 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
     if (tv == ';')
     {
       /* a for statement without braces ends at its first ';' at its own level (or later: then this errs FREE) */
-      if (pd == 0)
-        for (int k = 0; k < nnames; k++)
-          if (names[k].state == INL_NAME_OPEN && names[k].for_bd == bd)
-            names[k].state = INL_NAME_CLOSED;
+      for (int k = 0; k < nnames; k++)
+        if (names[k].state == INL_NAME_OPEN && names[k].for_bd == bd && names[k].for_pd == pd)
+          names[k].state = INL_NAME_CLOSED;
       if (mode == M_NONE ? pd == 0 : at_decl_level)
         mode = M_NONE, stmt_start = 1;
       continue;
@@ -903,7 +903,8 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
         vector_push_back(&decl_typedefs, bd);
       }
       if (ns && ns->state != INL_NAME_FREE)
-        ns->state = INL_NAME_OPEN, ns->depth = in_for ? bd + 1 : bd, ns->for_bd = in_for ? bd : -1;
+        ns->state = INL_NAME_OPEN, ns->depth = in_for ? bd + 1 : bd, ns->for_bd = in_for ? bd : -1,
+        ns->for_pd = in_for ? decl_pd - 1 : -1;
       mode = M_AFTER;
       continue;
     }

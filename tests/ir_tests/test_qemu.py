@@ -242,6 +242,8 @@ TEST_FILES = [
     ("bug_float_truth_test_negative_zero.c", 0),
     # A complex `if (z)` / `z ? :` / (_Bool)z tested the real part only.
     ("bug_complex_truth_value.c", 0),
+    # A for-declared name stayed open after a braceless for inside ({ }).
+    ("bug_inline_scan_for_decl_in_stmt_expr.c", 0),
     # A char/short/_Bool call was typed int (sizeof, _Generic, typeof).
     ("bug_call_narrow_return_type.c", 0),
     # The STORE-source ADD fusion lost the dereference's signedness.
