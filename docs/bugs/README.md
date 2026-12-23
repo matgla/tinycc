@@ -434,7 +434,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [The linear scan evicts the owner of a return-shared register, and a later temporary overwrites the returned value](ret-share-owner-evicted.md) (-O1 up)
 - [The hard-float prologue moves float parameters into s0/s1 before it reads the double parameter in d0](hardfloat-prolog-double-param-clobbered.md) (-O1 up (-mfloat-abi=hard))
 - [a constant `_Float16`/`__bf16` converted to or from `_Complex` uses the 16-bit image as a number](complex-const-from-half-bf16-uses-bit-image.md) (every level)
-- [a constant `double` to `_Float16` conversion rounds through `float`](half-const-from-double-rounds-twice.md) (every level)
 - [`long long` to `__bf16` rounds twice (through `double`), constant and run time](int64-to-bf16-rounds-twice.md) (every level)
 - [discarding a volatile `_Complex` reads only its real part, a volatile vector nothing](void-cast-of-volatile-complex-reads-real-part-only.md) (every level)
 - [`__attribute__((mode(..)))` written before `long` or a typedef name is lost on struct members and parameters](mode-before-long-or-typedef-name-lost.md) (every level)

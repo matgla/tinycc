@@ -252,6 +252,8 @@ TEST_FILES = [
     ("bug_union_array_subscript_keeps_union_mark.c", 0),
     # A static inline body was emitted without its section attribute.
     ("bug_static_inline_keeps_section.c", 0),
+    # (_Float16)double constant folded through float (double rounding).
+    ("bug_half_const_from_double_single_rounding.c", 0),
     # A function pointer named like a libc function was rewritten by name.
     ("bug_fnptr_named_like_libc.c", 0),
     # __extension__ before a prefix operator used stale duplicate arms.

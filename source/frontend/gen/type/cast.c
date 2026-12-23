@@ -996,7 +996,12 @@ again:
           sbt = VT_FLOAT;
           goto again;
         }
-        vtop->c.i = tcc_float_to_half_bits(half_const_as_float(vtop, sbt));
+        if (sbt_bt == VT_DOUBLE)
+          vtop->c.i = tcc_double_to_half_bits(vtop->c.d); /* one rounding, not double -> float -> half */
+        else if (sbt_bt == VT_LDOUBLE)
+          vtop->c.i = tcc_double_to_half_bits((double)vtop->c.ld);
+        else
+          vtop->c.i = tcc_float_to_half_bits(half_const_as_float(vtop, sbt));
         goto done;
       }
       if (nocode_wanted & DATA_ONLY_WANTED)

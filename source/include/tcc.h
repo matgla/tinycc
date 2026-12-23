@@ -3348,6 +3348,60 @@ static inline uint16_t tcc_float_to_half_bits(float f)
   return sign | (uint16_t)kept;
 }
 
+/* The nearest half to a double, rounded once: through a float first, a value
+ * just above a half-way point of the half grid can become an exact tie and
+ * round down (1.00048828125 + 1e-12 is not 1.0 as a half). */
+static inline uint16_t tcc_double_to_half_bits(double d)
+{
+  union {
+    double d;
+    uint64_t u;
+  } v;
+  uint64_t x, fm, kept, rest, rem, half;
+  uint16_t sign;
+  int e, shift;
+
+  v.d = d;
+  x = v.u;
+  sign = (uint16_t)((x >> 48) & 0x8000);
+  fm = x & 0xfffffffffffffull;
+
+  if (((x >> 52) & 0x7ffu) == 0x7ffu)
+    return sign | 0x7c00u | (fm ? 0x200u : 0u); /* inf, and a quiet NaN */
+  if (((x >> 52) & 0x7ffu) == 0u)
+    return sign; /* a double subnormal is below half of the smallest half */
+
+  e = (int)((x >> 52) & 0x7ffu) - 1023 + 15; /* the half's biased exponent */
+  if (e >= 31)
+    return sign | 0x7c00u;
+
+  if (e > 0)
+  {
+    kept = fm >> 42;
+    rem = fm & ((1ull << 42) - 1);
+    half = 1ull << 41;
+    if (rem > half || (rem == half && (kept & 1)))
+    {
+      kept++;
+      if (kept == 0x400u)
+        return sign | 0x7c00u;
+    }
+    return sign | (uint16_t)(e << 10) | (uint16_t)kept;
+  }
+
+  if (e < -10)
+    return sign;
+
+  rest = fm | (1ull << 52);
+  shift = 43 - e; /* 43..53 */
+  kept = rest >> shift;
+  rem = rest & ((1ull << shift) - 1);
+  half = 1ull << (shift - 1);
+  if (rem > half || (rem == half && (kept & 1)))
+    kept++;
+  return sign | (uint16_t)kept;
+}
+
 /* the value the 16-bit image `h` stands for, exactly: binary16 is a subset of
  * binary32, subnormals included. */
 static inline float tcc_half_bits_to_float(uint16_t h)
