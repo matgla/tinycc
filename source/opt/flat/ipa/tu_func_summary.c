@@ -152,7 +152,15 @@ static void tu_vreg_map_def(TuVregSymEntry *map, int *count, int32_t vr, Sym *sy
     if (map[i].vreg == vr)
     {
       if (map[i].sym != sym)
+      {
+        /* Poisoned vreg may hold either static: mark both read so dead_static_store
+           never removes their stores. */
+        if (map[i].sym && tu_is_static_global_candidate(map[i].sym))
+          tu_symset_add(&tu_source_reads, map[i].sym);
+        if (sym && tu_is_static_global_candidate(sym))
+          tu_symset_add(&tu_source_reads, sym);
         map[i].sym = NULL; /* poisoned: NULL never matches a later sym */
+      }
       return;
     }
   }

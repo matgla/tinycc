@@ -78,7 +78,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [__builtin_fmin/fmax soft-float helper call binds to a user's static object or function named fmin/fmax](softcall-helper-binds-to-user-symbol.md) (every level)
 
 - [The end-of-TU static GC erases a block-scope static marked used (linker-set entry made inside a function)](gc-drops-used-static-local.md) (-O1 up)
-- [A struct copy split into int chunks is marked as a non-pointer write, so ssa:licm_field_ptr hoists a pointer load over it](struct-copy-int-chunks-marked-nonpointer-writes.md) (-O1 up)
 - [A full-width 64-bit bit-field in a packed struct is rejected (field width 64 not implemented)](packed-64-bit-full-width-bitfield-rejected.md) (every level (compile error))
 - [A bad escape in a `.macro` body string is diagnosed where the macro is invoked, not where the body is written](asm-macro-body-string-bad-escape-diagnosed-at-invocation.md) (every level (integrated assembler; diagnostics))
 - [`"a" L"b"` (narrow piece first) is rejected with "unhandled string literal merging"](narrow-first-wide-concat-rejected.md) (every level)
@@ -143,7 +142,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [After an error inside a `for (int i...)` body, error recovery keeps `i` declared after the loop: `'i' undeclared` is lost](recover-resume-for-scope-leaks.md) (every level (front end))
 - ["label 'x' used but not defined" is reported at the function's closing brace, not at the `goto`](undefined-label-error-reported-at-function-end.md) (every level (front end))
 - [The .rodata template of a large local array drops the side effect of a constant-valued element (`({ g = k; 5; })`)](template-probe-drops-statement-expr-side-effect.md) (every level)
-- [A cross-region `bl sym+N` is redirected to a range veneer that ignores the addend: the branch lands inside the veneer](range-veneer-drops-branch-addend.md) (every level (linker))
 - [ARM inline asm refuses `vmov.f32 sN, #imm` and `vmov Rt, Rt2, Sm, Sm1` / `vmov Sm, Sm1, Rt, Rt2`](thumb-asm-vmov-immediate-and-two-single-forms-rejected.md) (every level (compile error))
 - [`yasc_maybe` alone on a non-pointer struct member is reported as "yasc_view on '...', which is not a pointer"](yasc-maybe-on-non-pointer-member-warns-yasc-view.md) (every level (front end, diagnostic text))
 - [strlen of a frame buffer folds although a pointer to a higher element of the same array (buf+8) writes it](strlen-fold-ignores-frame-addr-above-range.md) (-O1 up)
@@ -226,7 +224,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [stack_addr_cse replaces a later `&a[k]` by an earlier one that does not dominate it or is redefined on a back edge](stack-addr-cse-ignores-control-flow.md) (-O1 up, plain C)
 - [__builtin_dynamic_object_size of a `const` pointer from `malloc(n)` reads the later `n` in a loop body](dy-objsize-const-ptr-loop-back-edge.md) (every level, -O0 included)
 - [mem-SSA load forwarding steps over a store through a second block-scope `extern` of the same variable](mem-ssa-fwd-ignores-block-extern.md) (-O1 up, only with `TCC_MEM_SSA_FWD`)
-- [tu_no_readers: a read through a pointer vreg with two different definitions is no read of the static, its stores are removed](static-read-through-poisoned-vreg.md) (-O1 up, plain C)
 - [tcc_ir_mem_ssa_load_fwd forwards a store over a store through an `alias` of the variable](mem-ssa-fwd-ignores-alias-symbol.md) (only with `TCC_MEM_SSA_FWD=1`)
 - [local_only_body_elide deletes a store through a pointer that may also be a parameter](local-only-body-elide-coalesced-phi.md) (-O2, -Os)
 - [Constant complex cast to an integer / _Bool type writes the wrong CValue field](complex-const-cast-to-integer-type-wrong.md) (every level, -O0 included)

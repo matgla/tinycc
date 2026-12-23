@@ -225,6 +225,7 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst,
       s.sym = src->sym;
       s.c.i = src->c.i + p;
       s.volatile_access = src->volatile_access;
+      s.union_member = 1; /* aggregate chunk bytes may hold a pointer */
       /* The unit-chunk type hides the packed container the side lives in;
        * same sticky-mark rule as small_copy_lval. */
       s.underaligned = src->underaligned || stype_align < 4 || (p & 3);
@@ -242,6 +243,7 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst,
       d.sym = dst->sym;
       d.c.i = dst->c.i + p;
       d.volatile_access = dst->volatile_access;
+      d.union_member = 1; /* aggregate chunk bytes may hold a pointer */
       d.underaligned = dst->underaligned || stype_align < 4 || (p & 3);
       tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp, NULL, &d);
     }
@@ -384,6 +386,7 @@ static SValue small_copy_lval(const SValue *side, int is_deref, int off, CType c
   svalue_init(&v);
   v.type = ct;
   v.volatile_access = side->volatile_access;
+  v.union_member = 1; /* aggregate chunk bytes may hold a pointer */
   int side_align;
   type_size(&side->type, &side_align);
   v.underaligned = side->underaligned || side_align < 4 || (off & 3);

@@ -1051,6 +1051,22 @@ ST_FUNC void arm_add_range_veneers(TCCState *s1)
       diff = (long)dst_origin - (long)src_origin;
       if (diff < 0x800000 && diff > -0x800000) /* regions close enough for a direct branch */
         continue;
+      /* Do not redirect `bl sym+N` (addend != -4) to a bare-symbol veneer. */
+      if (rel->r_offset + 4 <= s->data_offset)
+      {
+        uint16_t hi = read16le(s->data + rel->r_offset);
+        uint16_t lo = read16le(s->data + rel->r_offset + 2);
+        int32_t S = (hi >> 10) & 1;
+        int32_t J1 = (lo >> 13) & 1;
+        int32_t J2 = (lo >> 11) & 1;
+        int32_t I1 = ~(J1 ^ S) & 1;
+        int32_t I2 = ~(J2 ^ S) & 1;
+        int32_t imm25 = (S << 24) | (I1 << 23) | (I2 << 22) | ((hi & 0x3ff) << 12) | ((lo & 0x7ff) << 1);
+        if (S)
+          imm25 |= ~0x01ffffff;
+        if (imm25 != -4)
+          continue;
+      }
       if (!veneer_of[sym_index])
       {
         char name[48];
