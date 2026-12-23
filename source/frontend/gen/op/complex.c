@@ -592,9 +592,12 @@ void gen_complex_int_arith(int op)
   vpop();
   vpop();
 
-  /* Allocate temp local for result. */
-  int res_vr;
-  int res_loc = get_temp_local_var(complex_size, elem_size, &res_vr);
+  /* A frame slot of its own, as gen_complex_float_mul takes: a reusable temp
+   * local can be an operand's (off the stack now), whose halves are still read
+   * after the real part is stored. */
+  loc = tcc_ir_frame_alloc(loc, complex_size, -elem_size);
+  const int res_vr = -1;
+  const int res_loc = loc;
 
   /* ---- Helper macros to push/store components ---- */
 #define PUSH_COMP(sv, is_const, was_cplx, comp)                                                                        \

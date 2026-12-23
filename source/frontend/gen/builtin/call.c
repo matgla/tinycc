@@ -2927,7 +2927,10 @@ static void unary_funcall_body(void)
         force_always_inline = 1;
       }
     }
-    if (inline_fn && inline_fn->func_str && (has_addr_of_label || force_always_inline))
+    /* (the address-of-label route binds as the always_inline one does: not a
+     * _Complex or vector signature) */
+    if (inline_fn && inline_fn->func_str &&
+        ((has_addr_of_label && !inline_sig_has_unbindable_type(call_func_sym->type.ref)) || force_always_inline))
     {
       /* The frame objects this expansion allocates, its parameter copies
        * first, die with it (tcc_ir_frame_scope_end). Taken here, where every
