@@ -246,6 +246,8 @@ TEST_FILES = [
     ("bug_inline_scan_for_decl_in_stmt_expr.c", 0),
     # __builtin_isinff of a double constant was classified as a double.
     ("bug_isinff_fold_double_not_narrowed.c", 0),
+    # Lock: the symref operand CSE keeps is_unsigned of the access.
+    ("bug_symref_cse_keeps_unsigned.c", 0),
     # A char/short/_Bool call was typed int (sizeof, _Generic, typeof).
     ("bug_call_narrow_return_type.c", 0),
     # The STORE-source ADD fusion lost the dereference's signedness.

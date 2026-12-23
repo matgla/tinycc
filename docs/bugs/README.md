@@ -578,7 +578,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ptr_iv_find_init scans back past a preheader that is itself a jump target and takes the init of a skipped arm](ptr-iv-find-init-scans-past-jump-target-preheader.md) (-O1 up, plain C)
 - [__builtin_dynamic_object_size of a `const` pointer from `malloc(n)` reads the later `n` after a goto back edge](dy-objsize-const-ptr-back-edge.md) (every level, -O0 included)
 - [fold_double_neg forwards `-(-b)` to `b` across a new assignment to the parameter `b`](fold-double-neg-param-redefined.md) (-O1 up, plain C)
-- [cprop's symref CSE rewrites `*&sym` to `*Tn` and drops the unsigned flag: an unsigned char load sign-extends](symref-cse-drops-unsigned.md) (-O1 up, plain C)
 - [loop_unroll deletes a user's branch on the counter before an unrolled loop as if it were the zero-trip guard](loop-unroll-deletes-user-preloop-guard.md) (-O2, -Os, plain C)
 - [mem-SSA load forwarding steps over a store through a second block-scope `extern` of the same variable](mem-ssa-fwd-ignores-block-extern.md) (-O1 up, only with `TCC_MEM_SSA_FWD`)
 - [ra:redundant_cmp deletes a CMP whose operand carries a barrel shift the earlier CMP does not](redundant-cmp-ignores-barrel-shift.md) (-O1 up, plain C)
