@@ -582,11 +582,11 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
       gv(RC_FLOAT);
       vdup();
       memset(&cv, 0, sizeof(cv));
-      cv.d = HUGE_VAL;
+      cv.d = __builtin_huge_val();
       vsetc(&dt, VT_CONST, &cv);
       gen_op(TOK_EQ);
       vswap();
-      cv.d = -HUGE_VAL;
+      cv.d = -__builtin_huge_val();
       vsetc(&dt, VT_CONST, &cv);
       gen_op(TOK_EQ);
       gen_op('-');
