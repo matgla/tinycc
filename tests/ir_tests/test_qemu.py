@@ -3143,6 +3143,7 @@ TEST_FILES = [
     ("bug_first_iter_exit.c", 0),
     ("bug_zig_counter.c", 0),
     ("bug_setif_fuses.c", 0),
+    ("bug_sccp_switch_table_back_edge.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

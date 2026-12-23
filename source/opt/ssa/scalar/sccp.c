@@ -68,8 +68,8 @@ typedef struct {
   /* Some volatile access touches the frame (volatile_frame_access). */
   int vol_done;
   int vol_frame;
-  int asm_back_done;
-  int asm_back;
+  int hidden_back_done;
+  int hidden_back;
 } SCCPState;
 
 static SCCPCell *sccp_cell(SCCPState *s, int32_t vreg)
@@ -948,32 +948,73 @@ static int sccp_volatile_frame_access(SCCPState *s)
   return s->vol_frame;
 }
 
-/* Does an asm goto jump back to a label at or above it?  The loop scans here
- * (tcc_ir_detect_loops) know only JUMP/JUMPIF back edges, so a slot written in
- * such a loop would read as the value stored before it. */
-static int sccp_has_asm_goto_back_edge(SCCPState *s)
+/* Does the jump table at `at` close a cycle without any JUMP/JUMPIF back edge:
+ * does a target at or above it get back to it by going only downwards?  That is
+ * a state machine whose dispatch is laid out below its cases.  A cycle that
+ * takes a jump backwards is in a reported loop. */
+static int sccp_switch_table_closes_cycle(TCCIRState *ir, int at)
 {
-  if (s->asm_back_done)
-    return s->asm_back;
-  s->asm_back_done = 1;
+  IRQuadCompact *tq = &ir->compact_instructions[at];
+  int id = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_src2(ir, tq));
+  if (id < 0 || id >= ir->num_switch_tables)
+    return 1;
+  unsigned char *reaches = tcc_mallocz(at + 1);
+  reaches[at] = 1;
+  for (int i = at - 1; i >= 0; i--)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
+      continue;
+    if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
+    {
+      int t = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_dest(ir, q));
+      reaches[i] = (t > i && t <= at && reaches[t]) || (q->op == TCCIR_OP_JUMPIF && reaches[i + 1]);
+    }
+    else if (q->op == TCCIR_OP_SWITCH_TABLE)
+      reaches[i] = 1; /* an inner switch: assume one of its cases gets there */
+    else
+      reaches[i] = reaches[i + 1];
+  }
+  const TCCIRSwitchTable *table = &ir->switch_tables[id];
+  int closes = table->default_target >= 0 && table->default_target <= at && reaches[table->default_target];
+  for (int k = 0; k < table->num_entries && !closes; k++)
+    closes = table->targets[k] >= 0 && table->targets[k] <= at && reaches[table->targets[k]];
+  tcc_free(reaches);
+  return closes;
+}
+
+/* Is there a cycle the loop scans here cannot see?  tcc_ir_detect_loops knows
+ * only JUMP/JUMPIF back edges, so a slot written in a loop closed some other way
+ * would read as the value stored before it. */
+static int sccp_has_hidden_back_edge(SCCPState *s)
+{
+  if (s->hidden_back_done)
+    return s->hidden_back;
+  s->hidden_back_done = 1;
   TCCIRState *ir = s->ctx->ir;
-  /* a computed goto or a jump table can close a cycle no loop reports */
-  if (ir_opt_fn_features(ir) & IR_FN_IJUMP)
-    return s->asm_back = 1;
-  if (!ir->func_has_asm_goto)
+  const unsigned feat = ir_opt_fn_features(ir);
+  /* where a computed goto goes is not known */
+  if (feat & IR_FN_IJUMP)
+    return s->hidden_back = 1;
+  if (!(feat & IR_FN_SWITCH_TABLE) && !ir->func_has_asm_goto)
     return 0;
-  for (int i = 0; i < ir->next_instruction_index && !s->asm_back; i++)
-    for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, &ir->compact_instructions[i], k)) >= 0; k++)
+  for (int i = 0; i < ir->next_instruction_index && !s->hidden_back; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_SWITCH_TABLE)
+      s->hidden_back = sccp_switch_table_closes_cycle(ir, i);
+    for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
       if (t <= i)
-        s->asm_back = 1;
-  return s->asm_back;
+        s->hidden_back = 1;
+  }
+  return s->hidden_back;
 }
 
 static int sccp_resolve_stack_load_raw(SCCPState *s, int soff, int load_btype,
                                        int instr_idx, int64_t *out, int *dep_pos)
 {
   IRCFG *cfg = s->ctx->cfg;
-  if (sccp_volatile_frame_access(s) || sccp_has_asm_goto_back_edge(s))
+  if (sccp_volatile_frame_access(s) || sccp_has_hidden_back_edge(s))
     return SCCP_BOTTOM;
   int block = cfg->instr_to_block[instr_idx];
   IRBasicBlock *bb = &cfg->blocks[block];
