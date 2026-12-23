@@ -734,8 +734,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     /* generate reg save code */
     if (saved_regset)
     {
-      gen_le16(0xe92d);       /* STMDB SP!, first halfword */
-      gen_le16(saved_regset); /* register list second halfword */
+      ot_check(th_push((uint16_t)saved_regset));
     }
     asm_save_sp_bias = 4 * __builtin_popcount(saved_regset) + 4 * __builtin_popcount(vfp_saved);
 
@@ -926,24 +925,20 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
               /* Pop in reverse push order to maintain stack LIFO across both halves. */
               if (loads[l].from_stack > loads[l].from_stack2)
               {
-                gen_le16(0xe8bd);
-                gen_le16((1u << (uint32_t)loads[l].dest) | (1u << R_LR));
+                ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
                 if (loads[l].from_stack2)
                 {
-                  gen_le16(0xe8bd);
-                  gen_le16((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR));
+                  ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR))));
                 }
                 else
                   tcc_gen_mach_load_to_reg(loads[l].dest_hi, &hi);
               }
               else
               {
-                gen_le16(0xe8bd);
-                gen_le16((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR));
+                ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR))));
                 if (loads[l].from_stack)
                 {
-                  gen_le16(0xe8bd);
-                  gen_le16((1u << (uint32_t)loads[l].dest) | (1u << R_LR));
+                  ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
                 }
                 else
                   tcc_gen_mach_load_to_reg(loads[l].dest, &lo);
@@ -963,15 +958,14 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         }
         else if (loads[l].from_stack)
         {
-          /* LDMIA SP!, {dest, lr} -- same raw encoding idiom as the register
-           * save/restore above.  lr rides along purely to keep the transfer two
-           * registers wide: a single-register STMDB/LDMIA SP! is UNPREDICTABLE,
-           * and operand registers reach r8, past what the 16-bit push/pop
-           * encodes.  lr comes back with the value it was pushed with, and
-           * dest < lr always, so the register-number-to-address order pairs
+          /* LDMIA SP!, {dest, lr}, through ot() so that the register-content
+           * caches see the write.  lr rides along purely to keep the transfer
+           * two registers wide: a single-register STMDB/LDMIA.W SP! is
+           * UNPREDICTABLE, and operand registers reach r8, past what the 16-bit
+           * push/pop encodes.  lr comes back with the value it was pushed with,
+           * and dest < lr always, so the register-number-to-address order pairs
            * them correctly. */
-          gen_le16(0xe8bd);
-          gen_le16((1u << (uint32_t)loads[l].dest) | (1u << R_LR));
+          ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
         }
         else
         {
@@ -1080,16 +1074,14 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         if (loads[l].src >= 0)
         {
           /* STMDB SP!, {src, lr}; see the pop above for why lr is paired in. */
-          gen_le16(0xe92d);
-          gen_le16((1u << (uint32_t)loads[l].src) | (1u << R_LR));
+          ot_check(th_push((1u << (uint32_t)loads[l].src) | (1u << R_LR)));
           loads[l].src = -1;
           loads[l].from_stack = ++stack_seq;
           broke = 1;
         }
         else if (loads[l].src2 >= 0)
         {
-          gen_le16(0xe92d);
-          gen_le16((1u << (uint32_t)loads[l].src2) | (1u << R_LR));
+          ot_check(th_push((1u << (uint32_t)loads[l].src2) | (1u << R_LR)));
           loads[l].src2 = -1;
           loads[l].from_stack2 = ++stack_seq;
           broke = 1;
@@ -1612,8 +1604,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
      * GPR save area), then the VFP registers, in reverse prolog order. */
     if (saved_regset)
     {
-      gen_le16(0xe8bd);       /* LDMIA SP!, first halfword */
-      gen_le16(saved_regset); /* register list second halfword */
+      ot_check(th_pop((uint16_t)saved_regset)); /* writes registers: ot() must see it */
     }
     if (vfp_saved)
       asm_emit_vfp_save(vfp_saved, 1);
