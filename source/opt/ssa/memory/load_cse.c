@@ -479,7 +479,7 @@ static int narrow_store_imm_forwardable(int btype, IROperand imm)
 #endif
   if (btype != IROP_BTYPE_INT8 && btype != IROP_BTYPE_INT16)
     return 1;
-  if (!irop_is_immediate(imm))
+  if (irop_get_tag(imm) != IROP_TAG_IMM32)
     return 0;
   int64_t v = irop_get_imm32(imm);
   return v >= 0 && v <= (btype == IROP_BTYPE_INT8 ? 0x7f : 0x7fff);

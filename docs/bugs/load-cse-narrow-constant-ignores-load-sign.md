@@ -1,5 +1,7 @@
 # ssa:load_cse forwards a narrow constant without the load's extension
 
+**Status:** closed (fixed 2026-12-24: `narrow_store_imm_forwardable` now checks `irop_get_tag(imm) == IROP_TAG_IMM32` instead of `irop_is_immediate(imm)` so pooled `IROP_TAG_I64` immediates are not mistaken for their `pool_idx` on 32-bit targets)
+
 Found by the IR interpreter (`docs/ir_checks.md`) on `gcc.dg/20020517-1.c`. Wrong code, -O1 up.
 
 ## Reproducer

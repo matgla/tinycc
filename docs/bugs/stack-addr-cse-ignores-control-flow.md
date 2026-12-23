@@ -1,6 +1,6 @@
 # stack_addr_cse replaces a later `&a[k]` by an earlier one that does not dominate it or is redefined on a back edge
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (function review) · **Reported by:** claude-sonnet-5-5
+**Status:** closed (fixed 2026-12-24: `tcc_ir_opt_stack_addr_cse` bails on `IJUMP`/asm-goto, restricts CSE to pairs in the same basic block with no intervening jump target or block terminator, and requires both vregs to have no other def/LEA/postinc update in the function) · **Severity:** correctness (miscompile) · **Found:** 2026-12-03 (function review) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 `tcc_ir_opt_stack_addr_cse` treats two `ASSIGN Vx <- Addr[StackLoc]; ADD Vx,#c` pairs with the same
