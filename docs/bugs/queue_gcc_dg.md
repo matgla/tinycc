@@ -63,8 +63,8 @@
 | graphite/isl-ast-gen-if-2.c | foo | ssa:loop_const_sim | irexec | input 0: returns 0x0, was 0x39d (at 13) | known: loop-const-sim-rotated-conditional-sum |
 | pr54669.c | foo | ssa:loop_unroll | irexec | input 0: still running after 2109 steps; the program takes 27 (at 17) | known: loop-unroll-drops-final-counter-value |
 | torture/pr100934.c | main | ssa:loop_unroll | irexec | input 6: memory differs at event 0, return  (at 45) | known: loop-unroll-drops-final-counter-value |
-| pr105533.c | foo | ssa:vrp | irexec | input 4: returns 0x0, was 0x80000000 (at 14) | known: vrp-mul-in-64bit-expansion-becomes-zero |
-| pr90838.c | ctz4 | ssa:vrp | irexec | input 0: returns 0x22, was 0x1f (at 19) | known: vrp-mul-in-64bit-expansion-becomes-zero |
+| pr105533.c | foo | ssa:vrp | irexec | input 4: returns 0x0, was 0x80000000 (at 14) | fixed: vrp-mul-in-64bit-expansion-becomes-zero |
+| pr90838.c | ctz4 | ssa:vrp | irexec | input 0: returns 0x22, was 0x1f (at 19) | fixed: vrp-mul-in-64bit-expansion-becomes-zero |
 | ipa/ipa-sra-30.c | kill | ssa_rename | irexec | input 0: returns 0xad417ee7, was 0x5ea6764b (at 11) | known: cfg-entry-loop-header-misses-phi |
 | ipa/ipa-sra-31.c | kill | ssa_rename | irexec | input 0: returns 0xad417ee7, was 0x5ea6764b (at 11) | known: cfg-entry-loop-header-misses-phi |
 | loop-3.c | modlookup | ssa:phi_simplify | irverify | V3 at 4: CMP reads T21, which nothing before it defines | open |

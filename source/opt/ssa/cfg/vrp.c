@@ -119,10 +119,11 @@ typedef struct SVTerm
 
 /* ------------------------------------------------------------------ pure range math */
 
-/* Read a constant into the sign-extended int32 domain; reject 64-bit-typed operands. */
+/* Read a constant into the sign-extended int32 domain; reject 64-bit-typed operands, and
+ * registers, whose "immediate" reads as 0. */
 static int sv_read_const32(const TCCIRState *ir, IROperand op, int64_t *out)
 {
-  if (op.btype == IROP_BTYPE_INT64)
+  if (op.btype == IROP_BTYPE_INT64 || !irop_is_plain_imm(op))
     return 0;
   *out = (int64_t)(int32_t)irop_get_imm64_ex(ir, op);
   return 1;

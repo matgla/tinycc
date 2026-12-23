@@ -3079,6 +3079,7 @@ TEST_FILES = [
     ("1188_dtc_split_zero_trip_guard.c", 0),
     ("1189_dtz_guard_other_bound.c", 0),
     ("1190_dtz_counter_seen_elsewhere.c", 0),
+    ("1191_vrp_and_of_registers_widened.c", 0),  # ssa:vrp: (u64)(a & b) of two registers is not 0
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

@@ -457,7 +457,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ssa:load_cse forwards a narrow constant without the load's extension](load-cse-narrow-constant-ignores-load-sign.md) (-O1 up)
 - [ssa:ptr_store_dse drops a store although the root parameter's slot was written through its address or the static chain](ptr-store-dse-ignores-store-through-root-address.md) (-O1 up)
 - [ssa:ptr_store_dse drops a store that an indexed store with a memory index may cover](ptr-store-dse-indexed-store-with-lvalue-index.md) (-O1 up)
-- [ssa:vrp replaces the MUL of a 64-bit multiplication by 0](vrp-mul-in-64bit-expansion-becomes-zero.md) (-O1 up)
 - [ssa:loop_const_sim computes 0 for a loop that adds conditionally](loop-const-sim-rotated-conditional-sum.md) (-O2, -Os)
 - [ssa:licm_field_ptr hoists a load whose pointer the loop changes](licm-field-ptr-hoists-over-pointer-change.md) (-O1 up)
 - [ssa:licm: the entry jump of an outer loop skips what was hoisted out of the inner one](licm-retarget-skips-inner-preheader.md) (-O1 up)
