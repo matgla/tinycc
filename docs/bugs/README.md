@@ -166,7 +166,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A pointer to an `aligned(N)` typedef is itself aligned to N in a struct](typedef-aligned-applies-to-pointer.md) (every level)
 - [`__typeof__(A)` of an `aligned(N)` typedef loses the alignment](typeof-typedef-loses-alignment.md) (every level)
 - [yasc: `!T` is silently `!T`, and `!T` is silently `T`](yasc-errunion-slice-prefixes-drop-each-other.md) (every level (front end, accepts invalid))
-- [`.ifc` and `.ifnc` are refused: their string comparison is not evaluated, only their nesting is counted](asm-ifc-ifnc-string-comparison-not-evaluated.md) (every level)
 - [A `\arg` at the start of a `.macro` body line is not substituted](asm-macro-arg-at-line-start-not-substituted.md) (every level)
 - [A comment after a yasc word/attribute alias that says `alias NAME` replaces the alias's target](yasc-alias-comment-read-as-target.md) (every level)
 - [A yasc `alias` that drops the target's `?` is accepted, and importers dereference the null result unchecked](yasc-alias-drops-nullability-for-importers.md) (every level (missing diagnostic))

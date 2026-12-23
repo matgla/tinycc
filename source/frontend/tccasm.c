@@ -1249,6 +1249,36 @@ static int asm_skip_branch(int to_else)
   return tok;
 }
 
+/* `.ifc a,b`: the text up to the first comma against the rest of the line.
+ * Compared token by token, as GAS reads it: blanks around the tokens do not
+ * count, a quoted string keeps its quotes and the blanks inside them. */
+static int asm_ifc_equal(void)
+{
+  CString text[2];
+  int equal, i;
+
+  for (i = 0; i < 2; i++)
+  {
+    cstr_new(&text[i]);
+    while ((i || tok != ',') && tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
+    {
+      cstr_cat(&text[i], get_tok_str(tok, &tokc), -1);
+      cstr_ccat(&text[i], ' ');
+      next();
+    }
+    if (!i)
+    {
+      if (tok != ',')
+        tcc_error("bad format for .ifc or .ifnc");
+      next();
+    }
+  }
+  equal = text[0].size == text[1].size && (!text[0].size || !memcmp(text[0].data, text[1].data, text[0].size));
+  cstr_free(&text[0]);
+  cstr_free(&text[1]);
+  return equal;
+}
+
 /* Read the condition an `.ifXX` directive (or an `.elseif`, which states the
  * same kind of condition) tests.  `tok_dir` is the directive, `tok` its first
  * argument. */
@@ -1281,12 +1311,11 @@ static int asm_cond_condition(TCCState *s1, int tok_dir)
     next();
     return tok_dir == TOK_ASMDIR_ifndef ? !defined : defined;
   }
+  case TOK_ASMDIR_ifc:
+    return asm_ifc_equal();
+  case TOK_ASMDIR_ifnc:
+    return !asm_ifc_equal();
   default:
-    /* `.ifc "str",text` and `.ifnc "str",text` compare text with a string,
-       which is not implemented: the condition is refused rather than guessed,
-       so no branch is assembled on a wrong one.  In a block that is skipped the
-       directive is only counted by asm_skip_branch and never read here, so its
-       nesting stays right. */
     tcc_error("unsupported assembler directive %s", get_tok_str(tok_dir, NULL));
     return 0;
   }
