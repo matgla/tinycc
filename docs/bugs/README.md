@@ -779,7 +779,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Wconversion` ignores all conversions involving `_Float16`](wconversion-float16-conversions-unchecked.md) (diagnostics, every level)
 - [`-Wconversion` false-warns on local initializations from comparisons, `& C`, and narrow arithmetic](wconversion-local-init-loses-narrow-and-cmp.md) (diagnostics, every level)
 - [`inline_body_writes_ident` ignores `TOK_LINENUM` between a parameter and `=`/`++`/`--`/`&`, substituting the constant argument into inline-asm operands](inline-body-writes-ident-ignores-linenum.md) (every level)
-- [A `static inline` function loses its `__attribute__((section(...)))` attribute at every optimization level](static-inline-loses-section.md) (every level)
 - [A `static inline __attribute__((used))` function is never emitted when all calls are inlined or none appear in C](static-inline-used-never-emitted.md) (every level)
 - [`auto` nested function prototype drops `__attribute__((deprecated))` and `nested_auto_adopt` overwrites `s->a`](nested-auto-proto-drops-deprecated-and-attr-facts.md) (every level)
 - [`aligned(M)` on a variable of an `aligned(N)` typedef is ignored when `M < N`](typedef-aligned-overrides-variable-aligned.md) (every level)

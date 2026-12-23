@@ -1142,6 +1142,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
     fn->filename = tcc_filename_intern(file->filename);
     fn->anchor = tcc_state->diag_anchor;
     fn->sym = sym;
+    if (ad_section)
+      inline_func_rare(fn)->section = ad_section;
     dynarray_add(&tcc_state->inline_fns, &tcc_state->nb_inline_fns, fn);
     save_function_body(&fn->func_str, &fn->pack, 0, sym);
     /* -Wunused-function/-variable: the statics it names are used, whether

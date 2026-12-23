@@ -1845,6 +1845,7 @@ typedef struct InlineFuncRare
   struct Sym *def_func, *def_scope_top;
   struct NestedFunc *def_nf;
   int def_has_capture;
+  Section *section; /* the __attribute__((section)) of the definition: its out-of-line body goes there */
 } InlineFuncRare;
 
 /* FN's rare part, made on first use (emit.c); INLINE_RARE reads a field of it,

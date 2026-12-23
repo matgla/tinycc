@@ -515,7 +515,14 @@ static void emit_inline_functions(TCCState *s, int owed_only)
         const int saved_anchor = tcc_diag_anchor_enter(s, fn->anchor);
         begin_macro_kept(fn->func_str);
         next();
-        cur_text_section = function_text_section(s, sym);
+        if (INLINE_RARE(fn, section))
+        {
+          cur_text_section = fn->rare->section;
+          if (cur_text_section->sh_num > bss_section->sh_num)
+            cur_text_section->sh_flags = text_section->sh_flags;
+        }
+        else
+          cur_text_section = function_text_section(s, sym);
         gen_function(sym);
         end_macro(); /* frees the tokens: the next body's ICF scan must not read them */
         s->diag_anchor = saved_anchor;
