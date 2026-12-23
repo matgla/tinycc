@@ -42,7 +42,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Constant folding reads unsigned int/long long operands as signed in get_const_double (copysignl(4000000000u,1.0) = 2.94967e+08)](get-const-double-ignores-unsigned.md) (every level)
 - [__builtin_isinf_sign at run time returns 1 for -inf (lowered to a 0/1 isinf call)](isinf-sign-runtime-never-negative.md) (every level)
 - [__builtin_fpclassify with a non-constant operand always yields 0 (warning only)](fpclassify-runtime-always-zero.md) (every level)
-- [Constant __builtin_isinff tests a double argument without narrowing it to float](isinff-fold-double-not-narrowed.md) (-O1 up through an inlined constant; every level when written directly)
 - [__builtin_islessgreater(x, n) with an integer operand passes the raw int to the soft-float compare helpers](islessgreater-integer-operand-not-converted.md) (every level)
 - [tail_recursion turns recursion into a loop in a function that calls library setjmp](tail-recursion-loops-over-library-setjmp.md) (-O2, -Os)
 - [Static initializer confuses a string's or compound literal's address with its contents ((uintptr_t)"hello", (char *){"abc"})](static-init-anon-symbol-address-vs-contents-confused.md) (every level)

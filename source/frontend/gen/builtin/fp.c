@@ -419,6 +419,16 @@ void __attribute__((noinline)) unary_builtin_fp(void)
 
     /* Check if argument is a compile-time constant floating point value */
     int bt = vtop->type.t & VT_BTYPE;
+    if (tok1 == TOK_builtin_isinff && (vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM) &&
+        (bt == VT_DOUBLE || bt == VT_LDOUBLE))
+    {
+      /* __builtin_isinff takes a float: 1e300 is infinite there (the runtime path converts the same way) */
+      CType ft;
+      ft.t = VT_FLOAT;
+      ft.ref = NULL;
+      gen_cast(&ft);
+      bt = VT_FLOAT;
+    }
     if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM) &&
         (bt == VT_FLOAT || bt == VT_DOUBLE || bt == VT_LDOUBLE))
     {
