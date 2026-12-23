@@ -3108,6 +3108,13 @@ TEST_FILES = [
     ("bug_byte_clear_base_written.c", 0),
     ("bug_byte_clear_address_readers.c", 0),
     ("bug_byte_clear_run_jump_target.c", 0),
+    ("bug_sccp_word_operand_of_llong.c", 0),
+    ("bug_sccp_store_through_var_pointer.c", 0),
+    ("bug_sccp_load_through_var_pointer.c", 0),
+    ("bug_sccp_computed_goto_back_edge.c", 0),
+    ("bug_sccp_loop_cap_hides_write.c", 0),
+    ("bug_sccp_const_phi_store_base.c", 0),
+    ("bug_sccp_indexed_store_width.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

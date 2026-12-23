@@ -280,7 +280,7 @@ static int sccp_store_target_off(IRSSAOptCtx *ctx, IRQuadCompact *sq,
   if (sq->op == TCCIR_OP_STORE_INDEXED) {
     int off = sccp_indirect_slot(ctx, sq, SSA_OPT_INDIRECT_DEST);
     if (off != INT_MIN && out_btype)
-      *out_btype = irop_get_btype(sd);
+      *out_btype = irop_get_btype(tcc_ir_op_get_src1(ir, sq)); /* the value's width, not the base's */
     return off;
   }
   return INT_MIN;
@@ -770,6 +770,8 @@ static int sccp_loop_clobbers_slot(SCCPState *s, int load_idx, int soff, int loa
     s->loops = tcc_ir_detect_loops(s->ctx->ir);
     s->loops_done = 1;
   }
+  if (s->loops && s->loops->incomplete)
+    return 1; /* some cycle is in no reported loop */
   if (!s->loops || s->loops->num_loops == 0)
     return 0;
   int load_size = sccp_btype_bytes(load_btype);
@@ -838,6 +840,8 @@ static int sccp_loop_writes_slot_between(SCCPState *s, int from_idx, int to_idx,
     s->loops = tcc_ir_detect_loops(s->ctx->ir);
     s->loops_done = 1;
   }
+  if (s->loops && s->loops->incomplete)
+    return 1; /* some cycle is in no reported loop */
   if (!s->loops || s->loops->num_loops == 0)
     return 0;
   int load_size = sccp_btype_bytes(load_btype);
@@ -953,6 +957,9 @@ static int sccp_has_asm_goto_back_edge(SCCPState *s)
     return s->asm_back;
   s->asm_back_done = 1;
   TCCIRState *ir = s->ctx->ir;
+  /* a computed goto or a jump table can close a cycle no loop reports */
+  if (ir_opt_fn_features(ir) & IR_FN_IJUMP)
+    return s->asm_back = 1;
   if (!ir->func_has_asm_goto)
     return 0;
   for (int i = 0; i < ir->next_instruction_index && !s->asm_back; i++)
@@ -1486,6 +1493,21 @@ static void sccp_visit_instr(SCCPState *s, int idx)
         goto handle_control_flow;
       }
 
+      /* The lattice keeps a word sign-extended.  As an operand of a 64-bit
+       * operation it may be read zero-extended (the halves of a split
+       * counter), and which is not known here: a negative one is no constant. */
+      if (is_64)
+      {
+        const int shift = q->op == TCCIR_OP_SHL || q->op == TCCIR_OP_SHR || q->op == TCCIR_OP_SAR;
+        if ((irop_get_btype(src1) != IROP_BTYPE_INT64 && (v1 < 0 || v1 > INT32_MAX)) ||
+            (!shift && irop_get_btype(src2) != IROP_BTYPE_INT64 && (v2 < 0 || v2 > INT32_MAX)))
+        {
+          if (sccp_set_bottom(dest_cell))
+            sccp_add_ssa(s, TCCIR_DECODE_VREG_POSITION(dest_vr));
+          goto handle_control_flow;
+        }
+      }
+
       int64_t result;
       int changed;
       if (bs && !sccp_apply_barrel(bs, &v2))
@@ -1502,7 +1524,9 @@ static void sccp_visit_instr(SCCPState *s, int idx)
     if (q->op == TCCIR_OP_LOAD && irop_config[q->op].has_src1) {
       IROperand src = tcc_ir_op_get_src1(ir, q);
       int32_t svr = irop_get_vreg(src);
-      if (svr >= 0 && TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_VAR) {
+      /* `V***DEREF***` reads where V points, not V */
+      if (svr >= 0 && TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_VAR &&
+          !(src.tag == IROP_TAG_VREG && src.is_lval && !irop_is_local(src))) {
         int64_t val;
         int dep_src_pos;
         int st = sccp_resolve_var(s, src, idx, &val, &dep_src_pos);
@@ -1799,6 +1823,15 @@ static int sccp_materialize_const_phis(SCCPState *s)
             tcc_ir_op_src2_vreg(ir, uq) == dvr)
           in_src = 1;
         if (!in_src) { ok = 0; break; }   /* dest/accum/other position */
+        /* a use as an address must keep its dereference */
+        if ((irop_config[uq->op].has_src1 && tcc_ir_op_src1_vreg(ir, uq) == dvr && tcc_ir_op_get_src1(ir, uq).is_lval) ||
+            (irop_config[uq->op].has_src2 && tcc_ir_op_src2_vreg(ir, uq) == dvr && tcc_ir_op_get_src2(ir, uq).is_lval))
+        { ok = 0; break; }
+        /* the base of a store is not rewritten, even when the value is */
+        if ((uq->op == TCCIR_OP_STORE_INDEXED || uq->op == TCCIR_OP_STORE_POSTINC ||
+             (uq->op == TCCIR_OP_STORE && tcc_ir_op_dest_is_lval(ir, uq))) &&
+            tcc_ir_op_dest_vreg(ir, uq) == dvr)
+        { ok = 0; break; }
       }
       if (!ok) {
         pp = &phi->next;
@@ -1993,6 +2026,9 @@ static int sccp_apply(SCCPState *s)
               if (kdv >= 0 &&
                   TCCIR_DECODE_VREG_TYPE(kdv) == TCCIR_VREG_TYPE_VAR &&
                   TCCIR_DECODE_VREG_POSITION(kdv) == var_pos) {
+                /* `*V = x` writes where V points (V itself, maybe): stop */
+                if (kd.is_lval && !irop_is_local(kd))
+                  break;
                 if (kq->op == TCCIR_OP_ASSIGN || kq->op == TCCIR_OP_STORE) {
                   IROperand ks = tcc_ir_op_get_src1(ir, kq);
                   if (irop_is_immediate(ks) && !ks.is_lval) {

@@ -156,6 +156,7 @@ IRLoops *tcc_ir_detect_loops(TCCIRState *ir)
         if (loops->num_loops >= LICM_MAX_LOOPS)
         {
           LOG_LICM("Warning: too many loops, skipping rest");
+          loops->incomplete = 1;
           break;
         }
         if (loops->num_loops >= loops->capacity)

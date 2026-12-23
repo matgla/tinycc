@@ -46,6 +46,7 @@ typedef struct IRLoops
 {
   IRLoop *loops; /* Array of loops */
   int num_loops; /* Number of loops found */
+  int incomplete; /* the cap was reached: not every back edge has its loop */
   int capacity;  /* Capacity of loops array */
   int *ramp;     /* ramp[k] == k for every instruction; each loop's body_instrs is a
                     window of it.  One array per detection instead of one copy of every
