@@ -421,6 +421,7 @@ void tcc_bench_log_phase(TCCState *s1, const char *operation, const char *name, 
 
 ST_FUNC void tccgen_finish(TCCState *s1)
 {
+  tcc_recover_scopes_free();
   tcc_debug_end(s1); /* just in case of errors: free memory */
 
   /* An error raised while a call site was replaying an inline body longjmps

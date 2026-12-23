@@ -43,10 +43,6 @@ struct scope
   int level;
   unsigned mserial;
   unsigned char kind;
-  /* as they were when it opened: what `break`, `continue` and `case` mean in it */
-  int *enter_bsym;
-  struct scope *enter_loop;
-  struct switch_t *enter_switch;
 };
 #define SCOPE_BRACE 1     /* a compound statement */
 #define SCOPE_STMT_EXPR 2 /* a statement expression's braces */
@@ -55,5 +51,9 @@ struct scope
 #define SCOPE_DO 16       /* the braces of a do statement's body: `while (...) ;` follows */
 
 extern struct scope *cur_scope, *loop_scope, *root_scope;
+
+/* recover.c: note what `break`, `continue` and `case` mean as `o` opens */
+void tcc_recover_scope_opened(const struct scope *o);
+void tcc_recover_scopes_free(void);
 
 #endif /* TCC_SCOPE_H */

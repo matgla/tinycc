@@ -74,9 +74,6 @@ static void new_scope(struct scope *o)
   o->llstk = local_label_stack;
   o->kind = 0;
   o->mserial = tok_macro_serial;
-  o->enter_bsym = o->bsym;
-  o->enter_loop = loop_scope;
-  o->enter_switch = cur_switch;
   {
     TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
     o->first_obj = ir ? ir->frame_obj_count : 0;
@@ -86,6 +83,7 @@ static void new_scope(struct scope *o)
 #endif
   }
   o->level = ++local_scope;
+  tcc_recover_scope_opened(o);
 }
 
 /* The value of a statement expression is an rvalue read at its end: still an
