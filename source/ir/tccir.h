@@ -652,6 +652,7 @@ typedef struct IRLtVar
   int arg_callee;     /* ... the callee's name (token), 0 when called through a pointer */
   int dealloc;        /* `owned(fclose)` as declared: the deallocator's name, 0 not said */
   uint8_t no_leak;    /* unsafe_suppress(leak, x): its leaks are not reported */
+  uint8_t arg_drop;   /* an inlined callee's `drop` parameter: moving into it reports "freed" */
   int32_t out_len;    /* `out T p[n]`: n's vreg, a parameter never assigned; 0 none */
 } IRLtVar;
 

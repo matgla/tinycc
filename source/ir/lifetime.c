@@ -369,6 +369,8 @@ void tcc_ir_lt_inline_param(TCCIRState *ir, int32_t vreg, Sym *callee, int index
     int sk = pa ? lt_self_kind(pa) : 0;
     if (pa && (pa->yasc & YASC_PARAM_OUTMAYBE) && ir->lt_vars[v].outarg)
       ir->lt_vars[v].out_maybe = 1; /* binding the argument may leave it unwritten */
+    if (pa && (type_yasc(&pa->type) & YASC_DROP))
+      ir->lt_vars[v].arg_drop = 1;
     if (sk)
     {
       ir->lt_iself = lt_grow(ir->lt_iself, ir->lt_nb_iself, 3 * sizeof(int32_t));
@@ -5481,7 +5483,7 @@ static void lt_instr(LtCtx *c, int i)
       from = (from & ~LT_UNINIT) | LT_OWN;
     c->cur[copy] = (c->cur[copy] & ~LT_OWNBITS) | LT_MOVED;
     c->move_line[copy] = line;
-    c->move_drop[copy] = 0;
+    c->move_drop[copy] = (v < c->nvars && ir->lt_vars[v].arg_drop) ? 1 : 0;
     lt_owner_gone(c, copy);
     c->cur[v] = nb | ((from & (LT_OWN | LT_NULL)) ? from & (LT_OWN | LT_NULL) : LT_UNINIT);
   }
@@ -13095,9 +13097,10 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
             }
           }
         }
-        /* an element's address at a variable index going anywhere is said; the
+        /* an element's address at a variable index going anywhere, or a whole
+           local's address copied/stored somewhere not followed, is said; the
            whole local's address to a call (a method's self) is not */
-        if (escape && ixsrc)
+        if (escape && (ixsrc || q->op != TCCIR_OP_FUNCPARAMVAL))
           say = 1;
         if (escape)
           SC_ESCAPE(a, say);
