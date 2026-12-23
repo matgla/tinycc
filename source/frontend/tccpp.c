@@ -3797,16 +3797,27 @@ static int parse_include(TCCState *s1, int do_next, int test)
     skip_to_eol(1);
 
   const int first = do_next ? file->include_next_index : -1;
-  int skipped = 0, filter = 1;
+  int skipped = 0, filter = 1, abs_tried = 0;
   i = first;
   for (;;)
   {
     ++i;
+    if (i > 0 && abs_tried)
+    {
+      /* an absolute path names one file: when it did not open, no directory
+         is searched for it ("/stdio.h" found <sysinclude>/stdio.h) */
+      if (test)
+        return 0;
+      if (yasc_header_module(s1, name, c == '<'))
+        return 1;
+      tcc_error("include file '%s' not found", name);
+    }
     if (i == 0)
     {
       /* check absolute include path */
       if (!IS_ABSPATH(name))
         continue;
+      abs_tried = 1;
       buf[0] = '\0';
     }
     else if (i == 1)
@@ -5093,7 +5104,7 @@ static int pragma_parse(TCCState *s1)
       if (t == TOK_option)
       {
         int prev_uns = s1->char_is_unsigned;
-        tcc_set_options(s1, p);
+        tcc_set_options_midfile(s1, p);
         if (s1->char_is_unsigned != prev_uns)
         {
           int tok_cu = tok_alloc("__CHAR_UNSIGNED__", 17)->tok;
@@ -9482,9 +9493,15 @@ static void predef_materialize(TokenSym *ts, int idx)
       tok_str_add(&str, tok_alloc(PREDEF_STR(t->text), (int)strlen(PREDEF_STR(t->text)))->tok);
       break;
     case PDT_NUM:
-      parse_number(PREDEF_STR(t->text));
-      tok_str_add2(&str, tok, &tokc);
+    {
+      /* a macro body keeps its numbers as their spelling (TOK_PPNUM), as parse_define
+         does: stringizing __FLT_MAX__ then gives the text, not "<float>" */
+      CValue cv;
+      cv.str.data = (char *)PREDEF_STR(t->text);
+      cv.str.size = (int)strlen(PREDEF_STR(t->text)) + 1;
+      tok_str_add2(&str, TOK_PPNUM, &cv);
       break;
+    }
     default:
       tok_str_add(&str, t->tok);
       break;
@@ -9534,6 +9551,9 @@ static void tcc_predef_try_materialize(TokenSym *ts, const char *str, int len)
  * features are resolved after the predefines are written.  Every Mainline
  * profile tcc knows (and the default, armv8-m.main) carries DSP; v6-M, v7-M
  * and v8-M Baseline only with +dsp. */
+/* backend/arch/arm/thumb/thumb.c */
+const char *thumb_march_for_mcpu(const char *mcpu, char *buf, size_t size);
+
 static int predef_march_has_dsp(const char *march)
 {
   if (!march)
@@ -9567,7 +9587,12 @@ static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_
                   "#define __ARM_FEATURE_QBIT 1\n"
                   "#define __ARM_FEATURE_SAT 1\n"
                   "#define __ARM_FEATURE_UNALIGNED 1\n");
-  if (predef_march_has_dsp(s1->march_str))
+  /* without -march the core's architecture decides, as in arm_target_init */
+  char mcpu_march[64];
+  const char *dsp_march = s1->march_str;
+  if (!dsp_march && s1->mcpu_str)
+    dsp_march = thumb_march_for_mcpu(s1->mcpu_str, mcpu_march, sizeof mcpu_march);
+  if (predef_march_has_dsp(dsp_march))
     cstr_printf(cs, "#define __ARM_FEATURE_DSP 1\n"
                     "#define __ARM_FEATURE_SIMD32 1\n");
 #endif

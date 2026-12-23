@@ -4472,7 +4472,7 @@ static int set_limit_flag(TCCState *s1, const char *name)
         return -1;
       }
       *set = 1;
-      *w = err ? WARN_ON | WARN_ERR : (*w & WARN_ERR) | WARN_ON;
+      *w = err ? WARN_ON | WARN_ERR : (*w & (WARN_ERR | WARN_NOE)) | WARN_ON; /* a -Wno-error=x before stands */
     }
     warn_user_set(s, (int)(diag_option(names[i]) - options_W));
     return 1;
@@ -4524,7 +4524,7 @@ static int set_level_flag(TCCState *s1, const char *name)
     if (i ? !n : n >= 0xffffffffull)
       *w = 0;
     else
-      *w = err ? WARN_ON | WARN_ERR : (*w & WARN_ERR) | WARN_ON;
+      *w = err ? WARN_ON | WARN_ERR : (*w & (WARN_ERR | WARN_NOE)) | WARN_ON; /* a -Wno-error=x before stands */
     warn_user_set(s, (int)(diag_option(names[i]) - options_W));
     return 1;
   }
@@ -4678,6 +4678,9 @@ static int args_parser_listfile(TCCState *s, const char *filename, int optind, i
   return 0;
 }
 
+/* set while the options of a `#pragma comment(option)` are parsed */
+static int options_midfile;
+
 PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
 {
   TCCState *s1 = s;
@@ -4788,10 +4791,14 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
       break;
 #ifdef CONFIG_TCC_BCHECK
     case TCC_OPTION_b: /* the armv8m cross only (tcc.h); runtime lib/bcheck-bm.c */
+      if (options_midfile)
+        return tcc_error_noabort("-b cannot be set by #pragma comment(option): its sections are made before the file is read");
       s->do_bounds_check = 1;
       break;
 #endif
     case TCC_OPTION_g:
+      if (options_midfile)
+        return tcc_error_noabort("-g cannot be set by #pragma comment(option): the debug state is made before the file is read");
       s->do_debug = 2;
       s->dwarf = CONFIG_DWARF_VERSION;
       if (strstart("dwarf", &optarg))
@@ -4808,6 +4815,8 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
     case TCC_OPTION_c:
       x = TCC_OUTPUT_OBJ;
     set_output_type:
+      if (options_midfile)
+        return tcc_error_noabort("-%s changes the compiler action: it cannot be set by #pragma comment(option)", popt->name);
       if (s->output_type)
         tcc_warning("-%s: overriding compiler action already specified", popt->name);
       s->output_type = x;
@@ -5436,12 +5445,29 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
 
 LIBTCCAPI int tcc_set_options(TCCState *s, const char *r)
 {
-  char **argv = NULL;
-  int argc = 0, ret;
+  char **argv = NULL, **orig;
+  int argc = 0, norig, ret;
+  char **saved_argv = s->argv;
+  int saved_argc = s->argc;
   args_parser_make_argv(r, &argc, &argv);
+  orig = argv, norig = argc;
+  /* an @listfile makes tcc_parse_args keep the vector it builds in s->argv (the
+     driver's argv copy): ours must not free that one, nor leave s->argv at it */
+  s->argv = NULL, s->argc = 0;
   ret = tcc_parse_args(s, &argc, &argv, 0);
-  dynarray_reset(&argv, &argc);
+  dynarray_reset(&s->argv, &s->argc);
+  s->argv = saved_argv, s->argc = saved_argc;
+  dynarray_reset(&orig, &norig);
   return ret < 0 ? ret : 0;
+}
+
+ST_FUNC int tcc_set_options_midfile(TCCState *s, const char *r)
+{
+  int ret;
+  options_midfile = 1;
+  ret = tcc_set_options(s, r);
+  options_midfile = 0;
+  return ret;
 }
 
 /* Startup-phase stamps: µs timestamps at fixed milestones between main() entry

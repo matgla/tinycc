@@ -4105,6 +4105,9 @@ PUB_FUNC void tcc_init_stamp(const char *label);
 PUB_FUNC void tcc_init_stamps_dump(void);
 PUB_FUNC void tcc_print_stats(TCCState *s, unsigned total_time);
 PUB_FUNC int tcc_parse_args(TCCState *s, int *argc, char ***argv, int optind);
+/* tcc_set_options for `#pragma comment(option, ...)`: the file is being compiled, so the options that
+   change how (-b, -g, the compiler action) are refused */
+ST_FUNC int tcc_set_options_midfile(TCCState *s, const char *str);
 #ifdef _WIN32
 ST_FUNC char *normalize_slashes(char *path);
 #endif
