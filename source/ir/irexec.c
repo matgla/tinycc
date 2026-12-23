@@ -2023,6 +2023,12 @@ static void xv_call(IRQuadCompact *q, XPend *pend, int *npend)
       X.g[i].h = 0;
     }
     Sym *pt = callee && callee->type.ref ? callee->type.ref->next : NULL;
+    /* The optimiser forwards past a callee of this unit that stores through no
+     * pointer, as it does for the globals above: such a one leaves its
+     * arguments' memory alone here too.  A frame location stands for "any
+     * pointer": only an unattributed store can reach the caller's. */
+    MemLoc any = {.kind = MEMLOC_FRAME, .size = 1};
+    const int reads_only = callee && xv_defined_here(callee) && !tcc_ir_call_may_write(ir, X.at, any);
     for (int i = 0; i < argc; i++)
     {
       int wi = word[i], isret = sret && !i, isconst = 0;
@@ -2033,7 +2039,7 @@ static void xv_call(IRQuadCompact *q, XPend *pend, int *npend)
         if (pt)
           pt = pt->next;
       }
-      if (irop_get_btype(ops[i]) == IROP_BTYPE_STRUCT || !e.a[wi].fp || isconst)
+      if (irop_get_btype(ops[i]) == IROP_BTYPE_STRUCT || !e.a[wi].fp || isconst || (reads_only && !isret))
         continue;
       uint32_t at = e.a[wi].v - (isret ? 0 : e.a[wi].before);
       for (int b = 0; b < n; b++)

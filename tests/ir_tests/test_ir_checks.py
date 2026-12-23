@@ -178,6 +178,16 @@ def test_number_like_a_frame_address(tmp_path):
     assert ": after " not in interpret(tmp_path, src, "-O2", TCC_IR_EXEC="250")
 
 
+# Two corpus programs that only `make full-test` ran, in the everyday run too:
+# leaving SSA moved a loop update between a PARAM and its CALL, and the
+# interpreter overwrote the argument of a callee that only reads it.
+@pytest.mark.parametrize("name", ["1183_deferred_param_loop_phi_coalesce", "1177_csf_changed_mask_read_width"])
+def test_every_pass_agrees(name):
+    r = subprocess.run([sys.executable, str(ROOT / "scripts/ir_check.py"), "-O", "1,2,s", "-n", "15", "-j", "1",
+                        str(ROOT / "tests/ir_tests" / (name + ".c"))], capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stdout[-6000:] + r.stderr[-2000:]
+
+
 # `make full-test` only (TCC_TEST_FULL=1): the passes are checked on every
 # compile there.  One test per shard of the compiles, one compile at a time: xdist spreads the
 # shards over its workers.  As a single test running four compiles at once this
