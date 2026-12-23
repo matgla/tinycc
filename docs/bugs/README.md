@@ -262,7 +262,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-fstack-usage / -Wstack-usage count STR.W/LDR.W SP,#imm12 with imm12 bits 11 and 8 set as a write-back push/pop](su-sp-delta-matches-ldr-str-imm12.md) (every level)
 - [-Wcast-qual: `(const char (*)4)` from `char (*)4` warns that intermediate pointers must be const (gcc/clang silent)](cast-qual-array-level-false-warning.md) (every level (front end))
 - [A local declared _Alignas(16) / aligned(16) is only 4-byte aligned: the frame never realigns past AAPCS 8 bytes](overaligned-local-slot-not-aligned.md) (every level)
-- [__tcc_strchr (and __tcc_strrchr) compare *s with the unconverted int c: strchr(s, 0x1FF) misses the 0xFF byte](strchr-char-conversion.md) (every level)
 - [Same-scope typedef redefinition to a different struct/union of the same layout is accepted (compare_types_structural)](typedef-redef-structural-ignores-tag-and-names.md) (every level (front end))
 - [ssa_string_fold reads `__aeabi_memset(dst, n, c)` as `memset(dst, c, n)` and folds strlen of a buffer it did not zero (-O1 up)](aeabi-memset-args-swapped-in-const-string-eval.md) (-O1 up)
 - [strlen of a frame buffer folds to a constant although a strchr(buf, c) result writes the buffer later in the loop](strlen-fold-stack-buf-written-via-strchr-result.md) (-O1 up)

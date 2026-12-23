@@ -232,6 +232,8 @@ TEST_FILES = [
     # A far (>4 KB) SP-relative spill access whose offset scratch had to be
     # PUSHed read the slot 4 bytes low (gcc pr28982b under the YasOS ABI).
     ("bug_far_spill_scratch_push_sp_bias.c", 0),
+    # strchr/strrchr compared *s with the unconverted int c.
+    ("bug_strchr_char_conversion.c", 0),
     # A char/short/_Bool call was typed int (sizeof, _Generic, typeof).
     ("bug_call_narrow_return_type.c", 0),
     # The STORE-source ADD fusion lost the dereference's signedness.

@@ -679,9 +679,12 @@ char *__tcc_strcat(char *dst, const char *src)
 
 char *__tcc_strchr(const char *s, int c)
 {
+  /* C converts c to char before the search */
+  const char ch = (char)c;
+
   for (;;)
   {
-    if (*s == c)
+    if (*s == ch)
       return (char *)s;
     if (*s == '\0')
       return 0;
@@ -882,10 +885,11 @@ char *__tcc_strpbrk(const char *s1, const char *s2)
 char *__tcc_strrchr(const char *s, int c)
 {
   const char *last = 0;
+  const char ch = (char)c;
 
   do
   {
-    if (*s == c)
+    if (*s == ch)
       last = s;
   } while (*s++ != '\0');
 
