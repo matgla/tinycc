@@ -188,7 +188,9 @@ int tcc_ir_opt_global_init_prop(TCCIRState *ir)
               {
                 int tok = deferred ? (int)(tgt_esym->st_name & ~ELF_NAME_DEFERRED) : tok_alloc_const(tname);
                 Sym *tsym = sym_find(tok);
-                if (tsym)
+                /* Ensure the lookup resolved to the global symbol the reloc
+                 * names, not a shadowing parameter in function scope. */
+                if (tsym && tsym->c && elfsym(tsym) == tgt_esym)
                 {
                   /* REL format: addend lives in the data at the reloc offset. */
                   int32_t a32 = 0;

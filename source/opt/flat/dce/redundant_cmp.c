@@ -72,11 +72,19 @@ static int rcmp_operand_same(IROperand a, IROperand b)
  * volatile x must still load x twice even though the second load provably
  * cannot make the pair true.  The volatility of `keep` does not matter: it
  * stays, so its access stays with it. */
+static int rcmp_next_real(TCCIRState *ir, int from);
+
 static int rcmp_can_drop(TCCIRState *ir, int keep, int del)
 {
   IRQuadCompact *qk = &ir->compact_instructions[keep];
   IRQuadCompact *qd = &ir->compact_instructions[del];
   if (qk->op != TCCIR_OP_CMP || qd->op != TCCIR_OP_CMP)
+    return 0;
+  /* Codegen resets codegen_flags_live at jump targets and JUMPIF; only a CMP
+   * immediately feeding a JUMPIF is safe to drop without risking flag clobber
+   * by 16-bit flag-setting instructions before a SELECT/SETIF. */
+  int dn = rcmp_next_real(ir, del + 1);
+  if (dn < 0 || ir->compact_instructions[dn].op != TCCIR_OP_JUMPIF)
     return 0;
   if (tcc_ir_instr_access_is_volatile(ir, qd))
     return 0;

@@ -911,11 +911,13 @@ static void ft_newline(FmtState *st, int blank)
   if (!ft_at_bol(st)) {
     ft_trim(st);
     ft_putc(o, '\n');
-    st->out_line++;
+    if (st->sink == &st->out)
+      st->out_line++;
   }
   if (blank && o->size > 0 && !(o->size >= 2 && o->data[o->size - 2] == '\n')) {
     ft_putc(o, '\n');
-    st->out_line++;
+    if (st->sink == &st->out)
+      st->out_line++;
   }
   st->col = 0;
   st->line_indent = 0;
@@ -944,7 +946,8 @@ static void ft_write_tok(FmtState *st, int i)
       ft_cat(st->sink, s + ls, k - ls);
       ft_trim(st);
       ft_putc(st->sink, '\n');
-      st->out_line++;
+      if (st->sink == &st->out)
+        st->out_line++;
       ls = k + 1;
       /* the next line's indent, shifted */
       {
@@ -2537,7 +2540,12 @@ static void ft_wrap_long_lines(FmtState *st)
         ls = le + 1;
         continue;
       }
-      fw_scan(s, ls, j + 2, le, 0, &k, 0, -1, &cut, &cut_col, &cmt, &bcom, -1, &cut_open);
+      {
+        int bc = 0, p;
+        for (p = ls; p < j + 2; p++)
+          bc += s[p] == '\t' ? 8 - bc % 8 : 1;
+        fw_scan(s, ls, j + 2, le, bc, &k, 0, -1, &cut, &cut_col, &cmt, &bcom, -1, &cut_open);
+      }
       in_bcom = bcom;
       ft_cat(&o, s + ls, le - ls);
       if (le < n)
@@ -2589,10 +2597,46 @@ static void ft_wrap_long_lines(FmtState *st)
     }
     fw_scan(s, ls, a, le, col, &k, 0, -1, &cut, &cut_col, &cmt, &bcom, -1, &cut_open);
     in_bcom = bcom;
-    /* an opener that ends its line: the next goes on ContinuationIndentWidth
-       deeper than this one */
-    if (!cmt && le > a && (s[le - 1] == '(' || s[le - 1] == '[') && k.n > 0 && k.n <= FW_DEPTH)
-      k.o[k.n - 1].col = indent + st->style.cont;
+    /* an opener that ends its line (ignoring trailing comments): the next goes
+       on ContinuationIndentWidth deeper than this one */
+    {
+      int ce = le;
+      while (ce > a && (s[ce - 1] == ' ' || s[ce - 1] == '\t'))
+        ce--;
+      if (cmt) {
+        int p = a, last_code = a;
+        while (p < le) {
+          if (s[p] == '"' || s[p] == '\'') {
+            char q = s[p++];
+            while (p < le && s[p] != q) {
+              if (s[p] == '\\' && p + 1 < le)
+                p++;
+              p++;
+            }
+            if (p < le)
+              p++;
+            last_code = p;
+          } else if (p + 1 < le && s[p] == '/' && s[p + 1] == '/') {
+            break;
+          } else if (p + 1 < le && s[p] == '/' && s[p + 1] == '*') {
+            p += 2;
+            while (p + 1 < le && !(s[p] == '*' && s[p + 1] == '/'))
+              p++;
+            if (p + 1 < le)
+              p += 2;
+            else
+              break;
+          } else {
+            if (s[p] != ' ' && s[p] != '\t')
+              last_code = p + 1;
+            p++;
+          }
+        }
+        ce = last_code;
+      }
+      if (ce > a && (s[ce - 1] == '(' || s[ce - 1] == '[') && k.n > 0 && k.n <= FW_DEPTH)
+        k.o[k.n - 1].col = indent + st->style.cont;
+    }
     if (import_col >= 0 && memchr(s + ls, ';', le - ls))
       import_col = -1;
     ft_cat(&o, s + a, le - a);

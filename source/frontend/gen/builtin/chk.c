@@ -243,6 +243,8 @@ static void chk_call(const struct chk_desc *desc, Sym *implicit)
       vpushi(0);
     else if (sz != (unsigned long long)(addr_t)-1 || NOEVAL_WANTED || !objsize_push_dynamic(&dinfo, 1))
       vpushs((addr_t)sz);
+    else if (vtop->r & VT_LVAL)
+      gv(RC_INT);
     dropped_args[i] = *vtop;
     pin_call_arg_temp_slot(vtop);
     vpop();

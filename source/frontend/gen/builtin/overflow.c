@@ -1086,6 +1086,12 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
     /* Get the result type from the dummy argument (it's a value, not a pointer) */
     dummy_type = vtop->type;
+    int bf_bits = 0;
+    if (dummy_type.t & VT_BITFIELD)
+    {
+      bf_bits = BIT_SIZE(dummy_type.t);
+      dummy_type.t &= ~VT_STRUCT_MASK;
+    }
     int res_bt = dummy_type.t & VT_BTYPE;
     int is_unsigned = (dummy_type.t & VT_UNSIGNED) != 0;
 
@@ -1108,10 +1114,11 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
       break;
     }
 
-    if (res_bt == VT_LLONG || ovf_needs_exact(res_bt, is_unsigned, arith_tok, 0))
+    if (res_bt == VT_LLONG || bf_bits > 0 || ovf_needs_exact(res_bt, is_unsigned, arith_tok, 0))
     {
       int sa = !(vtop[-1].type.t & VT_UNSIGNED), sb = !(vtop[0].type.t & VT_UNSIGNED);
-      int w = res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1;
+      int w = bf_bits > 0 ? bf_bits
+              : res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1;
       int folded;
       if (ovf_const_fold(arith_tok, is_unsigned, w, &folded))
       {

@@ -188,9 +188,12 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
                     qrel++;
                     break;
                 } else {
-                    qrel->r_info = ELFW(R_INFO)(0, R_X86_64_RELATIVE);
-                    qrel->r_addend = read64le(ptr) + val;
-                    qrel++;
+                    ElfW(Sym) *sym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
+                    if (sym->st_shndx != SHN_ABS) {
+                        qrel->r_info = ELFW(R_INFO)(0, R_X86_64_RELATIVE);
+                        qrel->r_addend = read64le(ptr) + val;
+                        qrel++;
+                    }
                 }
             }
             add64le(ptr, val);
@@ -198,13 +201,12 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
         case R_X86_64_32:
         case R_X86_64_32S:
             if (s1->output_type & TCC_OUTPUT_DYN) {
-                /* XXX: this logic may depend on TCC's codegen
-                   now TCC uses R_X86_64_32 even for a 64bit pointer */
-                qrel->r_offset = rel->r_offset;
-                qrel->r_info = ELFW(R_INFO)(0, R_X86_64_RELATIVE);
-                /* Use sign extension! */
-                qrel->r_addend = (int)read32le(ptr) + val;
-                qrel++;
+                ElfW(Sym) *sym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
+                if (sym->st_shndx != SHN_ABS) {
+                    tcc_error_noabort("relocation %s against `%s' cannot be used when making a PIE/shared object; recompile with -fPIC",
+                                      type == R_X86_64_32 ? "R_X86_64_32" : "R_X86_64_32S",
+                                      (char *)symtab_section->link->data + sym->st_name);
+                }
             }
             add32le(ptr, val);
             break;

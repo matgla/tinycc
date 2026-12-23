@@ -203,6 +203,7 @@ void gen_bswap(int size)
 
     if (bswap64_from_small)
     {
+#if PTR_SIZE == 4
       CType uint32_type;
       uint32_type.t = VT_INT | VT_UNSIGNED;
       uint32_type.ref = NULL;
@@ -214,6 +215,7 @@ void gen_bswap(int size)
       vpushi(0);
       vswap();
       lbuild(VT_LLONG | VT_UNSIGNED);
+#endif
     }
     else
     {

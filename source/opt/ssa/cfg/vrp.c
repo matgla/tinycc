@@ -3122,7 +3122,7 @@ static void sv_apply_edge(SVState *s, int pred, int block)
   }
 
   /* A singleton edge fact pins the compared value; push that equality back through a phi. */
-  if (lo == hi)
+  if (lo == hi && cmp.slot >= 0)
   {
     IRPhiNode *phi = sv_phi_for(s, cmp.xvr);
     if (phi && !sv_phi_is_loop_phi(s, phi, cmp.xvr))

@@ -1890,7 +1890,8 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     }
     *v = 0;
   }
-  post_type(post, ad, post != ret ? 0 : storage, td & ~(TYPE_DIRECT | TYPE_ABSTRACT | TYPE_NESTDECL));
+  post_type(post, ad, post != ret ? 0 : storage,
+            (td & ~(TYPE_DIRECT | TYPE_ABSTRACT | TYPE_NESTDECL)) | ((td & TYPE_PARAM) && post != type ? TYPE_NEST : 0));
   /* `int (* view a)[maybe]`: the array is pointed to, it never becomes a pointer */
   if ((td & TYPE_PARAM) && post != type && (post->t & (VT_ARRAY | VT_VLA)) && post->ref && post->ref->yasc)
   {

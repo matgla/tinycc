@@ -452,20 +452,17 @@ static void parse_operand(TCCState *s1, Operand *op)
             op->e = e;
         } else {
             next();
-            if (tok == '%') {
+            if (tok == '%' || tok == ',') {
                 unget_tok('(');
                 op->e.v = 0;
                 op->e.sym = NULL;
+                op->e.pcrel = 0;
             } else {
-                /* bracketed offset expression */
+                /* displacement expression starting with '(' e.g. (2)+4(%rsi) */
+                unget_tok('(');
                 asm_expr(s1, &e);
-                if (tok != ')')
-                    expect(")");
-                next();
-                op->e.v = e.v;
-                op->e.sym = e.sym;
+                op->e = e;
             }
-	    op->e.pcrel = 0;
         }
         if (tok == '(') {
 	    unsigned int type = 0;
@@ -1281,9 +1278,9 @@ ST_FUNC int asm_parse_regvar (int t)
     if (t < TOK_IDENT || (t & SYM_FIELD))
         return -1;
     s = table_ident[t - TOK_IDENT]->str;
-    if (s[0] != '%')
-        return -1;
-    t = tok_alloc_const(s + 1);
+    if (s[0] == '%')
+        s++;
+    t = tok_alloc_const(s);
     unget_tok(t);
     unget_tok('%');
     parse_operand(tcc_state, &op);
@@ -1513,8 +1510,9 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
             if (j < nb_outputs || c == 'm' || c == 'o' || c == 'V') {
                 const int base = op->vt->r & VT_VALMASK;
                 if ((op->vt->r & VT_VALMASK) == VT_LLOCAL ||
-                    ((op->vt->r & VT_LVAL) && base < NB_ASM_REGS && (clobber_regs[base] || base == TREG_R10 ||
-                                                                     base == TREG_R11))) {
+                    ((op->vt->r & VT_LVAL) && base < NB_ASM_REGS &&
+                     (clobber_regs[base] || (regs_allocated[base] & (REG_OUT_MASK | REG_IN_MASK)) ||
+                      base == TREG_R10 || base == TREG_R11))) {
                     for(k = 0; k < NB_ASM_ANY_REGS; k++) {
                         reg = asm_any_regs[k];
                         if (!(regs_allocated[reg] & REG_IN_MASK) && !(reserved_regs && reserved_regs[reg]))

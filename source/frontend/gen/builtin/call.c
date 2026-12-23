@@ -235,11 +235,14 @@ static void m3_push_result(const SValue *ret, int nrvo_vreg, int nrvo_ptr_vreg)
     vtop->vr = nrvo_vreg;
   else if (nrvo_ptr_vreg != -1)
     vtop->vr = nrvo_ptr_vreg;
+  if (nrvo_vreg != -1 || nrvo_ptr_vreg != -1)
+    vtop->underaligned = 1;
 }
 
 /* Turns the struct lvalue on top of the stack into its u64 half at `ofs`. */
 static void m3_half_of_top(int ofs)
 {
+  const int under = vtop->underaligned;
   gaddrof();
   vtop->type = char_pointer_type;
   if (ofs)
@@ -250,6 +253,7 @@ static void m3_half_of_top(int ofs)
   vtop->type.t = VT_LLONG | VT_UNSIGNED;
   vtop->type.ref = NULL;
   vtop->r |= VT_LVAL;
+  vtop->underaligned = under;
 }
 
 static int m3_is_ti(const CType *t)
@@ -2332,6 +2336,8 @@ static void unary_funcall_body(void)
         if (ra_mask & YASC_RA_SEL)
           yasc_sel_arg(&ra_args[YASC_BORROWS_MAX_PARAMS]);
       }
+      if (!NOEVAL_WANTED)
+        tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
       gfunc_param_typed(s, sa, call_func_sym);
       if (!NOEVAL_WANTED)
         tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
@@ -2349,6 +2355,12 @@ static void unary_funcall_body(void)
           saved_scratch->saved_arg_count = saved_arg_count;
         }
       }
+
+      /* Materialize constant complex double/ldouble to a temp local (as in the forward loop). */
+      if (!NOEVAL_WANTED && (vtop->type.t & VT_COMPLEX) &&
+          ((vtop->type.t & VT_BTYPE) == VT_DOUBLE || (vtop->type.t & VT_BTYPE) == VT_LDOUBLE) &&
+          (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+        funcall_materialize_const_cplx_arg();
 
       /* We evaluate right-to-left; assign 0-based parameter indices
        * corresponding to original left-to-right argument positions.

@@ -483,10 +483,14 @@ void parse_atomic(int atok)
        * argument becomes the local's address again, never materialized. */
       TCCIRState *ir = tcc_state->ir;
       IRQuadCompact *lea = ir->next_instruction_index == insns_before + 1 ? &ir->compact_instructions[insns_before] : NULL;
+      const int same_repr = (vtop->type.t & VT_BTYPE) != VT_PTR ||
+                            ((pointed_type(&vtop->type)->t ^ tcc_state->deferred_addr_lval.type.t) &
+                             (VT_BTYPE | VT_UNSIGNED)) == 0;
       const int pure = tcc_state->nb_deferred_addrtaken == 1 && lea && lea->op == TCCIR_OP_LEA &&
                        !(vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) != VT_CONST && vtop->vr >= 0 &&
                        irop_get_vreg(tcc_ir_op_get_dest(ir, lea)) == vtop->vr &&
-                       tcc_state->deferred_addr_lval.sym == tcc_state->deferred_addrtaken[0];
+                       tcc_state->deferred_addr_lval.sym == tcc_state->deferred_addrtaken[0] &&
+                       same_repr;
       if (pure)
       {
         CType ptr_type = vtop->type;

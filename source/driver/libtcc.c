@@ -1612,6 +1612,8 @@ ST_FUNC void tcc_diag_reset(TCCState *s1)
  * system_header, or a body replayed from one (tcc_sys_mark_file). */
 static int diag_in_sys_header(TCCState *s1, BufferedFile *f, const char *fname, int line)
 {
+  if (line && s1->nb_sys_files && !s1->diag_replay_file)
+    return tcc_sys_file(s1, fname, line);
   if (fname == f->filename && f->sys)
     return 1;
   if (!s1->nb_sys_files)
@@ -1889,7 +1891,8 @@ static void error1(int mode, const char *tag, const char *fmt, va_list ap)
   if (mode == ERROR_WARN)
   {
     /* the options as they were at the diagnostic's line (#pragma diagnostic) */
-    const unsigned char *w = diag_state_at(s1, fname, line);
+    const int at_line = line ? line : (f ? f->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr) : 0);
+    const unsigned char *w = diag_state_at(s1, fname, at_line);
     if (w[offsetof(TCCState, warn_error) - offsetof(TCCState, warn_none)])
       mode = ERROR_ERROR;
     if (s1->warn_num)
@@ -2254,6 +2257,8 @@ ST_FUNC int tcc_in_sys_header(void)
   const char *name;
   if (s1->warn_system_headers)
     return 0; /* -Wsystem-headers: speak there as anywhere */
+  if (macro_ptr && !s1->diag_replay_file && tcc_sys_macro_prev())
+    return 1;
   if (!file)
     return 0;
   if (!s1->diag_replay_file && !s1->nb_sys_files)
@@ -4507,9 +4512,17 @@ static int set_level_flag(TCCState *s1, const char *name)
                                       "format-truncation", "array-bounds"};
   const char *r = name;
   int err = strstart("error=", &r);
-  /* plain -Warray-bounds is level 1, as in gcc (set_flag does the rest) */
+  /* plain -Warray-bounds is level 1, as in gcc (set_flag does the rest);
+     -Wno-array-bounds clears the level so a later -Wall does not revive =2. */
   if (!err && !strcmp(r, "array-bounds"))
     s->array_bounds_level = 1;
+  if (!err && !strcmp(r, "no-array-bounds"))
+  {
+    s->array_bounds_level = 0;
+    s->warn_array_bounds = 0;
+    warn_user_set(s, (int)(diag_option("array-bounds") - options_W));
+    return 1;
+  }
   for (int i = 0; i < 5; i++)
   {
     const char *v = r;

@@ -329,6 +329,12 @@ void init_self_ir(int op, const SValue *src1, const SValue *src2, const SValue *
     init_self_read();
     return;
   }
+  /* A store into the variable initializes it (for scalars, disable the check). */
+  if (op == TCCIR_OP_STORE && dest && init_self_lvalue(dest) && init_self_vreg >= 0)
+  {
+    init_self_on = 0;
+    return;
+  }
   if (dest && dest->vr >= 0 && !(dest->r & VT_LVAL) &&
       (op == TCCIR_OP_LEA || op == TCCIR_OP_ASSIGN || op == TCCIR_OP_ADD || op == TCCIR_OP_SUB) &&
       ((src1 && init_self_addr(src1)) || (op == TCCIR_OP_ADD && src2 && init_self_addr(src2))))

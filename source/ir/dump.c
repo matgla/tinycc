@@ -782,6 +782,15 @@ void tcc_ir_dump_compact(TCCIRState *ir, IRQuadCompact *q, int pc, FILE *out)
     IROperand accum = tcc_ir_op_get_accum(ir, q);
     tcc_ir_dump_op(ir, accum, out);
   }
+  {
+    uint8_t bs = tcc_ir_barrel_shift_at(ir, q);
+    if (bs)
+    {
+      static const char *const bs_names[5] = {"?", "lsl", "lsr", "asr", "ror"};
+      unsigned bt = bs >> 5;
+      fprintf(out, " %s #%u", bt < 5 ? bs_names[bt] : "?", (unsigned)(bs & 31));
+    }
+  }
   fprintf(out, "\n");
 }
 

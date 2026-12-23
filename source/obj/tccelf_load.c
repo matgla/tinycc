@@ -828,12 +828,14 @@ static int alacarte_member_seen(unsigned long long *loaded_members, unsigned int
 {
   unsigned long long key = offset + 1;
   unsigned int idx = ((unsigned int)offset ^ (unsigned int)(offset >> 32)) & mask;
+  unsigned int probes = 0;
 
-  while (loaded_members[idx])
+  while (loaded_members[idx] && probes <= mask)
   {
     if (loaded_members[idx] == key)
       return 1;
     idx = (idx + 1) & mask;
+    probes++;
   }
   return 0;
 }
@@ -842,12 +844,15 @@ static void alacarte_mark_member(unsigned long long *loaded_members, unsigned in
 {
   unsigned long long key = offset + 1;
   unsigned int idx = ((unsigned int)offset ^ (unsigned int)(offset >> 32)) & mask;
+  unsigned int probes = 0;
 
-  while (loaded_members[idx] && loaded_members[idx] != key)
+  while (loaded_members[idx] && loaded_members[idx] != key && probes <= mask)
   {
     idx = (idx + 1) & mask;
+    probes++;
   }
-  loaded_members[idx] = key;
+  if (probes <= mask)
+    loaded_members[idx] = key;
 }
 
 static Section *find_existing_section(TCCState *s1, const char *name)
@@ -970,10 +975,12 @@ static ArchiveSymbolCache *create_archive_sym_cache(TCCState *s1, const char *fi
   memset(cache->ar_ht_buckets, 0xff, ar_ht_size * sizeof(int));
   cache->ar_ht_next = tcc_malloc(nsyms * sizeof(int)); /* every entry set below */
 
-  /* Size loaded_members dedup set */
+  /* Size loaded_members dedup set to at least 2*nsyms (next power of two)
+   * so open addressing always keeps empty slots even when every symbol lives
+   * in its own archive member. */
   loaded_member_size = 256;
-  if ((unsigned int)nsyms / 8 > loaded_member_size)
-    loaded_member_size = (unsigned int)nsyms / 8;
+  if ((unsigned int)nsyms * 2 > loaded_member_size)
+    loaded_member_size = (unsigned int)nsyms * 2;
   {
     unsigned int v = loaded_member_size;
     v--;

@@ -690,7 +690,7 @@ static int try_kill_loop_body(IRSSAOptCtx *ctx, IRLoop *loop)
   if (jpf_idx + 1 < ir->next_instruction_index)
     body_first_block = cfg->instr_to_block[jpf_idx + 1];
   if (body_first_block >= 0 && body_first_block != header_block &&
-      body_first_block != exit_target /* never the exit block */)
+      body_first_block != cfg->instr_to_block[exit_target] /* never the exit block */)
     ssa_drop_phi_edge(ctx, header_block, body_first_block);
   if (latch_block >= 0)
     ssa_drop_phi_edge(ctx, latch_block, header_block);
@@ -801,11 +801,8 @@ static int rewrite_loop_exit_phis_guarded(IRSSAOptCtx *ctx, IRLoop *loop, LoopEn
 
   /* num_cands SELECT slots plus one JUMP slot, all inside the body from jpf_idx. */
   int needed = num_cands + 1;
-  if (info->jpf_idx + needed - 1 > hi) {
-    fprintf(stderr, "[DLOOPG] not enough slots: jpf=%d needed=%d hi=%d\n",
-            info->jpf_idx, needed, hi);
+  if (info->jpf_idx + needed - 1 > hi)
     return 0;
-  }
 
   /* No body TEMP may escape -- the overwritten slots die too; phi-uses at any in-loop block are ok. */
   for (int idx = info->jpf_idx + 1; idx <= hi; idx++) {
@@ -865,7 +862,7 @@ static int rewrite_loop_exit_phis_guarded(IRSSAOptCtx *ctx, IRLoop *loop, LoopEn
   if (info->jpf_idx + 1 < ir->next_instruction_index)
     body_first_block = cfg->instr_to_block[info->jpf_idx + 1];
   if (body_first_block >= 0 && body_first_block != info->header_block &&
-      body_first_block != exit_target)
+      body_first_block != cfg->instr_to_block[exit_target])
     ssa_drop_phi_edge(ctx, info->header_block, body_first_block);
   if (info->latch_block >= 0)
     ssa_drop_phi_edge(ctx, info->latch_block, info->header_block);

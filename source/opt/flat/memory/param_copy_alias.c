@@ -420,11 +420,13 @@ static int pca_try(TCCIRState *ir, PcaUses *u, PcaCopy *c)
     if (ssz <= 0 || ssz > c->size || c->size - ssz >= 4 || pca_in(c->src, c->dst, c->size) ||
         pca_in(c->dst, c->src, c->size))
       return 0;
-    if (irop_get_stack_offset(c->tmpl) + c->size > 0)
+    if (irop_get_stack_offset(c->tmpl) + c->size > 0 || c->src < -32768)
       return 0;
   }
   else if (c->tmpl.btype == IROP_BTYPE_STRUCT || c->src < 0 || c->src + c->size > 32767)
     return 0;
+  else if ((c->dst & 7) == 0 && (c->src & 7) != 0)
+    return 0; /* destination may be over-aligned relative to stack parameter */
 
   if (!c->entry_only && !pca_may_follow_sret_call(ir, c))
     return 0;

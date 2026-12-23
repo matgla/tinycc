@@ -646,6 +646,16 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
            (ld_order_within_output_sections puts pattern -1 last) */
         k = 0x100 + data_os;
       }
+      else if (s->sh_flags & SHF_EXECINSTR)
+      {
+        /* Executable orphan (e.g. .init_x, mycode): keep it in the region
+           holding .text so direct calls stay within branch range. */
+        int text_os = ld_find_output_section_idx(s1, ".text", &pat_idx);
+        if (text_os >= 0)
+          k = 0x100 + (text_os > 31 ? 31 : text_os);
+        else
+          k = 0x600 + ((k & 0x7f) >> 4);
+      }
       else
       {
         /* Section not in linker script: place after all linker script sections
@@ -765,9 +775,32 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
   if (exec_stack)
     ++phnum;
 #endif
-  /* Add extra segments for memory regions (each region may need new PT_LOAD) */
+  /* Add extra segments for memory regions (each region switch may need new PT_LOAD).
+     Output sections can alternate between regions (e.g. FLASH, RAM, FLASH, RAM),
+     so budget one extra header per allocatable section beyond the initial count. */
   if (s1->ld_script && s1->ld_script->nb_memory_regions > 1)
-    phnum += s1->ld_script->nb_memory_regions - 1;
+  {
+    int mr_switches = 0, prev_mr = 0;
+    for (i = 1; i < s1->nb_sections; i++)
+    {
+      Section *sc = s1->sections[sec_order[i]];
+      int fl = sec_order[i + s1->nb_sections];
+      if (!fl || !s1->ld_script->nb_output_sections)
+        continue;
+      int pat_idx = -1;
+      int ld_idx = ld_find_output_section_idx(s1, sc->name, &pat_idx);
+      if (ld_idx >= 0)
+      {
+        int new_mr = s1->ld_script->output_sections[ld_idx].memory_region_idx;
+        if (new_mr != prev_mr)
+        {
+          mr_switches++;
+          prev_mr = new_mr;
+        }
+      }
+    }
+    phnum += mr_switches;
+  }
   /* An output section at an explicit address (`.x 0x1c000000 :`) gets a
      PT_LOAD of its own, and the section after it another one. */
   if (s1->ld_script)

@@ -297,6 +297,14 @@ int tcc_ir_opt_param_addrof_const_fold(TCCIRState *ir)
             int sv_tag = acf_look_through(ir, i, max_var, var_def_count, &effective_val);
 
             int sv_ok = (sv_tag == IROP_TAG_IMM32 || sv_tag == IROP_TAG_SYMREF) && !irop_is_64bit(effective_val);
+            /* A narrower (or mismatched-width) store through &P does not replace
+             * the whole parameter. */
+            if (sv_ok && pi[p].lea_idx >= 0)
+            {
+              int pb = irop_get_btype(tcc_ir_op_get_src1(ir, &ir->compact_instructions[pi[p].lea_idx]));
+              if (irop_get_btype(dest) != pb)
+                sv_ok = 0;
+            }
             if (pi[p].store_idx == -1 && sv_ok)
             {
               pi[p].store_idx = i;
@@ -612,6 +620,14 @@ int tcc_ir_opt_local_addrof_const_fold(TCCIRState *ir)
             int sv_tag = acf_look_through(ir, i, max_var, var_def_count, &effective_val);
 
             int sv_ok = (sv_tag == IROP_TAG_IMM32 || sv_tag == IROP_TAG_SYMREF) && !irop_is_64bit(effective_val);
+            /* A narrower (or mismatched-width) store through &V does not replace
+             * the whole variable. */
+            if (sv_ok && vi[v].lea_idx >= 0)
+            {
+              int vb = irop_get_btype(tcc_ir_op_get_src1(ir, &ir->compact_instructions[vi[v].lea_idx]));
+              if (irop_get_btype(dest) != vb)
+                sv_ok = 0;
+            }
             if (vi[v].store_idx == -1 && sv_ok)
             {
               vi[v].store_idx = i;
@@ -697,6 +713,12 @@ int tcc_ir_opt_local_addrof_const_fold(TCCIRState *ir)
         /* Skip the init STORE dest position. */
         if (q->op == TCCIR_OP_STORE && oi == 0 && i == vi[v].init_idx)
           continue;
+        /* Any other definition of V (ASSIGN/LOAD/ALU) disqualifies V. */
+        if (oi == 0 && irop_dest_defines_vreg(ops_arr[0]))
+        {
+          vi[v].disqualified = 1;
+          continue;
+        }
         /* Reads (src1/src2) of V before the modify STORE disqualify. */
         if (oi >= 1)
         {

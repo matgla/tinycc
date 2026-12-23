@@ -1009,6 +1009,8 @@ static void bt_apply_inserts(TCCIRState *ir, BTInsert *ins, int nins, BTPadJump 
   ir->compact_instructions = nq;
   ir->compact_instructions_size = size;
   ir->next_instruction_index = nn;
+  for (int k = nins - 1; k >= 0; k--)
+    tcc_ir_frame_scope_insert(ir, ins[k].before);
   tcc_free(shift);
   tcc_free(at);
 }

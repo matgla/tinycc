@@ -400,6 +400,14 @@ static void ra_instr(RaCtx *c, uint32_t *st, int i, int report)
       for (int l = 0; l < c->nloc; l++)
         if (c->lkind[l] == 0 && c->loc[l] >= (lo & ~3) && c->loc[l] < hi)
           st[l] = ~0u;
+    if (!irop_is_none(a) && !a.is_lval && irop_has_vreg(a))
+    {
+      int32_t avr = irop_get_vreg(a);
+      if (avr >= 0 && TCCIR_DECODE_VREG_TYPE(avr) == TCCIR_VREG_TYPE_VAR)
+        for (int l = 0; l < c->nloc; l++)
+          if (c->lkind[l] == 1 && c->loc[l] == avr)
+            st[l] = ~0u;
+    }
     return;
   }
   if (!rc->has_dest)
@@ -495,6 +503,25 @@ void tcc_ir_w1c_check(TCCIRState *ir)
       int32_t lo, hi, fw;
       if (irop_is_none(a) || a.is_lval)
         continue;
+      a.is_lval = 1;
+      if ((fw = ra_frame_word(&c, i, a)) == -1 || !ra_frame_obj(ir, fw, &lo, &hi))
+        continue;
+      for (int32_t w = lo & ~3; w < hi && w < (lo & ~3) + 4 * IR_W1C_WORDS; w += 4)
+        ra_loc(&c, 0, w, 1);
+    }
+  if (ir->nb_w1c_vcalls)
+    for (int i = 0; i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op != TCCIR_OP_FUNCPARAMVAL ||
+          !ra_vcall(ir, TCCIR_DECODE_CALL_ID(irop_get_imm64_ex(ir, tcc_ir_op_get_src2(ir, q)))))
+        continue;
+      IROperand a = tcc_ir_op_get_src1(ir, q);
+      int32_t lo, hi, fw;
+      if (irop_is_none(a) || a.is_lval)
+        continue;
+      if (irop_has_vreg(a) && TCCIR_DECODE_VREG_TYPE(irop_get_vreg(a)) == TCCIR_VREG_TYPE_VAR)
+        ra_loc(&c, 1, irop_get_vreg(a), 1);
       a.is_lval = 1;
       if ((fw = ra_frame_word(&c, i, a)) == -1 || !ra_frame_obj(ir, fw, &lo, &hi))
         continue;

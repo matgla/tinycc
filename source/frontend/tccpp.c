@@ -56,15 +56,15 @@ static void tokfp_add(void)
   uint64_t v = (unsigned)tok + 1;
   if (TOK_HAS_VALUE(tok))
   {
-    if (tok <= TOK_CULONG || (tok >= TOK_CBITINT && tok <= TOK_CUBITINT))
+    if (tok <= TOK_CULONG || tok == TOK_CINT_I || (tok >= TOK_CBITINT && tok <= TOK_CUBITINT))
       v ^= tokc.i * 0x9E3779B97F4A7C15ull;
-    else if (tok == TOK_CFLOAT)
+    else if (tok == TOK_CFLOAT || tok == TOK_CFLOAT_I)
     {
       uint32_t b;
       memcpy(&b, &tokc.f, 4);
       v ^= (uint64_t)b * 0x9E3779B97F4A7C15ull;
     }
-    else if (tok == TOK_CDOUBLE || tok == TOK_CLDOUBLE)
+    else if (tok == TOK_CDOUBLE || tok == TOK_CLDOUBLE || tok == TOK_CDOUBLE_I || tok == TOK_CLDOUBLE_I)
     {
       uint64_t b;
       memcpy(&b, &tokc.d, 8);
@@ -466,11 +466,11 @@ static int pp_sys_tok(int both)
   for (TokenString *m = macro_stack; m; pos = m->prev_ptr, m = m->prev)
   {
     int cur, before;
-    if (m->alloc >= 2)
+    if (m->alloc >= 1)
     {
       /* a replay decides by its string's ranges (the token read last: the
          toggles before its end; the one before it needs its start) */
-      const SysRanges *r = m->src ? sys_ranges_find(m->src) : NULL;
+      const SysRanges *r = sys_ranges_find(m->src ? m->src : m);
       if (!r || !pos || !sys_ranges_at(r, (int)(pos - tok_str_buf(m))))
         return 0;
       if (!both)
@@ -1703,8 +1703,14 @@ static int handle_eob(void)
           tcc_diag_first(tcc_state, bf->line_num, DIAG_KEY_FALLTHROUGH_COMMENT);
         ft_partial_len = 0;
       }
-      else if (ft_label_after(bf->buffer, bf->buf_end, &lines) > 0)
-        tcc_diag_first(tcc_state, bf->line_num + lines, DIAG_KEY_FALLTHROUGH_COMMENT);
+      else
+      {
+        int r = ft_label_after(bf->buffer, bf->buf_end, &lines);
+        if (r > 0)
+          tcc_diag_first(tcc_state, bf->line_num + lines, DIAG_KEY_FALLTHROUGH_COMMENT);
+        else if (r < 0 && bf->fd >= 0)
+          ft_pending = 1;
+      }
     }
   }
   if (bf->buf_ptr < bf->buf_end)

@@ -783,6 +783,64 @@ int tcc_ir_opt_memmove_global_load_fwd(TCCIRState *ir)
       }
     }
 
+    /* Reject if any instruction before the copy touches D or a seeded address
+     * temp: inside a loop, such a read observes the previous iteration's copy. */
+    int copy_cid = scre_call_id(ir, &ir->compact_instructions[ci]);
+    for (int k = 0; k < ci && ok; k++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[k];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      if ((q->op == TCCIR_OP_FUNCPARAMVAL || q->op == TCCIR_OP_FUNCPARAMVOID) &&
+          scre_call_id(ir, q) == copy_cid)
+        continue;
+      int is_wl_def = 0;
+      for (int w = 0; w < wl_n; w++)
+        if (k == wl_def[w])
+        {
+          is_wl_def = 1;
+          break;
+        }
+      if (is_wl_def)
+        continue;
+      const IRRegistersConfig *cfg = &irop_config[q->op];
+      IROperand ops3[4];
+      int np = 0;
+      if (cfg->has_dest) ops3[np++] = tcc_ir_op_get_dest(ir, q);
+      if (cfg->has_src1) ops3[np++] = tcc_ir_op_get_src1(ir, q);
+      if (cfg->has_src2) ops3[np++] = tcc_ir_op_get_src2(ir, q);
+      if (mglf_extra_operand(ir, q, &ops3[np])) np++;
+      for (int p = 0; p < np; p++)
+      {
+        IROperand o = ops3[p];
+        if (irop_get_tag(o) == IROP_TAG_STACKOFF && irop_is_local(o))
+        {
+          int32_t off = irop_get_stack_offset(o);
+          if (off >= dbase && off < dbase + N)
+          {
+            /* A plain store into D before the copy is overwritten by the copy;
+             * only a read or address escape observes the previous iteration. */
+            if (p == 0 && cfg->has_dest && q->op == TCCIR_OP_STORE && o.is_lval)
+              continue;
+            ok = 0;
+            break;
+          }
+        }
+        if (irop_has_vreg(o))
+        {
+          int32_t vr = irop_get_vreg(o);
+          for (int w = 0; w < wl_n; w++)
+            if (vr == wl_vr[w] && k != wl_def[w])
+            {
+              ok = 0;
+              break;
+            }
+          if (!ok)
+            break;
+        }
+      }
+    }
+
     /* Second scan: DIRECT StackLoc references to the slot (the plain-struct
      * field read `T = StackLoc[off] [LOAD]`, which has no LEA-temp).  A direct
      * lval LOAD src1 in the slot is forwardable; the address-of operand of the

@@ -2046,7 +2046,17 @@ static int x86_ubfx_feeds_zext(TCCIRState *ir, int u_idx)
   if (vr < 0 || ud.is_lval || zs.is_lval || irop_get_vreg(zs) != vr)
     return -1;
   IRLiveInterval *iv = tcc_ir_get_live_interval(ir, vr);
-  return iv && (int)iv->end == z && x86_ext_pair_direct(ir, z) >= 0 ? z : -1;
+  if (!iv || (int)iv->end != z || x86_ext_pair_direct(ir, z) < 0)
+    return -1;
+  /* The before-return peephole may retarget ZEXT's dest to RAX after UBFX. */
+  int r = x86_next_insn(ir, z);
+  if (r >= 0 && ir->compact_instructions[r].op == TCCIR_OP_RETURNVALUE)
+  {
+    const IROperand zd = tcc_ir_get_dest(ir, z), rs = tcc_ir_get_src1(ir, r);
+    if (irop_get_vreg(zd) >= 0 && irop_get_vreg(rs) == irop_get_vreg(zd))
+      return -1;
+  }
+  return z;
 }
 
 /* A byte/halfword LOAD from memory read only by the zero-extending UBFX of
@@ -3862,8 +3872,8 @@ static void x86_fp_mop_impl(MachineOperand src1, MachineOperand src2, MachineOpe
     /* The 64-bit convert reads the whole register: extend a narrower source
      * by its own width and signedness (a TEMP's slot is read as a zero-
      * extended word, so a short -2 converted as 4294967294). */
-    /* (load_value extends a 4-byte value by its type already) */
-    if (mop_size(&src1) < 4)
+    /* (load_value zero-extends a 4-byte int read from an XMM register via movd) */
+    if (mop_size(&src1) < 8)
       emit_extend(SCR0, mop_size(&src1), !src1.is_unsigned);
     if (src1.is_unsigned && mop_size(&src1) == 8)
     {
@@ -3955,6 +3965,13 @@ static void load_address(int reg, const MachineOperand *m)
     return;
   case MACH_OP_PARAM_STACK:
     emit_lea_mem(reg, TREG_RBP, 16 + m->u.param.offset);
+    return;
+  case MACH_OP_CHAIN_REL:
+    emit_chain_level(reg, chain_depth(m));
+    if (m->needs_deref)
+      emit_load_mem(reg, reg, m->u.chain.offset, 8, 0, 1);
+    else
+      emit_lea_mem(reg, reg, m->u.chain.offset);
     return;
   case MACH_OP_SYMBOL:
     emit_lea_rip(reg, m->u.sym.sym, m->u.sym.addend);
@@ -4429,8 +4446,8 @@ static void vx_mul8(int d, int a, int b)
   vx_rri(0x66, 0x71, 2, VX_T2, 8);
   vx_rr(0x66, 0xD5, VX_T1, VX_T2);
   vx_rri(0x66, 0x71, 6, VX_T1, 8);  /* psllw 8 */
-  vx_const(VX_T2, VL_I16, 0xFF);
-  vx_rr(0x66, 0xDB, VX_T0, VX_T2);  /* pand: the even products' low bytes */
+  vx_rri(0x66, 0x71, 6, VX_T0, 8);  /* psllw 8 */
+  vx_rri(0x66, 0x71, 2, VX_T0, 8);  /* psrlw 8: clear high bytes without clobbering VX_T1 */
   vx_rr(0x66, 0xEB, VX_T0, VX_T1);  /* por */
   vx_movaps(d, VX_T0);
 }

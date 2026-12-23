@@ -132,6 +132,8 @@ static const struct
     {"stpcpy", 0, -1, 0, 0, 1},      {"strcat", 0, -1, 0, 0, 1},          {"strncat", 0, -1, 0, 0, 1},
     {"strlcpy", 0, -1, 0, 0, 1},     {"strlcat", 0, -1, 0, 0, 1},         {"strdup", 0, -1, 0, -1, 0},
     {"strndup", 0, -1, 0, -1, 0},
+    {"__tcc_memmove", 0, -1, 0, 0, 1}, {"__tcc_strcpy", 0, -1, 0, 0, 1},  {"__tcc_strncpy", 0, -1, 0, 0, 1},
+    {"__tcc_stpcpy", 0, -1, 0, 0, 1},  {"__tcc_strncat", 0, -1, 0, 0, 1},
     {"scanf", 0, -1, 0, -1, -1, 1, -1},  {"fscanf", 0, -1, 0, -1, -1, 2, -1}, {"sscanf", 0, -1, 0, -1, -1, 2, 0},
 };
 
@@ -780,7 +782,8 @@ static const char *tf_literal(TEnc *e, TOp op, int *len)
   if (es->st_shndx == SHN_UNDEF || es->st_shndx >= SHN_LORESERVE || es->st_shndx >= tcc_state->nb_sections)
     return NULL;
   sec = tcc_state->sections[es->st_shndx];
-  if (!sec || !sec->data || sec->sh_type == SHT_NOBITS || es->st_value + op.off >= sec->data_offset)
+  if (!sec || !sec->data || sec->sh_type == SHT_NOBITS || (sec->sh_flags & SHF_WRITE) ||
+      es->st_value + op.off >= sec->data_offset)
     return NULL;
   *len = (int)(sec->data_offset - (es->st_value + op.off));
   return (const char *)sec->data + es->st_value + op.off;
@@ -1196,7 +1199,7 @@ static TLoc tl_add(TLoc l, TOp k, int sub)
   else if (sub)
     l.off = TF_OFF_ANY;
   else
-    l.lb = 1; /* an index added: from l.off on */
+    l.off = TF_OFF_ANY; /* variable index may be negative */
   return l;
 }
 
@@ -1879,8 +1882,10 @@ static void tu_solve(void)
       TaintFn *t = v[b];
       v[b] = v[b - 1], v[b - 1] = t;
     }
-  for (int round = 0; changed && round < 64; round++)
+  for (int round = 0; changed; round++)
   {
+    if (round >= nf + 64)
+      break;
     changed = 0;
     for (int i = 0; i < nf; i++)
     {
@@ -2269,8 +2274,14 @@ static TaintFn *rd_fun(TRd *r)
   f->tok = rd_name(r);
   f->file = lk_str(rd_name(r));
   f->line = rd_s(r);
-  f->n = rd_n(r, -1), f->nb = rd_n(r, -1), f->nvar = rd_n(r, 1 << 20), f->nparam = rd_n(r, 1 << 20);
-  f->ntemp = rd_n(r, 1 << 24), f->nfobj = rd_n(r, 1 << 20), f->nglob = rd_n(r, -1), f->ncalls = rd_n(r, -1);
+  f->n = rd_n(r, -1), f->nb = rd_n(r, -1);
+  {
+    uint32_t nv = rd_u(r), np = rd_u(r), nt = rd_u(r), nfo = rd_u(r);
+    if (nv > (1u << 20) || np > (1u << 20) || nt > (1u << 24) || nfo > (1u << 20))
+      r->bad = 1;
+    f->nvar = (int)nv, f->nparam = (int)np, f->ntemp = (int)nt, f->nfobj = (int)nfo;
+  }
+  f->nglob = rd_n(r, -1), f->ncalls = rd_n(r, -1);
   f->nargs = rd_n(r, -1), f->ninl = rd_n(r, -1), f->nrpo = rd_n(r, -1);
   f->argv_slot = rd_s(r);
   if (r->bad || f->ninl > f->ncalls || f->nrpo > f->nb || f->argv_slot < -1 || f->argv_slot >= f->nvar + f->nparam)

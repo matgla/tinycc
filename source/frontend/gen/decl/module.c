@@ -3346,9 +3346,17 @@ static void yasc_qconst_twin(TokenString *out, int v, int from, int qpos, int en
     {
       if (p - base == qpos)
       {
-        tok_str_add(proto, TOK_CONST1);
-        if (param == q)
-          tok_str_add(ptype, TOK_CONST1);
+        int next_tt = 0;
+        const int *np = p;
+        CValue ncv;
+        if (np < e)
+          tok_get(&next_tt, &np, &ncv);
+        if (next_tt != TOK_CONST1)
+        {
+          tok_str_add(proto, TOK_CONST1);
+          if (param == q)
+            tok_str_add(ptype, TOK_CONST1);
+        }
       }
       if (p >= e)
         break;
@@ -5506,7 +5514,11 @@ static char *yasc_ymi_path(TCCState *s1, const char *dir, const char *ext)
   else if (s1->nb_module_dirs)
     cstr_cat(&cs, s1->module_dirs[0], -1);
   else if (s1->outfile && tcc_basename(s1->outfile) != s1->outfile)
-    cstr_cat(&cs, s1->outfile, tcc_basename(s1->outfile) - s1->outfile - 1);
+  {
+    int len = (int)(tcc_basename(s1->outfile) - s1->outfile) - 1;
+    if (len > 0)
+      cstr_cat(&cs, s1->outfile, len);
+  }
   else
     cstr_ccat(&cs, '.');
   cstr_ccat(&cs, '/');
@@ -8074,11 +8086,19 @@ typedef struct YascImportFrame
   int nb_includes, nb_imports;
   YascLoaded **reexp;
   int nb_reexp;
+  const char *name;
+  int pushed, done;
 } YascImportFrame;
 
 static void yasc_import_frame_drop(void *p)
 {
   YascImportFrame *fr = p;
+  if (fr->pushed && !fr->done)
+  {
+    yasc_chain_pop();
+    if (fr->name)
+      yasc_import_mark(fr->name, 0);
+  }
   tcc_free(fr->path);
   tcc_free(fr->src);
   tcc_free(fr->dep);
@@ -8113,6 +8133,10 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   TokenString *body;
 
   yasc_import_reexp_edge = 0;
+  /* the interface carries the imports of the export section only: record even
+     when the module is already loaded */
+  if (!via && s1->yasc_module && !yasc_section_closed && yasc_import_state(name) == 'D')
+    yasc_module_import_add(name, 0);
   switch (yasc_import_state(name))
   {
   case 'D':
@@ -8174,6 +8198,8 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   yasc_ensure_interface(s1, name, fr->path);
   yasc_import_mark(name, 'L');
   yasc_chain_push(name, via);
+  fr->name = name;
+  fr->pushed = 1;
 
   if (!fr->path)
   {
@@ -8444,6 +8470,7 @@ static YascLoaded *yasc_import(TCCState *s1, const char *name, const char *via)
   tokc = saved_tokc;
   yasc_import_mark(name, 'D');
   yasc_chain_pop();
+  fr->done = 1;
   yasc_unhold(fr);
   yasc_import_frame_drop(fr);
   return loaded;

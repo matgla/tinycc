@@ -340,15 +340,15 @@ void ggoto(void)
  * only fmin/fmax (minss/maxss differ from IEEE on NaN and -0). */
 ST_FUNC const char *tcc_get_abi_softcall_name(SValue *src1, SValue *src2, SValue *dest, TccIrOp op)
 {
-  const int dbl = (src1->type.t & VT_BTYPE) == VT_DOUBLE || (src1->type.t & VT_BTYPE) == VT_LDOUBLE;
+  const int bt = src1->type.t & VT_BTYPE;
   (void)src2;
   (void)dest;
   switch (op)
   {
   case TCCIR_OP_FMIN:
-    return dbl ? "fmin" : "fminf";
+    return bt == VT_LDOUBLE ? "fminl" : bt == VT_DOUBLE ? "fmin" : "fminf";
   case TCCIR_OP_FMAX:
-    return dbl ? "fmax" : "fmaxf";
+    return bt == VT_LDOUBLE ? "fmaxl" : bt == VT_DOUBLE ? "fmax" : "fmaxf";
   default:
     tcc_error("internal: x86_64 has no soft-float call for IR op %d", (int)op);
     return NULL;

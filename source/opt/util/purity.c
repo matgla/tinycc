@@ -97,6 +97,9 @@ int ir_opt_sym_is_library_helper(Sym *sym)
   /* static or inline: the definition can only be in this unit. */
   if (sym->type.t & (VT_STATIC | VT_INLINE))
     return 0;
+  /* An asm label naming another symbol means this is not the library helper. */
+  if (sym->asm_label && strcmp(get_tok_str(sym->asm_label, NULL), get_tok_str(sym->v, NULL)) != 0)
+    return 0;
   /* The library's helper has no symbol here, or an undefined one. */
   ElfSym *esym = elfsym(sym);
   if (!esym || esym->st_shndx == SHN_UNDEF)

@@ -239,6 +239,55 @@ void tcc_ir_collect_tu_static_reads_preopt(TCCIRState *ir)
   TuVregSymEntry map[TU_VREG_MAP_MAX];
   int mc = 0;
   const int n = ir->next_instruction_index;
+  /* Pass 1: build flow-insensitive vreg -> sym map to a fixed point so backward
+     branches/gotos where a use precedes the single def still see the static. */
+  for (int iter = 0; iter < 8; iter++)
+  {
+    int prev_mc = mc;
+    int changed = 0;
+    for (int i = 0; i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      int is_addr_derive = (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_ADD ||
+                            q->op == TCCIR_OP_SUB || q->op == TCCIR_OP_LEA);
+      tu_note_postinc_def(ir, q, map, &mc);
+      int32_t dvr = tu_dest_def(ir, q);
+      if (dvr >= 0)
+      {
+        Sym *derived = NULL;
+        if (is_addr_derive && irop_config[q->op].has_src1)
+        {
+          IROperand s1 = tcc_ir_op_get_src1(ir, q);
+          if (irop_is_sym(s1) && !s1.is_lval)
+            derived = tu_extract_sym(ir, s1);
+          else if (!irop_is_sym(s1) && !s1.is_lval && irop_get_vreg(s1) >= 0)
+            derived = tu_vreg_map_lookup(map, mc, irop_get_vreg(s1));
+        }
+        if (!derived && q->op == TCCIR_OP_MLA)
+        {
+          IROperand acc = tcc_ir_op_get_accum(ir, q);
+          if (irop_is_sym(acc) && !acc.is_lval)
+            derived = tu_extract_sym(ir, acc);
+          else if (!irop_is_sym(acc) && !acc.is_lval && irop_get_vreg(acc) >= 0)
+            derived = tu_vreg_map_lookup(map, mc, irop_get_vreg(acc));
+        }
+        if (derived && tu_is_static_global_candidate(derived))
+        {
+          Sym *cur = tu_vreg_map_lookup(map, mc, dvr);
+          if (cur != derived)
+          {
+            tu_vreg_map_def(map, &mc, dvr, derived);
+            changed = 1;
+          }
+        }
+      }
+    }
+    if (!changed && mc == prev_mc)
+      break;
+  }
+  /* Pass 2: classify reads and escapes against the completed map. */
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -278,32 +327,6 @@ void tcc_ir_collect_tu_static_reads_preopt(TCCIRState *ir)
       /* Non-lval address: src1 of an address-derivation op continues the map; anything else escapes. */
       if (!(is_addr_derive && oi == 0) && !(q->op == TCCIR_OP_MLA && oi == 2))
         tu_symset_add(&tu_source_reads, sym);
-    }
-
-    tu_note_postinc_def(ir, q, map, &mc);
-    {
-      int32_t dvr = tu_dest_def(ir, q);
-      if (dvr >= 0)
-      {
-        Sym *derived = NULL;
-        if (is_addr_derive && irop_config[q->op].has_src1)
-        {
-          IROperand s1 = tcc_ir_op_get_src1(ir, q);
-          if (irop_is_sym(s1) && !s1.is_lval)
-            derived = tu_extract_sym(ir, s1);
-          else if (!irop_is_sym(s1) && !s1.is_lval && irop_get_vreg(s1) >= 0)
-            derived = tu_vreg_map_lookup(map, mc, irop_get_vreg(s1));
-        }
-        if (!derived && q->op == TCCIR_OP_MLA)
-        {
-          IROperand acc = tcc_ir_op_get_accum(ir, q);
-          if (irop_is_sym(acc) && !acc.is_lval)
-            derived = tu_extract_sym(ir, acc);
-          else if (!irop_is_sym(acc) && !acc.is_lval && irop_get_vreg(acc) >= 0)
-            derived = tu_vreg_map_lookup(map, mc, irop_get_vreg(acc));
-        }
-        tu_vreg_map_def(map, &mc, dvr, derived && tu_is_static_global_candidate(derived) ? derived : NULL);
-      }
     }
   }
   /* An overflowed map lost what it knew about every address taken or derived, before

@@ -1679,7 +1679,7 @@ static void emit_vfp_composite_arg(CallGenContext *ctx, int i)
   irop_type_size_align(ctx->args[i], &align);
   const int scratch = find_call_scratch(0, ctx->arg_move_dst_mask);
   const int base = get_struct_base_addr_mop(m, scratch);
-  if (align >= 4)
+  if (align >= 4 && !m->underalign_hint)
   {
     for (int w = 0; w < words; ++w)
       ot_check(th_vldr((uint32_t)(sbase + w), (uint32_t)base, 4 * w, 0));

@@ -1403,8 +1403,10 @@ tok_next:
     while (tok == ',')
     {
       next();
+      nocode_wanted++;
       expr_eq();
       vpop(); /* `last` is only a syntactic marker — nothing to evaluate */
+      nocode_wanted--;
     }
     skip(')');
 

@@ -289,15 +289,44 @@ void vpush_type_size(CType *type, int *a)
     type_size(type, a);
     if (type->ref->type.t == VT_UNION)
     {
-      /* a union: the largest member, VLA members by their runtime size */
+      /* a union: the largest member (fixed or VLA runtime size), rounded up to alignment */
       Sym *f;
-      vpushs(type->ref->c);
+      tcc_size_t max_fixed = 0;
+      for (f = sym_first(type->ref); f; f = f->next)
+      {
+        if (!(f->type.t & VT_VLA))
+        {
+          int fa;
+          tcc_size_t fs = type_size(&f->type, &fa);
+          if (fs > max_fixed)
+            max_fixed = fs;
+        }
+      }
+      vpushs(max_fixed);
+      gen_cast(vla_size_ctype());
       for (f = sym_first(type->ref); f; f = f->next)
         if (f->type.t & VT_VLA)
         {
+          /* Branchless max(cur, sz) = cur + (size_t)(sz > cur) * (sz - cur). */
+          gv(RC_INT);
           vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, f->type.ref->c);
+          vpushv(vtop - 1);
+          gen_op('-');
+          vpushv(vtop - 1);
+          vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, f->type.ref->c);
+          vswap();
+          gen_op(TOK_GT);
+          gen_cast(vla_size_ctype());
+          gen_op('*');
           gen_op('+');
         }
+      if (type->ref->r > 1)
+      {
+        vpushi(type->ref->r - 1);
+        gen_op('+');
+        vpushi(~(type->ref->r - 1));
+        gen_op('&');
+      }
     }
     else
       vpush_vla_struct_offset(type, NULL);

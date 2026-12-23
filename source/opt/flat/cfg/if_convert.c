@@ -913,10 +913,11 @@ int tcc_ir_opt_post_ra_forward_diamond(TCCIRState *ir)
       if (adst_vr < 0 || asrc_vr < 0) { safe = 0; break; }
 
       int dst_reg = -2, dst_reg1 = -2, src_reg = -2, src_reg1 = -2;
-      int dst_spilled = 0, src_spilled = 0;
+      int dst_spilled = 0, src_spilled = 0, dst_count = 0, src_count = 0;
       for (int k = 0; k < ir->ls.next_interval_index; k++) {
         LSLiveInterval *li = &ir->ls.intervals[k];
         if (li->vreg == (uint32_t)adst_vr) {
+          dst_count++;
           if (li->stack_location != 0 || li->r0 < 0)
             dst_spilled = 1;
           else {
@@ -925,6 +926,7 @@ int tcc_ir_opt_post_ra_forward_diamond(TCCIRState *ir)
           }
         }
         if (li->vreg == (uint32_t)asrc_vr) {
+          src_count++;
           if (li->stack_location != 0 || li->r0 < 0)
             src_spilled = 1;
           else {
@@ -933,7 +935,7 @@ int tcc_ir_opt_post_ra_forward_diamond(TCCIRState *ir)
           }
         }
       }
-      if (dst_spilled || src_spilled) { safe = 0; break; }
+      if (dst_spilled || src_spilled || dst_count != 1 || src_count != 1) { safe = 0; break; }
       if (dst_reg < 0 || src_reg < 0) { safe = 0; break; }
       /* Require identical reg pair (handles both 32-bit and 64-bit) */
       if (dst_reg != src_reg || dst_reg1 != src_reg1) { safe = 0; break; }

@@ -1598,6 +1598,12 @@ static int hfa_scan(const CType *type, int *base)
       if (count > 4)
         return 0;
     }
+    if (count > 0)
+    {
+      int align, bsz = *base == VT_DOUBLE ? 8 : 4;
+      if (type_size(type, &align) != count * bsz)
+        return 0;
+    }
     return count;
   }
   return 0;
