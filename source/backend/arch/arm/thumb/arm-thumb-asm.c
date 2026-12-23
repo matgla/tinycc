@@ -2920,7 +2920,9 @@ static int thumb_parse_condition_str(const char *condition_str)
 {
   for (const cond_name_entry_t *e = cond_names; e->name; e++)
   {
-    if (strncasecmp(condition_str, e->name, 2) == 0)
+    /* the two letters, in either case (YasOS's libc has no strncasecmp) */
+    if (tolower((unsigned char)condition_str[0]) == (unsigned char)e->name[0] && condition_str[0] &&
+        tolower((unsigned char)condition_str[1]) == (unsigned char)e->name[1])
     {
       return e->code;
     }
