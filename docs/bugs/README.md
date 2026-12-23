@@ -202,7 +202,6 @@ Wrong code in correct C unless it says otherwise; see [../ir_checks.md](../ir_ch
 [../plans/formal_checks.md](../plans/formal_checks.md).
 Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 
-- [Out-of-SSA VAR coalescing does not count a PARAM's read at its CALL](out-of-ssa-var-coalescing-misses-deferred-param.md) (suspected, -O1 up)
 - [global_init folds a static to its initialiser although a block-scope `extern` of it is written](global-init-ignores-write-through-block-extern.md) (-O1 up, plain C)
 - [invariant_global_load_hoist reuses a value over a store through an alias or asm label](iglh-ignores-alias-symbol.md) (-O1 up)
 - [param_nocapture: bits numbered by PARAM vreg, read by argument index](nocapture-param-bit-is-vreg-position.md) (-O1 up)

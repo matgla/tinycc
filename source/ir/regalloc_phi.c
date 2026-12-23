@@ -2638,6 +2638,22 @@ static void ssa_deconstruct_coalesce_disjoint_vars(TCCIRState *ir)
             }
           }
         }
+        if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID) {
+          int cid = TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, q));
+          for (int k = 0; k < n; k++) {
+            const IRQuadCompact *pk = &ir->compact_instructions[k];
+            if (pk->op != TCCIR_OP_FUNCPARAMVAL ||
+                TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, pk)) != cid)
+              continue;
+            IROperand po = tcc_ir_op_get_src1(ir, pk);
+            int32_t pvr = irop_get_vreg(po);
+            if (pvr >= 0 && TCCIR_DECODE_VREG_TYPE(pvr) == TCCIR_VREG_TYPE_VAR) {
+              int vp = TCCIR_DECODE_VREG_POSITION(pvr);
+              if (vp >= 0 && vp < nvar)
+                live[vp / 64] |= (1ULL << (vp % 64));
+            }
+          }
+        }
         for (int s = 0; s < 3; s++) {
           IROperand op;
           if (s == 0) { if (!irop_config[q->op].has_src1) continue; op = tcc_ir_op_get_src1(ir, q); }
@@ -2702,6 +2718,22 @@ static void ssa_deconstruct_coalesce_disjoint_vars(TCCIRState *ir)
           int vp = TCCIR_DECODE_VREG_POSITION(dvr);
           if (vp >= 0 && vp < nvar)
             live[vp / 64] |= (1ULL << (vp % 64));
+        }
+      }
+      if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID) {
+        int cid = TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, q));
+        for (int k = 0; k < n; k++) {
+          const IRQuadCompact *pk = &ir->compact_instructions[k];
+          if (pk->op != TCCIR_OP_FUNCPARAMVAL ||
+              TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, pk)) != cid)
+            continue;
+          IROperand po = tcc_ir_op_get_src1(ir, pk);
+          int32_t pvr = irop_get_vreg(po);
+          if (pvr >= 0 && TCCIR_DECODE_VREG_TYPE(pvr) == TCCIR_VREG_TYPE_VAR) {
+            int vp = TCCIR_DECODE_VREG_POSITION(pvr);
+            if (vp >= 0 && vp < nvar)
+              live[vp / 64] |= (1ULL << (vp % 64));
+          }
         }
       }
       for (int s = 0; s < 3; s++) {

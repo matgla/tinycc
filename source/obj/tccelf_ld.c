@@ -987,6 +987,9 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
         mr = 0;
       if (mr >= 0 && mr < ld->nb_memory_regions)
       {
+        addr_t al = ld->output_sections[j].align;
+        if (al > 1 && (al & (al - 1)) == 0)
+          mr_end[mr] = (mr_end[mr] + al - 1) & ~(al - 1);
         output_section_addrs[j] = mr_end[mr];
         output_section_has_addr[j] = 1;
         mr_end[mr] += ld->output_sections[j].current_offset;

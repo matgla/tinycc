@@ -1024,7 +1024,25 @@ static int ld_parse_output_section_contents(LDParser *p, LDOutputSection *os)
       ld_next_token(p);
       if (p->tok == '=')
       {
+        int is_leading = (os->current_offset == 0 && os->nb_patterns == 0);
         ld_next_token(p);
+        if (is_leading && p->tok == LDTOK_NAME && !strcmp(p->tok_buf, "ALIGN"))
+        {
+          ld_next_token(p);
+          if (p->tok == '(')
+          {
+            ld_next_token(p);
+            addr_t al = ld_parse_expr(p);
+            ld_expect(p, ')');
+            if (al > os->align)
+              os->align = al;
+            p->ld->location_counter = (p->ld->location_counter + al - 1) & ~(al - 1);
+            os->current_offset = p->ld->location_counter - os->start_lc;
+            if (p->tok == ';')
+              ld_next_token(p);
+            continue;
+          }
+        }
         p->ld->location_counter = ld_parse_expr(p);
         /* Track relative offset from section start */
         os->current_offset = p->ld->location_counter - os->start_lc;
