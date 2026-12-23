@@ -3097,6 +3097,14 @@ TEST_FILES = [
     ("bug_narrow_param_assign_truncates.c", 0),
     ("bug_ternary_false_arm_assignment.c", 0),
     ("bug_landor_neg_zero_neutral.c", 0),
+    ("bug_const_string_fold_relocated.c", 0),
+    ("bug_local_array_template_range_override.c", 0),
+    ("bug_types_compatible_array_quals.c", 0),
+    ("bug_stmt_expr_array_decays.c", 0),
+    ("bug_nested_captured_array_stays_array.c", 0),
+    ("bug_weakref_aliases_target.c", 0),
+    ("bug_mode_before_later_specifier.c", 0),
+    ("bug_vector_cast_of_register_scalar.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

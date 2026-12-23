@@ -383,6 +383,14 @@ __attribute__((noinline)) int unary_paren(void)
     block(STMT_EXPR);
     if (saved_nocode_wanted)
       nocode_wanted = saved_nocode_wanted;
+    /* the value is an rvalue: an array or a function decays */
+    if (vtop->type.t & VT_ARRAY)
+    {
+      if (!(vtop->r & VT_LVAL))
+        vtop->r |= VT_LVAL;
+      gaddrof();
+      vtop->type.t &= ~VT_ARRAY;
+    }
     skip(')');
     uv_effects++, uv_last = UV_EFFECT;
   }

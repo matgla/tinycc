@@ -202,7 +202,9 @@ static void gen_cast_vector(CType *dst_type)
    * a relabel suffices and avoids an extra temp + copy.  This is common in
    * cast chains like (V2SI)(long long)v where the round-trip would otherwise
    * spill through a fresh local. */
-  if ((vtop->r & VT_LVAL) && src_size == dst_size)
+    /* a local or parameter that lives in a register has no memory image */
+  if ((vtop->r & VT_LVAL) && src_size == dst_size && !(vtop->r & VT_PARAM) &&
+      !((vtop->r & VT_VALMASK) == VT_LOCAL && vtop->vr != -1))
   {
     vtop->type = *dst_type;
     return;

@@ -48,6 +48,18 @@ static void complex_rvalue_part(int is_real, int elem_size, int result_type)
   vpushv(&t);
 }
 
+/* Drop const and volatile; an array's are those of its element type. */
+static void unqualify_type(CType *type)
+{
+  if (type->t & VT_ARRAY)
+  {
+    type->ref = sym_push(SYM_FIELD, &type->ref->type, 0, type->ref->c);
+    unqualify_type(&type->ref->type);
+  }
+  else
+    type->t &= ~(VT_CONSTANT | VT_VOLATILE);
+}
+
 /* Extract the real or imaginary scalar component from a VT_COMPLEX vtop. */
 static void vtop_complex_extract_part(int is_real)
 {
@@ -581,8 +593,8 @@ tok_next:
   }
   case TOK_builtin_types_compatible_p:
     parse_builtin_params(0, "tt");
-    vtop[-1].type.t &= ~(VT_CONSTANT | VT_VOLATILE);
-    vtop[0].type.t &= ~(VT_CONSTANT | VT_VOLATILE);
+    unqualify_type(&vtop[-1].type);
+    unqualify_type(&vtop[0].type);
     n = is_compatible_types(&vtop[-1].type, &vtop[0].type);
     vtop -= 2;
     print_vstack("unary, builtin_types_compatible_p");
@@ -2071,14 +2083,10 @@ tok_next:
     if ((s->type.t & VT_BTYPE) == VT_FUNC && tok != '(' && s->type.ref && s->type.ref->f.func_alwinl)
       s->type.ref->f.func_outofline_needed = 1;
 
-    /* Array-to-pointer decay for captured variables (nested functions).
-     * Captured arrays have VT_ARRAY type and VT_LVAL set. They need to
-     * decay to pointers for subscript and pointer arithmetic to work. */
+    /* A captured array: its address comes through the static chain, taken
+     * here.  It stays an array (sizeof, &) and decays where any other does. */
     if ((vtop->type.t & VT_ARRAY) && (vtop->r & VT_LVAL))
-    {
       gaddrof();
-      vtop->type.t &= ~VT_ARRAY;
-    }
 
     if (r & VT_SYM)
     {

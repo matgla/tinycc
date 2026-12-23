@@ -550,21 +550,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       /* GNUC attribute */
     case TOK_ATTRIBUTE1:
     case TOK_ATTRIBUTE2:
-      parse_attribute(ad);
-      if (ad->attr_mode)
-      {
-        u = ad->attr_mode - 1;
-        /* A mode(QI) byte keeps the signedness of the integer type it
-           replaces (signed unless `unsigned` was written, which is already
-           in t): mark it as signedness-defined so the plain-`char` rule at
-           the end does not make it unsigned on ARM, and so a typedef of it
-           keeps the signedness.  A `char` already written keeps the
-           target's char signedness; a `char` written after is handled in
-           the TOK_CHAR case. */
-        if (u == VT_BYTE && (t & VT_BTYPE) != VT_BYTE)
-          t |= VT_DEFSIGN;
-        t = (t & ~(VT_BTYPE | VT_LONG)) | u;
-      }
+      parse_attribute(ad); /* mode() is applied at the_end */
       continue;
     case '[':
       /* C23 [[ ... ]] standard attribute */
@@ -965,6 +951,19 @@ the_end:
   /* a bare `_Complex` (GNU: `_Complex x`, `__complex__ y`) is `_Complex double` */
   if ((t & VT_COMPLEX) && bt == -1 && st == -1 && !sign_written)
     t = (t & ~(VT_BTYPE | VT_LONG)) | VT_DOUBLE;
+  /* __attribute__((mode())) replaces the basic type the specifiers name,
+     wherever among them it was written */
+  if (ad->attr_mode)
+  {
+    int mt = ad->attr_mode - 1;
+    /* A mode(QI) byte keeps the signedness of the integer type it replaces
+       (signed unless `unsigned` was written): mark it signedness-defined so
+       the plain-`char` rule below does not make it unsigned.  A `char`
+       keeps the target's char signedness. */
+    if (mt == VT_BYTE && (t & VT_BTYPE) != VT_BYTE)
+      t |= VT_DEFSIGN;
+    t = (t & ~(VT_BTYPE | VT_LONG)) | mt;
+  }
   if (tcc_state->char_is_unsigned)
   {
     if ((t & (VT_DEFSIGN | VT_BTYPE)) == VT_BYTE)

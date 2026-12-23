@@ -945,6 +945,17 @@ static int parse_attribute_one(AttributeDef *ad, int t)
     }
     if (parse_checked_attribute(ad, t))
       break;
+    /* weakref("t"): the name is another name for t */
+    if (attr_named(t, "weakref"))
+    {
+      if (tok == '(')
+      {
+        next();
+        ad->alias_target = tok_alloc_const(parse_mult_str("weakref(\"target\")")->data);
+        skip(')');
+      }
+      break;
+    }
     if (attr_named(t, "fallthrough"))
     {
       /* `__attribute__((fallthrough));`: block() reads it as a statement

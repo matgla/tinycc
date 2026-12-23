@@ -402,10 +402,27 @@ void init_assert(init_params *p, int offset)
 #define init_assert(sec, offset)
 #endif
 
+/* Keep the probe buffer of decl_init_template in step with a write that does
+ * not go through init_putv: clear [c, c+size), or (copy) copy it from `from`. */
+static void const_probe_range(init_params *p, unsigned long c, int size, int copy, unsigned long from)
+{
+  int rel = (int)c - p->const_probe_base;
+  int src = copy ? (int)from - p->const_probe_base : 0;
+  if (rel < 0 || size < 0 || rel + size > p->const_probe_size || src < 0 || src + size > p->const_probe_size)
+    p->const_probe_failed = 1;
+  else if (!copy)
+    memset(p->const_probe_data + rel, 0, size);
+  else
+    memcpy(p->const_probe_data + rel, p->const_probe_data + src, size);
+}
+
 /* put zeros for variable based init */
 void init_putz(init_params *p, unsigned long c, int size)
 {
   init_assert(p, c + size);
+  /* the .rodata template of a local array (const_probe): an override clears */
+  if (p->const_probe)
+    const_probe_range(p, c, size, 0, 0);
   if (p->sec)
   {
     /* nothing to do because globals are already set to zero */
@@ -1088,6 +1105,8 @@ int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_fiel
          correct. */
       for (i = 1; i < nb_elems; i++)
       {
+        if (p->const_probe)
+          const_probe_range(p, c + elem_size * i, elem_size, 1, c);
         vset(type, VT_LOCAL | VT_LVAL, c + elem_size * i); /* dest */
         vset(type, VT_LOCAL | VT_LVAL, c);                 /* src */
         vstore();

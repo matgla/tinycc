@@ -81,6 +81,16 @@ const char *try_get_constant_string(SValue *sv, int *out_len)
   /* nothing past what the section holds: a fitted section has no slack */
   if (remaining > sec->data_offset - offset)
     remaining = (size_t)(sec->data_offset - offset);
+  /* a word a relocation fills in holds only its addend: not these bytes */
+  if (sec->reloc)
+  {
+    ElfW_Rel *rel;
+    for_each_elem(sec->reloc, 0, rel, ElfW_Rel)
+    {
+      if (rel->r_offset + PTR_SIZE > offset && rel->r_offset < offset + remaining)
+        return NULL;
+    }
+  }
   nul = memchr(str, '\0', remaining);
   if (!nul)
     return NULL;
