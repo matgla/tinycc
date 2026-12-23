@@ -1,6 +1,6 @@
 # -Wlifetime: a result that `borrows(a, b)` from two different owned arguments is not followed, a use after free is silent
 
-**Status:** open · **Severity:** correctness (missing diagnostic, use after free accepted) · **Found:** 2026-12-10 (Sonnet review of `tcc_ir_lt_inline_result`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** closed (fixed in `source/ir/lifetime.c`: added `call_bset`/`call_bcnt` to record all owned arguments passed to `borrows(...)` parameters, and propagate multi-owner sets from both calls and inlined `lt_pres` into `vbset`/`vbrow`) · **Severity:** correctness (missing diagnostic, use after free accepted) · **Found:** 2026-12-10 (Sonnet review of `tcc_ir_lt_inline_result`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 A call whose result is declared `borrows(a, b)` makes the result live only as long as both `a` and `b`

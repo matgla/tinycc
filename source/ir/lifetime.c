@@ -1756,6 +1756,8 @@ typedef struct LtCtx
   /* a call whose result borrows from an argument (`borrows(s)`): the owned
      variable passed there; -1 none, -2 several */
   int32_t *call_bsrc;
+  int32_t *call_bset; /* [ncall_bsrc * LT_MAX_BOWN]: all owned variables passed where the result borrows */
+  uint8_t *call_bcnt; /* [ncall_bsrc]: count in call_bset */
   int ncall_bsrc;
   int32_t *call_io; /* [ncall_bsrc]: the inout parameter a call's view result may point into (an
                        argument it borrows is that parameter's pointer, or reaches into it): a
@@ -4507,16 +4509,39 @@ static void lt_instr(LtCtx *c, int i)
   }
   if (q->op == TCCIR_OP_FUNCPARAMVAL && c->call_bsrc)
   {
-    /* an owned variable passed where the result borrows from */
+    /* an owned variable (or a borrow of one) passed where the result borrows from */
     int64_t enc = irop_get_imm64_ex(ir, src2);
     int call_id = TCCIR_DECODE_CALL_ID(enc), k = TCCIR_DECODE_PARAM_IDX(enc), o;
     IRLtCall *call = call_id >= 0 && call_id < ir->lt_nb_calls ? &ir->lt_calls[call_id] : NULL;
     if (call && call->borrows && call_id < c->ncall_bsrc && (k -= call->implicit) >= 0 && k < 32 &&
         ((call->borrows >> k) & 1) && !lt_is_addr(src1) && irop_get_vreg(src1) >= 0 &&
-        (TCCIR_DECODE_VREG_TYPE(irop_get_vreg(src1)) != TCCIR_VREG_TYPE_TEMP || irop_is_vreg_value(src1)) &&
-        ((o = lt_pointer_var(c, src1)) >= 0 || (o = lt_call_result_owner(c, src1)) >= 0) && o < c->nvars &&
-        lt_owned(c, o))
-      c->call_bsrc[call_id] = c->call_bsrc[call_id] == -1 || c->call_bsrc[call_id] == o ? o : -2;
+        (TCCIR_DECODE_VREG_TYPE(irop_get_vreg(src1)) != TCCIR_VREG_TYPE_TEMP || irop_is_vreg_value(src1)))
+    {
+      int pv = lt_pointer_var(c, src1);
+      o = pv;
+      if (o >= 0 && o < c->nvars && !lt_owned(c, o) && c->borrow[o] >= 0)
+        o = c->borrow[o];
+      if (o < 0)
+        o = lt_call_result_owner(c, src1);
+      if (o >= 0 && o < c->nvars && lt_owned(c, o))
+      {
+        c->call_bsrc[call_id] = c->call_bsrc[call_id] == -1 || c->call_bsrc[call_id] == o ? o : -2;
+        if (c->call_bset && c->call_bcnt)
+          lt_bset_add(c->call_bset + call_id * LT_MAX_BOWN, &c->call_bcnt[call_id], o, 0);
+      }
+      else if (c->call_bset && c->call_bcnt && c->vbcnt && pv >= 0 && pv < c->nvars && !lt_owned(c, pv))
+      {
+        int n = c->vbcnt[pv] & ~LT_BOWN_VIA;
+        if (n > LT_MAX_BOWN)
+          c->call_bcnt[call_id] = LT_MAX_BOWN + 1;
+        for (int j = 0; j < n && j < LT_MAX_BOWN; j++)
+        {
+          int32_t oj = c->vbset[pv * LT_MAX_BOWN + j];
+          lt_bset_add(c->call_bset + call_id * LT_MAX_BOWN, &c->call_bcnt[call_id], oj, 0);
+          c->call_bsrc[call_id] = c->call_bsrc[call_id] == -1 || c->call_bsrc[call_id] == oj ? oj : -2;
+        }
+      }
+    }
     /* ... where an out parameter's target borrows from */
     k = TCCIR_DECODE_PARAM_IDX(enc) - (call ? call->implicit : 0);
     if (call && call->tbsrc && call_id < c->ncall_bsrc && k >= 0 && k < 32 && ((call->tbsrc >> k) & 1) &&
@@ -5293,10 +5318,22 @@ static void lt_instr(LtCtx *c, int i)
     /* a pointer that owns nothing: does it borrow from an owned variable now
        (a copy of it, or into what it owns: p + n) */
     int from = lt_borrow_from(c, q, src1, src2, is_copy, v);
+    int bc = -1;
+    if (q->op == TCCIR_OP_FUNCCALLVAL)
+      bc = TCCIR_DECODE_CALL_ID(irop_get_imm64_ex(ir, src2));
+    else if (from < 0 && (is_copy || q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB))
+      for (int k = 0; k < 1 + (q->op != TCCIR_OP_SUB && !is_copy) && bc < 0; k++)
+      {
+        IROperand o = k ? src2 : src1;
+        if (!irop_is_none(o) && irop_is_vreg_value(o) && !o.is_lval && irop_get_vreg(o) >= 0 &&
+            TCCIR_DECODE_VREG_TYPE(irop_get_vreg(o)) == TCCIR_VREG_TYPE_TEMP)
+          bc = lt_tcall(c, TCCIR_DECODE_VREG_POSITION(irop_get_vreg(o)));
+      }
     /* more owners than a row holds: said, not followed silently */
     if (c->report && c->vbcnt && v < c->nvars && (c->vbcnt[v] & ~LT_BOWN_VIA) > LT_MAX_BOWN && !lt_silent(c, v) &&
         !c->vbsaid[v] &&
-        (from >= 0 || lt_src_glob(c, q, src1, src2, is_copy) >= 0 || lt_src_bvar(c, q, src1, src2, is_copy) >= 0) &&
+        (from >= 0 || lt_src_glob(c, q, src1, src2, is_copy) >= 0 || lt_src_bvar(c, q, src1, src2, is_copy) >= 0 ||
+         (bc >= 0 && bc < c->ncall_bsrc && c->call_bcnt && (c->call_bcnt[bc] & ~LT_BOWN_VIA))) &&
         (c->vbsaid[v] = 1))
       tcc_warning_c(warn_lifetime)("%i:'%s' may borrow from more than %d owners: the lifetime check does not follow it",
                                    line, lt_name(c, v), LT_MAX_BOWN);
@@ -5331,10 +5368,81 @@ static void lt_instr(LtCtx *c, int i)
         for (int j = 0; j < n && j < LT_MAX_BOWN; j++)
           lt_bset_add(c->vbset + v * LT_MAX_BOWN, &c->vbcnt[v], c->gbset[sg * LT_MAX_BOWN + j], 1);
       }
+      else if (bc >= 0 && bc < c->ncall_bsrc && c->call_bcnt && (c->call_bcnt[bc] & ~LT_BOWN_VIA))
+      {
+        int n = c->call_bcnt[bc] & ~LT_BOWN_VIA;
+        if (n > LT_MAX_BOWN)
+          c->vbcnt[v] = (c->vbcnt[v] & LT_BOWN_VIA) | (LT_MAX_BOWN + 1);
+        for (int j = 0; j < n && j < LT_MAX_BOWN; j++)
+          lt_bset_add(c->vbset + v * LT_MAX_BOWN, &c->vbcnt[v], c->call_bset[bc * LT_MAX_BOWN + j], 0);
+        if (n > 1)
+          c->borrow[v] = -2;
+      }
+      else if (c->bind_owner && ir->lt_nb_pres)
+      {
+        for (int e = 0; e < ir->lt_nb_pres; e++)
+        {
+          const int32_t *r = &ir->lt_pres[(2 + YASC_BORROWS_MAX_PARAMS) * e];
+          if (r[0] != v)
+            continue;
+          for (int j = 0; j < r[1]; j++)
+          {
+            int b = r[2 + j] >= 0 && r[2 + j] < c->nvars ? c->bind_owner[r[2 + j]] : -1;
+            if (b >= 0)
+              lt_bset_add(c->vbset + v * LT_MAX_BOWN, &c->vbcnt[v], b, 0);
+          }
+          if ((c->vbcnt[v] & ~LT_BOWN_VIA) > 1)
+            c->borrow[v] = -2;
+          break;
+        }
+      }
     }
     c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | (from >= 0 && c->borrow[v] == from ? LT_OWN : LT_UNINIT);
     if (c->vbrow && v < c->nvars && c->vbrow[v] >= 0)
-      lt_brow_set(c, c->vbrow[v], from, from < 0 ? lt_src_brow(c, q, src1, src2, is_copy) : -1);
+    {
+      int sr = from < 0 ? lt_src_brow(c, q, src1, src2, is_copy) : -1;
+      lt_brow_set(c, c->vbrow[v], from, sr);
+      if (from < 0 && sr < 0 && bc >= 0 && bc < c->ncall_bsrc && c->call_bcnt && (c->call_bcnt[bc] & ~LT_BOWN_VIA))
+      {
+        int r = c->vbrow[v], n = c->call_bcnt[bc] & ~LT_BOWN_VIA;
+        uint8_t *e = c->cur + c->bbase + c->brow_at[r];
+        for (int j = 0; j < c->brow_n[r]; j++)
+        {
+          int32_t oj = c->brow_own[r * LT_MAX_BOWN + j];
+          for (int m = 0; m < n && m < LT_MAX_BOWN; m++)
+            if (c->call_bset[bc * LT_MAX_BOWN + m] == oj)
+            {
+              e[j] = (e[j] & ~LT_OWNBITS) | LT_OWN;
+              break;
+            }
+        }
+      }
+      else if (from < 0 && sr < 0 && c->bind_owner && ir->lt_nb_pres)
+      {
+        for (int pe = 0; pe < ir->lt_nb_pres; pe++)
+        {
+          const int32_t *pr = &ir->lt_pres[(2 + YASC_BORROWS_MAX_PARAMS) * pe];
+          if (pr[0] != v)
+            continue;
+          int r = c->vbrow[v];
+          uint8_t *e = c->cur + c->bbase + c->brow_at[r];
+          for (int j = 0; j < c->brow_n[r]; j++)
+          {
+            int32_t oj = c->brow_own[r * LT_MAX_BOWN + j];
+            for (int m = 0; m < pr[1]; m++)
+            {
+              int b = pr[2 + m] >= 0 && pr[2 + m] < c->nvars ? c->bind_owner[pr[2 + m]] : -1;
+              if (b == oj)
+              {
+                e[j] = (e[j] & ~LT_OWNBITS) | LT_OWN;
+                break;
+              }
+            }
+          }
+          break;
+        }
+      }
+    }
     return;
   }
   lt_leak(c, v, line, "when it is assigned again");
@@ -7030,6 +7138,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   c.ncall_bsrc = ir->next_call_id;
   c.call_bsrc = tcc_malloc((c.ncall_bsrc + 1) * sizeof(int32_t));
   memset(c.call_bsrc, 0xff, (c.ncall_bsrc + 1) * sizeof(int32_t));
+  c.call_bset = tcc_malloc((c.ncall_bsrc * LT_MAX_BOWN + 1) * sizeof(int32_t));
+  c.call_bcnt = tcc_mallocz(c.ncall_bsrc + 1);
   c.call_io = tcc_malloc((c.ncall_bsrc + 1) * sizeof(int32_t));
   memset(c.call_io, 0xff, (c.ncall_bsrc + 1) * sizeof(int32_t));
   c.call_ro = tcc_malloc((c.ncall_bsrc + 1) * sizeof(int32_t));
@@ -7431,6 +7541,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   tcc_free(c.take_call);
   tcc_free(c.taken_by);
   tcc_free(c.call_bsrc);
+  tcc_free(c.call_bset);
+  tcc_free(c.call_bcnt);
   tcc_free(c.call_io);
   tcc_free(c.call_ro);
   tcc_free(c.tro);

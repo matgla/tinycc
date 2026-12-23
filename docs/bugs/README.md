@@ -104,7 +104,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 - [A static named only by a yasc default argument is dropped by -fdrop-unused-statics: undefined symbol at -O1 and up](yasc-default-arg-static-target-pruned.md) (-O1 up)
-- [-Wlifetime: a call result that borrows(a, b) from two different owned arguments is not followed (use after free silent)](lifetime-borrows-two-owners-result-not-followed.md) (every level)
 - [-Wimplicit-fallthrough: a second comment cut by the 8192-byte I/O buffer end loses the fall-through mark (false warning)](ft-label-after-split-comment-at-buffer-end.md) (every level (-O0 included; preprocessor))
 - [In a struct with a VLA member, every bit-field adds a whole storage unit to the runtime member offsets and sizeof](vla-struct-bitfields-each-add-a-unit-at-runtime.md) (every level)
 - [-Wtautological-compare misses `n + __real__ z == n + __real__ z` (a __real__/__imag__/__extension__ operand after a binary operator)](self-comparison-missed-after-real-imag-extension.md) (every level (front end))
@@ -219,7 +218,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [SIGSEGV of the compiler on six gcc.dg files](crashes-on-gcc-dg.md)
 - [A view of a local whose block has ended is accepted](yasc-view-of-ended-block-accepted.md)
 - [-Wlifetime: `*r` of `inout char *?owned *r` is not followed](yasc-owned-target-of-parameter-not-followed.md) (double frees accepted)
-- [-Wlifetime: a borrowing call's result is not followed when the argument is itself a borrow](borrow-chain-call.md) (false negative)
 - [-Wlifetime: a view stored in a local struct's member does not borrow from the owner](borrow-into-local-struct-member.md) (false negative)
 - [-Wlifetime: use after a `drop` call says "freed" at -O0 and "moved" at -O1 and up (static inline callee)](inline-drop-message-differs.md) (message differs by -O)
 - [-Wlifetime: a correct function with correlated conditions gets "may be used after it was moved" once it has ~4100 blocks](lifetime-context-budget-false-positive.md) (false positive)

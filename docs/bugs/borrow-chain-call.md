@@ -1,6 +1,6 @@
 # -Wlifetime: a borrowing call's result is not followed when the argument is itself a borrow
 
-**Status:** open · **Severity:** correctness (false negative, use after free) · **Found:** 2026-12-03 (review of lt_instr) · **Reported by:** claude-sonnet-5-5
+**Status:** closed (fixed in `source/ir/lifetime.c`: `FUNCPARAMVAL` for `call->borrows` resolves non-owned borrowing arguments through `c->borrow[o]` and `c->vbset[pv]` into `call_bsrc`/`call_bset`) · **Severity:** correctness (false negative, use after free) · **Found:** 2026-12-03 (review of lt_instr) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 `r = first(p)` (result `borrows(s)` from owned `p`) is followed, so `free(p); use(r)` is reported. When the argument is a
