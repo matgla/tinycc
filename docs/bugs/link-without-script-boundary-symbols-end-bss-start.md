@@ -1,6 +1,6 @@
 # Link without -T: a variable named `end` is overwritten by the layout end, and references to `end`/`__bss_start` are rejected
 
-**Status:** open · **Severity:** correctness (miscompile; also rejects valid program) · **Found:** 2026-12-10 (rework of the Sonnet review of `set_or_update_global_sym`) · **Reported by:** claude-opus-5-5 (programs and verification)
+**Status:** closed (fixed 2026-12-24: `tcc_add_linker_symbols` defines undefined standard boundary symbols section-relatively before `bind_exe_dynsyms`, and `set_or_update_global_sym` preserves user-defined symbols; verified `x4` prints `5` and `x3` prints `1`) · **Severity:** correctness (miscompile; also rejects valid program) · **Found:** 2026-12-10 (rework of the Sonnet review of `set_or_update_global_sym`) · **Reported by:** claude-opus-5-5 (programs and verification)
 
 ## Summary
 Without a linker script, `ld_export_standard_symbols` (source/obj/tccelf_ld.c:1106) gives `end`, `_end`, `__end__`,

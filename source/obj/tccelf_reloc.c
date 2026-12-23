@@ -1227,6 +1227,30 @@ static void tcc_add_linker_symbols(TCCState *s1)
   set_default_linker_sym(s1, "_etext", text_section, -1);
   set_default_linker_sym(s1, "_edata", data_section, -1);
   set_default_linker_sym(s1, "_end", bss_section, -1);
+  {
+    /* Define undefined boundary symbols with their section-relative addresses
+     * before bind_exe_dynsyms checks undefined symbols; never override a
+     * definition supplied by an input object (such as `int end = 5;`). */
+    static const struct { const char *name; int sec_kind; addr_t offs; } boundary_syms[] = {
+        {"__bss_start__", 0, 0}, {"__bss_start", 0, 0},
+        {"__bss_end__", 0, -1},  {"_bss_end__", 0, -1},
+        {"__data_start__", 1, 0}, {"__data_end__", 1, -1},
+        {"__text_start__", 2, 0}, {"_stext", 2, 0}, {"__text_end__", 2, -1},
+        {"__end__", 0, -1},      {"end", 0, -1},    {"__heap_start__", 0, -1},
+    };
+    size_t bi;
+    for (bi = 0; bi < sizeof boundary_syms / sizeof boundary_syms[0]; bi++)
+    {
+      int idx = find_elf_sym(symtab_section, boundary_syms[bi].name);
+      if (idx && ((ElfW(Sym) *)symtab_section->data)[idx].st_shndx == SHN_UNDEF)
+      {
+        Section *bsec = boundary_syms[bi].sec_kind == 0 ? bss_section
+                        : boundary_syms[bi].sec_kind == 1 ? data_section
+                                                          : text_section;
+        set_default_linker_sym(s1, boundary_syms[bi].name, bsec, boundary_syms[bi].offs);
+      }
+    }
+  }
 #if TARGETOS_OpenBSD
   set_global_sym(s1, "__executable_start", NULL, ELF_START_ADDR);
 #endif

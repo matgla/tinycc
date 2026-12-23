@@ -1122,9 +1122,14 @@ static void set_or_update_global_sym(TCCState *s1, const char *name, addr_t valu
     ElfW(Sym) *esym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
     if (esym->st_shndx != SHN_UNDEF)
     {
-      /* Symbol already defined - update its value */
-      esym->st_value = value;
-      esym->st_shndx = SHN_ABS;
+      /* Only update placeholder symbols defined by the linker itself;
+         preserve any definition supplied by an input object (GNU ld PROVIDE). */
+      if (esym->st_other & ST_ASM_SET)
+      {
+        esym->st_value = value;
+        esym->st_shndx = SHN_ABS;
+        esym->st_other &= ~ST_ASM_SET;
+      }
       return;
     }
   }
