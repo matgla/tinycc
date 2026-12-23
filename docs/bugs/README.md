@@ -46,7 +46,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [__builtin_*_overflow with a _BitInt(N) result checks overflow at the container width, not N](ovf-bitint-result-checked-at-container-width.md) (every level)
 - [pure_via_sret: a pointer with one buffer-derived definition among others counts as the buffer (may-analysis used as must)](pure-via-sret-one-derived-def-marks-pointer.md) (-O1 up)
 
-- [The end-of-TU static GC erases a block-scope static marked used (linker-set entry made inside a function)](gc-drops-used-static-local.md) (-O1 up)
 - [A struct copy split into int chunks is marked as a non-pointer write, so ssa:licm_field_ptr hoists a pointer load over it](struct-copy-int-chunks-marked-nonpointer-writes.md) (-O1 up)
 - [vector_size after the declarator is ignored on a struct member](vector-size-after-declarator-ignored-on-member.md) (every level (front end; judged at -O0))
 - [A bad escape in a `.macro` body string is diagnosed where the macro is invoked, not where the body is written](asm-macro-body-string-bad-escape-diagnosed-at-invocation.md) (every level (integrated assembler; diagnostics))

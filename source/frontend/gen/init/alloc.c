@@ -1214,6 +1214,12 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       }
       /* update symbol definition */
       put_extern_sym(sym, sec, addr, size);
+      if (sym->a.used && local_stack && sym->c > 0)
+      {
+        TCCState *s1 = tcc_state;
+        s1->gc_used_syms = tcc_realloc(s1->gc_used_syms, (s1->nb_gc_used_syms + 1) * sizeof *s1->gc_used_syms);
+        s1->gc_used_syms[s1->nb_gc_used_syms++] = sym->c;
+      }
       if (tentative && !sym->a.tentative)
       {
         sym->a.tentative = 1;

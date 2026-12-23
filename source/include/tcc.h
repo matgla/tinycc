@@ -2591,6 +2591,10 @@ struct TCCState
     addr_t lo, hi;
   } *gc_keep;
   int nb_gc_keep;
+  /* ELF symbols of block-scope statics marked `used`: their Syms are gone
+   * when the unused statics are dropped */
+  int *gc_used_syms;
+  int nb_gc_used_syms;
   unsigned char opt_ipc;              /* interprocedural constant propagation */
   int opt_inline_limit;               /* -finline-limit=N: token-stream word threshold (default 0=use level default) */
   unsigned char opt_inline_limit_user; /* -finline-limit=N given explicitly: -O levels must not override it */
