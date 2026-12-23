@@ -118,7 +118,7 @@ void expr_landor(int op)
      * self-hosted tcc hit it in frame_record's `guard` (tcc_bounds_checking
      * is the constant 0), dropping the guard byte from every frame object.
      */
-    int const_val = (vtop->c.i != 0);
+    int const_val = condition_3way(); /* -0.0f is false, its bits are not */
     vpop();
     if (const_val == i)
     {
@@ -399,6 +399,23 @@ __attribute__((noinline)) void expr_cond_ternary(void)
     false_max_valid = svalue_get_conservative_max_u64(vtop, &false_max);
     false_strlen_valid = svalue_get_conservative_string_bytes_u64(vtop, &false_strlen);
     r2 = gv(rc);
+    /* The true arm is copied into this vreg at the merge: it must be a
+     * temporary, not a variable the arm assigned (`c ? x : (b = v)`). */
+    if (tcc_state->ir && vtop->vr != -1 && TCCIR_DECODE_VREG_TYPE(vtop->vr) != TCCIR_VREG_TYPE_TEMP)
+    {
+      SValue copy;
+      svalue_init(&copy);
+      copy.type = vtop->type;
+      copy.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+      if (is_float(copy.type.t))
+        tcc_ir_set_float_type(tcc_state->ir, copy.vr, 1,
+                              (copy.type.t & VT_BTYPE) == VT_DOUBLE || (copy.type.t & VT_BTYPE) == VT_LDOUBLE);
+      else if ((copy.type.t & VT_BTYPE) == VT_LLONG)
+        tcc_ir_set_llong_type(tcc_state->ir, copy.vr);
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, vtop, NULL, &copy);
+      vtop->vr = copy.vr;
+      vtop->r = 0;
+    }
     false_vreg = vtop->vr; /* Save the false branch's vreg */
     tt = gjmp(-1);         /* -1 = no chain */
   }

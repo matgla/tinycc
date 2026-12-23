@@ -141,6 +141,8 @@ ST_FUNC tcc_size_t type_size(const CType *type, int *a)
       yasc_tag_complete((CType *)type);
     s = type->ref;
     *a = s->r;
+    if (!*a && s->a.aligned)
+      *a = 1 << (s->a.aligned - 1);
     return s->c;
   }
   else if (bt == VT_PTR)

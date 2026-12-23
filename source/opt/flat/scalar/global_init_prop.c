@@ -207,6 +207,8 @@ int tcc_ir_opt_global_init_prop(TCCIRState *ir)
 
       if (reloc_overlap && !reloc_at_off)
         continue;
+      if (label_diff_pending(sec, off, read_size))
+        continue;
 
       IROperand new_opnd;
       if (reloc_at_off)

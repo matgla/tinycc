@@ -940,6 +940,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
         const int packed = ad->a.packed;
         sym_to_attr(ad, s);
         ad->a.packed = packed;
+        ad->typedef_aligned = s->a.aligned;
       }
       if (s->a.attr_facts)
         attr_deprecated_use(s);

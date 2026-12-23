@@ -2048,7 +2048,9 @@ static __attribute__((noinline)) void vstore_value_1(void)
        * wrapped value (e.g. unsigned char 0x18+0xe8 → 0x00, not 0x100).
        * Note: MUSTCAST=2 (from long long) stores in the bit above VT_MUSTCAST,
        * so check both bits. */
-      if (op == TCCIR_OP_ASSIGN && (vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1))))
+      /* A parameter's vreg is a register too, though the op is STORE. */
+      if ((op == TCCIR_OP_ASSIGN || (vtop[-1].vr != -1 && TCCIR_DECODE_VREG_TYPE(vtop[-1].vr) == TCCIR_VREG_TYPE_PARAM)) &&
+          (vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1))))
         force_charshort_cast();
       vstore_put_assign_or_store(op, vtop, &vtop[-1],
                                  fe_expr_assign_depth > 0 && vstore_dst_may_alias(&orig_dst));

@@ -140,7 +140,7 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
           int align;
           int sz = type_size(&args[i].type, &align);
           unsigned long off = (unsigned long)(esym->st_value + (unsigned long long)args[i].c.i);
-          if (sec && sec->data && sz > 0 && off + (unsigned long)sz <= sec->data_offset)
+          if (sec && sec->data && sz > 0 && !label_diff_pending(sec, off, sz) && off + (unsigned long)sz <= sec->data_offset)
           {
             const unsigned char *ptr = sec->data + off;
             int64_t val = 0;

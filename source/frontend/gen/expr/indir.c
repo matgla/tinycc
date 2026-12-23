@@ -137,7 +137,7 @@ void indir(void)
             }
           }
         }
-        if (sec && sec->data && sz > 0 && !relocated && off + (unsigned long)sz <= sec->data_offset)
+        if (sec && sec->data && sz > 0 && !relocated && !label_diff_pending(sec, off, sz) && off + (unsigned long)sz <= sec->data_offset)
         {
           const unsigned char *ptr = sec->data + off;
           int64_t val = 0;

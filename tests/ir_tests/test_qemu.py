@@ -3089,6 +3089,14 @@ TEST_FILES = [
     ("bug_isinf_sign_runtime.c", 0),
     ("bug_hex_float_exponent_saturates.c", 0),
     ("bug_strlen_fold_type.c", 0),
+    ("bug_complex_float_rvalue_imag.c", 0),
+    ("bug_struct_align_above_16bit.c", 0),
+    ("bug_member_aligned_only_raises.c", 0),
+    ("bug_union_llong_bitfield_promotes.c", 0),
+    ("bug_label_diff_const_not_folded.c", 0),
+    ("bug_narrow_param_assign_truncates.c", 0),
+    ("bug_ternary_false_arm_assignment.c", 0),
+    ("bug_landor_neg_zero_neutral.c", 0),
 ]
 
 # Per-test compiler defines (e.g. for missing platform macros)

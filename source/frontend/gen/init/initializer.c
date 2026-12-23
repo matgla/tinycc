@@ -1119,6 +1119,16 @@ static void label_diff_record(Section *sec, unsigned long c, int size)
   pending_label_diff_minus = NULL;
 }
 
+/* Whether a label difference is still to be written into sec at [off, off+size):
+ * the bytes there are not the object's value yet. */
+ST_FUNC int label_diff_pending(Section *sec, unsigned long off, int size)
+{
+  for (LabelDiffFixup *f = tcc_state->label_diff_fixups; f; f = f->next)
+    if (f->sec == sec && f->offset < off + size && off < f->offset + f->size)
+      return 1;
+  return 0;
+}
+
 static void sso_reverse_bytes(unsigned char *b, int n)
 {
   for (int i = 0; i < n / 2; i++)

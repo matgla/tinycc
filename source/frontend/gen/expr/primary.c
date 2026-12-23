@@ -31,7 +31,7 @@
  * double, long long): such a value lives in memory, not a register pair, so
  * a shift cannot reach its second half -- store it to a temp and read the
  * part there.  The part keeps the temp's vreg, which keeps the slot. */
-static void complex_rvalue_imag(int elem_size, int result_type)
+static void complex_rvalue_part(int is_real, int elem_size, int result_type)
 {
   SValue t;
   memset(&t, 0, sizeof(t));
@@ -42,7 +42,8 @@ static void complex_rvalue_imag(int elem_size, int result_type)
   vswap();
   vstore();
   vpop();
-  t.c.i += elem_size;
+  if (!is_real)
+    t.c.i += elem_size;
   t.type.t = (t.type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
   vpushv(&t);
 }
@@ -144,12 +145,14 @@ static void vtop_complex_extract_part(int is_real)
     }
     gen_cast(&el_t);
   }
+  /* A pair wider than a register that is no lvalue: both parts sit in
+   * registers, so it goes to a temporary and the part is read from there. */
+  else if (elem_size * 2 > 4 && !(vtop->r & VT_LVAL))
+    complex_rvalue_part(is_real, elem_size, result_type);
   else if (is_real)
   {
     vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | result_type;
   }
-  else if (elem_size * 2 > 8)
-    complex_rvalue_imag(elem_size, result_type);
   else
   {
     vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | VT_INT;
@@ -2120,7 +2123,8 @@ tok_next:
               }
             }
           }
-          if (sec && sec->data && sz > 0 && !relocated && esym->st_value + sz <= sec->data_offset)
+          if (sec && sec->data && sz > 0 && !relocated && !label_diff_pending(sec, esym->st_value, sz) &&
+              esym->st_value + sz <= sec->data_offset)
           {
             const unsigned char *ptr = sec->data + esym->st_value;
             if (btype == VT_DOUBLE || btype == VT_LDOUBLE)

@@ -1273,7 +1273,7 @@ typedef struct SymLocalFacts
     unsigned char label_seen;     /* a goto label was passed since the allocation: without nvalue,
                                      a back edge may run a later store to nsym before the use */
   } os_heap;
-  unsigned char flags; /* SYMF_*: 1-bit facts SymAttr has no room for (sym_flag_set) */
+  unsigned short flags; /* SYMF_*: 1-bit facts SymAttr has no room for (sym_flag_set) */
   unsigned char bitint_bf_width; /* declared _BitInt(N) width when SYMF_BITINT_BF is set */
   /* constructor(N) / destructor(N) priority on the function Sym, when
      has_ctor_prio / has_dtor_prio: gen_function emits the pointer into
@@ -1318,6 +1318,7 @@ typedef struct ObjHeap ObjHeap;
                               the AAPCS member-alignment walks (tccir_operand.c,
                               frontend/gen/type/size.c) to count the field
                               as doubleword-aligned for parameter passing. */
+#define SYMF_TYPEDEF_ALIGNED 256u /* a member whose alignment is its typedef's: it may lower */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */
@@ -1731,6 +1732,7 @@ typedef struct AttributeDef
      pointer is `view` (YASC_VIEW), `view maybe` with YASC_MAYBE
      (attr_apply_member_facts) */
   unsigned char attr_yasc_ptr;
+  unsigned char typedef_aligned; /* SymAttr.aligned of the typedef that was named */
   /* Attributes the frontend checks at uses (decl/attribute.c, expr/attr_checks.c);
      attr_apply_decl_facts moves them into the declared Sym's SymLocalFacts. */
   unsigned char attr_deprecated;      /* deprecated; attr_deprecated_msg its text (a token), or 0 */
@@ -3290,6 +3292,7 @@ typedef struct LabelDiffFixup
   struct Sym *sym_minus; /* negative label symbol (&&lab0) */
   struct LabelDiffFixup *next;
 } LabelDiffFixup;
+ST_FUNC int label_diff_pending(Section *sec, unsigned long off, int size);
 
 /* Forward declaration for linker script */
 struct LDScript;

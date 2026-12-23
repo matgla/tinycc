@@ -269,13 +269,19 @@ void struct_layout(CType *type, AttributeDef *ad)
       }
     }
     /* some individual align was specified */
-    if (a)
+    /* GCC: without packed, a member's aligned attribute only raises */
+    if (a && (!pcc || a > align || f->a.packed || ad->a.packed || (f->type.t & VT_BITFIELD) ||
+              sym_flag(f, SYMF_TYPEDEF_ALIGNED)))
       align = a;
 
     if (type->ref->type.t == VT_UNION)
     {
       if (pcc && bit_size >= 0)
+      {
+        if (size == 8 && bit_size <= 32) /* promotes to int, as in a struct */
+          sym_flag_set(f, SYMF_LLONG_BF), f->type.t = (f->type.t & ~VT_BTYPE) | VT_INT;
         size = (bit_size + 7) >> 3;
+      }
       offset = 0;
       if (size > c)
         c = size;
@@ -389,7 +395,10 @@ void struct_layout(CType *type, AttributeDef *ad)
   a = bt = ad->a.aligned ? 1 << (ad->a.aligned - 1) : 1;
   if (a < maxalign)
     a = maxalign;
-  type->ref->r = a;
+  /* Sym.r is 16 bits: a larger alignment lives in the record's own attribute. */
+  type->ref->r = a <= 0x8000 ? a : 0;
+  if (a > 0x8000)
+    type->ref->a.aligned = exact_log2p1(a);
   if (pragma_pack && pragma_pack < maxalign && 0 == pcc)
   {
     /* can happen if individual align for some member was given.  In
@@ -1131,6 +1140,8 @@ static void struct_member(void *arg)
     {
       ss = sym_push(v | SYM_FIELD, &type1, 0, 0);
       ss->a = ad1->a;
+      if (ad1->typedef_aligned && ad1->typedef_aligned == ad1->a.aligned)
+        sym_flag_set(ss, SYMF_TYPEDEF_ALIGNED);
       if (is_bitint_bf)
       {
         sym_flag_set(ss, SYMF_BITINT_BF);
