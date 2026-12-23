@@ -409,6 +409,34 @@ static void ld_nop_fallthrough_jumps(TCCIRState *ir)
 /* The header must test-and-exit within this many instructions of its start. */
 #define FIE_EXIT_TEST_LOOKAHEAD 6
 
+/* Whether the code at T may still use the flags it is entered with. */
+static int fie_flags_read(TCCIRState *ir, int t)
+{
+  for (int steps = 0; t >= 0 && t < ir->next_instruction_index && steps <= ir->next_instruction_index; steps++)
+  {
+    switch (ir->compact_instructions[t].op)
+    {
+    case TCCIR_OP_JUMPIF:
+    case TCCIR_OP_SETIF:
+    case TCCIR_OP_SELECT:
+      return 1;
+    case TCCIR_OP_CMP:
+    case TCCIR_OP_TEST_ZERO:
+    case TCCIR_OP_FUNCCALLVAL:
+    case TCCIR_OP_FUNCCALLVOID:
+    case TCCIR_OP_RETURNVALUE:
+    case TCCIR_OP_RETURNVOID:
+      return 0;
+    case TCCIR_OP_JUMP:
+      t = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[t]);
+      break;
+    default:
+      t++;
+    }
+  }
+  return 1;
+}
+
 /* Returns 1 if the loop was eliminated. `member` is num_blocks caller scratch. */
 static int fie_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
                              int latch_b, uint8_t *member)
@@ -475,15 +503,16 @@ static int fie_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   tcc_ir_set_dest(ir, jumpif_idx, exit_dest);
 
   /* The header code ahead of the exit test runs exactly once before the
-   * exit is taken: keep it, the compare too since its flags may be read
-   * beyond the exit, and drop the rest of the loop. */
+   * exit is taken: keep it, and drop the rest of the loop -- the compare too,
+   * unless its flags are read beyond the exit. */
+  const int keep_test = fie_flags_read(ir, (int)irop_get_imm64_ex(ir, exit_dest));
   for (int b = 0; b < cfg->num_blocks; b++) {
     if (!member[b])
       continue;
     for (int i = cfg->blocks[b].start_idx; i < cfg->blocks[b].end_idx; i++) {
       if (i == jumpif_idx)
         continue;
-      if (b == header_b && i < jumpif_idx)
+      if (b == header_b && i < jumpif_idx && (i != test_idx || keep_test))
         continue;
       ir->compact_instructions[i].op = TCCIR_OP_NOP;
     }
