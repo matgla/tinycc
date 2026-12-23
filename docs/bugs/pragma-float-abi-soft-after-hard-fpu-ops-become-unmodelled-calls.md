@@ -1,6 +1,6 @@
 # `#pragma comment(option, "-mfloat-abi=soft")` in a hard-float build: float ops become `bl __aeabi_f*` the allocator does not model (wrong values at every level)
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-10 (rework of the Sonnet review of `get_softfp_func_name`) · **Reported by:** Sonnet 5.5 (Claude Code) (review), claude-opus-5-5 (program and verification)
+**Status:** closed (fixed 2026-12-24: `tcc_set_options_midfile` calls `arm_fpu_option_changed` when `float_abi` changes, and `arm_fpu_option_changed` refreshes `float_abi` and `architecture_config.fpu`; verified `pab2.c` prints `5` at `-O0`/`-O1`/`-O2`/`-Os`) · **Severity:** correctness (miscompile) · **Found:** 2026-12-10 (rework of the Sonnet review of `get_softfp_func_name`) · **Reported by:** Sonnet 5.5 (Claude Code) (review), claude-opus-5-5 (program and verification)
 
 ## Summary
 The FPU table `architecture_config.fpu` is chosen once, in `arm_init`, from the command line. Under

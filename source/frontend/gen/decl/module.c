@@ -4842,13 +4842,14 @@ static void yasc_export_piece(void)
   /* struct and union bodies open at each level, and a struct or union
      keyword at SU_LEVEL still waiting for its body (yasc_iface_name) */
   uint32_t sbody = 0;
-  int su_level = -1, su_body = 0, su_tag = 0;
+  int su_level = -1, su_body = 0, su_tag = 0, piece_line = file ? file->line_num : 0;
   for (p = start; p < stop;)
   {
     const int in_body = yasc_pending_body_at >= 0 && p - start >= yasc_pending_body_at;
     tok_get(&t, &p, &cv);
     if (t == TOK_LINENUM)
     {
+      piece_line = (int)cv.i;
       tok_str_add2(yasc_iface, t, &cv);
       continue;
     }
@@ -5108,12 +5109,26 @@ static void yasc_export_piece(void)
     {
       if (in_body && (t == TOK_defer || t == TOK_errdefer ||
                       (t == TOK_UNUSED1 && (prev_c == ';' || prev_c == '{' || prev_c == '}'))))
-        tcc_error("-fmodule-header: an exported static inline function uses '%s', which C does not have",
-                  get_tok_str(t, NULL));
+      {
+        int saved_line = file ? file->line_num : 0;
+        if (file && piece_line > 0)
+          file->line_num = piece_line;
+        tcc_error_noabort("-fmodule-header: an exported static inline function uses '%s', which C does not have",
+                          get_tok_str(t, NULL));
+        if (file)
+          file->line_num = saved_line;
+      }
       if (in_body && (prev_c == '.' || prev_c == TOK_ARROW) && yasc_method_name_known(t))
-        tcc_error("-fmodule-header: an exported static inline function calls the method '%s': C has no method "
-                  "calls, call the function TAG__%s",
-                  get_tok_str(t, NULL), get_tok_str(t, NULL));
+      {
+        int saved_line = file ? file->line_num : 0;
+        if (file && piece_line > 0)
+          file->line_num = piece_line;
+        tcc_error_noabort("-fmodule-header: an exported static inline function calls the method '%s': C has no method "
+                          "calls, call the function TAG__%s",
+                          get_tok_str(t, NULL), get_tok_str(t, NULL));
+        if (file)
+          file->line_num = saved_line;
+      }
       /* a const already there (`const char * view s`): not twice */
       if (!c_const && !c_noin && at_plist && !paccess && c_prev != '(' && yasc_c_in(t, p, stop))
         tok_str_add(yasc_cheader, TOK_CONST1);

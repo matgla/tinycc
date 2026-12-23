@@ -1,6 +1,6 @@
 # An -fmodule-header error in an exported piece points at the next declaration; in the block's last piece a false "the export block has no closing '}'" follows
 
-**Status:** open · **Severity:** diagnostics (wrong line, a false error after a real one; no wrong code) · **Found:** 2026-12-10 (rework of the review of `yasc_method_name_known`) · **Reported by:** claude-opus-5-5 (program, verification)
+**Status:** closed (fixed 2026-12-24: `yasc_export_piece` tracks `piece_line` from `TOK_LINENUM` and reports `defer`/method-call `-fmodule-header` errors via `tcc_error_noabort` at `piece_line`, avoiding the false unclosed-block error) · **Severity:** diagnostics (wrong line, a false error after a real one; no wrong code) · **Found:** 2026-12-10 (rework of the review of `yasc_method_name_known`) · **Reported by:** claude-opus-5-5 (program, verification)
 
 ## Summary
 The C-header writer (`-fmodule-header`, source/frontend/gen/decl/module.c `yasc_export_piece`) checks an exported
