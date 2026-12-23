@@ -1748,98 +1748,123 @@ tok_next:
     /* Map builtin to corresponding library function name */
     const char *func_name;
     CType *func_type = &func_old_type;
+    int proto = LC_NONE;
     switch (tok)
     {
     case TOK_builtin_strlen:
       func_name = "strlen";
+      proto = LC_s_P;
       func_type = &func_old_size_t_type;
       break;
     case TOK_builtin_strcpy:
       func_name = "strcpy";
+      proto = LC_c_pP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strncpy:
       func_name = "strncpy";
+      proto = LC_c_pPs;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strcat:
       func_name = "strcat";
+      proto = LC_c_pP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strncat:
       func_name = "strncat";
+      proto = LC_c_pPs;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strcmp:
       func_name = "strcmp";
+      proto = LC_i_PP;
       break;
     case TOK_builtin_strncmp:
       func_name = "strncmp";
+      proto = LC_i_PPs;
       break;
     case TOK_builtin_memcpy:
       func_name = "memcpy";
+      proto = LC_p_pPs;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_memmove:
       func_name = "memmove";
+      proto = LC_p_pPs;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_memset:
       func_name = "memset";
+      proto = LC_p_pis;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_bzero:
       func_name = "bzero";
+      proto = LC_v_ps;
       func_type = &func_old_void_type;
       break;
     case TOK_builtin_memcmp:
       func_name = "memcmp";
+      proto = LC_i_PPs;
       break;
     case TOK_builtin_memcmp_eq:
       func_name = "__builtin_memcmp_eq";
+      proto = LC_i_PPs;
       break;
     case TOK_builtin_memchr:
       func_name = "memchr";
+      proto = LC_p_Pis;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_strchr:
       func_name = "strchr";
+      proto = LC_c_Pi;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strrchr:
       func_name = "strrchr";
+      proto = LC_c_Pi;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strstr:
       func_name = "strstr";
+      proto = LC_c_PP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strpbrk:
       func_name = "strpbrk";
+      proto = LC_c_PP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strspn:
       func_name = "strspn";
+      proto = LC_s_PP;
       func_type = &func_old_size_t_type;
       break;
     case TOK_builtin_strcspn:
       func_name = "strcspn";
+      proto = LC_s_PP;
       func_type = &func_old_size_t_type;
       break;
     case TOK_builtin_strnlen:
       func_name = "strnlen";
+      proto = LC_s_Ps;
       func_type = &func_old_size_t_type;
       break;
     case TOK_builtin_mempcpy:
       func_name = "mempcpy";
+      proto = LC_p_pPs;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_stpcpy:
       func_name = "stpcpy";
+      proto = LC_c_pP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_stpncpy:
       func_name = "stpncpy";
+      proto = LC_c_pPs;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_fputs:
@@ -1855,7 +1880,15 @@ tok_next:
     if (func_name)
     {
       int func_tok = tok_alloc_const(func_name);
-      vpush_typed_helper_func(func_tok, func_type);
+      Sym *lib = library_call_sym(func_tok, func_type);
+      /* the arguments are converted to the parameters: the program's own
+         prototype, or the library's */
+      CType *called = func_type;
+      if ((lib->type.t & VT_BTYPE) == VT_FUNC && lib->type.ref->f.func_type != FUNC_OLD)
+        called = &lib->type;
+      else if (proto != LC_NONE)
+        called = &libcall_protos[proto];
+      vpushsym(called, lib);
     }
     /* Consume the builtin token; the caller will handle the following '(' */
     next();

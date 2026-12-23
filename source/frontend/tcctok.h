@@ -419,6 +419,8 @@ DEF(TOK_builtin_va_arg, "__builtin_va_arg")
 DEF(TOK___tcc_va_arg, "__tcc_va_arg")
 DEF(TOK_NOINSTRUMENT1, "no_instrument_function")
 DEF(TOK_NOINSTRUMENT2, "__no_instrument_function__")
+DEF(TOK_RETURNS_TWICE1, "returns_twice")
+DEF(TOK_RETURNS_TWICE2, "__returns_twice__")
 #elif defined TCC_TARGET_ARM64
 DEF(TOK_builtin_va_start, "__builtin_va_start")
 DEF(TOK_builtin_va_arg, "__builtin_va_arg")

@@ -17,8 +17,6 @@ cannot run, e.g. with a computed goto).
 
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
 - [tccpp: _Pragma pack push in saved function body underflows file-scope pack pop at -O1/-O2/-Os](tccpp-pragma-pack-push-saved-body-pop-underflow.md) (-O1 up)
-- [`returns_twice` is ignored: a setjmp under another C name is miscompiled at -O1, -O2 and -Os](returns-twice-attribute-ignored-name-list.md) (-O1 up)
-- [string_calls drops the asm label of a redirected string function](string-calls-ignores-asm-label.md) (-O1 up)
 
 - [__builtin_{add,sub,mul}_overflow on 64-bit operands reads an operand after storing through a result pointer that aliases it](ovf-64bit-operand-reread-after-store-through-result.md) (every level)
 - [A full-width bit-field loses VT_BITFIELD under #pragma pack or a packed attribute after }, so it is byte-aligned](full-width-bitfield-ignores-pragma-pack-and-trailing-packed.md) (every level)
@@ -50,7 +48,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A yasc alias or constexpr call splits its arguments at a comma between ? and : (valid code rejected)](yasc-alias-call-splits-at-comma-in-conditional.md) (every level)
 - [__builtin_*_overflow with a _BitInt(N) result checks overflow at the container width, not N](ovf-bitint-result-checked-at-container-width.md) (every level)
 - [pure_via_sret: a pointer with one buffer-derived definition among others counts as the buffer (may-analysis used as must)](pure-via-sret-one-derived-def-marks-pointer.md) (-O1 up)
-- [__builtin_fmin/fmax soft-float helper call binds to a user's static object or function named fmin/fmax](softcall-helper-binds-to-user-symbol.md) (every level)
 
 - [The end-of-TU static GC erases a block-scope static marked used (linker-set entry made inside a function)](gc-drops-used-static-local.md) (-O1 up)
 - [A struct copy split into int chunks is marked as a non-pointer write, so ssa:licm_field_ptr hoists a pointer load over it](struct-copy-int-chunks-marked-nonpointer-writes.md) (-O1 up)
@@ -117,7 +114,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A cross-region `bl sym+N` is redirected to a range veneer that ignores the addend: the branch lands inside the veneer](range-veneer-drops-branch-addend.md) (every level (linker))
 - [ARM inline asm refuses `vmov.f32 sN, #imm` and `vmov Rt, Rt2, Sm, Sm1` / `vmov Sm, Sm1, Rt, Rt2`](thumb-asm-vmov-immediate-and-two-single-forms-rejected.md) (every level (compile error))
 - [`yasc_maybe` alone on a non-pointer struct member is reported as "yasc_view on '...', which is not a pointer"](yasc-maybe-on-non-pointer-member-warns-yasc-view.md) (every level (front end, diagnostic text))
-- [strlen of a frame buffer folds although a pointer to a higher element of the same array (buf+8) writes it](strlen-fold-ignores-frame-addr-above-range.md) (-O1 up)
 - [yasc default argument on a function returning a function pointer is refused (own_functype names the returned type's list)](yasc-default-arg-rejected-on-fn-returning-fnptr.md) (every level (compile error))
 - [-Wdangling-pointer: a block-local address stored in a struct member, array element, global or through &q is not followed](dangling-block-address-stored-in-memory-not-followed.md) (every level)
 - [-Wdangling-pointer: a block-local address that passes through ?: (a temp set in two blocks) is not followed](dangling-block-address-through-ternary-temp-not-followed.md) (every level)
@@ -134,7 +130,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc slice index: a 64-bit index is cut to 32 bits before the bounds check (no trap)](yasc-slice-index-64bit-index-truncated.md) (every level)
 - [yasc: slicing in a static initializer skips every bounds and terminator check](yasc-static-slice-init-bounds-unchecked.md) (every level (front end, missing diagnostic))
 - [IR-file loader cuts the `.init` (and `.written`) object name to 255 characters and refuses the file](tir-read-directive-name-buffer-256.md) (every level (IR loader, debug tool))
-- [`__builtin_memset/strchr/...` pass arguments unconverted: a `long long` shifts the later ones](string-builtin-args-not-converted.md) (every level)
 - [`long long` to `__bf16` rounds twice (through `double`), constant and run time](int64-to-bf16-rounds-twice.md) (every level)
 - [`enum __attribute__((mode(QI))) E {...}` does not change the enum type: `sizeof(enum E)` stays 4](enum-mode-attribute-before-tag-ignored.md) (every level)
 - [`__typeof__(A)` of an `aligned(N)` typedef loses the alignment](typeof-typedef-loses-alignment.md) (every level)

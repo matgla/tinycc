@@ -378,6 +378,29 @@ extern CType void_pointer_type;
 extern CType func_old_void_pointer_type;
 extern CType func_old_size_t_type;
 
+/* Prototypes of the library routines a __builtin_X call goes to, by return
+   type and parameters: p void *, P const void *, i int, s size_t */
+enum
+{
+  LC_NONE,
+  LC_s_P,
+  LC_p_pP,
+  LC_c_pP,
+  LC_p_pPs,
+  LC_c_pPs,
+  LC_i_PP,
+  LC_i_PPs,
+  LC_p_pis,
+  LC_v_ps,
+  LC_p_Pis,
+  LC_c_Pi,
+  LC_c_PP,
+  LC_s_PP,
+  LC_s_Ps,
+  LC_COUNT
+};
+extern CType libcall_protos[LC_COUNT];
+
 /* Non-static in tccgen.c but never declared in a header, because every
  * caller lived in the same TU. */
 int vla_elem_align(CType *type);

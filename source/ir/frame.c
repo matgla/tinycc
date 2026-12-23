@@ -690,7 +690,13 @@ int tcc_ir_calls_returns_twice(TCCIRState *ir)
     if (irop_get_tag(callee) != IROP_TAG_SYMREF)
       continue;
     Sym *sym = irop_get_sym_ex(ir, callee);
-    if (sym && frame_name_returns_twice(get_tok_str(sym->v, NULL)))
+    if (!sym)
+      continue;
+    /* by the attribute, or the name of what is called: an asm label (a yasc
+       alias's too) names it */
+    if ((sym->type.t & VT_BTYPE) == VT_FUNC && sym->type.ref && sym->type.ref->f.func_returns_twice)
+      return 1;
+    if (frame_name_returns_twice(get_tok_str(sym->asm_label ? sym->asm_label : sym->v, NULL)))
       return 1;
   }
   return 0;

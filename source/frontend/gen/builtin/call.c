@@ -2076,8 +2076,10 @@ static void unary_funcall_body(void)
        expansions (tests/selfhost/test_parser_stack_frames.py) */
     pstrcpy(saved_scratch->func_name_buf, sizeof saved_scratch->func_name_buf, tok_name_tmp(call_name_tok));
     func_name = saved_scratch->func_name_buf;
+    /* an asm label naming another symbol: the call goes there */
     if (func_name && strncmp(func_name, "__builtin_", 10) != 0 &&
-        ((call_func_sym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL)))
+        ((call_func_sym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL) ||
+         (call_func_sym->asm_label && strcmp(get_tok_str(call_func_sym->asm_label, NULL), func_name) != 0)))
       libcall_by_name_ok = 0;
 
     /* Calling alloca() (library version) modifies SP; the caller

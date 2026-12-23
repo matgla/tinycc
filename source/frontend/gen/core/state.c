@@ -133,6 +133,50 @@ ST_DATA const char *funcname;
 ST_DATA CType int_type, func_old_type, func_old_void_type, func_old_char_pointer_type, func_old_void_pointer_type,
     func_old_size_t_type, char_type, char_pointer_type, void_pointer_type;
 
+CType libcall_protos[LC_COUNT];
+
+static void init_libcall_protos(void)
+{
+  static const char sigs[LC_COUNT][5] = {"",    "sP",  "ppP", "cpP",  "ppPs", "cpPs", "iPP", "iPPs",
+                                         "ppis", "vps", "pPis", "cPi", "cPP",  "sPP",  "sPs"};
+  CType void_type = {VT_VOID}, size_t_type = {VT_SIZE_T};
+  CType const_void_pointer = void_type;
+  int i, k;
+  const_void_pointer.t |= VT_CONSTANT;
+  mk_pointer(&const_void_pointer);
+  for (i = 1; i < LC_COUNT; i++)
+  {
+    Sym *ref = NULL, **plast = NULL;
+    for (k = 0; sigs[i][k]; k++)
+    {
+      const char c = sigs[i][k];
+      CType *t = c == 'p'   ? &void_pointer_type
+                 : c == 'P' ? &const_void_pointer
+                 : c == 'c' ? &char_pointer_type
+                 : c == 's' ? &size_t_type
+                 : c == 'v' ? &void_type
+                            : &int_type;
+      Sym *s = sym_push(SYM_FIELD, t, 0, 0);
+      if (!ref)
+      {
+        ref = s;
+        ref->f.func_call = FUNC_CDECL;
+        ref->f.func_type = FUNC_NEW;
+        plast = &ref->next;
+      }
+      else
+      {
+        *plast = s;
+        plast = &s->next;
+      }
+    }
+    *plast = NULL;
+    libcall_protos[i].t = VT_FUNC;
+    libcall_protos[i].ref = ref;
+  }
+}
+
+
 CString initstr;
 
 struct switch_t *cur_switch; /* current switch */
@@ -200,6 +244,7 @@ ST_FUNC void tccgen_init(TCCState *s1)
   func_old_size_t_type.ref = sym_push(SYM_FIELD, &size_t_type, 0, 0);
   func_old_size_t_type.ref->f.func_call = FUNC_CDECL;
   func_old_size_t_type.ref->f.func_type = FUNC_OLD;
+  init_libcall_protos();
 #ifdef precedence_parser
   init_prec();
 #endif

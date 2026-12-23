@@ -3179,6 +3179,11 @@ TEST_FILES = [
     ("bug_initializer_reports.c", 0),
     ("bug_designator_reports.c", 0),
     ("bug_complex_slot_reports.c", 0),
+    ("bug_strlen_addr_above_range.c", 0),
+    ("bug_returns_twice_attr.c", 0),
+    ("bug_asm_label_string_redirect.c", 0),
+    ("bug_builtin_libcall_args.c", 0),
+    ("bug_helper_name_binding.c", 0),
     # docs/bugs batch of 100 (fix/bugfix-100)
     ("bug_fabs_converts_const_operand.c", 0),
     ("bug_const_fold_unsigned_to_fp.c", 0),

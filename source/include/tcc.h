@@ -803,6 +803,7 @@ struct FuncAttr
                                             grows by (sites - 1) bodies (gen_function, few_callers) */
       func_small_leaf : 1,              /* static leaf whose optimized body is a few straight-line ops: inlined
                                             whatever its token length (see gen_function's post-opt promotion) */
+      func_returns_twice : 1,           /* attribute((returns_twice)): as setjmp */
       func_leaf : 1,                    /* attribute((leaf)): never calls back into this unit, so it
                                            cannot touch its static globals (-Wlifetime keeps their paths) */
       func_sys_decl : 1,                /* declared in a system header (libc): it writes the program's
@@ -4829,6 +4830,7 @@ ST_FUNC void sym_parked_free_all(void);
 
 ST_FUNC Sym *global_identifier_push(int v, int t, int c);
 ST_FUNC Sym *external_global_sym(int v, CType *type);
+ST_FUNC Sym *library_call_sym(int v, CType *type);
 ST_FUNC Sym *external_helper_sym(int v);
 ST_FUNC void vpush_helper_func(int v);
 ST_FUNC void vpush_return_address(void);

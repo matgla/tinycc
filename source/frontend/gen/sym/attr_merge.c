@@ -73,6 +73,8 @@ void merge_funcattr(struct FuncAttr *fa, struct FuncAttr *fa1)
     fa->func_pure = 1;
   if (fa1->func_leaf)
     fa->func_leaf = 1;
+  if (fa1->func_returns_twice)
+    fa->func_returns_twice = 1;
   if (fa1->func_sys_decl)
     fa->func_sys_decl = 1;
   if (fa1->func_const)
