@@ -688,6 +688,8 @@ successful first-fit scans still depend on heap layout).
 ## Open reports — found while fixing (2026-12-23)
 
 - [unary-plus-complex-keeps-lvalue](unary-plus-complex-keeps-lvalue.md) — `+z = w` and `&(+z)` compile for a `_Complex` `z`
+- [x86_64 -O1 up: a `long long` computation on an inlined constant argument is folded at 32 bits](x86-inlined-ll-const-arg-shift-truncated.md) (x86_64)
+- [x86_64: functions placed in `.init_array.NNNNN` sections are never run](x86-init-array-priority-sections-not-run.md) (x86_64)
 
 ## Format
 
