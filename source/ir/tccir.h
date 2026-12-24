@@ -644,6 +644,7 @@ typedef struct IRLtVar
   uint8_t kind;       /* LTV_*; a plain pointer has none */
   uint8_t arg_report; /* an inlined callee's parameter, bound at a call to report */
   int16_t arg_index;  /* ... its argument number (from 0), -1 for any other variable */
+  uint8_t arg_drop;   /* ... declared `drop`: binding the argument frees it, as the call does */
   uint8_t yinit;      /* -W[maybe-]uninitialized: in yasc, where initialization is enforced (errors) */
   uint8_t yundef;     /* ... declared `= undefined`: its address may be taken before it has a value */
   uint8_t inout;      /* an `inout` parameter (a view whose target is not const): -Wparam-access; 2: a struct's */

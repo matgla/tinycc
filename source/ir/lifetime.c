@@ -234,6 +234,7 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
     v->inout = 2;
   v->arg_report = 0;
   v->arg_index = -1;
+  v->arg_drop = 0;
   v->arg_callee = 0;
   v->dealloc = type_dealloc(&sym->type);
   v->no_leak = 0;
@@ -363,6 +364,7 @@ void tcc_ir_lt_inline_param(TCCIRState *ir, int32_t vreg, Sym *callee, int index
   ir->lt_vars[v].silent = 1;
   ir->lt_vars[v].arg_index = index;
   ir->lt_vars[v].arg_callee = callee ? callee->v : 0;
+  ir->lt_vars[v].arg_drop = 0;
   /* a self parameter: binding the argument is the handing over */
   if (callee && index >= 0 && (callee->type.t & VT_BTYPE) == VT_FUNC && callee->type.ref)
   {
@@ -370,6 +372,7 @@ void tcc_ir_lt_inline_param(TCCIRState *ir, int32_t vreg, Sym *callee, int index
     for (int k = 0; pa && k < index; k++)
       pa = pa->next;
     int sk = pa ? lt_self_kind(pa) : 0;
+    ir->lt_vars[v].arg_drop = pa && (type_yasc(&pa->type) & YASC_DROP) != 0;
     if (pa && (pa->yasc & YASC_PARAM_OUTMAYBE) && ir->lt_vars[v].outarg)
       ir->lt_vars[v].out_maybe = 1; /* binding the argument may leave it unwritten */
     if (pa && !ir->lt_vars[v].outarg && !(pa->yasc & YASC_PARAM_OUTMAYBE) && !type_pointee_owned(&pa->type))
@@ -1378,15 +1381,44 @@ typedef struct LtElem
   int esize, idx, nelem, pre, suf; /* see IRLtSlot */
 } LtElem;
 
-static void lt_slot_items(TCCIRState *ir, int base, int base_size, int off, CType *t, const char *name, int depth,
+/* the most followed per function, per array, and how deep in nested types */
+#define LT_MAX_SLOTS 1024
+#define LT_MAX_ELEMS 256
+#define LT_MAX_DEPTH 16
+
+static int lt_is_owned_item(CType *t)
+{
+  int q = type_yasc(t);
+  return (((t->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR) || type_is_handle(t)) && (q & YASC_OWNED) && !(q & YASC_UNCHECKED);
+}
+
+/* T is or holds an owned item */
+static int lt_holds_owned(CType *t)
+{
+  if (lt_is_owned_item(t))
+    return 1;
+  if ((t->t & VT_ARRAY) && t->ref)
+    return lt_holds_owned(&t->ref->type);
+  if ((t->t & VT_BTYPE) == VT_STRUCT && t->ref)
+    for (Sym *f = sym_first(t->ref); f; f = f->next)
+      if (!(f->type.t & VT_BITFIELD) && lt_holds_owned(&f->type))
+        return 1;
+  return 0;
+}
+
+/* 0: more of them than is followed */
+static int lt_slot_items(TCCIRState *ir, int base, int base_size, int off, CType *t, const char *name, int depth,
                           const LtElem *el)
 {
-  int q = type_yasc(t), al;
-  if (depth > 4 || ir->lt_nb_slots >= 64)
-    return;
-  if ((((t->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR) || type_is_handle(t)) && (q & YASC_OWNED) && !(q & YASC_UNCHECKED))
+  int al;
+  if (depth > LT_MAX_DEPTH)
+    return !lt_holds_owned(t);
+  if (lt_is_owned_item(t))
   {
+    int q = type_yasc(t);
     IRLtSlot *s;
+    if (ir->lt_nb_slots >= LT_MAX_SLOTS)
+      return 0;
     ir->lt_slots = lt_grow(ir->lt_slots, ir->lt_nb_slots, sizeof(IRLtSlot));
     s = &ir->lt_slots[ir->lt_nb_slots++];
     memset(s, 0, sizeof *s);
@@ -1402,7 +1434,7 @@ static void lt_slot_items(TCCIRState *ir, int base, int base_size, int off, CTyp
       s->esize = el->esize, s->idx = el->idx, s->nelem = el->nelem;
       s->pre = el->pre, s->suf = el->suf;
     }
-    return;
+    return 1;
   }
   if ((t->t & VT_BTYPE) == VT_STRUCT && !(t->t & VT_ARRAY) && t->ref)
   {
@@ -1412,11 +1444,14 @@ static void lt_slot_items(TCCIRState *ir, int base, int base_size, int off, CTyp
       if (f->type.t & VT_BITFIELD)
         continue;
       snprintf(sub, sizeof sub, "%s.%s", name, get_tok_str(f->v & ~SYM_FIELD, NULL));
-      lt_slot_items(ir, base, base_size, off + f->c, &f->type, sub, depth + 1, el);
+      if (!lt_slot_items(ir, base, base_size, off + f->c, &f->type, sub, depth + 1, el))
+        return 0;
     }
   }
-  else if ((t->t & VT_ARRAY) && t->ref && t->ref->c > 0 && t->ref->c <= 16)
+  else if ((t->t & VT_ARRAY) && t->ref && t->ref->c > 0 && lt_holds_owned(&t->ref->type))
   {
+    if (t->ref->c > LT_MAX_ELEMS)
+      return 0;
     int esize = type_size(&t->ref->type, &al);
     for (int i = 0; esize > 0 && i < t->ref->c; i++)
     {
@@ -1425,9 +1460,11 @@ static void lt_slot_items(TCCIRState *ir, int base, int base_size, int off, CTyp
       snprintf(sub, sizeof sub, "%s[%d]", name, i);
       e.esize = esize, e.idx = i, e.nelem = t->ref->c;
       e.pre = (int)strlen(name), e.suf = (int)strlen(sub);
-      lt_slot_items(ir, base, base_size, off + i * esize, &t->ref->type, sub, depth + 1, &e);
+      if (!lt_slot_items(ir, base, base_size, off + i * esize, &t->ref->type, sub, depth + 1, &e))
+        return 0;
     }
   }
+  return 1;
 }
 
 /* the words of a value of type T at OFF that hold a pointer */
@@ -1504,7 +1541,7 @@ void tcc_ir_lt_note_slot(TCCIRState *ir, int addr, CType *type, int tok, int obj
   }
   if (!yasc_borrowing_struct(type) && !obj_dealloc)
     lt_member_views(ir, addr, size, type, 0, get_tok_str(tok, NULL), 0);
-  if (obj_dealloc && (type->t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT && ir->lt_nb_slots < 64)
+  if (obj_dealloc && (type->t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT && ir->lt_nb_slots < LT_MAX_SLOTS)
   {
     /* `regex_t owned(regfree) re`: the whole object is one owned item */
     IRLtSlot *s;
@@ -1519,7 +1556,17 @@ void tcc_ir_lt_note_slot(TCCIRState *ir, int addr, CType *type, int tok, int obj
     snprintf(s->name, sizeof s->name, "%s", get_tok_str(tok, NULL));
     return;
   }
-  lt_slot_items(ir, addr, size, addr, type, get_tok_str(tok, NULL), 0, NULL);
+  int nb = ir->lt_nb_slots;
+  if ((obj_dealloc && (type->t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT) ||
+      !lt_slot_items(ir, addr, size, addr, type, get_tok_str(tok, NULL), 0, NULL))
+  {
+    /* none of it, not a part */
+    ir->lt_nb_slots = nb;
+    if (!tcc_state->in_inline_expansion)
+      tcc_warning_c(warn_lifetime)("'%s' owns more than the lifetime check follows (%d items in a function, %d elements "
+                                   "in an array, %d types deep): what it owns is not checked",
+                                   get_tok_str(tok, NULL), LT_MAX_SLOTS, LT_MAX_ELEMS, LT_MAX_DEPTH);
+  }
 }
 
 void tcc_ir_lt_note_field_store(TCCIRState *ir, int from, int to, int entry)
@@ -1745,6 +1792,7 @@ typedef struct LtCtx
   uint8_t *scratch;   /* [(max successors + 1) * nv]: edges in the reporting walk */
   int *move_line;     /* [nv] */
   uint8_t *move_drop; /* [nv] */
+  int binds_drop;     /* the instruction binds an inlined call's `drop` parameter */
   uint8_t *arg_bound; /* [nv]: an inlined parameter's binding was looked at (reporting walk) */
   int32_t *borrow;    /* [nv]: the owned variable a pointer that owns nothing borrows from;
                          -1 none, -2 several (a row below, or not followed) */
@@ -3446,8 +3494,12 @@ static void lt_use(LtCtx *c, int v, int line)
   }
   if (!lt_silent(c, v) && !(c->ctx_dropped && st != LT_MOVED))
   {
-    tcc_warning_c(warn_lifetime)("%i:'%s' %s used after it was %s", line, lt_name(c, v),
-                                 st == LT_MOVED ? "is" : "may be", c->move_drop[v] ? lt_freed(c, v) : "moved");
+    if (c->binds_drop && c->move_drop[v])
+      tcc_warning_c(warn_lifetime)("%i:'%s' %s %s twice", line, lt_name(c, v), st == LT_MOVED ? "is" : "may be",
+                                   lt_freed(c, v));
+    else
+      tcc_warning_c(warn_lifetime)("%i:'%s' %s used after it was %s", line, lt_name(c, v),
+                                   st == LT_MOVED ? "is" : "may be", c->move_drop[v] ? lt_freed(c, v) : "moved");
     lt_note_move(c, v);
   }
   /* reported once: from here on nothing is known about it (a member: not
@@ -4430,6 +4482,7 @@ static void lt_instr(LtCtx *c, int i)
   int said = 0;   /* a null stored here is said (a member's, a global's) */
   int v;
 
+  c->binds_drop = defines && (v = lt_map(c, irop_get_vreg(dest))) >= 0 && v < c->nvars && ir->lt_vars[v].arg_drop;
   c->cur_inl = c->inl ? c->inl[i] : 0;
   /* an initializer's value for a member that is not '?' (a null constant
      is the frontend's: yasc_init_null) */
@@ -5639,7 +5692,7 @@ static void lt_instr(LtCtx *c, int i)
       from = (from & ~LT_UNINIT) | LT_OWN;
     c->cur[copy] = (c->cur[copy] & ~LT_OWNBITS) | LT_MOVED;
     c->move_line[copy] = line;
-    c->move_drop[copy] = 0;
+    c->move_drop[copy] = v < c->nvars && ir->lt_vars[v].arg_drop; /* an inlined drop_it(p) */
     lt_owner_gone(c, copy);
     c->cur[v] = nb | ((from & (LT_OWN | LT_NULL)) ? from & (LT_OWN | LT_NULL) : LT_UNINIT);
     /* an inlined `takes(p)` call whose result may be null: as for a call,
