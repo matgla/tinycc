@@ -1253,6 +1253,8 @@ typedef struct SymLocalFacts
   /* -ffortify (builtin/fortify.c): AttributeDef's attr_cstr_args / attr_access */
   uint32_t fort_cstr;
   unsigned char fort_n;
+  unsigned char fort_own;    /* the program declares it over its header's declaration: not checked as the library's */
+  unsigned char fort_called; /* a call was checked as the library's (chk_implicit_call) */
   unsigned char fort_access[FORTIFY_MAX_ACCESS][3];
   unsigned char objsize_max_valid;
   unsigned char objsize_strlen_valid;

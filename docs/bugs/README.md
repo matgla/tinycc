@@ -20,7 +20,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [Instructions still share an orig_index when the orig_index-keyed side tables are filled (179 in tests/ir_tests at -O2)](orig-index-still-shared-at-codegen.md) (-O1 up, latent)
 
 
-- [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 
 
 

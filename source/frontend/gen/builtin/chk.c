@@ -809,9 +809,13 @@ int chk_implicit_call(Sym *fsym)
   /* a declaration with another asm label names another function */
   if (fsym->asm_label && strcmp(get_tok_str(fsym->asm_label, NULL), name) != 0)
     return 0;
-  /* the program's own sprintf, defined here: not the library's */
+  /* the program's own sprintf, defined here or declared again to be: not the
+     library's */
   if ((fsym->r & VT_SYM) && (es = elfsym(fsym)) && es->st_shndx != SHN_UNDEF)
     return 0;
+  if (sym_facts(fsym)->fort_own)
+    return 0;
+  sym_facts(fsym)->fort_called = 1;
   desc = chk_desc_of(t);
   vpop(); /* the function: chk_call pushes what it calls */
   skip('(');

@@ -377,6 +377,23 @@ static void yasc_c_param_note(Sym *sym, CType *type)
 }
 
 /* Merge some type attributes.  */
+/* A program's sprintf / vsprintf that its C library header declares too
+ * (chk_implicit_call): declared again it is taken for the program's own; calls
+ * already checked as the library's when it is defined are said. */
+static void fortify_own_function(Sym *sym, CType *type)
+{
+  const SymLocalFacts *f = sym_facts_peek(sym);
+  if (f && f->fort_called && !(type->t & VT_EXTERN))
+    tcc_warning("'%s' is defined after calls that -ffortify checked as the C library's: declare it before them",
+                get_tok_str(sym->v, NULL));
+  if (sym->type.ref->f.func_sys_decl && !type->ref->f.func_sys_decl)
+  {
+    const char *name = get_tok_str(sym->v, NULL);
+    if (!strcmp(name, "sprintf") || !strcmp(name, "vsprintf"))
+      sym_facts(sym)->fort_own = 1;
+  }
+}
+
 static void patch_type(Sym *sym, CType *type)
 {
   int old_rewritten_extern_inline = 0;
@@ -386,6 +403,8 @@ static void patch_type(Sym *sym, CType *type)
     old_rewritten_extern_inline = sym->type.ref->f.func_rewritten_extern_inline;
   if ((type->t & VT_BTYPE) == VT_FUNC && type->ref)
     new_rewritten_extern_inline = type->ref->f.func_rewritten_extern_inline;
+  if ((sym->type.t & VT_BTYPE) == VT_FUNC && (type->t & VT_BTYPE) == VT_FUNC && sym->type.ref && type->ref)
+    fortify_own_function(sym, type);
 
   /* IS_ENUM_VAL also matches VT_ASM_FUNC: an asm symbol typed `.type f,
      %function` carries the enum constant's bits.  Such a symbol is not a

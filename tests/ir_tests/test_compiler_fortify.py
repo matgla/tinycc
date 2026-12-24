@@ -399,3 +399,24 @@ def test_syntax_is_yasc_only(tmp_path):
     assert proc.returncode != 0
     proc, _ = _compile(tmp_path, "void f(char d[n], unsigned n);\n")
     assert proc.returncode != 0 and "'n' undeclared" in proc.stderr
+OWN_SPRINTF = """\
+#include <stdio.h>
+{decl}int f(const char *fmt) {{ char buf[4]; int n = sprintf(buf, fmt, 1); return n + buf[0]; }}
+int sprintf(char *d, const char *f, ...) {{ (void)f; d[0] = 'a'; d[1] = 0; return 1; }}
+"""
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_own_sprintf_defined_after_the_call(tmp_path, opt):
+    """a program that declares its own sprintf over <stdio.h>'s: a call before the definition is not the library's"""
+    src = OWN_SPRINTF.format(decl="int sprintf(char *, const char *, ...);\n")
+    assert "__tcc_sprintf_chk" not in _undefined(tmp_path, src, "-ffortify", opt)
+
+
+def test_own_sprintf_not_declared_before_the_call_is_said(tmp_path):
+    c = tmp_path / "t.c"
+    c.write_text(OWN_SPRINTF.format(decl=""))
+    proc = subprocess.run([str(TCC), "-ccompat", "-O0", *INCLUDE_FLAGS, "-ffortify", "-c", str(c), "-o", str(tmp_path / "t.o")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "'sprintf' is defined after calls that -ffortify checked as the C library's" in proc.stderr, proc.stderr
