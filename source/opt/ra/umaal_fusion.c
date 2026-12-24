@@ -15,7 +15,7 @@
 #include "opt_utils.h"
 #include "regalloc.h"
 
-/* See docs/bugs/kernel-wyhash-pair-repacking-spills.md for accumulator widths and stability constraints. */
+/* See docs/plans/perf/kernel-wyhash-pair-repacking-spills.md for accumulator widths and stability constraints. */
 
 /* The instruction defining `op` when `op` is a TEMP with one def and one use,
  * both before `use`; else -1. */

@@ -81,6 +81,9 @@
 
 ## Crashes and timeouts of the compiler
 
+Re-run 2026-12-24 at 586333f6bf: the six crashes and both timeouts are gone (pr59992.c takes 5.7 s at -O2). The table above was
+not re-run; many of its `known` rows name reports that are closed since.
+
 - atomic-invalid-2.c -O2: signal/rc -11
 - cleanup-1.c -O2: signal/rc -11
 - cpp/_Pragma6.c -O2: signal/rc -11

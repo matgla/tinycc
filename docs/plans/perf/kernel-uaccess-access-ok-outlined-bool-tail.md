@@ -58,7 +58,7 @@ kernel-uaccess-access-ok-outlined-bool-tail
 ```sh
 libs/tinycc/bin/armv8m-tcc -O2 -fno-pic -ffunction-sections -fdata-sections -DYASLIBC_REAL_BOOL \
   -mfloat-abi=hard -mfpu=fpv5-sp-d16 -fvisibility=hidden -include apps/zig/zig_c_prelude.h \
-  -I ~/.zvm/master/lib -c libs/tinycc/docs/bugs/repro/kernel-uaccess-access-ok-outlined-bool-tail.c -o r.o
+  -I ~/.zvm/master/lib -c libs/tinycc/docs/plans/perf/repro/kernel-uaccess-access-ok-outlined-bool-tail.c -o r.o
 ```
 
 `dispatch` is now fully inlined. `check` shows item 4. For items 1 to 3, see the kernel object

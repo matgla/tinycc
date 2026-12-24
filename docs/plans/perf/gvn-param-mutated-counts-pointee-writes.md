@@ -1,7 +1,7 @@
 # ssa:gvn counts a pointee write through a PARAM as a write to its own cell
 
 **Status:** open · **Severity:** performance (missed optimisation) · **Found:** 2026-12-04 (while fixing
-[gvn-local-cache-keeps-address-taken-param-over-store](gvn-local-cache-keeps-address-taken-param-over-store.md)) · **Reported by:** qwen4-35b-iq4_xs
+[gvn-local-cache-keeps-address-taken-param-over-store](../../bugs/gvn-local-cache-keeps-address-taken-param-over-store.md)) · **Reported by:** qwen4-35b-iq4_xs
 
 ## Summary
 `gvn_param_scan` (source/opt/ssa/scalar/gvn.c) marks a PARAM as mutated when the `dest_vreg` of any instruction that has a dest is

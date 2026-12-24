@@ -65,7 +65,7 @@ Read `docs/review/README.md` (the eight questions) and `docs/ir_checks.md`.
 
 ## The queue
 
-`docs/bugs/queue_gcc_dg.md` is a table of programs where a check saw a difference and nobody has said why.
+`docs/plans/queue_gcc_dg.md` is a table of programs where a check saw a difference and nobody has said why.
 
 1. Take the first line with state `open` (or the one you were given). Reproduce it: compile that file
    with `TCC_IR_EXEC=200 TCC_IR_VERIFY=1 ./armv8m-tcc -ccompat -w -O2 -c FILE -o /tmp/tinycc-review/x.o` (never /dev/null).

@@ -7,7 +7,7 @@
  *   libs/tinycc/bin/armv8m-tcc -O2 -fno-pic -ffunction-sections -fdata-sections \
  *     -DYASLIBC_REAL_BOOL -mfloat-abi=hard -mfpu=fpv5-sp-d16 -fvisibility=hidden \
  *     -minline-atomics -include apps/zig/zig_c_prelude.h -I ~/.zvm/master/lib \
- *     -c libs/tinycc/docs/bugs/repro/kernel-noreturn-call-cfg-fallthrough.c -o /tmp/a.o
+ *     -c libs/tinycc/docs/plans/perf/repro/kernel-noreturn-call-cfg-fallthrough.c -o /tmp/a.o
  * (Before the partial fix the output was byte-identical to the kernel ELF body
  * at 0x1000f380.) */
 #define ZIG_TARGET_MAX_INT_ALIGNMENT 8

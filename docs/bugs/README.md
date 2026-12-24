@@ -35,14 +35,13 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 Wrong code in correct C unless it says otherwise; see [../ir_checks.md](../ir_checks.md) and
 [../plans/formal_checks.md](../plans/formal_checks.md).
-Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
+Alarms not explained yet: [../plans/queue_gcc_dg.md](../plans/queue_gcc_dg.md).
 
 - [ssa:dead_loop (proven and rotated arm) and useless_function_body delete endless loops](dead-loop-endless-loops-proven-and-rotated-arm.md) (-O1 up)
-- [ssa:gvn counts a pointee write through a PARAM as a write to its own cell](gvn-param-mutated-counts-pointee-writes.md) (missed optimisation)
-- [SIGSEGV of the compiler on six gcc.dg files](crashes-on-gcc-dg.md)
 - [-Wlifetime: a view stored in a local struct's member does not borrow from the owner](borrow-into-local-struct-member.md) (false negative)
 - [-Wlifetime: use after a `drop` call says "freed" at -O0 and "moved" at -O1 and up (static inline callee)](inline-drop-message-differs.md) (message differs by -O)
 - [-Wlifetime: owned members of local structs beyond the 64th in a function are silently not checked](lifetime-owned-member-slots-cap-64.md) (false negative)
+- [-Wlifetime `lt_sobj_prepare`: a use after free through `c ? span_of(b1) : span_of(b2)` is missed](lifetime-lt-sobj-prepare-drops-multi-def-ternary.md) (false negative)
 - [-Wlifetime slot check: a local's address copied to a variable or stored: not followed, and not said](slot-address-to-variable-unfollowed.md) (false negative)
 - [`_Thread_local` / `thread_local` is not implemented](thread-local-not-implemented.md) (rejects correct code)
 - [A 64-bit inline-asm input operand that is a value, not a constant, has only its low word loaded](asm-input-int64-register-value-loses-high-word.md) (-O0 up, inline asm; left open by the fix above)
@@ -57,49 +56,18 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 (2026-12-04: add them); `__bf16` needs `_Float16` first, wide `_BitInt` needs the up-to-64 one first.
 
 - [The 32-bit type macros are `int`, but arm-none-eabi-gcc predefines them as `long int`](int32-type-macros-differ-from-gcc.md) (gcc compatibility, type identity only; found fixing the report above)
-- [`__builtin_*f16`, the imaginary `f16` suffix and `_Complex _Float16` are missing](half-float-builtins-complex.md) (rejects valid C23; found verifying the report above)
+- [`_Complex _Float16`: `+` and `*` give wrong values](half-float-builtins-complex.md) (miscompile, every level)
+- [x86_64: `_Float16` code does not link, the runtime has no binary16 helpers](half-float-hard-abi-convert-helpers.md) (x86_64, every level)
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
 - [asm symbol names cannot contain `$` (`.global $g` is rejected)](asm-symbol-name-dollar-rejected.md) (low)
 - [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
 
-## Open reports — kernel compiler inefficiencies (2026-10-12 battery)
+## Not here: performance
 
-The [battery index](kernel-bottlenecks-2026-10-12.md) holds the method, the
-per-call pairing and the current numbers: after the 2026-10-14 fixes (round 4,
-`merge/lc-2026-10-14-7`) the tcc kernel executes **24,273,837 kernel-only
-instructions versus 20,435,550 for LLVM (1.188×)**, all 15 workload outputs
-matching (round 3 measured 24,100,190 / 1.179×; the same-session base measured
-24,118,198, so the difference is battery noise).
-
-Performance (several partly fixed 2026-10-13; each report lists only what is
-left):
-[access_ok read variant / `_irq_svcall` site](kernel-uaccess-access-ok-outlined-bool-tail.md),
-[mem.eql call boundary](kernel-mem-eql-outlined-generic-equality.md),
-[ROMFS header return copies](kernel-romfs-fileheader-return-copies.md),
-[ROMFS load reader tail](kernel-romfs-load-name-scan-and-reader-tail.md),
-[path iterator `get_file_header` registers / `last`](kernel-componentiterator-marshalling-blocks-inlining.md),
-[u64 known-zero high word](kernel-u64-zero-high-shift.md),
-[validate copy-local round-trip](kernel-validate-reused-copy-local-roundtrip.md)
-(a fix exists on branch `fix/validate-copy-local` but needs a memory cap),
-[noreturn guard LR save](kernel-noreturn-call-cfg-fallthrough.md),
-[template replay](kernel-template-replay-invariant-spill-reload.md),
-[Wyhash pair repacking](kernel-wyhash-pair-repacking-spills.md)
-(extract widths and 8-byte frame growth fixed; residual spill pressure remains).
-
-Performance, tcc against gcc -O2 on yasvi (2026-12-02), by the effect seen in its loops:
-[a `uxtb` after `ldrb` for an inlined `char` parameter](perf-uxtb-after-ldrb-inlined-char-param.md),
-[yasc slice member copies](perf-yasc-slice-member-copies.md),
-[a range test is two compares](perf-range-test-two-compares.md),
-[the bool of an inlined predicate is not threaded](perf-inlined-bool-not-threaded.md),
-[a loop with a call or an inlined search is not rotated](perf-loop-with-call-or-inlined-search-not-rotated.md),
-[field loads are not hoisted](perf-loop-field-loads-not-hoisted.md).
-
-Not a compiler defect, kept as a runtime lever:
-[malloc free-list scan under heap-layout shift](malloc-free-list-scan-heap-base-shift.md)
-(userspace libc; active-pool failed searches cached, measured libc work -22%;
-successful first-fit scans still depend on heap layout).
+Slow but correct code is not a bug report: it goes to [../plans/perf/](../plans/perf/README.md). One is still here because its
+fix is on its way: [field loads are not hoisted](perf-loop-field-loads-not-hoisted.md).
 
 ## Open reports — found while fixing (2026-12-23)
 

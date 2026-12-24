@@ -5,7 +5,7 @@
  *   libs/tinycc/bin/armv8m-tcc -O2 -fno-pic -ffunction-sections -fdata-sections \
  *     -DYASLIBC_REAL_BOOL -mfloat-abi=hard -mfpu=fpv5-sp-d16 -fvisibility=hidden \
  *     -include apps/zig/zig_c_prelude.h -I ~/.zvm/master/lib \
- *     -c libs/tinycc/docs/bugs/repro/kernel-uaccess-access-ok-outlined-bool-tail.c -o /tmp/r.o
+ *     -c libs/tinycc/docs/plans/perf/repro/kernel-uaccess-access-ok-outlined-bool-tail.c -o /tmp/r.o
  *   arm-none-eabi-objdump -d /tmp/r.o
  *
  * Expected (LLVM / gcc): access_ok inlined into dispatch(); its result tested

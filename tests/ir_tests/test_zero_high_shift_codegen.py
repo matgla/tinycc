@@ -1,6 +1,6 @@
 """A 64-bit shift / literal op of a zero-high-word value reads only the low word.
 
-docs/bugs/kernel-u64-zero-high-shift.md: zero_half64 knew the widened key's
+docs/plans/perf/kernel-u64-zero-high-shift.md: zero_half64 knew the widened key's
 high word was zero, but thumb_emit_shift64_mop never asked, so every shift by
 k < 32 materialized `mov hi, #0` and shifted/ORed it in; XOR/OR with a literal
 did the same.  IntegerContext(u16).hash's key expansion cost 18 instructions

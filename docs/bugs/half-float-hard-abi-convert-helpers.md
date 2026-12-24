@@ -1,6 +1,6 @@
-# `_Float16` code does not link with `-mfloat-abi=hard`
+# `_Float16` code does not link on x86_64 (ARM hard-float part fixed)
 
-**Status:** closed (ARM hard-float fixed 2026-12-23: added `fp16.c` to `SOFT_SRCS` in `lib/fp/arm/{rp2350,vfpv4-sp,vfpv5-dp}/Makefile`; verified `-mcpu=cortex-m33 -mfloat-abi=hard -O1` prints `1`; note: x86_64 second way still needs SysV xmm ABI for `_Float16`) · **Severity:** link
+**Status:** open (x86_64: section "Second way", still fails 2026-12-24 at 586333f6bf with `undefined symbol '__gnu_h2f_ieee'`; the ARM hard-float part was fixed 2026-12-23 by adding `fp16.c` to `SOFT_SRCS` in `lib/fp/arm/{rp2350,vfpv4-sp,vfpv5-dp}/Makefile`) · **Severity:** link
 error on FPU targets · **Found:** 2026-12-04 (while verifying the `_Float16` fix) · **Reported by:**
 qwen3.8-flash-next
 

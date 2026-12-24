@@ -38,7 +38,7 @@ about 29, across 2,208 names:
 
 ## Reproducer
 
-`libs/tinycc/docs/bugs/repro/kernel-validate-reused-copy-local-roundtrip.c` is
+`libs/tinycc/docs/plans/perf/repro/kernel-validate-reused-copy-local-roundtrip.c` is
 the data-relocation loop as kernel.c spells it
 (`libs/tinycc/bin/armv8m-tcc -O2 -fno-pic -c ...`); compare with
 `arm-none-eabi-gcc -O2 -mcpu=cortex-m33` (19-instruction loop, hoisted

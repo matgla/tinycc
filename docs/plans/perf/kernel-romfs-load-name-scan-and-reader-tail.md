@@ -13,7 +13,7 @@ kernel-romfs-load-name-scan-and-reader-tail
 
 ## Reproducer
 
-`libs/tinycc/docs/bugs/repro/kernel-romfs-load-name-scan-and-reader-tail.c` (the compile
+`libs/tinycc/docs/plans/perf/repro/kernel-romfs-load-name-scan-and-reader-tail.c` (the compile
 command is in the file header). In situ, the head of the tail of
 `fs_romfs_file_header_FileHeader_load__16417` still reads both values back from the frame:
 

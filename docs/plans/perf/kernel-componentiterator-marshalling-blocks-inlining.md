@@ -51,7 +51,7 @@ mov r0, r1` in `not_root` is no longer in the kernel.  Left:
 
 ## Reproducer
 
-`docs/bugs/repro/kernel-componentiterator-inline-2026-10-12.c` (the original shape;
+`docs/plans/perf/repro/kernel-componentiterator-inline-2026-10-12.c` (the original shape;
 `count_components`/`last_len` are call-free leaves).  The register pressure needs a caller
 as large as `get_file_header`: compile kernel.c (see `kernel-bottlenecks-2026-10-12.md`)
 and read the `ldrd ..., [sp, #236]` block after the `mem_eql` loop in

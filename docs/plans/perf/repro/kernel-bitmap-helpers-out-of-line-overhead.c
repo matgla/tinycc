@@ -6,7 +6,7 @@
  *   libs/tinycc/bin/armv8m-tcc -O2 -fno-pic -ffunction-sections -fdata-sections \
  *     -DYASLIBC_REAL_BOOL -mfloat-abi=hard -mfpu=fpv5-sp-d16 -fvisibility=hidden \
  *     -include apps/zig/zig_c_prelude.h -I ~/.zvm/master/lib \
- *     -c libs/tinycc/docs/bugs/repro/kernel-bitmap-helpers-out-of-line-overhead.c -o nb.o
+ *     -c libs/tinycc/docs/plans/perf/repro/kernel-bitmap-helpers-out-of-line-overhead.c -o nb.o
  */
 #define ZIG_TARGET_MAX_INT_ALIGNMENT 8
 #include "zig.h"

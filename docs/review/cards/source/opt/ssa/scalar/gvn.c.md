@@ -310,7 +310,7 @@ SETIF into `dest = earlier result`; otherwise it records the pair. Returns 1 whe
 
 - hash: a4f6e9be67
 - status: draft
-- report: gvn-param-mutated-counts-pointee-writes.md
+- report: none
 - by: Kimi K3.1 Pro, 2026-12-05
 - kind: fact
 
@@ -338,7 +338,7 @@ SETIF into `dest = earlier result`; otherwise it records the pair. Returns 1 whe
 
 - hash: c2e322590e
 - status: draft
-- report: gvn-param-mutated-counts-pointee-writes.md
+- report: none
 - by: Kimi K3.1 Pro, 2026-12-05
 - kind: fact
 
@@ -492,7 +492,7 @@ SETIF into `dest = earlier result`; otherwise it records the pair. Returns 1 whe
 
 - hash: d823526dbf
 - status: draft
-- report: gvn-param-mutated-counts-pointee-writes.md
+- report: none
 - by: Kimi K3.1 Pro, 2026-12-05
 - kind: fact
 

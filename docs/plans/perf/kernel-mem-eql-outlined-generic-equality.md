@@ -71,7 +71,7 @@ kernel-mem-eql-outlined-generic-equality
 
 ## Reproducer
 
-`libs/tinycc/docs/bugs/repro/kernel-mem-eql-outlined-generic-equality.c` copies
+`libs/tinycc/docs/plans/perf/repro/kernel-mem-eql-outlined-generic-equality.c` copies
 `mem_eql__anon_10761__7304`, `mem_sliceAsBytes__anon_43297__16598`, `mem_eqlBytes__1647` and
 `mem_startsWith__anon_19772__10848` verbatim from kernel.c, with two reduced callers,
 `find_child` (find_locked) and `find_entry` (RomFs walk).
@@ -79,7 +79,7 @@ kernel-mem-eql-outlined-generic-equality
 ```
 libs/tinycc/bin/armv8m-tcc -O2 -fno-pic -ffunction-sections -fdata-sections -DYASLIBC_REAL_BOOL \
   -mfloat-abi=hard -mfpu=fpv5-sp-d16 -fvisibility=hidden -include apps/zig/zig_c_prelude.h \
-  -I ~/.zvm/master/lib -c libs/tinycc/docs/bugs/repro/kernel-mem-eql-outlined-generic-equality.c -o r.o
+  -I ~/.zvm/master/lib -c libs/tinycc/docs/plans/perf/repro/kernel-mem-eql-outlined-generic-equality.c -o r.o
 ```
 
 Both callers still `bl mem_eql`. `clang --target=thumbv8m.main-none-eabi -mcpu=cortex-m33 -O2`
