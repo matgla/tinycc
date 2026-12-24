@@ -588,6 +588,8 @@ DEF(TOK___truncdfhf2, "__truncdfhf2")
 DEF(TOK___extendbfsf2, "__extendbfsf2")
 DEF(TOK___truncsfbf2, "__truncsfbf2")
 DEF(TOK___truncdfbf2, "__truncdfbf2")
+DEF(TOK___floatdibf, "__floatdibf")
+DEF(TOK___floatundibf, "__floatundibf")
 
 #if defined TCC_TARGET_ARM
 #ifdef TCC_ARM_EABI

@@ -130,3 +130,47 @@ unsigned short __truncdfbf2(double d)
     kept++;
   return (unsigned short)(sign | kept);
 }
+
+/* uint64 -> bfloat16 with a single round-to-nearest, ties-to-even. */
+unsigned short __floatundibf(uint64_t u)
+{
+  uint64_t kept, rem, halfway, tmp;
+  int msb, e, shift;
+
+  if (!u)
+    return 0;
+  msb = 0;
+  tmp = u;
+  if (tmp >> 32)
+    msb += 32, tmp >>= 32;
+  if (tmp >> 16)
+    msb += 16, tmp >>= 16;
+  if (tmp >> 8)
+    msb += 8, tmp >>= 8;
+  if (tmp >> 4)
+    msb += 4, tmp >>= 4;
+  if (tmp >> 2)
+    msb += 2, tmp >>= 2;
+  if (tmp >> 1)
+    msb += 1;
+
+  e = msb + 127;
+  if (msb <= 7)
+    return (unsigned short)(((uint32_t)e << 7) | ((u << (7 - msb)) & 0x7Fu));
+
+  shift = msb - 7;
+  kept = u >> shift; /* 0x80..0xff */
+  rem = u & ((1ULL << shift) - 1);
+  halfway = 1ULL << (shift - 1);
+  if (rem > halfway || (rem == halfway && (kept & 1)))
+    kept++;
+  return (unsigned short)(((uint32_t)(e - 1) << 7) + kept);
+}
+
+/* int64 -> bfloat16 with a single round-to-nearest, ties-to-even. */
+unsigned short __floatdibf(int64_t s)
+{
+  if (s >= 0)
+    return __floatundibf((uint64_t)s);
+  return (unsigned short)(0x8000u | __floatundibf((uint64_t)(-(s + 1)) + 1ULL));
+}

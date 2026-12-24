@@ -464,9 +464,10 @@ static void gen_cvt_half_runtime(CType *type)
  * CValue.i, like a half's.
  * ------------------------------------------------------------------------- */
 
-/* A constant as the bf16 image it denotes.  A double (and an integer, which
- * becomes a double first -- a double holds every int32/uint32 exactly, so
- * that is a single rounding, as gcc's is) rounds straight to bf16; a float
+/* A constant as the bf16 image it denotes.  A double (and a 32-bit integer,
+ * which becomes a double first -- a double holds every int32/uint32 exactly, so
+ * that is a single rounding, as gcc's is) rounds straight to bf16; a 64-bit
+ * integer rounds directly so it does not round twice through double; a float
  * rounds on bit 16. */
 static uint16_t bf16_const_bits(const SValue *sv, int sbt)
 {
@@ -478,7 +479,7 @@ static uint16_t bf16_const_bits(const SValue *sv, int sbt)
   if (bt == VT_LDOUBLE)
     return tcc_double_to_bf16_bits((double)sv->c.ld);
   if (bt == VT_LLONG)
-    return tcc_double_to_bf16_bits((sbt & VT_UNSIGNED) ? (double)(uint64_t)sv->c.i : (double)(int64_t)sv->c.i);
+    return (sbt & VT_UNSIGNED) ? tcc_u64_to_bf16_bits((uint64_t)sv->c.i) : tcc_i64_to_bf16_bits((int64_t)sv->c.i);
   if (sbt & VT_UNSIGNED)
     return tcc_double_to_bf16_bits((double)(uint32_t)sv->c.i);
   return tcc_double_to_bf16_bits((double)(int32_t)sv->c.i);
@@ -486,8 +487,9 @@ static uint16_t bf16_const_bits(const SValue *sv, int sbt)
 
 /* A runtime conversion with a bf16 in it, emitted as the helper calls the
  * soft-float runtime has: __extendbfsf2 for bf16 -> float, __truncsfbf2 for
- * float -> bf16, __truncdfbf2 for double (and for an integer, which becomes a
- * double first, as gcc's does). */
+ * float -> bf16, __truncdfbf2 for double (and for a 32-bit integer, which
+ * becomes a double first, as gcc's does), __floatdibf/__floatundibf for
+ * 64-bit integers. */
 static void gen_cvt_bf16_runtime(CType *type)
 {
   int sbt = vtop->type.t & VT_BTYPE;
@@ -499,9 +501,11 @@ static void gen_cvt_bf16_runtime(CType *type)
       gen_builtin_libcall(TOK___truncsfbf2, 1, VT_BF16);
     else if (sbt == VT_DOUBLE || sbt == VT_LDOUBLE)
       gen_builtin_libcall(TOK___truncdfbf2, 1, VT_BF16);
+    else if (sbt == VT_LLONG)
+      gen_builtin_libcall((vtop->type.t & VT_UNSIGNED) ? TOK___floatundibf : TOK___floatdibf, 1, VT_BF16);
     else
     {
-      gen_cast_s(VT_DOUBLE); /* the integer becomes a double, as gcc's does */
+      gen_cast_s(VT_DOUBLE); /* exact for 32-bit integers, so one rounding */
       gen_builtin_libcall(TOK___truncdfbf2, 1, VT_BF16);
     }
     return;

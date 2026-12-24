@@ -106,7 +106,8 @@ ThumbGenCallSite *thumb_get_call_site_for_id(int call_id)
 int thumb_callee_sym_is_aeabi(Sym *sym)
 {
   static const char *const base_pcs[] = {"__gnu_h2f_ieee", "__gnu_f2h_ieee", "__truncdfhf2",
-                                         "__extendbfsf2",  "__truncsfbf2",   "__truncdfbf2"};
+                                         "__extendbfsf2",  "__truncsfbf2",   "__truncdfbf2",
+                                         "__floatdibf",    "__floatundibf"};
   if (!sym)
     return 0;
   const char *name = get_tok_str(sym->v, NULL);
