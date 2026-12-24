@@ -22,8 +22,8 @@
 /* ELF: writing executables, shared objects, raw binaries and objects,
  * including section garbage collection and function-section coalescing. */
 
-#include <sys/stat.h>
 #include "tccelf_priv.h"
+#include <sys/stat.h> /* after tcc.h: it sets _GNU_SOURCE */
 
 /* Create an ELF file on disk.
    This function handle ELF specific layout requirements */
