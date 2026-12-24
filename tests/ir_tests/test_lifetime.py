@@ -1400,3 +1400,42 @@ def test_context_budget_drops_may_findings(tmp_path, opt):
     r_bad = run("bad", "", "", "-Wlifetime")
     assert r_bad.returncode != 0
     assert "'p' is used after it was moved" in r_bad.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_out_param_plain_copy_tracked(tmp_path, opt):
+    """Plain copies of an `out` pointer (`int *q = x;`, `int *q = x + 0;`)
+    keep tracking writes/reads of `*x`, read-only calls do not count as writes,
+    and `&x` escaping warns that the check stopped following `x`."""
+    src = (
+        "#pragma yasc\n"
+        "void sink(int *q);\n"
+        "void inout_sink(inout int *q);\n"
+        "void p_plain(out int *x, int c);\n"
+        "void p_copy(out int *x, int c);\n"
+        "void p_copy_write(out int *x, int c);\n"
+        "void p_copy_plus0(out int *x, int c);\n"
+        "void p_copy_inout(out int *x);\n"
+        "void p_copy_write_ok(out int *x);\n"
+        "int p_copy_read_first(out int *x);\n"
+        "void p_addr(out int *x, int c);\n"
+        "void p_plain(out int *x, int c) { if (c) *x = 1; }\n"
+        "void p_copy(out int *x, int c) { int *q = x; sink(q); if (c) *x = 1; }\n"
+        "void p_copy_write(out int *x, int c) { int *q = x; if (c) *q = 5; }\n"
+        "void p_copy_plus0(out int *x, int c) { int *q = x + 0; if (c) *q = 5; }\n"
+        "void p_copy_inout(out int *x) { int *q = x; inout_sink(q); }\n"
+        "void p_copy_write_ok(out int *x) { int *q = x; *q = 5; }\n"
+        "int p_copy_read_first(out int *x) { int *q = x; return *q; }\n"
+        "void p_addr(out int *x, int c) { int **pp = &x; if (c) **pp = 3; }\n"
+    )
+    p = tmp_path / "out_copy.c"
+    p.write_text(src)
+    r = subprocess.run([str(TCC), "-Wlifetime", "-c", opt, str(p), "-o", str(tmp_path / "out_copy.o")],
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    for fn in ("p_plain", "p_copy", "p_copy_write", "p_copy_plus0"):
+        assert f"'*x' is not written when '{fn}' returns" in r.stderr
+    assert "'*x' is read before it is written" in r.stderr
+    assert "the lifetime check does not follow 'x'" in r.stderr
+    assert "'p_copy_inout'" not in r.stderr
+    assert "'p_copy_write_ok'" not in r.stderr
