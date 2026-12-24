@@ -451,7 +451,7 @@
 
 - hash: b84b0a0fe7
 - status: draft
-- report: armv8m-base-v6m-codegen-refuses-basic-int-ops.md
+- report: docs/plans/thumb1_baseline_target.md
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: reports
 

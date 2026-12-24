@@ -1,6 +1,11 @@
-# Cortex-M23 (armv8-m.base) and armv6-m: `a & b`, `a << b`, `a * b` (-O0) and `a / b`, `a * 3` (every level) stop with "thop_emit: no variant matched"
+# Plan: ARMv8-M Baseline (Cortex-M23) and ARMv6-M code generation
 
-**Status:** open · **Severity:** correctness (rejects valid code) · **Found:** 2026-12-11 (Sonnet review of `thop_feats_from_march`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** not started. **Moved from docs/bugs on 2026-12-24** (user decision: a missing target, not a bug; it was
+`armv8m-base-v6m-codegen-refuses-basic-int-ops`). Found 2026-12-11 in the review of `thop_feats_from_march`.
+
+The Thumb backend generates code for ARMv8-M Mainline only. `-march=armv8-m.base`, `-mcpu=cortex-m23` and
+`-march=armv6-m` are accepted, but almost any function stops with "thop_emit: no variant matched". The sections below
+are the measured state and the first known causes.
 
 ## Summary
 With a t32-less profile (`-march=armv8-m.base`, `-mcpu=cortex-m23`, `-march=armv6-m`, all built by
@@ -49,7 +54,7 @@ Missing condition: on a profile without t32, every IR operation is lowered to T1
 the armv8-m.base profile carries the SDIV/UDIV feature it has.
 
 ## Scope, measured 2026-12-24
-The table below is a small part of it: the whole t32-less target is missing. Of the first 599
+The table above is a small part of it: the whole t32-less target is missing. Of the first 599
 `tests/ir_tests/*.c`, compiled with `-ccompat -mcpu=cortex-m23 -O0` (and `-O1`), 599 stop in `thop_emit`
 (cortex-m33: 2). First failing mnemonic per file at -O0: `str` 178, `add` 161, `ldr` 50, `strd` 39,
 `b.w` 36, `push` 35, `mov` 21, `mvn` 13, `sub` 10, `mul` 7, `ldrd` 7, then `eor`, `and`, `ldrsb`,
@@ -61,14 +66,9 @@ addressing without negative offsets, legalisation of every load/store/ALU immedi
 epilogue without high-register push), not a set of two-operand fallbacks. `.div` in the v8-M Baseline
 profile is only the first step of it.
 
-## Regression lock
-none
-
-## Likely fix
+## Known first steps
 Add `.div = 1` to `THOP_PROFILE_ARMV8M_BASE_CORE` and let the DIV shape (the 32-bit SDIV/UDIV encodings exist in
 v8-M Baseline) require `div` only; call `__aeabi_idiv`/`__aeabi_uidiv` when `div` is absent. In the three-operand
 ALU/MUL wrappers, when T32 is not available and rd is neither source, emit `mov rd, rn` then the two-operand T16 form
 (taking care when rd == rm). Make the mul-by-constant lowering use `lsls` + `adds` without a shifted operand on
 t32-less profiles. Not verified.
-
-**Fix complexity:** L
