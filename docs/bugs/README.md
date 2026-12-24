@@ -34,6 +34,7 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 (2026-12-04: add them); `__bf16` needs `_Float16` first, wide `_BitInt` needs the up-to-64 one first.
 
 - [A `1.0f16` / `1.0bf16` literal has type float, not `_Float16` / `__bf16`](half-literal-has-type-float.md) (every target, every level)
+- [YasOS libc printf: `%e` is not implemented and shifts the arguments; `%.17g` is not exact](device-printf-no-e-conversion-inexact-g.md) (libc on the device)
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
