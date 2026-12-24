@@ -2585,6 +2585,16 @@ def test_field_load_behind_guard_leaves_loop(opt):
         assert [a for a, m, _ in insns if m.startswith("ldrb") and a >= head], body
 
 
+@pytest.mark.parametrize("opt", ["-O1", "-O2"])
+def test_compared_quotient_needs_no_divide(opt):
+    # kernel-validate residual: `(x / d) < 1` is `x < d`, `(x / 3) < 5` is
+    # `x < 15`; a quotient used twice keeps its divide.
+    funcs = _disassemble(_compile("bug_cmp_quotient_fold", (opt,), src_dir=ASM_DIR.parent))
+    for name in ("v_lt_1", "v_eq_0", "rv_gt_0", "names_end", "d3_lt_5", "d12_ge_7", "rd12_le_1"):
+        assert not _count_mnem_regex(funcs[name], r"^(udiv|umull|lsrs?)(\.w)? "), (name, funcs[name])
+    assert _count_mnem_regex(funcs["twice"], r"^udiv"), funcs["twice"]
+
+
 def _frame_reserved(fn):
     return [(m, o) for m, o in fn if re.fullmatch(r"sub(?:\.w|w)?", m) and o.startswith("sp,")]
 

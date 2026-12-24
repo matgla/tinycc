@@ -349,6 +349,148 @@ static int co_try_xor_cancel(IRSSAOptCtx *ctx, int i)
   return 0;
 }
 
+static void co_set_reader_cond(TCCIRState *ir, int r, int tok)
+{
+  IRQuadCompact *q = &ir->compact_instructions[r];
+  if (q->op == TCCIR_OP_SELECT)
+    ir->iroperand_pool[q->operand_base + 3] = irop_make_imm32(-1, tok, IROP_BTYPE_INT32);
+  else
+    tcc_ir_set_src1_imm32(ir, r, tok, IROP_BTYPE_INT32);
+}
+
+/* A 32-bit constant operand: an immediate, or the TEMP holding one (cprop
+ * leaves it there when the CMP's other side is no constant). */
+static int co_const32(IRSSAOptCtx *ctx, IROperand op, uint32_t *out)
+{
+  TCCIRState *ir = ctx->ir;
+  if (op.is_lval || irop_is_64bit(op) || irop_get_btype(op) != IROP_BTYPE_INT32)
+    return 0;
+  if (!irop_is_immediate(op))
+  {
+    int32_t vr = irop_get_vreg(op);
+    if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+      return 0;
+    IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
+    if (!vi || vi->def_count != 1 || vi->def_phi_block >= 0 || vi->def_instr < 0)
+      return 0;
+    IRQuadCompact *dq = &ir->compact_instructions[vi->def_instr];
+    if (dq->op != TCCIR_OP_ASSIGN)
+      return 0;
+    op = tcc_ir_op_get_src1(ir, dq);
+    if (op.is_lval || irop_is_64bit(op) || !irop_is_immediate(op))
+      return 0;
+  }
+  if (irop_is_sym(op))
+    return 0;
+  *out = (uint32_t)irop_get_imm64_ex(ir, op);
+  return 1;
+}
+
+/* `CMP (x / d), #c` compares x itself: the quotient is below m exactly when x
+ * is below m*d.  A variable divisor only for m == 1, where no product is
+ * needed.  `x >> k` is the division by 1 << k. */
+static int co_try_quotient(IRSSAOptCtx *ctx, int i)
+{
+  TCCIRState *ir = ctx->ir;
+  IROperand s1 = tcc_ir_op_get_src1(ir, &ir->compact_instructions[i]);
+  IROperand s2 = tcc_ir_op_get_src2(ir, &ir->compact_instructions[i]);
+  uint32_t c;
+  int swapped = co_const32(ctx, s1, &c);
+  if (!swapped && !co_const32(ctx, s2, &c))
+    return 0;
+  IROperand qop = swapped ? s2 : s1, cop = swapped ? s1 : s2;
+  if (qop.is_lval || irop_is_64bit(qop) || irop_get_btype(qop) != IROP_BTYPE_INT32)
+    return 0;
+  int32_t qvr = irop_get_vreg(qop);
+  if (qvr < 0 || TCCIR_DECODE_VREG_TYPE(qvr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  IRSSAVregInfo *qvi = ssa_opt_vinfo(ctx, qvr);
+  if (!qvi || qvi->def_count != 1 || qvi->def_phi_block >= 0 || qvi->def_instr < 0 || qvi->use_count != 1)
+    return 0;
+  IRQuadCompact *dq = &ir->compact_instructions[qvi->def_instr];
+  if ((dq->op != TCCIR_OP_UDIV && dq->op != TCCIR_OP_SHR) || tcc_ir_barrel_shift_at(ir, dq) ||
+      tcc_ir_shift64_dead_half_at(ir, dq) || tcc_ir_zero_half64_at(ir, dq))
+    return 0;
+  IROperand x = tcc_ir_op_get_src1(ir, dq), d = tcc_ir_op_get_src2(ir, dq);
+  if (x.is_lval || irop_is_64bit(x) || irop_get_btype(x) != IROP_BTYPE_INT32 || irop_is_immediate(x) ||
+      irop_is_sym(x))
+    return 0;
+  int32_t xvr = irop_get_vreg(x), dvr = -1;
+  if (xvr < 0 || !ssa_opt_vreg_is_stable(ctx, xvr))
+    return 0;
+  if (d.is_lval || irop_is_64bit(d) || irop_get_btype(d) != IROP_BTYPE_INT32 || irop_is_sym(d))
+    return 0;
+  uint32_t divisor = 0;
+  if (co_const32(ctx, d, &divisor))
+  {
+    if (dq->op == TCCIR_OP_SHR)
+    {
+      if (divisor < 1 || divisor > 31)
+        return 0;
+      divisor = 1u << divisor;
+    }
+    else if (divisor == 0)
+      return 0;
+  }
+  else
+  {
+    dvr = irop_get_vreg(d);
+    if (dq->op != TCCIR_OP_UDIV || dvr < 0 || !ssa_opt_vreg_is_stable(ctx, dvr))
+      return 0;
+  }
+
+  int r = ssa_opt_flags_sole_reader(ir, i);
+  if (r < 0)
+    return 0;
+  IRQuadCompact *rq = &ir->compact_instructions[r];
+  int tok = rq->op == TCCIR_OP_SELECT ? (int)irop_get_imm64_ex(ir, ir->iroperand_pool[rq->operand_base + 3])
+                                      : (int)tcc_ir_op_src1_imm(ir, rq);
+  if (swapped)
+    tok = tok == TOK_ULT ? TOK_UGT : tok == TOK_UGT ? TOK_ULT : tok == TOK_UGE ? TOK_ULE
+          : tok == TOK_ULE ? TOK_UGE : tok;
+
+  /* the test as `q < m` (ge == 0) or `q >= m` */
+  uint64_t m;
+  int ge;
+  switch (tok)
+  {
+  case TOK_ULT: m = c, ge = 0; break;
+  case TOK_UGE: m = c, ge = 1; break;
+  case TOK_ULE: m = (uint64_t)c + 1, ge = 0; break;
+  case TOK_UGT: m = (uint64_t)c + 1, ge = 1; break;
+  case TOK_EQ: m = c ? 0 : 1, ge = 0; break;
+  case TOK_NE: m = c ? 0 : 1, ge = 1; break;
+  default: return 0;
+  }
+  if (m == 0 || m > UINT32_MAX || (dvr >= 0 && m != 1))
+    return 0;
+  IROperand rhs = d;
+  if (dvr < 0)
+  {
+    uint64_t bound = m * divisor;
+    if (bound > UINT32_MAX)
+      return 0;
+    rhs = irop_make_imm32(-1, (int32_t)(uint32_t)bound, IROP_BTYPE_INT32);
+  }
+  rhs.is_unsigned = 1;
+
+  ssa_opt_remove_use_instr(qvi, i);
+  int32_t cvr = irop_get_vreg(cop);
+  IRSSAVregInfo *cvi = cvr >= 0 ? ssa_opt_vinfo(ctx, cvr) : NULL;
+  if (cvi)
+    ssa_opt_remove_use_instr(cvi, i);
+  tcc_ir_set_src1(ir, i, x);
+  tcc_ir_set_src2(ir, i, rhs);
+  co_set_reader_cond(ir, r, ge ? TOK_UGE : TOK_ULT);
+  IRSSAVregInfo *xvi = ssa_opt_vinfo(ctx, xvr);
+  if (xvi)
+    ssa_opt_add_use_instr(xvi, i);
+  IRSSAVregInfo *dvi = dvr >= 0 ? ssa_opt_vinfo(ctx, dvr) : NULL;
+  if (dvi)
+    ssa_opt_add_use_instr(dvi, i);
+  return 1;
+}
+
 int ssa_opt_cmp_offset_fold(IRSSAOptCtx *ctx)
 {
   TCCIRState *ir = ctx->ir;
@@ -363,7 +505,7 @@ int ssa_opt_cmp_offset_fold(IRSSAOptCtx *ctx)
       continue;
     if (tcc_ir_barrel_shift_at(ir, q) || tcc_ir_shift64_dead_half_at(ir, q) || tcc_ir_zero_half64_at(ir, q))
       continue;
-    if (co_try_xor_cancel(ctx, i))
+    if (co_try_xor_cancel(ctx, i) || co_try_quotient(ctx, i))
     {
       changes++;
       continue;

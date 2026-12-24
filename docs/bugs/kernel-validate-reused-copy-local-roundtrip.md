@@ -14,7 +14,7 @@ LLVM 19, the 5-instruction record round-trip is gone):
 | item | insns/iter | ≈ total |
 |---|---:|---:|
 | dead `span_end` payload `add r8,sl,#4`, plus a layout `b.n` | 2 | 20k |
-| `count > (limit-start)/4` with count 1, emitted as `lsr; cmp #1` and not as `cmp #4`; separate `start>limit` test | 2 | 20k |
+| separate `start>limit` test ahead of the `count > (limit-start)/4` one | 1 | 10k |
 | `and ip,sl,#3; cmp ip,#0`, not `tst`/`ands` | 1 | 10k |
 | `mov r2,fp` before `ubfx` | 1 | 10k |
 | invariant `h->const_rodata_length` reloaded every iteration (gcc hoists it) | 1 | 10k |
@@ -22,7 +22,7 @@ LLVM 19, the 5-instruction record round-trip is gone):
 **`names_end` (+44k vs LLVM).** Per name tcc runs 55 instructions vs LLVM
 about 29, across 2,208 names:
 
-- `span_end(at,1,prefix,end)` keeps the `udiv` and materializes its bool: `ite hi; movhi; movls; b; cbz`, 14 vs 4, about 22k. LLVM folds `1 > x/p` to `p > x`.
+- `span_end(at,1,prefix,end)` materializes its bool: `ite hi; movhi; movls; b; cbz`, about 22k with the `udiv` that is gone now (re-measure).
 - The loop-invariant `lookup != null` test is re-evaluated, and `a6.ptr` is loaded twice, every iteration (LLVM unswitches): about 11k.
 - `a1` is reloaded from `[sp,#28]` with `lr` free.
 - Executed alignment `nop`s on fall-through paths: 4,416.
@@ -48,21 +48,24 @@ the battery above.
 
 ## Root cause
 
-Not traced per item. The `cmp #4` and `span_end` bool items are a missing
-fold of `n > x / c` (unsigned, constant c) into a compare of `x` against
-`n * c` once inlined; the materialized-bool loop conditions are the same
-class in `names_end` and `validate_hash`.
+Not traced per item. The materialized-bool loop conditions are one class in
+`names_end` and `validate_hash`.
+
+Fixed 2026-12-24: `(x / d) <cmp> c` compares `x` itself (`ssa:cmp_offset_fold`,
+`co_try_quotient`), so `count > (limit-start)/4` is `cmp #4` and `1 > x/p` needs
+no `udiv`. The per-item costs above were measured before that.
 
 ## Regression lock
 
 - `tests/ir_tests/bug_ptr_local_fwd_multidef_copy.c` and
   `test_codegen_asm.py::test_ptr_local_fwd_multidef_copy_no_record_roundtrip`
   lock the fixed round-trip (no record slot store in the loops).
-- Nothing covers the residuals.
+- `bug_cmp_quotient_fold.c` and
+  `test_codegen_asm.py::test_compared_quotient_needs_no_divide` lock the quotient fold.
+- Nothing covers the other residuals.
 
 ## Likely fix
 
-Separate small fixes; the largest single lever is the `n > x / c` fold
-(about 42k across `validate` and `names_end`).
+Separate small fixes.
 
 **Fix complexity:** L (estimate by GLM-5.4 from the report and the code it names: A collection of residuals (n > x/c fold, materialised-bool conditions, invariant reload, loop unswitching, executed alignment nops) with no traced cause per item; cause not isolated, several are missing optimisations rather than a local fix.)

@@ -37,6 +37,10 @@ int ssa_opt_fold(struct IRSSAOptCtx *ctx);
  * return or a jump (whose target must not read them either). */
 int ssa_opt_flags_test_zero_only(struct TCCIRState *ir, int c, int unsigned_ok);
 
+/* Index of the one instruction reading the flags the compare at `c` sets, or
+ * -1 when the next one is no reader or a second may exist. */
+int ssa_opt_flags_sole_reader(struct TCCIRState *ir, int c);
+
 /* Swap EQ and NE in every reader of the flags the compare at `c` sets (the
  * readers ssa_opt_flags_test_zero_only accepted). */
 void ssa_opt_flags_invert_zero_test(struct TCCIRState *ir, int c);
