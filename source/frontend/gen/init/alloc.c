@@ -666,11 +666,11 @@ void overaligned_local_lvalue(Sym *s)
 }
 
 /* Declare `v`, an automatic object aligned past what a frame slot gives: its
- * buffer, and an initializer's staging slot (returned in *staging, the address
- * the ordinary initialization then fills).  Out of line: no frame growth on
+ * buffer, and an initializer's staging slot (the address the ordinary
+ * initialization then fills).  Out of line: no frame growth on
  * the recursive parse path. */
 static __attribute__((noinline)) Sym *overaligned_local_declare(int v, CType *type, AttributeDef *ad, int size,
-                                                                int align, int has_init, int *staging)
+                                                                int align, int has_init)
 {
   loc = tcc_ir_frame_alloc(loc, size + align - 1, -FRAME_SLOT_ALIGN);
   Sym *sym = sym_push(v, type, VT_LLOCAL | VT_LVAL, loc);
@@ -679,17 +679,29 @@ static __attribute__((noinline)) Sym *overaligned_local_declare(int v, CType *ty
   while ((1 << (log2 - 1)) < align)
     log2++;
   sym->a.aligned = log2;
+  check_shadow(sym);
+  /* the staging slot is the last allocation: the caller reads it from `loc` */
   if (has_init)
-  {
     loc = tcc_ir_frame_alloc(loc, size, -FRAME_SLOT_ALIGN);
-    *staging = loc;
+  else if (ad->cleanup_func)
+  {
+    Sym *cls = sym_push2(&all_cleanups, SYM_FIELD | ++cur_scope->cl.n, 0, 0);
+    cls->prev_tok = sym;
+    cls->cleanup_func = ad->cleanup_func;
+    cls->next = cur_scope->cl.s;
+    cur_scope->cl.s = cls;
   }
   return sym;
 }
 
-/* The initializer filled the staging slot: copy it into the object. */
+/* The initializer of `s` filled the slot at `staging`: copy it into the object
+ * if `s` is an over-aligned one.  Called for every declaration and testing
+ * itself, so that decl_initializer_alloc keeps no state for it. */
 static __attribute__((noinline)) void overaligned_local_init_copy(Sym *s, int staging, int size)
 {
+  if (!s || (s->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_LLOCAL | VT_LVAL) || (s->type.t & VT_VLA) ||
+      !s->a.aligned || (1 << (s->a.aligned - 1)) <= FRAME_SLOT_ALIGN)
+    return;
   CType type = s->type;
   vset(&type, VT_LOCAL | VT_LVAL, s->c);
   overaligned_local_lvalue(s);
@@ -727,7 +739,6 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
      parsed (registered at the no_alloc label below). */
   Sym *deferred_cleanup = NULL;
   Sym *deferred_cleanup_sym = NULL;
-  Sym *overaligned_sym = NULL; /* its initializer's staging slot is at addr */
   struct scope *deferred_cleanup_scope = NULL;
   int saved_nocode_wanted = nocode_wanted;
 #ifdef CONFIG_TCC_BCHECK
@@ -888,31 +899,16 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     if (v && align > FRAME_SLOT_ALIGN && size > 0 && !(type->t & VT_VLA) && !struct_has_vla_member(type) &&
         !ad->asm_label && !NODATA_WANTED)
     {
-      int staging = 0;
-      sym = overaligned_local_declare(v, type, ad, size, align, has_init, &staging);
-      check_shadow(sym);
+      sym = overaligned_local_declare(v, type, ad, size, align, has_init);
       vreg = sym->vreg;
-      addr = staging;
+      addr = has_init ? loc : 0;
       p.local_offset = addr + size;
-      if (ad->cleanup_func)
+      if (has_init && ad->cleanup_func)
       {
-        if (has_init)
-        {
-          deferred_cleanup = ad->cleanup_func;
-          deferred_cleanup_sym = sym;
-          deferred_cleanup_scope = cur_scope;
-        }
-        else
-        {
-          Sym *cls = sym_push2(&all_cleanups, SYM_FIELD | ++cur_scope->cl.n, 0, 0);
-          cls->prev_tok = sym;
-          cls->cleanup_func = ad->cleanup_func;
-          cls->next = cur_scope->cl.s;
-          cur_scope->cl.s = cls;
-        }
+        deferred_cleanup = ad->cleanup_func;
+        deferred_cleanup_sym = sym;
+        deferred_cleanup_scope = cur_scope;
       }
-      if (has_init)
-        overaligned_sym = sym;
       goto local_done;
     }
 #ifdef CONFIG_TCC_BCHECK
@@ -1506,8 +1502,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       init_self_pop();
     }
     init_ovr_free(&p);
-    if (overaligned_sym)
-      overaligned_local_init_copy(overaligned_sym, addr, size);
+    overaligned_local_init_copy(sym, addr, size);
 
     if (p.const_init_sym)
       sym_facts_peek(p.const_init_sym)->const_init_in_progress = 0;

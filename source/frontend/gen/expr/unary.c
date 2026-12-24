@@ -1361,6 +1361,16 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
    unary()'s on the parser's recursion (tests/selfhost/test_parser_stack_frames.py) */
 int fe_lval_kind, fe_lval_tok;
 
+/* `+x` of a floating operand: no arithmetic (-0.0 stays), but still an
+ * unqualified rvalue.  Out of line: no frame growth on the recursive parse
+ * path. */
+static __attribute__((noinline)) void unary_plus_rvalue(void)
+{
+  if (vtop->r & VT_LVAL)
+    gv(RC_TYPE(vtop->type.t));
+  vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
+}
+
 ST_FUNC HOT void unary(void)
 {
   /* `__extension__ -z`, `__extension__ &a[1]`: the operator is the one after it, handled by the arms below */
@@ -1498,12 +1508,7 @@ ST_FUNC HOT void unary(void)
       gen_op('+');
     }
     else if (!(vtop->type.t & VT_COMPLEX))
-    {
-      /* no arithmetic (-0.0 stays), but still an unqualified rvalue */
-      if (vtop->r & VT_LVAL)
-        gv(RC_TYPE(vtop->type.t));
-      vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
-    }
+      unary_plus_rvalue();
     uv_last = UV_VALUE;
     goto postfix;
   case '&':
