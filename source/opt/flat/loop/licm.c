@@ -652,6 +652,7 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
       dest.is_unsigned = cand[c].src_op.is_unsigned;
       IRQuadCompact ld = {0};
       ld.op = TCCIR_OP_LOAD;
+      ld.orig_index = tcc_ir_fresh_orig_index(ir);
       ld.operand_base = tcc_ir_pool_add(ir, dest);
       tcc_ir_pool_add(ir, cand[c].src_op);
       tcc_ir_pool_add(ir, IROP_NONE);
@@ -2261,6 +2262,8 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
         lq.orig_index = o->orig_index;
         lq.line_num = o->line_num;
       }
+      else
+        lq.orig_index = tcc_ir_fresh_orig_index(ir);
       tcc_ir_insert_instruction_before(ir, insert_at + k, &lq);
       FPH_LOG("loop %d: hoisted field load (root=%d off=%lld form_a=%d) to preheader\n", li, locs[c].root,
               (long long)locs[c].off, locs[c].form_a_idx);

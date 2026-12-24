@@ -144,6 +144,9 @@ static void prev_scope(struct scope *o, int is_expr)
      tables, though.  sym_pop will do that.  */
 
   /* pop locally defined symbols */
+  if (tcc_state && tcc_state->ir && !is_expr && !tcc_state->in_inline_expansion && local_scope > 1 &&
+      (tcc_ir_dp_wanted() || tcc_state->ir->lt_on))
+    tcc_ir_dp_scope_vars(tcc_state->ir, local_stack, o->lstk, o->first_insn, tcc_state->ir->next_instruction_index);
   pop_local_syms(o->lstk, is_expr);
   /* and unbind the names of the nested functions the block defined */
   nested_auto_check(local_scope);
@@ -972,6 +975,7 @@ again:
   {
     new_scope_s(&o);
     d = gind();
+    tcc_ir_un_mark_label(tcc_state->ir);
     const_init_forget_all();
     skip('(');
     objsize_loop_hdr++; /* runs again after the body (builtin/objsize.c) */
@@ -1280,6 +1284,7 @@ again:
     new_scope_s(&o);
     a = b = -1; /* Initialize break/continue chains with -1 sentinel */
     d = gind();
+    tcc_ir_un_mark_label(tcc_state->ir);
     const_init_forget_all();
     if (tok == ';' && fe_check_on(tcc_state->warn_empty_body) &&
         tcc_diag_first(tcc_state, file->line_num, DIAG_KEY_EMPTY_BODY))
@@ -1657,6 +1662,7 @@ again:
     block_after_label:
       block_label_attributes(); /* Accept attributes after labels (e.g. 'unused') */
     label_attributes_done:
+      tcc_ir_un_mark_label(tcc_state->ir);
       if (debug_modes)
         tcc_tcov_reset_ind(tcc_state);
       vla_restore(cur_scope->vla.locorig);

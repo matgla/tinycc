@@ -17,21 +17,15 @@ cannot run, e.g. with a computed goto).
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
 
 - [The device tcc reads the decimal DBL_MAX 3 ulp low (libc strtod is not correctly rounded)](device-strtod-dbl-max-rounds-low.md) (native compiler only, every level)
-- [switch_call_replace gives every replayed store the vreg's value at return, not at the store](switch-ipc-replay-uses-final-vreg-values.md) (-O2 up)
 - [Inline asm %Q0 / %R0 / %H0 (Arm 64-bit operand halves) are refused: invalid operand reference after %](inline-asm-arm-q-r-h-operand-modifiers-rejected.md) (every level (front end))
 - [Instructions still share an orig_index when the orig_index-keyed side tables are filled (179 in tests/ir_tests at -O2)](orig-index-still-shared-at-codegen.md) (-O1 up, latent)
 
 - [x86_64 inline asm rejects the SSE register constraint `x`](inline-asm-x86-x-constraint-rejected.md) (every level)
-- [-Wlifetime: `= undefined` declared at the start of a do-while body is not re-declared on the back edge, a read before any write is not reported; also a declaration at the start of a `switch` case, plain C -Wuninitialized included](ua-decl-not-reapplied-on-loop-back-edge.md) (every level (IR check))
 
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 - [x86_64 asm: "+m"(*p) with p in a clobbered register is refused ("could not be satisfied") when the free registers hold live values](x86-asm-mem-operand-address-reg-refused-when-free-regs-hold-live-values.md) (-O0 (rw4.c); -O1 up with more live values (rw1.c))
 
-- [-Wdangling-pointer: a pointer to a block-scope scalar used after its block is not reported](dangling-block-scope-scalar-not-checked.md) (every level)
-- [-Wdangling-pointer: a block-local address stored in a struct member, array element, global or through &q is not followed](dangling-block-address-stored-in-memory-not-followed.md) (every level)
-- [-Wdangling-pointer: a block-local address that passes through ?: (a temp set in two blocks) is not followed](dangling-block-address-through-ternary-temp-not-followed.md) (every level)
 - [-Wlifetime: an out pointer parameter copied into a local (or &x taken) is silently no longer checked for 'not written'](lifetime-out-param-copy-silences-not-written.md) (every level)
-- [-Wlifetime: &x of an `= undefined` variable given to an inlined callee's in/inout parameter is not reported at -O1 up](yasc-undefined-address-to-inlined-in-param-not-reported.md) (-O1 up)
 
 
 ## Open reports — found by the formal checks (2026-12-02)
@@ -43,14 +37,11 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [ssa:dead_loop (proven and rotated arm) and useless_function_body delete endless loops](dead-loop-endless-loops-proven-and-rotated-arm.md) (-O1 up)
 - [ssa:gvn counts a pointee write through a PARAM as a write to its own cell](gvn-param-mutated-counts-pointee-writes.md) (missed optimisation)
 - [SIGSEGV of the compiler on six gcc.dg files](crashes-on-gcc-dg.md)
-- [A view of a local whose block has ended is accepted](yasc-view-of-ended-block-accepted.md)
 - [-Wlifetime: `*r` of `inout char *?owned *r` is not followed](yasc-owned-target-of-parameter-not-followed.md) (double frees accepted)
 - [-Wlifetime: use after a `drop` call says "freed" at -O0 and "moved" at -O1 and up (static inline callee)](inline-drop-message-differs.md) (message differs by -O)
 - [-Wlifetime: a correct function with correlated conditions gets "may be used after it was moved" once it has ~4100 blocks](lifetime-context-budget-false-positive.md) (false positive)
 - [-Wlifetime: owned members of local structs beyond the 64th in a function are silently not checked](lifetime-owned-member-slots-cap-64.md) (false negative)
 - [-Wlifetime slot check: a local's address copied to a variable or stored: not followed, and not said](slot-address-to-variable-unfollowed.md) (false negative)
-- [-Wlifetime slot check: a local struct moved out by value (return, `*r = b`, by-value argument) is reported as leaking](slot-struct-move-out-leak.md) (false positive)
-- [yasc: a member's non-null fact is lost when the callee that re-checks it is inlined](yasc-null-fact-lost-after-inlined-null-check.md) (false positive)
 - [`-Wnull-dereference` (`tcc_ir_null_deref_check`): `NULL + offset` (`p->b`, `p[1]`) silently disappears](lifetime-null-deref-folded-offset-missed-opt.md) (diagnostics, -O1 up)
 - [`tcc_load_alacarte` extracts static archive members for weak undefined (`STB_WEAK`) symbols](tcc-load-alacarte-pulls-weak-undefs.md) (linker, every level)
 

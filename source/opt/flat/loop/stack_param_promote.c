@@ -116,6 +116,7 @@ static IRQuadCompact create_assign_instr(TCCIRState *ir, int32_t dest_vreg, IROp
 {
   IRQuadCompact q = {0};
   q.op = TCCIR_OP_ASSIGN;
+  q.orig_index = tcc_ir_fresh_orig_index(ir);
 
   /* ASSIGN has dest (slot 0) and src1 (slot 1) */
   /* Allocate operand pool space for both operands */

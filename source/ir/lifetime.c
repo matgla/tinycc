@@ -1195,6 +1195,35 @@ void tcc_ir_lt_suppress_leak(TCCIRState *ir, int32_t vreg)
     }
 }
 
+/* True if struct/array type t contains any checked owned pointer/handle member. */
+static int lt_type_has_owned_rec(const CType *t, int depth)
+{
+  if (!t || depth > 8)
+    return 0;
+  int bt = t->t & (VT_BTYPE | VT_ARRAY);
+  if (bt == (VT_ARRAY | VT_PTR))
+    return t->ref ? lt_type_has_owned_rec(&t->ref->type, depth + 1) : 0;
+  if (bt != VT_STRUCT || !t->ref)
+    return 0;
+  for (Sym *f = sym_first(t->ref); f; f = f->next)
+  {
+    if ((f->type.t & VT_BITFIELD) || (f->v & ~SYM_FIELD) >= SYM_FIRST_ANOM)
+      continue;
+    int fq = type_yasc(&f->type), fh = type_is_handle(&f->type);
+    if ((fq & YASC_OWNED) && !(fq & YASC_UNCHECKED) &&
+        ((f->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR || fh))
+      return 1;
+    if (lt_type_has_owned_rec(&f->type, depth + 1))
+      return 1;
+  }
+  return 0;
+}
+
+int tcc_ir_lt_type_has_owned(const CType *t)
+{
+  return lt_type_has_owned_rec(t, 0);
+}
+
 void tcc_ir_lt_note_owned_store(TCCIRState *ir, int from, int to)
 {
   if (to <= from)
@@ -1665,6 +1694,9 @@ static void un_free_records(TCCIRState *ir)
   tcc_free(ir->dp_fnames);
   ir->dp_fnames = NULL;
   ir->dp_nb_fnames = 0;
+  tcc_free(ir->dp_vscopes);
+  ir->dp_vscopes = NULL;
+  ir->dp_nb_vscopes = 0;
   tcc_free(ir->dp_alloca_slots);
   ir->dp_alloca_slots = NULL;
   ir->dp_nb_alloca_slots = 0;
@@ -6148,6 +6180,9 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
       uint8_t *st = &out[s * c->nv + zv];
       uint8_t own = *st & LT_OWNBITS;
       uint8_t w = *st & LT_WBITS;
+      if (!lt_handle(c, zv) && lt_maybe(c, zv) &&
+          (*st & LT_NULLBITS) == (taken == zero_taken ? LT_N_SET : LT_N_NULL))
+        c->efeas[s] = 0;
       if (taken == zero_taken)
       {
         /* (a member not followed yet: null, it owns nothing either) */
@@ -6203,6 +6238,8 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
               *st = (*st & ~LT_MOVED) | LT_NULL;
             continue;
           }
+          if ((*st & LT_NULLBITS) == (taken == zero_taken ? LT_N_SET : LT_N_NULL))
+            c->efeas[s] = 0;
           *st = (*st & ~LT_NULLBITS) | (taken == zero_taken ? LT_N_NULL : LT_N_SET);
         }
     }
@@ -7824,6 +7861,7 @@ void tcc_ir_un_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   e->idx = ir->next_instruction_index;
   e->var = ir->un_nb_vars++;
   e->line = v->line;
+  e->after_label = (ir->un_label_idx_plus1 == ir->next_instruction_index + 1);
 }
 
 /* yasc: an array, struct or union declared `= undefined` (no value): the
@@ -7841,6 +7879,7 @@ void tcc_ir_un_add_agg(TCCIRState *ir, int off, int size, Sym *sym)
   a->line = file ? file->line_num : 0;
   a->idx = ir->next_instruction_index;
   a->silent = tcc_state->in_inline_expansion != 0;
+  a->after_label = (ir->un_label_idx_plus1 == ir->next_instruction_index + 1);
 }
 
 typedef struct UnCtx
@@ -7988,6 +8027,26 @@ static int un_out_bind(UnCtx *c, IRQuadCompact *q, IROperand dest)
   return un_bind_kind(c, q, dest, 0);
 }
 
+/* ASSIGN / STORE q binds its src1 to an inlined callee's yasc parameter that
+   may read it: returns 2 (like un_param_kind) with *callee and *argno set,
+   else 0. */
+static int un_inparam_kind(TCCIRState *ir, IRQuadCompact *q, IROperand dest, int *callee, int *argno)
+{
+  int32_t dv;
+  if ((q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_STORE) || !ir->un_nb_inparam || irop_is_none(dest) ||
+      !irop_dest_defines_vreg(dest) || (dv = irop_get_vreg(dest)) < 0 ||
+      TCCIR_DECODE_VREG_TYPE(dv) != TCCIR_VREG_TYPE_VAR)
+    return 0;
+  for (int p = 0; p < ir->un_nb_inparam; p++)
+    if (ir->un_inparam[3 * p] == dv && ir->un_inparam[3 * p + 2] > 0)
+    {
+      *callee = ir->un_inparam[3 * p + 1];
+      *argno = ir->un_inparam[3 * p + 2];
+      return 2;
+    }
+  return 0;
+}
+
 /* the yasc variable (any chunk) whose address OP is, directly (&v, or LEA's
    src1 when LEA is set) or through a temp that holds it; -1 none */
 static int un_addr_var(UnCtx *c, IRQuadCompact *q, IROperand op, int lea)
@@ -8055,7 +8114,8 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
      going to a yasc parameter */
   if ((q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ASSIGN) && !irop_is_none(dest) && irop_dest_defines_vreg(dest) &&
       irop_get_vreg(dest) >= 0 && TCCIR_DECODE_VREG_TYPE(irop_get_vreg(dest)) == TCCIR_VREG_TYPE_VAR &&
-      !un_out_bind(c, q, dest) && !un_bind_kind(c, q, dest, 1) && (v = un_addr_var(c, q, src1, q->op == TCCIR_OP_LEA)) >= 0)
+      !un_out_bind(c, q, dest) && !un_bind_kind(c, q, dest, 1) &&
+      un_inparam_kind(c->ir, q, dest, &callee, &argno) != 2 && (v = un_addr_var(c, q, src1, q->op == TCCIR_OP_LEA)) >= 0)
   {
     if ((bit = un_var_bit(c, v)))
     {
@@ -8089,7 +8149,9 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
     return 1;
   }
   /* &v to a parameter that may read it: an `= undefined` v needs a value by now */
-  if (un_param_kind(c->ir, c->calls, q, &callee, &argno) == 2 && (v = un_addr_var(c, q, src1, 0)) >= 0)
+  if ((un_param_kind(c->ir, c->calls, q, &callee, &argno) == 2 ||
+       un_inparam_kind(c->ir, q, dest, &callee, &argno) == 2) &&
+      (v = un_addr_var(c, q, src1, 0)) >= 0)
   {
     if ((bit = un_var_bit(c, v)))
     {
@@ -8129,13 +8191,15 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
 }
 
 /* declarations before instruction i: those variables are uninitialised
-   (again, for one declared in a loop body) */
-static void un_declare(UnCtx *c, int i, uint32_t *u, uint32_t *s)
+   (again, for one declared in a loop body).  When after_only is set (a
+   backward or self edge), apply only declarations written after the target
+   block's label so a variable declared before a loop header keeps its writes. */
+static void un_declare(UnCtx *c, int i, int after_only, uint32_t *u, uint32_t *s)
 {
   for (int k = c->ev_first[i]; k < c->ev_first[i + 1]; k++)
   {
     int ev = c->ir->un_events[k].var;
-    if (ev >= c->base && ev < c->base + 32)
+    if (ev >= c->base && ev < c->base + 32 && (!after_only || c->ir->un_events[k].after_label))
     {
       *u |= 1u << (ev - c->base);
       *s &= ~(1u << (ev - c->base));
@@ -8159,7 +8223,7 @@ static void un_block(UnCtx *c, int b)
     int v;
     uint32_t bit;
     if (i > bb->start_idx)
-      un_declare(c, i, &c->u, &c->s);
+      un_declare(c, i, 0, &c->u, &c->s);
     if (un_addr_insn(c, q, dest, cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none()))
       continue;
     if (cfg->has_src1)
@@ -8193,7 +8257,7 @@ static void un_note_outparams(TCCIRState *ir)
     int pos;
     if (lv->arg_index < 0 || TCCIR_DECODE_VREG_TYPE(lv->vreg) != TCCIR_VREG_TYPE_VAR)
       continue;
-    if (ir->un_nb_aggs && lv->arg_report)
+    if (lv->arg_report)
     {
       ir->un_inparam = lt_grow(ir->un_inparam, ir->un_nb_inparam, 3 * sizeof(int32_t));
       ir->un_inparam[3 * ir->un_nb_inparam] = lv->vreg;
@@ -8324,7 +8388,9 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
                              (k == nops - 1 && q->op == TCCIR_OP_STORE && !irop_is_none(d) && !irop_dest_defines_vreg(d) &&
                               ops[k].is_lval)
                          ? 1
-                     : k == 0 && cfg->has_src1 && !ops[k].is_lval && un_param_kind(ir, calls, q, &callee, &argno) == 2
+                     : k == 0 && cfg->has_src1 && !ops[k].is_lval &&
+                             (un_param_kind(ir, calls, q, &callee, &argno) == 2 ||
+                              un_inparam_kind(ir, q, d, &callee, &argno) == 2)
                          ? 4
                      : k == 0 && cfg->has_src1 && !ops[k].is_lval &&
                              (un_param_kind(ir, calls, q, &callee, &argno) == 3 || un_bind_kind(&c, q, d, 1))
@@ -8361,7 +8427,7 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
     memset(in_s, 0, nb * sizeof(uint32_t));
     memset(reached, 0, nb);
     reached[0] = 1;
-    un_declare(&c, c.cfg->blocks[0].start_idx, &in_u[0], &in_s[0]);
+    un_declare(&c, c.cfg->blocks[0].start_idx, 0, &in_u[0], &in_s[0]);
     c.report = 0;
     for (int changed = 1; changed;)
     {
@@ -8379,9 +8445,9 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
         {
           int t = bb->succs[k];
           uint32_t eu = c.u, es = c.s;
-          /* a forward edge passes the declarations at the target's start */
-          if (c.cfg->blocks[t].start_idx > bb->start_idx)
-            un_declare(&c, c.cfg->blocks[t].start_idx, &eu, &es);
+          /* a forward edge passes all declarations at the target's start; a
+             backward/self edge passes only those written after its label */
+          un_declare(&c, c.cfg->blocks[t].start_idx, c.cfg->blocks[t].start_idx <= bb->start_idx, &eu, &es);
           uint32_t nu = in_u[t] | eu, ns = in_s[t] | es;
           if (nu != in_u[t] || ns != in_s[t] || !reached[t])
             in_u[t] = nu, in_s[t] = ns, reached[t] = 1, changed = 1;
@@ -8505,11 +8571,13 @@ static void ua_read(UnAggCtx *c, int a, int line)
   ua_set(c, a);
 }
 
-/* the declarations before instruction i: those objects have no value (again) */
-static void ua_declare(UnAggCtx *c, int i, uint32_t *u, uint32_t *s)
+/* the declarations before instruction i: those objects have no value (again).
+   When after_only is set (a backward or self edge), apply only declarations
+   written after the target block's label. */
+static void ua_declare(UnAggCtx *c, int i, int after_only, uint32_t *u, uint32_t *s)
 {
   for (int a = c->base; a < c->base + c->n; a++)
-    if (c->ir->un_aggs[a].idx == i && c->ir->un_aggs[a].size > 0)
+    if (c->ir->un_aggs[a].idx == i && c->ir->un_aggs[a].size > 0 && (!after_only || c->ir->un_aggs[a].after_label))
     {
       *u |= 1u << (a - c->base);
       *s &= ~(1u << (a - c->base));
@@ -8542,7 +8610,7 @@ static void ua_block(UnAggCtx *c, const IRCFG *cfg, int b)
     src[0] = rc->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
     src[1] = rc->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none();
     if (i > bb->start_idx)
-      ua_declare(c, i, &c->u, &c->s);
+      ua_declare(c, i, 0, &c->u, &c->s);
     /* its address as an argument: `out` writes it, a parameter that may read
        it needs a value, anything else stops following it */
     if (q->op == TCCIR_OP_FUNCPARAMVAL && (a = ua_addr(c, q, src[0])) >= 0)
@@ -8661,7 +8729,7 @@ static void un_agg_check(TCCIRState *ir, const LtCalls *calls)
       memset(in_s, 0, nb * sizeof(uint32_t));
       memset(reached, 0, nb);
       reached[0] = 1;
-      ua_declare(&c, cfg->blocks[0].start_idx, &in_u[0], &in_s[0]);
+      ua_declare(&c, cfg->blocks[0].start_idx, 0, &in_u[0], &in_s[0]);
       c.report = 0;
       for (int changed = 1; changed;)
       {
@@ -8679,9 +8747,9 @@ static void un_agg_check(TCCIRState *ir, const LtCalls *calls)
           {
             int t = bb->succs[k];
             uint32_t eu = c.u, es = c.s;
-            /* a forward edge passes the declarations at the target's start */
-            if (cfg->blocks[t].start_idx > bb->start_idx)
-              ua_declare(&c, cfg->blocks[t].start_idx, &eu, &es);
+            /* a forward edge passes all declarations at the target's start; a
+               backward/self edge passes only those written after its label */
+            ua_declare(&c, cfg->blocks[t].start_idx, cfg->blocks[t].start_idx <= bb->start_idx, &eu, &es);
             uint32_t nu = in_u[t] | eu, ns = in_s[t] | es;
             if (nu != in_u[t] || ns != in_s[t] || !reached[t])
               in_u[t] = nu, in_s[t] = ns, reached[t] = 1, changed = 1;
@@ -8814,6 +8882,25 @@ void tcc_ir_dp_add_frame_name(TCCIRState *ir, Sym *sym)
   ir->dp_nb_fnames++;
 }
 
+void tcc_ir_dp_scope_vars(TCCIRState *ir, Sym *top, Sym *bottom, int start, int end)
+{
+  if (!ir || start < 0 || end <= start || end >= (1 << 26))
+    return;
+  for (Sym *s = top; s && s != bottom; s = s->prev)
+  {
+    if (s->vreg < 0 || TCCIR_DECODE_VREG_TYPE(s->vreg) != TCCIR_VREG_TYPE_VAR)
+      continue;
+    if ((s->v & SYM_FIELD) || (s->v & ~SYM_STRUCT) >= SYM_FIRST_ANOM || ir->dp_nb_vscopes >= 1024)
+      continue;
+    ir->dp_vscopes = lt_grow(ir->dp_vscopes, 4 * ir->dp_nb_vscopes, sizeof(int32_t));
+    ir->dp_vscopes[4 * ir->dp_nb_vscopes] = s->vreg;
+    ir->dp_vscopes[4 * ir->dp_nb_vscopes + 1] = s->v;
+    ir->dp_vscopes[4 * ir->dp_nb_vscopes + 2] = start;
+    ir->dp_vscopes[4 * ir->dp_nb_vscopes + 3] = end;
+    ir->dp_nb_vscopes++;
+  }
+}
+
 void tcc_ir_dp_add_alloca_slot(TCCIRState *ir, int32_t off)
 {
   ir->dp_alloca_slots = lt_grow(ir->dp_alloca_slots, ir->dp_nb_alloca_slots, sizeof(int32_t));
@@ -8857,6 +8944,7 @@ enum
   DPL_GLOBAL,
   DPL_PARAM,
   DPL_SLOT,
+  DPL_VAR,
 };
 #define DP_ANY_OFF INT32_MIN /* `garr[i]`: somewhere in the object */
 
@@ -9664,11 +9752,20 @@ typedef struct BsCtx
   TCCIRState *ir;
   IRCFG *cfg;
   const LtCalls *calls;
-  int32_t lo, hi;  /* the object's frame bytes */
-  int start, end;  /* its block's instructions */
+  int32_t lo, hi;      /* the object's frame bytes */
+  int32_t target_vreg; /* >= 0 when checking a block-scope scalar VAR */
+  int start, end;      /* its block's instructions */
   int oname;       /* its name */
   int32_t *vars;   /* the variables followed: their vregs */
   int nv, base, report;
+  DpLoc *locs;     /* followed memory cells (globals, *param, frame slots): items nv..nv+nlocs-1 */
+  int nlocs;
+  DpLoc *taddr;    /* single-def temp -> the memory it points at (incl. DPL_VAR) */
+  int32_t *varp;   /* VAR position -> 1 + DPL_VAR vreg it uniquely points at, -1 mixed */
+  int32_t *vparam; /* VAR position -> 1 + param pos it copies, -1 mixed */
+  int nvparam;
+  uint8_t *pdef;   /* PARAM position -> assigned somewhere */
+  int npdef;
   uint32_t live, dead;
   uint8_t *tflag;  /* temp position -> BS_*; tvar: the variable it was read from + 1 */
   int32_t *tvar;
@@ -9676,7 +9773,7 @@ typedef struct BsCtx
   uint32_t gen;
   int ntemps;
   uint8_t *callv;  /* call id -> BS_* of an argument its result borrows from */
-  uint8_t *said;   /* variable -> reported */
+  uint8_t *said;   /* item -> reported */
 } BsCtx;
 
 static int bs_in(const BsCtx *c, int i)
@@ -9701,6 +9798,14 @@ static int bs_vreg(BsCtx *c, int32_t vreg, int *var)
     return 0;
   if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_TEMP)
   {
+    v = bs_var(c, vreg);
+    if (v >= 0)
+    {
+      if (v < c->base || v >= c->base + 32)
+        return 0;
+      *var = v;
+      return (c->dead >> (v - c->base)) & 1 ? BS_DEAD : (c->live >> (v - c->base)) & 1 ? BS_LIVE : 0;
+    }
     int pos = TCCIR_DECODE_VREG_POSITION(vreg);
     if (pos >= c->ntemps || c->tgen[pos] != c->gen)
       return 0;
@@ -9713,16 +9818,261 @@ static int bs_vreg(BsCtx *c, int32_t vreg, int *var)
   return (c->dead >> (v - c->base)) & 1 ? BS_DEAD : (c->live >> (v - c->base)) & 1 ? BS_LIVE : 0;
 }
 
+static DpLoc bs_addr_of(const BsCtx *c, const IRQuadCompact *q, IROperand src1, IROperand src2)
+{
+  DpLoc t = {0};
+  int32_t vreg;
+  if (irop_is_none(src1))
+    return t;
+  if (q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD)
+  {
+    vreg = irop_get_vreg(src1);
+    if ((lt_is_addr(src1) || lt_lea_of_local(q, src1)) && vreg < 0)
+    {
+      t.kind = DPL_SLOT;
+      t.base = irop_get_stack_offset(src1);
+      return t;
+    }
+    if ((lt_is_addr(src1) || lt_lea_of_local(q, src1)) && vreg >= 0 &&
+        TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR)
+    {
+      t.kind = DPL_VAR;
+      t.base = vreg;
+      return t;
+    }
+    if (irop_get_tag(src1) == IROP_TAG_SYMREF && !src1.is_lval)
+    {
+      IRPoolSymref *ref = irop_get_symref_ex(c->ir, src1);
+      if ((t.sym = irop_get_sym_ex(c->ir, src1)))
+      {
+        t.kind = DPL_GLOBAL;
+        t.off = ref ? ref->addend : 0;
+      }
+      return t;
+    }
+  }
+  if ((vreg = irop_get_vreg(src1)) < 0)
+  {
+    if (q->op == TCCIR_OP_ADD && irop_get_tag(src1) == IROP_TAG_SYMREF && !src1.is_lval &&
+        (t.sym = irop_get_sym_ex(c->ir, src1)))
+    {
+      t.kind = DPL_GLOBAL;
+      t.off = irop_is_immediate(src2) && !src2.is_lval ? (int32_t)irop_get_imm64_ex(c->ir, src2) : DP_ANY_OFF;
+    }
+    return t;
+  }
+  if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_TEMP && irop_is_vreg_value(src1))
+  {
+    int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+    if (pos < c->ntemps)
+      t = c->taddr[pos];
+  }
+  else if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_PARAM && irop_is_vreg_value(src1))
+  {
+    t.kind = DPL_PARAM;
+    t.base = TCCIR_DECODE_VREG_POSITION(vreg);
+  }
+  else if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR && irop_is_vreg_value(src1))
+  {
+    int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+    if (pos < c->nvparam && c->varp[pos] > 0)
+    {
+      t.kind = DPL_VAR;
+      t.base = c->varp[pos] - 1;
+    }
+    else if (pos < c->nvparam && c->vparam[pos] > 0)
+    {
+      t.kind = DPL_PARAM;
+      t.base = c->vparam[pos] - 1;
+    }
+  }
+  if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
+  {
+    if (t.kind == DPL_NONE || t.off == DP_ANY_OFF || t.kind == DPL_VAR)
+    {
+      if (t.kind == DPL_VAR)
+        t.kind = DPL_NONE;
+      return t;
+    }
+    if (!irop_is_immediate(src2) || src2.is_lval)
+      t.off = DP_ANY_OFF;
+    else
+    {
+      const int32_t k = (int32_t)irop_get_imm64_ex(c->ir, src2);
+      const int32_t d = q->op == TCCIR_OP_ADD ? k : -k;
+      if (t.kind == DPL_SLOT)
+        t.base += d;
+      else
+        t.off += d;
+    }
+    if (t.kind == DPL_SLOT && t.off == DP_ANY_OFF)
+      t.kind = DPL_NONE;
+  }
+  else if (q->op != TCCIR_OP_LEA && q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_LOAD)
+    t.kind = DPL_NONE;
+  return t;
+}
+
+static DpLoc bs_target(const BsCtx *c, IROperand op)
+{
+  DpLoc t = {0};
+  int32_t vreg;
+  if (irop_is_none(op) || !op.is_lval)
+    return t;
+  if (irop_get_tag(op) == IROP_TAG_SYMREF)
+  {
+    IRPoolSymref *ref = irop_get_symref_ex(c->ir, op);
+    if ((t.sym = irop_get_sym_ex(c->ir, op)))
+    {
+      t.kind = DPL_GLOBAL;
+      t.off = ref ? ref->addend : 0;
+    }
+  }
+  else if (lt_frame_mem(op) && !irop_is_llocal(op))
+  {
+    t.kind = DPL_SLOT;
+    t.base = irop_get_stack_offset(op);
+  }
+  else if (irop_get_tag(op) == IROP_TAG_VREG && (vreg = irop_get_vreg(op)) >= 0)
+  {
+    if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_PARAM)
+    {
+      t.kind = DPL_PARAM;
+      t.base = TCCIR_DECODE_VREG_POSITION(vreg);
+    }
+    else if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_TEMP)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+      if (pos < c->ntemps)
+        t = c->taddr[pos];
+    }
+    else if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+      if (pos < c->nvparam && c->varp[pos] > 0)
+      {
+        t.kind = DPL_VAR;
+        t.base = c->varp[pos] - 1;
+      }
+    }
+  }
+  if (t.kind == DPL_PARAM && (t.off == DP_ANY_OFF || (t.base < c->npdef && c->pdef[t.base])))
+    t.kind = DPL_NONE;
+  return t;
+}
+
+static int bs_loc(BsCtx *c, IROperand op, int add)
+{
+  const DpLoc t = bs_target(c, op);
+  if (t.kind == DPL_NONE)
+    return -1;
+  if (t.kind == DPL_VAR)
+    return bs_var(c, t.base);
+  for (int i = 0; i < c->nlocs; i++)
+    if (c->locs[i].kind == t.kind && c->locs[i].sym == t.sym && c->locs[i].base == t.base && c->locs[i].off == t.off)
+      return c->nv + i;
+  if (!add)
+    return -1;
+  c->locs = lt_grow(c->locs, c->nlocs, sizeof(DpLoc));
+  c->locs[c->nlocs] = t;
+  return c->nv + c->nlocs++;
+}
+
+static void bs_prepare_mem(BsCtx *c)
+{
+  TCCIRState *ir = c->ir;
+  const int n = ir->next_instruction_index;
+  uint8_t *ndef = tcc_mallocz(c->ntemps + 1);
+  c->taddr = tcc_mallocz((c->ntemps + 1) * sizeof(DpLoc));
+  c->nvparam = ir->next_local_variable;
+  c->varp = tcc_mallocz((c->nvparam + 1) * sizeof(int32_t));
+  c->vparam = tcc_mallocz((c->nvparam + 1) * sizeof(int32_t));
+  c->npdef = ir->next_parameter;
+  c->pdef = tcc_mallocz(c->npdef + 1);
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *rc = &irop_config[q->op];
+    IROperand dest = rc->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+    if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
+      continue;
+    int32_t dv = irop_get_vreg(dest);
+    if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(dv);
+      if (pos < c->ntemps && ndef[pos] < 2)
+        ndef[pos]++;
+    }
+    else if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_PARAM)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(dv);
+      if (pos < c->npdef)
+        c->pdef[pos] = 1;
+    }
+  }
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *rc = &irop_config[q->op];
+    IROperand dest = rc->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+    IROperand src1 = rc->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
+    IROperand src2 = rc->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none();
+    int32_t sv = irop_get_vreg(src1);
+    if (sv >= 0 && TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_VAR && (lt_is_addr(src1) || q->op == TCCIR_OP_LEA))
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(sv);
+      if (pos < c->nvparam)
+        c->vparam[pos] = -1;
+    }
+    if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
+      continue;
+    int32_t dv = irop_get_vreg(dest);
+    if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(dv);
+      if (pos < c->ntemps && ndef[pos] == 1)
+        c->taddr[pos] = bs_addr_of(c, q, src1, src2);
+    }
+    else if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_VAR)
+    {
+      int pos = TCCIR_DECODE_VREG_POSITION(dv);
+      if (pos < c->nvparam)
+      {
+        const DpLoc t = q->op == TCCIR_OP_FUNCCALLVAL ? (DpLoc){0} : bs_addr_of(c, q, src1, src2);
+        const int pfrom = t.kind == DPL_PARAM ? t.base + 1 : -1;
+        c->vparam[pos] = !c->vparam[pos] || c->vparam[pos] == pfrom ? pfrom : -1;
+        const int vfrom = t.kind == DPL_VAR ? t.base + 1 : -1;
+        c->varp[pos] = !c->varp[pos] || c->varp[pos] == vfrom ? vfrom : -1;
+      }
+    }
+  }
+  tcc_free(ndef);
+}
+
 /* an operand's value (not memory it names) */
 static int bs_value(BsCtx *c, const IRQuadCompact *q, IROperand op, int first, int *var)
 {
   *var = -1;
   if (irop_is_none(op))
     return 0;
-  if (lt_is_addr(op) || (first && lt_lea_of_local(q, op)))
+  if (c->target_vreg >= 0)
+  {
+    if ((lt_is_addr(op) || (first && lt_lea_of_local(q, op))) && irop_get_vreg(op) == c->target_vreg)
+      return BS_LIVE;
+  }
+  else if (lt_is_addr(op) || (first && lt_lea_of_local(q, op)))
   {
     int32_t off = irop_get_stack_offset(op);
     return off >= c->lo && off < c->hi ? BS_LIVE : 0;
+  }
+  if (op.is_lval)
+  {
+    int l = bs_loc(c, op, 0);
+    if (l >= c->base && l < c->base + 32)
+    {
+      *var = l;
+      return (c->dead >> (l - c->base)) & 1 ? BS_DEAD : (c->live >> (l - c->base)) & 1 ? BS_LIVE : 0;
+    }
   }
   if (!irop_is_vreg_value(op))
     return 0;
@@ -9732,22 +10082,45 @@ static int bs_value(BsCtx *c, const IRQuadCompact *q, IROperand op, int first, i
 static void bs_report(BsCtx *c, int var, int line)
 {
   const char *o = get_tok_str(c->oname, NULL);
+  const char *pname = NULL;
   if (!c->report)
     return;
   if (var >= 0)
   {
-    const IRLtVar *n = dp_name(c->ir, c->vars[var]);
     if (c->said[var])
       return;
     c->said[var] = 1;
-    if (n)
+    if (var < c->nv)
     {
-      tcc_warning_c(warn_dangling_pointer)("%i:'%s' points into '%s', whose scope has ended", line,
-                                           get_tok_str(n->tok, NULL), o);
-      return;
+      const IRLtVar *n = dp_name(c->ir, c->vars[var]);
+      if (n)
+        pname = get_tok_str(n->tok, NULL);
+      else if (c->ir->lt_on)
+      {
+        int lv = lt_var_by_vreg(c->ir, c->vars[var]);
+        if (lv >= 0)
+          pname = get_tok_str(c->ir->lt_vars[lv].tok, NULL);
+      }
+    }
+    else
+    {
+      const DpLoc *l = &c->locs[var - c->nv];
+      if (l->kind == DPL_GLOBAL)
+        pname = get_tok_str(l->sym->v, NULL);
     }
   }
-  tcc_warning_c(warn_dangling_pointer)("%i:a pointer into '%s' is used after its scope has ended", line, o);
+  if (c->ir->lt_on)
+  {
+    if (pname)
+      tcc_warning_c(warn_lifetime)("%i:'%s' is used after '%s', whose scope has ended", line, pname, o);
+    else
+      tcc_warning_c(warn_lifetime)("%i:a pointer is used after '%s', whose scope has ended", line, o);
+    return;
+  }
+  if (pname)
+    tcc_warning_c(warn_dangling_pointer)("%i:'%s' points into '%s', whose scope has ended", line, pname, o);
+  else
+    tcc_warning_c(warn_dangling_pointer)("%i:a pointer into '%s' is used after its scope has ended", line, o);
 }
 
 /* a memory operand through a pointer that is dead */
@@ -9795,12 +10168,43 @@ static void bs_block(BsCtx *c, int b)
         !lt_borrowed_deref(ir, c->calls, src2))
       c->callv[id] = BS_LIVE;
 
+    /* a store into followed memory updates its state */
+    if (q->op == TCCIR_OP_STORE && (irop_is_none(dest) || !irop_dest_defines_vreg(dest)))
+    {
+      int l = bs_loc(c, dest, 0);
+      if (l >= c->base && l < c->base + 32)
+      {
+        uint32_t bit = 1u << (l - c->base);
+        c->live &= ~bit;
+        c->dead &= ~bit;
+        if (v1 == BS_LIVE)
+          c->live |= bit;
+        else if (v1 == BS_DEAD)
+          c->dead |= bit;
+      }
+    }
+    /* a call, or a store through some other pointer, may rewrite a slot */
+    if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_INLINE_ASM ||
+        q->op == TCCIR_OP_BLOCK_COPY || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC ||
+        (q->op == TCCIR_OP_STORE && !irop_dest_defines_vreg(dest) && bs_target(c, dest).kind == DPL_NONE))
+      for (int l = 0; l < c->nlocs; l++)
+      {
+        const int item = c->nv + l;
+        if (c->locs[l].kind == DPL_SLOT && item >= c->base && item < c->base + 32)
+        {
+          uint32_t bit = 1u << (item - c->base);
+          c->live &= ~bit;
+          c->dead &= ~bit;
+        }
+      }
+
     if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
       continue;
     int32_t vreg = irop_get_vreg(dest);
     int val = 0, from = -1;
     if (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_STORE ||
-        (q->op == TCCIR_OP_LOAD && !(src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG)))
+        (q->op == TCCIR_OP_LOAD &&
+         (!(src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG) || bs_loc(c, src1, 0) >= 0)))
       val = v1, from = var1;
     else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
     {
@@ -9823,9 +10227,11 @@ static void bs_block(BsCtx *c, int b)
         c->tvar[pos] = from + 1;
         c->tgen[pos] = c->gen;
       }
-      continue;
     }
-    int v = TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR ? bs_var(c, vreg) : -1;
+    int v = (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR ||
+             TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_TEMP)
+                ? bs_var(c, vreg)
+                : -1;
     if (v < c->base || v >= c->base + 32)
       continue;
     uint32_t bit = 1u << (v - c->base);
@@ -9899,30 +10305,101 @@ static void lt_selfwd_check(TCCIRState *ir, const LtCalls *calls)
   tcc_free(fwd);
 }
 
+/* Temps defined more than once or read outside their defining block (e.g. `?:`). */
+static uint8_t *bs_multiblock_temps(TCCIRState *ir, const IRCFG *cfg, int ntemps)
+{
+  const int n = ir->next_instruction_index;
+  uint8_t *mtemp = tcc_mallocz(ntemps + 1);
+  uint8_t *ndef = tcc_mallocz(ntemps + 1);
+  int *defblk = tcc_mallocz((ntemps + 1) * sizeof(int));
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *rc = &irop_config[q->op];
+    IROperand ops[3] = {rc->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none(),
+                        rc->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none(),
+                        rc->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none()};
+    const int defines = !irop_is_none(ops[2]) && irop_dest_defines_vreg(ops[2]);
+    const int blk = cfg->instr_to_block[i];
+    for (int k = 0; k < 3; k++)
+    {
+      const int32_t vr = irop_get_vreg(ops[k]);
+      if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || (k == 2 && defines))
+        continue;
+      const int pos = TCCIR_DECODE_VREG_POSITION(vr);
+      if (pos < ntemps && (!ndef[pos] || defblk[pos] != blk))
+        mtemp[pos] = 1;
+    }
+    if (!defines)
+      continue;
+    const int32_t dv = irop_get_vreg(ops[2]);
+    if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP)
+    {
+      const int pos = TCCIR_DECODE_VREG_POSITION(dv);
+      if (pos < ntemps)
+      {
+        if (ndef[pos])
+          mtemp[pos] = 1;
+        if (ndef[pos] < 2)
+          ndef[pos]++;
+        defblk[pos] = blk;
+      }
+    }
+  }
+  tcc_free(ndef);
+  tcc_free(defblk);
+  return mtemp;
+}
+
 static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
 {
   BsCtx c;
   int n = ir->next_instruction_index;
-  if (!n || !ir->dp_nb_fnames || !ir->frame_obj_count)
+  uint8_t *mtemp = NULL;
+  if (!n || ((!ir->dp_nb_fnames || !ir->frame_obj_count) && !ir->dp_nb_vscopes))
     return;
   memset(&c, 0, sizeof c);
   c.ir = ir;
   c.calls = calls;
   c.ntemps = ir->next_temporary_variable;
-  for (int k = 0; k < ir->frame_obj_count; k++)
+  int ntargets = ir->frame_obj_count + ir->dp_nb_vscopes;
+  for (int k = 0; k < ntargets; k++)
   {
-    const int32_t *o = &ir->frame_objs[FRAME_OBJ_WORDS * k];
-    int e = o[3] >> 4, name = 0;
-    if (!o[4] || !e || e >= (1 << 26) || e - 1 >= n || o[4] - 1 >= e - 1 || o[2] <= 0)
-      continue;
-    for (int f = 0; f < ir->dp_nb_fnames; f++)
-      if (ir->dp_fnames[2 * f] == o[0])
-        name = ir->dp_fnames[2 * f + 1];
-    if (!name)
-      continue;
-    c.lo = o[0], c.hi = o[0] + o[2];
-    c.start = o[4] - 1, c.end = e - 1;
-    c.oname = name;
+    if (k < ir->frame_obj_count)
+    {
+      const int32_t *o = &ir->frame_objs[FRAME_OBJ_WORDS * k];
+      int e = o[3] >> 4, name = 0;
+      if (!o[4] || !e || e >= (1 << 26) || e - 1 >= n || o[4] - 1 >= e - 1 || o[2] <= 0)
+        continue;
+      for (int f = 0; f < ir->dp_nb_fnames; f++)
+        if (ir->dp_fnames[2 * f] == o[0])
+          name = ir->dp_fnames[2 * f + 1];
+      if (!name)
+        continue;
+      c.target_vreg = -1;
+      c.lo = o[0], c.hi = o[0] + o[2];
+      c.start = o[4] - 1, c.end = e - 1;
+      c.oname = name;
+    }
+    else
+    {
+      const int32_t *vs = &ir->dp_vscopes[4 * (k - ir->frame_obj_count)];
+      if (vs[2] < 0 || vs[3] >= n || vs[2] >= vs[3])
+        continue;
+      c.target_vreg = vs[0];
+      c.lo = c.hi = 0;
+      c.start = vs[2], c.end = vs[3];
+      c.oname = vs[1];
+    }
+    if (!c.cfg)
+    {
+      c.cfg = tcc_ir_cfg_build(ir);
+      if (!c.cfg)
+        break;
+      tcc_ir_cfg_compute_rpo(c.cfg);
+      mtemp = bs_multiblock_temps(ir, c.cfg, c.ntemps);
+      bs_prepare_mem(&c);
+    }
     /* the variables that may be given its address: a linear look, twice
        for copies between them (the dataflow decides where) */
     if (!c.tflag)
@@ -9933,6 +10410,7 @@ static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
       c.callv = tcc_mallocz(calls->n + 1);
     }
     c.nv = 0;
+    c.nlocs = 0;
     for (int pass = 0; pass < 2; pass++)
     {
       memset(c.tflag, 0, c.ntemps + 1);
@@ -9952,10 +10430,14 @@ static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
           if (irop_is_none(op))
             continue;
           if (lt_is_addr(op) || (!s && lt_lea_of_local(q, op)))
-            has = irop_get_stack_offset(op) >= c.lo && irop_get_stack_offset(op) < c.hi;
+            has = c.target_vreg >= 0 ? irop_get_vreg(op) == c.target_vreg
+                                     : irop_get_stack_offset(op) >= c.lo && irop_get_stack_offset(op) < c.hi;
+          else if (op.is_lval && bs_loc(&c, op, 0) >= 0)
+            has = 1;
           else if (irop_is_vreg_value(op) && (sv = irop_get_vreg(op)) >= 0)
             has = TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP
-                      ? TCCIR_DECODE_VREG_POSITION(sv) < c.ntemps && c.tflag[TCCIR_DECODE_VREG_POSITION(sv)]
+                      ? (TCCIR_DECODE_VREG_POSITION(sv) < c.ntemps && c.tflag[TCCIR_DECODE_VREG_POSITION(sv)]) ||
+                            bs_var(&c, sv) >= 0
                       : bs_var(&c, sv) >= 0;
           if (s && q->op != TCCIR_OP_ADD)
             has = 0;
@@ -9965,15 +10447,27 @@ static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
         if (q->op == TCCIR_OP_FUNCCALLVAL)
           has = cfg->has_src2 && (id = lt_call_id(ir, calls, src2)) >= 0 && c.callv[id];
         else if (!(q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ADD ||
-                   q->op == TCCIR_OP_SUB || q->op == TCCIR_OP_LOAD))
+                   q->op == TCCIR_OP_SUB || q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_STORE))
           has = 0;
-        if (!has || irop_is_none(dest) || !irop_dest_defines_vreg(dest))
+        if (!has || irop_is_none(dest))
           continue;
+        if (!irop_dest_defines_vreg(dest))
+        {
+          if (q->op == TCCIR_OP_STORE)
+            bs_loc(&c, dest, 1);
+          continue;
+        }
         int32_t dv = irop_get_vreg(dest);
         if (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP)
         {
-          if (TCCIR_DECODE_VREG_POSITION(dv) < c.ntemps)
-            c.tflag[TCCIR_DECODE_VREG_POSITION(dv)] = 1;
+          int pos = TCCIR_DECODE_VREG_POSITION(dv);
+          if (pos < c.ntemps)
+            c.tflag[pos] = 1;
+          if (pos < c.ntemps && mtemp[pos] && bs_var(&c, dv) < 0)
+          {
+            c.vars = lt_grow(c.vars, c.nv, sizeof(int32_t));
+            c.vars[c.nv++] = dv;
+          }
         }
         else if (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_VAR && bs_var(&c, dv) < 0)
         {
@@ -9982,21 +10476,15 @@ static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
         }
       }
     }
-    if (!c.nv)
+    int nitems = c.nv + c.nlocs;
+    if (!nitems)
       continue;
-    if (!c.cfg)
-    {
-      c.cfg = tcc_ir_cfg_build(ir);
-      if (!c.cfg)
-        break;
-      tcc_ir_cfg_compute_rpo(c.cfg);
-    }
     int nb = c.cfg->num_blocks;
     uint32_t *in_l = tcc_malloc(nb * sizeof(uint32_t)), *in_d = tcc_malloc(nb * sizeof(uint32_t));
     uint8_t *reached = tcc_malloc(nb);
-    c.said = tcc_mallocz(c.nv);
+    c.said = tcc_mallocz(nitems);
     tcc_state->diag_noabort++;
-    for (c.base = 0; c.base < c.nv; c.base += 32)
+    for (c.base = 0; c.base < nitems; c.base += 32)
     {
       memset(in_l, 0, nb * sizeof(uint32_t));
       memset(in_d, 0, nb * sizeof(uint32_t));
@@ -10046,7 +10534,13 @@ static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
   }
   if (c.cfg)
     tcc_ir_cfg_free(c.cfg);
+  tcc_free(mtemp);
   tcc_free(c.vars);
+  tcc_free(c.locs);
+  tcc_free(c.taddr);
+  tcc_free(c.varp);
+  tcc_free(c.vparam);
+  tcc_free(c.pdef);
   tcc_free(c.tflag);
   tcc_free(c.tvar);
   tcc_free(c.tgen);
@@ -13125,7 +13619,19 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
       call = call_id >= 0 && call_id < ir->lt_nb_calls ? &ir->lt_calls[call_id] : NULL;
       if (call && call->known && (k -= call->implicit) >= 0 && k < 32)
       {
-        if ((x = sc_value(c, src1)) >= 0)
+        if (src1.btype == IROP_BTYPE_STRUCT && irop_get_tag(src1) == IROP_TAG_STACKOFF &&
+            irop_is_local(src1) && irop_get_vreg(src1) < 0)
+        {
+          int32_t boff = (int32_t)irop_get_imm64_ex(ir, src1);
+          CType *ct = irop_get_ctype(src1);
+          int al, sz = ct ? type_size(ct, &al) : -1;
+          for (x = 0; x < c->ni; x++)
+            if (!c->untracked[x] && c->kind[x] != SC_K_RES && !(c->it[x].kind & LTV_OBJECT) &&
+                (sz > 0 ? (boff <= c->it[x].off && c->it[x].off < boff + sz)
+                        : (c->it[x].base <= boff && boff < c->it[x].base + c->it[x].base_size)))
+              sc_move(c, x, 0, line);
+        }
+        else if ((x = sc_value(c, src1)) >= 0)
         {
           if ((call->owned >> k) & 1)
           {
@@ -14058,7 +14564,9 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
   c.txat = c.tisc + c.ntemps + 1;
   c.tdelta = c.txat + c.ntemps + 1;
   c.tgen = tcc_mallocz((c.ntemps + 1) * sizeof(uint32_t));
-  c.ret_owned = func && func->type.ref && (type_yasc(&func->type.ref->type) & YASC_OWNED);
+  c.ret_owned = func && func->type.ref &&
+                ((type_yasc(&func->type.ref->type) & YASC_OWNED) ||
+                 tcc_ir_lt_type_has_owned(&func->type.ref->type));
   {
     int maxs = 1;
     for (int b = 0; b < nb; b++)
@@ -16066,10 +16574,9 @@ void tcc_ir_flow_checks(TCCIRState *ir, Sym *func)
       (func->type.ref->type.t & VT_BTYPE) == VT_PTR)
     lt_return_local_check(ir, &calls);
   if (tcc_ir_dp_wanted())
-  {
     lt_dangling_check(ir, func, &calls);
+  if (tcc_ir_dp_wanted() || ir->lt_on)
     lt_block_scope_check(ir, &calls);
-  }
   lt_selfwd_check(ir, &calls);
   tcc_free(calls.v);
   tcc_max_errors_stop(tcc_state);

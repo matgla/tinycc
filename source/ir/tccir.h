@@ -662,10 +662,11 @@ typedef struct IRLtVar
 typedef struct IRUnAgg
 {
   int off, size;
-  int tok;        /* its name */
-  int line;       /* where it is declared */
-  int idx;        /* the instruction its declaration comes before */
-  uint8_t silent; /* declared in an inlined body */
+  int tok;             /* its name */
+  int line;            /* where it is declared */
+  int idx;             /* the instruction its declaration comes before */
+  uint8_t silent;      /* declared in an inlined body */
+  uint8_t after_label; /* declared right after a block-header label */
 } IRUnAgg;
 #define LTV_OWNED 1 /* `T * owned`: followed for ownership */
 #define LTV_MAYBE 2 /* `T * maybe`: followed for null */
@@ -736,6 +737,7 @@ typedef struct IRLtEvent
   int32_t idx;
   int32_t var; /* index in lt_vars */
   int line;
+  uint8_t after_label; /* declared right after a block-header label (un_events) */
 } IRLtEvent;
 #define LT_EV_RETURN (-1)
 #define LT_EV_RESULT(v) (-2 - (v)) /* the inlined body whose result is variable v ends */
@@ -1173,6 +1175,9 @@ typedef struct TCCIRState
   /* ... and the frame's arrays and structs: frame offset, name (pairs) */
   int32_t *dp_fnames;
   int dp_nb_fnames;
+  /* ... and inner-block scalar variables: (vreg, tok, start, end) tuples */
+  int32_t *dp_vscopes;
+  int dp_nb_vscopes;
   /* ... and the slots alloca keeps its pointer in: a load of one is a frame address */
   int32_t *dp_alloca_slots;
   int dp_nb_alloca_slots;
@@ -1189,6 +1194,8 @@ typedef struct TCCIRState
   /* ... yasc's `= undefined` arrays and structs (un_agg_check) */
   IRUnAgg *un_aggs;
   int un_nb_aggs;
+  /* next_instruction_index + 1 of the most recent block-header label (do, case, default, goto) */
+  int un_label_idx_plus1;
   /* The VARs the last SRA run on this function created, [lo, hi); -1 when it
    * made none or did not run.  ssa_var_promotable relaxes its rules for them. */
   int sra_var_lo, sra_var_hi;
@@ -1526,6 +1533,7 @@ void tcc_ir_lt_call_select(TCCIRState *ir, int call_id, int k, int prove);
 #define TCC_SEL_RET_OTHER 3
 void tcc_ir_lt_sel_return(TCCIRState *ir, int kind, int32_t pvreg);
 void tcc_ir_lt_note_owned_store(TCCIRState *ir, int from, int to);
+int tcc_ir_lt_type_has_owned(const CType *t);
 /* yasc: instructions [from, to) store a read-only value into a plain local
    (LT_RO_LOCAL: it holds one now), or store into memory a read-only value is
    safe in: one whose pointer is to const, or not a pointer at all
@@ -1551,6 +1559,11 @@ void tcc_ir_lt_free(TCCIRState *ir);
 int tcc_ir_un_wanted(void);
 void tcc_ir_un_add_var(TCCIRState *ir, int32_t vreg, struct Sym *sym);
 void tcc_ir_un_add_agg(TCCIRState *ir, int off, int size, struct Sym *sym);
+static inline void tcc_ir_un_mark_label(TCCIRState *ir)
+{
+  if (ir)
+    ir->un_label_idx_plus1 = ir->next_instruction_index + 1;
+}
 void tcc_ir_flow_checks(TCCIRState *ir, struct Sym *func);
 void tcc_ir_null_deref_check(TCCIRState *ir);
 int tcc_ir_dp_wanted(void);
@@ -1582,6 +1595,7 @@ void tcc_ir_lt_note_init_store(TCCIRState *ir, int from, int to, int tok);
 void tcc_ir_lt_note_assign_store(TCCIRState *ir, int from, int to, int tok, int deref);
 void tcc_ir_dp_add_name(TCCIRState *ir, int32_t vreg, struct Sym *sym);
 void tcc_ir_dp_add_frame_name(TCCIRState *ir, struct Sym *sym);
+void tcc_ir_dp_scope_vars(TCCIRState *ir, struct Sym *top, struct Sym *bottom, int start, int end);
 void tcc_ir_dp_add_alloca_slot(TCCIRState *ir, int32_t off);
 int tcc_ir_flow_checks_wanted(void);
 int tcc_ir_get_vreg_param(TCCIRState *ir);
