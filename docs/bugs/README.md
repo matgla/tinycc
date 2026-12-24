@@ -317,7 +317,6 @@ Performance, tcc against gcc -O2 on yasvi (2026-12-02), by the effect seen in it
 [a range test is two compares](perf-range-test-two-compares.md),
 [the bool of an inlined predicate is not threaded](perf-inlined-bool-not-threaded.md),
 [a loop with a call or an inlined search is not rotated](perf-loop-with-call-or-inlined-search-not-rotated.md),
-[field loads are not hoisted](perf-loop-field-loads-not-hoisted.md).
 
 Not a compiler defect, kept as a runtime lever:
 [malloc free-list scan under heap-layout shift](malloc-free-list-scan-heap-base-shift.md)
