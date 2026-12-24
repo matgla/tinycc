@@ -279,6 +279,14 @@ def test_types(name, c_file, golden, debug_compiler, tmp_path, request):
 DIAGNOSTICS_CASES = _discover_cases("diagnostics", ".stderr")
 DIAGNOSTICS_CASE_IDS = [name for name, _, _ in DIAGNOSTICS_CASES]
 
+# C11 _Thread_local is implemented for YasOS only, whose processes have one thread.
+YASOS_ONLY_DIAGNOSTICS = {"thread_local_constraints"}
+
+
+def _targets_yasos(compiler):
+    proc = subprocess.run([str(compiler), "-dM", "-E", "-"], input="", capture_output=True, text=True)
+    return "__YasOS__" in proc.stdout
+
 
 @pytest.mark.parametrize(
     "name,c_file,golden", DIAGNOSTICS_CASES, ids=DIAGNOSTICS_CASE_IDS
@@ -296,6 +304,8 @@ def test_diagnostics(
     flags_file = c_file.with_suffix(".flags")
     if flags_file.exists():
         cflags += flags_file.read_text().split()
+    if name in YASOS_ONLY_DIAGNOSTICS and not _targets_yasos(frontend_compiler):
+        pytest.skip("needs a YasOS armv8m-tcc (TARGETOS_YasOS)")
     result, cmd = _run_compiler(frontend_compiler, cflags, c_file, tmp_path)
 
     if result.returncode == 0:

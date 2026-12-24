@@ -485,6 +485,14 @@ ST_FUNC void tccgen_finish(TCCState *s1)
     tcc_free(s1->save_body_deferred);
     s1->save_body_deferred = NULL;
   }
+  if (s1->save_body_inline)
+  {
+    tcc_free(s1->save_body_inline->pack);
+    inline_func_free_rare(s1->save_body_inline);
+    tcc_free(s1->save_body_inline);
+    s1->save_body_inline = NULL;
+  }
+  saved_blocks_drop();
   tcc_free(s1->save_body_msg);
   s1->save_body_msg = NULL;
   vla_param_exprs_free(s1); /* a declarator's, its function never parsed */

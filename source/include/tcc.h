@@ -2835,6 +2835,7 @@ struct TCCState
   struct DeferredFunc *save_body_deferred; /* defer_function_body's entry while its body is
                                               saved: an error there ends the compile, and
                                               tccgen_finish frees it */
+  struct InlineFunc *save_body_inline; /* the same for an auto-inline candidate's */
   /* errors said where the parse reaches their marker (tcc_error_stash): a
      macro used with the wrong number of arguments, a number's error in a
      body being saved as tokens */

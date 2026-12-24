@@ -1,7 +1,8 @@
 /* docs/bugs: digraphs, lone CR, u/U/u8 literals, UCN identifiers, spaces in
    predefined macros, _Pragma in a replacement list and in a saved body. */
 %:include <stdio.h>
-#include <uchar.h>
+typedef __CHAR16_TYPE__ char16_t; /* no <uchar.h>: newlib may be built without it */
+typedef __CHAR32_TYPE__ char32_t;
 
 #define STR(x) #x
 #define XSTR(x) STR(x)

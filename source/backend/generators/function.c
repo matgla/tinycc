@@ -2131,16 +2131,20 @@ void gen_instrument_call(Sym *cur_func_sym, const char *hook_name)
   vtop -= 3; /* pop 2 args + func */
 }
 
+/* The parameters func_hide_params_from unlinked, last on top.  File-scope, so that
+ * vla_param_exprs_free takes what an error in a bound left. */
+static Sym **hidden_params;
+static int nb_hidden_params, hidden_params_cap;
+
 /* In C a parameter's scope begins after its declarator, so the bound of
  * parameter `first` sees the parameters before it and what is outside: while
  * its saved tokens are replayed, unlink `first` and those after it.  Returns
- * how many were unlinked, for func_show_params. */
-static int func_hide_params_from(Sym *first, Sym ***hidden)
+ * the height of the stack before them, for func_show_params. */
+static int func_hide_params_from(Sym *first)
 {
-  Sym *arg;
-  int n = 0, cap = 0;
+  const int base = nb_hidden_params;
 
-  for (arg = first; arg; arg = arg->next)
+  for (Sym *arg = first; arg; arg = arg->next)
   {
     const int v = arg->v & ~SYM_FIELD;
     if (v < TOK_IDENT || v >= SYM_FIRST_ANOM)
@@ -2148,25 +2152,24 @@ static int func_hide_params_from(Sym *first, Sym ***hidden)
     Sym *local = sym_find(v);
     if (!local || !local->sym_scope)
       continue;
-    if (n == cap)
+    if (nb_hidden_params == hidden_params_cap)
     {
-      cap = cap ? cap * 2 : 8;
-      *hidden = tcc_realloc(*hidden, cap * sizeof(**hidden));
+      hidden_params_cap = hidden_params_cap ? hidden_params_cap * 2 : 8;
+      hidden_params = tcc_realloc(hidden_params, hidden_params_cap * sizeof(*hidden_params));
     }
-    (*hidden)[n++] = local;
+    hidden_params[nb_hidden_params++] = local;
     table_ident[v - TOK_IDENT]->sym_identifier = local->prev_tok;
   }
-  return n;
+  return base;
 }
 
-static void func_show_params(Sym **hidden, int n)
+static void func_show_params(int base)
 {
-  while (n > 0)
+  while (nb_hidden_params > base)
   {
-    Sym *local = hidden[--n];
+    Sym *local = hidden_params[--nb_hidden_params];
     table_ident[(local->v & ~SYM_FIELD) - TOK_IDENT]->sym_identifier = local;
   }
-  tcc_free(hidden);
 }
 
 /* generate vla code saved in post_type() */
@@ -2220,6 +2223,9 @@ void vla_param_exprs_free(TCCState *s1)
   tcc_free(s1->vla_param_exprs);
   s1->vla_param_exprs = NULL;
   s1->nb_vla_param_exprs = 0;
+  tcc_free(hidden_params);
+  hidden_params = NULL;
+  nb_hidden_params = hidden_params_cap = 0;
 }
 
 /* -fsanitize=bounds: ARG's value as the body sees it, on the stack (and the
@@ -2253,8 +2259,7 @@ static void func_vla_arg(Sym *sym)
     if ((arg->type.t & VT_BTYPE) != VT_PTR)
       continue;
     /* yasc lets `p[n]` name a parameter declared after p */
-    Sym **hidden = NULL;
-    const int nb_hidden = !tcc_state->yasc || pp_in_c() ? func_hide_params_from(arg, &hidden) : 0;
+    const int hidden = !tcc_state->yasc || pp_in_c() ? func_hide_params_from(arg) : nb_hidden_params;
     if (arg->type.ref->type.t & VT_VLA)
       func_vla_arg_code(arg->type.ref);
     for (int i = 0; i < tcc_state->nb_vla_param_exprs; i++)
@@ -2271,8 +2276,7 @@ static void func_vla_arg(Sym *sym)
         end_macro();
         next();
         dynamic = 1;
-        func_show_params(hidden, nb_hidden);
-        hidden = NULL;
+        func_show_params(hidden);
         if (ubsan_param_bound_wanted(arg, 1))
           func_param_bound(arg, 1); /* `int p[n]`: n is p's end */
         else
@@ -2281,7 +2285,7 @@ static void func_vla_arg(Sym *sym)
       }
     }
     if (!dynamic)
-      func_show_params(hidden, nb_hidden);
+      func_show_params(hidden);
     if (!dynamic && ubsan_param_bound_wanted(arg, 0))
       func_param_bound(arg, 0); /* `char s[16]` */
   }

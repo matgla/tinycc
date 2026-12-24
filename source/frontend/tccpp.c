@@ -4589,6 +4589,19 @@ static void pp_next_nosubst(void)
     next_nomacro();
 }
 
+/* The expressions expr_preprocess is reading (a limit() nests in an #if's). */
+static TokenString *pp_expr_open;
+
+static void pp_expr_open_drop(void)
+{
+  while (pp_expr_open)
+  {
+    TokenString *s = pp_expr_open;
+    pp_expr_open = s->prev;
+    tok_str_free(s);
+  }
+}
+
 /* eval an expression for #if/#elif (its truth), or with CLOSE_PAREN the
    value of #embed limit( ... ) up to its ')' */
 static int64_t expr_preprocess(TCCState *s1, int close_paren)
@@ -4602,6 +4615,8 @@ static int64_t expr_preprocess(TCCState *s1, int close_paren)
   TokenString *str;
 
   str = tok_str_alloc();
+  str->prev = pp_expr_open; /* no macro string yet: an error leaves it in this chain */
+  pp_expr_open = str;
   pp_expr = 1;
   while (1)
   {
@@ -4704,6 +4719,7 @@ static int64_t expr_preprocess(TCCState *s1, int close_paren)
   tok_str_add(str, TOK_EOF); /* simulate end of file */
   pp_expr = t0;              /* redirect pre-processor expression error messages */
   t = tok;
+  pp_expr_open = str->prev;
   /* now evaluate C constant expression */
   begin_macro(str, 1);
   next();
@@ -10498,6 +10514,7 @@ ST_FUNC void preprocess_end(TCCState *s1)
   tcc_diag_reset(s1); /* the next unit starts from the command line's options */
   while (macro_stack)
     end_macro();
+  pp_expr_open_drop();
   macro_ptr = NULL;
   pp_embed_pending = 0;
   while (file)

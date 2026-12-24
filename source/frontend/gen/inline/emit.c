@@ -1130,7 +1130,7 @@ void prune_unused_statics(TCCState *s)
     if (!p)
       continue;
     int prev = 0;
-    while (*p)
+    while (*p != TOK_EOF && *p != 0) /* a saved block ends with TOK_EOF alone */
     {
       int t;
       CValue cv;

@@ -31,8 +31,34 @@
    i.e. "({)}" is accepted.  */
 int skip_save_stop_semicolon;
 
+/* Saved tokens nothing else holds yet, the newest first: a block being saved,
+   or one read before it is stored.  An error leaves them here, for
+   save_function_body or the end of the unit to take. */
+static TokenString *blocks_held;
+
+void saved_block_hold(TokenString *s)
+{
+  s->prev = blocks_held;
+  blocks_held = s;
+}
+
+TokenString *saved_block_take(void)
+{
+  TokenString *s = blocks_held;
+  if (s)
+    blocks_held = s->prev, s->prev = NULL;
+  return s;
+}
+
+void saved_blocks_drop(void)
+{
+  while (blocks_held)
+    tok_str_free(saved_block_take());
+}
+
 void skip_or_save_block(TokenString **str)
 {
+  TokenString *s = NULL;
   int braces = tok == '{';
   int level = 0;
   /* While recording (str != NULL), redirect #pragma pack directives consumed by
@@ -41,15 +67,19 @@ void skip_or_save_block(TokenString **str)
      during replay, so the pack state must travel with the tokens. */
   TokenString *saved_capture = pp_pragma_capture;
   if (str)
-    *str = tok_str_alloc();
-  pp_pragma_capture = str ? *str : saved_capture;
+  {
+    *str = NULL;
+    s = tok_str_alloc();
+    saved_block_hold(s);
+  }
+  pp_pragma_capture = str ? s : saved_capture;
   if (str && tcc_state->fp_contract_pragma_seen)
   {
     /* #pragma STDC FP_CONTRACT: the state this block was saved under goes
        with it -- it is parsed later, after the file may have changed it. */
     CValue cv;
     cv.i = ((unsigned)TCC_PCH_REPLAY_FP_CONTRACT << 16) | tcc_state->fp_contract_on;
-    tok_str_add2(*str, TOK_PACK_REPLAY, &cv);
+    tok_str_add2(s, TOK_PACK_REPLAY, &cv);
   }
 
   int recorded_len = 0, sys = 0, prev = 0;
@@ -66,8 +96,8 @@ void skip_or_save_block(TokenString **str)
          error at, which the declaration's parse then reads */
       if (str)
       {
-        tok_str_add_tok(*str);
-        recorded_len = (*str)->len;
+        tok_str_add_tok(s);
+        recorded_len = s->len;
       }
       break;
     }
@@ -83,12 +113,6 @@ void skip_or_save_block(TokenString **str)
       if (str || level > 0)
       {
         pp_pragma_capture = saved_capture;
-        if (str)
-        {
-          /* the error leaves the caller: nothing else holds the tokens */
-          tok_str_free(*str);
-          *str = NULL;
-        }
         tcc_error("unexpected end of file");
       }
       else
@@ -98,9 +122,9 @@ void skip_or_save_block(TokenString **str)
     {
       /* where a system header's macro put its tokens (tccpp.c) */
       if (sys || tok_macro_stack())
-        sys = tok_str_sys_save(*str, sys);
-      tok_str_add_tok(*str);
-      recorded_len = (*str)->len;
+        sys = tok_str_sys_save(s, sys);
+      tok_str_add_tok(s);
+      recorded_len = s->len;
     }
     if (str && braces && level == 1 && t == '}' && tcc_state->save_body_jmp)
     {
@@ -129,11 +153,11 @@ void skip_or_save_block(TokenString **str)
        NDEBUG here go with the tokens (builtin/misc.c yasc_assert_save) */
     if (str && yasc_assert_call(t, prev))
     {
-      tok_str_add_tok(*str); /* '(' */
+      tok_str_add_tok(s); /* '(' */
       if (!braces)
         level++;
-      yasc_assert_save(*str);
-      recorded_len = (*str)->len;
+      yasc_assert_save(s);
+      recorded_len = s->len;
       t = '(';
     }
     prev = t;
@@ -156,13 +180,13 @@ void skip_or_save_block(TokenString **str)
        directive.  In the stream they are applied after the body's
        directives, in source order, and save_function_body's !compiled_now
        flush (or the caller's replay) still reaches following declarations. */
-    if ((*str)->len > recorded_len && !tcc_state->save_body_jmp)
+    if (s->len > recorded_len && !tcc_state->save_body_jmp)
     {
-      const int *buf = tok_str_buf(*str);
-      pp_apply_pack_replays(tcc_state, buf + recorded_len, buf + (*str)->len);
-      (*str)->len = recorded_len;
+      const int *buf = tok_str_buf(s);
+      pp_apply_pack_replays(tcc_state, buf + recorded_len, buf + s->len);
+      s->len = recorded_len;
     }
-    else if ((*str)->len > recorded_len)
+    else if (s->len > recorded_len)
     {
       /* A function body being saved (save_body_jmp set): keep only the
          PACK_* markers in the stream, in place, and apply the other kinds
@@ -175,9 +199,9 @@ void skip_or_save_block(TokenString **str)
          FP_CONTRACT marker's effect on following functions depends on it
          being applied at the save, and a c_begin/c_end marker was already
          applied when read). */
-      int *buf = (int *)tok_str_buf(*str);
+      int *buf = (int *)tok_str_buf(s);
       const int *p = buf + recorded_len;
-      const int *end = buf + (*str)->len;
+      const int *end = buf + s->len;
       int *dst = buf + recorded_len;
       while (p < end)
       {
@@ -197,17 +221,18 @@ void skip_or_save_block(TokenString **str)
           pp_apply_pack_replay(tcc_state, cv.i);
         }
       }
-      (*str)->len = dst - buf;
+      s->len = dst - buf;
     }
-    tok_str_add(*str, TOK_EOF);
+    tok_str_add(s, TOK_EOF);
     /* A saved block is complete: give back the doubling slack.  At -O2 every
        function body of the TU waits here as tokens until the end of the TU,
        a quarter of it unused capacity on average. */
-    if ((*str)->allocated_len > (*str)->len)
+    if (s->allocated_len > s->len)
     {
-      (*str)->data.str = tcc_realloc((*str)->data.str, (*str)->len * sizeof(int));
-      (*str)->allocated_len = (*str)->len;
+      s->data.str = tcc_realloc(s->data.str, s->len * sizeof(int));
+      s->allocated_len = s->len;
     }
+    *str = saved_block_take();
   }
 }
 
