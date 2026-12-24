@@ -27,6 +27,7 @@
  *   V5  a phi has one operand for each reachable predecessor, and no other
  *   V6  a call finds each of its arguments exactly once
  *   V7  at level 2: a temporary is defined on every path to a read
+ *   V8  two instructions do not share an orig_index (the key of the side tables)
  *
  * What was broken before the pass is not reported again.  A host debug tool,
  * off unless TCC_IR_VERIFY=<level> is set (docs/ir_checks.md). */
@@ -49,7 +50,7 @@ static struct VState
   int on, quiet, nbad, uninit; /* uninit: some phi has an operand without a value */
   uint8_t *said; /* per temporary: reported by this walk */
   int nsaid;
-  int bad[8], known[8]; /* times each rule is broken: now, and before this pass */
+  int bad[9], known[9]; /* times each rule is broken: now, and before this pass */
 } V;
 
 static void vf_say(const char *pass, int rule, int at, const char *fmt, ...)
@@ -138,6 +139,25 @@ static void vf_calls(TCCIRState *ir, const char *pass)
   }
   tcc_free(seen);
   tcc_free(twice);
+}
+
+/* orig_index keys the side tables (barrel_shifts, zero_half64, bfi_params...):
+ * an instruction that shares one reads another's annotation. */
+static void vf_orig(TCCIRState *ir, const char *pass)
+{
+  int *first = tcc_mallocz((ir->max_orig_index + 1) * sizeof *first);
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || q->orig_index < 0 || q->orig_index > ir->max_orig_index)
+      continue;
+    if (first[q->orig_index])
+      vf_say(pass, 8, i, "%s has the orig_index %d of the %s at %d", tcc_ir_get_op_name(q->op), q->orig_index,
+             tcc_ir_get_op_name(ir->compact_instructions[first[q->orig_index] - 1].op), first[q->orig_index] - 1);
+    else
+      first[q->orig_index] = i + 1;
+  }
+  tcc_free(first);
 }
 
 /* Does control still go from block A to block B?  In SSA form the CFG keeps
@@ -370,6 +390,7 @@ static void vf_run(TCCIRState *ir, const char *pass)
   if (!ir->next_instruction_index || !vf_shape(ir, pass))
     return;
   vf_calls(ir, pass);
+  vf_orig(ir, pass);
   vf_temps(ir, pass, 0);
   if (vf_level() >= 2)
     vf_temps(ir, pass, 1);

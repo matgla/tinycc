@@ -17,7 +17,6 @@ cannot run, e.g. with a computed goto).
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
 
 - [The device tcc reads the decimal DBL_MAX 3 ulp low (libc strtod is not correctly rounded)](device-strtod-dbl-max-rounds-low.md) (native compiler only, every level)
-- [Instructions still share an orig_index when the orig_index-keyed side tables are filled (179 in tests/ir_tests at -O2)](orig-index-still-shared-at-codegen.md) (-O1 up, latent)
 
 
 

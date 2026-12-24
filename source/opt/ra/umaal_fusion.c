@@ -249,7 +249,10 @@ static int umaal_try(RaFusionCtx *c, int i)
     umaal_narrow_shift(ir, z1);
     umaal_narrow_shift(ir, z2);
     if (moved >= 0)
+    {
       ir->compact_instructions[moved] = *zq2;
+      sq->orig_index = tcc_ir_fresh_orig_index(ir); /* the moved one took its own along */
+    }
     int a1, a2;
     IROperand lo = umaal_through_trunc(c, cz, z1, slot, &a1);
     IROperand hi = umaal_through_trunc(c, dz, z2, slot, &a2);

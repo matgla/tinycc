@@ -147,6 +147,9 @@ void tcc_ir_copy_orig_annotations(TCCIRState *ir, int from, int to)
 {
   if (from < 0 || to < 0 || from == to)
     return;
+  const IRQuadCompact fq = {.orig_index = from};
+  if (tcc_ir_fp_contract_at(ir, &fq))
+    tcc_ir_set_fp_contract(ir, to);
   if (ir->barrel_shifts && from < ir->barrel_shifts_len && ir->barrel_shifts[from])
   {
     ir->barrel_shifts = orig_table_grow(ir->barrel_shifts, &ir->barrel_shifts_len, to, 1);

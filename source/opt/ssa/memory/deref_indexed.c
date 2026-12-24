@@ -368,7 +368,12 @@ static int di_try_multi_imm(IRSSAOptCtx *ctx, int32_t avr)
      * our new LOAD_INDEXED before executing the consumer. */
     if (insert_instr_at(ir, ui + 1, TCCIR_OP_NOP, none, none, none) < 0)
       return inserted_any ? -1 : 1;
+    const int fresh = ir->compact_instructions[ui + 1].orig_index;
     ir->compact_instructions[ui + 1] = ir->compact_instructions[ui];
+    /* The consumer keeps its orig_index (side tables), the labels stay at ui. */
+    tcc_ir_labels_stay(ir, ui);
+    if (ir->compact_instructions[ui].orig_index == ir->compact_instructions[ui + 1].orig_index)
+      ir->compact_instructions[ui].orig_index = fresh;
     ir->compact_instructions[ui + 1].is_jump_target = 0;
     if (ui < add_idx)
       add_idx++;

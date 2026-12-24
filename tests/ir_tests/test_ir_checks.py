@@ -178,14 +178,26 @@ def test_number_like_a_frame_address(tmp_path):
     assert ": after " not in interpret(tmp_path, src, "-O2", TCC_IR_EXEC="250")
 
 
-# Two corpus programs that only `make full-test` ran, in the everyday run too:
-# leaving SSA moved a loop update between a PARAM and its CALL, and the
-# interpreter overwrote the argument of a callee that only reads it.
-@pytest.mark.parametrize("name", ["1183_deferred_param_loop_phi_coalesce", "1177_csf_changed_mask_read_width"])
+# Corpus programs that only `make full-test` ran, in the everyday run too:
+# leaving SSA moved a loop update between a PARAM and its CALL, the
+# interpreter overwrote the argument of a callee that only reads it, and
+# (the last two) a load put in front of its reader or hoisted out of a loop
+# had the orig_index of another instruction.
+@pytest.mark.parametrize("name", ["1183_deferred_param_loop_phi_coalesce", "1177_csf_changed_mask_read_width",
+                                  "367_ssa_addr_cse_hoist", "930_vectorize_shapes"])
 def test_every_pass_agrees(name):
     r = subprocess.run([sys.executable, str(ROOT / "scripts/ir_check.py"), "-O", "1,2,s", "-n", "15", "-j", "1",
                         str(ROOT / "tests/ir_tests" / (name + ".c"))], capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stdout[-6000:] + r.stderr[-2000:]
+
+
+# umaal_fusion moves the high half's shift and puts the PACK64 in its place.
+def test_umaal_pack_has_its_own_orig_index(tmp_path):
+    err = interpret(tmp_path, "typedef unsigned long long L; typedef unsigned U;\n"
+                    "L hi(L a, L b, L *lo) { L p0 = (L)(U)a * (U)b, p1 = (L)(U)(a >> 32) * (U)b, p2 = (L)(U)a * (U)(b >> 32),"
+                    " p3 = (a >> 32) * (b >> 32); L m = p1 + (p0 >> 32); L n = p2 + (U)m; *lo = n << 32 | (U)p0;"
+                    " return p3 + (m >> 32) + (n >> 32); }", "-O2", TCC_IR_VERIFY="1")
+    assert "V8" not in err, err
 
 
 # `make full-test` only (TCC_TEST_FULL=1): the passes are checked on every

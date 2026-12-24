@@ -35,6 +35,7 @@ systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 scripts/ir_che
 | V5 | SSA: a phi has one operand for each live edge into its block |
 | V6 | a call has the arguments 0..n-1 it says it has |
 | V7 | `TCC_IR_VERIFY=2`: a temp that is read is defined on **all** paths (noisy: partly initialised variables) |
+| V8 | two instructions do not share an `orig_index`, the key of the side tables (`barrel_shifts`, `zero_half64`, `bfi_params`, ...) |
 
 A rule speaks only when a pass breaks it more often than the IR before it did.
 

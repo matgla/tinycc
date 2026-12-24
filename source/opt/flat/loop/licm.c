@@ -2257,8 +2257,8 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
       if (locs[c].form_a_idx >= 0)
       {
         /* Keep the moved instruction's identity for the backend side
-         * tables keyed by orig_index. */
-        IRQuadCompact *o = &ir->compact_instructions[locs[c].form_a_idx];
+         * tables keyed by orig_index.  The k loads so far moved it. */
+        IRQuadCompact *o = &ir->compact_instructions[locs[c].form_a_idx + (locs[c].form_a_idx >= insert_at ? k : 0)];
         lq.orig_index = o->orig_index;
         lq.line_num = o->line_num;
       }
