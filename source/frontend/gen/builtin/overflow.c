@@ -558,12 +558,14 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     {
       /* Stack: a  b  res_ptr -- the operands are vtop[-2], vtop[-1]. */
       vtop--;
-      int exact = ovf_needs_exact(res_bt, is_unsigned, arith_tok, res_bt == VT_LLONG && is_unsigned && op_tok == TOK_builtin_mul_overflow);
+      int is_bi = IS_BITINT(res_type.t);
+      int exact = is_bi || ovf_needs_exact(res_bt, is_unsigned, arith_tok, res_bt == VT_LLONG && is_unsigned && op_tok == TOK_builtin_mul_overflow);
       vtop++;
       if (exact)
       {
         int sa = !(vtop[-2].type.t & VT_UNSIGNED), sb = !(vtop[-1].type.t & VT_UNSIGNED);
-        int w = res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1;
+        int w = is_bi ? BITINT_WIDTH(res_type.t)
+                      : (res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1);
         vrott(3); /* res_ptr  a  b */
         ovf_exact(arith_tok, sa, sb, &res_type, is_unsigned, w, 1);
         break;

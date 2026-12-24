@@ -3263,6 +3263,7 @@ int decl(int l)
                   type_size(&type, &align) < 0))
           {
             /* external variable or function */
+            int is_inc_tent = !(type.t & VT_EXTERN) && (type.t & VT_BTYPE) != VT_FUNC && !has_init && l == VT_CONST;
             if (l == VT_LOCAL && (type.t & VT_BTYPE) == VT_FUNC && ad.auto_storage && !(type.t & VT_EXTERN))
             {
               nested_auto_proto(v, &type, &ad);
@@ -3274,6 +3275,11 @@ int decl(int l)
             patch_own_functype = own_functype ? type.ref : NULL;
             sym = external_sym(v, &type, r, &ad);
             patch_own_functype = NULL;
+            if (is_inc_tent && !sym->a.tentative)
+            {
+              sym->a.tentative = 1;
+              dynarray_add(&tcc_state->tentative_syms, &tcc_state->nb_tentative_syms, sym);
+            }
             if (tcc_state->warn_cross_tu & WARN_ON)
               tcc_typesig_note(v, decl_line, 0);
             attr_apply_decl_facts(sym, &ad); /* before parking: a Sym with facts is never parked */

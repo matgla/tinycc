@@ -492,12 +492,46 @@ ST_FUNC void finalize_tentative_definitions(TCCState *s1)
     Sym *sym = s1->tentative_syms[i];
     sym->a.tentative = 0;
     ElfSym *esym = sym->c ? elfsym(sym) : NULL;
-    if (!esym || esym->st_shndx != SHN_COMMON || sym->a.tu_unused)
+    if (!esym || sym->a.tu_unused)
       continue;
-    if (!(sym->type.t & VT_STATIC) && !s1->nocommon)
+    unsigned long size;
+    int align;
+    if (esym->st_shndx == SHN_UNDEF)
+    {
+      /* Incomplete file-scope tentative definition (C11 6.9.2p2):
+         completed struct/union takes its completed size; unsized array
+         becomes a one-element array. */
+      if ((sym->type.t & VT_ARRAY) && sym->type.ref && sym->type.ref->c < 0)
+      {
+        int esz = type_size(&sym->type.ref->type, &align);
+        if (esz < 0)
+          tcc_error("array '%s' has incomplete element type", get_tok_str(sym->v, NULL));
+        sym->type.ref->c = 1;
+        size = (unsigned long)esz;
+      }
+      else
+      {
+        int ssz = type_size(&sym->type, &align);
+        if (ssz < 0)
+          tcc_error("storage size of '%s' isn't known", get_tok_str(sym->v, NULL));
+        size = (unsigned long)ssz;
+      }
+      sym->type.t &= ~VT_EXTERN;
+      if (!(sym->type.t & VT_STATIC) && !s1->nocommon)
+      {
+        put_extern_sym(sym, common_section, align, size);
+        continue;
+      }
+    }
+    else if (esym->st_shndx == SHN_COMMON)
+    {
+      if (!(sym->type.t & VT_STATIC) && !s1->nocommon)
+        continue;
+      size = esym->st_size;
+      align = (int)esym->st_value;
+    }
+    else
       continue;
-    const unsigned long size = esym->st_size;
-    const int align = (int)esym->st_value;
     Section *sec = bss_section;
 #ifdef TCC_TARGET_ARM
     /* Const tentative objects reached by __rodata_relative pointers
