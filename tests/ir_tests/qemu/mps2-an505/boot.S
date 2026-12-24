@@ -370,3 +370,11 @@ def_irq_handler UART0_Combined_Handler
 def_irq_handler UART1_RX_Handler
 def_irq_handler UART1_TX_Handler
 def_irq_handler UART1_Combined_Handler
+
+/* newlib is built with --enable-lite-exit: its crt0 refers to these two only
+   weakly, and a weak reference extracts no archive member.  Destructors run
+   from exit() once they are linked, so name them here; the section itself is
+   dropped by --gc-sections. */
+.section .rodata.newlib_exit_refs,"a",%progbits
+    .long atexit
+    .long __libc_fini_array
