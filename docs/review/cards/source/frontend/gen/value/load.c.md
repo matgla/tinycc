@@ -350,7 +350,7 @@ checked. bc.c's crash is the pragma -b compiler segfault (not gv). The coverage 
 
 **Open.**  nothing
 
-## `sso_reinterpret`
+## `gen_reinterpret`
 
 - hash: 7d730997fe
 - status: draft

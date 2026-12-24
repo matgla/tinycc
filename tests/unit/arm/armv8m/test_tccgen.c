@@ -492,6 +492,12 @@ void yasc_note_global(int v)
 {
   (void)v;
 }
+int yasc_ns_plain_tok(int v)
+{
+  (void)v;
+  return 0; /* no module */
+}
+
 int yasc_tags_one_type(Sym *s1, Sym *s2)
 {
   (void)s1;
