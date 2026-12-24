@@ -813,6 +813,12 @@ int gfunc_regpair_ret(Sym *fsym)
  * without dragging in the full compiler.
  * --------------------------------------------------------------------------- */
 
+/* tccpp.c: patch_type frees a replaced inline body */
+void tok_str_free(TokenString *str)
+{
+  (void)str;
+}
+
 /* builtin/objsize.c: gen_op and vstore call into it */
 int objsize_ctx, objsize_ab_watch;
 int objsize_op_begin(ObjOpHook *h, int op)
