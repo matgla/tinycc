@@ -342,13 +342,13 @@ void lbuild(int t)
       tcc_ir_set_llong_type(tcc_state->ir, high_shifted.vr);
       tcc_ir_put(tcc_state->ir, TCCIR_OP_SHL, &high, &shift_amt, &high_shifted);
 
-      /* Then OR with low word: result = high_shifted | low.  Widen a 32-bit
-       * low word by ZEXT first, unsigned too: a folder that sees its constant
-       * sign-extends it over the high word.  Not needed when the high word is
-       * its sign already (int -> long long). */
+      /* Then OR with low word: result = high_shifted | low.  The low word is
+       * typed signed for a signed long long: widen it by ZEXT first, or a folder
+       * that sees its constant extends it by that sign over the high word.  Not
+       * needed when the high word is its sign already (int -> long long). */
       if (low_is_const)
         low.c.i = (uint32_t)low.c.i, low.type.t = VT_INT | VT_UNSIGNED;
-      else if ((low.type.t & VT_BTYPE) == VT_INT && !(low.type.t & VT_BITFIELD) &&
+      else if ((low.type.t & VT_BTYPE) == VT_INT && !(low.type.t & (VT_UNSIGNED | VT_BITFIELD)) &&
                !lbuild_high_is_sign(tcc_state->ir, high.vr, low.vr))
       {
         SValue wide;
